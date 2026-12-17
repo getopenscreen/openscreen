@@ -1748,12 +1748,25 @@ pub mod wasapi {
         stop: Arc<AtomicBool>,
         paused: Arc<AtomicBool>,
         peak_bits: Arc<std::sync::atomic::AtomicU32>,
-        join: Option<JoinHandle<()>>,
+        join: Option<JoinHandle<Result<()>>>,
         samples: Arc<Mutex<(Vec<f32>, u32, u16)>>,
+        avatar: bool,
     }
 
     impl VoiceoverRecorder {
         pub fn start(endpoint_id: Option<&str>) -> Result<Self> {
+            Self::start_capture(endpoint_id, false)
+        }
+
+        pub fn start_avatar(endpoint_id: &str) -> Result<Self> {
+            Self::start_capture(Some(endpoint_id), true)
+        }
+
+        pub fn capture_ended(&self) -> bool {
+            self.join.as_ref().is_some_and(JoinHandle::is_finished)
+        }
+
+        fn start_capture(endpoint_id: Option<&str>, avatar: bool) -> Result<Self> {
             let stop = Arc::new(AtomicBool::new(false));
             let stop_flag = Arc::clone(&stop);
             let paused = Arc::new(AtomicBool::new(false));
@@ -1777,9 +1790,15 @@ pub mod wasapi {
                         let device = if let Some(ref ep_id) = selected_ep {
                             let wide: Vec<u16> =
                                 ep_id.encode_utf16().chain(std::iter::once(0)).collect();
-                            enumerator
-                                .GetDevice(PCWSTR(wide.as_ptr()))
-                                .or_else(|_| enumerator.GetDefaultAudioEndpoint(eCapture, eConsole))?
+                            let selected = enumerator.GetDevice(PCWSTR(wide.as_ptr()));
+                            if avatar {
+                                // Never clone a voice from a different microphone after unplugging.
+                                selected?
+                            } else {
+                                selected.or_else(|_| {
+                                    enumerator.GetDefaultAudioEndpoint(eCapture, eConsole)
+                                })?
+                            }
                         } else {
                             enumerator.GetDefaultAudioEndpoint(eCapture, eConsole)?
                         };
@@ -1828,13 +1847,17 @@ pub mod wasapi {
                         let cap_client: IAudioCaptureClient = client.GetService()?;
                         client.Start()?;
                         while !stop_flag.load(Ordering::Relaxed) {
-                            while cap_client.GetNextPacketSize().unwrap_or(0) > 0 {
+                            while cap_client.GetNextPacketSize()? > 0 {
                                 let mut data: *mut u8 = std::ptr::null_mut();
                                 let mut frames: u32 = 0;
                                 let mut flags: u32 = 0;
-                                if cap_client
-                                    .GetBuffer(&mut data, &mut frames, &mut flags, None, None)
-                                    .is_ok()
+                                cap_client.GetBuffer(
+                                    &mut data,
+                                    &mut frames,
+                                    &mut flags,
+                                    None,
+                                    None,
+                                )?;
                                 {
                                     let out_count = (frames as usize) * (out_ch as usize);
                                     let is_paused = paused_flag.load(Ordering::Relaxed);
@@ -1897,9 +1920,7 @@ pub mod wasapi {
                                     }
                                     let norm_lvl = (pkt_peak * 2.2).clamp(0.0, 1.0);
                                     peak_bits_clone.store(norm_lvl.to_bits(), Ordering::Relaxed);
-                                    let _ = cap_client.ReleaseBuffer(frames);
-                                } else {
-                                    break;
+                                    cap_client.ReleaseBuffer(frames)?;
                                 }
                             }
                             std::thread::sleep(Duration::from_millis(12));
@@ -1907,10 +1928,8 @@ pub mod wasapi {
                         let _ = client.Stop();
                         Ok(())
                     })();
-                    if let Err(err) = run_res {
-                        eprintln!("[wasapi] voiceover capture stopped cleanly with error: {err:#}");
-                    }
                     CoUninitialize();
+                    run_res
                 })?;
             Ok(Self {
                 stop,
@@ -1918,6 +1937,7 @@ pub mod wasapi {
                 peak_bits,
                 join: Some(join),
                 samples,
+                avatar,
             })
         }
 
@@ -1939,25 +1959,113 @@ pub mod wasapi {
             }
         }
 
-        pub fn stop_to_wav(mut self, out_path: &std::path::Path) -> Result<f64> {
+        pub fn stop_to_wav(self, out_path: &std::path::Path) -> Result<f64> {
+            self.stop_to_wav_localized(out_path, "en")
+        }
+
+        pub fn stop_to_wav_localized(
+            mut self,
+            out_path: &std::path::Path,
+            locale: &str,
+        ) -> Result<f64> {
+            let fr = locale.starts_with("fr");
             self.stop.store(true, Ordering::Relaxed);
             if let Some(j) = self.join.take() {
-                let _ = j.join();
+                j.join().map_err(|_| anyhow::anyhow!("Microphone capture interrupted. Retry recording."))?
+                    .map_err(|err| {
+                        eprintln!("[wasapi] microphone capture failed: {err:#}");
+                        if fr {
+                            anyhow::anyhow!("Micro indisponible. Vérifiez les autorisations Windows ou choisissez une autre entrée.")
+                        } else {
+                            anyhow::anyhow!("Microphone unavailable. Check Windows microphone access or choose another input.")
+                        }
+                    })?;
             }
             let (pcm, sr, ch) = match self.samples.lock() {
                 Ok(g) => (g.0.clone(), g.1, g.2),
                 Err(_) => anyhow::bail!("voiceover buffer poisoned"),
             };
-            let frames = pcm.len() / (ch.max(1) as usize);
-            let dur = (frames as f64 / sr.max(1) as f64).max(0.25);
-            let samples_out = if pcm.is_empty() {
-                vec![0.0_f32; (sr as usize / 4) * (ch as usize)]
-            } else {
-                pcm
-            };
-            write_wav_pcm16(out_path, sr, ch, &samples_out)?;
+            if pcm.is_empty() {
+                if fr {
+                    anyhow::bail!(
+                        "Aucun son reçu. Rebranchez le micro ou choisissez une autre entrée."
+                    );
+                }
+                anyhow::bail!("No microphone audio received. Reconnect the microphone or select another input.");
+            }
+            let dur = pcm.len() as f64 / ch as f64 / sr as f64;
+            if self.avatar && !has_avatar_signal(&pcm, sr, ch) {
+                if fr {
+                    anyhow::bail!("Micro muet ou trop faible. Activez-le, augmentez le volume ou changez de micro.");
+                }
+                anyhow::bail!("Microphone silent or too quiet. Unmute it, raise the input level or choose another mic.");
+            }
+            write_wav_pcm16(out_path, sr, ch, &pcm)?;
             Ok(dur)
         }
+    }
+
+    fn has_avatar_signal(samples: &[f32], rate: u32, channels: u16) -> bool {
+        // Require 60 ms above -60 dBFS RMS. Ignore isolated clicks and DC offset
+        // without rejecting a quiet recording or a mic connected to just one channel.
+        let channels = channels as usize;
+        let window = (rate / 50) as usize * channels;
+        let mut active = 0;
+        for block in samples.chunks_exact(window) {
+            let audible = (0..channels).any(|ch| {
+                let values = block[ch..].iter().step_by(channels).copied();
+                let n = (window / channels) as f32;
+                let mean = values.clone().sum::<f32>() / n;
+                values.map(|v| (v - mean).powi(2)).sum::<f32>() > n * 1e-6
+            });
+            if audible {
+                active += 1;
+                if active >= 3 {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    #[test]
+    fn avatar_microphone_errors_do_not_replace_a_sample() {
+        let out = std::env::temp_dir().join(format!(
+            "{}.wav",
+            openscreen_core::store::next_unique_id("avatar-mic-test")
+        ));
+        std::fs::write(&out, b"existing voice").unwrap();
+        let take = |pcm, outcome| VoiceoverRecorder {
+            stop: Arc::new(AtomicBool::new(false)),
+            paused: Arc::new(AtomicBool::new(false)),
+            peak_bits: Arc::new(AtomicU32::new(0)),
+            join: Some(std::thread::spawn(move || outcome)),
+            samples: Arc::new(Mutex::new((pcm, 16_000, 2))),
+            avatar: true,
+        };
+        let mut click = vec![0.0; 32_000];
+        click[640] = 1.0;
+        for (samples, message) in [
+            (vec![], "No microphone audio"),
+            (vec![0.0; 32_000], "silent"),
+            (vec![0.1; 32_000], "silent"),
+            (click, "silent"),
+        ] {
+            let err = take(samples, Ok(())).stop_to_wav(&out).unwrap_err();
+            assert!(err.to_string().contains(message));
+        }
+        let signal: Vec<f32> = [0.0, 0.02, 0.0, -0.02].repeat(8_000);
+        let err = take(vec![0.0; 32_000], Ok(()))
+            .stop_to_wav_localized(&out, "fr-FR")
+            .unwrap_err();
+        assert!(err.to_string().contains("Micro muet"));
+        let disconnected = take(signal.clone(), Err(anyhow::anyhow!("device lost")));
+        let err = disconnected.stop_to_wav(&out).unwrap_err();
+        assert!(err.to_string().contains("Microphone unavailable"));
+        assert_eq!(std::fs::read(&out).unwrap(), b"existing voice");
+        assert_eq!(take(signal, Ok(())).stop_to_wav(&out).unwrap(), 1.0);
+        assert!(std::fs::read(&out).unwrap().starts_with(b"RIFF"));
+        std::fs::remove_file(out).unwrap();
     }
 }
 

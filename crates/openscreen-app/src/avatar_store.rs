@@ -914,9 +914,7 @@ pub fn make_ping_pong_idle_loop(raw_idle_mp4: &Path, out_loop_mp4: &Path) -> Res
     Ok(())
 }
 
-/// Pad a talking avatar MP4 with the profile's looping `idle_loop.mp4` before (`lead_sec`) and/or
-/// after (`speech_dur_sec .. total_dur_sec`) using smooth `0.18s` crossfades, producing a
-/// scrub-normalized H.264 MP4 of exact duration `total_dur_sec`.
+/// Pad a talking avatar with the same transitions used by the script timeline.
 pub fn pad_avatar_video_with_idle_loop(
     speech_mp4: &Path,
     idle_loop_mp4: &Path,
@@ -925,77 +923,12 @@ pub fn pad_avatar_video_with_idle_loop(
     total_dur_sec: f64,
     out_mp4: &Path,
 ) -> Result<()> {
-    let ffmpeg = find_ffmpeg_binary()
-        .ok_or_else(|| anyhow::anyhow!("FFmpeg is required to compose avatar with Idle Loop"))?;
-    let lead = lead_sec.max(0.0);
-    let speech_d = speech_dur_sec.max(0.5);
-    let total_d = total_dur_sec.max(lead + speech_d);
-    let tail = (total_d - (lead + speech_d)).max(0.0);
-    if lead < 0.05 && tail < 0.25 {
-        return normalize_video_for_scrubbing(speech_mp4, out_mp4);
-    }
-
-    let fade = 0.18_f64.min(speech_d * 0.25);
-    let enc_args = select_scrub_h264_encoder_args(&ffmpeg);
-    let mut cmd = std::process::Command::new(&ffmpeg);
-    configure_hidden_command(&mut cmd);
-    cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
-        .arg(speech_mp4);
-
-    if lead >= 0.05 && tail >= 0.25 {
-        let lead_trim = lead + fade;
-        let tail_trim = tail + fade;
-        let off1 = lead;
-        let off2 = (lead + speech_d - fade).max(off1 + 0.1);
-        cmd.args(["-stream_loop", "-1", "-i"]).arg(idle_loop_mp4);
-        cmd.args(["-stream_loop", "-1", "-i"]).arg(idle_loop_mp4);
-        let vf = format!(
-            "[0:v]fps=25,scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1,settb=AVTB,trim=0:{speech_d:.3},setpts=PTS-STARTPTS,format=yuv420p[sp];\
-             [1:v][sp]scale2ref=flags=bicubic[il1s][spr1];\
-             [2:v][spr1]scale2ref=flags=bicubic[il2s][spr2];\
-             [il1s]fps=25,setsar=1,settb=AVTB,trim=0:{lead_trim:.3},setpts=PTS-STARTPTS,format=yuv420p[lead];\
-             [il2s]fps=25,setsar=1,settb=AVTB,trim=0:{tail_trim:.3},setpts=PTS-STARTPTS,format=yuv420p[tail];\
-             [lead][spr2]xfade=transition=fade:duration={fade:.3}:offset={off1:.3}[mid];\
-             [mid][tail]xfade=transition=fade:duration={fade:.3}:offset={off2:.3},trim=0:{total_d:.3},format=yuv420p[vout]"
-        );
-        cmd.args(["-filter_complex", &vf, "-map", "[vout]"]);
-    } else if lead >= 0.05 {
-        let lead_trim = lead + fade;
-        let off1 = lead;
-        cmd.args(["-stream_loop", "-1", "-i"]).arg(idle_loop_mp4);
-        let vf = format!(
-            "[0:v]fps=25,scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1,settb=AVTB,trim=0:{speech_d:.3},setpts=PTS-STARTPTS,format=yuv420p[sp];\
-             [1:v][sp]scale2ref=flags=bicubic[ils][spr];\
-             [ils]fps=25,setsar=1,settb=AVTB,trim=0:{lead_trim:.3},setpts=PTS-STARTPTS,format=yuv420p[lead];\
-             [lead][spr]xfade=transition=fade:duration={fade:.3}:offset={off1:.3},trim=0:{total_d:.3},format=yuv420p[vout]"
-        );
-        cmd.args(["-filter_complex", &vf, "-map", "[vout]"]);
-    } else {
-        // Tail padding only (`speech` at 0.0s -> smooth xfade into looping Idle up to `total_d`).
-        let off = (speech_d - fade).max(0.1);
-        let tail_trim = (total_d - off).max(0.3);
-        cmd.args(["-stream_loop", "-1", "-i"]).arg(idle_loop_mp4);
-        let vf = format!(
-            "[0:v]fps=25,scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1,settb=AVTB,trim=0:{speech_d:.3},setpts=PTS-STARTPTS,format=yuv420p[sp];\
-             [1:v][sp]scale2ref=flags=bicubic[ils][spr];\
-             [ils]fps=25,setsar=1,settb=AVTB,trim=0:{tail_trim:.3},setpts=PTS-STARTPTS,format=yuv420p[tail];\
-             [spr][tail]xfade=transition=fade:duration={fade:.3}:offset={off:.3},trim=0:{total_d:.3},format=yuv420p[vout]"
-        );
-        cmd.args(["-filter_complex", &vf, "-map", "[vout]"]);
-    }
-
-    cmd.args(&enc_args)
-        .args(["-pix_fmt", "yuv420p", "-an", "-movflags", "+faststart", "-t"])
-        .arg(format!("{total_d:.3}"))
-        .arg(out_mp4);
-    let out = cmd.output()?;
-    if !out.status.success() || !out_mp4.is_file() {
-        bail!(
-            "FFmpeg idle-loop composition failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
-    }
-    Ok(())
+    compose_multi_cue_avatar_video(
+        &[(lead_sec, speech_dur_sec, speech_mp4.to_owned())],
+        Some(idle_loop_mp4),
+        total_dur_sec,
+        out_mp4,
+    )
 }
 
 /// Submit one single `(image, wav)` pair to fal.ai and download the raw rendered MP4.
@@ -1392,9 +1325,50 @@ pub fn compose_multi_cue_avatar_audio_wav(
     Ok(out_frames as f64 / f64::from(out_sr))
 }
 
+// Compare small grayscale frames locally. A failed probe must never prevent an
+// otherwise playable video from rendering. A regular idle loop is about 8 s.
+const THUMB_BYTES: usize = 48 * 28;
+
+fn avatar_thumbnails(ffmpeg: &Path, path: &Path, start: f64, count: usize) -> Vec<u8> {
+    let mut cmd = std::process::Command::new(ffmpeg);
+    configure_hidden_command(&mut cmd);
+    let result = cmd
+        .args(["-nostdin", "-v", "error", "-ss"])
+        .arg(format!("{start:.3}"))
+        .arg("-i")
+        .arg(path)
+        .args(["-an", "-vf", "fps=25,scale=48:28,format=gray", "-frames:v"])
+        .arg(count.to_string())
+        .args(["-f", "rawvideo", "-"])
+        .output();
+    match result {
+        Ok(out) if out.status.success() => out.stdout,
+        _ => Vec::new(),
+    }
+}
+
+fn best_idle_phase(idle: &[u8], targets: &[(usize, Vec<u8>)]) -> usize {
+    let frames = idle.chunks_exact(THUMB_BYTES).len();
+    if frames < 2 || targets.is_empty() {
+        return 0;
+    }
+    (0..frames)
+        .min_by_key(|phase| {
+            let mut error = 0_u64;
+            for (offset, target) in targets {
+                let i = (phase + offset) % frames * THUMB_BYTES;
+                for (a, b) in idle[i..i + THUMB_BYTES].iter().zip(target) {
+                    error += u64::from(a.abs_diff(*b));
+                }
+            }
+            error
+        })
+        .unwrap_or(0)
+}
+
 /// Compose an arbitrary list of sorted, non-overlapping timed speech clips `(start_sec, dur_sec, mp4)`
 /// with automatic looping `idle_loop_mp4` segments before, between, and after speech cues, joined
-/// via smooth crossfades into a single scrub-normalized H.264 MP4 of exact length `total_dur_sec`.
+/// via smooth crossfades into one H.264 MP4, rounded to the closest 25 fps frame.
 pub fn compose_multi_cue_avatar_video(
     cues: &[(f64, f64, PathBuf)],
     idle_loop_mp4: Option<&Path>,
@@ -1404,134 +1378,188 @@ pub fn compose_multi_cue_avatar_video(
     if cues.is_empty() {
         bail!("No speech cues provided to compose avatar timeline");
     }
-    let last_end = cues
-        .iter()
-        .map(|(s, d, _)| s.max(0.0) + d.max(0.35))
-        .fold(0.0_f64, f64::max);
-    let total_d = total_dur_sec.max(last_end).max(0.5);
-
-    if cues.len() == 1 {
-        let (lead, dur, ref mp4) = cues[0];
-        if let Some(idle) = idle_loop_mp4.filter(|p| p.is_file()) {
-            return pad_avatar_video_with_idle_loop(mp4, idle, dur, lead, total_d, out_mp4);
-        }
-        return normalize_video_for_scrubbing(mp4, out_mp4);
+    // Quantize absolute cue positions once. Rounding each duration or subtracting a
+    // dissolve from the assembled length makes the lips drift against the master WAV.
+    const FPS: u64 = 25;
+    let frame = |sec: f64| (sec * FPS as f64).round() as u64;
+    let seconds = |n: u64| n as f64 / FPS as f64;
+    struct Span<'a> {
+        path: &'a Path,
+        idle: bool,
+        start: u64,
+        end: u64,
     }
 
-    let ffmpeg = find_ffmpeg_binary()
-        .ok_or_else(|| anyhow::anyhow!("FFmpeg is required to compose multi-cue avatar timeline"))?;
+    let idle = idle_loop_mp4.filter(|p| p.is_file());
+    let mut spans = Vec::new();
+    let mut cursor = 0;
+    for (start, dur, path) in cues {
+        let start = start.max(0.0);
+        let end = frame(start + dur);
+        let start = frame(start).max(cursor);
+        if end <= start {
+            continue;
+        }
+        // The studio inserts a 150 ms minimum pause. A glimpse of a different
+        // idle pose there would create two jumps instead of a single transition.
+        if let Some(path) = idle.filter(|_| start - cursor >= 6) {
+            spans.push(Span {
+                path,
+                idle: true,
+                start: cursor,
+                end: start,
+            });
+        }
+        spans.push(Span {
+            path,
+            idle: false,
+            start,
+            end,
+        });
+        cursor = end;
+    }
+    if spans.is_empty() {
+        bail!("Avatar timeline contains no visible speech frames");
+    }
+    let total = frame(total_dur_sec).max(cursor);
+    if let Some(path) = idle.filter(|_| total - cursor >= 6) {
+        spans.push(Span {
+            path,
+            idle: true,
+            start: cursor,
+            end: total,
+        });
+    }
+
+    let ffmpeg = find_ffmpeg_binary().ok_or_else(|| {
+        anyhow::anyhow!("FFmpeg is required to compose multi-cue avatar timeline")
+    })?;
     if let Some(parent) = out_mp4.parent() {
         fs::create_dir_all(parent)?;
     }
 
-    // Build exact ordered list of visual segments covering `[0.0 .. total_d]`:
-    // `(is_idle, duration_sec, path)`.
-    let mut spans: Vec<(bool, f64, PathBuf)> = Vec::new();
-    let idle_opt = idle_loop_mp4.filter(|p| p.is_file()).map(Path::to_path_buf);
-    let mut cursor = 0.0_f64;
-    for (start, dur, mp4) in cues {
-        let s = start.max(cursor);
-        let d = dur.max(0.35);
-        let gap = s - cursor;
-        if gap >= 0.08 {
-            if let Some(ref idle) = idle_opt {
-                spans.push((true, gap, idle.clone()));
-            }
-        }
-        spans.push((false, d, mp4.clone()));
-        cursor = s + d;
-    }
-    let tail = total_d - cursor;
-    if tail >= 0.12 {
-        if let Some(ref idle) = idle_opt {
-            spans.push((true, tail, idle.clone()));
-        }
-    }
-
-    if spans.len() == 1 {
-        return normalize_video_for_scrubbing(&spans[0].2, out_mp4);
-    }
-
-    // Build a 100% FFmpeg 6/7/8 compliant filtergraph:
-    // - Input 0 sets reference resolution (`[r0]`), subsequent inputs chain `scale2ref` (`[r{i}]`)
-    //   so every pad has a single consumer, then all spans concatenate smoothly with 0.15s xfade.
     let mut cmd = std::process::Command::new(&ffmpeg);
     configure_hidden_command(&mut cmd);
     cmd.args(["-y", "-hide_banner", "-loglevel", "error"]);
-    for (is_idle, _, path) in &spans {
-        if *is_idle {
-            cmd.args(["-stream_loop", "-1", "-i"]).arg(path);
-        } else {
-            cmd.arg("-i").arg(path);
+    for span in &spans {
+        if span.idle {
+            cmd.args(["-stream_loop", "-1"]);
         }
+        cmd.arg("-i").arg(span.path);
     }
 
-    // Determine xfade overlap per boundary (only between Idle <-> Speech or adjacent cues, clamped safely).
-    let mut fades: Vec<f64> = Vec::with_capacity(spans.len().saturating_sub(1));
-    for i in 0..spans.len().saturating_sub(1) {
-        let d_a = spans[i].1;
-        let d_b = spans[i + 1].1;
-        let f = 0.14_f64.min(d_a * 0.28).min(d_b * 0.28);
-        fades.push(if f >= 0.04 { f } else { 0.0 });
+    // Give each join a window on the master clock. Allow more time to settle
+    // into the idle pose, but keep speech-to-speech blends short to avoid a
+    // double mouth. A missing idle source holds the last pose through long gaps.
+    let mut windows = Vec::new();
+    for pair in spans.windows(2) {
+        let (a, b) = (&pair[0], &pair[1]);
+        let gap = b.start - a.end;
+        let center = b.start - gap.min(5) / 2;
+        // Odd windows avoid a 50/50 double exposure of two different head
+        // positions. Bias the extra frame toward idle to keep lips readable.
+        let (before, after) = match (a.idle, b.idle) {
+            (true, _) => (3, 2),
+            (_, true) => (2, 3),
+            _ => (2, 1),
+        };
+        let left = before.min((a.end - a.start) / 2);
+        let right = after.min((b.end - b.start) / 2);
+        windows.push((center - left, center + right));
     }
 
-    let mut filter = String::new();
-    // Pre-trim each span (adding the outgoing xfade overlap for Idle spans so visual timeline
-    // stays sample-accurate to each cue's `start_sec`!).
-    let span_trim_dur = |idx: usize| -> f64 {
-        let base = spans[idx].1;
-        let out_fade = fades.get(idx).copied().unwrap_or(0.0);
-        if spans[idx].0 {
-            base + out_fade
-        } else {
-            base
-        }
-    };
+    // Sample one cycle, bounding memory for imported videos of unknown length.
+    // If the probe hits its limit we don't know the period, so skip matching.
+    let idle_frames = spans
+        .iter()
+        .find(|s| s.idle)
+        .map(|s| avatar_thumbnails(&ffmpeg, s.path, 0.0, 301))
+        .filter(|data| data.len() < 301 * THUMB_BYTES)
+        .unwrap_or_default();
 
-    let d0 = span_trim_dur(0);
-    filter.push_str(&format!(
-        "[0:v]fps=25,scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1,settb=AVTB,tpad=stop_mode=clone:stop_duration=0.3,trim=0:{d0:.3},setpts=PTS-STARTPTS,format=yuv420p[r0];"
-    ));
+    // Build the reference chain first so every scale2ref pad has exactly one
+    // consumer (FFmpeg 6 through 8). Avoid rounding the face through repeated
+    // YUV420 conversions at each successive join.
+    let mut filter = String::from("[0:v]scale=trunc(iw/2)*2:trunc(ih/2)*2[r0];");
     for i in 1..spans.len() {
         let prev = i - 1;
-        let di = span_trim_dur(i);
         filter.push_str(&format!(
-            "[{i}:v][r{prev}]scale2ref=flags=bicubic[vs{i}][r{i}];\
-             [vs{i}]fps=25,setsar=1,settb=AVTB,tpad=stop_mode=clone:stop_duration=0.3,trim=0:{di:.3},setpts=PTS-STARTPTS,format=yuv420p[s{i}];"
+            "[{i}:v][r{prev}]scale2ref=flags=bicubic[vs{i}][r{i}];"
+        ));
+    }
+    for (i, span) in spans.iter().enumerate() {
+        let input = if i == 0 {
+            format!("r{}", spans.len() - 1)
+        } else {
+            format!("vs{i}")
+        };
+        let from = if i == 0 { 0 } else { windows[i - 1].0 };
+        let until = windows.get(i).map_or(total, |w| w.1);
+        let len = until - from;
+        // Pick a single loop phase fitting both adjacent poses. Never move a
+        // speaking frame or change playback speed to improve a match.
+        let mut phase = 0;
+        if span.idle && !idle_frames.is_empty() {
+            let mut targets = Vec::new();
+            if i > 0 {
+                let prev = &spans[i - 1];
+                let last = seconds(prev.end - prev.start - 1);
+                let pose = avatar_thumbnails(&ffmpeg, prev.path, last, 1);
+                targets.push(((span.start - from) as usize, pose));
+            }
+            if let Some(next) = spans.get(i + 1) {
+                let pose = avatar_thumbnails(&ffmpeg, next.path, 0.0, 1);
+                targets.push(((span.end - from) as usize, pose));
+            }
+            phase = best_idle_phase(&idle_frames, &targets);
+        }
+        // Hold only outside speech. Frame zero of every spoken line stays at
+        // its original start even when a provider returns a slightly short MP4.
+        let lead = if span.idle { 0 } else { span.start - from };
+        let source_len = if span.idle {
+            len
+        } else {
+            span.end - span.start
+        };
+        filter.push_str(&format!(
+            "[{input}]setpts=PTS-STARTPTS,fps=25,setsar=1,trim=start_frame={phase}:end_frame={},setpts=PTS-STARTPTS,\
+             tpad=start_mode=clone:start={lead}:stop_mode=clone:stop=-1,trim=end_frame={len},\
+             settb=1/25,setpts=N,format=yuv444p[s{i}];",
+            phase as u64 + source_len
         ));
     }
 
-    // Chain spans `[r{last}]` + `[s1]` + ... + `[s{last}]` via xfade (or concat if fade == 0).
-    let mut cur_label = format!("r{}", spans.len() - 1);
-    let mut cur_len = d0;
-    for i in 1..spans.len() {
-        let next_in = format!("s{i}");
-        let out_lbl = if i + 1 == spans.len() {
-            "vout".to_owned()
-        } else {
-            format!("m{i}")
-        };
-        let fade = fades[i - 1];
-        if fade >= 0.04 && cur_len > fade + 0.05 {
-            let offset = (cur_len - fade).max(0.05);
+    let mut current = "s0".to_owned();
+    for (i, &(start, end)) in windows.iter().enumerate() {
+        let next = i + 1;
+        if end > start {
+            // Smoothstep eases both ends of the dissolve without retiming video.
+            let offset = seconds(start);
+            let fade = seconds(end - start);
             filter.push_str(&format!(
-                "[{cur_label}][{next_in}]xfade=transition=fade:duration={fade:.3}:offset={offset:.3},format=yuv420p[{out_lbl}];"
+                "[{current}][s{next}]xfade=transition=custom:expr=B+(A-B)*P*P*(3-2*P):duration={fade:.3}:offset={offset:.3}[m{i}];"
             ));
-            cur_len = offset + span_trim_dur(i);
         } else {
             filter.push_str(&format!(
-                "[{cur_label}][{next_in}]concat=n=2:v=1:a=0,format=yuv420p[{out_lbl}];"
+                "[{current}][s{next}]concat=n=2:v=1:a=0,fps=25,settb=1/25,setpts=N[m{i}];"
             ));
-            cur_len += span_trim_dur(i);
         }
-        cur_label = out_lbl;
+        current = format!("m{i}");
     }
-    let filter = filter.trim_end_matches(';');
+    filter.push_str(&format!("[{current}]format=yuv420p[vout]"));
+    let total_d = seconds(total);
 
     let enc_args = select_scrub_h264_encoder_args(&ffmpeg);
-    cmd.args(["-filter_complex", filter, "-map", "[vout]"])
+    cmd.args(["-filter_complex", &filter, "-map", "[vout]"])
         .args(&enc_args)
-        .args(["-pix_fmt", "yuv420p", "-an", "-movflags", "+faststart", "-t"])
+        .args([
+            "-pix_fmt",
+            "yuv420p",
+            "-an",
+            "-movflags",
+            "+faststart",
+            "-t",
+        ])
         .arg(format!("{total_d:.3}"))
         .arg(out_mp4);
     let out = cmd.output()?;
@@ -2342,6 +2370,15 @@ mod tests {
     }
 
     #[test]
+    fn idle_phase_matches_both_poses_across_the_loop_boundary() {
+        let samples = [20, 90, 92, 230].map(|level| [level; THUMB_BYTES]);
+        let targets = [(0, vec![90; THUMB_BYTES]), (2, vec![20; THUMB_BYTES])];
+        assert_eq!(best_idle_phase(samples.as_flattened(), &targets), 2);
+        assert_eq!(best_idle_phase(&[], &targets), 0);
+        assert_eq!(best_idle_phase(samples.as_flattened(), &[]), 0);
+    }
+
+    #[test]
     fn round26_multi_cue_avatar_timeline_audio_video_and_estimator() {
         let dir = temp_dir("r26_multi_cue");
 
@@ -2410,8 +2447,8 @@ mod tests {
             let cue2_mp4 = dir.join("cue2.mp4");
             let idle_mp4 = dir.join("idle.mp4");
             for (out, color, dur) in [
-                (&cue1_mp4, "green", "1.0"),
-                (&cue2_mp4, "purple", "1.0"),
+                (&cue1_mp4, "black", "1.0"),
+                (&cue2_mp4, "white", "1.0"),
                 (&idle_mp4, "gray", "1.5"),
             ] {
                 let mut c = std::process::Command::new(&ffmpeg);
@@ -2436,7 +2473,7 @@ mod tests {
             }
             let composed = dir.join("composed_timeline.mp4");
             compose_multi_cue_avatar_video(
-                &[(1.0, 1.0, cue1_mp4), (3.5, 1.0, cue2_mp4)],
+                &[(1.0, 1.0, cue1_mp4.clone()), (3.5, 1.0, cue2_mp4.clone())],
                 Some(&idle_mp4),
                 5.5,
                 &composed,
@@ -2446,6 +2483,83 @@ mod tests {
                 fs::metadata(&composed).unwrap().len() > 1024,
                 "composed multi-cue avatar video must be non-empty"
             );
+
+            // Read the decoded luma, not just the container size. The second line
+            // touches the first, the third follows the studio's minimum 150 ms gap.
+            let joined = dir.join("joined.mp4");
+            compose_multi_cue_avatar_video(
+                &[
+                    (0.4, 1.0, cue1_mp4.clone()),
+                    (1.4, 1.0, cue2_mp4.clone()),
+                    (2.55, 1.0, cue1_mp4.clone()),
+                ],
+                Some(&idle_mp4),
+                4.0,
+                &joined,
+            )
+            .unwrap();
+            let read_luma = |file: &Path| {
+                let mut decode = std::process::Command::new(&ffmpeg);
+                configure_hidden_command(&mut decode);
+                let decoded = decode
+                    .args(["-v", "error", "-i"])
+                    .arg(file)
+                    .args(["-vf", "scale=1:1,format=gray", "-f", "rawvideo", "-"])
+                    .output()
+                    .unwrap();
+                assert!(
+                    decoded.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&decoded.stderr)
+                );
+                decoded.stdout
+            };
+            let y = read_luma(&joined);
+            assert_eq!(y.len(), 100, "transitions must not shorten the timeline");
+            for (at, expected) in [
+                (0, 128),
+                (10, 45),
+                (20, 0),
+                (35, 189),
+                (50, 255),
+                (62, 66),
+                (75, 0),
+                (89, 45),
+                (99, 128),
+            ] {
+                // Limited-range YUV and full-range grayscale can differ by 16 levels.
+                assert!(y[at].abs_diff(expected) <= 17, "frame {at}: {y:?}");
+            }
+            for at in [10, 35, 62, 89] {
+                let ramp = match at {
+                    // Range conversion can clip the outermost fade sample to black.
+                    10 => &y[7..=11],
+                    89 => &y[88..=92],
+                    _ => &y[at - 2..=at + 1],
+                };
+                assert!(
+                    ramp.windows(2).all(|p| if at == 10 || at == 62 {
+                        p[0].saturating_sub(p[1]) > 5
+                    } else {
+                        p[1].saturating_sub(p[0]) > 5
+                    }),
+                    "frame {at}: {ramp:?}"
+                );
+            }
+
+            // Idle generation is optional. Even a source that is half a second
+            // short must not bring the next cue forward or lose the final hold.
+            let fallback = dir.join("no_idle.mp4");
+            compose_multi_cue_avatar_video(
+                &[(0.2, 1.5, cue1_mp4), (2.4, 1.0, cue2_mp4)],
+                None,
+                4.0,
+                &fallback,
+            )
+            .unwrap();
+            let y = read_luma(&fallback);
+            assert_eq!(y.len(), 100);
+            assert!(y[55] < 12 && y[60] > 240 && y[99] > 240, "{y:?}");
         }
 
         let _ = fs::remove_dir_all(&dir);

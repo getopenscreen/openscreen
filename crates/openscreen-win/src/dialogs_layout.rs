@@ -2279,6 +2279,56 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                     });
                     y += 34.0;
 
+                    if state.avatar_capture_error && !is_recording {
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.av.captureError".into(),
+                            rect: RectF { x: ix, y, width: iw, height: 62.0 },
+                            kind: PanelControlKind::SectionHeader,
+                            label: state.avatar_status_msg.clone(),
+                            value_label: String::new(),
+                            active: true,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::DashedNotice,
+                            action: InspectorControlAction::None,
+                        });
+                        y += 70.0;
+                    }
+                    // Use the same device IDs and selection actions as the recording panel.
+                    // Once capture starts the live devices are locked for the whole take.
+                    if !is_recording {
+                        for (id, label, name, fallback, kind) in [
+                            (
+                                "dlg.set.av.camera",
+                                if is_fr { "Caméra" } else { "Camera" },
+                                state.rec_cam_devices.get(state.rec_cam_device_idx),
+                                if is_fr { "Aucune caméra détectée" } else { "No camera found" },
+                                DropdownKind::RecCamDevice,
+                            ),
+                            (
+                                "dlg.set.av.mic",
+                                if is_fr { "Micro" } else { "Microphone" },
+                                state.rec_mic_devices.get(state.rec_mic_device_idx),
+                                if is_fr { "Aucun micro détecté" } else { "No microphone found" },
+                                DropdownKind::RecMicDevice,
+                            ),
+                        ] {
+                            body_ctrls.push(PanelControl {
+                                id: id.into(),
+                                rect: RectF { x: ix, y, width: iw, height: 34.0 },
+                                kind: PanelControlKind::PillButton,
+                                label: label.into(),
+                                value_label: format!("{} ▾", name.map_or(fallback, String::as_str)),
+                                active: state.open_dropdown.as_ref().is_some_and(|d| d.kind == kind),
+                                slider_frac: 0.0,
+                                swatch_colors: None,
+                                visual: ControlVisual::Default,
+                                action: InspectorControlAction::OpenDropdown(kind),
+                            });
+                            y += 42.0;
+                        }
+                    }
+
                     // Studio row: Left 144×144 live camera / portrait frame + Right state-specific column
                     let frame_sz = 144.0_f32;
                     let col_x = ix + frame_sz + 16.0;
@@ -2726,7 +2776,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                     }
                     y += 40.0;
 
-                    let footer_note = if !state.avatar_status_msg.is_empty() {
+                    let footer_note = if !state.avatar_capture_error && !state.avatar_status_msg.is_empty() {
                         state.avatar_status_msg.clone()
                     } else if has_portrait {
                         "Ready for MCP — ask Claude or Codex to generate demos with your avatar."

@@ -2775,6 +2775,18 @@ impl Win32PilotSession {
             .and_then(|mut g| g.take())
         {
             apply_enumerated_devices(&mut self.ctx.state, cams, mics);
+            if self.ctx.state.dialog == ActiveDialog::Settings
+                && self.ctx.state.settings_tab == SettingsTab::Avatars
+            {
+                let state = &mut self.ctx.state;
+                if let Some(menu) = &state.open_dropdown {
+                    if matches!(menu.kind, DropdownKind::RecMicDevice | DropdownKind::RecCamDevice) {
+                        state.open_dropdown = state.build_dropdown_for_kind(menu.kind, menu.anchor);
+                    }
+                }
+                self.ctx.layout_dirty = true;
+                self.ctx.uia_deferred = true;
+            }
             sync_hud_popover(&mut self.ctx);
             self.ctx.hud_needs_paint = true;
             self.ctx.needs_render = true;
@@ -2998,6 +3010,8 @@ impl Win32PilotSession {
                 self.ctx.gpu.invalidate_file_bitmap(new_p);
             }
             if open_avatar_studio {
+                spawn_async_device_refresh(&self.ctx);
+                self.ctx.state.avatar_capture_error = false;
                 self.ctx.state.dialog = ActiveDialog::Settings;
                 self.ctx.state.settings_tab = SettingsTab::Avatars;
                 self.ctx.state.dialog_scroll_y = 0.0;
@@ -3060,7 +3074,9 @@ impl Win32PilotSession {
                     self.ctx.layout_dirty = true;
                     self.ctx.needs_render = true;
                 }
-                if elapsed >= crate::avatar_store::AVATAR_CAPTURE_TARGET_SEC {
+                if elapsed >= crate::avatar_store::AVATAR_CAPTURE_TARGET_SEC
+                    || self.ctx.avatar_rec.as_ref().is_some_and(|rec| rec.capture_ended())
+                {
                     finish_avatar_guided_capture(&mut self.ctx);
                 }
             }
@@ -8218,6 +8234,10 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                 ctx.state.avatar_profile =
                     crate::avatar_store::load_avatar_profile(&ctx.state.settings_dir);
                 ctx.state.avatar_status_msg.clear();
+                ctx.state.avatar_capture_error = false;
+                if ctx.state.settings_tab == SettingsTab::Avatars {
+                    spawn_async_device_refresh(ctx);
+                }
             }
             ctx.state.dialog = dlg;
             ctx.state.dialog_scroll_y = 0.0;
@@ -8954,6 +8974,8 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     ctx.state
                         .apply_panel_action(InspectorControlAction::DialogSettingsTab(tab));
                     if tab == SettingsTab::Avatars {
+                        spawn_async_device_refresh(ctx);
+                        ctx.state.avatar_capture_error = false;
                         ctx.state.avatar_profile =
                             crate::avatar_store::load_avatar_profile(&ctx.state.settings_dir);
                         ctx.state.avatar_status_msg.clear();
@@ -9072,6 +9094,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                                 }
                                 ctx.state.avatar_profile = prof;
                                 ctx.state.avatar_status_msg = "Portrait imported".into();
+                                ctx.state.avatar_capture_error = false;
                             }
                             Err(err) => {
                                 ctx.state.avatar_status_msg = format!("Import portrait failed: {err:#}");
@@ -9098,6 +9121,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                                 ctx.state.avatar_profile = prof;
                                 ctx.state.avatar_status_msg =
                                     format!("Voice sample imported ({d:.1}s)");
+                                ctx.state.avatar_capture_error = false;
                             }
                             Err(err) => {
                                 ctx.state.avatar_status_msg = format!("Import voice failed: {err:#}");
@@ -9116,6 +9140,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         Ok(prof) => {
                             ctx.state.avatar_profile = prof;
                             ctx.state.avatar_status_msg = "Personal avatar cleared".into();
+                            ctx.state.avatar_capture_error = false;
                         }
                         Err(err) => {
                             ctx.state.avatar_status_msg = format!("Clear avatar failed: {err:#}");
@@ -9126,6 +9151,9 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     ctx.uia_deferred = true;
                 }
                 InspectorControlAction::OpenAvatarStudioSettings => {
+                    spawn_async_device_refresh(ctx);
+                    ctx.state.avatar_capture_error = false;
+                    ctx.state.avatar_status_msg.clear();
                     ctx.state.avatar_profile =
                         crate::avatar_store::load_avatar_profile(&ctx.state.settings_dir);
                     ctx.state
@@ -9259,6 +9287,13 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     ctx.state.status_banner = Some("Cancelled transcription".into());
                 }
                 InspectorControlAction::OpenDropdown(kind) => {
+                    if ctx.state.dialog == ActiveDialog::Settings
+                        && ctx.state.settings_tab == SettingsTab::Avatars
+                        && matches!(kind, DropdownKind::RecMicDevice | DropdownKind::RecCamDevice)
+                    {
+                        // A microphone may have just been connected after a failed take.
+                        spawn_async_device_refresh(ctx);
+                    }
                     if matches!(
                         kind,
                         DropdownKind::SettingsTtsVoice
@@ -14001,31 +14036,61 @@ fn start_avatar_guided_capture(ctx: &mut EditorWindowCtx) {
     if ctx.state.avatar_capture_recording {
         return;
     }
+    ctx.state.dialog_scroll_y = 0.0;
+    ctx.layout_dirty = true;
+    ctx.needs_render = true;
+    ctx.uia_deferred = true;
+    let is_fr = ctx.state.locale.starts_with("fr");
+    let Some(selected_mic_ep) = ctx
+        .state
+        .rec_mic_device_ids
+        .get(ctx.state.rec_mic_device_idx)
+    else {
+        ctx.state.avatar_capture_error = true;
+        ctx.state.avatar_status_msg = if is_fr {
+            "Aucun micro détecté. Branchez un micro et sélectionnez-le."
+        } else {
+            "No microphone detected. Connect one and select the input."
+        }
+        .into();
+        return;
+    };
+    if ctx.state.rec_cam_device_idx >= ctx.state.rec_cam_devices.len() {
+        ctx.state.avatar_capture_error = true;
+        ctx.state.avatar_status_msg = if is_fr {
+            "Aucune caméra détectée. Branchez une caméra et sélectionnez-la."
+        } else {
+            "No camera detected. Connect a camera and select it."
+        }
+        .into();
+        return;
+    }
     // Release preview VU meter first so WASAPI capture opens cleanly without contention.
     let _ = ctx
         .mic_ctrl
         .wait_until_released(std::time::Duration::from_millis(250));
-    let selected_mic_ep = ctx
-        .state
-        .rec_mic_device_ids
-        .get(ctx.state.rec_mic_device_idx)
-        .map(String::as_str);
-    match crate::audio_wasapi::wasapi::VoiceoverRecorder::start(selected_mic_ep) {
+    match crate::audio_wasapi::wasapi::VoiceoverRecorder::start_avatar(selected_mic_ep) {
         Ok(rec) => {
             ctx.avatar_rec = Some(rec);
+            ctx.state.avatar_capture_error = false;
             ctx.avatar_rec_started = Some(Instant::now());
             ctx.avatar_best_frame = None;
             ctx.state.avatar_capture_recording = true;
             ctx.state.avatar_capture_elapsed_sec = 0.0;
-            ctx.state.avatar_status_msg = "Recording avatar (15s) — read the prompt aloud…".into();
-            ctx.layout_dirty = true;
-            ctx.needs_render = true;
-            ctx.uia_deferred = true;
+            ctx.state.avatar_status_msg = if is_fr {
+                "Enregistrement en cours (15 s). Lisez le texte à voix haute…"
+            } else {
+                "Recording avatar (15s) — read the prompt aloud…"
+            }
+            .into();
         }
         Err(err) => {
-            ctx.state.avatar_status_msg = format!("Microphone capture failed: {err:#}");
-            ctx.layout_dirty = true;
-            ctx.needs_render = true;
+            ctx.state.avatar_capture_error = true;
+            ctx.state.avatar_status_msg = if is_fr {
+                format!("Impossible de démarrer le micro. Essayez une autre entrée. ({err:#})")
+            } else {
+                format!("Microphone capture failed. Try another input. ({err:#})")
+            };
         }
     }
 }
@@ -14039,6 +14104,7 @@ fn cancel_avatar_guided_capture(ctx: &mut EditorWindowCtx) {
     ctx.state.avatar_capture_recording = false;
     ctx.state.avatar_capture_elapsed_sec = 0.0;
     ctx.state.avatar_status_msg = "Avatar capture cancelled".into();
+    ctx.state.avatar_capture_error = false;
     ctx.layout_dirty = true;
     ctx.needs_render = true;
     ctx.uia_deferred = true;
@@ -14056,61 +14122,66 @@ fn finish_avatar_guided_capture(ctx: &mut EditorWindowCtx) {
 
     let tmp_wav = crate::avatar_store::avatar_dir(&ctx.state.settings_dir).join("capture_tmp.wav");
     let _ = std::fs::create_dir_all(crate::avatar_store::avatar_dir(&ctx.state.settings_dir));
-    let wav_res = rec.stop_to_wav(&tmp_wav);
-
-    let frame_opt = ctx
-        .avatar_best_frame
-        .take()
-        .or_else(|| ctx.cam_ctrl.latest_frame());
-    let png_bytes = frame_opt.and_then(|f| {
-        crate::avatar_store::encode_bgra_to_png(f.width, f.height, &f.bgra).ok()
-    });
-
-    if let Some(old_p) = ctx.state.avatar_profile.portrait_path.as_deref() {
-        ctx.gpu.invalidate_file_bitmap(old_p);
-    }
-
-    match wav_res {
-        Ok(dur) if dur >= 1.0 => {
-            let script = crate::avatar_store::avatar_capture_script_for_locale(&ctx.state.locale);
-            match crate::avatar_store::save_avatar_capture_bundle(
-                &ctx.state.settings_dir,
-                png_bytes.as_deref(),
-                &tmp_wav,
-                script,
-                None,
-            ) {
-                Ok(prof) => {
-                    if let Some(new_p) = prof.portrait_path.as_deref() {
-                        ctx.gpu.invalidate_file_bitmap(new_p);
-                    }
-                    let got_pic = prof.has_portrait();
-                    ctx.state.avatar_profile = prof;
-                    ctx.state.avatar_status_msg = if got_pic {
-                        format!("My Avatar saved — portrait + {dur:.1}s voice ready")
-                    } else {
-                        format!(
-                            "Voice sample saved ({dur:.1}s) — no camera frame received, use Import Photo…"
-                        )
-                    };
-                }
-                Err(err) => {
-                    ctx.state.avatar_status_msg = format!("Failed to save avatar: {err:#}");
-                }
-            }
-        }
-        Ok(dur) => {
-            ctx.state.avatar_status_msg =
-                format!("Recording too short ({dur:.1}s) — record at least 3–15 seconds.");
-        }
-        Err(err) => {
-            ctx.state.avatar_status_msg = format!("Voice capture save failed: {err:#}");
-        }
+    ctx.state.avatar_capture_error = true;
+    ctx.state.dialog_scroll_y = 0.0;
+    if let Err(err) = save_guided_avatar(ctx, rec, &tmp_wav) {
+        ctx.state.avatar_status_msg = format!("{err:#}");
+    } else {
+        ctx.state.avatar_capture_error = false;
     }
     let _ = std::fs::remove_file(&tmp_wav);
+    ctx.avatar_best_frame = None;
     ctx.layout_dirty = true;
     ctx.needs_render = true;
     ctx.uia_deferred = true;
+}
+
+fn save_guided_avatar(
+    ctx: &mut EditorWindowCtx,
+    rec: crate::audio_wasapi::wasapi::VoiceoverRecorder,
+    tmp_wav: &std::path::Path,
+) -> anyhow::Result<()> {
+    let dur = rec.stop_to_wav_localized(tmp_wav, &ctx.state.locale)?;
+    if dur < 1.0 {
+        if ctx.state.locale.starts_with("fr") {
+            anyhow::bail!("Prise trop courte. Parlez pendant au moins une seconde.");
+        }
+        anyhow::bail!("Recording too short ({dur:.1}s). Speak for at least one second.");
+    }
+    let frame = ctx
+        .avatar_best_frame
+        .take()
+        .or_else(|| ctx.cam_ctrl.latest_frame())
+        .ok_or_else(|| {
+            if ctx.state.locale.starts_with("fr") {
+                anyhow::anyhow!(
+                    "Aucune image reçue. Vérifiez les autorisations ou changez de caméra."
+                )
+            } else {
+                anyhow::anyhow!(
+                    "No camera frame received. Check camera access or choose another camera."
+                )
+            }
+        })?;
+    let png = crate::avatar_store::encode_bgra_to_png(frame.width, frame.height, &frame.bgra)?;
+    let script = crate::avatar_store::avatar_capture_script_for_locale(&ctx.state.locale);
+    let profile = crate::avatar_store::save_avatar_capture_bundle(
+        &ctx.state.settings_dir,
+        Some(&png),
+        tmp_wav,
+        script,
+        None,
+    )?;
+    if let Some(path) = profile.portrait_path.as_deref() {
+        ctx.gpu.invalidate_file_bitmap(path);
+    }
+    ctx.state.avatar_profile = profile;
+    ctx.state.avatar_status_msg = if ctx.state.locale.starts_with("fr") {
+        format!("Avatar enregistré avec portrait et échantillon vocal de {dur:.1} s.")
+    } else {
+        format!("My Avatar saved — portrait + {dur:.1}s voice ready")
+    };
+    Ok(())
 }
 
 fn spawn_layout_avatar_job(ctx: &mut EditorWindowCtx, from_clip_audio: bool) {

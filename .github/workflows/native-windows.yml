@@ -4,12 +4,18 @@ on:
   pull_request:
     paths:
       - "crates/**"
+      - "electron/native/wgc-capture/**"
+      - "scripts/build-windows-wgc-helper.mjs"
+      - "scripts/fetch-ffmpeg.mjs"
       - ".github/workflows/native-windows.yml"
   push:
     branches:
       - "main"
     paths:
       - "crates/**"
+      - "electron/native/wgc-capture/**"
+      - "scripts/build-windows-wgc-helper.mjs"
+      - "scripts/fetch-ffmpeg.mjs"
       - ".github/workflows/native-windows.yml"
   workflow_dispatch:
 
@@ -75,6 +81,9 @@ jobs:
           $code = $LASTEXITCODE
           Pop-Location
           exit $code
+
+      - name: Build Windows capture and cursor helpers
+        run: npm run build:native:win
 
       - name: Smoke package Windows native bundle
         shell: pwsh

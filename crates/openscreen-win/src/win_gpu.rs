@@ -4885,7 +4885,9 @@ impl ZeroCopyGpuPipeline {
                         );
                     }
                     ControlVisual::DashedNotice => {
-                        let is_err = (ctrl.id == "tr.inlineErr.box" || ctrl.id == "dlg.set.tts.caps")
+                        let is_err = (ctrl.id == "tr.inlineErr.box"
+                            || ctrl.id == "dlg.set.tts.caps"
+                            || ctrl.id == "dlg.set.av.captureError")
                             && ctrl.active;
                         let is_info_banner =
                             (ctrl.id == "tr.inlineErr.box"

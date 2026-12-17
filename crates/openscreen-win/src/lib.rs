@@ -5392,6 +5392,46 @@ mod tests {
     }
 
     #[test]
+    fn avatar_capture_devices_and_error_in_settings() {
+        use crate::ui_model::{DropdownKind, SettingsTab};
+
+        let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "fr");
+        state.dialog = ActiveDialog::Settings;
+        state.settings_tab = SettingsTab::Avatars;
+        state.rec_cam_devices = vec!["Camera A".into(), "Camera B".into()];
+        state.rec_cam_device_ids = vec!["cam-a".into(), "cam-b".into()];
+        state.rec_mic_devices = vec!["Default".into(), "USB Mic".into()];
+        state.rec_mic_device_ids = vec![String::new(), "usb".into()];
+        state.apply_panel_action(InspectorControlAction::SelectRecMicDevice(1));
+        state.apply_panel_action(InspectorControlAction::SelectRecCamDevice(1));
+        assert_eq!(state.rec_preferred_cam_id.as_deref(), Some("cam-b"));
+        assert_eq!(state.rec_preferred_mic_id.as_deref(), Some("usb"));
+        state.avatar_capture_error = true;
+        state.avatar_status_msg = "Microphone indisponible".into();
+        let lay = compute_editor_layout(&state, 1280.0, 720.0);
+        let control = |id: &str| lay.dialog_controls.iter().find(|c| c.id == id).unwrap();
+        let error = control("dlg.set.av.captureError");
+        assert!(error.active && error.label == state.avatar_status_msg);
+        assert!(error.rect.y + error.rect.height <= control("dlg.set.av.camera").rect.y);
+        for (id, name, kind) in [
+            ("dlg.set.av.camera", "Camera B", DropdownKind::RecCamDevice),
+            ("dlg.set.av.mic", "USB Mic", DropdownKind::RecMicDevice),
+        ] {
+            let c = control(id);
+            assert_eq!(c.action, InspectorControlAction::OpenDropdown(kind));
+            assert!(c.value_label.contains(name));
+            let menu = state.build_dropdown_for_kind(kind, c.rect).unwrap();
+            assert!(menu.items[1].checked && menu.items[1].label == name);
+        }
+        state.avatar_capture_recording = true;
+        let live = compute_editor_layout(&state, 1280.0, 720.0);
+        assert!(!live.dialog_controls.iter().any(|c| matches!(
+            c.id.as_str(),
+            "dlg.set.av.camera" | "dlg.set.av.mic" | "dlg.set.av.captureError"
+        )));
+    }
+
+    #[test]
     fn round22_five_tab_ai_settings_order_and_personal_avatar_studio_ui() {
         let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "en");
         state.dialog = ActiveDialog::Settings;

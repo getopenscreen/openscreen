@@ -6,7 +6,9 @@
     crates/ (--release by default), stages release/windows-native/ with the 18
     i18n locales from src/i18n/locales/, runs strict Electron/Chromium absence
     checks, runs smoke verification against the staged binaries when -Smoke is
-    set, and produces a portable .zip archive.
+    set, and produces a portable .zip archive. Run npm run build:native:win
+    and npm run fetch:ffmpeg first. Supply -SpeechRuntimeDir with a matching
+    x64 Whisper and ONNX runtime for a build with local transcription.
 #>
 [CmdletBinding()]
 param(
@@ -14,6 +16,7 @@ param(
     [string]$Profile = "release",
     [switch]$SkipBuild,
     [switch]$Smoke,
+    [string]$SpeechRuntimeDir = "",
     [string]$OutputDir = "",
     [string]$ZipPath = ""
 )
@@ -36,7 +39,21 @@ $ArchivePath = if ($ZipPath) {
     Join-Path $RepoRoot "release\openscreen-windows-native-x64.zip"
 }
 
-$Binaries = @("openscreen-win.exe", "openscreen-cli.exe", "openscreen-mcp.exe")
+$Apps = @("openscreen-win.exe", "openscreen-cli.exe", "openscreen-mcp.exe")
+$RuntimeDir = Join-Path $RepoRoot "electron/native/bin/win32-x64"
+$Runtime = @(
+    "wgc-capture.exe", "cursor-sampler.exe", "ffmpeg-shared.exe",
+    "avcodec-62.dll", "avdevice-62.dll", "avfilter-11.dll", "avformat-62.dll",
+    "avutil-60.dll", "swresample-6.dll", "swscale-9.dll"
+)
+$Speech = @()
+if ($SpeechRuntimeDir) {
+    $Speech = @(
+        "whisper-stt-server.exe", "whisper.dll", "ggml.dll", "ggml-base.dll",
+        "ggml-cpu.dll", "ggml-vulkan.dll", "vcomp140.dll", "onnxruntime.dll"
+    )
+}
+$Binaries = $Apps + $Runtime + $Speech
 $ExpectedLocales = @(
     "ar", "cs", "de", "en", "es", "fa", "fr", "it",
     "ja-JP", "ko-KR", "nl", "pl", "pt-BR", "ru", "tr", "vi", "zh-CN", "zh-TW"
@@ -46,7 +63,8 @@ if (-not $SkipBuild) {
     Write-Host "[package-windows-native] Building ($Profile): openscreen-win, openscreen-cli, openscreen-mcp"
     Push-Location $CratesDir
     try {
-        $cargoArgs = @("build", "-p", "openscreen-win", "-p", "openscreen-cli", "-p", "openscreen-mcp")
+        $cargoArgs = @("build", "--locked", "-p", "openscreen-win", "-p", "openscreen-cli",
+            "-p", "openscreen-mcp", "--features", "openscreen-win/compositor-bridge")
         if ($Profile -eq "release") {
             $cargoArgs += "--release"
         }
@@ -64,17 +82,27 @@ if (-not (Test-Path $TargetDir)) {
     throw "Cargo target directory not found: $TargetDir"
 }
 
-if (Test-Path $StageDir) {
-    Remove-Item -Recurse -Force $StageDir
-}
-New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
-
+$Sources = @{}
 foreach ($bin in $Binaries) {
-    $src = Join-Path $TargetDir $bin
-    if (-not (Test-Path $src)) {
-        throw "Expected native binary missing: $src"
+    $dir = if ($Runtime -contains $bin) { $RuntimeDir }
+           elseif ($Speech -contains $bin) { $SpeechRuntimeDir }
+           else { $TargetDir }
+    $src = Join-Path $dir $bin
+    if (-not (Test-Path -LiteralPath $src -PathType Leaf)) {
+        throw "Missing $src. Run npm run build:native:win and npm run fetch:ffmpeg and check the speech runtime if selected."
     }
-    Copy-Item -Path $src -Destination (Join-Path $StageDir $bin) -Force
+    $Sources[$bin] = $src
+}
+
+if (Test-Path -LiteralPath $StageDir) {
+    if ($OutputDir -or -not (Test-Path -LiteralPath (Join-Path $StageDir "bundle-manifest.json"))) {
+        throw "Choose a new output directory. Refusing to overwrite $StageDir"
+    }
+    Remove-Item -LiteralPath $StageDir -Recurse -Force
+}
+New-Item -ItemType Directory -Path $StageDir | Out-Null
+foreach ($bin in $Binaries) {
+    Copy-Item -LiteralPath $Sources[$bin] -Destination (Join-Path $StageDir $bin)
 }
 
 $SourceLocales = Join-Path $RepoRoot "src\i18n\locales"
@@ -136,15 +164,18 @@ $Manifest = [ordered]@{
     schema = "openscreen-windows-native-bundle/v1"
     profile = $Profile
     electronFree = $true
+    speechRuntime = [bool]$SpeechRuntimeDir
     localesCount = $ExpectedLocales.Count
     binaries = $ManifestItems
 }
 $Manifest | ConvertTo-Json -Depth 4 | Set-Content -Path (Join-Path $StageDir "bundle-manifest.json") -Encoding UTF8
 
 if ($Smoke) {
+    & (Join-Path $StageDir "ffmpeg-shared.exe") -version | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Bundled FFmpeg failed to start" }
     Write-Host "[package-windows-native] Running smoke checks on staged portable binaries..."
     $winExe = Join-Path $StageDir "openscreen-win.exe"
-    $smokeJson = & $winExe --smoke-offscreen --locale ar
+    $smokeJson = & $winExe --smoke-offscreen --locales-dir $StagedLocales --locale ar
     if ($LASTEXITCODE -ne 0) {
         throw "Staged openscreen-win.exe --smoke-offscreen failed with exit code $LASTEXITCODE"
     }

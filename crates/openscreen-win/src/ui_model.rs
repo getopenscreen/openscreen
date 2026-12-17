@@ -3856,6 +3856,7 @@ pub struct EditorPilotState {
     pub avatar_capture_recording: bool,
     pub avatar_capture_elapsed_sec: f32,
     pub avatar_status_msg: String,
+    pub avatar_capture_error: bool,
     pub layout_avatar_mode: u8,
     pub layout_avatar_script: String,
     pub layout_avatar_busy: bool,
@@ -4496,6 +4497,7 @@ impl EditorPilotState {
             avatar_capture_recording: false,
             avatar_capture_elapsed_sec: 0.0,
             avatar_status_msg: String::new(),
+            avatar_capture_error: false,
             layout_avatar_mode: 0,
             layout_avatar_script: String::new(),
             layout_avatar_busy: false,
@@ -10214,7 +10216,17 @@ impl EditorPilotState {
                 if self.rec_mic_devices.is_empty() {
                     items.push(DropdownOption {
                         id: "dd.mic.0".into(),
-                        label: "Default microphone".into(),
+                        label: if self.dialog == ActiveDialog::Settings
+                            && self.settings_tab == SettingsTab::Avatars
+                        {
+                            if self.locale.starts_with("fr") {
+                                "Aucun micro détecté".into()
+                            } else {
+                                "No microphone found".into()
+                            }
+                        } else {
+                            "Default microphone".into()
+                        },
                         badge: None,
                         checked: true,
                         danger: false,
@@ -10238,7 +10250,11 @@ impl EditorPilotState {
                 if self.rec_cam_devices.is_empty() {
                     items.push(DropdownOption {
                         id: "dd.cam.0".into(),
-                        label: "No camera found".into(),
+                        label: if self.locale.starts_with("fr") {
+                            "Aucune caméra détectée".into()
+                        } else {
+                            "No camera found".into()
+                        },
                         badge: None,
                         checked: true,
                         danger: false,

@@ -255,7 +255,7 @@ export function pillAffordance(
 // Ruler tick label. Precision follows the step: whole seconds read as a clean
 // M:SS, but once the ruler is zoomed past one tick per second the fraction is
 // the only thing telling two labels apart.
-function fmtTick(sec: number, stepSec: number): string {
+export function fmtTick(sec: number, stepSec: number): string {
 	if (!Number.isFinite(sec) || sec < 0) sec = 0;
 	const digits = stepSec < 0.5 ? 2 : stepSec < 1 ? 1 : 0;
 	const h = Math.floor(sec / 3600);
@@ -2443,7 +2443,7 @@ export function V4Timeline({
 									key={`marker-${marker.assetId}-${marker.clipId}-${marker.tMs}`}
 									className={styles.tlMarker}
 									style={{ left: `${pctAt(marker.rawSec)}%` }}
-									title={t("markerTitle", { time: fmtTick(marker.tMs / 1000, 1) })}
+									title={t("markerTitle", { time: fmtTick(Math.round(marker.tMs / 1000), 1) })}
 								/>
 							))}
 						</div>

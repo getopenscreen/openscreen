@@ -39,7 +39,7 @@ import { useProjectStore } from "@/lib/ai-edition/store/projectStore";
 import type { useTimeline } from "@/lib/ai-edition/store/useTimeline";
 import { DEFAULT_SHORTCUTS, formatBinding } from "@/lib/shortcuts";
 import { zoomTransitionMs } from "@/lib/zoomMath/constants";
-import { V4Timeline } from "./V4Timeline";
+import { fmtTick, V4Timeline } from "./V4Timeline";
 
 beforeEach(() => useProjectStore.setState({ currentTimeSec: 0 }));
 
@@ -1499,5 +1499,48 @@ describe("V4Timeline zoom trails", () => {
 			"Zoom-out: the view moves back out after the zoom ends",
 		);
 		expect(trail("out").querySelector("[data-zoom-trail-cut]")).toBeNull();
+	});
+});
+
+describe("V4Timeline ruler markers", () => {
+	afterEach(() => {
+		i18n.translate = null;
+	});
+
+	it("rounds fractional marker times before splitting into minutes and hours", () => {
+		i18n.translate = (namespace, key, vars) =>
+			translate("en", namespace as I18nNamespace, key, vars);
+		renderTimeline(
+			[clip(0, 3700)],
+			undefined,
+			[{ ...NO_CAMERA_ASSET, durationSec: 3700 }],
+			undefined,
+			{
+				timelineMarkers: [
+					{ tMs: 0, assetId: "a1" },
+					{ tMs: 59_499, assetId: "a1" },
+					{ tMs: 59_700, assetId: "a1" },
+					{ tMs: 3_599_499, assetId: "a1" },
+					{ tMs: 3_599_700, assetId: "a1" },
+					{ tMs: 3_600_700, assetId: "a1" },
+				],
+			},
+		);
+		const markers = [...document.querySelectorAll<HTMLElement>("[class*=tlMarker]")];
+		expect(markers.map((el) => el.title)).toEqual([
+			"Marker at 0:00",
+			"Marker at 0:59",
+			"Marker at 1:00",
+			"Marker at 59:59",
+			"Marker at 1:00:00",
+			"Marker at 1:00:01",
+		]);
+	});
+
+	it("clamps non-finite and negative rounded tick inputs to 0:00", () => {
+		expect(fmtTick(Math.round(Number.NaN / 1000), 1)).toBe("0:00");
+		expect(fmtTick(Math.round(Number.POSITIVE_INFINITY / 1000), 1)).toBe("0:00");
+		expect(fmtTick(Math.round(-500 / 1000), 1)).toBe("0:00");
+		expect(fmtTick(Math.round(-5_000 / 1000), 1)).toBe("0:00");
 	});
 });

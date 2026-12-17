@@ -156,6 +156,12 @@ std::wstring getDeviceFriendlyName(IMMDevice* device) {
 
 WasapiLoopbackCapture::~WasapiLoopbackCapture() {
     stop();
+    captureClient_.Reset();
+    audioClient_.Reset();
+    if (audioEvent_) {
+        CloseHandle(audioEvent_);
+        audioEvent_ = nullptr;
+    }
     if (mixFormat_) {
         CoTaskMemFree(mixFormat_);
         mixFormat_ = nullptr;
@@ -245,17 +251,62 @@ bool WasapiLoopbackCapture::initialize(WasapiCaptureEndpoint endpoint, const std
         return false;
     }
 
-    const DWORD streamFlags =
+    const DWORD baseFlags =
         endpoint == WasapiCaptureEndpoint::SystemLoopback ? AUDCLNT_STREAMFLAGS_LOOPBACK : 0;
-    hr = audioClient_->Initialize(
-        AUDCLNT_SHAREMODE_SHARED,
-        streamFlags,
-        BufferDurationHns,
-        0,
-        mixFormat_,
-        nullptr);
-    if (!succeeded(hr, "IAudioClient::Initialize(loopback)")) {
-        return false;
+    useEventCallback_ = false;
+    if (audioEvent_) {
+        CloseHandle(audioEvent_);
+        audioEvent_ = nullptr;
+    }
+    audioEvent_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (audioEvent_) {
+        hr = audioClient_->Initialize(
+            AUDCLNT_SHAREMODE_SHARED,
+            baseFlags | AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+            BufferDurationHns,
+            0,
+            mixFormat_,
+            nullptr);
+        if (SUCCEEDED(hr)) {
+            hr = audioClient_->SetEventHandle(audioEvent_);
+            if (SUCCEEDED(hr)) {
+                useEventCallback_ = true;
+            } else {
+                std::cerr << "WARNING: IAudioClient::SetEventHandle failed (hr=0x" << std::hex
+                          << hr << std::dec << "); falling back to 5ms polling" << std::endl;
+                audioClient_.Reset();
+                if (!succeeded(device_->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, &audioClient_),
+                               "IMMDevice::Activate(IAudioClient fallback)")) {
+                    return false;
+                }
+            }
+        } else {
+            std::cerr << "INFO: WASAPI AUDCLNT_STREAMFLAGS_EVENTCALLBACK unavailable (hr=0x"
+                      << std::hex << hr << std::dec << "); falling back to 5ms polling"
+                      << std::endl;
+            audioClient_.Reset();
+            if (!succeeded(device_->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, &audioClient_),
+                           "IMMDevice::Activate(IAudioClient fallback)")) {
+                return false;
+            }
+        }
+    }
+
+    if (!useEventCallback_) {
+        if (audioEvent_) {
+            CloseHandle(audioEvent_);
+            audioEvent_ = nullptr;
+        }
+        hr = audioClient_->Initialize(
+            AUDCLNT_SHAREMODE_SHARED,
+            baseFlags,
+            BufferDurationHns,
+            0,
+            mixFormat_,
+            nullptr);
+        if (!succeeded(hr, "IAudioClient::Initialize(loopback)")) {
+            return false;
+        }
     }
 
     hr = audioClient_->GetService(IID_PPV_ARGS(&captureClient_));
@@ -361,6 +412,9 @@ bool WasapiLoopbackCapture::start(AudioCallback callback) {
 
 void WasapiLoopbackCapture::stop() {
     stopRequested_ = true;
+    if (audioEvent_) {
+        SetEvent(audioEvent_);
+    }
     if (thread_.joinable()) {
         thread_.join();
     }
@@ -457,7 +511,17 @@ void WasapiLoopbackCapture::captureLoop() {
             }
         }
 
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        if (stopRequested_) {
+            break;
+        }
+        if (useEventCallback_ && audioEvent_) {
+            // Event-driven wakeup as soon as WASAPI delivers an audio buffer;
+            // bounded at 50 ms so loopback stays responsive during silent periods
+            // and stop() always wakes immediately via SetEvent(audioEvent_).
+            WaitForSingleObject(audioEvent_, 50);
+        } else {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
     }
 
 }

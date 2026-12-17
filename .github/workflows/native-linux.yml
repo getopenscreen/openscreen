@@ -1,0 +1,58 @@
+name: Native Linux GTK4 / Libadwaita CI
+
+on:
+  pull_request:
+    paths:
+      - "native/linux/**"
+      - "crates/openscreen-core/**"
+      - ".github/workflows/native-linux.yml"
+  push:
+    branches: [main, feat/ai-edition, feat/native-openscreen-core, "feat/**", "integration/**"]
+    paths:
+      - "native/linux/**"
+      - "crates/openscreen-core/**"
+      - ".github/workflows/native-linux.yml"
+  workflow_dispatch:
+
+jobs:
+  native-linux-gtk4:
+    name: Rust GTK4 + Libadwaita (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install GTK4, Libadwaita, pkg-config, Xvfb, and packaging validators
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-4-dev \
+            libadwaita-1-dev \
+            pkg-config \
+            xvfb \
+            desktop-file-utils \
+            appstream
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/linux/openscreen-linux/target
+          key: native-linux-${{ runner.os }}-${{ hashFiles('native/linux/openscreen-linux/Cargo.toml', 'crates/openscreen-core/Cargo.toml') }}
+          restore-keys: |
+            native-linux-${{ runner.os }}-
+
+      - name: Clippy (--all-targets -D warnings)
+        run: cargo clippy --manifest-path native/linux/openscreen-linux/Cargo.toml --all-targets -- -D warnings
+
+      - name: Run unit & GTK4/Libadwaita Xvfb tests
+        run: xvfb-run -a cargo test --manifest-path native/linux/openscreen-linux/Cargo.toml -- --nocapture
+
+      - name: Native Linux packaging & metadata smoke check
+        run: bash native/linux/scripts/package-linux-native.sh

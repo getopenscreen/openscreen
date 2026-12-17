@@ -1,0 +1,1211 @@
+//! Linux native screen capture orchestrator (`openscreen-pipewire-helper` subprocess +
+//! XDG Desktop Portal ScreenCast via pure-Rust `ashpd`), PipeWire/PulseAudio microphone
+//! enumeration & live VU metering, `.cursor.json` sidecar writing, `auto_zoom` planning,
+//! real `.openscreen` project persistence, and T-001 ("Add to current project") timeline append.
+
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::fd::OwnedFd;
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use anyhow::{bail, Context, Result};
+use ashpd::desktop::screencast::{CursorMode as PortalCursorMode, Screencast, SourceType};
+use ashpd::desktop::PersistMode;
+use ashpd::enumflags2::BitFlags;
+use ashpd::WindowIdentifier;
+use openscreen_app::auto_zoom::plan_auto_zooms_from_cursor_json;
+use openscreen_app::settings_store::resolve_ffmpeg_executable;
+use openscreen_core::audio_live::edited_timeline_duration_sec;
+use openscreen_core::document::{
+    create_empty_document, AssetKind, AxcutAsset, AxcutAssetVideo, AxcutCameraTrack, AxcutClip,
+    AxcutDocument, RegionOrigin,
+};
+use openscreen_core::store::{next_unique_id, now_iso8601, ProjectStore};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CursorCaptureMode {
+    Metadata,
+    Embedded,
+    Hidden,
+}
+
+impl CursorCaptureMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Metadata => "metadata",
+            Self::Embedded => "embedded",
+            Self::Hidden => "hidden",
+        }
+    }
+
+    pub fn to_portal(self) -> PortalCursorMode {
+        match self {
+            Self::Metadata => PortalCursorMode::Metadata,
+            Self::Embedded => PortalCursorMode::Embedded,
+            Self::Hidden => PortalCursorMode::Hidden,
+        }
+    }
+
+    pub fn resolve(self, offered: &[Self]) -> Self {
+        if offered.is_empty() {
+            return Self::Embedded;
+        }
+        if self == Self::Embedded
+            && !offered.contains(&Self::Embedded)
+            && offered.contains(&Self::Metadata)
+        {
+            return Self::Metadata;
+        }
+        if self == Self::Metadata
+            && !offered.contains(&Self::Metadata)
+            && offered.contains(&Self::Embedded)
+        {
+            return Self::Embedded;
+        }
+        self
+    }
+}
+
+/// Exact JSON request schema accepted on `argv[1]` by `openscreen-pipewire-helper`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeLinuxRecordingRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_path: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor_mode: Option<String>,
+    #[serde(default)]
+    pub sample_interval_ms: Option<u64>,
+    #[serde(default)]
+    pub defer_start: bool,
+    #[serde(default)]
+    pub probe_only: bool,
+    pub video: VideoCaptureConfig,
+    pub audio: AudioCaptureConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoCaptureConfig {
+    pub fps: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bitrate: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioCaptureConfig {
+    pub system: SystemAudioConfig,
+    pub microphone: MicCaptureConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemAudioConfig {
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MicCaptureConfig {
+    pub enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gain: Option<f32>,
+}
+
+impl Default for NativeLinuxRecordingRequest {
+    fn default() -> Self {
+        Self {
+            output_path: None,
+            cursor_mode: Some(CursorCaptureMode::Metadata.as_str().to_string()),
+            sample_interval_ms: Some(16),
+            defer_start: false,
+            probe_only: false,
+            video: VideoCaptureConfig {
+                fps: 60,
+                bitrate: None,
+            },
+            audio: AudioCaptureConfig {
+                system: SystemAudioConfig { enabled: false },
+                microphone: MicCaptureConfig {
+                    enabled: false,
+                    device_name: None,
+                    gain: Some(1.0),
+                },
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HelperCursorAsset {
+    pub id: String,
+    pub image_data_url: String,
+    pub width: u32,
+    pub height: u32,
+    pub hotspot_x: i32,
+    pub hotspot_y: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "event", rename_all = "kebab-case")]
+pub enum PipeWireHelperEvent {
+    #[serde(rename_all = "camelCase")]
+    Ready {
+        #[serde(default)]
+        timestamp_ms: u64,
+        pipewire_version: Option<String>,
+        #[serde(default)]
+        cursor_metadata_supported: bool,
+        #[serde(default)]
+        cursor_mode: String,
+        #[serde(default)]
+        backend: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    SourceSelected {
+        #[serde(default)]
+        timestamp_ms: u64,
+        node_id: u32,
+        source_kind: Option<String>,
+        #[serde(default)]
+        position_x: Option<i32>,
+        #[serde(default)]
+        position_y: Option<i32>,
+    },
+    #[serde(rename_all = "camelCase")]
+    StreamStarted {
+        #[serde(default)]
+        timestamp_ms: u64,
+        node_id: u32,
+        width: i32,
+        height: i32,
+        source_kind: Option<String>,
+        #[serde(default)]
+        position_x: Option<i32>,
+        #[serde(default)]
+        position_y: Option<i32>,
+    },
+    #[serde(rename_all = "camelCase")]
+    CursorSample {
+        timestamp_ms: u64,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        visible: bool,
+        #[serde(default)]
+        asset_id: Option<String>,
+        #[serde(default)]
+        asset: Option<HelperCursorAsset>,
+        #[serde(default)]
+        interaction_type: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    AudioSource {
+        role: String,
+        #[serde(default)]
+        requested: Option<String>,
+        #[serde(default)]
+        node: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    EncoderSelection {
+        #[serde(default)]
+        timestamp_ms: u64,
+        #[serde(default, alias = "video")]
+        encoder: String,
+        #[serde(default)]
+        rejected: Vec<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    CaptureStarted {
+        timestamp_ms: u64,
+        #[serde(default)]
+        path: Option<String>,
+        #[serde(default)]
+        width: Option<i32>,
+        #[serde(default)]
+        height: Option<i32>,
+        #[serde(default)]
+        fps: Option<i32>,
+    },
+    #[serde(rename_all = "camelCase")]
+    CaptureStopped {
+        timestamp_ms: u64,
+        #[serde(default, alias = "path")]
+        output_path: Option<String>,
+        #[serde(default)]
+        duration_ms: Option<u64>,
+        #[serde(default)]
+        frames: Option<u64>,
+        #[serde(default)]
+        dropped: Option<u64>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Warning {
+        #[serde(default)]
+        code: Option<String>,
+        message: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    Error {
+        #[serde(default)]
+        code: Option<String>,
+        message: String,
+    },
+    #[serde(other)]
+    Other,
+}
+
+pub fn parse_helper_event_line(line: &str) -> Result<PipeWireHelperEvent> {
+    serde_json::from_str::<PipeWireHelperEvent>(line.trim())
+        .context("failed to parse pipewire-capture NDJSON event")
+}
+
+/// Locate the `openscreen-pipewire-helper` binary in env, exe dir, bundled `electron/native/bin/`, or `PATH`.
+pub fn discover_pipewire_helper() -> Option<PathBuf> {
+    if let Ok(explicit) = std::env::var("OPENSCREEN_PIPEWIRE_HELPER") {
+        let p = PathBuf::from(explicit);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        for anc in exe.ancestors().take(6) {
+            for rel in [
+                "openscreen-pipewire-helper",
+                "electron/native/bin/linux-x64/openscreen-pipewire-helper",
+                "electron/native/bin/linux-arm64/openscreen-pipewire-helper",
+                "electron/native/pipewire-capture/build/openscreen-pipewire-helper",
+            ] {
+                let candidate = anc.join(rel);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    let bundled_candidates = [
+        PathBuf::from("openscreen-pipewire-helper"),
+        PathBuf::from("electron/native/bin/linux-x64/openscreen-pipewire-helper"),
+        PathBuf::from("../../../electron/native/bin/linux-x64/openscreen-pipewire-helper"),
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../electron/native/bin/linux-x64/openscreen-pipewire-helper"),
+    ];
+    for p in bundled_candidates {
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    if let Ok(path_var) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join("openscreen-pipewire-helper");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+/// Accumulated cursor sample normalized for `<screenPath>.cursor.json` (version 2).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NormalizedCursorSample {
+    pub time_ms: f64,
+    pub cx: f64,
+    pub cy: f64,
+    pub visible: bool,
+    pub interaction_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asset_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CursorSidecarV2 {
+    version: u32,
+    provider: &'static str,
+    samples: Vec<NormalizedCursorSample>,
+    assets: Vec<HelperCursorAsset>,
+}
+
+/// Finished recording result produced by stopping an active Linux capture session.
+#[derive(Debug, Clone)]
+pub struct FinishedRecording {
+    pub screen_path: PathBuf,
+    pub webcam_path: Option<PathBuf>,
+    pub cursor_sidecar_path: Option<PathBuf>,
+    pub duration_sec: f64,
+    pub width: u32,
+    pub height: u32,
+    pub fps: f64,
+    pub source_label: String,
+    pub auto_zoom: bool,
+}
+
+#[derive(Debug, Default)]
+struct CaptureSessionShared {
+    source_selected: bool,
+    capture_started_ms: Option<u64>,
+    stream_width: i32,
+    stream_height: i32,
+    stream_fps: i32,
+    source_kind: Option<String>,
+    stopped_duration_ms: Option<u64>,
+    last_error: Option<String>,
+    samples: Vec<NormalizedCursorSample>,
+    assets: HashMap<String, HelperCursorAsset>,
+    paused: bool,
+    paused_at_ms: Option<u64>,
+    total_paused_ms: u64,
+}
+
+/// Active subprocess recording controller with non-blocking stdout/stderr drains,
+/// pause/resume duration accounting, cursor sidecar collection, and bounded stop.
+pub struct PipeWireCaptureProcess {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    output_path: PathBuf,
+    webcam_path: Option<PathBuf>,
+    started_at: Instant,
+    paused_started_at: Option<Instant>,
+    total_paused: Duration,
+    shared: Arc<Mutex<CaptureSessionShared>>,
+    event_rx: mpsc::Receiver<PipeWireHelperEvent>,
+    _stdout_thread: Option<JoinHandle<()>>,
+    _stderr_thread: Option<JoinHandle<()>>,
+}
+
+impl PipeWireCaptureProcess {
+    pub fn spawn(helper_path: &Path, request: &NativeLinuxRecordingRequest) -> Result<Self> {
+        let payload = serde_json::to_string(request)?;
+        let mut cmd = Command::new(helper_path);
+        cmd.arg(payload)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(parent) = helper_path.parent() {
+            let existing_ld = std::env::var("LD_LIBRARY_PATH").unwrap_or_default();
+            let helper_ffmpeg = parent.join("helper-ffmpeg");
+            let mut ld_parts = vec![parent.display().to_string()];
+            if helper_ffmpeg.is_dir() {
+                ld_parts.push(helper_ffmpeg.display().to_string());
+            }
+            if !existing_ld.is_empty() {
+                ld_parts.push(existing_ld);
+            }
+            cmd.env("LD_LIBRARY_PATH", ld_parts.join(":"));
+        }
+        let mut child = cmd
+            .spawn()
+            .with_context(|| format!("failed to spawn {}", helper_path.display()))?;
+        let stdin = child.stdin.take();
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+
+        let shared = Arc::new(Mutex::new(CaptureSessionShared {
+            stream_fps: request.video.fps.max(1),
+            ..Default::default()
+        }));
+        let (event_tx, event_rx) = mpsc::channel::<PipeWireHelperEvent>();
+
+        let shared_out = Arc::clone(&shared);
+        let stdout_thread = stdout.map(|out| {
+            std::thread::spawn(move || {
+                let reader = BufReader::new(out);
+                for line in reader.lines().map_while(Result::ok) {
+                    if let Ok(ev) = parse_helper_event_line(&line) {
+                        {
+                            let mut st = shared_out.lock().expect("capture shared mutex");
+                            match &ev {
+                                PipeWireHelperEvent::SourceSelected { source_kind, .. } => {
+                                    st.source_selected = true;
+                                    if source_kind.is_some() {
+                                        st.source_kind = source_kind.clone();
+                                    }
+                                }
+                                PipeWireHelperEvent::StreamStarted {
+                                    width,
+                                    height,
+                                    source_kind,
+                                    ..
+                                } => {
+                                    st.stream_width = *width;
+                                    st.stream_height = *height;
+                                    if source_kind.is_some() {
+                                        st.source_kind = source_kind.clone();
+                                    }
+                                }
+                                PipeWireHelperEvent::CaptureStarted {
+                                    timestamp_ms,
+                                    width,
+                                    height,
+                                    fps,
+                                    ..
+                                } => {
+                                    st.capture_started_ms = Some(*timestamp_ms);
+                                    if let Some(w) = width {
+                                        st.stream_width = *w;
+                                    }
+                                    if let Some(h) = height {
+                                        st.stream_height = *h;
+                                    }
+                                    if let Some(f) = fps {
+                                        st.stream_fps = *f;
+                                    }
+                                }
+                                PipeWireHelperEvent::CursorSample {
+                                    timestamp_ms,
+                                    x,
+                                    y,
+                                    width,
+                                    height,
+                                    visible,
+                                    asset_id,
+                                    asset,
+                                    interaction_type,
+                                } => {
+                                    if let Some(a) = asset {
+                                        st.assets.entry(a.id.clone()).or_insert_with(|| a.clone());
+                                    }
+                                    if !st.paused {
+                                        let base = st.capture_started_ms.unwrap_or(*timestamp_ms);
+                                        let rel_ms = timestamp_ms
+                                            .saturating_sub(base)
+                                            .saturating_sub(st.total_paused_ms);
+                                        let w = (*width).max(1) as f64;
+                                        let h = (*height).max(1) as f64;
+                                        st.samples.push(NormalizedCursorSample {
+                                            time_ms: rel_ms as f64,
+                                            cx: (*x as f64 / w).clamp(0.0, 1.0),
+                                            cy: (*y as f64 / h).clamp(0.0, 1.0),
+                                            visible: *visible,
+                                            interaction_type: interaction_type
+                                                .clone()
+                                                .unwrap_or_else(|| "move".to_string()),
+                                            asset_id: asset_id.clone(),
+                                        });
+                                    }
+                                }
+                                PipeWireHelperEvent::CaptureStopped { duration_ms, .. } => {
+                                    st.stopped_duration_ms = *duration_ms;
+                                }
+                                PipeWireHelperEvent::Error { message, .. } => {
+                                    st.last_error = Some(message.clone());
+                                }
+                                _ => {}
+                            }
+                        }
+                        let _ = event_tx.send(ev);
+                    }
+                }
+            })
+        });
+
+        let shared_err = Arc::clone(&shared);
+        let stderr_thread = stderr.map(|err| {
+            std::thread::spawn(move || {
+                let reader = BufReader::new(err);
+                for line in reader.lines().map_while(Result::ok) {
+                    if line.contains("ERROR") || line.contains("error") {
+                        let mut st = shared_err.lock().expect("capture stderr mutex");
+                        if st.last_error.is_none() {
+                            st.last_error = Some(line);
+                        }
+                    }
+                }
+            })
+        });
+
+        Ok(Self {
+            child,
+            stdin,
+            output_path: request.output_path.clone().unwrap_or_default(),
+            webcam_path: None,
+            started_at: Instant::now(),
+            paused_started_at: None,
+            total_paused: Duration::ZERO,
+            shared,
+            event_rx,
+            _stdout_thread: stdout_thread,
+            _stderr_thread: stderr_thread,
+        })
+    }
+
+    pub fn poll_events(&self) -> Vec<PipeWireHelperEvent> {
+        let mut out = Vec::new();
+        while let Ok(ev) = self.event_rx.try_recv() {
+            out.push(ev);
+        }
+        out
+    }
+
+    pub fn send_command(&mut self, cmd: &str) -> Result<()> {
+        let Some(stdin) = self.stdin.as_mut() else {
+            bail!("pipewire-capture stdin already closed");
+        };
+        writeln!(stdin, "{cmd}")?;
+        stdin.flush()?;
+        Ok(())
+    }
+
+    pub fn start_deferred_recording(&mut self) -> Result<()> {
+        self.started_at = Instant::now();
+        self.send_command("record")
+    }
+
+    pub fn pause(&mut self) -> Result<()> {
+        if self.paused_started_at.is_none() {
+            self.paused_started_at = Some(Instant::now());
+            let mut st = self.shared.lock().expect("pause mutex");
+            st.paused = true;
+            st.paused_at_ms = Some(now_epoch_ms());
+        }
+        self.send_command("pause")
+    }
+
+    pub fn resume(&mut self) -> Result<()> {
+        if let Some(p) = self.paused_started_at.take() {
+            self.total_paused += p.elapsed();
+            let mut st = self.shared.lock().expect("resume mutex");
+            if let Some(at) = st.paused_at_ms.take() {
+                st.total_paused_ms = st
+                    .total_paused_ms
+                    .saturating_add(now_epoch_ms().saturating_sub(at));
+            }
+            st.paused = false;
+        }
+        self.send_command("resume")
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused_started_at.is_some()
+    }
+
+    /// Elapsed active recording duration excluding all paused intervals.
+    pub fn active_elapsed(&self) -> Duration {
+        let raw = self.started_at.elapsed();
+        let active_pause = self
+            .paused_started_at
+            .map(|p| p.elapsed())
+            .unwrap_or(Duration::ZERO);
+        raw.saturating_sub(self.total_paused)
+            .saturating_sub(active_pause)
+    }
+
+    pub fn is_capture_started(&self) -> bool {
+        self.shared
+            .lock()
+            .expect("capture started mutex")
+            .capture_started_ms
+            .is_some()
+    }
+
+    pub fn is_source_selected(&self) -> bool {
+        self.shared
+            .lock()
+            .expect("source selected mutex")
+            .source_selected
+    }
+
+    pub fn last_error(&self) -> Option<String> {
+        self.shared.lock().expect("err mutex").last_error.clone()
+    }
+
+    pub fn cancel_and_cleanup(&mut self) {
+        self.stdin.take();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        if !self.output_path.as_os_str().is_empty() {
+            let _ = std::fs::remove_file(&self.output_path);
+            let sidecar = cursor_sidecar_path_for(&self.output_path);
+            let _ = std::fs::remove_file(sidecar);
+        }
+        if let Some(cam) = &self.webcam_path {
+            let _ = std::fs::remove_file(cam);
+        }
+    }
+
+    pub fn stop(&mut self) -> Result<()> {
+        let _ = self.send_command("stop");
+        self.stdin.take();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                _ => {
+                    let _ = self.child.kill();
+                    let _ = self.child.wait();
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Stop recording, flush the MP4 trailer, write `<screenPath>.cursor.json` v2 sidecar,
+    /// and probe real media metadata.
+    pub fn stop_and_finalize(&mut self, auto_zoom: bool) -> Result<FinishedRecording> {
+        self.stop()?;
+        let (samples, assets, width, height, fps, source_kind, stopped_dur_ms) = {
+            let st = self.shared.lock().expect("finalize mutex");
+            (
+                st.samples.clone(),
+                st.assets.values().cloned().collect::<Vec<_>>(),
+                st.stream_width,
+                st.stream_height,
+                st.stream_fps,
+                st.source_kind.clone(),
+                st.stopped_duration_ms,
+            )
+        };
+
+        let cursor_sidecar_path = if !samples.is_empty() && !self.output_path.as_os_str().is_empty()
+        {
+            let path = cursor_sidecar_path_for(&self.output_path);
+            let sidecar = CursorSidecarV2 {
+                version: 2,
+                provider: "pipewire",
+                samples,
+                assets,
+            };
+            if let Ok(json) = serde_json::to_string_pretty(&sidecar) {
+                let _ = std::fs::write(&path, json);
+                Some(path)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let probed = probe_video_metadata(&self.output_path);
+        let duration_sec = probed
+            .as_ref()
+            .map(|m| m.duration_sec)
+            .filter(|d| *d > 0.05)
+            .or_else(|| stopped_dur_ms.map(|ms| ms as f64 / 1000.0))
+            .unwrap_or_else(|| self.active_elapsed().as_secs_f64().max(0.5));
+        let final_w = probed
+            .as_ref()
+            .map(|m| m.width)
+            .filter(|&w| w > 0)
+            .unwrap_or_else(|| width.max(1280) as u32);
+        let final_h = probed
+            .as_ref()
+            .map(|m| m.height)
+            .filter(|&h| h > 0)
+            .unwrap_or_else(|| height.max(720) as u32);
+        let final_fps = probed
+            .as_ref()
+            .map(|m| m.fps)
+            .filter(|f| *f > 1.0)
+            .unwrap_or_else(|| fps.max(30) as f64);
+
+        Ok(FinishedRecording {
+            screen_path: self.output_path.clone(),
+            webcam_path: self.webcam_path.clone(),
+            cursor_sidecar_path,
+            duration_sec,
+            width: final_w,
+            height: final_h,
+            fps: final_fps,
+            source_label: source_kind.unwrap_or_else(|| "Screen".to_string()),
+            auto_zoom,
+        })
+    }
+}
+
+impl Drop for PipeWireCaptureProcess {
+    fn drop(&mut self) {
+        let _ = self.stop();
+    }
+}
+
+pub fn cursor_sidecar_path_for(screen_path: &Path) -> PathBuf {
+    let mut os = screen_path.as_os_str().to_os_string();
+    os.push(".cursor.json");
+    PathBuf::from(os)
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ProbedVideoMeta {
+    pub width: u32,
+    pub height: u32,
+    pub fps: f64,
+    pub duration_sec: f64,
+}
+
+/// Probe real MP4/MKV/WebM dimensions, FPS, and duration via `ffprobe`.
+pub fn probe_video_metadata(path: &Path) -> Option<ProbedVideoMeta> {
+    if !path.is_file() {
+        return None;
+    }
+    let ffprobe = resolve_ffmpeg_executable()
+        .and_then(|p| p.parent().map(|d| d.join("ffprobe")))
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from("ffprobe"));
+
+    let out = Command::new(ffprobe)
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height,avg_frame_rate:format=duration",
+            "-of",
+            "json",
+        ])
+        .arg(path)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let val: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    let stream = val.get("streams")?.as_array()?.first()?;
+    let width = stream.get("width").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+    let height = stream.get("height").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+    let fps = stream
+        .get("avg_frame_rate")
+        .and_then(|v| v.as_str())
+        .and_then(|frac| {
+            let (n, d) = frac.split_once('/')?;
+            let nf: f64 = n.parse().ok()?;
+            let df: f64 = d.parse().ok()?;
+            (df > 0.0).then_some(nf / df)
+        })
+        .unwrap_or(30.0);
+    let duration_sec = val
+        .get("format")
+        .and_then(|f| f.get("duration"))
+        .and_then(|d| d.as_str())
+        .and_then(|s| s.parse::<f64>().ok())
+        .unwrap_or(0.0);
+    Some(ProbedVideoMeta {
+        width,
+        height,
+        fps,
+        duration_sec,
+    })
+}
+
+/// **T-001**: Append a finished recording (asset + clip + optional camera track + auto-zooms)
+/// onto the end of an existing `AxcutDocument`'s timeline without clobbering existing clips.
+pub fn append_recording_to_document(doc: &mut AxcutDocument, rec: &FinishedRecording) -> String {
+    let asset_id = next_unique_id("asset");
+    let clip_id = next_unique_id("clip");
+    let start_sec = edited_timeline_duration_sec(doc);
+    let dur = rec.duration_sec.max(0.5);
+    let label = rec
+        .screen_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("recording.mp4")
+        .to_string();
+    let size_bytes = std::fs::metadata(&rec.screen_path).ok().map(|m| m.len());
+
+    let camera_track = rec.webcam_path.as_ref().map(|cam_path| AxcutCameraTrack {
+        source_path: cam_path.display().to_string(),
+        start_ms: 0.0,
+        offset_ms: 0,
+        visible: true,
+        width: Some(1280),
+        height: Some(720),
+        ..Default::default()
+    });
+
+    doc.assets.push(AxcutAsset {
+        id: asset_id.clone(),
+        kind: AssetKind::Video,
+        label,
+        original_path: rec.screen_path.display().to_string(),
+        proxy_path: None,
+        waveform_path: None,
+        duration_sec: Some(dur),
+        size_bytes,
+        video: Some(AxcutAssetVideo {
+            codec: "h264".to_string(),
+            width: rec.width,
+            height: rec.height,
+            fps: rec.fps,
+        }),
+        audio: None,
+        transcription_failure: None,
+        camera_track,
+    });
+
+    if doc.project.primary_asset_id.is_none() {
+        doc.project.primary_asset_id = Some(asset_id.clone());
+    }
+
+    doc.timeline.clips.push(AxcutClip {
+        id: clip_id.clone(),
+        asset_id,
+        source_start_sec: 0.0,
+        source_end_sec: Some(dur),
+        timeline_start_sec: start_sec,
+        timeline_end_sec: start_sec + dur,
+        word_refs: Vec::new(),
+        origin: RegionOrigin::System,
+        reason: format!("Recording ({})", rec.source_label),
+        crop_region: None,
+        rotation: None,
+        inserted_speech: None,
+    });
+
+    if rec.auto_zoom {
+        if let Some(cursor_path) = &rec.cursor_sidecar_path {
+            let zooms = plan_auto_zooms_from_cursor_json(
+                cursor_path,
+                dur * 1000.0,
+                &clip_id,
+                start_sec,
+                0.0,
+            );
+            doc.zoom_ranges.extend(zooms);
+        }
+    }
+
+    doc.project.updated_at = now_iso8601();
+    clip_id
+}
+
+/// Create and persist a real `.openscreen` project from a finished recording via `ProjectStore`.
+pub fn create_and_save_project_from_recording(
+    store: &ProjectStore,
+    rec: &FinishedRecording,
+) -> Result<(AxcutDocument, PathBuf)> {
+    let ts = now_iso8601();
+    let id = next_unique_id("proj");
+    let title = format!("Recording {}", ts[..19.min(ts.len())].replace('T', " "));
+    let mut doc = create_empty_document(&id, &title, &ts);
+    append_recording_to_document(&mut doc, rec);
+    let saved = store.save_project(doc)?;
+    let path = store.file_for(&saved.project.id);
+    Ok((saved, path))
+}
+
+/// Real OS microphone device enumerated via PipeWire/PulseAudio (`pactl`).
+/// Never returns synthetic/fake device names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioInputDevice {
+    pub node_name: String,
+    pub display_name: String,
+}
+
+/// Enumerate real active Linux audio input (microphone) devices via `pactl`.
+/// Excludes `.monitor` loopback sinks. Returns an empty `Vec` if no microphones exist.
+pub fn enumerate_linux_microphones() -> Vec<AudioInputDevice> {
+    let Ok(out) = Command::new("pactl")
+        .args(["list", "sources"])
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut devices = Vec::new();
+    let mut cur_name: Option<String> = None;
+    let mut cur_desc: Option<String> = None;
+
+    let flush = |name: &mut Option<String>, desc: &mut Option<String>, out_vec: &mut Vec<AudioInputDevice>| {
+        if let Some(n) = name.take() {
+            if !n.ends_with(".monitor") {
+                let d = desc.take().unwrap_or_else(|| n.clone());
+                out_vec.push(AudioInputDevice {
+                    node_name: n,
+                    display_name: d,
+                });
+            } else {
+                desc.take();
+            }
+        }
+    };
+
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("Source #") {
+            flush(&mut cur_name, &mut cur_desc, &mut devices);
+        } else if let Some(rest) = trimmed.strip_prefix("Name:") {
+            cur_name = Some(rest.trim().to_string());
+        } else if let Some(rest) = trimmed.strip_prefix("Description:") {
+            cur_desc = Some(rest.trim().to_string());
+        }
+    }
+    flush(&mut cur_name, &mut cur_desc, &mut devices);
+    devices
+}
+
+/// Live PipeWire / PulseAudio microphone RMS VU meter (`0.0..=1.0`) running on a background thread.
+pub struct LiveMicLevelMeter {
+    level_bits: Arc<AtomicU32>,
+    stop_flag: Arc<AtomicBool>,
+    child_pid: Arc<Mutex<Option<u32>>>,
+    _worker: Option<JoinHandle<()>>,
+}
+
+impl LiveMicLevelMeter {
+    pub fn start(device_name: Option<String>) -> Self {
+        let level_bits = Arc::new(AtomicU32::new(0.0_f32.to_bits()));
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let child_pid = Arc::new(Mutex::new(None));
+
+        let lvl = Arc::clone(&level_bits);
+        let stop = Arc::clone(&stop_flag);
+        let pid_slot = Arc::clone(&child_pid);
+
+        let worker = std::thread::spawn(move || {
+            let mut cmd = if Command::new("parec").arg("--version").output().is_ok() {
+                let mut c = Command::new("parec");
+                c.args(["--rate=16000", "--channels=1", "--format=float32le", "--latency-msec=40"]);
+                if let Some(dev) = device_name.as_deref().filter(|s| !s.is_empty()) {
+                    c.args(["--device", dev]);
+                }
+                c
+            } else {
+                let mut c = Command::new("pw-record");
+                c.args(["--rate", "16000", "--channels", "1", "--format", "f32", "-"]);
+                if let Some(dev) = device_name.as_deref().filter(|s| !s.is_empty()) {
+                    c.args(["--target", dev]);
+                }
+                c
+            };
+
+            let Ok(mut child) = cmd
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+            else {
+                return;
+            };
+            *pid_slot.lock().expect("vu pid mutex") = Some(child.id());
+
+            if let Some(mut stdout) = child.stdout.take() {
+                let mut buf = [0u8; 2048];
+                while !stop.load(Ordering::Relaxed) {
+                    match stdout.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            let chunks = buf[..n].chunks_exact(4);
+                            let mut sum_sq = 0.0_f64;
+                            let mut count = 0usize;
+                            for c in chunks {
+                                let s = f32::from_le_bytes([c[0], c[1], c[2], c[3]]) as f64;
+                                if s.is_finite() {
+                                    sum_sq += s * s;
+                                    count += 1;
+                                }
+                            }
+                            if count > 0 {
+                                let rms = (sum_sq / count as f64).sqrt() as f32;
+                                let visual = (rms * 4.5).clamp(0.0, 1.0);
+                                lvl.store(visual.to_bits(), Ordering::Relaxed);
+                            }
+                        }
+                    }
+                }
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+        });
+
+        Self {
+            level_bits,
+            stop_flag,
+            child_pid,
+            _worker: Some(worker),
+        }
+    }
+
+    pub fn current_level(&self) -> f32 {
+        f32::from_bits(self.level_bits.load(Ordering::Relaxed)).clamp(0.0, 1.0)
+    }
+
+    pub fn stop(&self) {
+        self.stop_flag.store(true, Ordering::Relaxed);
+        if let Some(pid) = *self.child_pid.lock().expect("vu stop mutex") {
+            // SAFETY: terminating our own child process `parec`/`pw-record`.
+            unsafe {
+                libc::kill(pid as libc::pid_t, libc::SIGTERM);
+            }
+        }
+    }
+}
+
+impl Drop for LiveMicLevelMeter {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// Result of negotiating an XDG Desktop Portal ScreenCast session.
+#[derive(Debug)]
+pub struct ScreenCastGrant {
+    pub pipewire_fd: OwnedFd,
+    pub node_id: u32,
+    pub cursor_mode: CursorCaptureMode,
+}
+
+/// Negotiate `org.freedesktop.portal.ScreenCast` via `ashpd` (`CreateSession -> SelectSources -> Start -> OpenPipeWireRemote`).
+pub fn negotiate_screencast_portal(requested_cursor: CursorCaptureMode) -> Result<ScreenCastGrant> {
+    pollster::block_on(async move {
+        let proxy = Screencast::new().await?;
+        let session = proxy.create_session().await?;
+
+        let offered_modes = proxy.available_cursor_modes().await.unwrap_or_default();
+        let mut offered = Vec::new();
+        if offered_modes.contains(PortalCursorMode::Metadata) {
+            offered.push(CursorCaptureMode::Metadata);
+        }
+        if offered_modes.contains(PortalCursorMode::Embedded) {
+            offered.push(CursorCaptureMode::Embedded);
+        }
+        if offered_modes.contains(PortalCursorMode::Hidden) {
+            offered.push(CursorCaptureMode::Hidden);
+        }
+        let cursor_mode = requested_cursor.resolve(&offered);
+
+        let types: BitFlags<SourceType> = SourceType::Monitor | SourceType::Window;
+        proxy
+            .select_sources(
+                &session,
+                cursor_mode.to_portal(),
+                types,
+                false,
+                None,
+                PersistMode::DoNot,
+            )
+            .await?
+            .response()?;
+
+        let response = proxy
+            .start(&session, &WindowIdentifier::default())
+            .await?
+            .response()?;
+        let stream = response
+            .streams()
+            .first()
+            .context("ScreenCast portal returned no streams")?;
+        let node_id = stream.pipe_wire_node_id();
+        let pipewire_fd = proxy.open_pipe_wire_remote(&session).await?;
+        Ok(ScreenCastGrant {
+            pipewire_fd,
+            node_id,
+            cursor_mode,
+        })
+    })
+}
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ndjson_events_cursor_mode_and_t001_append_to_document() {
+        let raw_ready = r#"{"event":"ready","timestampMs":12,"pipewireVersion":"1.0.5","cursorMetadataSupported":true,"cursorMode":"metadata","backend":"pipewire"}"#;
+        let ev = parse_helper_event_line(raw_ready).unwrap();
+        match ev {
+            PipeWireHelperEvent::Ready {
+                backend,
+                cursor_metadata_supported,
+                ..
+            } => {
+                assert_eq!(backend, "pipewire");
+                assert!(cursor_metadata_supported);
+            }
+            other => panic!("unexpected event {other:?}"),
+        }
+
+        let raw_enc = r#"{"event":"encoder-selection","video":"vaapi","rejected":[]}"#;
+        let enc_ev = parse_helper_event_line(raw_enc).unwrap();
+        assert!(matches!(enc_ev, PipeWireHelperEvent::EncoderSelection { encoder, .. } if encoder == "vaapi"));
+
+        assert_eq!(
+            CursorCaptureMode::Metadata.resolve(&[CursorCaptureMode::Embedded]),
+            CursorCaptureMode::Embedded
+        );
+        assert_eq!(
+            CursorCaptureMode::Embedded.resolve(&[CursorCaptureMode::Metadata]),
+            CursorCaptureMode::Metadata
+        );
+
+        // Verify T-001: append_recording_to_document appends clip + auto-zooms after existing clips
+        let tmp_dir = std::env::temp_dir().join(format!("os_t001_{}", next_unique_id("r")));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let screen_path = tmp_dir.join("take2.mp4");
+        let _ = std::fs::write(&screen_path, b"dummy");
+        let sidecar_path = cursor_sidecar_path_for(&screen_path);
+        let sidecar_json = r#"{
+            "version": 2,
+            "provider": "pipewire",
+            "samples": [
+                {"timeMs": 3200, "cx": 0.4, "cy": 0.5, "visible": true, "interactionType": "click"},
+                {"timeMs": 3300, "cx": 0.4, "cy": 0.5, "visible": true, "interactionType": "mouseup"}
+            ],
+            "assets": []
+        }"#;
+        let _ = std::fs::write(&sidecar_path, sidecar_json);
+
+        let mut doc = create_empty_document("p1", "Existing", "2026-01-01T00:00:00Z");
+        doc.timeline.clips.push(AxcutClip {
+            id: "c_existing".into(),
+            asset_id: "a_existing".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(5.0),
+            timeline_start_sec: 0.0,
+            timeline_end_sec: 5.0,
+            word_refs: Vec::new(),
+            origin: RegionOrigin::System,
+            reason: "Take 1".into(),
+            crop_region: None,
+            rotation: None,
+            inserted_speech: None,
+        });
+
+        let rec = FinishedRecording {
+            screen_path,
+            webcam_path: None,
+            cursor_sidecar_path: Some(sidecar_path),
+            duration_sec: 8.0,
+            width: 1920,
+            height: 1080,
+            fps: 60.0,
+            source_label: "monitor".into(),
+            auto_zoom: true,
+        };
+        append_recording_to_document(&mut doc, &rec);
+        assert_eq!(doc.timeline.clips.len(), 2);
+        assert!((doc.timeline.clips[1].timeline_start_sec - 5.0).abs() < 1e-6);
+        assert!((doc.timeline.clips[1].timeline_end_sec - 13.0).abs() < 1e-6);
+        assert!(!doc.zoom_ranges.is_empty());
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+}

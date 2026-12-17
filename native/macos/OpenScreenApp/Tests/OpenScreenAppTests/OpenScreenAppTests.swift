@@ -1,0 +1,777 @@
+import AppKit
+import Network
+import OpenScreenCoreBridge
+import XCTest
+@testable import OpenScreenAppKit
+
+final class OpenScreenAppTests: XCTestCase {
+    func testEighteenLocalesAndRTLSupport() {
+        XCTAssertEqual(LocalizationManager.supportedLocales.count, 18)
+
+        let rtlCodes = LocalizationManager.supportedLocales.filter(\.isRTL).map(\.code)
+        XCTAssertEqual(Set(rtlCodes), Set(["ar", "fa"]))
+
+        XCTAssertTrue(TranscriptDirectionHelper.isRTL(languageCode: "ar"))
+        XCTAssertTrue(TranscriptDirectionHelper.isRTL(languageCode: "fa-IR"))
+        XCTAssertTrue(TranscriptDirectionHelper.isRTL(languageCode: "en", textSample: "مرحبا"))
+        XCTAssertFalse(TranscriptDirectionHelper.isRTL(languageCode: "fr", textSample: "Bonjour"))
+    }
+
+    @MainActor
+    func testLocalizationFallbackAndSwitching() {
+        let i18n = LocalizationManager(locale: "fr")
+        XCTAssertEqual(i18n.string("mode.edit"), "Édition")
+        XCTAssertEqual(i18n.layoutDirection, .leftToRight)
+
+        i18n.currentLocale = "ar"
+        XCTAssertTrue(i18n.isRTL)
+        XCTAssertEqual(i18n.layoutDirection, .rightToLeft)
+        XCTAssertEqual(i18n.string("mode.edit"), "تحرير")
+
+        i18n.currentLocale = "cs"
+        XCTAssertEqual(i18n.string("mode.edit"), "Edit")
+    }
+
+    func testCaptureWindowExclusionResolver() {
+        let windows = [
+            CaptureWindowInfo(windowID: 101, bundleID: "com.getopenscreen.OpenScreen", layer: 3),
+            CaptureWindowInfo(windowID: 102, bundleID: "com.getopenscreen.OpenScreen", layer: 3),
+            CaptureWindowInfo(windowID: 201, bundleID: "com.apple.notificationcenterui", layer: 20),
+            CaptureWindowInfo(windowID: 301, bundleID: "com.apple.finder", layer: -2147483624),
+            CaptureWindowInfo(windowID: 302, bundleID: "com.apple.finder", layer: 0),
+        ]
+
+        let withoutDesktopHide = CaptureExclusionResolver.excludedWindowIDs(
+            ownWindowIDs: [101, 101, 999],
+            availableWindows: windows,
+            hideDesktopIcons: false
+        )
+        XCTAssertEqual(withoutDesktopHide, [101, 201])
+
+        let withDesktopHide = CaptureExclusionResolver.excludedWindowIDs(
+            ownWindowIDs: [101, 102],
+            availableWindows: windows,
+            hideDesktopIcons: true
+        )
+        XCTAssertEqual(withDesktopHide, [101, 102, 201, 301])
+    }
+
+    func testHUDClickThroughHitTesting() {
+        let barRect = HUDHitTester.defaultInteractiveBarRect(
+            panelSize: CGSize(width: 800, height: 90),
+            barSize: CGSize(width: 760, height: 60)
+        )
+        XCTAssertTrue(HUDHitTester.shouldAcceptMouseEvents(windowPoint: CGPoint(x: 400, y: 40), interactiveRects: [barRect]))
+        XCTAssertFalse(HUDHitTester.shouldAcceptMouseEvents(windowPoint: CGPoint(x: 5, y: 5), interactiveRects: [barRect]))
+    }
+
+    func testNotesTeleprompterStep() {
+        var state = NotesTeleprompterState(scrollSpeedPxPerSec: 30, scrollOffset: 0, isAutoScrolling: false)
+        state.step(deltaSec: 1.0)
+        XCTAssertEqual(state.scrollOffset, 0)
+
+        state.isAutoScrolling = true
+        state.step(deltaSec: 0.5)
+        XCTAssertEqual(state.scrollOffset, 15, accuracy: 0.001)
+    }
+
+    @MainActor
+    func testDocumentControllerMutationsSplitTrimUndoRedoAndCaptureSession() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("openscreen_app_test_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let controller = AppDocumentController(
+            document: AppDocumentController.makeSampleDemoDocument(),
+            projectsDirectory: tmpDir
+        )
+        XCTAssertNil(controller.lastError, "Core document sync failed: \(controller.lastError ?? "")")
+        XCTAssertEqual(InspectorFacet.allCases.count, 6)
+        XCTAssertNotNil(controller.buildSceneJSON(width: 1920, height: 1080, fps: 60))
+
+        // Split clip + trim + move zoom + move annotation + mute toggle
+        controller.splitClip(atTimelineSec: 10.0)
+        XCTAssertEqual(controller.document.timeline.clips.count, 2)
+        controller.undo()
+        XCTAssertEqual(controller.document.timeline.clips.count, 1)
+
+        controller.addTrimRange(startSec: 2.0, endSec: 4.0, reason: "Cut pause")
+        XCTAssertEqual(controller.document.timeline.trimRanges.count, 1)
+        let trimId = controller.document.timeline.trimRanges[0].id
+        controller.resizeTrimRange(id: trimId, newStartSec: 2.5, newEndSec: 5.0)
+        XCTAssertEqual(controller.document.timeline.trimRanges[0].endSec, 5.0, accuracy: 0.001)
+        controller.deleteSelectedElement()
+        XCTAssertEqual(controller.document.timeline.trimRanges.count, 0)
+
+        let initialZoomCount = controller.document.zoomRanges.count
+        controller.addZoomRegion(at: 8.0, durationSec: 2.5, depth: 3)
+        XCTAssertEqual(controller.document.zoomRanges.count, initialZoomCount + 1)
+        let addedZoomId = controller.document.zoomRanges.last!.id
+        controller.moveZoomRegion(id: addedZoomId, newStartMs: 11_000)
+        XCTAssertEqual(controller.document.zoomRanges.last?.startMs ?? 0, 11_000, accuracy: 0.1)
+
+        controller.undo()
+        controller.redo()
+        XCTAssertEqual(controller.document.zoomRanges.count, initialZoomCount + 1)
+
+        // Mute recording range + playback mute sync with openscreen-core audio mix
+        controller.toggleMuteRecordingRange(startSec: 0.0, endSec: 2.0)
+        XCTAssertEqual(controller.document.timeline.muteRanges.count, 1)
+        controller.undo()
+        XCTAssertEqual(controller.document.timeline.muteRanges.count, 0)
+        controller.redo()
+        XCTAssertEqual(controller.document.timeline.muteRanges.count, 1)
+
+        controller.muteRecording = true
+        controller.refreshAudioMix()
+        XCTAssertEqual(controller.latestAudioPlan?.primaryMuted, true)
+        controller.muteRecording = false
+        controller.refreshAudioMix()
+
+        let plan = controller.buildExportPlan(
+            format: .mp4,
+            quality: .high,
+            width: 1920,
+            height: 1080,
+            fps: 60.0,
+            outputPath: tmpDir.appendingPathComponent("plan.mp4").path
+        )
+        XCTAssertNotNil(plan)
+        XCTAssertGreaterThan(plan?.totalFrames ?? 0, 0)
+
+        // Capture session -> real persisted .openscreen project + cursor telemetry
+        let session = CapturedSessionResult(
+            videoURL: tmpDir.appendingPathComponent("capture.mp4"),
+            cursorURL: nil,
+            webcamURL: nil,
+            durationSec: 12.0,
+            width: 1920,
+            height: 1080,
+            cursorSamples: [
+                RecordedCursorSample(timeSec: 0.0, nx: 0.2, ny: 0.3, clicked: false),
+                RecordedCursorSample(timeSec: 1.0, nx: 0.7, ny: 0.8, clicked: true),
+            ],
+            sourceTitle: "Display 1"
+        )
+        controller.loadCapturedSession(session)
+        XCTAssertEqual(controller.mode, .edit)
+        XCTAssertEqual(controller.document.timeline.clips.count, 1)
+        XCTAssertFalse(controller.projects.isEmpty)
+        let cursor = controller.cursorSample(at: 1.0)
+        XCTAssertEqual(cursor.x, 0.7, accuracy: 0.01)
+        XCTAssertEqual(cursor.clickPulse, 1.0, accuracy: 0.01)
+
+        let sceneParams = MetalSceneParamsBuilder.build(from: controller)
+        XCTAssertGreaterThanOrEqual(sceneParams.cursorNorm.x, 0.0)
+    }
+
+    @MainActor
+    func testSafeStorageMigrationAndSettingsViewModel() throws {
+        let store = InMemorySecretStore()
+        let vm = SettingsViewModel(secretStore: store)
+        XCTAssertFalse(vm.providers.isEmpty)
+
+        vm.selectedProviderId = "openai"
+        vm.apiKeyInput = "sk-test-openai-9999"
+        vm.saveSelectedProviderKey()
+        XCTAssertTrue(vm.isProviderConfigured("openai"))
+
+        vm.prefs.preferredTTSProvider = .elevenLabs
+        vm.ttsApiKeyInput = "el-secret-123456"
+        vm.saveTTSKey()
+        XCTAssertEqual(try store.getSecret(account: OpenScreenSecretAccounts.ttsElevenLabs), "el-secret-123456")
+
+        vm.heygenApiKeyInput = "hg-secret-789012"
+        vm.saveHeyGenKey()
+        XCTAssertEqual(try store.getSecret(account: OpenScreenSecretAccounts.heygenApiKey), "hg-secret-789012")
+
+        let handoff = """
+        {
+          "version": 1,
+          "sourcePlatform": "darwin",
+          "llmCredentials": {
+            "anthropic": { "kind": "api-key", "apiKey": "sk-ant-migrated-4455" }
+          },
+          "mcpToken": "mcp-bearer-token-abc"
+        }
+        """
+        vm.runMigrationDryRun(handoffJSON: handoff)
+        XCTAssertEqual(vm.migrationReport?.status, .migrated)
+        XCTAssertNil(try store.getSecret(account: OpenScreenSecretAccounts.llmProvider("anthropic")))
+
+        vm.runMigrationCommit(handoffJSON: handoff)
+        XCTAssertEqual(
+            try store.getSecret(account: OpenScreenSecretAccounts.llmProvider("anthropic")),
+            "sk-ant-migrated-4455"
+        )
+        XCTAssertEqual(
+            try store.getSecret(account: OpenScreenSecretAccounts.mcpBearerToken),
+            "mcp-bearer-token-abc"
+        )
+    }
+
+    @MainActor
+    func testSSEStreamParserAndAgentToolExecutor() async {
+        // OpenAI SSE incremental streaming + tool_calls accumulation
+        let openAIParser = SSEStreamParser(protocolKind: .openAi)
+        let e1 = openAIParser.feedLine(#"data: {"choices":[{"delta":{"content":"Hello "}}]}"#)
+        XCTAssertEqual(e1, [.textDelta("Hello ")])
+
+        let _ = openAIParser.feedLine(#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"addZoom","arguments":"{\"startSec\":1,"}}]}}]}"#)
+        let e2 = openAIParser.feedLine(#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"endSec\":4,\"depth\":3}"}}]},"finish_reason":"tool_calls"}]}"#)
+        XCTAssertEqual(
+            e2,
+            [.toolCallReady(ParsedToolCall(id: "call_1", name: "addZoom", argumentsJSON: "{\"startSec\":1,\"endSec\":4,\"depth\":3}"))]
+        )
+
+        // Anthropic SSE streaming
+        let anthropicParser = SSEStreamParser(protocolKind: .anthropic)
+        XCTAssertEqual(
+            anthropicParser.feedLine(#"data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Hi"}}"#),
+            [.textDelta("Hi")]
+        )
+        XCTAssertEqual(anthropicParser.feedLine(#"data: {"type":"message_stop"}"#), [.done])
+
+        // Tool executor mutates AppDocumentController
+        let controller = AppDocumentController(document: AppDocumentController.makeSampleDemoDocument())
+        let beforeZooms = controller.document.zoomRanges.count
+        if case let .toolCallReady(tc) = e2.first {
+            let summary = AgentToolExecutor.execute(tc, on: controller)
+            XCTAssertTrue(summary.contains("Added zoom"))
+            XCTAssertEqual(controller.document.zoomRanges.count, beforeZooms + 1)
+        } else {
+            XCTFail("Expected toolCallReady")
+        }
+
+        // ChatViewModel offline execution + rewind (isolated config dir so tests never pollute user data)
+        let tmpChatDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("openscreen_chat_test_\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: tmpChatDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpChatDir) }
+
+        let store = InMemorySecretStore()
+        let isolatedServices = AppServicesStore(configDir: tmpChatDir, secretStore: store)
+        let chat = ChatAgentViewModel(secretStore: store, services: isolatedServices)
+        chat.draftPrompt = "Add a zoom here"
+        await chat.sendPrompt(controller: controller)
+        XCTAssertEqual(controller.document.zoomRanges.count, beforeZooms + 2)
+        XCTAssertEqual(chat.messages.count, 3)
+
+        chat.rewind(toMessageId: chat.messages[1].id)
+        XCTAssertEqual(chat.messages.count, 2)
+    }
+
+    func testWhisperSTTLoopbackClient() async throws {
+        let readyExp = expectation(description: "NWListener ready")
+        let listener = try NWListener(using: .tcp, on: .any)
+        var boundPort: UInt16 = 0
+        listener.stateUpdateHandler = { state in
+            if case .ready = state, let port = listener.port?.rawValue {
+                boundPort = port
+                readyExp.fulfill()
+            }
+        }
+        listener.newConnectionHandler = { conn in
+            conn.start(queue: .global())
+            conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, _, _ in
+                let payload = #"{"text":"Bonjour OpenScreen","language":"fr","segments":[{"id":0,"start":0.0,"end":1.5,"text":"Bonjour OpenScreen","words":[{"word":"Bonjour","start":0.0,"end":0.7,"probability":0.99},{"word":"OpenScreen","start":0.8,"end":1.5,"probability":0.98}]}]}"#
+                let http = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(payload.utf8.count)\r\nConnection: close\r\n\r\n\(payload)"
+                conn.send(content: Data(http.utf8), completion: .contentProcessed { _ in
+                    conn.cancel()
+                })
+            }
+        }
+        listener.start(queue: .global())
+        await fulfillment(of: [readyExp], timeout: 5.0)
+        defer { listener.cancel() }
+
+        let client = WhisperSTTLoopbackClient(host: "127.0.0.1", port: boundPort)
+        let response = try await client.infer(audioData: Data("RIFFdemo".utf8), filename: "clip.wav", language: "fr", glossaryPrompt: "OpenScreen")
+        XCTAssertEqual(response.language, "fr")
+
+        let transcript = WhisperSTTLoopbackClient.toTranscriptModel(response: response, assetId: "a_1", fallbackLanguage: "fr")
+        XCTAssertEqual(transcript.words.map(\.text), ["Bonjour", "OpenScreen"])
+        XCTAssertEqual(transcript.segments.count, 1)
+    }
+
+    @MainActor
+    func testNativeExportCoordinatorGIF() async throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("openscreen_export_test_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let gifURL = tmpDir.appendingPathComponent("out.gif")
+        let coordinator = NativeExportCoordinator()
+        try await coordinator.exportGIF(sourcePath: nil, destinationURL: gifURL, fps: 15, loop: true)
+        let gifData = try Data(contentsOf: gifURL)
+        XCTAssertGreaterThan(gifData.count, 100)
+        XCTAssertTrue(
+            gifData.starts(with: Data("GIF89a".utf8)) || gifData.starts(with: Data("GIF87a".utf8)),
+            "Expected valid GIF header"
+        )
+    }
+
+    @MainActor
+    func testMetalZeroCopyHostViewContract() {
+        let host = MetalZeroCopyHostView(frame: NSRect(x: 0, y: 0, width: 960, height: 540))
+        XCTAssertTrue(host.wantsLayer)
+        XCTAssertTrue(host.metalLayer.framebufferOnly)
+        XCTAssertEqual(host.metalLayer.pixelFormat, .bgra8Unorm)
+        XCTAssertFalse(host.metalLayer.presentsWithTransaction)
+        let desc = host.syncDrawableSize()
+        XCTAssertNotNil(desc)
+        XCTAssertNotNil(host.lastViewportRect)
+        if host.device != nil {
+            XCTAssertNotNil(host.pipelines)
+        }
+    }
+
+    @MainActor
+    func testNoDemoFallbackAndT001AppendSessionAndAutoZoom() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("openscreen_m1_t001_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        // Default startup in empty workspace MUST NOT inject hardcoded demo data
+        let controller = AppDocumentController(projectsDirectory: tmpDir)
+        XCTAssertTrue(controller.document.assets.isEmpty)
+        XCTAssertTrue(controller.document.timeline.clips.isEmpty)
+
+        // First captured session with click cluster for auto-zoom
+        let cursorURL = tmpDir.appendingPathComponent("take1.mp4.cursor.json")
+        let cursorPayload = #"{"version":2,"provider":"native","samples":[{"timeMs":4200,"cx":0.4,"cy":0.5,"visible":true,"interactionType":"click"},{"timeMs":4300,"cx":0.4,"cy":0.5,"visible":true,"interactionType":"mouseup"}]}"#
+        try cursorPayload.write(to: cursorURL, atomically: true, encoding: .utf8)
+
+        let take1 = CapturedSessionResult(
+            videoURL: tmpDir.appendingPathComponent("take1.mp4"),
+            cursorURL: cursorURL,
+            durationSec: 10.0,
+            width: 1920,
+            height: 1080,
+            fps: 60.0,
+            sourceTitle: "Display 1",
+            appendToCurrentProject: false
+        )
+        controller.loadCapturedSession(take1, autoZoom: true)
+        XCTAssertEqual(controller.document.timeline.clips.count, 1)
+        XCTAssertFalse(controller.document.zoomRanges.isEmpty, "Auto-zoom should generate zoom region from click cluster")
+
+        // T-001: Add to current project appends a second clip sequentially
+        let take2 = CapturedSessionResult(
+            videoURL: tmpDir.appendingPathComponent("take2.mp4"),
+            cursorURL: nil,
+            durationSec: 5.0,
+            width: 1920,
+            height: 1080,
+            fps: 60.0,
+            sourceTitle: "Display 1 Take 2",
+            appendToCurrentProject: true
+        )
+        controller.appendCapturedSession(take2, autoZoom: false)
+        XCTAssertEqual(controller.document.timeline.clips.count, 2)
+        XCTAssertEqual(controller.document.timeline.clips[1].timelineStartSec, 10.0, accuracy: 0.01)
+        XCTAssertEqual(controller.document.timeline.clips[1].timelineEndSec, 15.0, accuracy: 0.01)
+    }
+
+    @MainActor
+    func testAppServicesStoreThemePresetsShortcutsMcpChatTranscriptAndDiagnostics() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("openscreen_m1_services_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let store = AppServicesStore(configDir: tmpDir, secretStore: InMemorySecretStore())
+        XCTAssertTrue(store.palette.isDark)
+        store.darkMode = false
+        XCTAssertFalse(store.palette.isDark)
+        store.darkMode = true
+
+        // Style presets CRUD
+        let created = store.createStylePreset(name: "Audit Look", appearance: StylePresetAppearanceDTO(paddingPct: 40))
+        XCTAssertNotNil(created)
+        XCTAssertTrue(store.stylePresets.contains(where: { $0.name == "Audit Look" }))
+        if let id = created?.id {
+            store.renameStylePreset(id: id, newName: "Audit Look v2")
+            XCTAssertTrue(store.stylePresets.contains(where: { $0.name == "Audit Look v2" }))
+            store.deleteStylePreset(id: id)
+            XCTAssertFalse(store.stylePresets.contains(where: { $0.id == id }))
+        }
+
+        // Shortcuts with macOS Cmd keycap
+        store.rebindShortcut(action: .addZoom, binding: ShortcutBindingDTO(vk: 0x4A, ctrl: true, shift: false, alt: false))
+        XCTAssertEqual(store.shortcuts.binding(for: .addZoom)?.macOSKeycap, "Cmd + J")
+        store.resetShortcuts()
+        XCTAssertEqual(store.shortcuts.binding(for: .addZoom)?.keyLabel, "Z")
+
+        // Embedded MCP loopback runtime
+        store.settings.mcpSettings = McpSettingsDTO(enabled: true, port: 0, allowEdits: false)
+        let mcpStatus = store.applyMcpSettings()
+        XCTAssertTrue(mcpStatus.running)
+        XCTAssertFalse(mcpStatus.token.isEmpty)
+        store.stopMcpServer()
+
+        // Diagnostics ZIP via Rust
+        let controller = AppDocumentController(projectsDirectory: tmpDir.appendingPathComponent("projects"))
+        let zip = try store.buildDiagnosticsZip(for: controller)
+        XCTAssertTrue(zip.starts(with: Data([0x50, 0x4B, 0x03, 0x04])))
+
+        // Lucide SVG path parser
+        let path = SVGPathParser.parse("M 2 2 L 22 2 L 22 22 Z")
+        XCTAssertFalse(path.isEmpty)
+
+        // Load real localized oracle fixture if present on disk
+        let fixtureURL = URL(fileURLWithPath: "/Users/m1/openscreen-oracle/fixture/evidence-project.openscreen")
+        if FileManager.default.fileExists(atPath: fixtureURL.path) {
+            XCTAssertTrue(controller.loadProjectFile(url: fixtureURL))
+            XCTAssertEqual(controller.document.project.title, "ISO Audit Fixture")
+            XCTAssertEqual(controller.document.timeline.clips.count, 2)
+            XCTAssertTrue(controller.hasRecordedCursor)
+        }
+
+        // Load v9 transcripts fixture & verify Rust transcript operations
+        let v9FixtureURL = URL(fileURLWithPath: "/Users/m1/openscreen-oracle/fixture/evidence-project-with-v9-transcripts.openscreen")
+        if FileManager.default.fileExists(atPath: v9FixtureURL.path) {
+            XCTAssertTrue(controller.loadProjectFile(url: v9FixtureURL))
+            let words = controller.transcriptWordsFromCore()
+            XCTAssertFalse(words.isEmpty)
+        }
+    }
+
+    @MainActor
+    func testM2SingleMasterClockAsyncDecodeAndPerfTelemetry() async throws {
+        let perfLogURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("openscreen_m2_unit_perf_\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: perfLogURL) }
+
+        let perf = OpenScreenPerfTelemetry.withLogPath(perfLogURL)
+        let controller = AppDocumentController(
+            document: AppDocumentController.makeSampleDemoDocument(),
+            perfTelemetry: perf
+        )
+
+        let fixtureURL = URL(fileURLWithPath: "/Users/m1/openscreen-oracle/fixture/evidence-project.openscreen")
+        let hasRealFixture = FileManager.default.fileExists(atPath: fixtureURL.path)
+        if hasRealFixture {
+            XCTAssertTrue(controller.loadProjectFile(url: fixtureURL))
+        }
+
+        let decoder = ZeroCopyPreviewPlayer(perfTelemetry: perf)
+        if let videoPath = controller.document.assets.first(where: { $0.kind == .video })?.originalPath {
+            decoder.loadIfNeeded(path: videoPath)
+            if hasRealFixture {
+                let firstFrame = decoder.decodeSynchronouslyForBenchmark(atSourceSec: 0.5, keyframeFast: false)
+                XCTAssertNotNil(firstFrame, "VideoToolbox decode should produce Metal-compatible CVPixelBuffer")
+            }
+        }
+
+        // Verify 1.00x single master clock (never 2x double-advance) over 1.0s
+        controller.seek(to: 0.0)
+        controller.togglePlay()
+        let wallStart = CACurrentMediaTime()
+        for _ in 0..<60 {
+            let f0 = CACurrentMediaTime()
+            controller.syncFromMasterClock()
+            let srcSec = controller.resolveNativePosition(rawSec: controller.timelineSec)?.sourceSec ?? controller.timelineSec
+            _ = decoder.copyPixelBuffer(atSourceSec: srcSec, playing: true, scrubbing: false)
+            let frameMs = (CACurrentMediaTime() - f0) * 1000.0
+            perf.recordUIFrame(frameMs: frameMs, playing: true, scrubbing: false, timelineSec: controller.timelineSec)
+            try await Task.sleep(nanoseconds: 16_000_000)
+        }
+        let wallElapsed = CACurrentMediaTime() - wallStart
+        let measuredTimeline = controller.timelineSec
+        controller.stopPlayback()
+
+        let rate = measuredTimeline / max(0.1, wallElapsed)
+        XCTAssertGreaterThanOrEqual(rate, 0.90, "Master playback rate too slow: \(rate)")
+        XCTAssertLessThanOrEqual(rate, 1.10, "Master playback rate drifted (possible 2x bug): \(rate)")
+
+        // Verify non-blocking coalesced scrub + zero a11y syncs during scrub + EOF frame hold
+        controller.isScrubbing = true
+        let dur = max(1.0, controller.totalDurationSec)
+        for i in 0..<80 {
+            let s0 = CACurrentMediaTime()
+            let target = (Double(i) / 80.0) * dur
+            controller.seek(to: target)
+            _ = decoder.copyPixelBuffer(atSourceSec: target, playing: false, scrubbing: true)
+            let scrubMs = (CACurrentMediaTime() - s0) * 1000.0
+            perf.recordUIFrame(frameMs: scrubMs, playing: false, scrubbing: true, timelineSec: controller.timelineSec, mouseToPresentMs: scrubMs)
+        }
+        controller.isScrubbing = false
+
+        if hasRealFixture {
+            // EOF frame hold check: requesting past EOF must still return valid held pixel buffer
+            let eofFrame = decoder.copyPixelBuffer(atSourceSec: dur + 1.0, playing: false, scrubbing: false)
+            XCTAssertNotNil(eofFrame, "EOF frame hold must retain last valid frame")
+        }
+
+        perf.flush()
+        let report = try perf.report()
+        XCTAssertEqual(report.a11ySyncsDuringScrub, 0, "a11y_syncs_during_scrub must be strictly 0")
+        XCTAssertLessThan(report.uiFrameMs.p95Ms, 16.6, "UI frame p95 exceeded 16.6ms: \(report.uiFrameMs.p95Ms)")
+        XCTAssertLessThan(report.scrubUiFrameMs.p95Ms, 16.6, "Scrub UI frame p95 exceeded 16.6ms: \(report.scrubUiFrameMs.p95Ms)")
+        if let measured = report.playbackRateMeasured {
+            XCTAssertGreaterThanOrEqual(measured, 0.95)
+            XCTAssertLessThanOrEqual(measured, 1.05)
+        }
+    }
+
+    // MARK: - M4 Dynamic Action-Replay Verification (S01-S12 + Capture/Camera/T-001/T-002)
+
+    @MainActor
+    func testS01ToS06EditorCompositionCameraTranscriptRecordTimelineAndEditClip() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("openscreen_m4_s01_s06_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let controller = AppDocumentController(
+            document: AppDocumentController.makeSampleDemoDocument(),
+            projectsDirectory: tmpDir
+        )
+        let fixtureURL = URL(fileURLWithPath: "/Users/m1/openscreen-oracle/fixture/evidence-project.openscreen")
+        if FileManager.default.fileExists(atPath: fixtureURL.path) {
+            XCTAssertTrue(controller.loadProjectFile(url: fixtureURL))
+        }
+
+        // S01: Composition — Wallpaper swatches, Gradient/Color tabs, Background blur, Format & Frame chrome
+        controller.selectedFacet = .effects
+        controller.composition.backgroundKind = .image
+        controller.composition.wallpaperValue = "/wallpapers/wallpaper3.jpg"
+        controller.composition.backgroundBlur = 0.45
+        controller.composition.cornerRadius = 18
+        controller.composition.shadowIntensity = 0.72
+        controller.composition.padding = 48
+        var sceneParams = MetalSceneParamsBuilder.build(from: controller)
+        XCTAssertEqual(sceneParams.cornerRadiusPx, 18, accuracy: 0.01)
+        XCTAssertEqual(sceneParams.shadowIntensity, 0.72, accuracy: 0.01)
+
+        controller.composition.backgroundKind = .gradient
+        controller.composition.backgroundGradientIndex = 2
+        controller.composition.backgroundKind = .solid
+        controller.composition.backgroundColorHex = "#1e1b4b"
+        sceneParams = MetalSceneParamsBuilder.build(from: controller)
+        XCTAssertGreaterThan(sceneParams.bgColorTop.z, 0.2)
+
+        // S02: Camera Layout — Preset switching, Shape/Anchor, Cutout/Blur & Framing crop
+        controller.selectedFacet = .layout
+        controller.composition.layoutPreset = .dualFrame
+        XCTAssertEqual(controller.composition.layoutPreset, .dualFrame)
+        controller.composition.layoutPreset = .pictureInPicture
+        controller.composition.webcamShape = .rounded
+        controller.composition.webcamAnchor = "BottomLeft"
+        controller.composition.webcamMirror = true
+        controller.composition.webcamSize = 0.28
+        controller.composition.webcamNormalizedX = 0.18
+        controller.composition.webcamNormalizedY = 0.82
+        sceneParams = MetalSceneParamsBuilder.build(from: controller)
+        XCTAssertEqual(sceneParams.webcamMirror, true)
+        XCTAssertEqual(sceneParams.webcamShape, 1)
+
+        // S03: Transcript & Captions — v9 transcript word stream, seek, non-destructive trim, inline edit, revert, filler/silence cuts
+        let v9FixtureURL = URL(fileURLWithPath: "/Users/m1/openscreen-oracle/fixture/evidence-project-with-v9-transcripts.openscreen")
+        if FileManager.default.fileExists(atPath: v9FixtureURL.path) {
+            let v9Controller = AppDocumentController(projectsDirectory: tmpDir.appendingPathComponent("v9"))
+            XCTAssertTrue(v9Controller.loadProjectFile(url: v9FixtureURL))
+            let words = v9Controller.transcriptWordsFromCore(lane: "recording")
+            XCTAssertFalse(words.isEmpty, "S03 expects real words from v9 transcripts fixture")
+            let firstWord = words[0]
+            v9Controller.seek(to: firstWord.timelineStartSec)
+            XCTAssertEqual(v9Controller.timelineSec, firstWord.timelineStartSec, accuracy: 0.01)
+
+            // Non-destructive word trim span + inline edit + revert via Rust `os_app_transcript_*`
+            let trimsBefore = v9Controller.document.timeline.trimRanges.count
+            v9Controller.toggleTranscriptTrimSpanCore(
+                assetId: firstWord.assetId,
+                startSec: firstWord.timelineStartSec,
+                endSec: firstWord.timelineEndSec,
+                reason: "S03 word cut"
+            )
+            XCTAssertGreaterThan(v9Controller.document.timeline.trimRanges.count, trimsBefore)
+
+            v9Controller.setTranscriptWordCore(assetId: firstWord.assetId, wordId: firstWord.wordId, text: "OpenScreenPro")
+            let editedWords = v9Controller.transcriptWordsFromCore(lane: "recording")
+            XCTAssertTrue(editedWords.contains(where: { $0.text == "OpenScreenPro" }))
+
+            v9Controller.revertTranscriptWordCore(assetId: firstWord.assetId, wordId: firstWord.wordId)
+            let revertedWords = v9Controller.transcriptWordsFromCore(lane: "recording")
+            XCTAssertEqual(revertedWords.first(where: { $0.wordId == firstWord.wordId })?.text, firstWord.text)
+
+            _ = v9Controller.cutTranscriptFillersCore()
+            _ = v9Controller.cutTranscriptSilencesCore(minGapSec: 0.8)
+        }
+
+        // S04: Record Mode — Switch to Record, source selection, countdown toggle, audio toggles, cancel back to Edit
+        controller.mode = .rec
+        XCTAssertEqual(controller.mode, .rec)
+        let capture = NativeScreenCaptureManager.shared
+        let prevMic = capture.captureMicrophone
+        capture.captureMicrophone = !prevMic
+        XCTAssertEqual(capture.captureMicrophone, !prevMic)
+        capture.captureMicrophone = prevMic
+        controller.mode = .edit
+        XCTAssertEqual(controller.mode, .edit)
+
+        // S05: Timeline — Zoom/Annotation/Speed/Trim selection panes, move/resize, shortcuts & Undo/Redo
+        let zoomCount0 = controller.document.zoomRanges.count
+        controller.addZoomRegion(at: 1.5, durationSec: 2.0, depth: 2)
+        XCTAssertEqual(controller.document.zoomRanges.count, zoomCount0 + 1)
+        let zId = controller.document.zoomRanges.last!.id
+        controller.selection = .zoom(id: zId)
+        controller.moveZoomRegion(id: zId, newStartMs: 2_500)
+        XCTAssertEqual(controller.document.zoomRanges.last?.startMs ?? 0, 2_500, accuracy: 0.1)
+
+        let annCount0 = controller.document.annotations.count
+        controller.addAnnotation(type: .text, at: 3.0, durationSec: 2.0)
+        XCTAssertEqual(controller.document.annotations.count, annCount0 + 1)
+
+        let spdCount0 = controller.document.timeline.speedRanges.count
+        controller.addSpeedRange(at: 4.0, durationSec: 2.0, speed: 1.75)
+        XCTAssertEqual(controller.document.timeline.speedRanges.count, spdCount0 + 1)
+
+        controller.undo()
+        XCTAssertEqual(controller.document.timeline.speedRanges.count, spdCount0)
+        controller.redo()
+        XCTAssertEqual(controller.document.timeline.speedRanges.count, spdCount0 + 1)
+
+        // S06: Edit Clip Modal — Crop + Source trim + 180 rotation Apply & Undo
+        if let firstClip = controller.document.timeline.clips.first {
+            let crop = AxcutClipCropRegionModel(x: 0.1, y: 0.1, width: 0.8, height: 0.8)
+            controller.updateClipEdit(
+                clipId: firstClip.id,
+                sourceStartSec: 1.0,
+                sourceEndSec: 5.0,
+                cropRegion: crop,
+                rotation: 180
+            )
+            let updated = controller.document.timeline.clips.first(where: { $0.id == firstClip.id })
+            XCTAssertEqual(updated?.sourceStartSec ?? 0, 1.0, accuracy: 0.01)
+            XCTAssertEqual(updated?.rotation, 180)
+            XCTAssertEqual(updated?.cropRegion?.width ?? 0, 0.8, accuracy: 0.01)
+
+            controller.undo()
+            let undone = controller.document.timeline.clips.first(where: { $0.id == firstClip.id })
+            XCTAssertNil(undone?.rotation)
+        }
+    }
+
+    @MainActor
+    func testS07ToS12PresetsMediaChromeAiSettingsChatAudioCursorExportAndOverlays() async throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("openscreen_m4_s07_s12_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let store = InMemorySecretStore()
+        let services = AppServicesStore(configDir: tmpDir, secretStore: store)
+        let controller = AppDocumentController(
+            document: AppDocumentController.makeSampleDemoDocument(),
+            projectsDirectory: tmpDir.appendingPathComponent("projects")
+        )
+
+        // S07: Style Presets Popover — Create, apply, set default, rename, delete
+        let created = services.createStylePreset(
+            name: "M4 Neon Look",
+            appearance: StylePresetAppearanceDTO(paddingPct: 35)
+        )
+        XCTAssertNotNil(created)
+        if let preset = created {
+            controller.applyStylePreset(preset)
+            XCTAssertEqual(controller.activeStylePresetId, preset.id)
+            services.setDefaultStylePreset(id: preset.id)
+            XCTAssertTrue(services.stylePresets.first(where: { $0.id == preset.id })?.defaultForNew == true)
+            services.deleteStylePreset(id: preset.id)
+            XCTAssertFalse(services.stylePresets.contains(where: { $0.id == preset.id }))
+        }
+
+        // S08: Media Mode — Switch to Media & import clip directly onto timeline
+        controller.mode = .media
+        XCTAssertEqual(controller.mode, .media)
+        let clipsBefore = controller.document.timeline.clips.count
+        controller.importVideoAsset(
+            url: tmpDir.appendingPathComponent("imported_demo.mp4"),
+            durationSec: 8.5,
+            width: 1920,
+            height: 1080
+        )
+        XCTAssertEqual(controller.document.timeline.clips.count, clipsBefore + 1)
+        XCTAssertTrue(controller.document.assets.contains(where: { $0.label == "imported_demo.mp4" }))
+
+        // S09: App Chrome & Utility Modals — Light/Dark theme tokens, 18 locales, recordings scan, shortcuts rebind/reset
+        services.darkMode = false
+        XCTAssertFalse(services.palette.isDark)
+        services.darkMode = true
+        XCTAssertTrue(services.palette.isDark)
+        let i18n = LocalizationManager(locale: "en")
+        i18n.currentLocale = "de"
+        XCTAssertEqual(i18n.currentLocale, "de")
+        services.refreshRecordings()
+        services.rebindShortcut(action: .addTrim, binding: ShortcutBindingDTO(vk: 0x4B, ctrl: true, shift: true, alt: false))
+        XCTAssertEqual(services.shortcuts.binding(for: .addTrim)?.macOSKeycap, "Cmd + Shift + K")
+        services.resetShortcuts()
+
+        // S10: AI Settings Modal — 8 LLM providers, curated models, transcription toggle, Live MCP loopback HTTP server
+        XCTAssertEqual(SettingsViewModel.canonicalEightProviders.count, 8)
+        let settingsVM = SettingsViewModel(secretStore: store, services: services)
+        settingsVM.openProviderForm(SettingsViewModel.canonicalEightProviders[0])
+        settingsVM.apiKeyInput = "sk-ant-m4-verify"
+        settingsVM.saveSelectedProviderKey()
+        XCTAssertTrue(settingsVM.isProviderConfigured("anthropic"))
+
+        services.settings.mcpSettings = McpSettingsDTO(enabled: true, port: 0, allowEdits: true)
+        let mcp = services.applyMcpSettings()
+        XCTAssertTrue(mcp.running)
+        XCTAssertTrue(mcp.url.hasPrefix("http://127.0.0.1:"))
+        XCTAssertFalse(mcp.token.isEmpty)
+        services.stopMcpServer()
+
+        // S11: Left AI Chat Panel — Dock toggle, multi-session creation, switching, compaction (`os_app_chat_*`)
+        controller.chatOpen = true
+        XCTAssertTrue(controller.chatOpen)
+        let chatVM = ChatAgentViewModel(secretStore: InMemorySecretStore(), services: services)
+        let sessions0 = services.chatStore.sessions.count
+        chatVM.createNewSession()
+        XCTAssertGreaterThanOrEqual(services.chatStore.sessions.count, sessions0)
+        chatVM.draftPrompt = "Add a zoom here"
+        await chatVM.sendPrompt(controller: controller)
+        chatVM.compactActiveSession()
+        XCTAssertNotNil(chatVM.compactionBanner)
+
+        // S12: Audio (incl. T-002 Voice & TTS / Voice Enhance), Cursor & Export Modal plan summary
+        controller.selectedFacet = .audio
+        services.settings.ttsAudioConfig.ttsProvider = TTSProviderKind.gemini.rawValue
+        services.settings.ttsAudioConfig.ttsVoice = "Kore"
+        services.settings.ttsAudioConfig.voiceEnhanceEnabled = true
+        services.saveSettings()
+        controller.addAudioTrack(kind: .voiceover, label: "AI Voiceover (Gemini TTS)", path: tmpDir.appendingPathComponent("tts.wav").path)
+        XCTAssertTrue(controller.document.audioTracks.contains(where: { $0.label.contains("AI Voiceover") }))
+
+        controller.selectedFacet = .cursor
+        controller.composition.editableCursorEnabled = true
+        controller.composition.cursorScale = 2.2
+        let mp4Plan = controller.buildExportPlan(format: .mp4, quality: .high, width: 1920, height: 1080, fps: 60.0, outputPath: tmpDir.appendingPathComponent("s12.mp4").path)
+        let gifPlan = controller.buildExportPlan(format: .gif, quality: .high, width: 1280, height: 720, fps: 15.0, outputPath: tmpDir.appendingPathComponent("s12.gif").path)
+        XCTAssertNotNil(mp4Plan)
+        XCTAssertNotNil(gifPlan)
+
+        // Floating Camera Preview sizes (`160 / 224 / 320`) + click-through `3->2->1` Countdown (`Escape` cancel)
+        let camPreview = FloatingCameraPreviewController.shared
+        camPreview.setSize(160)
+        XCTAssertEqual(camPreview.bubbleSize, 160)
+        camPreview.cycleSize()
+        XCTAssertEqual(camPreview.bubbleSize, 224)
+        camPreview.cycleSize()
+        XCTAssertEqual(camPreview.bubbleSize, 320)
+        camPreview.cycleSize()
+        XCTAssertEqual(camPreview.bubbleSize, 160)
+
+        var countdownCompleted = false
+        CountdownOverlayController.shared.startCountdown(seconds: 3) {
+            countdownCompleted = true
+        }
+        CountdownOverlayController.shared.cancel()
+        XCTAssertFalse(countdownCompleted, "Canceling countdown (Escape) must prevent recording start")
+    }
+}

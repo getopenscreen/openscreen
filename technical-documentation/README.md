@@ -31,6 +31,8 @@ who reads and writes the project document.
 | [mcp-server.md](architecture/mcp-server.md) | The local MCP server that offers the agent's tools to Claude Code, Codex and other MCP clients |
 | [native-bridge.md](architecture/native-bridge.md) | The renderer ↔ main-process contract every native capability goes through |
 | [decisions.md](architecture/decisions.md) | **The decision ledger** — what is settled, what was rejected and why |
+| [native-migration-adr.md](architecture/native-migration-adr.md) | Target native architecture (`openscreen-core`, zero-copy GPU surfaces, C-ABI, Windows D2D/DWrite invariants, pure-Rust eval, `safeStorage` migration) |
+| [native-convergence-status.md](architecture/native-convergence-status.md) | Native migration implementation matrix across core, Windows, macOS, Linux, and decommissioning gates |
 
 ## Engineering
 

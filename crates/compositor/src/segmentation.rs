@@ -93,6 +93,10 @@ impl Segmenter {
                 // paralléliser entre branches, et un pool de plus ne ferait que disputer les
                 // cœurs au compositeur.
                 .with_inter_threads(1)?
+                // Disable ONNX Runtime spin-wait pools so idle/between-frame worker threads
+                // yield immediately instead of starving FFmpeg decode & UI scrubbing.
+                .with_intra_op_spinning(false)?
+                .with_inter_op_spinning(false)?
                 .commit_from_file(model_path)
             })()
         }))
@@ -324,6 +328,14 @@ pub struct RateLimiter {
 impl RateLimiter {
     pub fn new(hz: u32) -> Self {
         Self { interval: Duration::from_secs_f64(1.0 / hz.max(1) as f64), last: None }
+    }
+
+    pub fn set_hz(&mut self, hz: u32) {
+        self.interval = Duration::from_secs_f64(1.0 / hz.max(1) as f64);
+    }
+
+    pub fn reset(&mut self) {
+        self.last = None;
     }
 
     /// `true` si assez de temps s'est écoulé depuis le dernier passage. Prend `now` en

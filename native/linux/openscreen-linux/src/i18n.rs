@@ -1,0 +1,260 @@
+//! 18-locale localization loader backed directly by `openscreen_app::theme::LocaleBundle`
+//! with GTK4 / Pango RTL & CJK layout helpers.
+
+use std::path::{Path, PathBuf};
+
+use gtk4::pango;
+use gtk4::prelude::*;
+pub use openscreen_app::theme::{is_rtl_locale, resolve_locale_bundle, LocaleBundle, SUPPORTED_LOCALES};
+
+pub const DEFAULT_LOCALE: &str = "en";
+
+pub fn locale_display_name(code: &str) -> &'static str {
+    match code {
+        "en" => "English",
+        "ar" => "العربية",
+        "cs" => "Čeština",
+        "de" => "Deutsch",
+        "es" => "Español",
+        "fa" => "فارسی",
+        "fr" => "Français",
+        "it" => "Italiano",
+        "ja-JP" => "日本語",
+        "ko-KR" => "한국어",
+        "nl" => "Nederlands",
+        "pl" => "Polski",
+        "pt-BR" => "Português (Brasil)",
+        "ru" => "Русский",
+        "tr" => "Türkçe",
+        "vi" => "Tiếng Việt",
+        "zh-CN" => "简体中文",
+        "zh-TW" => "繁體中文",
+        _ => "English",
+    }
+}
+
+pub fn locale_short_code(code: &str) -> &'static str {
+    match normalize_locale(code) {
+        "en" => "EN",
+        "ar" => "AR",
+        "cs" => "CS",
+        "de" => "DE",
+        "es" => "ES",
+        "fa" => "FA",
+        "fr" => "FR",
+        "it" => "IT",
+        "ja-JP" => "JA",
+        "ko-KR" => "KO",
+        "nl" => "NL",
+        "pl" => "PL",
+        "pt-BR" => "PT",
+        "ru" => "RU",
+        "tr" => "TR",
+        "vi" => "VI",
+        "zh-CN" => "ZH",
+        "zh-TW" => "TW",
+        _ => "EN",
+    }
+}
+
+pub fn normalize_locale(locale: &str) -> &'static str {
+    let trimmed = locale.trim();
+    if let Some(exact) = SUPPORTED_LOCALES
+        .iter()
+        .copied()
+        .find(|l| l.eq_ignore_ascii_case(trimmed))
+    {
+        return exact;
+    }
+    let base = trimmed.split(['-', '_']).next().unwrap_or("");
+    if base.eq_ignore_ascii_case("ja") {
+        return "ja-JP";
+    }
+    if base.eq_ignore_ascii_case("ko") {
+        return "ko-KR";
+    }
+    if base.eq_ignore_ascii_case("pt") {
+        return "pt-BR";
+    }
+    if base.eq_ignore_ascii_case("zh") {
+        return if trimmed.to_ascii_lowercase().contains("tw")
+            || trimmed.to_ascii_lowercase().contains("hant")
+        {
+            "zh-TW"
+        } else {
+            "zh-CN"
+        };
+    }
+    SUPPORTED_LOCALES
+        .iter()
+        .copied()
+        .find(|l| l.eq_ignore_ascii_case(base))
+        .unwrap_or(DEFAULT_LOCALE)
+}
+
+pub fn is_cjk_locale(locale: &str) -> bool {
+    let norm = normalize_locale(locale);
+    matches!(norm, "ja-JP" | "ko-KR" | "zh-CN" | "zh-TW")
+}
+
+/// Built-in English fallback labels when external `src/i18n/locales/` JSON files are not on disk.
+fn builtin_fallback(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "editor.topbar.modes.media" => "Media",
+        "editor.topbar.modes.edit" => "Edit",
+        "editor.topbar.modes.rec" => "Record",
+        "editor.topbar.saved" => "Saved",
+        "editor.topbar.unsaved" => "Unsaved",
+        "editor.topbar.export" => "Export",
+        "editor.topbar.toggleChatPanel" => "AI Chat",
+        "editor.chat.send" => "Send",
+        "editor.chat.compactContext" => "Compact",
+        "editor.chat.composerPlaceholder" => "Describe the edit you want.",
+        "editor.exportDialog.exportMp4" => "Export MP4",
+        "editor.exportDialog.exportGif" => "Export GIF",
+        "editor.providerSettings.title" => "AI settings",
+        "settings.effects.title" => "Composition",
+        "settings.layout.title" => "Camera layout",
+        "settings.audio.title" => "Audio",
+        "settings.cursor.title" => "Cursor",
+        "settings.transcript.title" => "Transcript",
+        "settings.captions.title" => "Captions",
+        "launch.record" => "Record",
+        "launch.openStudio" => "Open Studio",
+        "launch.hideBar" => "Hide bar",
+        _ => return None,
+    })
+}
+
+/// Runtime i18n catalog delegating directly to `openscreen_app::theme::LocaleBundle`.
+#[derive(Debug, Clone)]
+pub struct LocaleCatalog {
+    pub locale: String,
+    pub rtl: bool,
+    pub cjk: bool,
+    pub bundle: LocaleBundle,
+}
+
+impl LocaleCatalog {
+    pub fn load(locale: &str, locales_root: Option<&Path>) -> Self {
+        let norm = normalize_locale(locale).to_string();
+        let bundle = resolve_locale_bundle(locales_root, &norm);
+        Self {
+            rtl: is_rtl_locale(&norm),
+            cjk: is_cjk_locale(&norm),
+            locale: norm,
+            bundle,
+        }
+    }
+
+    pub fn discover_locales_dir() -> Option<PathBuf> {
+        let candidates = [
+            PathBuf::from("src/i18n/locales"),
+            PathBuf::from("../../../src/i18n/locales"),
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../src/i18n/locales"),
+        ];
+        candidates.into_iter().find(|p| p.is_dir())
+    }
+
+    pub fn load_default(locale: &str) -> Self {
+        let dir = Self::discover_locales_dir();
+        Self::load(locale, dir.as_deref())
+    }
+
+    pub fn t(&self, key: &str) -> String {
+        let fallback = builtin_fallback(key).unwrap_or(key);
+        self.bundle.get(key, fallback).to_string()
+    }
+
+    pub fn t_or<'a>(&'a self, key: &str, fallback: &'a str) -> String {
+        self.bundle.get(key, fallback).to_string()
+    }
+
+    pub fn t_with(&self, key: &str, vars: &[(&str, &str)]) -> String {
+        let mut s = self.t(key);
+        for &(name, val) in vars {
+            s = s.replace(&format!("{{{{{name}}}}}"), val);
+        }
+        s
+    }
+
+    pub fn pango_language(&self) -> pango::Language {
+        pango::Language::from_string(&self.locale)
+    }
+
+    pub fn pango_direction(&self) -> pango::Direction {
+        if self.rtl {
+            pango::Direction::Rtl
+        } else {
+            pango::Direction::Ltr
+        }
+    }
+
+    pub fn gtk_direction(&self) -> gtk4::TextDirection {
+        if self.rtl {
+            gtk4::TextDirection::Rtl
+        } else {
+            gtk4::TextDirection::Ltr
+        }
+    }
+}
+
+/// Configure a `gtk4::Widget` and its `pango::Context` for the active locale.
+pub fn configure_widget_pango_locale(widget: &impl IsA<gtk4::Widget>, catalog: &LocaleCatalog) {
+    widget.set_direction(catalog.gtk_direction());
+    let ctx = widget.pango_context();
+    ctx.set_base_dir(catalog.pango_direction());
+    ctx.set_language(Some(&catalog.pango_language()));
+}
+
+/// Configure a standalone `pango::Layout` for the active locale.
+pub fn configure_pango_layout_for_locale(layout: &pango::Layout, catalog: &LocaleCatalog) {
+    let ctx = layout.context();
+    ctx.set_base_dir(catalog.pango_direction());
+    ctx.set_language(Some(&catalog.pango_language()));
+    layout.set_auto_dir(true);
+    layout.set_alignment(if catalog.rtl {
+        pango::Alignment::Right
+    } else {
+        pango::Alignment::Left
+    });
+    layout.set_wrap(pango::WrapMode::WordChar);
+}
+
+/// Apply global GTK4 text direction (`LTR` / `RTL`) on the active display thread.
+pub fn apply_gtk_locale_direction(catalog: &LocaleCatalog) {
+    gtk4::Widget::set_default_direction(catalog.gtk_direction());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loads_all_18_locales_via_openscreen_app_and_detects_rtl_and_cjk() {
+        assert_eq!(SUPPORTED_LOCALES.len(), 18);
+        assert!(is_rtl_locale("ar"));
+        assert!(is_rtl_locale("fa"));
+        assert!(!is_rtl_locale("fr"));
+        assert!(is_cjk_locale("ja-JP"));
+        assert!(is_cjk_locale("ko-KR"));
+        assert!(is_cjk_locale("zh-CN"));
+        assert!(is_cjk_locale("zh-TW"));
+        assert_eq!(normalize_locale("ja"), "ja-JP");
+        assert_eq!(normalize_locale("zh_Hant"), "zh-TW");
+        assert_eq!(normalize_locale("unknown-xx"), "en");
+
+        let dir = LocaleCatalog::discover_locales_dir();
+        for &loc in SUPPORTED_LOCALES {
+            let cat = LocaleCatalog::load(loc, dir.as_deref());
+            assert_eq!(cat.locale, loc);
+            assert!(!cat.t("editor.topbar.export").is_empty());
+            assert!(!locale_display_name(loc).is_empty());
+            assert!(!locale_short_code(loc).is_empty());
+        }
+
+        let cat_en = LocaleCatalog::load("en", dir.as_deref());
+        let interpolated = cat_en.t_with("hello {{name}}", &[("name", "Linux")]);
+        assert_eq!(interpolated, "hello Linux");
+    }
+}

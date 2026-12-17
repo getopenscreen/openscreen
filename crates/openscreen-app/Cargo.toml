@@ -1,0 +1,17 @@
+[package]
+name = "openscreen-app"
+version = "0.1.0"
+edition.workspace = true
+license = "MIT"
+description = "Cross-platform application services, stores, tokens, icons, and C-ABI facade shared across native Windows, macOS, and Linux frontends"
+
+[lib]
+name = "openscreen_app"
+crate-type = ["rlib", "staticlib", "cdylib"]
+
+[dependencies]
+openscreen-core.workspace = true
+openscreen-mcp.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true

@@ -175,7 +175,7 @@ float quad_round_alpha(float2 local, float2 quad_px, float radius_px)
     }
     float2 halfsz = quad_px * 0.5;
     float d = sd_round_rect(local - halfsz, halfsz, radius_px);
-    return 1.0 - smoothstep(0.0, 1.5, d); // même feather ~1.5px que la queue
+    return 1.0 - smoothstep(-1.25, 0.0, d); // inward AA feather so circles never clip at quad edge
 }
 
 // Le slot d'un layout en bloc, qui rogne le plan incliné (mode 8, `r` = `color.w`, rayon de ses
@@ -189,7 +189,7 @@ float slot_alpha(float2 local, float2 quad_px, float r)
     }
     float2 halfsz = quad_px * 0.5;
     float2 p = local - halfsz;
-    return 1.0 - smoothstep(0.0, 1.5, sd_round_rect(p, halfsz, (p.y < 0.0) ? 0.0 : -r));
+    return 1.0 - smoothstep(-1.25, 0.0, sd_round_rect(p, halfsz, (p.y < 0.0) ? 0.0 : -r));
 }
 
 // Intersection de deux droites données par (normale, offset) : n·x = d. Cramer.
@@ -4337,7 +4337,7 @@ float4 ps_main(VSOut i) : SV_Target
             d = sd_screen_under_bar(p, halfsz, radius_px, mb.z);
         else
             d = sd_round_rect(p, halfsz, radius_px);
-        alpha *= 1.0 - smoothstep(0.0, 1.5, d); // ~1.5px feather (§7 fwidth-like)
+        alpha *= 1.0 - smoothstep(-1.25, 0.0, d); // inward AA feather: exact unclipped circle at 100%
     }
     return float4(rgb * alpha, alpha); // prémultiplié
 }

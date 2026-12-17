@@ -46,10 +46,30 @@ static int64_t nowMs() {
         .count());
 }
 
-static void writeJsonLine(const std::string& json) {
+static bool writeJsonLine(const std::string& json) {
     std::lock_guard<std::mutex> lock(g_stdoutMtx);
-    std::cout << json << '\n';
-    std::cout.flush();
+    // Write line + '\n' directly to stdout without std::endl overhead while
+    // keeping pipe delivery immediate (no CRT buffer loss when stopped).
+    static HANDLE hStdout = GetStdHandle(STD_OUTPUT_HANDLE);
+    std::string line;
+    line.reserve(json.size() + 1);
+    line.append(json);
+    line.push_back('\n');
+    if (hStdout && hStdout != INVALID_HANDLE_VALUE) {
+        DWORD written = 0;
+        if (!WriteFile(
+                hStdout,
+                line.data(),
+                static_cast<DWORD>(line.size()),
+                &written,
+                nullptr) ||
+            written != static_cast<DWORD>(line.size())) {
+            return false;
+        }
+        return true;
+    }
+    std::cout << line;
+    return !std::cout.fail();
 }
 
 static std::string jsonEscape(const std::string& s) {
@@ -317,6 +337,18 @@ static std::string buildAssetJson(
 // ─────────────────────────────────────────────────────────────────────────────
 static void runSamplingLoop(int intervalMs, HWND targetWindow, const CLSID& pngClsid) {
     HCURSOR lastCursor = nullptr;
+    const auto interval = std::chrono::milliseconds(intervalMs);
+    auto nextDeadline = std::chrono::steady_clock::now();
+
+    auto sleepUntilNextDeadline = [&]() {
+        nextDeadline += interval;
+        const auto now = std::chrono::steady_clock::now();
+        if (nextDeadline < now) {
+            // Avoid burst-spinning if the OS stalled the process.
+            nextDeadline = now;
+        }
+        std::this_thread::sleep_until(nextDeadline);
+    };
 
     while (!g_stop.load(std::memory_order_relaxed)) {
         const int downCount = g_leftDownCount.exchange(0, std::memory_order_relaxed);
@@ -329,8 +361,11 @@ static void runSamplingLoop(int intervalMs, HWND targetWindow, const CLSID& pngC
             std::snprintf(buf, sizeof(buf),
                 "{\"type\":\"error\",\"timestampMs\":%" PRId64 ",\"message\":\"GetCursorInfo failed\"}",
                 nowMs());
-            writeJsonLine(buf);
-            std::this_thread::sleep_for(std::chrono::milliseconds(intervalMs));
+            if (!writeJsonLine(buf)) {
+                PostThreadMessage(g_mainThreadId, WM_QUIT, 0, 0);
+                break;
+            }
+            sleepUntilNextDeadline();
             continue;
         }
 
@@ -397,15 +432,13 @@ static void runSamplingLoop(int intervalMs, HWND targetWindow, const CLSID& pngC
         out += ",\"asset\":";              out += assetJson.empty() ? "null" : assetJson;
         out += "}";
 
-        writeJsonLine(out);
-
         // Exit if stdout pipe is broken (parent process died)
-        if (std::cout.fail()) {
+        if (!writeJsonLine(out)) {
             PostThreadMessage(g_mainThreadId, WM_QUIT, 0, 0);
             break;
         }
 
-        std::this_thread::sleep_for(std::chrono::milliseconds(intervalMs));
+        sleepUntilNextDeadline();
     }
 }
 
@@ -427,13 +460,13 @@ int main(int argc, char* argv[]) {
     // (handlers.ts catches the failed start and drops the session), which is the
     // outcome we want -- no overlay beats an overlay in the wrong place.
     if (!enablePerMonitorV2DpiAwareness()) {
-        std::cerr << "ERROR: Could not enable per-monitor-v2 DPI awareness" << std::endl;
+        std::cerr << "ERROR: Could not enable per-monitor-v2 DPI awareness\n";
         return 1;
     }
     const HighResolutionTiming highResolutionTiming;
 
     if (argc < 2) {
-        std::cerr << "Usage: cursor-sampler <intervalMs> [windowHandle]" << std::endl;
+        std::cerr << "Usage: cursor-sampler <intervalMs> [windowHandle]\n";
         return 1;
     }
 
@@ -455,13 +488,13 @@ int main(int argc, char* argv[]) {
     Gdiplus::GdiplusStartupInput gdipInput{};
     ULONG_PTR gdipToken = 0;
     if (Gdiplus::GdiplusStartup(&gdipToken, &gdipInput, nullptr) != Gdiplus::Ok) {
-        std::cerr << "GDI+ init failed" << std::endl;
+        std::cerr << "GDI+ init failed\n";
         return 1;
     }
 
     CLSID pngClsid{};
     if (!getPngClsid(pngClsid)) {
-        std::cerr << "PNG encoder not found" << std::endl;
+        std::cerr << "PNG encoder not found\n";
         Gdiplus::GdiplusShutdown(gdipToken);
         return 1;
     }
@@ -469,7 +502,7 @@ int main(int argc, char* argv[]) {
     // Install global low-level mouse hook on this thread
     g_mouseHook = SetWindowsHookEx(WH_MOUSE_LL, LowLevelMouseProc, GetModuleHandle(nullptr), 0);
     if (!g_mouseHook) {
-        std::cerr << "SetWindowsHookEx failed" << std::endl;
+        std::cerr << "SetWindowsHookEx failed\n";
         Gdiplus::GdiplusShutdown(gdipToken);
         return 1;
     }

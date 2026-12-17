@@ -226,4 +226,28 @@ impl Gpu {
 
         Ok(Gpu { device, context, feature_level: got, backend })
     }
+
+    /// Wrap an existing `ID3D11Device` + `ID3D11DeviceContext` owned by a native host
+    /// (e.g. `openscreen-win` DirectComposition/Direct2D shell) so video decoding, shader
+    /// composition, and UI rendering share one zero-copy GPU device.
+    pub fn from_existing(
+        device: ID3D11Device,
+        context: ID3D11DeviceContext,
+        backend: Backend,
+    ) -> Result<Gpu> {
+        let mt: ID3D11Multithread = context.cast()?;
+        unsafe {
+            let _prev = mt.SetMultithreadProtected(true);
+            if !mt.GetMultithreadProtected().as_bool() {
+                bail!("SetMultithreadProtected(TRUE) n'a pas pris sur le device partagé");
+            }
+        }
+        let feature_level = unsafe { device.GetFeatureLevel() };
+        Ok(Gpu {
+            device,
+            context,
+            feature_level,
+            backend,
+        })
+    }
 }

@@ -34,6 +34,7 @@ use windows::Win32::Graphics::Direct3D::{
 };
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
+use windows::Win32::Graphics::Dxgi::DXGI_ERROR_WAS_STILL_DRAWING;
 
 /// Budget du cache de textures image (`img_cache`), en octets.
 ///
@@ -61,12 +62,15 @@ const IMG_CACHE_BUDGET_BYTES: u64 = 512 * 1024 * 1024;
 /// Cadence de l'inférence. Pas 60 : une silhouette ne bouge pas de façon perceptible en
 /// 16 ms, et c'est le seul levier mesuré qui divise le coût par deux sans toucher au modèle.
 const SEGMENTATION_HZ: u32 = 30;
+const SEGMENTATION_SCRUB_HZ: u32 = 10;
 
-/// Cible RGBA + staging CPU pour l'extraction de la frame webcam qui alimente le modèle.
+/// Cible RGBA + ping-pong staging CPU pour l'extraction non-bloquante de la frame webcam.
 struct SegCapture {
     rtv: ID3D11RenderTargetView,
     rt: ID3D11Texture2D,
-    staging: ID3D11Texture2D,
+    staging: [ID3D11Texture2D; 2],
+    in_flight: [bool; 2],
+    write_idx: usize,
     width: u32,
     height: u32,
 }
@@ -316,6 +320,12 @@ pub struct Compositor {
     seg_scratch: RefCell<Vec<u8>>,
     /// Le chargement du modèle a échoué : ne pas réessayer à chaque frame.
     seg_failed: RefCell<bool>,
+    /// Optional wakeup callback invoked by `SegmentationWorker` when a new mask arrives.
+    seg_mask_ready_cb: RefCell<Option<std::sync::Arc<dyn Fn() + Send + Sync>>>,
+    /// Active timeline scrubbing flag: throttles segmentation submissions & suppresses blocking readback.
+    seg_scrubbing: Cell<bool>,
+    /// True once `webcam_mask` reflects the latest submitted segmentation frame (no pending stale mask).
+    seg_mask_fresh: Cell<bool>,
     /// Staging NV12 du readback d'ENCODAGE (backend CPU) — même motif de cache par taille
     /// que `live_readback_staging`, mais en NV12 et non en RGBA : l'encodeur logiciel veut
     /// les plans Y/UV, pas des pixels RGBA. Voir `read_nv12_scaled`.
@@ -901,6 +911,9 @@ impl Compositor {
             seg_rate: RefCell::new(crate::segmentation::RateLimiter::new(SEGMENTATION_HZ)),
             seg_scratch: RefCell::new(Vec::new()),
             seg_failed: RefCell::new(false),
+            seg_mask_ready_cb: RefCell::new(None),
+            seg_scrubbing: Cell::new(false),
+            seg_mask_fresh: Cell::new(false),
             nv12_readback_staging: RefCell::new(None),
             dof_pyramid: RefCell::new(None),
             footage_copy: RefCell::new(None),
@@ -961,7 +974,18 @@ impl Compositor {
     /// Installe (ou retire) la scène de l'app. Présente → `compose_frame` prend ses placements
     /// depuis le layout preset au lieu du planning fixture.
     pub fn set_scene(&self, s: Option<Scene>) {
+        let wants_seg = s
+            .as_ref()
+            .and_then(|sc| sc.webcam_effect.as_ref())
+            .is_some_and(|e| e.shader_code() > 0.0);
         *self.scene.borrow_mut() = s;
+        if !wants_seg
+            && (self.seg_worker.borrow().is_some()
+                || self.seg_sync.borrow().is_some()
+                || self.webcam_mask.borrow().is_some())
+        {
+            self.disable_segmentation();
+        }
         // Les effets nouveaux partent compiler tout de suite, hors du thread de rendu : à la
         // première frame qui les montre, ils sont en général déjà prêts. Après la pose de la
         // scène : l'éviction épargne ce qu'elle montre.
@@ -2030,6 +2054,73 @@ impl Compositor {
     /// frame entière que la preview lit déjà à chaque image ; sur le chemin export, qui lui
     /// est GPU-résident de bout en bout, c'est en revanche un point de synchronisation neuf
     /// et c'est là qu'il faudra le mesurer.
+    unsafe fn ensure_seg_capture(&self, width: u32, height: u32) -> Result<()> {
+        let mut slot = self.seg_capture.borrow_mut();
+        if !matches!(slot.as_ref(), Some(c) if c.width == width && c.height == height) {
+            let td = D3D11_TEXTURE2D_DESC {
+                Width: width,
+                Height: height,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+                CPUAccessFlags: 0,
+                MiscFlags: 0,
+            };
+            let mut rt: Option<ID3D11Texture2D> = None;
+            self.dev.CreateTexture2D(&td, None, Some(&mut rt))?;
+            let rt = rt.unwrap();
+            let mut rtv: Option<ID3D11RenderTargetView> = None;
+            self.dev.CreateRenderTargetView(&rt, None, Some(&mut rtv))?;
+
+            let sd = D3D11_TEXTURE2D_DESC {
+                Usage: D3D11_USAGE_STAGING,
+                BindFlags: 0,
+                CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                ..td
+            };
+            let mut staging0: Option<ID3D11Texture2D> = None;
+            let mut staging1: Option<ID3D11Texture2D> = None;
+            self.dev.CreateTexture2D(&sd, None, Some(&mut staging0))?;
+            self.dev.CreateTexture2D(&sd, None, Some(&mut staging1))?;
+
+            *slot = Some(SegCapture {
+                rtv: rtv.unwrap(),
+                rt,
+                staging: [staging0.unwrap(), staging1.unwrap()],
+                in_flight: [false, false],
+                write_idx: 0,
+                width,
+                height,
+            });
+        }
+        Ok(())
+    }
+
+    unsafe fn copy_mapped_rgba_to_rgb(
+        mapped: &D3D11_MAPPED_SUBRESOURCE,
+        width: u32,
+        height: u32,
+        out: &mut Vec<u8>,
+    ) {
+        let w = width as usize;
+        let h = height as usize;
+        out.clear();
+        out.reserve(w * h * 3);
+        let pitch = mapped.RowPitch as usize;
+        let base = mapped.pData as *const u8;
+        for row in 0..h {
+            let line = std::slice::from_raw_parts(base.add(row * pitch), w * 4);
+            for px in line.chunks_exact(4) {
+                out.push(px[0]);
+                out.push(px[1]);
+                out.push(px[2]);
+            }
+        }
+    }
+
     pub unsafe fn capture_webcam_rgb(
         &self,
         wy: &ID3D11ShaderResourceView,
@@ -2042,45 +2133,7 @@ impl Compositor {
         if width == 0 || height == 0 {
             bail!("capture webcam de dimensions nulles ({width}x{height})");
         }
-        {
-            let mut slot = self.seg_capture.borrow_mut();
-            if !matches!(slot.as_ref(), Some(c) if c.width == width && c.height == height) {
-                let td = D3D11_TEXTURE2D_DESC {
-                    Width: width,
-                    Height: height,
-                    MipLevels: 1,
-                    ArraySize: 1,
-                    Format: DXGI_FORMAT_R8G8B8A8_UNORM,
-                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-                    Usage: D3D11_USAGE_DEFAULT,
-                    BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
-                    CPUAccessFlags: 0,
-                    MiscFlags: 0,
-                };
-                let mut rt: Option<ID3D11Texture2D> = None;
-                self.dev.CreateTexture2D(&td, None, Some(&mut rt))?;
-                let rt = rt.unwrap();
-                let mut rtv: Option<ID3D11RenderTargetView> = None;
-                self.dev.CreateRenderTargetView(&rt, None, Some(&mut rtv))?;
-
-                let sd = D3D11_TEXTURE2D_DESC {
-                    Usage: D3D11_USAGE_STAGING,
-                    BindFlags: 0,
-                    CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-                    ..td
-                };
-                let mut staging: Option<ID3D11Texture2D> = None;
-                self.dev.CreateTexture2D(&sd, None, Some(&mut staging))?;
-
-                *slot = Some(SegCapture {
-                    rtv: rtv.unwrap(),
-                    rt,
-                    staging: staging.unwrap(),
-                    width,
-                    height,
-                });
-            }
-        }
+        self.ensure_seg_capture(width, height)?;
 
         let cap = self.seg_capture.borrow();
         let cap = cap.as_ref().expect("created just above");
@@ -2109,23 +2162,101 @@ impl Compositor {
             wuv,
         );
 
-        self.ctx.CopyResource(&cap.staging, &cap.rt);
+        self.ctx.CopyResource(&cap.staging[0], &cap.rt);
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-        self.ctx.Map(&cap.staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
-        out.clear();
-        out.reserve((width * height * 3) as usize);
-        for row in 0..height as usize {
-            let line = (mapped.pData as *const u8).add(row * mapped.RowPitch as usize);
-            for col in 0..width as usize {
-                let px = line.add(col * 4);
-                // RGBA -> RGB : le modèle n'a pas de canal alpha en entrée.
-                out.push(*px);
-                out.push(*px.add(1));
-                out.push(*px.add(2));
+        self.ctx.Map(&cap.staging[0], 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+        Self::copy_mapped_rgba_to_rgb(&mapped, width, height, out);
+        self.ctx.Unmap(&cap.staging[0], 0);
+        Ok(())
+    }
+
+    /// Ping-pong non-blocking webcam RGB capture for live preview: harvests the previous staging
+    /// slot with `D3D11_MAP_FLAG_DO_NOT_WAIT` (zero GPU pipeline stall!) and kicks the next
+    /// `CopyResource` asynchronously. When `blocking_first` is true (first paused click with no
+    /// mask yet), performs a single immediate readback so inference starts right away.
+    unsafe fn capture_webcam_rgb_nonblocking(
+        &self,
+        wy: &ID3D11ShaderResourceView,
+        wuv: &ID3D11ShaderResourceView,
+        src: [f32; 4],
+        width: u32,
+        height: u32,
+        blocking_first: bool,
+        out: &mut Vec<u8>,
+    ) -> Result<bool> {
+        if blocking_first {
+            self.capture_webcam_rgb(wy, wuv, src, width, height, out)?;
+            return Ok(true);
+        }
+        if width == 0 || height == 0 {
+            bail!("capture webcam de dimensions nulles ({width}x{height})");
+        }
+        self.ensure_seg_capture(width, height)?;
+
+        let mut cap_guard = self.seg_capture.borrow_mut();
+        let cap = cap_guard.as_mut().expect("created just above");
+
+        // 1. Harvest previous in-flight staging slot without ever blocking the GPU queue.
+        let read_idx = 1 - cap.write_idx;
+        let mut got_frame = false;
+        if cap.in_flight[read_idx] {
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            match self.ctx.Map(
+                &cap.staging[read_idx],
+                0,
+                D3D11_MAP_READ,
+                D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32,
+                Some(&mut mapped),
+            ) {
+                Ok(()) => {
+                    Self::copy_mapped_rgba_to_rgb(&mapped, width, height, out);
+                    self.ctx.Unmap(&cap.staging[read_idx], 0);
+                    cap.in_flight[read_idx] = false;
+                    got_frame = true;
+                }
+                Err(err) if err.code() == DXGI_ERROR_WAS_STILL_DRAWING => {
+                    // GPU still finishing previous copy — never stall the compose thread!
+                }
+                Err(_) => {
+                    cap.in_flight[read_idx] = false;
+                }
             }
         }
-        self.ctx.Unmap(&cap.staging, 0);
-        Ok(())
+
+        // 2. Kick the next asynchronous CopyResource into `write_idx` if idle.
+        let wi = cap.write_idx;
+        if !cap.in_flight[wi] {
+            let rtv = cap.rtv.clone();
+            let rt = cap.rt.clone();
+            let dst_staging = cap.staging[wi].clone();
+            cap.in_flight[wi] = true;
+            cap.write_idx = 1 - wi;
+            drop(cap_guard);
+
+            self.bind_compose_state();
+            self.ctx.OMSetBlendState(&self.blend_none, None, 0xffffffff);
+            self.ctx.OMSetRenderTargets(Some(&[Some(rtv)]), None);
+            let vp = D3D11_VIEWPORT {
+                TopLeftX: 0.0, TopLeftY: 0.0,
+                Width: width as f32, Height: height as f32, MinDepth: 0.0, MaxDepth: 1.0,
+            };
+            self.ctx.RSSetViewports(Some(&[vp]));
+            self.draw_video(
+                &LayerCB {
+                    dst: [0.0, 0.0, 1.0, 1.0],
+                    src,
+                    quad_px: [width as f32, height as f32],
+                    mode: 0.0,
+                    color: [0.0, 0.0, 0.0, 1.0],
+                    mb: [1.0, 1.0, 1.0, 0.0],
+                    ..Default::default()
+                },
+                wy,
+                wuv,
+            );
+            self.ctx.CopyResource(&dst_staging, &rt);
+        }
+        Ok(got_frame)
     }
 
     /// Publie le masque de segmentation du sujet webcam (R8, `width`x`height`, 0 = fond).
@@ -2208,6 +2339,12 @@ impl Compositor {
             }
         };
         if !wants_effect {
+            if self.seg_worker.borrow().is_some()
+                || self.seg_sync.borrow().is_some()
+                || self.webcam_mask.borrow().is_some()
+            {
+                self.disable_segmentation();
+            }
             return Ok(());
         }
 
@@ -2223,13 +2360,6 @@ impl Compositor {
                 *self.seg_failed.borrow_mut() = true;
                 return Ok(());
             }
-            // En preview on rend cette frame sans masque : le worker vient de démarrer et
-            // l'effet apparaîtra dans quelques millisecondes, ce que personne ne voit. À
-            // l'export cette frame part dans le fichier — on enchaîne donc sur la capture et
-            // l'inférence plutôt que de la laisser sortir non détourée.
-            if !self.seg_deterministic.get() {
-                return Ok(());
-            }
         }
 
         if let Some(mask) = self.seg_inbox.lock().unwrap().take() {
@@ -2238,6 +2368,7 @@ impl Compositor {
                 crate::segmentation::MODEL_WIDTH,
                 crate::segmentation::MODEL_HEIGHT,
             )?;
+            self.seg_mask_fresh.set(true);
         }
 
         // La cadence horloge est le bon réglage en preview et le mauvais à l'export, où les
@@ -2249,18 +2380,18 @@ impl Compositor {
             return Ok(());
         }
         let mut scratch = self.seg_scratch.borrow_mut();
-        // La frame ENTIÈRE, pas le sous-rect dessiné : un crop utilisateur serré amputerait
-        // le sujet en entrée du modèle, et le masque serait faux là où il compte le plus.
-        // Le shader ramène ses coordonnées dans cet espace via `fx.xy`.
-        self.capture_webcam_rgb(
-            wy,
-            wuv,
-            [0.0, 0.0, valid[0], valid[1]],
-            crate::segmentation::MODEL_WIDTH,
-            crate::segmentation::MODEL_HEIGHT,
-            &mut scratch,
-        )?;
         if self.seg_deterministic.get() {
+            // La frame ENTIÈRE, pas le sous-rect dessiné : un crop utilisateur serré amputerait
+            // le sujet en entrée du modèle, et le masque serait faux là où il compte le plus.
+            // Le shader ramène ses coordonnées dans cet espace via `fx.xy`.
+            self.capture_webcam_rgb(
+                wy,
+                wuv,
+                [0.0, 0.0, valid[0], valid[1]],
+                crate::segmentation::MODEL_WIDTH,
+                crate::segmentation::MODEL_HEIGHT,
+                &mut scratch,
+            )?;
             // Synchrone : le masque doit exister avant que cette frame ne soit composée, sinon
             // on retombe sur le défaut qu'on corrige. Une inférence ratée laisse le masque
             // précédent, comme le fait le worker.
@@ -2275,12 +2406,28 @@ impl Compositor {
                             crate::segmentation::MODEL_WIDTH,
                             crate::segmentation::MODEL_HEIGHT,
                         )?;
+                        self.seg_mask_fresh.set(true);
                     }
                     Err(e) => eprintln!("[segmentation] frame skipped: {e}"),
                 }
             }
         } else if let Some(w) = self.seg_worker.borrow().as_ref() {
-            w.submit(&scratch);
+            // Non-blocking ping-pong capture in live preview (never stalls GPU queue during scrub!).
+            // Only the very first paused enable (no mask yet, not scrubbing) reads immediately so
+            // the first mask lands in ~10 ms without needing a second UI frame.
+            let blocking_first = self.webcam_mask.borrow().is_none() && !self.seg_scrubbing.get();
+            if self.capture_webcam_rgb_nonblocking(
+                wy,
+                wuv,
+                [0.0, 0.0, valid[0], valid[1]],
+                crate::segmentation::MODEL_WIDTH,
+                crate::segmentation::MODEL_HEIGHT,
+                blocking_first,
+                &mut scratch,
+            )? {
+                self.seg_mask_fresh.set(false);
+                w.submit(&scratch);
+            }
         }
         Ok(())
     }
@@ -2304,13 +2451,63 @@ impl Compositor {
             return Ok(());
         }
         let inbox = std::sync::Arc::clone(&self.seg_inbox);
+        let on_ready = self.seg_mask_ready_cb.borrow().clone();
         let worker = crate::segmentation::SegmentationWorker::spawn(segmenter, move |mask, _, _| {
             // Écrase le masque précédent s'il n'a pas encore été téléversé : c'est le plus
             // récent qui vaut, jamais une file.
             *inbox.lock().unwrap() = Some(mask.to_vec());
+            if let Some(ref cb) = on_ready {
+                cb();
+            }
         });
         *self.seg_worker.borrow_mut() = Some(worker);
         Ok(())
+    }
+
+    /// Tear down the ONNX segmentation worker, session, capture buffers, and GPU mask cleanly
+    /// when returning `webcam_effect` to `None` (zero lingering threads or stale mask).
+    pub fn disable_segmentation(&self) {
+        *self.seg_worker.borrow_mut() = None;
+        *self.seg_sync.borrow_mut() = None;
+        *self.seg_capture.borrow_mut() = None;
+        *self.seg_inbox.lock().unwrap() = None;
+        *self.webcam_mask.borrow_mut() = None;
+        self.seg_rate.borrow_mut().reset();
+        *self.seg_failed.borrow_mut() = false;
+        self.seg_mask_fresh.set(false);
+    }
+
+    pub fn set_segmentation_mask_ready_callback(
+        &self,
+        cb: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+    ) {
+        *self.seg_mask_ready_cb.borrow_mut() = cb;
+    }
+
+    pub fn set_segmentation_scrubbing(&self, scrubbing: bool) {
+        let prev = self.seg_scrubbing.replace(scrubbing);
+        let mut rate = self.seg_rate.borrow_mut();
+        rate.set_hz(if scrubbing {
+            SEGMENTATION_SCRUB_HZ
+        } else {
+            SEGMENTATION_HZ
+        });
+        if prev && !scrubbing {
+            // Scrub settled -> allow immediate crisp mask capture on refine pass!
+            rate.reset();
+        }
+    }
+
+    pub fn has_segmentation_worker(&self) -> bool {
+        self.seg_worker.borrow().is_some() || self.seg_sync.borrow().is_some()
+    }
+
+    pub fn has_webcam_mask(&self) -> bool {
+        self.webcam_mask.borrow().is_some()
+    }
+
+    pub fn segmentation_mask_fresh(&self) -> bool {
+        self.seg_mask_fresh.get()
     }
 
     /// Bascule la segmentation en mode reproductible, pour l'export.
@@ -3222,11 +3419,14 @@ impl Compositor {
                 None => (0.0, 0.0),
             };
 
-            if let Some(m) = mask.as_ref() {
-                // `draw_video` ne lie que les slots 0-1, donc le masque posé ici tient pour
-                // l'appel qui suit. Il est délié juste après pour ne pas fuir sur les calques
-                // d'annotation, qui utilisent eux aussi le slot 2 et au-delà.
-                self.ctx.PSSetShaderResources(3, Some(&[Some(m.srv.clone())]));
+            let bind_mask = effect.is_some() && mask.is_some();
+            if bind_mask {
+                if let Some(m) = mask.as_ref() {
+                    // `draw_video` ne lie que les slots 0-1, donc le masque posé ici tient pour
+                    // l'appel qui suit. Il est délié juste après pour ne pas fuir sur les calques
+                    // d'annotation, qui utilisent eux aussi le slot 2 et au-delà.
+                    self.ctx.PSSetShaderResources(3, Some(&[Some(m.srv.clone())]));
+                }
             }
             self.draw_video(
                 &LayerCB {
@@ -3247,7 +3447,7 @@ impl Compositor {
                 &wy,
                 &wuv,
             );
-            if mask.is_some() {
+            if bind_mask {
                 self.ctx.PSSetShaderResources(3, Some(&[None]));
             }
         }

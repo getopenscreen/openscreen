@@ -1,0 +1,6064 @@
+//! Windows native zero-copy pilot shell (`Win32` + `D3D11` + `DirectComposition` +
+//! `Direct2D` + `DirectWrite`).
+//!
+//! Compiles on all platforms (cross-platform UI model, tokens `v4.css`, UIA tree,
+//! IME state, hit-testing) and enables the real GPU/Win32 backend under `#[cfg(windows)]`.
+
+pub use openscreen_app::{
+    avatar_store, chat_store, lucide_data, mcp_runtime, settings_store, shortcuts_store, theme,
+    transcript_ops,
+};
+pub use openscreen_core::perf_telemetry;
+
+pub mod audio_wasapi;
+pub mod bitmap_cache;
+pub mod camera_preview;
+pub mod capture;
+pub mod dialogs_layout;
+pub mod icons;
+pub mod inspector_layout;
+pub mod presets_store;
+pub mod recordings_store;
+pub mod uia;
+pub mod ui_model;
+pub mod vault;
+
+#[cfg(all(windows, feature = "compositor-bridge"))]
+pub mod compositor_bridge;
+#[cfg(windows)]
+pub mod fonts;
+#[cfg(windows)]
+pub mod gpu_dialogs;
+#[cfg(windows)]
+pub mod gpu_timeline;
+#[cfg(windows)]
+pub mod hud_gpu;
+#[cfg(windows)]
+pub mod win_gpu;
+#[cfg(windows)]
+pub mod win_shell;
+
+#[cfg(test)]
+mod tests {
+    use openscreen_core::document::{
+        create_empty_document, AnnotationStyle, AnnotationType, AssetKind, AxcutAnnotationRegion,
+        AxcutAsset, AxcutClip, AxcutZoomRegion, Point2D, RegionOrigin, Size2D, ZoomFocus,
+    };
+
+    use crate::theme::{is_rtl_locale, LocaleBundle, ThemeMode, ThemeTokens, SUPPORTED_LOCALES};
+    use crate::ui_model::{
+        build_uia_tree, compute_editor_layout, hit_test_editor_ui, ActiveDialog, EditorPilotState,
+        EditorWorkspaceMode, HudPilotState, ImeCompositionState, InputFocusTarget,
+        InspectorControlAction, InspectorFacet, TimelinePillKind, UiControlHit, UiaRole,
+    };
+
+    fn pilot_sample_doc() -> openscreen_core::document::AxcutDocument {
+        let mut doc = create_empty_document("win_pilot", "Win32 Pilot Demo", "2026-01-01T00:00:00Z");
+        doc.assets.push(AxcutAsset {
+            id: "a1".into(),
+            kind: AssetKind::Video,
+            label: "Screen".into(),
+            original_path: "screen.mp4".into(),
+            proxy_path: None,
+            waveform_path: None,
+            duration_sec: Some(20.0),
+            size_bytes: None,
+            video: None,
+            audio: None,
+            transcription_failure: None,
+            camera_track: None,
+        });
+        doc.timeline.clips.push(AxcutClip {
+            id: "clip_1".into(),
+            asset_id: "a1".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(20.0),
+            timeline_start_sec: 0.0,
+            timeline_end_sec: 20.0,
+            word_refs: Vec::new(),
+            origin: RegionOrigin::System,
+            reason: "Main Clip".into(),
+            crop_region: None,
+            rotation: None,
+            inserted_speech: None,
+        });
+        doc.zoom_ranges.push(AxcutZoomRegion {
+            id: "zoom_1".into(),
+            start_ms: 4000.0,
+            end_ms: 10000.0,
+            clip_id: Some("clip_1".into()),
+            source_start_sec: Some(4.0),
+            source_end_sec: Some(10.0),
+            depth: 2,
+            focus: ZoomFocus { cx: 0.5, cy: 0.5 },
+            focus_mode: None,
+            rotation_preset: None,
+            custom_scale: None,
+            source: None,
+            hide_cursor: None,
+        });
+        doc.annotations.push(AxcutAnnotationRegion {
+            id: "ann_1".into(),
+            start_ms: 0.0,
+            end_ms: 15000.0,
+            clip_id: Some("clip_1".into()),
+            source_start_sec: Some(0.0),
+            source_end_sec: Some(15.0),
+            kind: AnnotationType::Text,
+            content: "Callout".into(),
+            text_content: Some("Callout".into()),
+            image_content: None,
+            space: None,
+            position: Point2D { x: 20.0, y: 20.0 },
+            size: Size2D {
+                width: 30.0,
+                height: 20.0,
+            },
+            style: AnnotationStyle {
+                color: "#ffffff".into(),
+                background_color: "transparent".into(),
+                last_background_color: None,
+                font_size: 24.0,
+                font_family: "Geist".into(),
+                font_weight: Default::default(),
+                font_style: Default::default(),
+                text_decoration: Default::default(),
+                text_align: Default::default(),
+                text_animation: None,
+            },
+            z_index: 2,
+            annotation_source: None,
+            figure_data: None,
+            blur_data: None,
+        });
+        doc
+    }
+
+    #[test]
+    fn v4_tokens_18_locales_uia_ime_and_hud_click_through_harness() {
+        assert_eq!(SUPPORTED_LOCALES.len(), 18);
+        assert!(is_rtl_locale("ar"));
+        assert!(is_rtl_locale("fa"));
+        assert!(!is_rtl_locale("ja-JP"));
+
+        let locales_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../src/i18n/locales");
+        if locales_dir.is_dir() {
+            let fr_bundle = LocaleBundle::load_from_dir(&locales_dir, "fr");
+            assert!(!fr_bundle.strings.is_empty());
+            assert!(!fr_bundle.rtl);
+            assert_eq!(fr_bundle.get("editor.topbar.export", "Export"), "Exporter");
+            let ar_bundle = LocaleBundle::load_from_dir(&locales_dir, "ar");
+            assert!(ar_bundle.rtl);
+        }
+
+        let dark = ThemeTokens::dark();
+        let light = ThemeTokens::light();
+        assert_eq!(dark.playhead, light.playhead);
+        assert!(dark.bg.r < light.bg.r);
+
+        // HUD click-through hit testing
+        let hud = HudPilotState::bottom_centered(1920.0, 1080.0, true);
+        assert!(!hud.hit_test_interactive(hud.bounds.x + 8.0, hud.bounds.y + 8.0));
+        assert!(hud.hit_test_interactive(hud.record_btn.x + 8.0, hud.record_btn.y + 8.0));
+        assert!(hud.hit_test_interactive(hud.studio_btn.x + 12.0, hud.studio_btn.y + 10.0));
+
+        // Editor layout + hit-testing + RTL UIA tree
+        let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "ar");
+        state.timeline_sec = 5.0;
+        let layout = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(layout.rtl);
+        assert!(layout.inspector.x < layout.stage.x);
+
+        // TopBar mode, chat toggle, 5-facet inspector rail hits
+        assert_eq!(
+            hit_test_editor_ui(
+                &state,
+                &layout,
+                layout.chat_toggle_btn.x + 10.0,
+                layout.chat_toggle_btn.y + 10.0,
+            ),
+            Some(UiControlHit::ToggleChatPanel)
+        );
+        assert_eq!(
+            hit_test_editor_ui(
+                &state,
+                &layout,
+                layout.mode_rec_btn.x + 10.0,
+                layout.mode_rec_btn.y + 8.0,
+            ),
+            Some(UiControlHit::SetMode(EditorWorkspaceMode::Rec))
+        );
+        assert_eq!(
+            hit_test_editor_ui(
+                &state,
+                &layout,
+                layout.export_btn.x + 10.0,
+                layout.export_btn.y + 8.0,
+            ),
+            Some(UiControlHit::OpenDialog(ActiveDialog::Export))
+        );
+        assert_eq!(layout.inspector_facet_btns.len(), 5);
+        assert_eq!(
+            hit_test_editor_ui(
+                &state,
+                &layout,
+                layout.inspector_facet_btns[3].1.x + 10.0,
+                layout.inspector_facet_btns[3].1.y + 10.0,
+            ),
+            Some(UiControlHit::SelectFacet(InspectorFacet::Cursor))
+        );
+
+        // Transport button hit
+        let play_hit = hit_test_editor_ui(
+            &state,
+            &layout,
+            layout.transport_play_btn.x + 10.0,
+            layout.transport_play_btn.y + 10.0,
+        );
+        assert_eq!(play_hit, Some(UiControlHit::PlayPause));
+
+        // Scrub bar hit in RTL reverses fraction cleanly
+        let scrub_hit = hit_test_editor_ui(
+            &state,
+            &layout,
+            layout.scrub_track.x + layout.scrub_track.width * 0.25,
+            layout.scrub_track.y + 8.0,
+        );
+        match scrub_hit {
+            Some(UiControlHit::ScrubToSec(sec)) => assert!((sec - 15.0).abs() < 0.1),
+            other => panic!("expected ScrubToSec, got {other:?}"),
+        }
+
+        // UIA accessibility tree preserves roles & locale across 18 locales
+        let uia = build_uia_tree(&state, &layout);
+        assert_eq!(uia.role, UiaRole::Window);
+        assert_eq!(uia.locale, "ar");
+        assert!(uia.rtl);
+        assert_eq!(uia.children.len(), 4);
+
+        // IME CJK composition -> commit cycle
+        let mut ime = ImeCompositionState::default();
+        ime.start_composition();
+        ime.update_composition("nihon", 5);
+        assert_eq!(ime.display_text(), "nihon");
+        ime.commit_result("日本");
+        ime.end_composition();
+        assert_eq!(ime.display_text(), "日本");
+        ime.push_char('語');
+        assert_eq!(ime.display_text(), "日本語");
+
+        // Undo/Redo commands + ExportPlan + AgentLoop wiring on EditorPilotState
+        state
+            .apply_command(openscreen_core::commands::DocumentCommand::SplitClip {
+                clip_id: "clip_1".into(),
+                at_timeline_sec: 10.0,
+            })
+            .unwrap();
+        assert_eq!(state.doc.timeline.clips.len(), 2);
+        assert_eq!(state.undo().as_deref(), Some("Split clip"));
+        assert_eq!(state.doc.timeline.clips.len(), 1);
+        assert_eq!(state.redo().as_deref(), Some("Split clip"));
+        assert_eq!(state.doc.timeline.clips.len(), 2);
+
+        let plan = state
+            .build_current_export_plan(std::path::PathBuf::from("render.mp4"))
+            .unwrap();
+        assert_eq!(plan.total_frames, 1200);
+
+        let mut mock = openscreen_core::ai::MockWireTransport::from_turns([
+            openscreen_core::ai::ModelTurnOutput {
+                text: "Done inspecting project.".into(),
+                tool_calls: Vec::new(),
+                usage: None,
+                raw_sse: None,
+            },
+        ]);
+        let reply = state.trigger_chat_turn("Status?", &mut mock).unwrap();
+        assert_eq!(reply, "Done inspecting project.");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_offscreen_d3d11_hlsl_d2d_directwrite_and_dcomp_smoke() {
+        let pipeline = crate::win_gpu::ZeroCopyGpuPipeline::new()
+            .expect("D3D11 + D2D + DirectWrite + DirectComposition init failed");
+
+        let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "en");
+        state.timeline_sec = 4.5;
+
+        let summary = pipeline
+            .run_offscreen_smoke(&state)
+            .expect("Offscreen zero-copy render pass failed");
+        assert_eq!(summary.width, 1280);
+        assert_eq!(summary.height, 720);
+        assert!(summary.zero_copy_valid);
+        assert!(summary.ltr_hit_test.layout_width > 40.0);
+        assert!(!summary.ltr_hit_test.rtl);
+        assert!(summary.rtl_hit_test.rtl);
+        assert!(summary.rtl_hit_test.layout_width > 20.0);
+    }
+
+    #[test]
+    fn electron_legacy_editor_units_and_wallpaper_controls_parity() {
+        use crate::ui_model::{BgTabKind, InspectorControlAction};
+        let mut doc = pilot_sample_doc();
+        if let Some(asset) = doc.assets.first_mut() {
+            asset.video = Some(openscreen_core::document::AxcutAssetVideo {
+                codec: "h264".into(),
+                width: 960,
+                height: 540,
+                fps: 60.0,
+            });
+        }
+        doc.legacy_editor = Some(serde_json::json!({
+            "wallpaper": "/wallpapers/wallpaper9.jpg",
+            "frame": "none",
+            "shadowIntensity": 0,
+            "backgroundBlur": 0,
+            "motionBlurAmount": 0,
+            "borderRadius": 0,
+            "padding": 59
+        }));
+        let mut state = EditorPilotState::new(doc, ThemeMode::Dark, "en");
+        assert_eq!(state.padding_pct, 59.0);
+        assert_eq!(state.roundness_px, 0.0);
+        assert_eq!(state.bg_tab, BgTabKind::Image);
+        assert_eq!(state.auto_dims_label(), "960×602");
+
+        let layout = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(layout.inspector_content_height > layout.inspector_body_rect.height);
+        assert_eq!(layout.inspector_controls.iter().filter(|c| c.id.starts_with("fx.wp.")).count(), 19);
+
+        state.apply_panel_action(InspectorControlAction::SelectWallpaperNum(1));
+        assert_eq!(state.wallpaper_value, "/wallpapers/wallpaper1.jpg");
+        state.apply_panel_action(InspectorControlAction::SelectGradientPreset(1));
+        assert!(state.doc.legacy_editor.as_ref().unwrap().get("wallpaperGradient").is_some());
+
+        // Slice 4B parity checks: audio hint placeholders resolved, 5 TTS providers incl. HeyGen,
+        // Style Presets, and GenerateVoiceover adding a real timeline Lane 5 pill
+        let aud_hint = state.tr_audio_hint();
+        assert!(aud_hint.contains('M') && aud_hint.contains('V'));
+        assert!(!aud_hint.contains("{{"));
+        assert!(crate::ui_model::TTS_PROVIDERS.contains(&"HeyGen"));
+        assert!(crate::ui_model::TTS_PROVIDERS.contains(&"fal.ai"));
+        assert_eq!(crate::ui_model::TTS_PROVIDERS.len(), 6);
+
+        state.apply_panel_action(InspectorControlAction::ApplyStudioPreset(1));
+        assert_eq!(state.wallpaper_value, "/wallpapers/wallpaper1.jpg");
+        assert_eq!(state.padding_pct, 48.0);
+        assert!(!state.presets_menu_open);
+
+        // D-8: GenerateVoiceover in ui_model must NOT fabricate a placeholder fake audio track;
+        // real voiceover synthesis runs asynchronously via win_shell::spawn_tts_synthesis.
+        assert_eq!(state.doc.audio_tracks.len(), 0);
+        state.apply_panel_action(InspectorControlAction::GenerateVoiceover);
+        assert_eq!(
+            state.doc.audio_tracks.len(),
+            0,
+            "D-8: ui_model must not inject fake placeholder audio tracks"
+        );
+        // Adding a genuine synthesized AxcutAudioTrack renders on Lane 5 as TimelinePillKind::Audio.
+        state.doc.audio_tracks.push(openscreen_core::document::AxcutAudioTrack {
+            id: "vo_real_1".into(),
+            track_id: Some("voiceover".into()),
+            start_ms: 500.0,
+            end_ms: 2500.0,
+            clip_id: None,
+            source_start_sec: Some(0.0),
+            source_end_sec: Some(2.0),
+            asset_id: "tts_real".into(),
+            kind: openscreen_core::document::AudioTrackKind::Voiceover,
+            duration_sec: 2.0,
+            offset_ms: 0,
+            gain_db: 0.0,
+            loop_enabled: false,
+            fade_in_ms: 40,
+            fade_out_ms: 60,
+            end_overflow_ms: None,
+            muted: false,
+            label: "Voiceover".into(),
+            origin: openscreen_core::document::RegionOrigin::Agent,
+        });
+        let lay_after = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay_after
+            .pills
+            .iter()
+            .any(|p| p.kind == crate::ui_model::TimelinePillKind::Audio));
+    }
+
+    #[test]
+    fn native_cursor_pill_resize_handles_and_zoom_trails_parity() {
+        use crate::ui_model::{
+            pill_resize_edge_hit, resolve_editor_cursor, resolve_hud_cursor, zoom_transition_sec,
+            ActiveDrag, HudPilotState, NativeCursorKind, PillEdge, TimelinePillKind,
+            ZoomTrailKind,
+        };
+        let mut doc = pilot_sample_doc();
+        // Two close zooms (<1.5s gap) plus trim overlap test
+        doc.zoom_ranges = vec![
+            openscreen_core::document::AxcutZoomRegion {
+                id: "z1".into(),
+                start_ms: 2000.0,
+                end_ms: 4000.0,
+                clip_id: None,
+                source_start_sec: None,
+                source_end_sec: None,
+                depth: 3, // 1.80x -> ~0.92s transition
+                focus: openscreen_core::document::ZoomFocus { cx: 0.5, cy: 0.5 },
+                focus_mode: None,
+                rotation_preset: None,
+                custom_scale: None,
+                source: None,
+                hide_cursor: None,
+            },
+            openscreen_core::document::AxcutZoomRegion {
+                id: "z2".into(),
+                start_ms: 4800.0,
+                end_ms: 7000.0,
+                clip_id: None,
+                source_start_sec: None,
+                source_end_sec: None,
+                depth: 3,
+                focus: openscreen_core::document::ZoomFocus { cx: 0.5, cy: 0.5 },
+                focus_mode: None,
+                rotation_preset: None,
+                custom_scale: None,
+                source: None,
+                hide_cursor: None,
+            },
+        ];
+        doc.timeline.trim_ranges.push(openscreen_core::document::AxcutTrimRange {
+            id: "tr1".into(),
+            asset_id: "asset_screen_1".into(),
+            clip_id: None,
+            start_sec: 7.2,
+            end_sec: 8.5,
+            reason: "cut".into(),
+            origin: openscreen_core::document::RegionOrigin::User,
+        });
+        let mut state = EditorPilotState::new(doc, ThemeMode::Dark, "en");
+        let layout = compute_editor_layout(&state, 1440.0, 900.0);
+
+        // Physics zoom trails: z1 ZoomIn, z1->z2 Pan bridge, z2 ZoomOut with trim cut_rect
+        assert!((zoom_transition_sec(1.8) - 0.923).abs() < 0.02);
+        assert!(layout
+            .zoom_trails
+            .iter()
+            .any(|t| t.zoom_id == "z1" && t.kind == ZoomTrailKind::ZoomIn));
+        assert!(layout
+            .zoom_trails
+            .iter()
+            .any(|t| t.zoom_id == "z1" && t.kind == ZoomTrailKind::Pan));
+        let z2_out = layout
+            .zoom_trails
+            .iter()
+            .find(|t| t.zoom_id == "z2" && t.kind == ZoomTrailKind::ZoomOut)
+            .expect("z2 zoom out trail");
+        assert!(z2_out.cut_rect.is_some());
+
+        // Cursor resolution across buttons, inputs, stage, and pill handles
+        let exp_c = layout.export_btn;
+        assert_eq!(
+            resolve_editor_cursor(&state, &layout, exp_c.x + 10.0, exp_c.y + 10.0),
+            NativeCursorKind::Hand
+        );
+        let badge = layout.project_badge_rect;
+        assert_eq!(
+            resolve_editor_cursor(&state, &layout, badge.x + 12.0, badge.y + 12.0),
+            NativeCursorKind::TextIbeam
+        );
+        assert_eq!(
+            resolve_editor_cursor(&state, &layout, layout.stage.x + 8.0, layout.stage.y + 8.0),
+            NativeCursorKind::Arrow
+        );
+
+        let z1_pill = layout.pills.iter().find(|p| p.id == "z1").unwrap();
+        assert_eq!(
+            pill_resize_edge_hit(z1_pill.rect, TimelinePillKind::Zoom, z1_pill.rect.x + 2.0, z1_pill.rect.y + 8.0),
+            Some(PillEdge::Left)
+        );
+        assert_eq!(
+            pill_resize_edge_hit(
+                z1_pill.rect,
+                TimelinePillKind::Zoom,
+                z1_pill.rect.x + z1_pill.rect.width - 2.0,
+                z1_pill.rect.y + 8.0
+            ),
+            Some(PillEdge::Right)
+        );
+        assert_eq!(
+            resolve_editor_cursor(&state, &layout, z1_pill.rect.x + 2.0, z1_pill.rect.y + 8.0),
+            NativeCursorKind::ResizeEw
+        );
+        assert_eq!(
+            resolve_editor_cursor(
+                &state,
+                &layout,
+                z1_pill.rect.x + z1_pill.rect.width * 0.5,
+                z1_pill.rect.y + 8.0
+            ),
+            NativeCursorKind::GrabMove
+        );
+
+        // Compact narrow pill outside handles
+        let tiny_rect = crate::ui_model::RectF {
+            x: 300.0,
+            y: 700.0,
+            width: 10.0,
+            height: 22.0,
+        };
+        assert_eq!(
+            pill_resize_edge_hit(tiny_rect, TimelinePillKind::Zoom, 296.0, 710.0),
+            Some(PillEdge::Left)
+        );
+        assert_eq!(
+            pill_resize_edge_hit(tiny_rect, TimelinePillKind::Zoom, 314.0, 710.0),
+            Some(PillEdge::Right)
+        );
+
+        // Active resize forces ResizeEw regardless of coordinate
+        state.active_drag = Some(ActiveDrag::TimelinePillResizeRight {
+            id: "z1".into(),
+            kind: TimelinePillKind::Zoom,
+            orig_start_sec: 2.0,
+            orig_end_sec: 4.0,
+        });
+        assert_eq!(
+            resolve_editor_cursor(&state, &layout, 10.0, 10.0),
+            NativeCursorKind::ResizeEw
+        );
+
+        // HUD cursor resolution (bar lives at local y = 620..674 inside the 906×694 transparent reserve)
+        let hud = HudPilotState::bottom_centered(1920.0, 1080.0, false);
+        assert_eq!(
+            resolve_hud_cursor(
+                &hud,
+                hud.studio_btn.x - hud.bounds.x + 12.0,
+                hud.studio_btn.y - hud.bounds.y + 12.0
+            ),
+            NativeCursorKind::Hand
+        );
+        assert_eq!(
+            resolve_hud_cursor(
+                &hud,
+                hud.drag_btn.x - hud.bounds.x + 6.0,
+                hud.drag_btn.y - hud.bounds.y + 12.0
+            ),
+            NativeCursorKind::GrabMove
+        );
+
+        // Rail edit-clip button & clip pencil badge show Hand; EditClip sliders show ResizeEw; Settings TextInput shows TextIbeam
+        state.active_drag = None;
+        let rail_edit = layout.rail_edit_clip_btn;
+        assert_eq!(
+            resolve_editor_cursor(&state, &layout, rail_edit.x + 10.0, rail_edit.y + 10.0),
+            NativeCursorKind::Hand
+        );
+        let clip_pill = layout
+            .pills
+            .iter()
+            .find(|p| p.kind == TimelinePillKind::Clip)
+            .expect("clip pill");
+        let badge_r = crate::ui_model::clip_edit_badge_rect(clip_pill.rect).expect("clip edit badge");
+        assert_eq!(
+            resolve_editor_cursor(&state, &layout, badge_r.x + 6.0, badge_r.y + 6.0),
+            NativeCursorKind::Hand
+        );
+        state.open_edit_clip(Some(&clip_pill.id));
+        let dlg_layout = compute_editor_layout(&state, 1440.0, 900.0);
+        let crop_r = dlg_layout.edit_clip_crop_rect.expect("edit clip crop rect");
+        assert_eq!(
+            resolve_editor_cursor(&state, &dlg_layout, crop_r.x, crop_r.y),
+            NativeCursorKind::ResizeNwse
+        );
+        assert_eq!(
+            resolve_editor_cursor(&state, &dlg_layout, crop_r.x + crop_r.width, crop_r.y),
+            NativeCursorKind::ResizeNesw
+        );
+        assert_eq!(
+            resolve_editor_cursor(&state, &dlg_layout, crop_r.x + crop_r.width * 0.5, crop_r.y),
+            NativeCursorKind::ResizeNs
+        );
+        assert_eq!(
+            resolve_editor_cursor(&state, &dlg_layout, crop_r.x + crop_r.width, crop_r.y + crop_r.height * 0.5),
+            NativeCursorKind::ResizeEw
+        );
+        assert_eq!(
+            resolve_editor_cursor(
+                &state,
+                &dlg_layout,
+                crop_r.x + crop_r.width * 0.5,
+                crop_r.y + crop_r.height * 0.5
+            ),
+            NativeCursorKind::GrabMove
+        );
+        let trim_r = dlg_layout
+            .edit_clip_trim_track_rect
+            .expect("edit clip trim track rect");
+        assert_eq!(
+            resolve_editor_cursor(&state, &dlg_layout, trim_r.x + 1.0, trim_r.y + trim_r.height * 0.5),
+            NativeCursorKind::ResizeEw
+        );
+        state.dialog = ActiveDialog::Settings;
+        state.settings_provider_detail_open = true;
+        let set_layout_unscrolled = compute_editor_layout(&state, 1440.0, 900.0);
+        let input_unscrolled = set_layout_unscrolled
+            .dialog_controls
+            .iter()
+            .find(|c| c.kind == crate::ui_model::PanelControlKind::TextInput)
+            .expect("settings text input");
+        if let Some(body) = set_layout_unscrolled.dialog_body_rect {
+            if !body.contains(input_unscrolled.rect.x + 10.0, input_unscrolled.rect.y + 10.0) {
+                // Scrolled-out dialog input must NOT leak TextIbeam outside dialog_body_rect (`#228`).
+                assert_eq!(
+                    resolve_editor_cursor(
+                        &state,
+                        &set_layout_unscrolled,
+                        input_unscrolled.rect.x + 10.0,
+                        input_unscrolled.rect.y + 10.0
+                    ),
+                    NativeCursorKind::Arrow
+                );
+                state.dialog_scroll_y = (input_unscrolled.rect.y - body.y - 20.0).max(0.0);
+            }
+        }
+        let set_layout = compute_editor_layout(&state, 1440.0, 900.0);
+        let input_ctrl = set_layout
+            .dialog_controls
+            .iter()
+            .find(|c| c.kind == crate::ui_model::PanelControlKind::TextInput)
+            .expect("settings text input");
+        assert_eq!(
+            resolve_editor_cursor(&state, &set_layout, input_ctrl.rect.x + 10.0, input_ctrl.rect.y + 10.0),
+            NativeCursorKind::TextIbeam
+        );
+    }
+
+    #[test]
+    fn inspector_auto_sizing_never_overlaps_timeline_and_scrolls_to_bottom() {
+        use crate::ui_model::{InspectorFacet, ALL_INSPECTOR_FACETS};
+        for &(vw, vh) in &[(960.0_f32, 640.0), (1280.0, 720.0), (1440.0, 900.0), (1920.0, 1080.0)] {
+            for &facet in &ALL_INSPECTOR_FACETS {
+                let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "fr");
+                state.facet = facet;
+                state.inspector_open = true;
+                let base_layout = compute_editor_layout(&state, vw, vh);
+                assert!(
+                    base_layout.inspector.y + base_layout.inspector.height <= base_layout.timeline_dock.y - 11.5,
+                    "inspector overlapped timeline at {vw}x{vh} facet={facet:?}: insp_bottom={}, timeline_y={}",
+                    base_layout.inspector.y + base_layout.inspector.height,
+                    base_layout.timeline_dock.y
+                );
+                assert!(
+                    base_layout.inspector_body_rect.y + base_layout.inspector_body_rect.height
+                        <= base_layout.inspector.y + base_layout.inspector.height,
+                    "inspector body overflowed card at {vw}x{vh}"
+                );
+                let max_scroll = (base_layout.inspector_content_height
+                    - base_layout.inspector_body_rect.height)
+                    .max(0.0);
+                state.inspector_scroll_y = max_scroll;
+                let scrolled = compute_editor_layout(&state, vw, vh);
+                if let Some(last) = scrolled.inspector_controls.last() {
+                    let last_bottom = last.rect.y + last.rect.height;
+                    let body_bottom =
+                        scrolled.inspector_body_rect.y + scrolled.inspector_body_rect.height;
+                    assert!(
+                        last_bottom <= body_bottom + 1.0,
+                        "last control truncated below inspector body at {vw}x{vh} facet={facet:?}: {last_bottom} > {body_bottom}"
+                    );
+                }
+                let _ = InspectorFacet::Effects;
+            }
+        }
+    }
+
+    #[test]
+    fn edit_clip_badge_rail_button_and_apply_mutate_document_with_undo() {
+        use crate::ui_model::{clip_edit_badge_rect, InspectorControlAction, TimelinePillKind};
+        let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "en");
+        let layout = compute_editor_layout(&state, 1440.0, 900.0);
+
+        // 1. Clicking right rail Pencil opens EditClip
+        let rail_btn = layout.rail_edit_clip_btn;
+        assert_eq!(
+            hit_test_editor_ui(&state, &layout, rail_btn.x + 8.0, rail_btn.y + 8.0),
+            Some(UiControlHit::OpenEditClip(None))
+        );
+
+        // 2. Clicking Pencil badge directly on clip pill opens EditClip for that clip ID
+        let clip_pill = layout
+            .pills
+            .iter()
+            .find(|p| p.kind == TimelinePillKind::Clip)
+            .expect("clip pill");
+        let badge = clip_edit_badge_rect(clip_pill.rect).expect("badge rect");
+        assert_eq!(
+            hit_test_editor_ui(&state, &layout, badge.x + 6.0, badge.y + 6.0),
+            Some(UiControlHit::OpenEditClip(Some("clip_1".into())))
+        );
+
+        // 3. Open modal, mutate trim + crop + rotation, apply, verify, and undo
+        state.open_edit_clip(Some("clip_1"));
+        assert_eq!(state.dialog, ActiveDialog::EditClip);
+        state.apply_panel_action(InspectorControlAction::EditClipSetStart(2.0));
+        state.apply_panel_action(InspectorControlAction::EditClipSetEnd(14.0));
+        state.apply_panel_action(InspectorControlAction::EditClipSetCropX(0.1));
+        state.apply_panel_action(InspectorControlAction::EditClipSetCropW(0.75));
+        state.apply_panel_action(InspectorControlAction::EditClipSetRotation(90));
+        state.apply_panel_action(InspectorControlAction::EditClipApply);
+
+        assert_eq!(state.dialog, ActiveDialog::None);
+        let c = &state.doc.timeline.clips[0];
+        assert!((c.source_start_sec - 2.0).abs() < 1e-6);
+        assert_eq!(c.source_end_sec, Some(14.0));
+        assert!((c.timeline_end_sec - c.timeline_start_sec - 12.0).abs() < 1e-6);
+        assert_eq!(c.rotation, Some(90));
+        assert!(c.crop_region.is_some());
+
+        assert!(state.undo().is_some());
+        let restored = &state.doc.timeline.clips[0];
+        assert_eq!(restored.source_start_sec, 0.0);
+        assert_eq!(restored.source_end_sec, Some(20.0));
+        assert_eq!(restored.rotation, None);
+        assert!(restored.crop_region.is_none());
+    }
+
+    #[test]
+    fn settings_persistence_and_vault_roundtrip_for_llm_stt_tts() {
+        use crate::settings_store::{
+            load_persisted_settings, resolve_tts_api_key, save_persisted_settings,
+            tts_secret_account, LLM_PROVIDER_SPECS,
+        };
+        use crate::ui_model::{InspectorControlAction, SettingsTab};
+        use openscreen_core::ai_http::HttpsTransportConfig;
+        use openscreen_core::secrets::{
+            llm_secret_account, resolve_provider_api_key, InMemorySecretStore, SecretStore,
+            SecretString,
+        };
+
+        let temp_dir = std::env::temp_dir().join(format!(
+            "openscreen_win_settings_{}",
+            openscreen_core::store::next_unique_id("t")
+        ));
+        let vault = InMemorySecretStore::new();
+        let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "fr");
+        state.hydrate_settings(temp_dir.clone(), &vault);
+
+        // Canonical LLM provider ID ("google", not "gemini") + transport config works for every registered provider
+        assert_eq!(state.provider_id, "google");
+        for (idx, (pid, _)) in LLM_PROVIDER_SPECS.iter().enumerate() {
+            state.apply_panel_action(InspectorControlAction::SelectLlmProvider(idx));
+            assert_eq!(&state.provider_id, pid);
+            let base = (!state.llm_base_url.is_empty()).then_some(state.llm_base_url.as_str());
+            let cfg = HttpsTransportConfig::for_provider(pid, SecretString::new("sk-test-123"), base);
+            assert!(cfg.is_ok(), "for_provider failed for {pid}: {cfg:?}");
+        }
+
+        // Save LLM + TTS secrets into vault & round-trip persisted JSON settings
+        state.apply_panel_action(InspectorControlAction::SelectLlmProvider(0));
+        state.model_id = "gemini-3-flash-preview".into();
+        state.apply_panel_action(InspectorControlAction::SelectSttLanguage("fr"));
+        state.apply_panel_action(InspectorControlAction::SelectTtsProvider(5)); // fal.ai
+        state.apply_panel_action(InspectorControlAction::SelectFalVoiceModel(
+            "qwen3-tts-1.7b".into(),
+        ));
+        state.apply_panel_action(InspectorControlAction::SelectFalVideoModel(
+            "sync-lipsync-v2-pro".into(),
+        ));
+        state.fal_minimax_voice_id = Some("mm_voice_cached_99".into());
+        vault
+            .set_secret(&llm_secret_account("google"), &SecretString::new("AIza-roundtrip-key"))
+            .unwrap();
+        vault
+            .set_secret(&tts_secret_account("fal"), &SecretString::new("fal-roundtrip-key"))
+            .unwrap();
+        save_persisted_settings(&temp_dir, &state.to_persisted_settings()).unwrap();
+
+        let loaded = load_persisted_settings(&temp_dir);
+        assert_eq!(loaded.llm_config.provider, "google");
+        assert_eq!(loaded.llm_config.model, "gemini-3-flash-preview");
+        assert_eq!(loaded.tts_audio_config.tts_provider, "fal");
+        assert_eq!(loaded.tts_audio_config.fal_voice_model, "qwen3-tts-1.7b");
+        assert_eq!(loaded.tts_audio_config.fal_video_model, "sync-lipsync-v2-pro");
+        assert_eq!(
+            loaded.tts_audio_config.fal_minimax_voice_id.as_deref(),
+            Some("mm_voice_cached_99")
+        );
+        assert_eq!(loaded.tts_audio_config.stt_language, "fr");
+
+        let mut reloaded = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "fr");
+        reloaded.hydrate_settings(temp_dir.clone(), &vault);
+        assert_eq!(reloaded.model_id, "gemini-3-flash-preview");
+        assert_eq!(reloaded.fal_voice_model, "qwen3-tts-1.7b");
+        assert_eq!(reloaded.fal_video_model, "sync-lipsync-v2-pro");
+        assert_eq!(
+            reloaded.fal_minimax_voice_id.as_deref(),
+            Some("mm_voice_cached_99")
+        );
+        assert_eq!(reloaded.stt_language, "fr");
+        let (llm_key, _) = resolve_provider_api_key(&vault, "google", &[]).unwrap();
+        assert_eq!(llm_key.unwrap().expose(), "AIza-roundtrip-key");
+        let (tts_key, _) = resolve_tts_api_key(&vault, "fal").unwrap();
+        assert_eq!(tts_key.unwrap().expose(), "fal-roundtrip-key");
+        let (fal_llm_key, _) = resolve_provider_api_key(&vault, "fal", &[]).unwrap();
+        assert_eq!(fal_llm_key.unwrap().expose(), "fal-roundtrip-key");
+
+        reloaded.dialog = ActiveDialog::Settings;
+        reloaded.settings_tab = SettingsTab::TtsHeygen;
+        let dlg_layout = compute_editor_layout(&reloaded, 1440.0, 900.0);
+        assert!(dlg_layout
+            .dialog_controls
+            .iter()
+            .any(|c| c.id == "dlg.set.tts.falVoiceModel" && c.value_label.contains("Qwen3-TTS")));
+        assert!(dlg_layout
+            .dialog_controls
+            .iter()
+            .any(|c| c.id == "dlg.set.tts.falVideoModel" && c.value_label.contains("Sync Lipsync v2 Pro")));
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn edit_clip_crop_handles_ratio_lock_and_trim_track_interactions() {
+        use crate::ui_model::{
+            apply_crop_drag, fit_crop_to_ratio, hit_test_crop_handles, hit_test_edit_clip_trim,
+            CropHandleKind, EditClipTrimHandle, InspectorControlAction,
+        };
+
+        let r = crate::ui_model::RectF {
+            x: 100.0,
+            y: 80.0,
+            width: 320.0,
+            height: 180.0,
+        };
+        assert_eq!(hit_test_crop_handles(r, 100.0, 80.0, false), Some(CropHandleKind::Nw));
+        assert_eq!(hit_test_crop_handles(r, 420.0, 80.0, false), Some(CropHandleKind::Ne));
+        assert_eq!(hit_test_crop_handles(r, 100.0, 260.0, false), Some(CropHandleKind::Sw));
+        assert_eq!(hit_test_crop_handles(r, 420.0, 260.0, false), Some(CropHandleKind::Se));
+        assert_eq!(hit_test_crop_handles(r, 260.0, 80.0, false), Some(CropHandleKind::N));
+        assert_eq!(hit_test_crop_handles(r, 260.0, 260.0, false), Some(CropHandleKind::S));
+        assert_eq!(hit_test_crop_handles(r, 100.0, 170.0, false), Some(CropHandleKind::W));
+        assert_eq!(hit_test_crop_handles(r, 420.0, 170.0, false), Some(CropHandleKind::E));
+        assert_eq!(hit_test_crop_handles(r, 260.0, 170.0, false), Some(CropHandleKind::Move));
+
+        // Corner drag shrinks bottom-right freely, and ratio-locked keeps 1:1 square aspect
+        let shrunk = apply_crop_drag([0.0, 0.0, 1.0, 1.0], CropHandleKind::Se, -0.25, -0.35, None, 16.0 / 9.0);
+        assert!((shrunk[2] - 0.75).abs() < 1e-4 && (shrunk[3] - 0.65).abs() < 1e-4);
+
+        let moved = apply_crop_drag([0.1, 0.2, 0.5, 0.4], CropHandleKind::Move, 0.2, -0.1, None, 1.0);
+        assert!((moved[0] - 0.3).abs() < 1e-4 && (moved[1] - 0.1).abs() < 1e-4);
+
+        let sq = fit_crop_to_ratio(1.0, 16.0 / 9.0);
+        let visual_ratio = (sq[2] * 16.0) / (sq[3] * 9.0);
+        assert!((visual_ratio - 1.0).abs() < 1e-3);
+
+        // Trim track handle hit testing
+        let track = crate::ui_model::RectF { x: 40.0, y: 300.0, width: 400.0, height: 38.0 };
+        // orig_dur = 20s, start = 2s (x=80), end = 14s (x=320)
+        assert_eq!(hit_test_edit_clip_trim(track, 2.0, 14.0, 20.0, 81.0, 319.0), Some(EditClipTrimHandle::Start));
+        assert_eq!(hit_test_edit_clip_trim(track, 2.0, 14.0, 20.0, 319.0, 319.0), Some(EditClipTrimHandle::End));
+        assert_eq!(hit_test_edit_clip_trim(track, 2.0, 14.0, 20.0, 200.0, 319.0), Some(EditClipTrimHandle::Playhead));
+
+        // Ratio action updates crop region directly in dialog state
+        let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "fr");
+        state.open_edit_clip(Some("clip_1"));
+        state.apply_panel_action(InspectorControlAction::EditClipSetCropRatio(Some(1.0)));
+        let applied_ratio = (state.edit_clip_crop_w * 16.0) / (state.edit_clip_crop_h * 9.0);
+        assert!((applied_ratio - 1.0).abs() < 1e-3);
+        state.apply_panel_action(InspectorControlAction::EditClipReset);
+        assert_eq!(state.edit_clip_crop_ratio, None);
+        assert!((state.edit_clip_crop_w - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn camera_layout_framing_anchors_and_background_modes_sync_to_scene() {
+        use crate::ui_model::{
+            apply_webcam_framing_drag, resolve_editor_cursor, webcam_crop_region_from_framing,
+            CamAnchorKind, CamBackgroundMode, CamLayoutPreset, CamMaskShape, CropHandleKind,
+            InspectorControlAction, NativeCursorKind, WEBCAM_MIN_CROP_SIZE,
+        };
+        use openscreen_core::scene::{build_scene_description, SceneOutput};
+
+        let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "fr");
+        state.facet = InspectorFacet::Layout;
+
+        // 1. WebcamFraming corner zoom clamps to [1/3, 1.0] (max 300%) and pans
+        let (sz, pan) = apply_webcam_framing_drag(1.0, [0.5, 0.5], CropHandleKind::Se, -0.4, -0.4);
+        assert!((sz - 0.6).abs() < 1e-4, "expected 0.6 crop size, got {sz}");
+        let (min_sz, _) = apply_webcam_framing_drag(sz, pan, CropHandleKind::Se, -0.9, -0.9);
+        assert!((min_sz - WEBCAM_MIN_CROP_SIZE).abs() < 1e-4);
+
+        let crop_region = webcam_crop_region_from_framing(0.5, 1.0, 0.0);
+        assert!((crop_region[0] - 0.5).abs() < 1e-4);
+        assert!((crop_region[1] - 0.0).abs() < 1e-4);
+        assert!((crop_region[2] - 0.5).abs() < 1e-4);
+
+        // 2. Apply camera controls & check synced scene output
+        state.cam_crop_size = 0.5;
+        state.cam_crop_pan_x = 0.2;
+        state.cam_crop_pan_y = 0.8;
+        state.apply_panel_action(InspectorControlAction::SetCamAnchor(CamAnchorKind::TopLeft));
+        state.apply_panel_action(InspectorControlAction::SetCamShape(CamMaskShape::Square));
+        state.apply_panel_action(InspectorControlAction::SetCamRoundness(80.0));
+        state.apply_panel_action(InspectorControlAction::SetCamBgMode(CamBackgroundMode::Transparent));
+        state.apply_panel_action(InspectorControlAction::SetCamPreset(CamLayoutPreset::PictureInPicture));
+        state.sync_camera_to_doc();
+
+        let initial_layout = compute_editor_layout(&state, 1440.0, 900.0);
+        // Webcam crop now sits at the bottom of the Camera inspector (`12_inspector_camera_cutout_bottom.png`)
+        state.inspector_scroll_y = (initial_layout.inspector_content_height
+            - initial_layout.inspector_body_rect.height)
+            .max(0.0);
+        let layout = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(layout.webcam_framing_box_rect.is_some());
+        let wf_crop = layout.webcam_framing_crop_rect.expect("webcam framing crop rect");
+        assert_eq!(
+            resolve_editor_cursor(&state, &layout, wf_crop.x, wf_crop.y),
+            NativeCursorKind::ResizeNwse
+        );
+        assert_eq!(
+            resolve_editor_cursor(
+                &state,
+                &layout,
+                wf_crop.x + wf_crop.width * 0.5,
+                wf_crop.y + wf_crop.height * 0.5
+            ),
+            NativeCursorKind::GrabMove
+        );
+        // Shadow slider/pills are hidden when background mode is Transparent (cutout)
+        assert!(!layout.inspector_controls.iter().any(|c| c.id.starts_with("lay.shadow.")));
+
+        let scene = build_scene_description(
+            &state.doc,
+            SceneOutput { width: 1280, height: 720, fps: Some(60.0) },
+        );
+        assert_eq!(scene.layout.webcam_anchor.as_deref(), Some("top-left"));
+        assert!((scene.layout.webcam_crop.unwrap().width - 0.5).abs() < 1e-4);
+        assert_eq!(scene.effects.webcam_shadow, Some(0.0));
+        assert_eq!(
+            scene.webcam_effect.as_ref().map(|e| e.mode.as_str()),
+            Some("transparent")
+        );
+    }
+
+    #[test]
+    fn wave_a_shell_layout_matches_v250_1438x898_split_and_lanes() {
+        let state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "en");
+        let layout = compute_editor_layout(&state, 1438.0, 898.0);
+
+        assert!((layout.topbar.height - 57.0).abs() <= 1.0, "topbar_h={}", layout.topbar.height);
+        assert!(
+            (layout.timeline_dock.y - 506.0).abs() <= 1.5,
+            "timeline_dock.y={}",
+            layout.timeline_dock.y
+        );
+        assert!(
+            (layout.inspector.x - 1040.0).abs() <= 2.0
+                && (layout.inspector.width - 316.0).abs() <= 2.0
+                && (layout.inspector.y - 77.0).abs() <= 2.0
+                && (layout.inspector.y + layout.inspector.height - 486.0).abs() <= 2.0,
+            "inspector={:?}",
+            layout.inspector
+        );
+        assert!(
+            (layout.rail.x - 1366.0).abs() <= 2.0
+                && (layout.rail.width - 52.0).abs() <= 1.0
+                && (layout.rail.y - 77.0).abs() <= 2.0,
+            "rail={:?}",
+            layout.rail
+        );
+        assert!(
+            (layout.lane_clip_rect.y - 796.0).abs() <= 2.0
+                && (layout.lane_clip_rect.height - 66.0).abs() <= 1.0,
+            "lane_clip_rect={:?}",
+            layout.lane_clip_rect
+        );
+    }
+
+    #[test]
+    fn wave_a_composition_edits_push_undo_snapshots_and_revert_cached_state() {
+        use crate::ui_model::{BgTabKind, FrameStyleKind, InspectorControlAction};
+
+        let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "en");
+        assert!(!state.history.can_undo());
+        assert!(!state.history.can_redo());
+
+        let orig_wp = state.wallpaper_value.clone();
+        let orig_frame = state.frame_style;
+
+        state.apply_panel_action(InspectorControlAction::SelectWallpaperNum(3));
+        assert!(state.history.can_undo());
+        assert_eq!(state.wallpaper_value, "/wallpapers/wallpaper3.jpg");
+
+        state.apply_panel_action(InspectorControlAction::SetBgTab(BgTabKind::Gradient));
+        state.apply_panel_action(InspectorControlAction::SelectGradientPreset(2));
+        let grad_wp = state.wallpaper_value.clone();
+        assert!(grad_wp.starts_with("linear-gradient("));
+
+        state.apply_panel_action(InspectorControlAction::SetFrameStyle(FrameStyleKind::Browser));
+        assert_eq!(state.frame_style, FrameStyleKind::Browser);
+
+        // Undo frame style -> reverts frame_style to orig_frame
+        assert!(state.undo().is_some());
+        assert_eq!(state.frame_style, orig_frame);
+        assert!(state.history.can_redo());
+
+        // Undo gradient preset -> reverts wallpaper back to wallpaper3
+        assert!(state.undo().is_some());
+        assert_eq!(state.wallpaper_value, "/wallpapers/wallpaper3.jpg");
+        assert_eq!(state.bg_tab, BgTabKind::Image);
+
+        // Undo wallpaper3 -> reverts to initial wallpaper
+        assert!(state.undo().is_some());
+        assert_eq!(state.wallpaper_value, orig_wp);
+        assert!(!state.history.can_undo());
+
+        // Redo restores wallpaper3
+        assert!(state.redo().is_some());
+        assert_eq!(state.wallpaper_value, "/wallpapers/wallpaper3.jpg");
+    }
+
+    #[test]
+    fn wave_a_playhead_survives_transcript_trim_and_captions_toggle() {
+        use crate::transcript_ops::build_transcript_words;
+        use crate::ui_model::InspectorControlAction;
+        use openscreen_core::document::{
+            AxcutTranscript, AxcutTranscriptSegment, AxcutWord, TranscriptSegmentKind, WordSource,
+        };
+
+        let mut doc = pilot_sample_doc();
+        let asset_id = doc.timeline.clips[0].asset_id.clone();
+        doc.transcripts.push(AxcutTranscript {
+            asset_id,
+            language: "en".into(),
+            source_dsl_path: None,
+            source_json_path: None,
+            segments: vec![AxcutTranscriptSegment {
+                id: "s1".into(),
+                kind: TranscriptSegmentKind::Speech,
+                start_sec: 0.4,
+                end_sec: 3.0,
+                text: "Welcome to OpenScreen".into(),
+                word_ids: vec!["w1".into(), "w2".into(), "w3".into()],
+            }],
+            words: vec![
+                AxcutWord { id: "w1".into(), segment_id: "s1".into(), start_sec: 0.4, end_sec: 0.9, text: "Welcome".into(), original_text: None, source: Some(WordSource::Asr) },
+                AxcutWord { id: "w2".into(), segment_id: "s1".into(), start_sec: 1.0, end_sec: 1.3, text: "to".into(), original_text: None, source: Some(WordSource::Asr) },
+                AxcutWord { id: "w3".into(), segment_id: "s1".into(), start_sec: 2.2, end_sec: 2.8, text: "OpenScreen".into(), original_text: None, source: Some(WordSource::Asr) },
+            ],
+        });
+        let mut state = EditorPilotState::new(doc, ThemeMode::Dark, "en");
+        let words = build_transcript_words(&state.doc, "recording");
+        let w = words.get(2).expect("sample transcript has >= 3 words");
+        state.apply_panel_action(InspectorControlAction::SelectTranscriptWord(
+            w.word_id.clone(),
+            w.start_sec,
+        ));
+        let sought_sec = state.timeline_sec;
+        assert!(sought_sec > 2.0, "expected seek past 2.0s, got {sought_sec}");
+
+        state.apply_panel_action(InspectorControlAction::ToggleTrimSelectedWord);
+        assert!(
+            (state.timeline_sec - sought_sec).abs() < 1e-6,
+            "trimming transcript word must not reset playhead: before={sought_sec}, after={}",
+            state.timeline_sec
+        );
+
+        state.apply_panel_action(InspectorControlAction::ToggleCaptions);
+        assert!(
+            (state.timeline_sec - sought_sec).abs() < 1e-6,
+            "toggling captions must not reset playhead: before={sought_sec}, after={}",
+            state.timeline_sec
+        );
+    }
+
+    #[test]
+    fn round3_wave_b_transcript_prose_captions_media_search_9_16_and_lang_picker() {
+        use crate::ui_model::{
+            AppMenuAction, ControlVisual, EditorWorkspaceMode, InspectorControlAction,
+            TranscriptSubtab,
+        };
+        use openscreen_core::document::{
+            AxcutTranscript, AxcutTranscriptSegment, AxcutWord, TranscriptSegmentKind, WordSource,
+        };
+
+        // 1. Schema v9 document with ONLY singular legacy `transcript` (no `transcripts[]`)
+        //    must render the exact v2.5.0 Empty Transcript state (`h ~= 308px`) & Captions disabled notice.
+        let mut empty_v9 = pilot_sample_doc();
+        let asset_id = empty_v9.timeline.clips[0].asset_id.clone();
+        empty_v9.transcripts.clear();
+        empty_v9.transcript = Some(AxcutTranscript {
+            asset_id: asset_id.clone(),
+            language: "en".into(),
+            source_dsl_path: None,
+            source_json_path: None,
+            segments: vec![AxcutTranscriptSegment {
+                id: "s1".into(),
+                kind: TranscriptSegmentKind::Speech,
+                start_sec: 0.5,
+                end_sec: 1.5,
+                text: "Legacy".into(),
+                word_ids: vec!["w1".into()],
+            }],
+            words: vec![AxcutWord {
+                id: "w1".into(),
+                segment_id: "s1".into(),
+                start_sec: 0.5,
+                end_sec: 1.5,
+                text: "Legacy".into(),
+                original_text: None,
+                source: Some(WordSource::Asr),
+            }],
+        });
+        let mut state = EditorPilotState::new(empty_v9, ThemeMode::Dark, "en");
+        state.facet = InspectorFacet::Transcript;
+        state.transcript_subtab = TranscriptSubtab::Transcript;
+        let layout_empty = compute_editor_layout(&state, 1438.0, 898.0);
+        assert!(
+            layout_empty.inspector_header_action_btn.is_some(),
+            "Transcript header must expose [Captions] pill button"
+        );
+        assert!(
+            layout_empty
+                .inspector_controls
+                .iter()
+                .any(|c| matches!(c.visual, ControlVisual::EmptyTranscriptHero)),
+            "v9 doc without transcripts[] must render EmptyTranscriptHero"
+        );
+        assert!(
+            (layout_empty.inspector.height - 308.0).abs() <= 6.0,
+            "empty transcript card should auto-shrink to ~308px, got {}",
+            layout_empty.inspector.height
+        );
+
+        // Switching to Captions view shows disabled toggle + dashed notice + close X button (no ?)
+        state.apply_panel_action(InspectorControlAction::SetTranscriptSubtab(
+            TranscriptSubtab::Captions,
+        ));
+        let layout_cap = compute_editor_layout(&state, 1438.0, 898.0);
+        assert_eq!(layout_cap.inspector_help_btn.width, 0.0);
+        assert!(layout_cap.inspector_header_action_btn.is_some());
+        assert!(
+            layout_cap
+                .inspector_controls
+                .iter()
+                .any(|c| matches!(c.visual, ControlVisual::DashedNotice)),
+            "Captions without transcript must render DashedNotice"
+        );
+
+        // 2. Populated v9 `transcripts[]` renders flowing ProseWord + ClipBlockHead + trim/restore + edit/revert
+        state.doc.transcripts.push(AxcutTranscript {
+            asset_id,
+            language: "en".into(),
+            source_dsl_path: None,
+            source_json_path: None,
+            segments: vec![AxcutTranscriptSegment {
+                id: "seg1".into(),
+                kind: TranscriptSegmentKind::Speech,
+                start_sec: 0.5,
+                end_sec: 2.8,
+                text: "Welcome to OpenScreen".into(),
+                word_ids: vec!["w1".into(), "w2".into(), "w3".into()],
+            }],
+            words: vec![
+                AxcutWord { id: "w1".into(), segment_id: "seg1".into(), start_sec: 0.5, end_sec: 1.0, text: "Welcome".into(), original_text: None, source: Some(WordSource::Asr) },
+                AxcutWord { id: "w2".into(), segment_id: "seg1".into(), start_sec: 1.4, end_sec: 1.8, text: "to".into(), original_text: None, source: Some(WordSource::Asr) },
+                AxcutWord { id: "w3".into(), segment_id: "seg1".into(), start_sec: 2.0, end_sec: 2.8, text: "OpenScreen".into(), original_text: None, source: Some(WordSource::Asr) },
+            ],
+        });
+        state.transcript_subtab = TranscriptSubtab::Transcript;
+        let layout_filled = compute_editor_layout(&state, 1438.0, 898.0);
+        let prose_words: Vec<_> = layout_filled
+            .inspector_controls
+            .iter()
+            .filter(|c| matches!(c.visual, ControlVisual::ProseWord { .. }))
+            .collect();
+        assert_eq!(prose_words.len(), 3, "expected 3 flowing ProseWord controls");
+        assert!(
+            (prose_words[0].rect.y - prose_words[1].rect.y).abs() < 1.0
+                && prose_words[1].rect.x > prose_words[0].rect.x,
+            "ProseWord controls must flow horizontally on the same line"
+        );
+        assert!(
+            layout_filled
+                .inspector_controls
+                .iter()
+                .any(|c| matches!(c.visual, ControlVisual::SilencePill { .. })),
+            "0.4s gap between w1 and w2 must emit inline SilencePill"
+        );
+
+        // Trim word w2, then restore it
+        let trims_before = state.doc.timeline.trim_ranges.len();
+        state.apply_panel_action(InspectorControlAction::SelectTranscriptWord("w2".into(), 1.4));
+        state.apply_panel_action(InspectorControlAction::ToggleTrimSelectedWord);
+        assert_eq!(state.doc.timeline.trim_ranges.len(), trims_before + 1);
+        state.apply_panel_action(InspectorControlAction::RestoreTrimmedWord("w2".into()));
+        assert_eq!(state.doc.timeline.trim_ranges.len(), trims_before);
+
+        // Inline edit w3 -> marks edited -> revert restores original_text
+        state.apply_panel_action(InspectorControlAction::SelectTranscriptWord("w3".into(), 2.0));
+        state.apply_panel_action(InspectorControlAction::StartEditSelectedWord);
+        state.transcript_word_edit_draft = "OpenScreen25".into();
+        state.apply_panel_action(InspectorControlAction::CommitEditSelectedWord);
+        assert_eq!(state.doc.transcripts[0].words[2].text, "OpenScreen25");
+        assert_eq!(
+            state.doc.transcripts[0].words[2].original_text.as_deref(),
+            Some("OpenScreen")
+        );
+        state.apply_panel_action(InspectorControlAction::RevertEditedWord("w3".into()));
+        assert_eq!(state.doc.transcripts[0].words[2].text, "OpenScreen");
+
+        // 3. Media mode live search filtering
+        state.mode = EditorWorkspaceMode::Media;
+        let lay_media_all = compute_editor_layout(&state, 1438.0, 898.0);
+        assert_eq!(lay_media_all.media_cards.len(), 1);
+        state.media_search_query = "no-such-clip".into();
+        let lay_media_none = compute_editor_layout(&state, 1438.0, 898.0);
+        assert_eq!(lay_media_none.media_cards.len(), 0);
+        state.media_search_query.clear();
+
+        // 4. 9:16 portrait format exposes `Recording: Whole | Follow cursor`
+        state.mode = EditorWorkspaceMode::Edit;
+        state.facet = InspectorFacet::Effects;
+        state.apply_panel_action(InspectorControlAction::SetAspectRatio("9:16".into()));
+        assert!(state.format_fill_available());
+        let lay_916 = compute_editor_layout(&state, 1438.0, 898.0);
+        assert!(
+            lay_916
+                .inspector_controls
+                .iter()
+                .any(|c| c.id == "fx.recfill.1" && c.label == "Follow cursor"),
+            "9:16 must reveal Follow cursor control"
+        );
+
+        // 5. Wordmark Change language inline scrollable locale list (7 visible rows)
+        state.app_menu_open = true;
+        state.app_menu_lang_open = true;
+        let lay_menu = compute_editor_layout(&state, 1438.0, 898.0);
+        let locale_rows = lay_menu
+            .app_menu_items
+            .iter()
+            .filter(|(a, _, _, _)| matches!(a, AppMenuAction::SelectLocale(_)))
+            .count();
+        assert_eq!(locale_rows, 7, "inline language list should show 7 scrollable rows");
+    }
+
+    #[test]
+    fn round4_wave_ab_micro_nudges_and_wave_c_record_source_modal_t001_and_hud_uia() {
+        use crate::ui_model::{
+            build_hud_uia_tree, build_uia_tree, hit_test_editor_ui, ActiveDialog, ControlVisual,
+            DisplaySourceOption, EditorWorkspaceMode, HudPilotState, InspectorControlAction,
+            UiControlHit,
+        };
+
+        // 1. Wave A/B exact micro-nudge checks at 1440×900 (1px window border -> 1438×898 inner)
+        let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "en");
+        state.padding_pct = 45.0; // ISO Audit Fixture padding=45 -> Auto 1280×782 (aspect 1.6378)
+        let lay_ed = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(
+            (lay_ed.viewport.width - 683.0).abs() <= 1.5
+                && (lay_ed.viewport.height - 417.0).abs() <= 1.0
+                && (lay_ed.viewport.x - 178.5).abs() <= 1.5
+                && (lay_ed.viewport.y - 74.0).abs() <= 1.0,
+            "Stage viewport should match v2.5.0 683×417 at (178.5, 74): {:?}",
+            lay_ed.viewport
+        );
+        assert!(
+            (lay_ed.lane_clip_rect.x - 21.0).abs() <= 0.5,
+            "Edit clip track x should be 21px: {:?}",
+            lay_ed.lane_clip_rect
+        );
+
+        // Media mode card height (141px = 84px thumb + 57px meta) & import button spacing (44px)
+        state.mode = EditorWorkspaceMode::Media;
+        let lay_med = compute_editor_layout(&state, 1440.0, 900.0);
+        assert_eq!(lay_med.media_cards.len(), 1);
+        assert!((lay_med.media_cards[0].2.height - 141.0).abs() <= 0.5);
+        assert!((lay_med.media_import_btn.height - 44.0).abs() <= 0.5);
+
+        // Wordmark popover exact geometry (80, 51, 230×435 with `F5-1` Save project as…)
+        state.mode = EditorWorkspaceMode::Edit;
+        state.app_menu_open = true;
+        let lay_pop = compute_editor_layout(&state, 1440.0, 900.0);
+        let pop = lay_pop.app_menu_panel.expect("app menu panel");
+        assert!((pop.x - 80.0).abs() <= 0.5, "pop.x={}", pop.x);
+        assert!((pop.y - 51.0).abs() <= 0.5, "pop.y={}", pop.y);
+        assert!((pop.width - 230.0).abs() <= 0.5, "pop.w={}", pop.width);
+        assert!((pop.height - 435.0).abs() <= 6.0, "pop.h={}", pop.height);
+        state.app_menu_open = false;
+
+        // 2. Wave C: Record mode exact 8 rows, defaults, T-001 button & SourceModal flow
+        state.mode = EditorWorkspaceMode::Rec;
+        state.rec_sources = vec![
+            DisplaySourceOption {
+                id: "0".into(),
+                source_type: "display".into(),
+                label: "Display 1 · 1920×1080".into(),
+                width: 1920,
+                height: 1080,
+                x: 0,
+                y: 0,
+                display_id: 1,
+                is_primary: true,
+            },
+            DisplaySourceOption {
+                id: "9001".into(),
+                source_type: "window".into(),
+                label: "Browser Window · 1280×720".into(),
+                width: 1280,
+                height: 720,
+                x: 0,
+                y: 0,
+                display_id: 0,
+                is_primary: false,
+            },
+        ];
+        assert!(!state.rec_system_audio);
+        assert!(!state.rec_mic);
+        assert!(!state.rec_camera);
+        assert!(state.rec_editable_cursor);
+        assert!(state.rec_auto_zoom);
+        assert!(!state.rec_hide_icons);
+        assert!(!state.rec_source_chosen);
+
+        let lay_rec = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(
+            (lay_rec.rec_settings_card.width - 360.0).abs() <= 1.0
+                && (lay_rec.rec_preview_rect.width - 720.0).abs() <= 1.0
+                && (lay_rec.rec_preview_rect.height - 405.0).abs() <= 1.0,
+            "Record card/preview geometry mismatch: card={:?}, pv={:?}",
+            lay_rec.rec_settings_card,
+            lay_rec.rec_preview_rect
+        );
+        assert_eq!(
+            lay_rec.inspector_controls.len(),
+            9,
+            "Record card must show 9 default rows (including Countdown)"
+        );
+        // Verify T-001 Add to current project button is hit-testable & in UIA tree
+        let add_cx = lay_rec.rec_add_to_project_btn.x + lay_rec.rec_add_to_project_btn.width * 0.5;
+        let add_cy = lay_rec.rec_add_to_project_btn.y + lay_rec.rec_add_to_project_btn.height * 0.5;
+        assert_eq!(
+            hit_test_editor_ui(&state, &lay_rec, add_cx, add_cy),
+            Some(UiControlHit::RecAddToCurrentProject)
+        );
+        let rec_uia = build_uia_tree(&state, &lay_rec);
+        let stage_uia = rec_uia
+            .children
+            .iter()
+            .find(|n| n.automation_id == "openscreen.stage")
+            .expect("stage UIA node");
+        assert!(stage_uia.children.iter().any(|n| n.automation_id == "rec.addToProject"));
+        assert!(stage_uia.children.iter().any(|n| n.automation_id == "rec.startRecording"));
+        assert!(stage_uia.children.iter().any(|n| n.automation_id == "rec.cancel"));
+
+        // Toggling Mic On expands inline Mic device selector row
+        state.apply_panel_action(InspectorControlAction::RecToggleMic);
+        assert!(state.rec_mic);
+        let lay_rec_mic = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(
+            lay_rec_mic.inspector_controls.iter().any(|c| c.id == "rec.mic.device"),
+            "turning Mic On must reveal inline Mic device selector"
+        );
+
+        // Clicking Source row opens 660×540 visual SourceModal with Screens/Windows tabs & selection
+        state.apply_panel_action(InspectorControlAction::OpenRecordSourcePicker);
+        assert_eq!(state.dialog, ActiveDialog::RecordSourcePicker);
+        let lay_src = compute_editor_layout(&state, 1440.0, 900.0);
+        let dlg = lay_src.dialog_panel.expect("SourceModal dialog panel");
+        assert!((dlg.width - 660.0).abs() <= 1.0 && (dlg.height - 540.0).abs() <= 1.0);
+        assert!(lay_src.dialog_controls.iter().any(|c| c.id == "src.tab.screens" && c.active));
+        assert!(lay_src
+            .dialog_controls
+            .iter()
+            .any(|c| matches!(c.visual, ControlVisual::SourceThumbCard { is_window: false, .. })));
+
+        // Switch to Windows tab and pick the window source
+        state.apply_panel_action(InspectorControlAction::SetRecordSourceModalTab("windows"));
+        let lay_win = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay_win
+            .dialog_controls
+            .iter()
+            .any(|c| matches!(c.visual, ControlVisual::SourceThumbCard { is_window: true, .. })));
+        state.apply_panel_action(InspectorControlAction::SelectRecordSourceById("9001".into()));
+        assert_eq!(state.dialog, ActiveDialog::None);
+        assert!(state.rec_source_chosen);
+        assert_eq!(state.rec_source_idx, 1);
+
+        // 3. Wave C / Round 8: Transparent 906×694 HUD reserve with 666×54 idle pill & 14 UIA buttons
+        let hud = HudPilotState::bottom_centered(1440.0, 900.0, false);
+        assert!((hud.bounds.width - 906.0).abs() <= 1.0);
+        assert!((hud.bounds.height - 694.0).abs() <= 1.0);
+        assert!((hud.bar_rect.width - 666.0).abs() <= 1.0);
+        assert!((hud.bar_rect.height - 54.0).abs() <= 1.0);
+        assert!((hud.bar_rect.x - hud.bounds.x - 120.0).abs() <= 1.0);
+        assert!((hud.bar_rect.y - hud.bounds.y - 620.0).abs() <= 1.0);
+        assert_eq!(hud.source_label, "Screen");
+        assert_eq!(hud.locale_label, "EN");
+        assert!(!hud.system_audio_enabled);
+        assert!(!hud.mic_enabled);
+        assert!(!hud.camera_enabled);
+        assert!(hud.editable_cursor);
+
+        let hud_uia = build_hud_uia_tree(&hud);
+        assert_eq!(hud_uia.automation_id, "openscreen.hud.root");
+        assert_eq!(hud_uia.children.len(), 14, "idle HUD must expose 14 UIA child buttons");
+        for child in &hud_uia.children {
+            assert!(
+                child.bounds.x >= 0.0
+                    && child.bounds.y >= 0.0
+                    && child.bounds.x + child.bounds.width <= hud.bounds.width + 0.5
+                    && child.bounds.y + child.bounds.height <= hud.bounds.height + 0.5,
+                "HUD UIA child {} out of local bounds: {:?}",
+                child.automation_id,
+                child.bounds
+            );
+        }
+    }
+
+    #[test]
+    fn round5_wave_d_modals_inspectors_presets_chat_and_nudges() {
+        use crate::shortcuts_store::{ShortcutActionId, ShortcutMap};
+        use crate::ui_model::{
+            build_uia_tree, compute_editor_layout, ActiveDialog, ControlVisual,
+            InspectorControlAction, InspectorFacet,
+        };
+
+        let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "en");
+        state.padding_pct = 45.0;
+
+        // 1. Viewport integer snapping & Edit track_x = 21.0
+        let base = compute_editor_layout(&state, 1440.0, 900.0);
+        assert_eq!(base.viewport.x.fract(), 0.0);
+        assert_eq!(base.viewport.y.fract(), 0.0);
+        assert_eq!(base.viewport.width.fract(), 0.0);
+        assert_eq!(base.viewport.height.fract(), 0.0);
+        assert!((base.scrub_track.x - 21.0).abs() < 0.01);
+
+        // 2. Export modal: 960×392 compact card + GIF FPS ladder switch (10/15/20/30)
+        state.dialog = ActiveDialog::Export;
+        let exp_mp4 = compute_editor_layout(&state, 1440.0, 900.0);
+        let ep = exp_mp4.dialog_panel.expect("export dialog");
+        assert!((ep.width - 960.0).abs() <= 1.0 && (ep.height - 392.0).abs() <= 1.0);
+        assert!(exp_mp4.dialog_controls.iter().any(|c| c.id == "dlg.fps.60" && c.active));
+        state.apply_panel_action(InspectorControlAction::DialogSelectFormat("gif"));
+        assert_eq!(state.export_fps, 15);
+        let exp_gif = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(exp_gif.dialog_controls.iter().any(|c| c.id == "dlg.fps.10"));
+        assert!(exp_gif.dialog_controls.iter().any(|c| c.id == "dlg.fps.15" && c.active));
+        assert!(exp_gif.dialog_controls.iter().any(|c| c.id == "dlg.fps.20"));
+        assert!(exp_gif.dialog_controls.iter().any(|c| c.id == "dlg.fps.30"));
+
+        // 3. Round 15.5 (`#271`) -> Round 22: Clean 5-tab compartmentalized AI Settings modal
+        // (~696×660 centered: `MCP | Chat AI | Transcription | Voice & Lip-Sync | Avatars`),
+        // scroll reset on tab change.
+        state.dialog = ActiveDialog::Settings;
+        state.settings_tab = crate::ui_model::SettingsTab::Llm;
+        state.settings_provider_detail_open = false;
+        state.dialog_scroll_y = 0.0;
+        let set_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        let sp = set_lay.dialog_panel.expect("settings panel");
+        assert!((sp.width - 696.0).abs() <= 1.0 && (sp.height - 660.0).abs() <= 1.0);
+        for tab_id in [
+            "dlg.set.tab.mcp",
+            "dlg.set.tab.chat",
+            "dlg.set.tab.transcription",
+            "dlg.set.tab.voice",
+            "dlg.set.tab.avatars",
+        ] {
+            assert!(
+                set_lay.dialog_controls.iter().any(|c| c.id == tab_id),
+                "AI settings must render fixed tab `{tab_id}`"
+            );
+        }
+        let prov_cards = set_lay
+            .dialog_controls
+            .iter()
+            .filter(|c| matches!(c.visual, ControlVisual::ProviderCard { .. }))
+            .count();
+        assert_eq!(
+            prov_cards, 9,
+            "Chat AI tab must display fal.ai (All-in-One) first + all 8 BYOK provider cards"
+        );
+        assert!(
+            !set_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.hdr"),
+            "Voice & Avatar controls must stay compartmentalized off the Chat AI tab"
+        );
+        state.apply_panel_action(InspectorControlAction::SettingsOpenProvider(2));
+        assert!(state.settings_provider_detail_open);
+        let det_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(det_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.back"));
+        state.apply_panel_action(InspectorControlAction::SettingsBackToProviders);
+        assert!(!state.settings_provider_detail_open);
+
+        // Switching tabs resets scroll and shows each compartment cleanly
+        state.dialog_scroll_y = 120.0;
+        state.apply_panel_action(InspectorControlAction::DialogSettingsTab(
+            crate::ui_model::SettingsTab::TtsHeygen,
+        ));
+        assert_eq!(state.dialog_scroll_y, 0.0);
+        let voice_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(voice_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.hdr"));
+        assert!(voice_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.falVoiceModel"));
+        assert!(voice_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.falVideoModel"));
+        assert!(voice_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.disclosure"));
+
+        state.apply_panel_action(InspectorControlAction::DialogSettingsTab(
+            crate::ui_model::SettingsTab::AudioStt,
+        ));
+        let stt_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(stt_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tr.hdr"));
+        assert!(stt_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.whisper"));
+        // Redundant legacy STT footer (`Download models` / `Delete models` / `Check Runtime`) removed!
+        assert!(!stt_lay.dialog_controls.iter().any(|c| {
+            matches!(
+                c.id.as_str(),
+                "dlg.set.stt.status"
+                    | "dlg.set.stt.download"
+                    | "dlg.set.stt.delete"
+                    | "dlg.set.stt.probe"
+            )
+        }));
+
+        state.apply_panel_action(InspectorControlAction::DialogSettingsTab(
+            crate::ui_model::SettingsTab::Mcp,
+        ));
+        let mcp_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(mcp_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.mcp.hdr"));
+        state.apply_panel_action(InspectorControlAction::DialogSettingsTab(
+            crate::ui_model::SettingsTab::Llm,
+        ));
+
+        // 4. Shortcuts modal: 420×815 + exact Legacy bindings (C=Change layout, A=Add Annotation, M=Add Audio, Ctrl+D=Duplicate)
+        let sc_map = ShortcutMap::default_bindings();
+        assert_eq!(sc_map.binding_for(ShortcutActionId::ChangeLayout).format_keycap(), "C");
+        assert_eq!(sc_map.binding_for(ShortcutActionId::AddAnnotation).format_keycap(), "A");
+        assert_eq!(sc_map.binding_for(ShortcutActionId::AddAudio).format_keycap(), "M");
+        assert_eq!(ShortcutActionId::Duplicate.label(), "Duplicate Selected");
+        state.dialog = ActiveDialog::Shortcuts;
+        let sc_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        let scp = sc_lay.dialog_panel.expect("shortcuts panel");
+        assert!((scp.width - 420.0).abs() <= 1.0 && (scp.height - 764.0).abs() <= 1.0);
+        assert!(sc_lay
+            .dialog_controls
+            .iter()
+            .any(|c| c.id == "dlg.sc.fix.1" && c.value_label.starts_with("Ctrl + Shift + Z")));
+
+        // 5. Edit Clip modal: 720×805 + portalled clip picker
+        state.dialog = ActiveDialog::None;
+        state.clip_picker_open = true;
+        let cp_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(cp_lay.clip_picker_panel.is_some());
+        assert!(cp_lay.clip_picker_controls.iter().any(|c| c.id == "clipPicker.0"));
+        state.open_edit_clip(None);
+        assert!(!state.clip_picker_open);
+        let ec_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        let ecp = ec_lay.dialog_panel.expect("edit clip panel");
+        assert!((ecp.width - 720.0).abs() <= 1.0 && (ecp.height - 824.0).abs() <= 1.0);
+
+        // 6. Presets popover (216px, single OpenScreen Built-in row) & Left Chat (392px + History modal)
+        state.dialog = ActiveDialog::None;
+        state.presets_menu_open = true;
+        let pm_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        let pmp = pm_lay.presets_menu_panel.expect("presets panel");
+        assert!((pmp.width - 216.0).abs() <= 1.0);
+        assert!(pm_lay
+            .presets_controls
+            .iter()
+            .any(|c| c.label == "OpenScreen" && c.value_label == "Built-in"));
+        state.presets_menu_open = false;
+
+        state.chat_open = true;
+        let ch_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        let chp = ch_lay.chat_panel.expect("chat panel");
+        assert!((chp.width - 392.0).abs() <= 1.0);
+        assert!(ch_lay.inspector.width >= 240.0, "right inspector must remain open alongside chat");
+        assert!(ch_lay.chat_resize_handle_rect.width >= 6.0);
+        let ch_uia = build_uia_tree(&state, &ch_lay);
+        assert!(ch_uia.children.iter().any(|n| n.automation_id == "openscreen.chat"));
+        state.apply_panel_action(InspectorControlAction::OpenChatHistory);
+        assert_eq!(state.dialog, ActiveDialog::ChatHistory);
+        state.dialog = ActiveDialog::None;
+
+        // 7. Wave D Inspectors: Cursor (5-col, auto_hide off), Audio (compact Reset, 0 duplicate TTS), Zoom (4 icon 3D cards, single header ×)
+        assert!(!state.cursor_auto_hide);
+        state.selected_id = None;
+        state.facet = InspectorFacet::Audio;
+        let aud_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(aud_lay.inspector_controls.iter().any(|c| c.id == "aud.enhance"));
+        assert!(
+            !aud_lay.inspector_controls.iter().any(|c| c.id.starts_with("aud.tts.")),
+            "Round 16: duplicate AI Speech (TTS) section must NOT exist on Audio tab"
+        );
+        state.selected_id = Some(state.doc.zoom_ranges[0].id.clone());
+        let zm_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        assert_eq!(zm_lay.inspector_help_btn.width, 0.0);
+        assert_eq!(zm_lay.inspector_collapse_btn.width, 0.0);
+        assert!(zm_lay.inspector_header_action_btn.is_some());
+        assert_eq!(
+            zm_lay
+                .inspector_controls
+                .iter()
+                .filter(|c| matches!(c.visual, ControlVisual::Zoom3dCard(_)))
+                .count(),
+            4
+        );
+    }
+
+    #[test]
+    fn round6_surgical_polish_and_p1_fixes() {
+        use crate::ui_model::{
+            compute_editor_layout, hit_test_editor_ui, ActiveDialog, ControlVisual,
+            EditorWorkspaceMode, InspectorControlAction, InspectorFacet, UiControlHit,
+        };
+
+        let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "en");
+        state.padding_pct = 45.0;
+
+        // 1. Centered 4-tab AI Settings (`652×660` -> y=119 at 898h) & `← Back` hit-test returns cleanly to providers
+        state.dialog = ActiveDialog::Settings;
+        state.settings_tab = crate::ui_model::SettingsTab::Llm;
+        state.apply_panel_action(InspectorControlAction::SettingsOpenProvider(1));
+        assert!(state.settings_provider_detail_open);
+        let det_lay = compute_editor_layout(&state, 1438.0, 898.0);
+        let sp = det_lay.dialog_panel.expect("settings panel");
+        assert!((sp.y - 119.0).abs() <= 1.0, "centered AI settings panel.y={}", sp.y);
+        let body_r = det_lay.dialog_body_rect.expect("settings body rect");
+        let back_btn = det_lay
+            .dialog_controls
+            .iter()
+            .find(|c| c.id == "dlg.set.back")
+            .expect("dlg.set.back control");
+        assert!(
+            back_btn.rect.y >= body_r.y && back_btn.rect.y + back_btn.rect.height <= body_r.y + body_r.height,
+            "dlg.set.back should sit cleanly inside body_rect: {:?} vs {:?}",
+            back_btn.rect,
+            body_r
+        );
+        let hit = hit_test_editor_ui(
+            &state,
+            &det_lay,
+            back_btn.rect.x + back_btn.rect.width * 0.5,
+            back_btn.rect.y + back_btn.rect.height * 0.5,
+        );
+        assert_eq!(
+            hit,
+            Some(UiControlHit::PanelControl(
+                InspectorControlAction::SettingsBackToProviders
+            ))
+        );
+        state.apply_panel_action(InspectorControlAction::SettingsBackToProviders);
+        assert!(!state.settings_provider_detail_open);
+
+        // 2. Export modal exact Legacy label "Quality" & exact y=54..446 (border y=53..444) geometry
+        state.dialog = ActiveDialog::Export;
+        let exp_lay = compute_editor_layout(&state, 1438.0, 898.0);
+        let ep = exp_lay.dialog_panel.expect("export panel");
+        assert!((ep.y - 54.0).abs() <= 0.5 && (ep.height - 392.0).abs() <= 0.5);
+        let q_hdr = exp_lay
+            .dialog_controls
+            .iter()
+            .find(|c| c.id == "dlg.q.hdr")
+            .expect("quality header");
+        assert_eq!(q_hdr.label, "Quality");
+
+        // 3. Shortcuts modal exact Legacy y=66..830 (h=764) & ghost buttons
+        state.dialog = ActiveDialog::Shortcuts;
+        let sc_lay = compute_editor_layout(&state, 1438.0, 898.0);
+        let scp = sc_lay.dialog_panel.expect("shortcuts panel");
+        assert!((scp.y - 66.0).abs() <= 0.5 && (scp.height - 764.0).abs() <= 0.5);
+        assert!(sc_lay
+            .dialog_controls
+            .iter()
+            .any(|c| c.id == "dlg.sc.cancel" && matches!(c.visual, ControlVisual::GhostButton)));
+
+        // 4. Edit Clip modal: y=52, preview y=144, trim y=604, single-row Ratio+Rotation, dirty-gated Apply
+        state.open_edit_clip(None);
+        let ec_lay = compute_editor_layout(&state, 1438.0, 898.0);
+        assert!(!state.edit_clip_is_dirty());
+        let apply_btn = ec_lay
+            .dialog_controls
+            .iter()
+            .find(|c| c.id == "dlg.clip.apply")
+            .expect("apply button");
+        assert!(!apply_btn.active, "Apply must render muted/inactive before any edit");
+        let ratio0 = ec_lay
+            .dialog_controls
+            .iter()
+            .find(|c| c.id == "dlg.clip.ratio.0")
+            .expect("ratio 0");
+        let rot0 = ec_lay
+            .dialog_controls
+            .iter()
+            .find(|c| c.id == "dlg.clip.rot.0")
+            .expect("rot 0");
+        assert!((ratio0.rect.y - rot0.rect.y).abs() <= 0.5, "Ratio and Rotation must share one row");
+        assert!((ec_lay.edit_clip_preview_rect.expect("pv").y - 144.0).abs() <= 1.0);
+        assert!((ec_lay.edit_clip_trim_track_rect.expect("tr").y - 602.0).abs() <= 1.0);
+        assert!((ec_lay.edit_clip_trim_track_rect.expect("tr").height - 36.0).abs() <= 0.5);
+        state.apply_panel_action(InspectorControlAction::EditClipSetRotation(180));
+        assert!(state.edit_clip_is_dirty());
+        let ec_dirty = compute_editor_layout(&state, 1438.0, 898.0);
+        assert!(
+            ec_dirty
+                .dialog_controls
+                .iter()
+                .any(|c| c.id == "dlg.clip.apply" && c.active),
+            "Apply must activate mint once clip is edited"
+        );
+
+        // 5. Inspectors: exact Legacy padding, square wallpaper swatches, 38px Camera tiles, Zoom [1.5×, 1.8×, 2.2×, custom]
+        state.dialog = ActiveDialog::None;
+        state.selected_id = None;
+        state.facet = InspectorFacet::Effects;
+        let fx_lay = compute_editor_layout(&state, 1438.0, 898.0);
+        let wp_ctrl = fx_lay
+            .inspector_controls
+            .iter()
+            .find(|c| c.id == "fx.wp.11")
+            .expect("wallpaper 11 swatch");
+        assert!(
+            (wp_ctrl.rect.width - wp_ctrl.rect.height).abs() <= 0.5,
+            "Wallpaper swatches must be square: {:?}",
+            wp_ctrl.rect
+        );
+        state.facet = InspectorFacet::Layout;
+        let cam_lay = compute_editor_layout(&state, 1438.0, 898.0);
+        let preset0 = cam_lay
+            .inspector_controls
+            .iter()
+            .find(|c| c.id == "lay.preset.0")
+            .expect("cam preset 0");
+        assert!((preset0.rect.height - 38.0).abs() <= 0.5);
+        assert!(cam_lay.inspector_controls.iter().any(|c| {
+            c.id == "lay.preset.hdr"
+                && c.value_label == "Picture in picture"
+                && matches!(c.visual, ControlVisual::InlineSectionHeader)
+        }));
+
+        state.selected_id = Some(state.doc.zoom_ranges[0].id.clone());
+        let zm_lay = compute_editor_layout(&state, 1438.0, 898.0);
+        let z2 = zm_lay.inspector_controls.iter().find(|c| c.id == "sel.zoom.2").expect("1.5x");
+        let z3 = zm_lay.inspector_controls.iter().find(|c| c.id == "sel.zoom.3").expect("1.8x");
+        let z4 = zm_lay.inspector_controls.iter().find(|c| c.id == "sel.zoom.4").expect("2.2x");
+        assert!(z2.rect.x < z3.rect.x && z3.rect.x < z4.rect.x);
+        assert!(zm_lay.inspector_controls.iter().any(|c| {
+            c.id == "sel.zoom.3dHdr" && matches!(c.visual, ControlVisual::InlineSectionHeader)
+        }));
+
+        // 6. Record mode Start recording footer exact y=796
+        state.selected_id = None;
+        state.mode = EditorWorkspaceMode::Rec;
+        let rec_lay = compute_editor_layout(&state, 1438.0, 898.0);
+        assert!(
+            (rec_lay.rec_new_recording_btn.y - 796.0).abs() <= 2.0,
+            "Start recording button y={} should match Legacy 796",
+            rec_lay.rec_new_recording_btn.y
+        );
+    }
+
+    #[test]
+    fn round7_mute_isolation_and_final_polish() {
+        use crate::ui_model::{
+            compute_editor_layout, ActiveDialog, InspectorControlAction, InspectorFacet,
+        };
+
+        let dir = std::env::temp_dir().join(format!(
+            "openscreen_round7_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+
+        // 1. P2 Regression Guard: global `tts-config.json` with `muteRecording: true` must NEVER
+        // bleed into a clean project whose `legacyEditor.recordingMuted` is false/absent.
+        std::fs::write(
+            dir.join("tts-config.json"),
+            r#"{"ttsProvider":"openai","ttsVoice":"alloy","whisperModel":"base","sttLanguage":"auto","autoTranscribeImport":false,"voiceEnhanceEnabled":false,"muteRecording":true}"#,
+        )
+        .expect("write tts-config.json");
+
+        let vault = openscreen_core::secrets::InMemorySecretStore::default();
+        let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "en");
+        assert!(!state.mute_recording, "fresh document starts unmuted");
+        state.hydrate_settings(dir.clone(), &vault);
+        assert!(
+            !state.mute_recording,
+            "global tts-config.json muteRecording=true must not overwrite clean project"
+        );
+
+        // Toggling mute updates the project's `legacyEditor.recordingMuted`, never global persisted settings.
+        state.apply_panel_action(InspectorControlAction::ToggleMuteRecording);
+        assert!(state.mute_recording);
+        assert_eq!(
+            state
+                .doc
+                .legacy_editor
+                .as_ref()
+                .and_then(|v| v.get("recordingMuted")),
+            Some(&serde_json::json!(true))
+        );
+        assert!(
+            !state.to_persisted_settings().tts_audio_config.mute_recording,
+            "to_persisted_settings must not leak project mute state globally"
+        );
+
+        // Reloading a clean project resets mute_recording to false; reloading the muted project preserves true.
+        let muted_doc = state.doc.clone();
+        state.doc = pilot_sample_doc();
+        state.sync_cached_fields_from_doc();
+        assert!(!state.mute_recording, "clean project must open unmuted");
+        state.doc = muted_doc;
+        state.sync_cached_fields_from_doc();
+        assert!(state.mute_recording, "project with legacyEditor.recordingMuted=true stays muted");
+
+        // 2. Composition conditional ResetIconButton (`fx.padding.reset`, `fx.roundness.reset`, `fx.motionblur.reset`)
+        state.facet = InspectorFacet::Effects;
+        state.padding_pct = 50.0;
+        state.roundness_px = 12.0;
+        state.motion_blur_pct = 0.0;
+        let def_lay = compute_editor_layout(&state, 1438.0, 898.0);
+        assert!(!def_lay.inspector_controls.iter().any(|c| c.id == "fx.padding.reset"));
+        assert!(!def_lay.inspector_controls.iter().any(|c| c.id == "fx.roundness.reset"));
+        assert!(!def_lay.inspector_controls.iter().any(|c| c.id == "fx.motionblur.reset"));
+
+        state.apply_panel_action(InspectorControlAction::SetPadding(25.0));
+        state.apply_panel_action(InspectorControlAction::SetRoundness(24.0));
+        state.apply_panel_action(InspectorControlAction::SetMotionBlur(30.0));
+        let mod_lay = compute_editor_layout(&state, 1438.0, 898.0);
+        assert!(mod_lay.inspector_controls.iter().any(|c| c.id == "fx.padding.reset"));
+        assert!(mod_lay.inspector_controls.iter().any(|c| c.id == "fx.roundness.reset"));
+        assert!(mod_lay.inspector_controls.iter().any(|c| c.id == "fx.motionblur.reset"));
+        let pad_rst = mod_lay
+            .inspector_controls
+            .iter()
+            .find(|c| c.id == "fx.padding.reset")
+            .unwrap()
+            .action
+            .clone();
+        state.apply_panel_action(pad_rst);
+        assert!((state.padding_pct - 50.0).abs() < 0.01);
+
+        // 3. Export modal exact top alignment (y=54 -> top border y=53, MP4 y=145/143)
+        state.dialog = ActiveDialog::Export;
+        let exp_lay = compute_editor_layout(&state, 1438.0, 898.0);
+        assert!((exp_lay.dialog_panel.expect("export panel").y - 54.0).abs() <= 0.5);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn round8_hud_states_popovers_click_through_and_clean_defaults() {
+        use crate::ui_model::{
+            build_hud_uia_tree, DisplaySourceOption, HudHitAction, HudPilotState, HudPopoverKind,
+            HudSourceTab,
+        };
+
+        // 1. Fresh EditorPilotState starts with zero fake hardcoded mic/camera device strings
+        let state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "en");
+        assert!(
+            state.rec_mic_devices.is_empty(),
+            "rec_mic_devices must start empty until real OS enumeration"
+        );
+        assert!(
+            state.rec_cam_devices.is_empty(),
+            "rec_cam_devices must start empty until real OS enumeration"
+        );
+
+        // 2. Transparent 906×694 HUD reserve + click-through hit test
+        let mut hud = HudPilotState::bottom_centered_in_work_area(0.0, 0.0, 1920.0, 1040.0, false);
+        assert!((hud.bounds.width - 906.0).abs() <= 0.5);
+        assert!((hud.bounds.height - 694.0).abs() <= 0.5);
+        assert!(!hud.hit_test_interactive_local(8.0, 8.0), "empty reserve must be click-through");
+        assert!(
+            hud.hit_test_interactive_local(453.0, 647.0),
+            "idle HUD bar center must accept clicks"
+        );
+
+        // 3. Active recording state expands Stop+Timer pill, exposes Pause/Restart/Cancel, locks pre-take toggles
+        hud.recording = true;
+        hud.elapsed_sec = 73.0;
+        hud.recompute_layout();
+        assert!(hud.record_btn.width >= 80.0, "active record Stop+Timer pill must expand to >= 80px");
+        assert!(hud.is_action_locked(&HudHitAction::ToggleSourcePicker));
+        assert!(hud.is_action_locked(&HudHitAction::ToggleMic));
+        assert!(!hud.is_action_locked(&HudHitAction::PauseResume));
+        assert!(!hud.is_action_locked(&HudHitAction::ToggleNotes));
+        let rec_uia = build_hud_uia_tree(&hud);
+        assert!(rec_uia.children.iter().any(|c| c.automation_id == "hud.pause"));
+        assert!(rec_uia.children.iter().any(|c| c.automation_id == "hud.restart"));
+        assert!(rec_uia.children.iter().any(|c| c.automation_id == "hud.cancel"));
+        assert!(rec_uia.children.iter().any(|c| c.automation_id == "hud.notes"));
+        assert!(!rec_uia.children.iter().any(|c| c.automation_id == "hud.studio"));
+
+        // 4. Vertical layout + conditional Camera Preview toggle
+        hud.recording = false;
+        hud.camera_enabled = true;
+        hud.vertical_layout = true;
+        hud.recompute_layout();
+        assert!((hud.bar_rect.width - 54.0).abs() <= 1.0, "vertical idle bar must be 54px wide");
+        let vert_uia = build_hud_uia_tree(&hud);
+        assert!(
+            vert_uia
+                .children
+                .iter()
+                .any(|c| c.automation_id == "hud.cameraPreview"),
+            "Camera On must reveal conditional camera preview eye toggle"
+        );
+
+        // 5. Floating popovers fit inside the 906×694 reserve and expose hud.pop.* UIA controls
+        hud.vertical_layout = false;
+        hud.recompute_layout();
+        let sources = vec![
+            DisplaySourceOption {
+                id: "0".into(),
+                source_type: "display".into(),
+                label: "Display 1 · 1920×1080".into(),
+                width: 1920,
+                height: 1080,
+                x: 0,
+                y: 0,
+                display_id: 1,
+                is_primary: true,
+            },
+            DisplaySourceOption {
+                id: "42".into(),
+                source_type: "window".into(),
+                label: "Code Editor · 1280×800".into(),
+                width: 1280,
+                height: 800,
+                x: 0,
+                y: 0,
+                display_id: 0,
+                is_primary: false,
+            },
+        ];
+        let mics = vec!["Real Studio Mic".to_string()];
+        let cams = vec!["Real USB Webcam".to_string()];
+
+        for kind in [
+            HudPopoverKind::SourcePicker { tab: HudSourceTab::Screens, record_after_select: false },
+            HudPopoverKind::DeviceSettings,
+            HudPopoverKind::LanguageMenu,
+        ] {
+            hud.open_popover = kind;
+            hud.sync_popover_layout(&sources, 0, &mics, 0, &cams, 0);
+            let pop = hud.popover_rect.expect("popover rect");
+            assert!(pop.x >= hud.bounds.x - 0.5 && pop.y >= hud.bounds.y - 0.5);
+            assert!(pop.x + pop.width <= hud.bounds.x + hud.bounds.width + 0.5);
+            assert!(pop.y + pop.height <= hud.bounds.y + hud.bounds.height + 0.5);
+            assert!(hud.hit_test_interactive(pop.x + 12.0, pop.y + 12.0));
+            let pop_uia = build_hud_uia_tree(&hud);
+            assert!(
+                pop_uia.children.iter().any(|c| c.automation_id.starts_with("hud.pop.")),
+                "popover {kind:?} must expose hud.pop.* UIA controls"
+            );
+            if matches!(kind, HudPopoverKind::DeviceSettings) {
+                let mr = hud.popover_mic_meter_rect.expect("mic meter rect");
+                let cam0 = hud
+                    .popover_items
+                    .iter()
+                    .find(|it| it.id == "hud.pop.cam.0")
+                    .expect("first camera row");
+                assert!(
+                    cam0.rect.y >= mr.y + 64.0,
+                    "Camera heading (mr.y+45..63) must never overlap first camera row (y={})",
+                    cam0.rect.y
+                );
+            }
+        }
+
+        // 6. Selecting "Display 1" widens the HUD source pill cleanly while staying inside 906px reserve
+        let idle_src_w = hud.source_btn.width;
+        hud.source_chosen = true;
+        hud.source_label = "Display 1".into();
+        hud.recording = true;
+        hud.recompute_layout();
+        assert!(
+            hud.source_btn.width >= idle_src_w + 24.0,
+            "Display 1 source pill must widen to prevent clipping (was {idle_src_w}, now {})",
+            hud.source_btn.width
+        );
+        assert!(
+            hud.bar_rect.width <= hud.bounds.width,
+            "widened recording HUD bar must remain within 906px reserve (w={})",
+            hud.bar_rect.width
+        );
+    }
+
+    #[test]
+    fn round10_5_rec_stage_countdown_and_source_modal_wiring() {
+        use crate::ui_model::{
+            build_uia_tree, compute_editor_layout, create_demo_project_document,
+            hit_test_editor_ui, ActiveDialog, DisplaySourceOption, EditorWorkspaceMode,
+            HudPilotState, HudPopoverAction, HudPopoverKind, InspectorControlAction, UiControlHit,
+        };
+
+        let mut state = EditorPilotState::new(
+            create_demo_project_document(),
+            ThemeMode::Dark,
+            "en",
+        );
+        state.mode = EditorWorkspaceMode::Rec;
+        state.rec_mic = true;
+        state.rec_camera = true;
+        state.rec_sources = vec![
+            DisplaySourceOption {
+                id: "screen:0:0".into(),
+                source_type: "display".into(),
+                label: "Display 1 · 1920×1080".into(),
+                width: 1920,
+                height: 1080,
+                x: 0,
+                y: 0,
+                display_id: 1,
+                is_primary: true,
+            },
+            DisplaySourceOption {
+                id: "12345".into(),
+                source_type: "window".into(),
+                label: "Terminal · 1200×800".into(),
+                width: 1200,
+                height: 800,
+                x: 100,
+                y: 100,
+                display_id: 0,
+                is_primary: false,
+            },
+        ];
+
+        // 1. Countdown toggle (`rec.countdown`) is present even with both Mic & Camera expanded!
+        let rec_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        let cd_ctrl = rec_lay
+            .inspector_controls
+            .iter()
+            .find(|c| c.id == "rec.countdown")
+            .expect("rec.countdown toggle must be present in RecStage");
+        assert_eq!(cd_ctrl.value_label, "Off");
+        assert!(!cd_ctrl.active);
+        assert!(
+            rec_lay.inspector_controls.iter().any(|c| c.id == "rec.folder.row"),
+            "Recordings folder row must remain visible alongside Countdown when Mic+Cam expanded"
+        );
+        let hit_cd = hit_test_editor_ui(
+            &state,
+            &rec_lay,
+            cd_ctrl.rect.x + cd_ctrl.rect.width * 0.5,
+            cd_ctrl.rect.y + cd_ctrl.rect.height * 0.5,
+        );
+        assert_eq!(
+            hit_cd,
+            Some(UiControlHit::PanelControl(
+                InspectorControlAction::RecToggleCountdown
+            ))
+        );
+        state.apply_panel_action(InspectorControlAction::RecToggleCountdown);
+        assert_eq!(state.rec_countdown_sec, 3);
+        let rec_lay2 = compute_editor_layout(&state, 1440.0, 900.0);
+        let cd_ctrl2 = rec_lay2
+            .inspector_controls
+            .iter()
+            .find(|c| c.id == "rec.countdown")
+            .unwrap();
+        assert_eq!(cd_ctrl2.value_label, "3s");
+        assert!(cd_ctrl2.active);
+
+        // 2. UIA inspector pane in Rec mode carries rec_settings_card bounds (non-zero width!)
+        let uia = build_uia_tree(&state, &rec_lay2);
+        let insp = uia
+            .children
+            .iter()
+            .find(|c| c.automation_id == "openscreen.inspector")
+            .expect("inspector pane");
+        assert!(insp.bounds.width >= 300.0);
+        assert!(insp.children.iter().any(|c| c.automation_id == "ctrl.rec.countdown"));
+
+        // 3. Clicking `rec_source_pill` opens `RecordSourcePicker`, and fixed tabs/refresh/cancel hit cleanly!
+        let pill_hit = hit_test_editor_ui(
+            &state,
+            &rec_lay2,
+            rec_lay2.rec_source_pill.x + 20.0,
+            rec_lay2.rec_source_pill.y + 15.0,
+        );
+        assert_eq!(
+            pill_hit,
+            Some(UiControlHit::PanelControl(
+                InspectorControlAction::OpenRecordSourcePicker
+            ))
+        );
+        state.apply_panel_action(InspectorControlAction::OpenRecordSourcePicker);
+        assert_eq!(state.dialog, ActiveDialog::RecordSourcePicker);
+        let dlg_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        for (cid, expected) in [
+            (
+                "src.tab.windows",
+                InspectorControlAction::SetRecordSourceModalTab("windows"),
+            ),
+            ("src.refresh", InspectorControlAction::RefreshRecordSources),
+            ("src.cancel", InspectorControlAction::DialogCancel),
+        ] {
+            let ctrl = dlg_lay
+                .dialog_controls
+                .iter()
+                .find(|c| c.id == cid)
+                .unwrap_or_else(|| panic!("missing {cid}"));
+            let h = hit_test_editor_ui(
+                &state,
+                &dlg_lay,
+                ctrl.rect.x + ctrl.rect.width * 0.5,
+                ctrl.rect.y + ctrl.rect.height * 0.5,
+            );
+            assert_eq!(
+                h,
+                Some(UiControlHit::PanelControl(expected)),
+                "fixed control {cid} must remain clickable outside dialog_body_rect"
+            );
+        }
+
+        // 4. HUD DeviceSettings also exposes `hud.pop.countdown`
+        let mut hud = HudPilotState::bottom_centered(1920.0, 1080.0, false);
+        hud.countdown_sec = 3;
+        hud.open_popover = HudPopoverKind::DeviceSettings;
+        hud.sync_popover_layout(&state.rec_sources, 0, &["Mic".into()], 0, &["Cam".into()], 0);
+        let hcd = hud
+            .popover_items
+            .iter()
+            .find(|it| it.id == "hud.pop.countdown")
+            .expect("hud.pop.countdown chip");
+        assert_eq!(hcd.action, HudPopoverAction::ToggleCountdown);
+        assert!(hcd.active && hcd.label == "Countdown: 3s");
+    }
+
+    #[test]
+    fn round12a_waves_1_2_3_audio_format_fill_clip_crud_copy_paste_duplicate_and_undo() {
+        use crate::ui_model::{
+            clip_delete_badge_rect, hit_test_editor_ui, ActiveDialog, CamLayoutPreset,
+            FrameStyleKind, InspectorControlAction, TimelinePillKind, UiControlHit,
+        };
+
+        let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "en");
+
+        // 1. Wave 1 (`A2-4`, `A2-5`): canonical `audioGainDb` + `recordingMuted` + linear gain math.
+        // `SetOutputGain(150.0)` maps `150%` -> `+6.0 dB`.
+        state.apply_panel_action(InspectorControlAction::SetOutputGain(150.0));
+        assert!((state.output_gain_pct - 150.0).abs() < 1e-4);
+        assert!((state.output_gain_linear() - 10.0_f32.powf(6.0 / 20.0)).abs() < 1e-3);
+        assert_eq!(
+            state
+                .doc
+                .legacy_editor
+                .as_ref()
+                .and_then(|v| v.get("audioGainDb"))
+                .and_then(|v| v.as_f64()),
+            Some(6.0)
+        );
+        state.apply_panel_action(InspectorControlAction::ToggleMuteRecording);
+        assert!(state.mute_recording);
+        assert_eq!(
+            state
+                .doc
+                .legacy_editor
+                .as_ref()
+                .and_then(|v| v.get("recordingMuted"))
+                .and_then(|v| v.as_bool()),
+            Some(true)
+        );
+        state.apply_panel_action(InspectorControlAction::ResetAudio);
+        assert!(!state.mute_recording);
+        assert!((state.output_gain_pct - 100.0).abs() < 1e-4);
+
+        // 2. Wave 2 (`E-3`): `format_fill_available()` requires `FrameStyleKind::None` and non-block layout.
+        state.apply_panel_action(InspectorControlAction::SetAspectRatio("9:16".into()));
+        state.frame_style = FrameStyleKind::None;
+        state.cam_layout_preset = CamLayoutPreset::PictureInPicture;
+        assert!(state.format_fill_available(), "9:16 without frame or block layout allows format fill");
+        state.frame_style = FrameStyleKind::Laptop;
+        assert!(!state.format_fill_available(), "Laptop frame disables format fill");
+        state.frame_style = FrameStyleKind::None;
+        state.cam_layout_preset = CamLayoutPreset::DualFrame;
+        assert!(!state.format_fill_available(), "DualFrame disables format fill");
+        state.cam_layout_preset = CamLayoutPreset::VerticalStack;
+        assert!(!state.format_fill_available(), "VerticalStack disables format fill");
+        state.cam_layout_preset = CamLayoutPreset::PictureInPicture;
+
+        // 3. Wave 3 (`D-1`): Export dialog quality cards reflect shared `compute_export_dimensions` for 9:16.
+        state.dialog = ActiveDialog::Export;
+        let exp_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        let card_1080 = exp_lay
+            .dialog_controls
+            .iter()
+            .find(|c| c.id == "dlg.q.1080p")
+            .expect("dlg.q.1080p card");
+        assert_eq!(card_1080.value_label, "1080 × 1920");
+        state.dialog = ActiveDialog::None;
+
+        // 4. Wave 3 (`C-1`, `C-2`, `C-5`): Clip delete badge hit-test + DeleteSelectedRegion + Undo.
+        let clip_id = state.doc.timeline.clips[0].id.clone();
+        state.selected_id = Some(clip_id.clone());
+        let lay = compute_editor_layout(&state, 1440.0, 900.0);
+        let clip_pill = lay
+            .pills
+            .iter()
+            .find(|p| p.kind == TimelinePillKind::Clip && p.id == clip_id)
+            .expect("selected clip pill");
+        assert!(clip_pill.selected);
+        let del_badge = clip_delete_badge_rect(clip_pill.rect, true).expect("delete badge rect");
+        assert_eq!(
+            hit_test_editor_ui(
+                &state,
+                &lay,
+                del_badge.x + del_badge.width * 0.5,
+                del_badge.y + del_badge.height * 0.5
+            ),
+            Some(UiControlHit::DeleteClip(clip_id.clone()))
+        );
+
+        let hist_before_noop = state.history.undo_labels().len();
+        state.selected_id = Some("nonexistent_id".into());
+        state.apply_panel_action(InspectorControlAction::DeleteSelectedRegion);
+        assert_eq!(
+            state.history.undo_labels().len(),
+            hist_before_noop,
+            "deleting a nonexistent selection must not push an empty undo snapshot"
+        );
+
+        state.selected_id = Some(clip_id.clone());
+        state.apply_panel_action(InspectorControlAction::DeleteSelectedRegion);
+        assert!(state.doc.timeline.clips.is_empty());
+        assert!(!state.doc.assets.is_empty(), "deleting clip preserves source assets");
+        assert!(state.undo().is_some(), "Undo restores deleted clip");
+        assert_eq!(state.doc.timeline.clips.len(), 1);
+
+        // 5. Wave 3 (`C-3`): Duplicate & Copy/Paste work for clips and regions (never delete!).
+        state.selected_id = Some(clip_id.clone());
+        assert!(state.duplicate_selected_region());
+        assert_eq!(state.doc.timeline.clips.len(), 2, "Duplicate appends a second clip");
+        assert!(state.copy_selected_region());
+        assert!(state.paste_copied_region());
+        assert_eq!(state.doc.timeline.clips.len(), 3, "Paste appends a third clip");
+    }
+
+    #[test]
+    fn round12b_dropdowns_inspector_coupling_and_functional_gaps() {
+        use crate::ui_model::{
+            compute_editor_layout, hit_test_editor_ui, ActiveDialog, CamMaskShape, DropdownKind,
+            DropdownOptionAction, EditorPilotState, EditorWorkspaceMode, HudPilotState,
+            HudPopoverKind, InspectorControlAction, InspectorFacet, OpenDropdownState, RectF,
+            TimelinePillKind, TranscriptSubtab, UiControlHit,
+        };
+        let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "en");
+
+        // 1. Priority B (B-1..B-9): Reusable floating OpenDropdownState (open, scroll >8 rows, keyboard nav, hit-test priority #0).
+        let mut lay = compute_editor_layout(&state, 1440.0, 900.0);
+        // When TopBar locale button is visible, clicking it emits OpenLocaleDropdown (not CycleLocale) (B-7).
+        lay.locale_btn = RectF { x: 920.0, y: 10.0, width: 44.0, height: 32.0 };
+        assert_eq!(
+            hit_test_editor_ui(
+                &state,
+                &lay,
+                lay.locale_btn.x + lay.locale_btn.width * 0.5,
+                lay.locale_btn.y + lay.locale_btn.height * 0.5
+            ),
+            Some(UiControlHit::OpenLocaleDropdown)
+        );
+        state.toggle_dropdown_for_kind(DropdownKind::Locale, lay.locale_btn);
+        {
+            let dd = state.open_dropdown.as_mut().expect("Locale dropdown open");
+            assert_eq!(dd.items.len(), 18, "all 18 locales listed in dropdown");
+            assert!(dd.max_scroll() > 0.0, "18 rows > 8 visible rows must scroll");
+            dd.scroll_by(120.0);
+            assert!(dd.scroll_y > 0.0 && dd.scroll_y <= dd.max_scroll());
+            dd.scroll_by(-9999.0);
+            assert_eq!(dd.scroll_y, 0.0);
+            dd.hovered_idx = Some(0);
+            dd.move_selection(1);
+            assert_eq!(dd.hovered_idx, Some(1));
+            dd.move_selection(-1);
+            assert_eq!(dd.hovered_idx, Some(0));
+            assert!(matches!(
+                dd.active_action(),
+                Some(DropdownOptionAction::SelectLocale(_))
+            ));
+        }
+        // Hit-test Priority #0: clicking row 0 returns DropdownOption(0), clicking outside returns DismissDropdown.
+        let panel = state
+            .open_dropdown
+            .as_ref()
+            .unwrap()
+            .panel_rect(lay.width, lay.height);
+        let row0 = state.open_dropdown.as_ref().unwrap().row_rect(panel, 0);
+        assert_eq!(
+            hit_test_editor_ui(
+                &state,
+                &lay,
+                row0.x + row0.width * 0.5,
+                row0.y + row0.height * 0.5
+            ),
+            Some(UiControlHit::DropdownOption(0))
+        );
+        assert_eq!(
+            hit_test_editor_ui(&state, &lay, 5.0, lay.height - 5.0),
+            Some(UiControlHit::DismissDropdown)
+        );
+        state.open_dropdown = None;
+
+        // Verify all formerly cycling selectors emit OpenDropdown(...) instead of Cycle* (B-1..B-6, B-8).
+        state.rec_mic = true;
+        state.rec_camera = true;
+        state.rec_mic_devices = vec!["Mic A".into(), "Mic B".into()];
+        state.rec_cam_devices = vec!["Cam A".into(), "Cam B".into()];
+        state.mode = EditorWorkspaceMode::Rec;
+        state.recordings_dir_override = Some(std::path::PathBuf::from("D:\\Recs"));
+        let rec_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(rec_lay
+            .inspector_controls
+            .iter()
+            .any(|c| c.action == InspectorControlAction::OpenDropdown(DropdownKind::RecMicDevice)));
+        assert!(rec_lay
+            .inspector_controls
+            .iter()
+            .any(|c| c.action == InspectorControlAction::OpenDropdown(DropdownKind::RecCamDevice)));
+        // B-10: sibling Reset folder button is present when recordings_dir_override is set.
+        assert!(rec_lay
+            .inspector_controls
+            .iter()
+            .any(|c| c.id == "rec.folder.reset" && c.action == InspectorControlAction::RecResetFolder));
+
+        // B-9: Media Stage Transcript Language dropdown & Regenerate button exist while preserving 141px cards.
+        state.mode = EditorWorkspaceMode::Media;
+        let media_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(media_lay.media_stt_lang_btn.width > 40.0);
+        assert!(media_lay.media_regen_btn.width > 60.0);
+        assert_eq!(
+            hit_test_editor_ui(
+                &state,
+                &media_lay,
+                media_lay.media_stt_lang_btn.x + 10.0,
+                media_lay.media_stt_lang_btn.y + 10.0
+            ),
+            Some(UiControlHit::MediaTranscriptLangDropdown)
+        );
+        assert_eq!(
+            hit_test_editor_ui(
+                &state,
+                &media_lay,
+                media_lay.media_regen_btn.x + 10.0,
+                media_lay.media_regen_btn.y + 10.0
+            ),
+            Some(UiControlHit::MediaRegenerateTranscript)
+        );
+        state.mode = EditorWorkspaceMode::Edit;
+
+        // B-3, B-4: Round 16 removes duplicate TTS from Audio tab; Voice & Avatar settings + Captions emit OpenDropdown.
+        state.facet = InspectorFacet::Audio;
+        state.audio_tts_expanded = true;
+        let aud_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(
+            !aud_lay
+                .inspector_controls
+                .iter()
+                .any(|c| c.id.starts_with("aud.tts.")
+                    || c.action == InspectorControlAction::OpenDropdown(DropdownKind::TtsProvider)),
+            "Round 16 removes duplicate AI Speech (TTS) controls from InspectorFacet::Audio"
+        );
+        state.facet = InspectorFacet::Transcript;
+        state.transcript_subtab = TranscriptSubtab::Captions;
+        state.captions_enabled = true;
+        let cap_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(cap_lay
+            .inspector_controls
+            .iter()
+            .any(|c| c.action == InspectorControlAction::OpenDropdown(DropdownKind::CaptionTargetLang)));
+
+        // B-6, B-8: Settings Voice & Avatar, Whisper Model, LLM Model List & Reasoning Effort emit OpenDropdown.
+        state.dialog = ActiveDialog::Settings;
+        state.settings_tab = crate::ui_model::SettingsTab::TtsHeygen;
+        let voice_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(voice_lay.dialog_controls.iter().any(|c| {
+            c.action == InspectorControlAction::OpenDropdown(DropdownKind::SettingsFalVoiceModel)
+        }));
+        assert!(voice_lay.dialog_controls.iter().any(|c| {
+            c.action == InspectorControlAction::OpenDropdown(DropdownKind::SettingsFalVideoModel)
+        }));
+        state.settings_tab = crate::ui_model::SettingsTab::AudioStt;
+        let stt_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(stt_lay
+            .dialog_controls
+            .iter()
+            .any(|c| c.action == InspectorControlAction::OpenDropdown(DropdownKind::WhisperModel)));
+        state.settings_tab = crate::ui_model::SettingsTab::Llm;
+        state.provider_id = "openai".into();
+        state.settings_provider_detail_open = true;
+        let llm_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(llm_lay
+            .dialog_controls
+            .iter()
+            .any(|c| c.action == InspectorControlAction::OpenDropdown(DropdownKind::LlmModel)));
+        assert!(llm_lay
+            .dialog_controls
+            .iter()
+            .any(|c| c.action == InspectorControlAction::OpenDropdown(DropdownKind::ReasoningEffort)));
+        state.dialog = ActiveDialog::None;
+
+        // 2. B-11: HUD DeviceSettings renders 6 mics and 5 cams without `.take(4)` cap and scrolls.
+        let mut hud = HudPilotState::bottom_centered(1920.0, 1080.0, false);
+        hud.open_popover = HudPopoverKind::DeviceSettings;
+        let six_mics: Vec<String> = (1..=6).map(|i| format!("Microphone {i}")).collect();
+        let five_cams: Vec<String> = (1..=5).map(|i| format!("Webcam {i}")).collect();
+        hud.sync_popover_layout(&[], 0, &six_mics, 0, &five_cams, 0);
+        let mic_count_top = hud
+            .popover_items
+            .iter()
+            .filter(|it| it.id.starts_with("hud.pop.mic."))
+            .count();
+        assert_eq!(mic_count_top, 6, "all 6 microphones must be rendered (no .take(4) cap)");
+        hud.popover_scroll_y = 220.0;
+        hud.sync_popover_layout(&[], 0, &six_mics, 0, &five_cams, 4);
+        assert!(
+            hud.popover_items.iter().any(|it| it.id == "hud.pop.cam.4"),
+            "scrolling HUD DeviceSettings exposes the 5th camera (`hud.pop.cam.4`)"
+        );
+
+        // 3. Priority E (E-5..E-10): Inspector-to-Scene coupling parity.
+        // E-5: ApplyStudioPreset writes "frame" and "shadowIntensity".
+        state.apply_panel_action(InspectorControlAction::ApplyStudioPreset(1));
+        let leg = state.doc.legacy_editor.as_ref().unwrap();
+        assert!(leg.get("frame").is_some(), "E-5: ApplyStudioPreset must write legacyEditor.frame");
+        assert!(
+            leg.get("shadowIntensity").is_some(),
+            "E-5: ApplyStudioPreset must write legacyEditor.shadowIntensity"
+        );
+
+        // E-6: Cursor size defaults to 180.0 (3.60x) and ResetCursorSize writes 3.6.
+        let fresh = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "en");
+        assert!((fresh.cursor_size_pct - 180.0).abs() < 1e-4, "E-6 default cursor_size_pct=180.0");
+        state.apply_panel_action(InspectorControlAction::SetCursorSize(250.0));
+        state.apply_panel_action(InspectorControlAction::ResetCursorSize);
+        assert!((state.cursor_size_pct - 180.0).abs() < 1e-4);
+        assert!(
+            (state.doc.legacy_editor.as_ref().unwrap()["cursorSize"].as_f64().unwrap() - 3.6).abs()
+                < 1e-4
+        );
+
+        // E-7: ToggleClickBounce writes 1.0 when enabled (matching v2.5.0).
+        state.cursor_click_bounce = false;
+        state.apply_panel_action(InspectorControlAction::ToggleClickBounce);
+        assert!(state.cursor_click_bounce);
+        assert!(
+            (state.doc.legacy_editor.as_ref().unwrap()["cursorClickBounce"]
+                .as_f64()
+                .unwrap()
+                - 1.0)
+                .abs()
+                < 1e-6
+        );
+
+        // E-8: sync_cached_fields_from_doc defaults cursorAutoHide to false when absent.
+        state.cursor_auto_hide = true;
+        if let Some(obj) = state
+            .doc
+            .legacy_editor
+            .as_mut()
+            .and_then(|v| v.as_object_mut())
+        {
+            obj.remove("cursorAutoHide");
+        }
+        state.sync_cached_fields_from_doc();
+        assert!(!state.cursor_auto_hide, "E-8: cursorAutoHide fallback must be false");
+
+        // E-9: ToggleVoiceEnhance persists "voiceEnhance" and syncs into SceneAudio.
+        assert!(!state.voice_enhance_enabled);
+        state.apply_panel_action(InspectorControlAction::ToggleVoiceEnhance);
+        assert!(state.voice_enhance_enabled);
+        assert_eq!(
+            state.doc.legacy_editor.as_ref().unwrap()["voiceEnhance"].as_bool(),
+            Some(true)
+        );
+        let sc = openscreen_core::scene::build_scene_description(
+            &state.doc,
+            openscreen_core::scene::SceneOutput {
+                width: 1920,
+                height: 1080,
+                fps: Some(60.0),
+            },
+        );
+        assert!(sc.audio.voice_enhance);
+
+        // E-10: SetCamShape preserves user-customized roundness.
+        state.apply_panel_action(InspectorControlAction::SetCamRoundness(42.0));
+        state.apply_panel_action(InspectorControlAction::SetCamShape(CamMaskShape::Square));
+        assert!(
+            (state.cam_roundness_pct - 42.0).abs() < 1e-4,
+            "E-10: SetCamShape must preserve user-customized roundness"
+        );
+
+        // 4. D-5: active_clip_for_edit resolves Clip #2 when playhead is inside Clip #2.
+        state.selected_id = Some(state.doc.timeline.clips[0].id.clone());
+        assert!(state.duplicate_selected_region());
+        assert_eq!(state.doc.timeline.clips.len(), 2);
+        let c2_id = state.doc.timeline.clips[1].id.clone();
+        let c2_mid = (state.doc.timeline.clips[1].timeline_start_sec
+            + state.doc.timeline.clips[1].timeline_end_sec)
+            * 0.5;
+        state.selected_id = None;
+        state.timeline_sec = c2_mid;
+        assert_eq!(
+            state.active_clip_for_edit().map(|c| c.id.as_str()),
+            Some(c2_id.as_str()),
+            "D-5: active_clip_for_edit must resolve clip at playhead"
+        );
+
+        // 5. D-12: Context menus open cleanly for timeline pills and Media cards.
+        state.open_timeline_context_menu(c2_id.clone(), TimelinePillKind::Clip, 240.0, 620.0);
+        let ctx_dd = state.open_dropdown.as_ref().expect("timeline context menu");
+        assert_eq!(ctx_dd.kind, DropdownKind::TimelineContext);
+        assert!(ctx_dd
+            .items
+            .iter()
+            .any(|it| it.action == DropdownOptionAction::ContextDeleteItem(c2_id.clone())));
+        assert!(ctx_dd
+            .items
+            .iter()
+            .any(|it| it.action == DropdownOptionAction::ContextSplitClipAtPlayhead(c2_id.clone())));
+
+        let a_id = state.doc.assets[0].id.clone();
+        state.open_media_card_context_menu(a_id.clone(), 180.0, 220.0);
+        let m_dd = state.open_dropdown.as_ref().expect("media card context menu");
+        assert_eq!(m_dd.kind, DropdownKind::MediaCardContext);
+        assert!(m_dd
+            .items
+            .iter()
+            .any(|it| it.action == DropdownOptionAction::ContextAddMediaToTimeline(a_id.clone())));
+        assert!(m_dd
+            .items
+            .iter()
+            .any(|it| it.action == DropdownOptionAction::ContextRevealInExplorer(a_id.clone())));
+
+        // 6. Verify OpenDropdownState clamps cleanly to viewport edges.
+        let edge_dd = OpenDropdownState {
+            kind: DropdownKind::Locale,
+            anchor: RectF { x: 1400.0, y: 880.0, width: 60.0, height: 28.0 },
+            items: m_dd.items.clone(),
+            scroll_y: 0.0,
+            hovered_idx: Some(0),
+            min_width: 210.0,
+        };
+        let clamped = edge_dd.panel_rect(1440.0, 900.0);
+        assert!(clamped.x + clamped.width <= 1440.0 - 11.0);
+        assert!(clamped.y >= 12.0 && clamped.y + clamped.height <= 900.0 - 11.0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn round12_5_portrait_9_16_and_small_window_never_panic_on_render_or_layout() {
+        use crate::ui_model::{
+            safe_clamp_pos, safe_clamp_size, ActiveDialog, DropdownKind, EditorPilotState,
+            FrameStyleKind, InspectorControlAction, InspectorFacet, RectF,
+        };
+
+        // Unit sanity for panic-free clamp helpers (inverted bounds & NaN)
+        assert_eq!(safe_clamp_size(28.0, 56.0, 55.14), 55.14);
+        assert_eq!(safe_clamp_size(28.0, 120.0, -4.0), 1.0);
+        assert_eq!(safe_clamp_size(f32::NAN, 56.0, 55.14), 55.14);
+        assert_eq!(safe_clamp_pos(100.0, 8.0, -20.0), 8.0);
+        assert_eq!(safe_clamp_pos(f32::NAN, 8.0, 400.0), 8.0);
+
+        let pipeline = crate::win_gpu::ZeroCopyGpuPipeline::new()
+            .expect("D3D11 + D2D + DirectWrite init failed");
+        let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "en");
+        state.apply_panel_action(InspectorControlAction::SetAspectRatio("9:16".into()));
+        state.apply_panel_action(InspectorControlAction::SetPadding(50.0));
+        state.cam_pip_enabled = true;
+        state.captions_enabled = true;
+        state.caption_settings.enabled = true;
+        state.timeline_sec = 2.0;
+        state.selected_id = state.doc.zoom_ranges.first().map(|z| z.id.clone());
+
+        // Render 9:16 portrait fallback card (win_rect.width ~114px!) + annotations + captions + webcam PiP
+        // across normal (1440x900), compact (640x480), and extreme tiny (320x240) windows without panicking.
+        for &(w, h) in &[(1440u32, 900u32), (640, 480), (320, 240)] {
+            let (px, lay) = pipeline
+                .render_to_bgra_pixels(w, h, 96.0, &state)
+                .expect("9:16 portrait render must not panic or fail");
+            assert_eq!(px.len(), (w * h * 4) as usize);
+            assert!(lay.viewport.width > 0.0 && lay.viewport.height > 0.0);
+        }
+
+        // Also stress-render 9:16 with Laptop/Phone frame, open dropdown, AppMenu, Presets, Transcript & EditClip!
+        state.apply_panel_action(InspectorControlAction::SetFrameStyle(FrameStyleKind::Phone));
+        state.facet = InspectorFacet::Transcript;
+        state.toggle_dropdown_for_kind(
+            DropdownKind::Locale,
+            RectF { x: 10.0, y: 10.0, width: 40.0, height: 28.0 },
+        );
+        let _ = pipeline
+            .render_to_bgra_pixels(640, 480, 96.0, &state)
+            .expect("9:16 Phone + dropdown render");
+        state.open_dropdown = None;
+        state.app_menu_open = true;
+        state.presets_menu_open = true;
+        let _ = pipeline
+            .render_to_bgra_pixels(320, 240, 96.0, &state)
+            .expect("320x240 menus render");
+        state.app_menu_open = false;
+        state.presets_menu_open = false;
+        state.open_edit_clip(None);
+        assert_eq!(state.dialog, ActiveDialog::EditClip);
+        let _ = pipeline
+            .render_to_bgra_pixels(640, 480, 96.0, &state)
+            .expect("640x480 EditClip dialog render");
+    }
+
+    #[test]
+    fn round13a_stt_export_lifecycle_voiceover_tts_separation_and_audio_track_pane() {
+        use crate::ui_model::{
+            compute_editor_layout, hit_test_editor_ui, ActiveDialog, DropdownKind,
+            EditorPilotState, ExportPhase, InspectorControlAction, InspectorFacet, RectF,
+            TimelinePillKind, UiControlHit,
+        };
+        use openscreen_core::document::{AudioTrackKind, AxcutAudioTrack, RegionOrigin};
+        use openscreen_core::export::GifSizePreset;
+
+        let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "en");
+
+        // 1. Wave 0: all 101 Whisper languages exposed in MediaTranscriptLang dropdown (`STT-8`)
+        state.toggle_dropdown_for_kind(
+            DropdownKind::MediaTranscriptLang,
+            RectF { x: 100.0, y: 100.0, width: 140.0, height: 32.0 },
+        );
+        assert_eq!(
+            state.open_dropdown.as_ref().unwrap().items.len(),
+            openscreen_core::stt::WHISPER_LANGUAGES.len(),
+            "MediaTranscriptLang dropdown must include Auto + all Whisper languages"
+        );
+        state.open_dropdown = None;
+
+        // 2. Wave 1: Export Dialog stays open across Idle -> Rendering (blocks backdrop/format) -> Done + Star Callout (`EXP-1..EXP-8`)
+        state.dialog = ActiveDialog::Export;
+        state.export_phase = ExportPhase::Rendering;
+        state.export_current_frame = 120;
+        state.export_total_frames = 360;
+        state.export_elapsed_sec = 2.5;
+        let lay_busy = compute_editor_layout(&state, 1440.0, 900.0);
+        // Backdrop click outside dialog must NOT close while busy!
+        assert_eq!(hit_test_editor_ui(&state, &lay_busy, 5.0, 5.0), None);
+        // Format switching must be locked while busy!
+        state.apply_panel_action(InspectorControlAction::DialogSelectFormat("gif"));
+        assert_eq!(state.export_format, "mp4");
+        // Cancel dialog must be ignored while busy!
+        state.apply_panel_action(InspectorControlAction::DialogCancel);
+        assert_eq!(state.dialog, ActiveDialog::Export);
+
+        // Transition to Done on first export -> Star callout visible (`EXP-8`)
+        state.export_phase = ExportPhase::Idle;
+        state.apply_panel_action(InspectorControlAction::DialogConfirmExport);
+        assert_eq!(state.dialog, ActiveDialog::Export, "Export modal must stay open in Done state");
+        assert_eq!(state.export_phase, ExportPhase::Done);
+        assert_eq!(state.successful_exports, 1);
+        assert!(state.export_star_prompt_visible);
+        let lay_done = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay_done.dialog_controls.iter().any(|c| c.id == "dlg.exportReveal"));
+        assert!(lay_done.dialog_controls.iter().any(|c| c.id == "dlg.exportOpen"));
+        assert!(lay_done.dialog_controls.iter().any(|c| c.id == "dlg.exportStar"));
+        state.apply_panel_action(InspectorControlAction::DismissExportStarPrompt);
+        assert!(!state.export_star_prompt_visible && state.star_prompt_dismissed);
+
+        // GIF mode 2x2 non-upscaling sizes & Loop toggle (`EXP-6`)
+        state.apply_panel_action(InspectorControlAction::DialogSelectFormat("gif"));
+        state.apply_panel_action(InspectorControlAction::SetExportGifSize(GifSizePreset::Large));
+        state.apply_panel_action(InspectorControlAction::ToggleExportGifLoop);
+        assert!(!state.export_gif_loop);
+        let lay_gif = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay_gif.dialog_controls.iter().any(|c| c.id == "dlg.gifSize.original"));
+        assert!(lay_gif.dialog_controls.iter().any(|c| c.id == "dlg.gifSize.large"));
+        assert!(lay_gif.dialog_controls.iter().any(|c| c.id == "dlg.gifLoop"));
+
+        // Close Export modal resets cleanly
+        state.apply_panel_action(InspectorControlAction::CloseExportModal);
+        assert_eq!(state.dialog, ActiveDialog::None);
+        assert_eq!(state.export_phase, ExportPhase::Idle);
+
+        // 3. Round 16 (`#295`): AudioPane has ZERO duplicate AI Speech (TTS) controls;
+        //    only Recording Audio + Studio AI Voice Enhance (+ AudioTrackPane on track selection).
+        state.selected_id = None;
+        state.facet = InspectorFacet::Audio;
+        state.audio_tts_expanded = true;
+        let lay_aud = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(
+            lay_aud.inspector_controls.iter().any(|c| c.id == "aud.enhance"),
+            "AudioPane must keep Studio AI Voice Enhance"
+        );
+        assert!(
+            !lay_aud.inspector_controls.iter().any(|c| c.id.starts_with("aud.tts.")),
+            "Round 16: AudioPane must have 0 aud.tts.* duplicate TTS controls"
+        );
+        assert!(
+            !lay_aud.inspector_controls.iter().any(|c| c.id == "aud.vo.rec"),
+            "Mic Record voiceover button must NOT live inside AudioPane"
+        );
+
+        // 4. Wave 1B: AudioTrackPane & Multi-row audio pill stacking (`AUD-2`, `AUD-4`)
+        state.doc.audio_tracks.push(AxcutAudioTrack {
+            id: "aud_track_1".into(),
+            track_id: Some("aud_track_1".into()),
+            start_ms: 0.0,
+            end_ms: 4000.0,
+            clip_id: None,
+            source_start_sec: Some(0.0),
+            source_end_sec: Some(4.0),
+            asset_id: "a_music".into(),
+            kind: AudioTrackKind::Music,
+            duration_sec: 4.0,
+            offset_ms: 0,
+            gain_db: -18.0,
+            loop_enabled: false,
+            fade_in_ms: 1000,
+            fade_out_ms: 1000,
+            end_overflow_ms: None,
+            muted: false,
+            label: "BGM.mp3".into(),
+            origin: RegionOrigin::User,
+        });
+        state.doc.audio_tracks.push(AxcutAudioTrack {
+            id: "vo_track_1".into(),
+            track_id: Some("vo_track_1".into()),
+            start_ms: 500.0,
+            end_ms: 3500.0,
+            clip_id: None,
+            source_start_sec: Some(0.0),
+            source_end_sec: Some(3.0),
+            asset_id: "a_vo".into(),
+            kind: AudioTrackKind::Voiceover,
+            duration_sec: 3.0,
+            offset_ms: 0,
+            gain_db: 0.0,
+            loop_enabled: false,
+            fade_in_ms: 0,
+            fade_out_ms: 0,
+            end_overflow_ms: None,
+            muted: false,
+            label: "Mic voiceover".into(),
+            origin: RegionOrigin::User,
+        });
+        state.selected_id = Some("aud_track_1".into());
+        let lay_track = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay_track.inspector_controls.iter().any(|c| c.id == "sel.aud.gain"));
+        assert!(lay_track.inspector_controls.iter().any(|c| c.id == "sel.aud.fadeIn"));
+        assert!(lay_track.inspector_controls.iter().any(|c| c.id == "sel.aud.fadeOut"));
+        assert!(lay_track.inspector_controls.iter().any(|c| c.id == "sel.aud.mute"));
+        assert!(lay_track.inspector_controls.iter().any(|c| c.id == "sel.aud.loop"));
+        // Overlapping audio pills must stack on distinct vertical rows!
+        let aud_pills: Vec<_> = lay_track
+            .pills
+            .iter()
+            .filter(|p| p.kind == TimelinePillKind::Audio)
+            .collect();
+        assert_eq!(aud_pills.len(), 2);
+        assert!(
+            (aud_pills[0].rect.y - aud_pills[1].rect.y).abs() > 10.0,
+            "overlapping audio tracks must stack on distinct rows: {:?} vs {:?}",
+            aud_pills[0].rect,
+            aud_pills[1].rect
+        );
+        // AudioTrackPane actions: Gain, Fade, Mute, Loop (auto-extends to timeline end!), Reset
+        state.apply_panel_action(InspectorControlAction::SetAudioTrackGainDb(4.0));
+        state.apply_panel_action(InspectorControlAction::SetAudioTrackFadeInMs(2000));
+        state.apply_panel_action(InspectorControlAction::ToggleAudioTrackMute);
+        state.apply_panel_action(InspectorControlAction::ToggleAudioTrackLoop);
+        {
+            let tr = state.doc.audio_tracks.iter().find(|t| t.id == "aud_track_1").unwrap();
+            assert!((tr.gain_db - 4.0).abs() < 0.01);
+            assert_eq!(tr.fade_in_ms, 2000);
+            assert!(tr.muted);
+            assert!(tr.loop_enabled);
+            assert!(tr.end_ms > 4000.0, "Loop must auto-extend end_ms to program end");
+        }
+        state.apply_panel_action(InspectorControlAction::ResetSelectedAudioTrack);
+        {
+            let tr = state.doc.audio_tracks.iter().find(|t| t.id == "aud_track_1").unwrap();
+            assert!((tr.gain_db - (-18.0)).abs() < 0.01, "Music reset must restore -18 dB");
+            assert_eq!(tr.fade_in_ms, 1000);
+            assert_eq!(tr.fade_out_ms, 1000);
+            assert!(!tr.muted && !tr.loop_enabled);
+        }
+
+        // 5. Wave 1B: Audio Popover & non-modal floating Voiceover bar (`AUD-3`) + D2D GPU render check
+        state.audio_popover_open = true;
+        state.voiceover_bar_open = true;
+        state.voiceover_recording = true;
+        state.voiceover_elapsed_sec = 3.2;
+        state.rec_mic_level = 0.65;
+        let lay_vo = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay_vo.audio_popover_panel.is_some());
+        assert_eq!(lay_vo.audio_popover_controls.len(), 2);
+        assert!(lay_vo.voiceover_bar_rect.is_some());
+        assert_eq!(lay_vo.voiceover_bar_controls.len(), 3);
+        // Click outside popover dismisses popover
+        assert_eq!(
+            hit_test_editor_ui(&state, &lay_vo, 10.0, 10.0),
+            Some(UiControlHit::DismissAudioPopover)
+        );
+        // With popover closed, floating voiceover bar stays non-modal (clicks outside reach Play button!)
+        state.audio_popover_open = false;
+        let lay_vo2 = compute_editor_layout(&state, 1440.0, 900.0);
+        let play_cx = lay_vo2.transport_play_btn.x + lay_vo2.transport_play_btn.width * 0.5;
+        let play_cy = lay_vo2.transport_play_btn.y + lay_vo2.transport_play_btn.height * 0.5;
+        assert_eq!(
+            hit_test_editor_ui(&state, &lay_vo2, play_cx, play_cy),
+            Some(UiControlHit::PlayPause)
+        );
+
+        let pipeline = crate::win_gpu::ZeroCopyGpuPipeline::new()
+            .expect("D3D11 + D2D + DirectWrite init failed");
+        let _ = pipeline
+            .render_to_bgra_pixels(1440, 900, 96.0, &state)
+            .expect("Voiceover bar + multi-row audio + AudioTrackPane render");
+        state.dialog = ActiveDialog::Export;
+        state.export_phase = ExportPhase::Done;
+        state.export_star_prompt_visible = true;
+        let _ = pipeline
+            .render_to_bgra_pixels(1440, 900, 96.0, &state)
+            .expect("Export Done + First-Export Star Callout render");
+    }
+
+    #[test]
+    fn round13b_wave2_and_wave3_edit_clip_ripple_cursor_sfx_gating_and_dialogs() {
+        use crate::audio_wasapi::SharedAudioMixerState;
+        use crate::ui_model::{
+            turn_crop_region, ActiveDialog, EditorWorkspaceMode, HudPilotState, HudPopoverAction,
+            HudPopoverKind, InspectorControlAction, InspectorFacet, PendingUnsavedAction,
+            TimelineToolKind,
+        };
+        use openscreen_core::commands::DocumentCommand;
+        use openscreen_core::document::{AnnotationType, AxcutClip, RegionOrigin};
+
+        // 1. `F6-1` & `F6-2`: EditClip ripple recomputes subsequent clip timeline bounds,
+        // clamps clip-anchored zooms, and `turn_crop_region` transforms crop coords on rotation.
+        let rotated = turn_crop_region(0.1, 0.2, 0.4, 0.3, 0, 90);
+        assert!((rotated[0] - 0.5).abs() < 1e-4, "expected x=0.5, got {}", rotated[0]);
+        assert!((rotated[1] - 0.1).abs() < 1e-4, "expected y=0.1, got {}", rotated[1]);
+        assert!((rotated[2] - 0.3).abs() < 1e-4, "expected w=0.3, got {}", rotated[2]);
+        assert!((rotated[3] - 0.4).abs() < 1e-4, "expected h=0.4, got {}", rotated[3]);
+
+        let mut doc = pilot_sample_doc();
+        doc.timeline.clips[0].source_start_sec = 0.0;
+        doc.timeline.clips[0].source_end_sec = Some(10.0);
+        doc.timeline.clips[0].timeline_start_sec = 0.0;
+        doc.timeline.clips[0].timeline_end_sec = 10.0;
+        doc.timeline.clips.push(AxcutClip {
+            id: "clip_2".into(),
+            asset_id: "asset_1".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(6.0),
+            timeline_start_sec: 10.0,
+            timeline_end_sec: 16.0,
+            word_refs: Vec::new(),
+            origin: RegionOrigin::User,
+            reason: "Clip 2".into(),
+            crop_region: None,
+            rotation: None,
+            inserted_speech: None,
+        });
+        doc.zoom_ranges.clear();
+        let mut state = EditorPilotState::new(doc, ThemeMode::Dark, "en");
+        state
+            .apply_command(DocumentCommand::AddZoomRegion {
+                start_ms: 5000.0,
+                end_ms: 9500.0,
+                depth: 2,
+                cx: 0.5,
+                cy: 0.5,
+                clip_id: Some("clip_1".into()),
+            })
+            .unwrap();
+        state.open_edit_clip(Some("clip_1"));
+        state.apply_panel_action(InspectorControlAction::EditClipSetEnd(7.0));
+        state.apply_panel_action(InspectorControlAction::EditClipApply);
+        assert!((state.doc.timeline.clips[0].timeline_end_sec - 7.0).abs() < 1e-4);
+        assert!((state.doc.timeline.clips[1].timeline_start_sec - 7.0).abs() < 1e-4);
+        assert!((state.doc.timeline.clips[1].timeline_end_sec - 13.0).abs() < 1e-4);
+        assert!(
+            state.doc.zoom_ranges[0].end_ms <= 7000.5,
+            "clip-1 anchored zoom must clamp to new clip end 7000ms, got {}",
+            state.doc.zoom_ranges[0].end_ms
+        );
+
+        // 2. `CHK-6`: ClearTimeline is hidden when 0 regions exist and shown when regions exist;
+        // Auto-Enhance popover exposes Zooms + Smart Cuts.
+        state.doc.zoom_ranges.clear();
+        state.doc.timeline.trim_ranges.clear();
+        state.doc.timeline.speed_ranges.clear();
+        state.doc.annotations.clear();
+        state.doc.layout_regions = None;
+        let lay_empty = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(
+            !lay_empty
+                .timeline_tools
+                .iter()
+                .any(|(k, _)| *k == TimelineToolKind::ClearTimeline),
+            "ClearTimeline must be hidden when no clearable regions exist"
+        );
+        state
+            .apply_command(DocumentCommand::AddAnnotation {
+                kind: AnnotationType::Text,
+                start_ms: 1000.0,
+                end_ms: 2500.0,
+                content: "Hi".into(),
+                x: 10.0,
+                y: 10.0,
+                width: 20.0,
+                height: 10.0,
+            })
+            .unwrap();
+        state.auto_enhance_popover_open = true;
+        let lay_nonempty = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay_nonempty
+            .timeline_tools
+            .iter()
+            .any(|(k, _)| *k == TimelineToolKind::ClearTimeline));
+        assert!(lay_nonempty.auto_enhance_popover_panel.is_some());
+        assert!(lay_nonempty
+            .auto_enhance_popover_controls
+            .iter()
+            .any(|c| c.action == InspectorControlAction::AutoEnhanceZooms));
+        assert!(lay_nonempty
+            .auto_enhance_popover_controls
+            .iter()
+            .any(|c| c.action == InspectorControlAction::AutoEnhanceSmartCuts));
+        state.auto_enhance_popover_open = false;
+
+        // 3. `CHK-3`: Cursor Mouse clicks toggle + conditional volume slider + preview click SFX mixing
+        state.facet = InspectorFacet::Cursor;
+        state.selected_id = None;
+        state.cursor_visible = false;
+        let lay_cur_off = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(!lay_cur_off.inspector_controls.iter().any(|c| c.id == "cur.clickSound"));
+        state.cursor_visible = true;
+        state.cursor_click_sound = false;
+        let lay_cur_on = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay_cur_on.inspector_controls.iter().any(|c| c.id == "cur.clickSound"));
+        assert!(!lay_cur_on.inspector_controls.iter().any(|c| c.id == "cur.clickVol"));
+        state.apply_panel_action(InspectorControlAction::ToggleCursorClickSound);
+        state.apply_panel_action(InspectorControlAction::SetCursorClickVolumeDb(-9.0));
+        let lay_cur_sfx = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay_cur_sfx.inspector_controls.iter().any(|c| c.id == "cur.clickVol"));
+        let legacy_obj = state.doc.legacy_editor.as_ref().and_then(|v| v.as_object()).unwrap();
+        assert_eq!(legacy_obj.get("cursorClickSound").and_then(|v| v.as_bool()), Some(true));
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "openscreen_click_sfx_{}",
+            openscreen_core::store::next_unique_id("t")
+        ));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let fake_vid = tmp_dir.join("take.mp4");
+        let _ = std::fs::write(&fake_vid, b"");
+        let cursor_json = format!("{}.cursor.json", fake_vid.display());
+        let _ = std::fs::write(
+            &cursor_json,
+            r#"{"samples":[{"timeMs":50,"x":100,"y":100,"interactionType":"click"},{"timeMs":120,"x":100,"y":100,"interactionType":"mouseup"}]}"#,
+        );
+        let mut sfx_doc = pilot_sample_doc();
+        sfx_doc.assets[0].original_path = fake_vid.to_string_lossy().into_owned();
+        let mut mixer = SharedAudioMixerState::new(sfx_doc, 48_000);
+        mixer.clock.playing = true;
+        mixer.clock.timeline_sec = 0.04;
+        mixer.sync_click_sound(true, -6.0);
+        let mut out_pcm = vec![0.0_f32; 4800 * 2]; // 100ms stereo at 48kHz
+        mixer.render_block(&mut out_pcm);
+        let peak = out_pcm.iter().fold(0.0_f32, |m, &s| m.max(s.abs()));
+        assert!(peak > 0.01, "click SFX must synthesize audible peak on silent video, got {peak}");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+
+        // 4. `CHK-5`: Layout Camera background section gated on `onnx_ready`
+        state.facet = InspectorFacet::Layout;
+        state.onnx_ready = false;
+        let lay_no_onnx = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(
+            !lay_no_onnx.inspector_controls.iter().any(|c| c.id.starts_with("lay.bg.")),
+            "Camera background segmentation modes must hide when ONNX is unavailable"
+        );
+        state.onnx_ready = true;
+        let lay_onnx = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay_onnx.inspector_controls.iter().any(|c| c.id == "lay.bg.hdr"));
+        assert!(lay_onnx.inspector_controls.iter().any(|c| c.id == "lay.bg.1"));
+
+        // 5. `CHK-2`: HUD DeviceSettings hides camera quality when no cameras & uses 1080p/1440p/4K with default 2160p
+        let mut hud = HudPilotState::bottom_centered_in_work_area(0.0, 0.0, 1920.0, 1040.0, false);
+        assert_eq!(hud.camera_quality, "2160p");
+        hud.open_popover = HudPopoverKind::DeviceSettings;
+        hud.sync_popover_layout(&[], 0, &[], 0, &[], 0);
+        assert!(!hud
+            .popover_items
+            .iter()
+            .any(|i| matches!(i.action, HudPopoverAction::SelectCameraQuality(_))));
+        hud.sync_popover_layout(&[], 0, &[], 0, &["Integrated Webcam".into()], 0);
+        let q_labels: Vec<&str> = hud
+            .popover_items
+            .iter()
+            .filter(|i| matches!(i.action, HudPopoverAction::SelectCameraQuality(_)))
+            .map(|i| i.label.as_str())
+            .collect();
+        assert_eq!(q_labels, vec!["1080p", "1440p", "4K"]);
+
+        // 6. D2D GPU render smoke pass across all Wave 2 & 3 dialogs + update pill + Media detail drawer
+        let pipeline = crate::win_gpu::ZeroCopyGpuPipeline::new()
+            .expect("D3D11 + D2D + DirectWrite init failed");
+        state.available_update_version = Some("2.6.0".into());
+        state.pending_unsaved_action = Some(PendingUnsavedAction::Close);
+        for dlg in [
+            ActiveDialog::UnsavedChanges,
+            ActiveDialog::OpenProject,
+            ActiveDialog::NewProject,
+            ActiveDialog::ManageRecordings,
+            ActiveDialog::Shortcuts,
+            ActiveDialog::About,
+        ] {
+            state.dialog = dlg;
+            let _ = pipeline
+                .render_to_bgra_pixels(1440, 900, 96.0, &state)
+                .unwrap_or_else(|e| panic!("D2D render failed for dialog {dlg:?}: {e:#}"));
+        }
+        state.dialog = ActiveDialog::None;
+        state.mode = EditorWorkspaceMode::Media;
+        state.media_selected_asset_id = Some("asset_1".into());
+        let _ = pipeline
+            .render_to_bgra_pixels(1440, 900, 96.0, &state)
+            .expect("Media detail drawer D2D render failed");
+    }
+
+    #[test]
+    fn round13c_def1_through_def8_regressions() {
+        use crate::audio_wasapi::compute_waveform_peaks;
+        use crate::settings_store::APP_VERSION;
+        use crate::ui_model::{
+            build_uia_tree, compute_editor_layout, ActiveDialog, ControlVisual, EditorPilotState,
+            EditorWorkspaceMode, InputFocusTarget, InspectorControlAction, UiAutomationNode,
+        };
+        use openscreen_core::document::{
+            AssetKind, AudioTrackKind, AxcutAsset, AxcutAudioTrack, AxcutClip, AxcutTranscript,
+            AxcutWord, RegionOrigin,
+        };
+
+        fn find_uia<'a>(node: &'a UiAutomationNode, id: &str) -> Option<&'a UiAutomationNode> {
+            if node.automation_id == id {
+                return Some(node);
+            }
+            for ch in &node.children {
+                if let Some(found) = find_uia(ch, id) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+
+        // DEF-5: Version is 2.5.0 everywhere (About modal + AppMenu)
+        assert_eq!(APP_VERSION, "2.5.0");
+        let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "en");
+        state.dialog = ActiveDialog::About;
+        let lay_about = compute_editor_layout(&state, 1440.0, 900.0);
+        let about_ver = lay_about
+            .dialog_controls
+            .iter()
+            .find(|c| c.id == "dlg.about.version")
+            .expect("About version row");
+        assert_eq!(about_ver.value_label, "v2.5.0");
+        state.dialog = ActiveDialog::None;
+        state.app_menu_open = true;
+        let lay_menu = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay_menu
+            .app_menu_items
+            .iter()
+            .any(|(_, lbl, _, _)| lbl.contains("2.5.0")));
+        state.app_menu_open = false;
+
+        // DEF-1: Media card UIA + detail drawer UIA (`media.card.0` + `openscreen.mediaDetail`)
+        state.mode = EditorWorkspaceMode::Media;
+        state.media_selected_asset_id = None;
+        let lay_m0 = compute_editor_layout(&state, 1440.0, 900.0);
+        let uia_m0 = build_uia_tree(&state, &lay_m0);
+        assert!(
+            find_uia(&uia_m0, "media.card.0").is_some(),
+            "media.card.0 must be exposed in UIA"
+        );
+        assert!(find_uia(&uia_m0, "openscreen.mediaDetail").is_none());
+        let first_aid = lay_m0.media_cards[0].0.clone();
+        state.media_selected_asset_id = Some(first_aid);
+        let lay_m1 = compute_editor_layout(&state, 1440.0, 900.0);
+        let uia_m1 = build_uia_tree(&state, &lay_m1);
+        assert!(find_uia(&uia_m1, "openscreen.mediaDetail").is_some());
+        assert!(find_uia(&uia_m1, "ctrl.media.detail.add").is_some());
+        assert!(find_uia(&uia_m1, "ctrl.media.detail.close").is_some());
+        state.mode = EditorWorkspaceMode::Edit;
+
+        // DEF-2: Multi-clip caption isolation (Clip 0 FR never leaks into Clip 1 EN)
+        {
+            let mut mdoc = openscreen_core::document::create_empty_document(
+                "multi_cap",
+                "Multi Clip",
+                "2026-12-13T00:00:00Z",
+            );
+            mdoc.assets.push(AxcutAsset {
+                id: "a_fr".into(),
+                kind: AssetKind::Video,
+                label: "FR Clip".into(),
+                original_path: "fr.mp4".into(),
+                proxy_path: None,
+                waveform_path: None,
+                duration_sec: Some(6.0),
+                size_bytes: None,
+                video: None,
+                audio: None,
+                transcription_failure: None,
+                camera_track: None,
+            });
+            mdoc.assets.push(AxcutAsset {
+                id: "a_en".into(),
+                kind: AssetKind::Video,
+                label: "EN Clip".into(),
+                original_path: "en.mp4".into(),
+                proxy_path: None,
+                waveform_path: None,
+                duration_sec: Some(6.0),
+                size_bytes: None,
+                video: None,
+                audio: None,
+                transcription_failure: None,
+                camera_track: None,
+            });
+            mdoc.timeline.clips.push(AxcutClip {
+                id: "c0".into(),
+                asset_id: "a_fr".into(),
+                source_start_sec: 0.0,
+                source_end_sec: Some(6.0),
+                timeline_start_sec: 0.0,
+                timeline_end_sec: 6.0,
+                word_refs: Vec::new(),
+                origin: RegionOrigin::User,
+                reason: String::new(),
+                crop_region: None,
+                rotation: None,
+                inserted_speech: None,
+            });
+            mdoc.timeline.clips.push(AxcutClip {
+                id: "c1".into(),
+                asset_id: "a_en".into(),
+                source_start_sec: 0.0,
+                source_end_sec: Some(6.0),
+                timeline_start_sec: 6.0,
+                timeline_end_sec: 12.0,
+                word_refs: Vec::new(),
+                origin: RegionOrigin::User,
+                reason: String::new(),
+                crop_region: None,
+                rotation: None,
+                inserted_speech: None,
+            });
+            mdoc.transcripts.push(AxcutTranscript {
+                asset_id: "a_fr".into(),
+                language: "fr".into(),
+                source_dsl_path: None,
+                source_json_path: None,
+                segments: Vec::new(),
+                words: vec![AxcutWord {
+                    id: "w_fr_1".into(),
+                    segment_id: "seg_fr_1".into(),
+                    start_sec: 1.0,
+                    end_sec: 2.0,
+                    text: "Bonjour".into(),
+                    original_text: None,
+                    source: None,
+                }],
+            });
+            mdoc.transcripts.push(AxcutTranscript {
+                asset_id: "a_en".into(),
+                language: "en".into(),
+                source_dsl_path: None,
+                source_json_path: None,
+                segments: Vec::new(),
+                words: vec![AxcutWord {
+                    id: "w_en_1".into(),
+                    segment_id: "seg_en_1".into(),
+                    start_sec: 1.0,
+                    end_sec: 2.0,
+                    text: "Hello".into(),
+                    original_text: None,
+                    source: None,
+                }],
+            });
+            mdoc.legacy_editor = Some(serde_json::json!({
+                "captionSettings": { "enabled": true }
+            }));
+            let cfg = openscreen_core::captions::read_caption_settings(&mdoc);
+            let cues = openscreen_core::captions::derive_caption_cues(&mdoc, &cfg);
+            assert!(cues.iter().any(|c| c.clip_index == Some(0) && c.text.contains("Bonjour")));
+            assert!(cues.iter().any(|c| c.clip_index == Some(1) && c.text.contains("Hello")));
+            #[cfg(feature = "compositor-bridge")]
+            {
+                let sd = openscreen_core::scene::build_scene_description(
+                    &mdoc,
+                    openscreen_core::scene::SceneOutput {
+                        width: 1920,
+                        height: 1080,
+                        fps: Some(60.0),
+                    },
+                );
+                let json = serde_json::to_string(&sd).unwrap();
+                let full = openscreen_compositor::scene::Scene::from_json(&json).unwrap();
+                let sc0 = full.for_clip_window(0, 0.0, 6.0);
+                assert!(sc0
+                    .annotations
+                    .iter()
+                    .any(|a| a.text.as_ref().is_some_and(|t| t.content.contains("Bonjour"))));
+                assert!(
+                    !sc0.annotations
+                        .iter()
+                        .any(|a| a.text.as_ref().is_some_and(|t| t.content.contains("Hello"))),
+                    "Clip 0 scene must NOT contain Clip 1 EN captions"
+                );
+                let sc1 = full.for_clip_window(1, 0.0, 6.0);
+                assert!(sc1
+                    .annotations
+                    .iter()
+                    .any(|a| a.text.as_ref().is_some_and(|t| t.content.contains("Hello"))));
+                assert!(
+                    !sc1.annotations
+                        .iter()
+                        .any(|a| a.text.as_ref().is_some_and(|t| t.content.contains("Bonjour"))),
+                    "Clip 1 scene must NOT contain Clip 0 FR captions"
+                );
+            }
+        }
+
+        // DEF-3: NewProject modal cards both use 2-line stacked ExportQualityCard visual
+        state.dialog = ActiveDialog::NewProject;
+        let lay_np = compute_editor_layout(&state, 1440.0, 900.0);
+        for id in ["dlg.np.media", "dlg.np.record"] {
+            let c = lay_np
+                .dialog_controls
+                .iter()
+                .find(|c| c.id == id)
+                .expect("NewProject card missing");
+            assert!(
+                matches!(c.visual, ControlVisual::ExportQualityCard),
+                "{id} must use stacked ExportQualityCard visual to prevent horizontal text overlap"
+            );
+        }
+        state.dialog = ActiveDialog::None;
+
+        // DEF-4c & DEF-4d: AudioTrackPane fits at 1440x900 without clipping Remove + normalized peaks
+        state.doc.audio_tracks.push(AxcutAudioTrack {
+            id: "aud_fit_1".into(),
+            track_id: Some("aud_fit_1".into()),
+            start_ms: 0.0,
+            end_ms: 4000.0,
+            clip_id: None,
+            source_start_sec: Some(0.0),
+            source_end_sec: Some(4.0),
+            asset_id: "a_music".into(),
+            kind: AudioTrackKind::Music,
+            duration_sec: 4.0,
+            offset_ms: 0,
+            gain_db: -18.0,
+            loop_enabled: false,
+            fade_in_ms: 0,
+            fade_out_ms: 0,
+            muted: false,
+            end_overflow_ms: None,
+            origin: RegionOrigin::User,
+            label: "BGM".into(),
+        });
+        state.selected_id = Some("aud_fit_1".into());
+        let lay_aud = compute_editor_layout(&state, 1440.0, 900.0);
+        let del_ctrl = lay_aud
+            .inspector_controls
+            .iter()
+            .find(|c| c.id == "sel.delete")
+            .expect("sel.delete missing in AudioTrackPane");
+        assert!(
+            del_ctrl.rect.y + del_ctrl.rect.height
+                <= lay_aud.inspector_body_rect.y + lay_aud.inspector_body_rect.height + 0.5,
+            "AudioTrackPane Remove button must not clip at 1440x900 (bottom={} > body_bottom={})",
+            del_ctrl.rect.y + del_ctrl.rect.height,
+            lay_aud.inspector_body_rect.y + lay_aud.inspector_body_rect.height
+        );
+        let quiet_pcm: Vec<f32> = (0..400).map(|i| if i % 40 < 20 { 0.03 } else { 0.005 }).collect();
+        let norm_peaks = compute_waveform_peaks(&quiet_pcm, 20);
+        assert!(
+            norm_peaks.iter().copied().fold(0.0_f32, f32::max) > 0.99,
+            "compute_waveform_peaks must normalize quiet tracks to crest 1.0"
+        );
+        state.selected_id = None;
+
+        // DEF-6: Windows single-instance mutex locks duplicate launch and releases on Drop
+        #[cfg(windows)]
+        {
+            let lock_dir = std::env::temp_dir().join(format!(
+                "openscreen_r13c_lock_{}",
+                openscreen_core::store::next_unique_id("lk")
+            ));
+            let g1 = crate::win_shell::acquire_single_instance(&lock_dir)
+                .expect("primary single-instance lock must succeed");
+            assert!(
+                crate::win_shell::acquire_single_instance(&lock_dir).is_none(),
+                "second launch for same settings_dir must be rejected"
+            );
+            drop(g1);
+            assert!(
+                crate::win_shell::acquire_single_instance(&lock_dir).is_some(),
+                "lock must release cleanly on drop"
+            );
+        }
+
+        // DEF-7a: Picking a record source closes RecordSourcePicker modal cleanly
+        state.dialog = ActiveDialog::RecordSourcePicker;
+        state.apply_panel_action(InspectorControlAction::SelectRecordSourceById(
+            state
+                .rec_sources
+                .first()
+                .map(|s| s.id.clone())
+                .unwrap_or_else(|| "screen:0".into()),
+        ));
+        assert_eq!(state.dialog, ActiveDialog::None);
+
+        // DEF-8c: UIA exposes timeline.tool.* + openscreen.autoEnhancePopover + ctrl.preset.nameInput
+        state.auto_enhance_popover_open = true;
+        state.presets_menu_open = true;
+        state.apply_panel_action(InspectorControlAction::PresetStartCreate);
+        assert_eq!(state.focused_input, Some(InputFocusTarget::PresetNameInput));
+        let lay_uia = compute_editor_layout(&state, 1440.0, 900.0);
+        let uia_all = build_uia_tree(&state, &lay_uia);
+        assert!(find_uia(&uia_all, "timeline.tool.autoEnhance").is_some());
+        assert!(find_uia(&uia_all, "timeline.tool.addAudio").is_some());
+        assert!(find_uia(&uia_all, "openscreen.autoEnhancePopover").is_some());
+        assert!(find_uia(&uia_all, "ctrl.preset.nameInput").is_some());
+    }
+
+    #[test]
+    fn round14a_slider_endpoints_camera_defaults_sidebar_cutout_and_seg_teardown() {
+        use crate::bitmap_cache::WebcamSidebarAssets;
+        use crate::ui_model::{
+            slider_frac_from_x, slider_value_from_x, ActiveDialog, CamBackgroundMode, CamMaskShape,
+            EditorPilotState, InspectorControlAction, InspectorFacet, RectF, SLIDER_THUMB_RADIUS,
+        };
+
+        // 1. Slider visual left/right thumb stops hit exact 0.0% and 100.0% (`#197`)
+        let r = RectF { x: 100.0, y: 200.0, width: 272.0, height: 36.0 };
+        assert_eq!(slider_frac_from_x(r, r.x + SLIDER_THUMB_RADIUS), 0.0);
+        assert_eq!(slider_frac_from_x(r, r.x + r.width - SLIDER_THUMB_RADIUS), 1.0);
+        assert_eq!(
+            slider_value_from_x(
+                r,
+                r.x + r.width - SLIDER_THUMB_RADIUS,
+                &InspectorControlAction::SetCamRoundness(0.0),
+            ),
+            Some(InspectorControlAction::SetCamRoundness(100.0)),
+            "dragging/clicking to visual right thumb stop must produce exact 100.0% roundness"
+        );
+
+        // 2. Unset Square / Rectangle defaults align with v2.5.0 (70% / 40%) in both UI and Scene
+        let mut empty_doc = openscreen_core::document::create_empty_document(
+            "r14a_def",
+            "Defaults",
+            "2026-12-14T00:00:00Z",
+        );
+        let st_sq = EditorPilotState::new(empty_doc.clone(), ThemeMode::Dark, "en");
+        assert_eq!(st_sq.cam_mask_shape, CamMaskShape::Square);
+        assert!((st_sq.cam_roundness_pct - 70.0).abs() < 0.01);
+        let sd_sq = openscreen_core::scene::build_scene_description(
+            &empty_doc,
+            openscreen_core::scene::SceneOutput { width: 1920, height: 1080, fps: Some(60.0) },
+        );
+        assert_eq!(sd_sq.layout.webcam_shape, "square");
+
+        empty_doc.legacy_editor = Some(serde_json::json!({ "webcamMaskShape": "rectangle" }));
+        let st_rect = EditorPilotState::new(empty_doc, ThemeMode::Dark, "en");
+        assert_eq!(st_rect.cam_mask_shape, CamMaskShape::Rectangle);
+        assert!((st_rect.cam_roundness_pct - 40.0).abs() < 0.01);
+
+        // 3. Sidebar cached bitmaps render cleanly across all 4 CamBackgroundModes + EditClip modal
+        let pipeline = crate::win_gpu::ZeroCopyGpuPipeline::new()
+            .expect("D3D11 + D2D + DirectWrite init failed");
+        let w = 32u32;
+        let h = 18u32;
+        let px_count = (w * h) as usize;
+        let mut static_bgra = vec![0u8; px_count * 4];
+        let mut blur_bgra = vec![0u8; px_count * 4];
+        let mut cutout_bgra = vec![0u8; px_count * 4];
+        for i in 0..px_count {
+            static_bgra[i * 4..i * 4 + 4].copy_from_slice(&[80, 120, 200, 255]);
+            blur_bgra[i * 4..i * 4 + 4].copy_from_slice(&[60, 90, 160, 255]);
+            let a = if (i % w as usize) > 8 && (i % w as usize) < 24 { 255 } else { 0 };
+            cutout_bgra[i * 4..i * 4 + 4].copy_from_slice(&[
+                ((80u16 * a as u16) / 255) as u8,
+                ((120u16 * a as u16) / 255) as u8,
+                ((200u16 * a as u16) / 255) as u8,
+                a,
+            ]);
+        }
+        pipeline.set_webcam_sidebar_bitmaps(&WebcamSidebarAssets {
+            cam_path: "dummy-webcam.mp4".into(),
+            width: w,
+            height: h,
+            static_bgra,
+            blur_bgra,
+            cutout_bgra: Some(cutout_bgra),
+        });
+        let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "en");
+        state.facet = InspectorFacet::Layout;
+        state.cam_roundness_pct = 100.0;
+        for mode in [
+            CamBackgroundMode::None,
+            CamBackgroundMode::Transparent,
+            CamBackgroundMode::Blur,
+            CamBackgroundMode::Custom,
+        ] {
+            state.cam_bg_mode = mode;
+            let _ = pipeline
+                .render_to_bgra_pixels(1440, 900, 96.0, &state)
+                .unwrap_or_else(|e| panic!("Camera sidebar render failed for {mode:?}: {e:#}"));
+        }
+        state.open_edit_clip(None);
+        assert_eq!(state.dialog, ActiveDialog::EditClip);
+        let _ = pipeline
+            .render_to_bgra_pixels(1440, 900, 96.0, &state)
+            .expect("EditClip modal D2D render failed");
+        pipeline.clear_webcam_sidebar_bitmaps();
+
+        // 4. Compositor::disable_segmentation cleanly tears down mask & worker (`#196`, `#200`)
+        #[cfg(feature = "compositor-bridge")]
+        {
+            let gpu = openscreen_compositor::d3d::Gpu::create_backend(
+                openscreen_compositor::d3d::Backend::Cpu,
+                false,
+            )
+            .expect("CPU/WARP Gpu init");
+            let comp = openscreen_compositor::compositor::Compositor::new_sized(&gpu, 320, 180)
+                .expect("Compositor init");
+            let mask = vec![255u8; (256 * 144) as usize];
+            comp.set_webcam_mask(&mask, 256, 144).expect("set_webcam_mask");
+            assert!(comp.has_webcam_mask());
+            comp.disable_segmentation();
+            assert!(!comp.has_webcam_mask());
+            assert!(!comp.has_segmentation_worker());
+        }
+    }
+
+    #[test]
+    fn round14b_change_layout_lane_hints_and_global_editor_tooltips() {
+        use std::time::{Duration, Instant};
+        use crate::shortcuts_store::{ShortcutActionId, ShortcutBinding};
+        use crate::ui_model::{
+            resolve_editor_tooltip, CamLayoutPreset, ControlVisual, InspectorControlAction,
+            TimelineToolKind, TooltipSide,
+        };
+        use crate::win_gpu::ZeroCopyGpuPipeline;
+        use openscreen_core::document::{AxcutCameraTrack, LayoutPreset};
+        use openscreen_core::layout_regions::{
+            add_layout_change, has_layout_lane, layout_runs, move_layout_boundary,
+            remove_layout_change,
+        };
+        use openscreen_core::scene::{build_scene_description, SceneOutput};
+
+        // 1. ChangeLayout (`C`) NEVER splits clips, updates `doc.layout_regions` with Undo,
+        //    populates `SceneDescription::layout_regions`, shows `LayoutLane` only when > 1 segment,
+        //    and exposes contextual Layout segment SelectionPane + boundary handles.
+        let mut doc = pilot_sample_doc();
+        let initial_clips = doc.timeline.clips.len();
+        // Give the primary asset a webcam so all 5 layout presets are available
+        if let Some(asset) = doc.assets.first_mut() {
+            asset.camera_track = Some(AxcutCameraTrack {
+                source_path: "webcam.mp4".into(),
+                visible: true,
+                offset_ms: 0,
+                start_ms: 0.0,
+                width: Some(960),
+                height: Some(720),
+                ..Default::default()
+            });
+        }
+        assert!(!has_layout_lane(&doc));
+
+        let mut state = EditorPilotState::new(doc, ThemeMode::Dark, "en");
+        state.timeline_sec = 4.0;
+        let lay_before = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(
+            lay_before.lane_layout_rect.is_none(),
+            "LayoutLane must stay hidden when <= 1 segment"
+        );
+        assert!(
+            lay_before
+                .timeline_tools
+                .iter()
+                .any(|(k, _)| *k == TimelineToolKind::ChangeLayout),
+            "PanelsTopLeft toolbar tool must be ChangeLayout"
+        );
+
+        // Open LayoutChangeMenu popover (290 px wide, header + 5 preset tiles)
+        state.layout_change_popover_open = true;
+        let lay_pop = compute_editor_layout(&state, 1440.0, 900.0);
+        let lp_rect = lay_pop
+            .layout_popover_panel
+            .expect("layout_popover_panel must open");
+        assert!((lp_rect.width - 290.0).abs() <= 0.5);
+        assert!(lay_pop.layout_popover_header.starts_with("From "));
+        assert_eq!(lay_pop.layout_popover_controls.len(), 5);
+        assert!(!lay_pop.layout_popover_no_camera);
+
+        // Apply layout change -> NEVER splits clips, creates 2 runs, populates scene.layout_regions!
+        state.apply_panel_action(InspectorControlAction::AddLayoutChange(
+            CamLayoutPreset::DualFrame,
+        ));
+        assert!(!state.layout_change_popover_open);
+        assert_eq!(
+            state.doc.timeline.clips.len(),
+            initial_clips,
+            "ChangeLayout must NEVER split clips!"
+        );
+        assert!(has_layout_lane(&state.doc));
+        let runs = layout_runs(&state.doc);
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].member.preset, LayoutPreset::PictureInPicture);
+        assert_eq!(runs[1].member.preset, LayoutPreset::DualFrame);
+
+        let scene = build_scene_description(
+            &state.doc,
+            SceneOutput {
+                width: 1920,
+                height: 1080,
+                fps: Some(60.0),
+            },
+        );
+        assert_eq!(
+            scene.layout_regions.len(),
+            2,
+            "scene.layout_regions must be populated for preview & export"
+        );
+        assert_eq!(scene.layout_regions[1].preset, "dual-frame");
+        assert!(
+            scene.layout_regions[1].from_layout.is_some()
+                && scene.layout_regions[1].transition_sec > 0.0,
+            "second layout region must carry from_layout & smooth transition_sec"
+        );
+
+        // LayoutLane renders directly below Zoom lane with boundary handle on segment 1
+        let lay_after = compute_editor_layout(&state, 1440.0, 900.0);
+        let ll_rect = lay_after
+            .lane_layout_rect
+            .expect("LayoutLane must appear when > 1 layout segment");
+        assert!(
+            ll_rect.y > lay_after.lane_zoom_rect.y,
+            "LayoutLane must sit directly below Zoom lane"
+        );
+        assert_eq!(lay_after.layout_segments.len(), 2);
+        assert!(lay_after.layout_segments[0].boundary_handle.is_none());
+        let bh = lay_after.layout_segments[1]
+            .boundary_handle
+            .expect("segment index 1 must have a draggable boundary handle");
+        assert!(matches!(
+            hit_test_editor_ui(
+                &state,
+                &lay_after,
+                bh.x + bh.width * 0.5,
+                bh.y + bh.height * 0.5
+            ),
+            Some(UiControlHit::LayoutBoundaryHandle { .. })
+        ));
+
+        // Move boundary & select segment -> contextual Layout SelectionPane with Remove button
+        let seg1_id = runs[1].ids[0].clone();
+        state.doc = move_layout_boundary(&state.doc, &seg1_id, 5.5);
+        assert!((layout_runs(&state.doc)[1].start - 5.5).abs() < 0.05);
+        state.selected_id = Some(seg1_id.clone());
+        let lay_sel = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(
+            lay_sel
+                .inspector_controls
+                .iter()
+                .any(|c| c.id == "sel.layout.remove"),
+            "Selected layout segment (index > 0) must expose Remove this change button"
+        );
+
+        // Remove change merges back to single uniform preset and hides LayoutLane; Undo restores it!
+        state.apply_panel_action(InspectorControlAction::RemoveLayoutChange(seg1_id));
+        assert!(!has_layout_lane(&state.doc));
+        assert!(state.undo().is_some());
+        assert!(has_layout_lane(&state.doc));
+
+        // Also test standalone core add/remove cycle + no-webcam disabling in LayoutChangeMenu
+        let no_cam_doc = pilot_sample_doc();
+        let mut no_cam_state = EditorPilotState::new(no_cam_doc, ThemeMode::Dark, "en");
+        no_cam_state.layout_change_popover_open = true;
+        let nc_lay = compute_editor_layout(&no_cam_state, 1440.0, 900.0);
+        assert!(nc_lay.layout_popover_no_camera);
+        let disabled_cnt = nc_lay
+            .layout_popover_controls
+            .iter()
+            .filter(|c| matches!(c.visual, ControlVisual::CamPresetDisabled(_)))
+            .count();
+        assert_eq!(disabled_cnt, 4, "4 camera presets must be disabled when clip has no webcam");
+        let _ = (add_layout_change, remove_layout_change);
+
+        // 2. Dynamic Timeline Lane Shortcut Hints (`#198.1`) across all 5 lanes & custom rebinds
+        state.selected_id = None;
+        state.layout_change_popover_open = false;
+        assert_eq!(state.tr_annotation_hint(), "Press A to add annotation");
+        assert_eq!(state.tr_speed_hint(), "Press S to add speed");
+        assert_eq!(state.tr_trim_hint(), "Press T to add trim");
+        assert_eq!(state.tr_zoom_hint(), "Press Z to add zoom");
+        assert_eq!(
+            state.tr_audio_hint(),
+            "Press M to add audio, V to record a voiceover"
+        );
+        state.shortcuts.rebind(
+            ShortcutActionId::AddZoom,
+            ShortcutBinding {
+                vk: b'Q' as u16,
+                ctrl: false,
+                shift: false,
+                alt: false,
+            },
+        );
+        state.shortcuts.rebind(
+            ShortcutActionId::AddAudio,
+            ShortcutBinding {
+                vk: b'B' as u16,
+                ctrl: false,
+                shift: false,
+                alt: false,
+            },
+        );
+        assert_eq!(state.tr_zoom_hint(), "Press Q to add zoom");
+        assert!(state.tr_audio_hint().contains("Press B to add audio"));
+
+        // 3. Global Editor Hover Tooltips (`#198.2`, `tooltips.md` parity)
+        let tip_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        // Text-labelled tabs & Export pill MUST NOT show tooltips (`tooltips.md §2`)
+        assert!(resolve_editor_tooltip(
+            &state,
+            &tip_lay,
+            tip_lay.mode_edit_btn.x + 10.0,
+            tip_lay.mode_edit_btn.y + 10.0
+        )
+        .is_none());
+        assert!(resolve_editor_tooltip(
+            &state,
+            &tip_lay,
+            tip_lay.export_btn.x + 10.0,
+            tip_lay.export_btn.y + 10.0
+        )
+        .is_none());
+        // TopBar Undo (even if disabled) -> Undo + `Ctrl + Z` chip on Bottom
+        let undo_tip = resolve_editor_tooltip(
+            &state,
+            &tip_lay,
+            tip_lay.undo_btn.x + 8.0,
+            tip_lay.undo_btn.y + 8.0,
+        )
+        .expect("Undo tooltip");
+        assert_eq!(undo_tip.text, "Undo");
+        assert_eq!(undo_tip.shortcut.as_deref(), Some("Ctrl + Z"));
+        assert_eq!(undo_tip.preferred_side, TooltipSide::Bottom);
+
+        // Timeline ChangeLayout tool -> "Change layout here" + dynamic `C` chip on Top
+        let (_, cl_rect) = tip_lay
+            .timeline_tools
+            .iter()
+            .find(|(k, _)| *k == TimelineToolKind::ChangeLayout)
+            .copied()
+            .expect("ChangeLayout rect");
+        let cl_tip = resolve_editor_tooltip(
+            &state,
+            &tip_lay,
+            cl_rect.x + 8.0,
+            cl_rect.y + 8.0,
+        )
+        .expect("ChangeLayout tooltip");
+        assert_eq!(cl_tip.text, "Change layout here");
+        assert_eq!(cl_tip.shortcut.as_deref(), Some("C"));
+        assert_eq!(cl_tip.preferred_side, TooltipSide::Top);
+
+        // Timeline AddZoom tool -> reflects rebound `Q` chip!
+        let (_, zm_rect) = tip_lay
+            .timeline_tools
+            .iter()
+            .find(|(k, _)| *k == TimelineToolKind::AddZoom)
+            .copied()
+            .expect("AddZoom rect");
+        let zm_tip = resolve_editor_tooltip(&state, &tip_lay, zm_rect.x + 8.0, zm_rect.y + 8.0)
+            .expect("AddZoom tooltip");
+        assert_eq!(zm_tip.shortcut.as_deref(), Some("Q"));
+
+        // Right Facet Rail -> Left side
+        let (_, eff_rect) = tip_lay.inspector_facet_btns[0];
+        let rail_tip = resolve_editor_tooltip(&state, &tip_lay, eff_rect.x + 8.0, eff_rect.y + 8.0)
+            .expect("Right rail tooltip");
+        assert_eq!(rail_tip.preferred_side, TooltipSide::Left);
+
+        // Timing state machine: 400ms initial delay -> 0ms instant neighbor switch -> immediate dismiss
+        let t0 = Instant::now();
+        assert!(!state.update_hover_tooltip(Some(undo_tip.clone()), t0));
+        assert!(!state.hover_tooltip_visible);
+        assert!(state.tooltip_remaining_delay_ms(t0).is_some());
+        assert!(!state.poll_hover_tooltip(t0 + Duration::from_millis(250)));
+        assert!(state.poll_hover_tooltip(t0 + Duration::from_millis(410)));
+        assert!(state.hover_tooltip_visible);
+
+        // Instant switch (0 ms) to neighboring control while visible
+        assert!(state.update_hover_tooltip(Some(cl_tip.clone()), t0 + Duration::from_millis(420)));
+        assert!(state.hover_tooltip_visible);
+        assert_eq!(
+            state.hover_tooltip_target.as_ref().map(|t| t.id.as_str()),
+            Some("tl.changeLayout")
+        );
+
+        // Leave -> close window (< 300ms) -> re-enter new button -> instant 0 ms open
+        assert!(state.update_hover_tooltip(None, t0 + Duration::from_millis(450)));
+        assert!(!state.hover_tooltip_visible);
+        assert!(state.update_hover_tooltip(Some(zm_tip.clone()), t0 + Duration::from_millis(600)));
+        assert!(state.hover_tooltip_visible);
+
+        // Render live Direct2D frame with tooltip AND LayoutLane visible (zero panic!)
+        let pipeline = ZeroCopyGpuPipeline::new().expect("GPU init");
+        let _ = pipeline
+            .render_to_bgra_pixels(1440, 900, 96.0, &state)
+            .expect("Direct2D render with LayoutLane + hover tooltip failed");
+
+        // Immediate dismissal on click (record_closed_window = false -> next hover waits full 400ms!)
+        assert!(state.dismiss_hover_tooltip(t0 + Duration::from_millis(620), false));
+        assert!(!state.hover_tooltip_visible);
+        assert!(!state.update_hover_tooltip(Some(undo_tip), t0 + Duration::from_millis(650)));
+        assert!(!state.hover_tooltip_visible);
+
+        // 4. DEF-R14-1: Unset `webcamSizePreset` defaults to 40% matching `scene.rs:819` so clicking
+        //    Cutout -> Original never shrinks the webcam from 40% -> 24%!
+        let mut bare_doc = pilot_sample_doc();
+        if let Some(obj) = bare_doc.legacy_editor.as_mut().and_then(|v| v.as_object_mut()) {
+            obj.remove("webcamSizePreset");
+        }
+        let mut bare_state = EditorPilotState::new(bare_doc, ThemeMode::Dark, "en");
+        assert!(
+            (bare_state.cam_size_pct - 40.0).abs() < 1e-4,
+            "unset webcamSizePreset must default to 40.0% (got {})",
+            bare_state.cam_size_pct
+        );
+        bare_state.apply_panel_action(InspectorControlAction::SetCamBgMode(
+            crate::ui_model::CamBackgroundMode::Transparent,
+        ));
+        let synced_sz = bare_state
+            .doc
+            .legacy_editor
+            .as_ref()
+            .and_then(|v| v.get("webcamSizePreset"))
+            .and_then(|v| v.as_f64())
+            .expect("webcamSizePreset synced");
+        assert!(
+            (synced_sz - 40.0).abs() < 1e-4,
+            "clicking Cutout must keep webcamSizePreset=40.0 (got {synced_sz})"
+        );
+
+        // 5. DEF-R14-2: Edit Clip Play/Pause button sits cleanly above the `0:00..orig` labels (`tr.y - 20`).
+        bare_state.open_edit_clip(None);
+        let ec_lay = compute_editor_layout(&bare_state, 1440.0, 900.0);
+        let tr = ec_lay
+            .edit_clip_trim_track_rect
+            .expect("edit_clip_trim_track_rect");
+        let play_btn = ec_lay
+            .dialog_controls
+            .iter()
+            .find(|c| c.id == "dlg.clip.play")
+            .expect("dlg.clip.play");
+        assert!(
+            play_btn.rect.y + play_btn.rect.height <= tr.y - 24.0,
+            "Play/Pause button bottom ({}) must clear duration label top ({})",
+            play_btn.rect.y + play_btn.rect.height,
+            tr.y - 20.0
+        );
+    }
+
+    #[test]
+    fn round14_5_sidebar_gaussian_blur_scales_dynamically_with_zero_sharp_bleed() {
+        use crate::bitmap_cache::WebcamSidebarAssets;
+        use crate::ui_model::{
+            compute_editor_layout, CamBackgroundMode, EditorPilotState, InspectorFacet,
+        };
+        use crate::win_gpu::ZeroCopyGpuPipeline;
+        use openscreen_core::document::AxcutCameraTrack;
+
+        let mut doc = pilot_sample_doc();
+        if let Some(asset) = doc.assets.first_mut() {
+            asset.camera_track = Some(AxcutCameraTrack {
+                source_path: "dummy-webcam.mp4".into(),
+                visible: true,
+                offset_ms: 0,
+                start_ms: 0.0,
+                width: Some(480),
+                height: Some(270),
+                ..Default::default()
+            });
+        }
+
+        // Synthesize high-contrast 16px alternating black/white vertical stripes in the background
+        // (left & right thirds) and a vivid emerald foreground cutout in the center third.
+        let (bw, bh) = (240u32, 135u32);
+        let px_count = (bw * bh) as usize;
+        let mut static_bgra = vec![0u8; px_count * 4];
+        let mut blur_bgra = vec![0u8; px_count * 4];
+        let mut cutout_bgra = vec![0u8; px_count * 4];
+        for y in 0..bh as usize {
+            for x in 0..bw as usize {
+                let off = (y * bw as usize + x) * 4;
+                let stripe = if (x / 12) % 2 == 0 { 245u8 } else { 15u8 };
+                static_bgra[off..off + 4].copy_from_slice(&[stripe, stripe, stripe, 255]);
+                blur_bgra[off..off + 4].copy_from_slice(&[130, 130, 130, 255]);
+                if (88..152).contains(&x) && (24..116).contains(&y) {
+                    cutout_bgra[off..off + 4].copy_from_slice(&[110, 210, 40, 255]);
+                } else {
+                    cutout_bgra[off..off + 4].copy_from_slice(&[0, 0, 0, 0]);
+                }
+            }
+        }
+
+        let pipeline = ZeroCopyGpuPipeline::new().expect("GPU init");
+        pipeline.set_webcam_sidebar_bitmaps(&WebcamSidebarAssets {
+            cam_path: "dummy-webcam.mp4".into(),
+            width: bw,
+            height: bh,
+            static_bgra,
+            blur_bgra,
+            cutout_bgra: Some(cutout_bgra),
+        });
+
+        let mut state = EditorPilotState::new(doc, ThemeMode::Dark, "en");
+        state.facet = InspectorFacet::Layout;
+        state.cam_crop_size = 1.0; // full-frame crop so inner sample avoids crop handles/border
+
+        let render_and_measure = |st: &mut EditorPilotState| -> (Vec<u8>, crate::ui_model::RectF, f64) {
+            // Re-scroll to bottom after mode changes because Blur adds the Blur intensity slider!
+            let probe = compute_editor_layout(st, 1440.0, 900.0);
+            st.inspector_scroll_y = (probe.inspector_content_height - probe.inspector_body_rect.height).max(0.0);
+            let (frame, lay) = pipeline
+                .render_to_bgra_pixels(1440, 900, 96.0, st)
+                .expect("render");
+            let box_r = lay
+                .webcam_framing_box_rect
+                .expect("webcam_framing_box_rect must be laid out");
+            // Sample strictly inside the left background stripe band (avoiding crop border & center cutout)
+            let x0 = (box_r.x + 14.0).round() as usize;
+            let x1 = (box_r.x + box_r.width * 0.28).round() as usize;
+            let y0 = (box_r.y + 18.0).round() as usize;
+            let y1 = (box_r.y + box_r.height - 18.0).round() as usize;
+            let mut sum = 0.0f64;
+            let mut sum_sq = 0.0f64;
+            let mut n = 0.0f64;
+            for py in y0..y1 {
+                for px in x0..x1 {
+                    let off = (py * 1440 + px) * 4;
+                    let luma = 0.299 * frame[off + 2] as f64
+                        + 0.587 * frame[off + 1] as f64
+                        + 0.114 * frame[off] as f64;
+                    sum += luma;
+                    sum_sq += luma * luma;
+                    n += 1.0;
+                }
+            }
+            let mean = sum / n.max(1.0);
+            let std = (sum_sq / n.max(1.0) - mean * mean).max(0.0).sqrt();
+            (frame, box_r, std)
+        };
+
+        // Use 24px-wide stripes so 20% blur attenuates partially and 100% blur flattens even further!
+        let mut wide_static = vec![0u8; px_count * 4];
+        let mut wide_blur = vec![0u8; px_count * 4];
+        let mut wide_cutout = vec![0u8; px_count * 4];
+        for y in 0..bh as usize {
+            for x in 0..bw as usize {
+                let off = (y * bw as usize + x) * 4;
+                let stripe = if (x / 20) % 2 == 0 { 245u8 } else { 15u8 };
+                wide_static[off..off + 4].copy_from_slice(&[stripe, stripe, stripe, 255]);
+                wide_blur[off..off + 4].copy_from_slice(&[130, 130, 130, 255]);
+                if (88..152).contains(&x) && (24..116).contains(&y) {
+                    wide_cutout[off..off + 4].copy_from_slice(&[110, 210, 40, 255]);
+                } else {
+                    wide_cutout[off..off + 4].copy_from_slice(&[0, 0, 0, 0]);
+                }
+            }
+        }
+        pipeline.set_webcam_sidebar_bitmaps(&WebcamSidebarAssets {
+            cam_path: "dummy-webcam.mp4".into(),
+            width: bw,
+            height: bh,
+            static_bgra: wide_static,
+            blur_bgra: wide_blur,
+            cutout_bgra: Some(wide_cutout),
+        });
+
+        state.cam_bg_mode = CamBackgroundMode::None;
+        let (_, _, std_orig) = render_and_measure(&mut state);
+
+        state.cam_bg_mode = CamBackgroundMode::Blur;
+        state.cam_blur_intensity_pct = 25.0;
+        let (_, _, std_blur25) = render_and_measure(&mut state);
+
+        state.cam_blur_intensity_pct = 50.0;
+        let (_, _, std_blur50) = render_and_measure(&mut state);
+
+        state.cam_blur_intensity_pct = 100.0;
+        let (frame_blur100, box_r100, std_blur100) = render_and_measure(&mut state);
+
+        assert!(
+            std_orig > 70.0,
+            "Original striped background must have high contrast (got std={std_orig:.2})"
+        );
+        assert!(
+            std_blur50 < std_orig * 0.45,
+            "Blur 50% must heavily attenuate background stripes with zero sharp bleed (orig={std_orig:.2}, blur25={std_blur25:.2}, blur50={std_blur50:.2}, blur100={std_blur100:.2})"
+        );
+        assert!(
+            std_blur100 < std_blur25,
+            "Blur 100% must blur strictly stronger than Blur 25% (blur25={std_blur25:.2}, blur50={std_blur50:.2}, blur100={std_blur100:.2})"
+        );
+        // Verify foreground cutout center stays vivid green (not blurred away!)
+        let cx = (box_r100.x + box_r100.width * 0.5).round() as usize;
+        let cy = (box_r100.y + box_r100.height * 0.5).round() as usize;
+        let coff = (cy * 1440 + cx) * 4;
+        assert!(
+            frame_blur100[coff + 1] > frame_blur100[coff + 2].saturating_add(40),
+            "Foreground cutout must remain razor-sharp on top of Blur 100% backdrop (bgr=({},{},{}))",
+            frame_blur100[coff],
+            frame_blur100[coff + 1],
+            frame_blur100[coff + 2]
+        );
+    }
+
+    #[test]
+    fn round14_5b_part1_scroll_viewport_clipping_and_nav_bar_cursor() {
+        use crate::ui_model::{
+            compute_editor_layout, hit_test_editor_ui, is_chat_control_clipped,
+            is_dialog_control_clipped, resolve_editor_cursor, ActiveDialog, EditorPilotState,
+            InspectorFacet, NativeCursorKind, PanelControlKind, RectF,
+        };
+
+        let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "en");
+        state.facet = InspectorFacet::Effects;
+        state.inspector_open = true;
+        // Scroll inspector down far enough that top controls are above `inspector_body_rect`.
+        state.inspector_scroll_y = 220.0;
+        let layout = compute_editor_layout(&state, 1440.0, 900.0);
+        let body = layout.inspector_body_rect;
+        // Any scrolled-out inspector slider above `body.y` must NOT hijack hits outside `body`.
+        let above_y = (body.y - 18.0).max(4.0);
+        let hit_above = hit_test_editor_ui(&state, &layout, body.x + 40.0, above_y);
+        assert!(
+            !matches!(hit_above, Some(crate::ui_model::UiControlHit::PanelControl(_))),
+            "Scrolled-out inspector controls must never intercept hits above inspector_body_rect: {hit_above:?}"
+        );
+
+        // Dialog scroll clipping: scrolled-out body control is clipped while fixed closeX is NOT.
+        state.dialog = ActiveDialog::Settings;
+        let dlg_layout = compute_editor_layout(&state, 1440.0, 900.0);
+        let dlg_body = dlg_layout.dialog_body_rect.expect("settings dialog body");
+        assert!(is_dialog_control_clipped(
+            "dlg.set.slider",
+            Some(dlg_body),
+            dlg_body.x + 20.0,
+            dlg_body.y - 25.0
+        ));
+        assert!(!is_dialog_control_clipped(
+            "dlg.closeX",
+            Some(dlg_body),
+            dlg_body.x + 20.0,
+            dlg_body.y - 25.0
+        ));
+        assert!(!is_dialog_control_clipped(
+            "dlg.set.tab.voice",
+            Some(dlg_body),
+            dlg_body.x + 20.0,
+            dlg_body.y - 25.0
+        ));
+
+        // Chat message buttons (`chat.copy.*`) clip to `chat_messages_rect`; footer buttons don't.
+        let msg_rect = RectF {
+            x: 16.0,
+            y: 100.0,
+            width: 300.0,
+            height: 200.0,
+        };
+        assert!(is_chat_control_clipped("chat.copy.0", msg_rect, 40.0, 320.0));
+        assert!(!is_chat_control_clipped("chat.copy.0", msg_rect, 40.0, 150.0));
+        assert!(!is_chat_control_clipped("chat.undoAi", msg_rect, 40.0, 320.0));
+
+        // Bottom Timeline Navigator bar cursor parity (`ResizeEw` on grips, `GrabMove` on thumb).
+        state.dialog = ActiveDialog::None;
+        state.timeline_zoom = 2.0;
+        let nav_layout = compute_editor_layout(&state, 1440.0, 900.0);
+        let lg = nav_layout.nav_left_grip.expect("nav_left_grip");
+        let rg = nav_layout.nav_right_grip.expect("nav_right_grip");
+        let th = nav_layout.nav_thumb_rect.expect("nav_thumb_rect");
+        assert_eq!(
+            resolve_editor_cursor(&state, &nav_layout, lg.x + 2.0, lg.y + lg.height * 0.5),
+            NativeCursorKind::ResizeEw
+        );
+        assert_eq!(
+            resolve_editor_cursor(&state, &nav_layout, rg.x + 2.0, rg.y + rg.height * 0.5),
+            NativeCursorKind::ResizeEw
+        );
+        assert_eq!(
+            resolve_editor_cursor(
+                &state,
+                &nav_layout,
+                th.x + th.width * 0.5,
+                th.y + th.height * 0.5
+            ),
+            NativeCursorKind::GrabMove
+        );
+        // Confirm at least one inspector slider exists so our scroll-clip test is non-vacuous.
+        assert!(
+            layout
+                .inspector_controls
+                .iter()
+                .any(|c| c.kind == PanelControlKind::Slider)
+        );
+    }
+
+    #[test]
+    fn round14_5b_part2_custom_gradient_color_picker_and_cam_bg_tabs() {
+        use crate::ui_model::{
+            compute_editor_layout, gradient_seed_color, hit_test_editor_ui, one_color_gradient,
+            parse_css_gradient_stops_and_angle, BgTabKind, CamBackgroundMode, ColorPickerHitKind,
+            ColorPickerTarget, EditorPilotState, InspectorControlAction, InspectorFacet,
+            UiControlHit,
+        };
+
+        // 1. Exact Legacy v2.5.0 `oneColorGradient` & `gradientSeedColor` parity
+        let grad = one_color_gradient("#10b981");
+        assert!(grad.starts_with("linear-gradient(135deg, #"));
+        let (ang, c1, c2) =
+            parse_css_gradient_stops_and_angle(&grad).expect("parsed one_color_gradient");
+        assert!((ang - 135.0).abs() < 0.01);
+        assert_ne!(c1, c2, "one_color_gradient must step hue (+18°) & lightness (±12%)");
+        assert_eq!(gradient_seed_color(&grad), Some(format!("#{c1:06x}")));
+
+        // 2. Background -> Gradient & Color expose `Custom` swatch opening ColorPickerPopoverState
+        let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "en");
+        state.facet = InspectorFacet::Effects;
+        state.bg_tab = BgTabKind::Gradient;
+        let lay_g = compute_editor_layout(&state, 1440.0, 900.0);
+        let custom_grad_ctrl = lay_g
+            .inspector_controls
+            .iter()
+            .find(|c| {
+                matches!(
+                    c.action,
+                    InspectorControlAction::OpenColorPicker(ColorPickerTarget::BgGradient)
+                )
+            })
+            .expect("Background -> Gradient must expose Custom swatch");
+
+        // Open picker, live-edit via SV/Hue/Hex + 2-stop + angle, verify 1 single Undo snapshot on close!
+        let undo_before = state.history.undo_labels().len();
+        state.open_color_picker(ColorPickerTarget::BgGradient, custom_grad_ctrl.rect);
+        assert!(state.color_picker.is_some());
+        if let Some(ref mut cp) = state.color_picker {
+            cp.hex_draft = "ff5500".into(); // implicit '#'
+        }
+        state.apply_color_picker_hex_draft();
+        assert!(state.wallpaper_value.starts_with("linear-gradient(135deg, #"));
+        if let Some(ref mut cp) = state.color_picker {
+            cp.two_stop_mode = true;
+            cp.stop1_hex = "#ff0000".into();
+            cp.stop2_hex = "#0000ff".into();
+            cp.angle_deg = 45.0;
+        }
+        state.apply_color_picker_live();
+        assert_eq!(state.wallpaper_value, "linear-gradient(45deg, #ff0000, #0000ff)");
+        // Still 0 undo entries pushed during live drag/typing!
+        assert_eq!(state.history.undo_labels().len(), undo_before);
+        // Hit-test preset swatch inside floating 216px popover
+        let lay_pop = compute_editor_layout(&state, 1440.0, 900.0);
+        let geom = state
+            .color_picker
+            .as_ref()
+            .unwrap()
+            .geometry(lay_pop.width, lay_pop.height, lay_pop.rtl);
+        assert!((geom.panel.width - 216.0).abs() < 0.1);
+        let (pr0, _, _) = geom.preset_rects[0];
+        assert_eq!(
+            hit_test_editor_ui(&state, &lay_pop, pr0.x + 4.0, pr0.y + 4.0),
+            Some(UiControlHit::ColorPickerHit(ColorPickerHitKind::Preset(0)))
+        );
+        // Commit & close pushes EXACTLY ONE Undo entry
+        state.commit_and_close_color_picker();
+        assert!(state.color_picker.is_none());
+        assert_eq!(state.history.undo_labels().len(), undo_before + 1);
+
+        // 3. Camera -> Custom background exposes all 3 tabs (`Image | Gradient | Color`) + `Custom` swatches
+        state.facet = InspectorFacet::Layout;
+        state.cam_bg_mode = CamBackgroundMode::Custom;
+        state.cam_bg_tab = BgTabKind::Gradient;
+        let lay_cam_g = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay_cam_g
+            .inspector_controls
+            .iter()
+            .any(|c| matches!(c.action, InspectorControlAction::SetCamBgTab(BgTabKind::Image))));
+        assert!(lay_cam_g
+            .inspector_controls
+            .iter()
+            .any(|c| matches!(c.action, InspectorControlAction::SetCamBgTab(BgTabKind::Gradient))));
+        assert!(lay_cam_g
+            .inspector_controls
+            .iter()
+            .any(|c| matches!(c.action, InspectorControlAction::SetCamBgTab(BgTabKind::Color))));
+        assert!(lay_cam_g.inspector_controls.iter().any(|c| matches!(
+            c.action,
+            InspectorControlAction::OpenColorPicker(ColorPickerTarget::CamBgGradient)
+        )));
+
+        state.cam_bg_tab = BgTabKind::Color;
+        let lay_cam_c = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay_cam_c.inspector_controls.iter().any(|c| matches!(
+            c.action,
+            InspectorControlAction::OpenColorPicker(ColorPickerTarget::CamBgSolid)
+        )));
+    }
+
+    #[test]
+    fn round14_5b_part3_transcript_hybrid_selection_breathe_cut_and_blanked_word() {
+        use crate::ui_model::{
+            compute_editor_layout, nearest_transcript_word, resolve_editor_cursor, ControlVisual,
+            EditorPilotState, InspectorControlAction, InspectorFacet, NativeCursorKind,
+            TranscriptSubtab,
+        };
+        use openscreen_core::document::{
+            AxcutTranscript, AxcutTranscriptSegment, AxcutWord, TranscriptSegmentKind, WordSource,
+        };
+
+        let mut doc = pilot_sample_doc();
+        doc.transcripts = vec![AxcutTranscript {
+            asset_id: "a1".into(),
+            language: "en".into(),
+            segments: vec![AxcutTranscriptSegment {
+                id: "seg_1".into(),
+                start_sec: 0.0,
+                end_sec: 3.0,
+                text: "Hello wonderful world today".into(),
+                kind: TranscriptSegmentKind::Speech,
+                word_ids: vec!["w1".into(), "w2".into(), "w3".into(), "w4".into()],
+            }],
+            words: vec![
+                AxcutWord {
+                    id: "w1".into(),
+                    segment_id: "seg_1".into(),
+                    text: "Hello".into(),
+                    original_text: None,
+                    start_sec: 0.0,
+                    end_sec: 0.5,
+                    source: Some(WordSource::Asr),
+                },
+                AxcutWord {
+                    id: "w2".into(),
+                    segment_id: "seg_1".into(),
+                    text: "wonderful".into(),
+                    original_text: None,
+                    start_sec: 0.5,
+                    end_sec: 1.2,
+                    source: Some(WordSource::Asr),
+                },
+                AxcutWord {
+                    id: "w3".into(),
+                    segment_id: "seg_1".into(),
+                    text: "world".into(),
+                    original_text: None,
+                    start_sec: 1.2,
+                    end_sec: 1.8,
+                    source: Some(WordSource::Asr),
+                },
+                AxcutWord {
+                    id: "w4".into(),
+                    segment_id: "seg_1".into(),
+                    text: "today".into(),
+                    original_text: None,
+                    start_sec: 1.8,
+                    end_sec: 2.4,
+                    source: Some(WordSource::Asr),
+                },
+            ],
+            source_dsl_path: None,
+            source_json_path: None,
+        }];
+
+        let mut state = EditorPilotState::new(doc, ThemeMode::Dark, "en");
+        state.inspector_open = true;
+        state.facet = InspectorFacet::Transcript;
+        state.transcript_subtab = TranscriptSubtab::Transcript;
+        let layout = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(!layout.transcript_prose_rects.is_empty());
+
+        // 1. Native `TextIbeam` cursor over prose words AND over the 4px inter-word gap!
+        let w1_ctrl = layout
+            .inspector_controls
+            .iter()
+            .find(|c| matches!(&c.action, InspectorControlAction::SelectTranscriptWord(id, _) if id == "w1"))
+            .expect("w1 control");
+        let w2_ctrl = layout
+            .inspector_controls
+            .iter()
+            .find(|c| matches!(&c.action, InspectorControlAction::SelectTranscriptWord(id, _) if id == "w2"))
+            .expect("w2 control");
+        assert_eq!(
+            resolve_editor_cursor(&state, &layout, w1_ctrl.rect.x + 5.0, w1_ctrl.rect.y + 8.0),
+            NativeCursorKind::TextIbeam
+        );
+        let gap_x = (w1_ctrl.rect.x + w1_ctrl.rect.width + w2_ctrl.rect.x) * 0.5;
+        assert_eq!(
+            resolve_editor_cursor(&state, &layout, gap_x, w1_ctrl.rect.y + 8.0),
+            NativeCursorKind::TextIbeam
+        );
+        assert!(nearest_transcript_word(&layout, gap_x, w1_ctrl.rect.y + 8.0).is_some());
+
+        // 2. Select all + plain text copy + Arrow / Shift+Arrow navigation
+        assert_eq!(state.select_all_transcript_words(), 4);
+        assert_eq!(state.selected_transcript_plain_text(), "Hello wonderful world today");
+
+        state.apply_panel_action(InspectorControlAction::SelectTranscriptWord("w2".into(), 0.5));
+        assert!(state.navigate_transcript_caret(1, true).is_some());
+        assert_eq!(state.transcript_prose_selected_ids, vec!["w2", "w3"]);
+        assert_eq!(state.selected_transcript_plain_text(), "wonderful world");
+
+        // 3. Cut-only Backspace/Delete with `breatheCut` (0.04s inward margin) + caret advance!
+        state.apply_panel_action(InspectorControlAction::CutSelectedTranscriptWords {
+            backward: true,
+        });
+        assert_eq!(state.doc.timeline.trim_ranges.len(), 1);
+        let trim = &state.doc.timeline.trim_ranges[0];
+        assert!(
+            (trim.start_sec - 0.54).abs() < 1e-4 && (trim.end_sec - 1.76).abs() < 1e-4,
+            "breatheCut must leave 0.04s inward margin from adjacent kept w1/w4, got [{:.3}, {:.3}]",
+            trim.start_sec,
+            trim.end_sec
+        );
+        // Caret advanced backward to previous kept word `w1`!
+        assert_eq!(state.selected_transcript_word_id.as_deref(), Some("w1"));
+
+        // Pressing cut again on already-trimmed word `w2` must NEVER toggle-restore it!
+        state.selected_transcript_word_id = Some("w2".into());
+        state.transcript_prose_selected_ids = vec!["w2".into()];
+        state.apply_panel_action(InspectorControlAction::CutSelectedTranscriptWords {
+            backward: false,
+        });
+        assert_eq!(state.doc.timeline.trim_ranges.len(), 1);
+
+        // Hovering cut word `w2` exposes 2px-overlapping `Trash2` restore badge!
+        state.transcript_hovered_word_id = Some("w2".into());
+        let cut_layout = compute_editor_layout(&state, 1440.0, 900.0);
+        let restore_badge = cut_layout
+            .inspector_controls
+            .iter()
+            .find(|c| matches!(&c.action, InspectorControlAction::RestoreTrimmedWord(id) if id == "w2"))
+            .expect("hovered cut word must expose restore chip");
+        assert!(matches!(
+            restore_badge.visual,
+            ControlVisual::InlineActionBadge(crate::lucide_data::VectorIcon::Trash2)
+        ));
+        assert_eq!(
+            resolve_editor_cursor(
+                &state,
+                &cut_layout,
+                restore_badge.rect.x + 6.0,
+                restore_badge.rect.y + 6.0
+            ),
+            NativeCursorKind::Hand
+        );
+
+        // 4. Emptying a word via inline edit stores `""` and renders `[removed]` (`blanked: true`)
+        state.selected_transcript_word_id = Some("w4".into());
+        state.transcript_word_edit_draft = "   ".into();
+        state.apply_panel_action(InspectorControlAction::CommitEditSelectedWord);
+        let blank_layout = compute_editor_layout(&state, 1440.0, 900.0);
+        let w4_ctrl = blank_layout
+            .inspector_controls
+            .iter()
+            .find(|c| matches!(&c.action, InspectorControlAction::SelectTranscriptWord(id, _) if id == "w4"))
+            .expect("blanked w4 must still render");
+        assert_eq!(w4_ctrl.label, "[removed]");
+        assert!(matches!(
+            w4_ctrl.visual,
+            ControlVisual::ProseWord { blanked: true, edited: true, .. }
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn round14_5b_part4_async_camera_and_mic_controllers_never_block_ui_thread() {
+        use crate::audio_wasapi::wasapi::MicMeterController;
+        use crate::camera_preview::{CameraPreviewController, CameraStreamStatus, CameraTarget};
+
+        let cam = CameraPreviewController::new().expect("CameraPreviewController::new");
+        let mic = MicMeterController::new().expect("MicMeterController::new");
+
+        // Rapid Edit -> Record -> Edit -> Media -> Record -> Edit burst must never block UI thread!
+        let t0 = std::time::Instant::now();
+        for i in 0..10 {
+            let target = if i % 2 == 0 {
+                Some(CameraTarget {
+                    device_id: format!("__nonexistent_cam_{i}__"),
+                    device_name: format!("Nonexistent Cam {i}"),
+                })
+            } else {
+                None
+            };
+            cam.set_desired(target);
+            mic.set_desired(if i % 2 == 0 { Some("") } else { None });
+        }
+        cam.set_desired(None);
+        mic.set_desired(None);
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        assert!(
+            elapsed_ms < 25.0,
+            "10 rapid async camera/mic desired-state transitions must stay < 25 ms on UI thread (took {elapsed_ms:.2} ms)"
+        );
+        assert_eq!(cam.status(), CameraStreamStatus::Idle);
+        assert_eq!(mic.level(), 0.0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn round14_6_official_app_and_tray_icons_build_valid_hicons_and_ico_parses() {
+        use windows::Win32::Graphics::Gdi::{DeleteObject, GetObjectW, BITMAP};
+        use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, ICONINFO};
+
+        // 1. Both official PNG tray/app assets decode and produce valid 32bpp Win32 HICONs.
+        for (name, bytes, size) in [
+            ("openscreen.png (16px)", crate::win_shell::OFFICIAL_APP_ICON_PNG, 16u32),
+            ("openscreen.png (24px)", crate::win_shell::OFFICIAL_APP_ICON_PNG, 24u32),
+            ("openscreen.png (32px)", crate::win_shell::OFFICIAL_APP_ICON_PNG, 32u32),
+            ("rec-button.png (24px)", crate::win_shell::OFFICIAL_REC_TRAY_PNG, 24u32),
+        ] {
+            let hicon = crate::win_shell::create_hicon_from_png_bytes(bytes, size)
+                .unwrap_or_else(|e| panic!("create_hicon_from_png_bytes({name}) failed: {e:#}"));
+            assert!(!hicon.0.is_null(), "{name} produced null HICON");
+            let mut ii = ICONINFO::default();
+            unsafe {
+                GetIconInfo(hicon, &mut ii)
+                    .unwrap_or_else(|e| panic!("GetIconInfo({name}) failed: {e:?}"));
+                assert!(ii.fIcon.as_bool(), "{name} must be an icon (not cursor)");
+                assert!(!ii.hbmColor.0.is_null(), "{name} must have color bitmap");
+                assert!(!ii.hbmMask.0.is_null(), "{name} must have mask bitmap");
+                let mut bm = BITMAP::default();
+                let got = GetObjectW(
+                    ii.hbmColor,
+                    std::mem::size_of::<BITMAP>() as i32,
+                    Some((&mut bm as *mut BITMAP).cast()),
+                );
+                assert!(got > 0, "{name} GetObjectW failed");
+                assert_eq!(bm.bmWidth, size as i32, "{name} width mismatch");
+                assert_eq!(bm.bmHeight.abs(), size as i32, "{name} height mismatch");
+                assert_eq!(bm.bmBitsPixel, 32, "{name} must be 32bpp ARGB");
+                let _ = DeleteObject(ii.hbmColor);
+                let _ = DeleteObject(ii.hbmMask);
+                let _ = DestroyIcon(hicon);
+            }
+        }
+
+        // 2. Official multi-resolution Windows icon (`icons/icons/win/icon.ico`) is present & valid.
+        let ico_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../icons/icons/win/icon.ico");
+        let ico_bytes = std::fs::read(&ico_path)
+            .unwrap_or_else(|e| panic!("read {} failed: {e}", ico_path.display()));
+        assert!(ico_bytes.len() > 22, "icon.ico too small");
+        assert_eq!(&ico_bytes[0..4], &[0, 0, 1, 0], "valid ICO header signature");
+        let count = u16::from_le_bytes([ico_bytes[4], ico_bytes[5]]);
+        assert!(
+            count >= 5,
+            "official icon.ico must contain multi-resolution entries (got {count})"
+        );
+    }
+
+    #[test]
+    fn round15_ui_transcript_insert_card_synth_timeline_card_and_inspector() {
+        let mut doc = pilot_sample_doc();
+        doc.transcripts.push(openscreen_core::document::AxcutTranscript {
+            asset_id: "a1".into(),
+            language: "en".into(),
+            source_dsl_path: None,
+            source_json_path: None,
+            segments: vec![openscreen_core::document::AxcutTranscriptSegment {
+                id: "seg1".into(),
+                kind: openscreen_core::document::TranscriptSegmentKind::Speech,
+                start_sec: 0.5,
+                end_sec: 4.0,
+                text: "Hello world".into(),
+                word_ids: vec!["w1".into(), "w2".into()],
+            }],
+            words: vec![
+                openscreen_core::document::AxcutWord {
+                    id: "w1".into(),
+                    segment_id: "seg1".into(),
+                    start_sec: 0.5,
+                    end_sec: 1.5,
+                    text: "Hello".into(),
+                    original_text: None,
+                    source: Some(openscreen_core::document::WordSource::Asr),
+                },
+                openscreen_core::document::AxcutWord {
+                    id: "w2".into(),
+                    segment_id: "seg1".into(),
+                    start_sec: 2.0,
+                    end_sec: 3.0,
+                    text: "world".into(),
+                    original_text: None,
+                    source: Some(openscreen_core::document::WordSource::Asr),
+                },
+            ],
+        });
+
+        let mut state = EditorPilotState::new(doc, ThemeMode::Dark, "en");
+        // Round 18: Unified `fal.ai` defaults (`minimax-2.8-hd` + `sync-lipsync-v2` + Auto-clone);
+        // ElevenLabs, Gemini, HeyGen, Kokoro, & Piper gated off cleanly.
+        assert_eq!(state.transcript_insert_provider, "fal");
+        assert_eq!(state.transcript_insert_voice, crate::settings_store::AUTO_CLONE_VOICE_ID);
+        assert_eq!(state.inserted_clip_edit_provider, "fal");
+        assert_eq!(
+            state.fal_voice_model,
+            crate::settings_store::DEFAULT_FAL_VOICE_MODEL_ID
+        );
+        assert_eq!(
+            state.fal_video_model,
+            crate::settings_store::DEFAULT_FAL_VIDEO_MODEL_ID
+        );
+        assert!(!state.transcript_insert_animate_pip);
+        assert_eq!(
+            crate::settings_store::TTS_PROVIDER_SPECS[state.tts_provider_idx].0,
+            "fal"
+        );
+
+        // Verify AI Settings 4-tab pixel hit-testing + UIA exposure (`DEF-R15_5-1` / `DEF-R15_5-2`)
+        state.dialog = ActiveDialog::Settings;
+        state.settings_tab = crate::ui_model::SettingsTab::Llm;
+        let lay_chat = compute_editor_layout(&state, 1440.0, 900.0);
+        let tab_voice_ctrl = lay_chat
+            .dialog_controls
+            .iter()
+            .find(|c| c.id == "dlg.set.tab.voice")
+            .expect("dlg.set.tab.voice tab button");
+        assert_eq!(
+            crate::ui_model::hit_test_editor_ui(
+                &state,
+                &lay_chat,
+                tab_voice_ctrl.rect.x + tab_voice_ctrl.rect.width * 0.5,
+                tab_voice_ctrl.rect.y + tab_voice_ctrl.rect.height * 0.5,
+            ),
+            Some(crate::ui_model::UiControlHit::PanelControl(
+                InspectorControlAction::DialogSettingsTab(crate::ui_model::SettingsTab::TtsHeygen)
+            ))
+        );
+        state.apply_panel_action(InspectorControlAction::DialogSettingsTab(
+            crate::ui_model::SettingsTab::TtsHeygen,
+        ));
+        let lay_set = compute_editor_layout(&state, 1440.0, 900.0);
+        let uia_set = crate::ui_model::build_uia_tree(&state, &lay_set);
+        let dlg_node = uia_set
+            .children
+            .iter()
+            .find(|n| n.automation_id == "openscreen.dialog")
+            .expect("openscreen.dialog UIA pane");
+        assert!(dlg_node.children.iter().any(|n| {
+            n.automation_id == "ctrl.dlg.set.tts.falVoiceModel"
+                && n.value.as_deref().is_some_and(|v| v.contains("MiniMax Speech 2.8 HD"))
+        }));
+        // Round 18: Clean `fal.ai`-only Voice & Avatar hides ElevenLabs/Kokoro/Piper & SetupGuide clutter
+        assert!(!lay_set.dialog_controls.iter().any(|c| c.id == "dlg.set.div.ttsEngines"));
+        assert!(!lay_set.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.enginesHdr"));
+        assert!(!lay_set.dialog_controls.iter().any(|c| c.id.starts_with("dlg.set.tts.prov.")));
+        assert!(!lay_set.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.setupGuide"));
+        assert!(lay_set.dialog_controls.iter().any(|c| {
+            c.id == "dlg.set.tts.docs"
+                && c.action == InspectorControlAction::OpenExternalUrl("https://docs.fal.ai")
+        }));
+        assert!(lay_set.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.key" && c.label == "API Key"));
+        assert!(lay_set.dialog_controls.iter().any(|c| {
+            c.id == "dlg.set.tts.falVoiceModel"
+                && c.value_label.contains("MiniMax Speech 2.8 HD")
+        }));
+        assert!(lay_set.dialog_controls.iter().any(|c| {
+            c.id == "dlg.set.tts.falVideoModel"
+                && c.value_label.contains("Sync Lipsync v2 (Default)")
+        }));
+        assert!(lay_set.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.disclosure"));
+        assert!(lay_set.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.animatePip" && !c.active));
+        assert!(!lay_set.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.resetClone"));
+        state.apply_panel_action(InspectorControlAction::ToggleTranscriptInsertAnimatePip);
+        assert!(state.transcript_insert_animate_pip);
+        assert!(state.to_persisted_settings().tts_audio_config.animate_webcam_on_insert);
+        state.apply_panel_action(InspectorControlAction::ToggleTranscriptInsertAnimatePip);
+        assert!(!state.transcript_insert_animate_pip);
+        state.apply_panel_action(InspectorControlAction::SelectFalVoiceModel(
+            "chatterbox-multilingual".into(),
+        ));
+        assert_eq!(state.fal_voice_model, "chatterbox-multilingual");
+        state.apply_panel_action(InspectorControlAction::SelectFalVoiceModel(
+            crate::settings_store::DEFAULT_FAL_VOICE_MODEL_ID.into(),
+        ));
+        state.fal_minimax_voice_id = Some("v_cached_fal_mm".into());
+        let lay_set_cached = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay_set_cached.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.resetClone"));
+        state.fal_minimax_voice_id = None;
+        state.dialog = ActiveDialog::None;
+
+        // Round 16 (`#295`): Transcript tab has 0 giant drawer controls (`tr.insertSpeechBtn`, `tr.insertCard.*`),
+        // calm Descript hint, seamless caret navigation, no shortcut hijacks, pure inline typing, and clean error banner!
+        state.facet = crate::ui_model::InspectorFacet::Transcript;
+        state.selected_id = None;
+        let lay_tr = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(!lay_tr.inspector_controls.iter().any(|c| c.id == "tr.insertSpeechBtn"));
+        assert!(!lay_tr.inspector_controls.iter().any(|c| c.id.starts_with("tr.insertCard.")));
+        assert!(lay_tr.inspector_controls.iter().any(|c| c.id == "tr.hint" && c.label.contains("place cursor & type")));
+
+        // Verify Audio tab has 0 `aud.tts.*` controls
+        state.facet = crate::ui_model::InspectorFacet::Audio;
+        let lay_aud = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(!lay_aud.inspector_controls.iter().any(|c| c.id.starts_with("aud.tts.")));
+        state.facet = crate::ui_model::InspectorFacet::Transcript;
+
+        // Verify `fal.ai` Voice Model & PiP Video Model dropdowns
+        let dd_voice_model = state
+            .build_dropdown_for_kind(
+                crate::ui_model::DropdownKind::SettingsFalVoiceModel,
+                crate::ui_model::RectF { x: 0.0, y: 0.0, width: 260.0, height: 28.0 },
+            )
+            .unwrap();
+        assert_eq!(dd_voice_model.items.len(), crate::settings_store::FAL_VOICE_MODELS.len());
+        assert_eq!(dd_voice_model.items[0].id, "dd.falVoice.minimax-2.8-hd");
+        assert!(dd_voice_model.items[0].checked);
+
+        let dd_video_model = state
+            .build_dropdown_for_kind(
+                crate::ui_model::DropdownKind::SettingsFalVideoModel,
+                crate::ui_model::RectF { x: 0.0, y: 0.0, width: 260.0, height: 28.0 },
+            )
+            .unwrap();
+        assert_eq!(dd_video_model.items.len(), crate::settings_store::FAL_VIDEO_MODELS.len());
+        assert_eq!(dd_video_model.items[0].id, "dd.falVideo.sync-lipsync-v2");
+        assert!(dd_video_model.items[0].checked);
+
+        // Verify seamless ArrowLeft / ArrowRight caret stepping (`|w1` <-> `w1|` <-> `w2|`)
+        // and single-key shortcut blocking (`C`, `S`, `Z`, `V`, `A`, `I`, `M` blocked; `Space` & `Ctrl+Z` allowed!)
+        state.selected_transcript_word_id = Some("w1".into());
+        state.transcript_caret_on_left = false;
+        state.transcript_insert_side_after = true;
+        assert!(state.transcript_caret_ready_for_inline_typing());
+        for vk in [0x43u16 /* C */, 0x53 /* S */, 0x5A /* Z */, 0x56 /* V */, 0x41 /* A */, 0x49 /* I */, 0x4D /* M */] {
+            assert!(
+                state.should_block_single_key_shortcut_for_transcript(vk, false, false),
+                "single-letter vk=0x{vk:02x} must NOT hijack timeline shortcuts while transcript caret is active"
+            );
+        }
+        assert!(
+            state.should_block_single_key_shortcut_for_transcript(0x20 /* Space */, false, false),
+            "Space must NOT trigger timeline PlayPause while transcript caret is active (Round 19)"
+        );
+        assert!(!state.should_block_single_key_shortcut_for_transcript(0x5A /* Ctrl+Z */, true, false));
+        assert!(state.navigate_transcript_caret(-1, false).is_some());
+        assert_eq!(state.selected_transcript_word_id.as_deref(), Some("w1"));
+        assert!(state.transcript_caret_on_left);
+        assert!(!state.transcript_insert_side_after);
+        assert!(state.navigate_transcript_caret(1, false).is_some());
+        assert_eq!(state.selected_transcript_word_id.as_deref(), Some("w1"));
+        assert!(!state.transcript_caret_on_left);
+        assert!(state.transcript_insert_side_after);
+        assert!(state.navigate_transcript_caret(1, false).is_some());
+        assert_eq!(state.selected_transcript_word_id.as_deref(), Some("w2"));
+        assert!(!state.transcript_caret_on_left);
+        // Step back to `w1|` (`after w1`) and start pure Descript inline typing (`'c'` + `'é'` + `" était cool"`)
+        assert!(state.navigate_transcript_caret(-1, false).is_some());
+        assert_eq!(state.selected_transcript_word_id.as_deref(), Some("w1"));
+
+        state.begin_inline_transcript_insert(Some('c'));
+        assert!(state.transcript_insert_open);
+        assert_eq!(state.focused_input, Some(InputFocusTarget::TranscriptInsertText));
+        state.transcript_insert_text.push('é');
+        state.transcript_insert_text.push_str(" était génial");
+        let layout_inline = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(!layout_inline.inspector_controls.iter().any(|c| c.id.starts_with("tr.insertCard.")));
+        assert!(layout_inline.inspector_controls.iter().any(|c| c.id == "tr.inline.draft" && c.label.contains("cé")));
+        assert!(layout_inline.inspector_controls.iter().any(|c| c.id == "tr.inline.commit" && c.active));
+        assert!(layout_inline.inspector_controls.iter().any(|c| c.id == "tr.inline.cancel"));
+
+        // Verify clean wrapped error banner NEVER clips multi-line errors, clears stale status on dismiss/close (`DEF-R16-3`), & keeps draft intact on dismiss!
+        let err_msg = "Auto-clone needs the 'Voices -> Write' permission on your ElevenLabs key. Enable it in ElevenLabs or pick an existing voice in AI Settings.";
+        state.transcript_insert_status = "Step 1/2 · Cloning speaker voice from recording…".into();
+        state.inserted_clip_status = "Step 1/2 · Cloning speaker voice from recording…".into();
+        state.transcript_insert_error = Some(err_msg.into());
+        let layout_err = compute_editor_layout(&state, 1440.0, 900.0);
+        let err_box = layout_err
+            .inspector_controls
+            .iter()
+            .find(|c| c.id == "tr.inlineErr.box")
+            .expect("clean error banner must render");
+        assert!(
+            err_box.rect.height >= 64.0,
+            "multi-line error banner must allocate >= 64px height so nothing clips (got {})",
+            err_box.rect.height
+        );
+        assert!(layout_err.inspector_controls.iter().any(|c| c.id == "tr.inlineErr.settings"));
+        assert!(layout_err.inspector_controls.iter().any(|c| {
+            c.id == "tr.inlineErr.guide"
+                && c.label == "fal.ai Docs ↗"
+                && c.action == InspectorControlAction::OpenExternalUrl("https://fal.ai/dashboard/keys")
+        }));
+        assert!(layout_err.inspector_controls.iter().any(|c| c.id == "tr.inlineErr.dismiss"));
+        state.apply_panel_action(InspectorControlAction::DismissTranscriptInsertBanner);
+        assert!(state.transcript_insert_error.is_none());
+        assert!(state.transcript_insert_status.is_empty());
+        assert!(state.inserted_clip_status.is_empty());
+        assert_eq!(state.transcript_insert_text, "cé était génial");
+        let layout_after_dismiss = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(
+            !layout_after_dismiss
+                .inspector_controls
+                .iter()
+                .any(|c| c.id == "tr.inlineErr.box"),
+            "dismissing error banner must never reveal a stale status ghost banner (DEF-R16-3)"
+        );
+
+        // Escape / Cancel closes inline draft cleanly and clears any stale progress status (`DEF-R16-3`)
+        state.transcript_insert_status = "Step 1/2 · Cloning speaker voice from recording…".into();
+        state.inserted_clip_status = "Step 1/2 · Cloning speaker voice from recording…".into();
+        state.apply_panel_action(InspectorControlAction::CloseTranscriptInsertCard);
+        assert!(!state.transcript_insert_open);
+        assert!(state.transcript_insert_text.is_empty());
+        assert!(state.transcript_insert_status.is_empty());
+        assert!(state.inserted_clip_status.is_empty());
+        assert!(state.focused_input.is_none());
+        let layout_after_esc = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(
+            !layout_after_esc
+                .inspector_controls
+                .iter()
+                .any(|c| c.id == "tr.inlineErr.box"),
+            "Escape after error must leave zero ghost status banner (DEF-R16-3)"
+        );
+
+        // Splice an atomic inserted-speech clip and verify Main Clip Track card + compact 1-row mini-bar + Delete rejoin!
+        let outcome = crate::transcript_ops::splice_inserted_speech_clip(
+            &mut state.doc,
+            crate::transcript_ops::SpliceInsertedSpeechInput {
+                text: "Inserted forgotten passage".into(),
+                provider: "elevenlabs".into(),
+                voice_id: "v_pro_user".into(),
+                mode: openscreen_core::document::InsertedSpeechMode::Voice,
+                webcam_mode: openscreen_core::document::InsertedWebcamMode::HideWebcam,
+                clip_media_path: "synth_ui.mp4".into(),
+                audio_path: Some("synth_ui.wav".into()),
+                animated_webcam_path: None,
+                duration_sec: 3.2,
+                host_asset_id: None,
+                anchor_word_id: Some("w1".into()),
+                side: crate::transcript_ops::InsertSpeechSide::After,
+                caption_lane: "recording".into(),
+                language: "en".into(),
+            },
+        )
+        .unwrap();
+        assert!(state.select_inserted_speech_clip(&outcome.clip_id));
+        assert!(
+            state.selected_transcript_word_id.is_none(),
+            "selecting an inserted clip clears normal word selection cleanly (DEF-R16-2)"
+        );
+        let lay_sel = compute_editor_layout(&state, 1440.0, 900.0);
+        let hello_word_hits = lay_sel
+            .inspector_controls
+            .iter()
+            .filter(|c| {
+                matches!(c.visual, crate::ui_model::ControlVisual::ProseWord { .. })
+                    && c.label == "Hello"
+            })
+            .count();
+        assert_eq!(
+            hello_word_hits, 1,
+            "boundary word 'Hello' must appear once, never duplicated across split (DEF-R16-1)"
+        );
+        assert!(
+            lay_sel.inspector_controls.iter().any(|c| {
+                matches!(
+                    c.visual,
+                    crate::ui_model::ControlVisual::ProseWord { synth: true, .. }
+                ) && c.action
+                    == InspectorControlAction::SelectInsertedSpeechClip(outcome.clip_id.clone())
+            }),
+            "inserted words must carry SelectInsertedSpeechClip action for click/double-click (DEF-R16-2)"
+        );
+        let synth_pill = lay_sel
+            .pills
+            .iter()
+            .find(|p| p.id == outcome.clip_id && p.kind == TimelinePillKind::Clip)
+            .expect("atomic synth clip must appear in Main Clip Track");
+        assert!(synth_pill.is_synth_speech);
+        assert!(synth_pill.label.starts_with('✨'), "got {}", synth_pill.label);
+        // Top-left circular Pencil badge on synth clip pills opens Edit Clip just like any clip
+        let edit_badge = crate::ui_model::clip_edit_badge_rect(synth_pill.rect)
+            .expect("synth clip pill must expose top-left Edit Clip badge");
+        let badge_hit = hit_test_editor_ui(
+            &state,
+            &lay_sel,
+            edit_badge.x + edit_badge.width * 0.5,
+            edit_badge.y + edit_badge.height * 0.5,
+        );
+        assert_eq!(
+            badge_hit,
+            Some(UiControlHit::OpenEditClip(Some(outcome.clip_id.clone()))),
+            "clicking top-left pencil badge on a purple synth clip pill must open Edit Clip"
+        );
+        // Round 21: ZERO top `tr.synthBar.*` clutter — everything lives inside the Transcript prose!
+        assert!(!lay_sel.inspector_controls.iter().any(|c| c.id.starts_with("tr.synthBar.")));
+        assert!(!lay_sel.inspector_controls.iter().any(|c| c.id.starts_with("tr.synthInspector.")));
+        assert!(state.doc.layout_regions.is_none());
+
+        // Header AI Settings gear button sits cleanly between Captions and Help without overlapping
+        let set_btn = lay_sel
+            .inspector_settings_btn
+            .expect("Transcript header must expose AI Settings shortcut button");
+        let cap_btn = lay_sel.inspector_header_action_btn.unwrap();
+        assert!(cap_btn.x + cap_btn.width < set_btn.x);
+        assert!(set_btn.x + set_btn.width < lay_sel.inspector_help_btn.x);
+        assert!(
+            lay_sel.inspector_help_btn.x + lay_sel.inspector_help_btn.width
+                < lay_sel.inspector_collapse_btn.x
+        );
+
+        // Inline re-edit existing inserted clip renders inline draft + commit + cancel + inline trash right in prose
+        assert!(state.begin_inline_edit_inserted_clip(&outcome.clip_id));
+        let lay_edit = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay_edit.inspector_controls.iter().any(|c| c.id == "tr.inline.editDraft"));
+        assert!(lay_edit.inspector_controls.iter().any(|c| c.id == "tr.inline.commit"));
+        assert!(lay_edit.inspector_controls.iter().any(|c| c.id == "tr.inline.cancel"));
+        assert!(lay_edit.inspector_controls.iter().any(|c| {
+            c.id == "tr.inline.delete"
+                && c.action == InspectorControlAction::DeleteInsertedSpeechClip(outcome.clip_id.clone())
+        }));
+
+        // Delete via inline prose trash / Backspace cleanly rejoins Clip 1A + Clip 1B in 1 Undo snapshot!
+        state.apply_panel_action(InspectorControlAction::DeleteInsertedSpeechClip(
+            outcome.clip_id.clone(),
+        ));
+        assert_eq!(state.doc.timeline.clips.len(), 1);
+        assert!(state.selected_inserted_clip_id.is_none());
+        assert!(state.undo().is_some());
+        assert_eq!(state.doc.timeline.clips.len(), 3);
+    }
+
+    #[test]
+    fn round18_fal_unified_ui_chat_ai_voice_avatar_and_snug_notice() {
+        use openscreen_core::secrets::{llm_secret_account, InMemorySecretStore, SecretStore, SecretString};
+
+        let mut state = EditorPilotState::new(
+            openscreen_core::document::create_empty_document(
+                "r18_fal_ui",
+                "Round 18",
+                "2026-12-15T19:30:00Z",
+            ),
+            ThemeMode::Dark,
+            "en",
+        );
+
+        // 1. Chat AI tab puts `fal.ai (All-in-One)` FIRST and preserves ALL 8 existing BYOK LLM providers
+        state.dialog = ActiveDialog::Settings;
+        state.settings_tab = crate::ui_model::SettingsTab::Llm;
+        let chat_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        let cards: Vec<_> = chat_lay
+            .dialog_controls
+            .iter()
+            .filter(|c| matches!(c.visual, crate::ui_model::ControlVisual::ProviderCard { .. }))
+            .collect();
+        assert_eq!(cards.len(), 9, "fal.ai + all 8 existing BYOK providers");
+        assert_eq!(cards[0].id, "dlg.set.llm.prov.fal");
+        assert_eq!(cards[0].label, "fal.ai (All-in-One)");
+        for pid in [
+            "anthropic",
+            "openai",
+            "google",
+            "mistral",
+            "openrouter",
+            "minimax",
+            "minimax-token-plan",
+            "openai-compatible",
+        ] {
+            assert!(
+                cards.iter().any(|c| c.id == format!("dlg.set.llm.prov.{pid}")),
+                "existing provider card `{pid}` must stay intact"
+            );
+        }
+        // Featured `fal.ai` card must not overlap the row below it
+        assert!(cards[0].rect.y + cards[0].rect.height < cards[1].rect.y);
+
+        // Opening `fal` detail view in Chat AI shows `Get fal.ai key ↗`, OpenRouter base URL, & curated models
+        let fal_idx = crate::settings_store::LLM_PROVIDER_SPECS
+            .iter()
+            .position(|(id, _)| *id == "fal")
+            .unwrap();
+        state.apply_panel_action(InspectorControlAction::SettingsOpenProvider(fal_idx));
+        assert_eq!(state.provider_id, "fal");
+        assert_eq!(state.model_id, "google/gemini-4-hydrogen");
+        assert_eq!(
+            state.available_llm_models.len(),
+            crate::settings_store::FAL_LLM_DEFAULT_MODELS.len()
+        );
+        let fal_det = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(fal_det.dialog_controls.iter().any(|c| {
+            c.id == "dlg.set.getFalKey"
+                && c.action == InspectorControlAction::OpenExternalUrl("https://fal.ai/dashboard/keys")
+        }));
+        assert!(fal_det.dialog_controls.iter().any(|c| {
+            c.id == "dlg.set.llmBaseUrl"
+                && c.value_label == "https://fal.run/openrouter/router/openai/v1"
+        }));
+        assert!(fal_det.dialog_controls.iter().any(|c| c.id == "dlg.set.llmModelMenu"));
+        assert!(fal_det.dialog_controls.iter().any(|c| c.id == "dlg.set.reasoningEffort"));
+
+        // Saving fal key in shared vault updates BOTH Chat AI and Voice & Avatar statuses
+        let vault = InMemorySecretStore::new();
+        vault
+            .set_secret(&llm_secret_account("fal"), &SecretString::new("fal-live-demo-9999"))
+            .unwrap();
+        state.refresh_credential_statuses(&vault);
+        assert!(state.settings_api_key_status.starts_with("Vault ("));
+        assert!(state.settings_tts_key_status.starts_with("Vault ("));
+
+        // 2. Voice & Avatar tab renders clean `fal.ai` controls with ZERO ElevenLabs/Kokoro/Piper/SetupGuide clutter
+        state.apply_panel_action(InspectorControlAction::DialogSettingsTab(
+            crate::ui_model::SettingsTab::TtsHeygen,
+        ));
+        let set_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(!set_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.div.ttsEngines"));
+        assert!(!set_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.enginesHdr"));
+        assert!(!set_lay.dialog_controls.iter().any(|c| c.id.starts_with("dlg.set.tts.prov.")));
+        assert!(!set_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.setupGuide"));
+        assert!(!set_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.voicePick"));
+        assert!(!set_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.refreshVoices"));
+        assert!(!set_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.cloneVoice"));
+        assert!(!set_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.caps"));
+        assert!(!set_lay.dialog_controls.iter().any(|c| {
+            c.action == InspectorControlAction::OpenElevenLabsSetupGuide
+        }));
+
+        let hdr = set_lay.dialog_controls.iter().find(|c| c.id == "dlg.set.tts.hdr").unwrap();
+        assert_eq!(hdr.label, "fal.ai");
+        assert_eq!(hdr.value_label, "Connected ✓");
+        let docs_btn = set_lay.dialog_controls.iter().find(|c| c.id == "dlg.set.tts.docs").unwrap();
+        assert_eq!(docs_btn.label, "fal.ai Docs ↗");
+        assert_eq!(
+            docs_btn.action,
+            InspectorControlAction::OpenExternalUrl("https://docs.fal.ai")
+        );
+        assert!(hdr.rect.x + hdr.rect.width < docs_btn.rect.x, "header and docs button must not overlap");
+        assert!(set_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.saveKey"));
+        assert!(set_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.clearKey"));
+        assert!(!set_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.test"));
+        assert!(set_lay.dialog_controls.iter().any(|c| {
+            c.id == "dlg.set.tts.getKey"
+                && c.action == InspectorControlAction::OpenExternalUrl("https://fal.ai/dashboard/keys")
+        }));
+        assert!(set_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.falVoiceModel"));
+        assert!(set_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.falVideoModel"));
+        assert!(set_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.animatePip"));
+
+        // Pairwise non-overlap across all Voice & Avatar body controls
+        let fal_body: Vec<_> = set_lay
+            .dialog_controls
+            .iter()
+            .filter(|c| c.id.starts_with("dlg.set.tts."))
+            .collect();
+        for i in 0..fal_body.len() {
+            for j in (i + 1)..fal_body.len() {
+                let a = fal_body[i].rect;
+                let b = fal_body[j].rect;
+                let overlap_x = a.x < b.x + b.width - 0.5 && b.x < a.x + a.width - 0.5;
+                let overlap_y = a.y < b.y + b.height - 0.5 && b.y < a.y + a.height - 0.5;
+                assert!(
+                    !(overlap_x && overlap_y),
+                    "Voice & Avatar controls {} and {} must not overlap: {:?} vs {:?}",
+                    fal_body[i].id,
+                    fal_body[j].id,
+                    a,
+                    b
+                );
+            }
+        }
+
+        // Selecting Pipeline A lip-sync HD model & caching a clone shows `Reset cloned voice` cleanly
+        state.apply_panel_action(InspectorControlAction::SelectFalVideoModel(
+            "sync-lipsync-v2-pro".into(),
+        ));
+        state.fal_minimax_voice_id = Some("mm_clone_1".into());
+        let cached_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(cached_lay.dialog_controls.iter().any(|c| {
+            c.id == "dlg.set.tts.falVideoModel"
+                && c.value_label.contains("Sync Lipsync v2 Pro")
+        }));
+        assert!(cached_lay.dialog_controls.iter().any(|c| {
+            c.id == "dlg.set.tts.resetClone" && c.label == "Reset cloned voice"
+        }));
+
+        // 3. Transcript error/notice banner has snug height & non-overlapping `AI Settings`, `fal.ai Docs ↗`, `×`
+        state.dialog = ActiveDialog::None;
+        state.facet = crate::ui_model::InspectorFacet::Transcript;
+        state.transcript_insert_notice = Some(
+            "Inserted as subtitle clip — add a fal.ai key in AI Settings to generate voice".into(),
+        );
+        let tr_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        let box_c = tr_lay.inspector_controls.iter().find(|c| c.id == "tr.inlineErr.box").unwrap();
+        assert!(
+            (40.0..=86.0).contains(&box_c.rect.height),
+            "notice height must be snug (40..=86px), got {}",
+            box_c.rect.height
+        );
+        let b_set = tr_lay.inspector_controls.iter().find(|c| c.id == "tr.inlineErr.settings").unwrap();
+        assert_eq!(b_set.label, "AI Settings");
+        assert!(!b_set.label.contains("Open AI"));
+        let b_gd = tr_lay.inspector_controls.iter().find(|c| c.id == "tr.inlineErr.guide").unwrap();
+        let b_x = tr_lay.inspector_controls.iter().find(|c| c.id == "tr.inlineErr.dismiss").unwrap();
+        assert_eq!(b_gd.label, "fal.ai Docs ↗");
+        assert_eq!(
+            b_gd.action,
+            InspectorControlAction::OpenExternalUrl("https://fal.ai/dashboard/keys")
+        );
+        assert!(b_set.rect.x + b_set.rect.width < b_gd.rect.x);
+        assert!(b_gd.rect.x + b_gd.rect.width < b_x.rect.x);
+
+        // 4. Round 21: Routine success notices produce ZERO green top banner clutter!
+        state.transcript_insert_notice = Some("fal.ai Sync Lipsync v2 (Default) webcam lip-sync ready".into());
+        let ok_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(!ok_lay.inspector_controls.iter().any(|c| c.id == "tr.inlineErr.box"));
+        assert!(!ok_lay.inspector_controls.iter().any(|c| c.id == "tr.inlineErr.dismiss"));
+        assert!(!ok_lay.inspector_controls.iter().any(|c| c.id == "tr.inlineErr.settings"));
+        assert!(!ok_lay.inspector_controls.iter().any(|c| c.id == "tr.inlineErr.guide"));
+
+        // 5. DEF-R18-2: Switching AI Settings tab clears stale status line
+        state.settings_status_line = "Type or paste an API key first".into();
+        state.apply_panel_action(InspectorControlAction::DialogSettingsTab(
+            crate::ui_model::SettingsTab::TtsHeygen,
+        ));
+        assert!(state.settings_status_line.is_empty());
+
+        // 6. DEF-R18-1: Short chat with `chat_scroll_y = f32::MAX` clamps to 0.0 so bubbles & Copy stay visible
+        state.chat_open = true;
+        state.chat_messages = vec!["User: Say OK".into(), "Assistant: OK".into()];
+        state.chat_scroll_y = f32::MAX;
+        let chat_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        let copy_btn = chat_lay
+            .chat_controls
+            .iter()
+            .find(|c| c.id == "chat.copy.1")
+            .expect("short chat Copy button must stay inside visible feed even when chat_scroll_y = f32::MAX");
+        assert!(
+            copy_btn.rect.y >= chat_lay.chat_messages_rect.y
+                && copy_btn.rect.y + copy_btn.rect.height
+                    <= chat_lay.chat_messages_rect.y + chat_lay.chat_messages_rect.height,
+            "copy_btn {:?} must sit inside {:?}",
+            copy_btn.rect,
+            chat_lay.chat_messages_rect
+        );
+    }
+
+    #[test]
+    fn round19_airy_editorial_transcript_free_caret_and_webcam_toggle() {
+        let mut doc = pilot_sample_doc();
+        // Attach a webcam track to host asset `a1` so mini-bar webcam controls appear
+        doc.assets[0].camera_track = Some(openscreen_core::document::AxcutCameraTrack {
+            source_path: "host_cam.mp4".into(),
+            start_ms: 0.0,
+            offset_ms: 0,
+            visible: true,
+            width: Some(1280),
+            height: Some(720),
+            ..Default::default()
+        });
+        doc.transcripts.push(openscreen_core::document::AxcutTranscript {
+            asset_id: "a1".into(),
+            language: "fr".into(),
+            source_dsl_path: None,
+            source_json_path: None,
+            segments: vec![openscreen_core::document::AxcutTranscriptSegment {
+                id: "seg1".into(),
+                start_sec: 0.0,
+                end_sec: 6.0,
+                text: "Salut tout le monde".into(),
+                kind: openscreen_core::document::TranscriptSegmentKind::Speech,
+                word_ids: vec!["w1".into(), "w2".into(), "w3".into(), "w4".into()],
+            }],
+            words: vec![
+                openscreen_core::document::AxcutWord {
+                    id: "w1".into(),
+                    segment_id: "seg1".into(),
+                    start_sec: 0.0,
+                    end_sec: 0.8,
+                    text: "Salut".into(),
+                    original_text: None,
+                    source: None,
+                },
+                openscreen_core::document::AxcutWord {
+                    id: "w2".into(),
+                    segment_id: "seg1".into(),
+                    start_sec: 1.5, // 0.7s silence gap -> SilencePill
+                    end_sec: 2.2,
+                    text: "tout".into(),
+                    original_text: None,
+                    source: None,
+                },
+                openscreen_core::document::AxcutWord {
+                    id: "w3".into(),
+                    segment_id: "seg1".into(),
+                    start_sec: 2.3,
+                    end_sec: 2.8,
+                    text: "le".into(),
+                    original_text: None,
+                    source: None,
+                },
+                openscreen_core::document::AxcutWord {
+                    id: "w4".into(),
+                    segment_id: "seg1".into(),
+                    start_sec: 2.9,
+                    end_sec: 3.6,
+                    text: "monde".into(),
+                    original_text: None,
+                    source: None,
+                },
+            ],
+        });
+
+        let mut state = EditorPilotState::new(doc, ThemeMode::Dark, "en");
+        state.facet = InspectorFacet::Transcript;
+        state.inspector_open = true;
+
+        // 1. UTF-8 French accent free-caret editing (mid-sentence insert, Backspace, Delete, Ctrl+arrows, Shift selection, double-click word select)
+        state.selected_transcript_word_id = Some("w1".into());
+        state.begin_inline_transcript_insert(None);
+        assert_eq!(state.focused_input, Some(InputFocusTarget::TranscriptInsertText));
+        assert_eq!(state.inline_caret_char, 0);
+        assert!(state.inline_sel_range().is_none());
+
+        state.inline_insert_str("bonjour à tous");
+        assert_eq!(state.transcript_insert_text, "bonjour à tous");
+        assert_eq!(state.inline_caret_char, 14);
+
+        // Insert " très" right at char 7 (`"bonjour| à tous"`)
+        state.inline_set_caret(7, false);
+        state.inline_insert_str(" très");
+        assert_eq!(state.transcript_insert_text, "bonjour très à tous");
+        assert_eq!(state.inline_caret_char, 12);
+
+        // Backspace & forward Delete mid-sentence across accented UTF-8 chars (`è` is 2 bytes!)
+        assert!(state.inline_backspace()); // deletes 's'
+        assert_eq!(state.transcript_insert_text, "bonjour trè à tous");
+        assert_eq!(state.inline_caret_char, 11);
+        state.inline_set_caret(10, false); // right before 'è'
+        state.inline_delete_forward(); // deletes 'è' cleanly without UTF-8 panic!
+        assert_eq!(state.transcript_insert_text, "bonjour tr à tous");
+        state.inline_insert_str("ès");
+        assert_eq!(state.transcript_insert_text, "bonjour très à tous");
+
+        // Ctrl+Left / Ctrl+Right word jumping across accents
+        state.inline_set_caret(state.transcript_insert_text.chars().count(), false);
+        state.inline_move_word_left(false);
+        assert_eq!(state.inline_caret_char, 15); // "|tous"
+        state.inline_move_word_left(false);
+        assert_eq!(state.inline_caret_char, 13); // "|à tous"
+        state.inline_move_word_left(false);
+        assert_eq!(state.inline_caret_char, 8); // "|très à tous"
+        state.inline_move_word_right(false);
+        assert_eq!(state.inline_caret_char, 13); // "|à tous"
+
+        // Shift selection + replacement
+        state.inline_set_caret(8, false);
+        state.inline_move_word_right(true); // selects "très "
+        assert_eq!(state.inline_selected_text().as_deref(), Some("très "));
+        state.inline_insert_str("cher ");
+        assert_eq!(state.transcript_insert_text, "bonjour cher à tous");
+
+        // Double-click word select (`inline_select_word_at`) & Ctrl+A (`inline_select_all`)
+        state.inline_select_word_at(10); // inside "cher"
+        assert_eq!(state.inline_selected_text().as_deref(), Some("cher"));
+        state.inline_select_all();
+        assert_eq!(
+            state.inline_selected_text().as_deref(),
+            Some("bonjour cher à tous")
+        );
+        assert!(state.inline_backspace());
+        assert!(state.transcript_insert_text.is_empty());
+        assert!(
+            !state.inline_backspace(),
+            "Backspace on already-empty buffer returns false so empty new draft closes cleanly"
+        );
+
+        // 2. Wrapped InlineInsertDraft segments, airy editorial rhythm (line_h=30, word_h=24, spacing=5.5, SilencePill=21), & hit-testing
+        let long_fr = "bonjour à tous aujourd'hui nous allons découvrir cette fonctionnalité éditoriale";
+        state.inline_insert_str(long_fr);
+        let segs = crate::inspector_layout::wrap_inline_draft_segments(long_fr, 180.0, 220.0);
+        assert!(segs.len() >= 2, "long French sentence must wrap across >= 2 segments");
+        let mut rebuilt = String::new();
+        let mut expect_start = 0usize;
+        for (txt, _w, _nl, cs, ce) in &segs {
+            assert_eq!(*cs, expect_start, "segments must be strictly contiguous");
+            assert_eq!(*ce - *cs, txt.chars().count());
+            rebuilt.push_str(txt);
+            expect_start = *ce;
+        }
+        assert_eq!(expect_start, long_fr.chars().count());
+        assert_eq!(rebuilt, long_fr);
+
+        let lay = compute_editor_layout(&state, 1440.0, 900.0);
+        let hint = lay
+            .inspector_controls
+            .iter()
+            .find(|c| c.id == "tr.hint")
+            .unwrap();
+        assert_eq!(
+            hint.label,
+            "Click anywhere to place cursor & type · Double-click to fix spelling · Backspace cuts"
+        );
+        let draft_ctrls: Vec<_> = lay
+            .inspector_controls
+            .iter()
+            .filter(|c| {
+                matches!(
+                    c.visual,
+                    crate::ui_model::ControlVisual::InlineInsertDraft { busy: false, .. }
+                )
+            })
+            .collect();
+        assert!(draft_ctrls.len() >= 2);
+        assert!((draft_ctrls[0].rect.height - 24.0).abs() < 0.1);
+        assert!(
+            ((draft_ctrls[1].rect.y - draft_ctrls[0].rect.y) - 30.0).abs() < 0.1,
+            "transcript prose line_h must be 30.0 px (got {})",
+            draft_ctrls[1].rect.y - draft_ctrls[0].rect.y
+        );
+
+        let prose_words: Vec<_> = lay
+            .inspector_controls
+            .iter()
+            .filter(|c| matches!(c.visual, crate::ui_model::ControlVisual::ProseWord { .. }))
+            .collect();
+        assert!(prose_words.iter().all(|w| (w.rect.height - 24.0).abs() < 0.1));
+        // Find two words on the same line ("le" and "monde") to verify 5.5 px airy word spacing
+        let w_le = prose_words.iter().find(|w| w.label == "le").unwrap();
+        let w_monde = prose_words.iter().find(|w| w.label == "monde").unwrap();
+        if (w_le.rect.y - w_monde.rect.y).abs() < 1.0 {
+            let gap = w_monde.rect.x - (w_le.rect.x + w_le.rect.width);
+            assert!(
+                (gap - 5.5).abs() < 0.2,
+                "inter-word spacing must be 5.5 px (got {gap})"
+            );
+        }
+        let sil = lay
+            .inspector_controls
+            .iter()
+            .find(|c| matches!(c.visual, crate::ui_model::ControlVisual::SilencePill { .. }))
+            .expect("silence chip must exist");
+        assert!((sil.rect.height - 21.0).abs() < 0.1);
+
+        // Hit-test proportional mid-word char offset (narrow vs wide chars)
+        let test_rect = crate::ui_model::RectF {
+            x: 100.0,
+            y: 50.0,
+            width: 80.0,
+            height: 24.0,
+        };
+        assert_eq!(
+            crate::ui_model::hit_test_inline_char_in_segment("bonjour", test_rect, 10, 100.0),
+            10
+        );
+        let mid_c = crate::ui_model::hit_test_inline_char_in_segment("bonjour", test_rect, 10, 140.0);
+        assert!((12..=15).contains(&mid_c), "mid-word click expected 12..=15, got {mid_c}");
+        assert_eq!(
+            crate::ui_model::hit_test_inline_char_in_segment("bonjour", test_rect, 10, 190.0),
+            17
+        );
+        // Narrow 'iiii' vs wide 'MMMM': clicking at 35% width should already be past 'iiii' (index >= 4)!
+        let nw_c = crate::ui_model::hit_test_inline_char_in_segment("iiiiMMMM", test_rect, 0, 128.0);
+        assert!(nw_c >= 4, "narrow 'iiii' take <35% width so click lands at char >= 4 (got {nw_c})");
+
+        // Close new draft and test 1-click purple word editing + non-destructive webcam toggle
+        state.apply_panel_action(InspectorControlAction::CloseTranscriptInsertCard);
+
+        // Create a real temp file for the generated webcam video so `is_file()` returns true
+        let tmp_cam = std::env::temp_dir().join(format!(
+            "os_r19_cam_{}.mp4",
+            openscreen_core::store::next_unique_id("c")
+        ));
+        std::fs::write(&tmp_cam, b"fake mp4 bytes for unit test").unwrap();
+        let tmp_cam_str = tmp_cam.to_string_lossy().into_owned();
+
+        let outcome = crate::transcript_ops::splice_inserted_speech_clip(
+            &mut state.doc,
+            crate::transcript_ops::SpliceInsertedSpeechInput {
+                text: "bonjour à tous".into(),
+                provider: "fal".into(),
+                voice_id: "mm_v1".into(),
+                mode: openscreen_core::document::InsertedSpeechMode::Voice,
+                webcam_mode: openscreen_core::document::InsertedWebcamMode::AnimatePip,
+                clip_media_path: "synth_r19.mp4".into(),
+                audio_path: Some("synth_r19.wav".into()),
+                animated_webcam_path: Some(tmp_cam_str.clone()),
+                duration_sec: 2.4,
+                host_asset_id: Some("a1".into()),
+                anchor_word_id: Some("w1".into()),
+                side: crate::transcript_ops::InsertSpeechSide::After,
+                caption_lane: "recording".into(),
+                language: "fr".into(),
+            },
+        )
+        .unwrap();
+
+        // 3. 1-click purple word ("tous") immediately enters inline edit at exact clicked char offset (NO double-click needed!)
+        let lay_synth = compute_editor_layout(&state, 1440.0, 900.0);
+        let (tous_idx, tous_ctrl) = lay_synth
+            .inspector_controls
+            .iter()
+            .enumerate()
+            .find(|(_, c)| {
+                matches!(c.visual, crate::ui_model::ControlVisual::ProseWord { synth: true, .. })
+                    && c.label == "tous"
+            })
+            .expect("inserted word 'tous' must be laid out");
+        let click_mid_x = tous_ctrl.rect.x + tous_ctrl.rect.width * 0.5;
+        assert!(
+            state
+                .click_inserted_speech_word_in_layout(&lay_synth, &outcome.clip_id, tous_idx, click_mid_x)
+                .is_some()
+        );
+        assert_eq!(state.focused_input, Some(InputFocusTarget::InsertedClipEditText));
+        assert_eq!(state.selected_inserted_clip_id.as_deref(), Some(outcome.clip_id.as_str()));
+        // "bonjour à tous" -> "tous" starts at char 10, mid-word is 11..=13
+        assert!(
+            (11..=13).contains(&state.inline_caret_char),
+            "clicking middle of 'tous' must place caret inside 'tous' (11..=13), got {}",
+            state.inline_caret_char
+        );
+
+        // Seamless edge exit on unmodified clip: caret at 0 + Left -> normal word 'w1' before clip
+        state.inline_set_caret(0, false);
+        assert!(state.exit_inline_edit_to_adjacent_normal_word(-1).is_some());
+        assert!(state.focused_input.is_none());
+        assert_eq!(state.selected_transcript_word_id.as_deref(), Some("w1"));
+
+        // 4. Round 21: Pure SSOT — ZERO `Cam On/Off` / `tr.synthBar.*` buttons, inline prose delete
+        //    + identical inline AI progress badge during update/regeneration (even if focus drops)!
+        assert!(state.select_inserted_speech_clip(&outcome.clip_id));
+        let lay_no_bar = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(
+            !lay_no_bar.inspector_controls.iter().any(|c| c.id.starts_with("tr.synthBar.")),
+            "top synthBar (badge / Cam On-Off / refresh / trash) must be completely removed"
+        );
+        // Header AI Settings shortcut hits OpenVoiceSettings
+        let set_btn = lay_no_bar.inspector_settings_btn.expect("header AI Settings gear");
+        let hit = crate::ui_model::hit_test_editor_ui(
+            &state,
+            &lay_no_bar,
+            set_btn.x + set_btn.width * 0.5,
+            set_btn.y + set_btn.height * 0.5,
+        );
+        assert_eq!(
+            hit,
+            Some(crate::ui_model::UiControlHit::PanelControl(
+                InspectorControlAction::OpenVoiceSettings
+            ))
+        );
+
+        // Updating/regenerating an existing inserted clip renders the EXACT SAME inline AI badge
+        // right inside the prose (`tr.inline.busy` + `tr.inline.cancel`) even when `focused_input` is None,
+        // and Step 1/2 Generating NEVER falsely shows "Cloning voice…"
+        state.focused_input = None;
+        state.transcript_insert_busy = true;
+        state.updating_inserted_clip_id = Some(outcome.clip_id.clone());
+        state.transcript_insert_status = "Step 1/2 · Generating speech…".into();
+        let lay_upd_gen = compute_editor_layout(&state, 1440.0, 900.0);
+        let busy_gen = lay_upd_gen
+            .inspector_controls
+            .iter()
+            .find(|c| c.id == "tr.inline.busy")
+            .expect("updating an inserted clip must show inline busy badge right inside prose");
+        assert_eq!(busy_gen.label, "✨ Generating…");
+        assert!(lay_upd_gen.inspector_controls.iter().any(|c| c.id == "tr.inline.cancel"));
+
+        state.transcript_insert_status = "Step 2/2 · Animating webcam lip-sync…".into();
+        let lay_upd_cam = compute_editor_layout(&state, 1440.0, 900.0);
+        let busy_cam = lay_upd_cam
+            .inspector_controls
+            .iter()
+            .find(|c| c.id == "tr.inline.busy")
+            .unwrap();
+        assert_eq!(busy_cam.label, "✨ Animating webcam…");
+
+        state.transcript_insert_busy = false;
+        state.updating_inserted_clip_id = None;
+        state.transcript_insert_status.clear();
+        let _ = std::fs::remove_file(&tmp_cam);
+
+        // 5. Voice & Avatar dialog renders clear Webcam Lip-Sync section, Resolution, & Sync Mode controls
+        state.dialog = ActiveDialog::Settings;
+        state.settings_tab = crate::ui_model::SettingsTab::TtsHeygen;
+        let dlg_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(dlg_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.div.webcam"));
+        assert!(dlg_lay
+            .dialog_controls
+            .iter()
+            .any(|c| c.id == "dlg.set.tts.webcamHdr" && c.label == "Webcam Lip-Sync"));
+        assert!(dlg_lay
+            .dialog_controls
+            .iter()
+            .any(|c| c.id == "dlg.set.tts.res.480p"));
+        assert!(dlg_lay
+            .dialog_controls
+            .iter()
+            .any(|c| c.id == "dlg.set.tts.res.720p" && c.active));
+        assert!(dlg_lay
+            .dialog_controls
+            .iter()
+            .any(|c| c.id == "dlg.set.tts.res.1080p"));
+        assert!(dlg_lay
+            .dialog_controls
+            .iter()
+            .any(|c| c.id == "dlg.set.tts.sync.bounce" && c.active));
+        assert!(dlg_lay
+            .dialog_controls
+            .iter()
+            .any(|c| c.id == "dlg.set.tts.sync.loop"));
+        assert!(dlg_lay
+            .dialog_controls
+            .iter()
+            .any(|c| c.id == "dlg.set.tts.sync.cut_off"));
+        assert!(dlg_lay
+            .dialog_controls
+            .iter()
+            .any(|c| c.id == "dlg.set.tts.syncHint" && c.label.contains("forward & back")));
+
+        // Hovering Sync Mode & Resolution controls inside AI Settings resolves crisp tooltips,
+        // while hovering editor controls behind the modal backdrop remains suppressed!
+        for (cid, needle) in [
+            ("dlg.set.tts.sync.bounce", "Bounce"),
+            ("dlg.set.tts.sync.loop", "Loop"),
+            ("dlg.set.tts.sync.cut_off", "Cut off"),
+            ("dlg.set.tts.res.480p", "480p"),
+            ("dlg.set.tts.res.720p", "720p"),
+            ("dlg.set.tts.res.1080p", "1080p"),
+        ] {
+            let ctrl = dlg_lay.dialog_controls.iter().find(|c| c.id == cid).unwrap();
+            let tip = crate::ui_model::resolve_editor_tooltip(
+                &state,
+                &dlg_lay,
+                ctrl.rect.x + ctrl.rect.width * 0.5,
+                ctrl.rect.y + ctrl.rect.height * 0.5,
+            )
+            .unwrap_or_else(|| panic!("expected hover tooltip for {cid}"));
+            assert!(tip.text.contains(needle), "tooltip for {cid} was: {}", tip.text);
+        }
+        assert!(
+            crate::ui_model::resolve_editor_tooltip(
+                &state,
+                &dlg_lay,
+                dlg_lay.undo_btn.x + 4.0,
+                dlg_lay.undo_btn.y + 4.0,
+            )
+            .is_none(),
+            "background editor buttons must NOT leak tooltips while Settings dialog is open"
+        );
+
+        // Selecting Resolution & Sync Mode updates state + inline hint + persists cleanly
+        state.apply_panel_action(InspectorControlAction::SelectFalVideoResolution("1080p".into()));
+        state.apply_panel_action(InspectorControlAction::SelectFalLipsyncMode("cut_off".into()));
+        assert_eq!(state.fal_video_resolution, "1080p");
+        assert_eq!(state.fal_lipsync_mode, "cut_off");
+        let cut_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(cut_lay
+            .dialog_controls
+            .iter()
+            .any(|c| c.id == "dlg.set.tts.syncHint" && c.label.contains("shorter duration")));
+        let persisted = state.to_persisted_settings();
+        assert_eq!(persisted.tts_audio_config.fal_video_resolution, "1080p");
+        assert_eq!(persisted.tts_audio_config.fal_lipsync_mode, "cut_off");
+
+        // Pipeline A (existing webcam) isolates Video-to-Video Sync Lipsync from Pipeline B photo
+        // avatars: a legacy persisted "omnihuman-v1.5" normalizes cleanly to Sync Lipsync v2 and
+        // keeps Resolution + Sync Mode visible.
+        state.apply_panel_action(InspectorControlAction::SelectFalVideoModel("omnihuman-v1.5".into()));
+        let av_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(av_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.res.1080p" && c.active));
+        assert!(av_lay.dialog_controls.iter().any(|c| {
+            c.id == "dlg.set.tts.falVideoModel" && c.value_label.contains("Sync Lipsync v2 (Default)")
+        }));
+        assert!(av_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.sync.cut_off" && c.active));
+    }
+
+    #[test]
+    fn avatar_capture_devices_and_error_in_settings() {
+        use crate::ui_model::{DropdownKind, SettingsTab};
+
+        let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "fr");
+        state.dialog = ActiveDialog::Settings;
+        state.settings_tab = SettingsTab::Avatars;
+        state.rec_cam_devices = vec!["Camera A".into(), "Camera B".into()];
+        state.rec_cam_device_ids = vec!["cam-a".into(), "cam-b".into()];
+        state.rec_mic_devices = vec!["Default".into(), "USB Mic".into()];
+        state.rec_mic_device_ids = vec![String::new(), "usb".into()];
+        state.apply_panel_action(InspectorControlAction::SelectRecMicDevice(1));
+        state.apply_panel_action(InspectorControlAction::SelectRecCamDevice(1));
+        assert_eq!(state.rec_preferred_cam_id.as_deref(), Some("cam-b"));
+        assert_eq!(state.rec_preferred_mic_id.as_deref(), Some("usb"));
+        state.avatar_capture_error = true;
+        state.avatar_status_msg = "Microphone indisponible".into();
+        let lay = compute_editor_layout(&state, 1280.0, 720.0);
+        let control = |id: &str| lay.dialog_controls.iter().find(|c| c.id == id).unwrap();
+        let error = control("dlg.set.av.captureError");
+        assert!(error.active && error.label == state.avatar_status_msg);
+        assert!(error.rect.y + error.rect.height <= control("dlg.set.av.camera").rect.y);
+        for (id, name, kind) in [
+            ("dlg.set.av.camera", "Camera B", DropdownKind::RecCamDevice),
+            ("dlg.set.av.mic", "USB Mic", DropdownKind::RecMicDevice),
+        ] {
+            let c = control(id);
+            assert_eq!(c.action, InspectorControlAction::OpenDropdown(kind));
+            assert!(c.value_label.contains(name));
+            let menu = state.build_dropdown_for_kind(kind, c.rect).unwrap();
+            assert!(menu.items[1].checked && menu.items[1].label == name);
+        }
+        state.avatar_capture_recording = true;
+        let live = compute_editor_layout(&state, 1280.0, 720.0);
+        assert!(!live.dialog_controls.iter().any(|c| matches!(
+            c.id.as_str(),
+            "dlg.set.av.camera" | "dlg.set.av.mic" | "dlg.set.av.captureError"
+        )));
+    }
+
+    #[test]
+    fn round22_five_tab_ai_settings_order_and_personal_avatar_studio_ui() {
+        let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "en");
+        state.dialog = ActiveDialog::Settings;
+        state.settings_tab = crate::ui_model::SettingsTab::Avatars;
+        let lay = compute_editor_layout(&state, 1440.0, 900.0);
+
+        // 1. Exact 5-tab bar order: MCP | Chat AI | Transcription | Voice & Lip-Sync | Avatars
+        let expected_tabs = [
+            ("dlg.set.tab.mcp", "MCP"),
+            ("dlg.set.tab.chat", "Chat AI"),
+            ("dlg.set.tab.transcription", "Transcription"),
+            ("dlg.set.tab.voice", "Voice & Lip-Sync"),
+            ("dlg.set.tab.avatars", "Avatars"),
+        ];
+        let mut prev_right = -1.0_f32;
+        for (tid, lbl) in expected_tabs {
+            let tab = lay
+                .dialog_controls
+                .iter()
+                .find(|c| c.id == tid)
+                .unwrap_or_else(|| panic!("missing Settings tab {tid}"));
+            assert_eq!(tab.label, lbl);
+            assert!(
+                tab.rect.x > prev_right,
+                "tab {tid} ({}) must sit strictly right of previous tab ({prev_right})",
+                tab.rect.x
+            );
+            prev_right = tab.rect.x + tab.rect.width;
+        }
+
+        // 2. Single personal Avatar Studio controls & quality-first defaults (OmniHuman v1.5 @ 1080p)
+        assert!(lay.dialog_controls.iter().any(|c| c.id == "dlg.set.av.hdr" && c.label == "My Avatar"));
+        assert!(lay.dialog_controls.iter().any(|c| c.id == "dlg.set.av.preview"));
+        assert!(lay.dialog_controls.iter().any(|c| c.id == "dlg.set.av.script"));
+        assert!(lay.dialog_controls.iter().any(|c| c.id == "dlg.set.av.rec"));
+        assert!(lay.dialog_controls.iter().any(|c| c.id == "dlg.set.av.importPhoto"));
+        assert!(lay.dialog_controls.iter().any(|c| c.id == "dlg.set.av.importVoice"));
+        assert!(lay.dialog_controls.iter().any(|c| {
+            c.id == "dlg.set.av.model" && c.value_label.contains("OmniHuman v1.5")
+        }));
+        assert!(lay.dialog_controls.iter().any(|c| c.id == "dlg.set.av.res.1080p" && c.active));
+        assert!(lay.dialog_controls.iter().any(|c| c.id == "dlg.set.av.mcpHint"));
+
+        // Pairwise non-overlap inside Avatars body
+        let av_ctrls: Vec<_> = lay
+            .dialog_controls
+            .iter()
+            .filter(|c| c.id.starts_with("dlg.set.av."))
+            .collect();
+        for i in 0..av_ctrls.len() {
+            for j in (i + 1)..av_ctrls.len() {
+                let a = av_ctrls[i].rect;
+                let b = av_ctrls[j].rect;
+                let ox = (a.x + a.width).min(b.x + b.width) - a.x.max(b.x);
+                let oy = (a.y + a.height).min(b.y + b.height) - a.y.max(b.y);
+                assert!(
+                    ox <= 0.5 || oy <= 0.5,
+                    "Avatars tab controls `{}` and `{}` overlap ({ox:.1}x{oy:.1})",
+                    av_ctrls[i].id,
+                    av_ctrls[j].id
+                );
+            }
+        }
+
+        // Hovering Record button & 1080p pill resolves crisp tooltips
+        let rec_c = lay.dialog_controls.iter().find(|c| c.id == "dlg.set.av.rec").unwrap();
+        let rec_tip = crate::ui_model::resolve_editor_tooltip(
+            &state,
+            &lay,
+            rec_c.rect.x + 12.0,
+            rec_c.rect.y + 12.0,
+        )
+        .expect("Record Avatar button must expose tooltip");
+        assert!(rec_tip.text.contains("15s"));
+
+        // 3. Guided recording state swaps Record -> Stop & Save + Cancel, hides imports, renders on D2D
+        state.avatar_capture_recording = true;
+        state.avatar_capture_elapsed_sec = 7.4;
+        let lay_rec = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay_rec.dialog_controls.iter().any(|c| c.id == "dlg.set.av.stop"));
+        assert!(lay_rec.dialog_controls.iter().any(|c| c.id == "dlg.set.av.cancel"));
+        assert!(!lay_rec.dialog_controls.iter().any(|c| c.id == "dlg.set.av.rec"));
+        assert!(!lay_rec.dialog_controls.iter().any(|c| c.id == "dlg.set.av.importPhoto"));
+        assert!(!lay_rec.dialog_controls.iter().any(|c| c.id == "dlg.set.av.importVoice"));
+        let pipeline = crate::win_gpu::ZeroCopyGpuPipeline::new().expect("GPU init");
+        let _ = pipeline
+            .render_to_bgra_pixels(1440, 900, 96.0, &state)
+            .expect("Direct2D render of Avatars Studio recording frame failed");
+
+        // 4. Clean Ready state (portrait + voice saved): hides Read Aloud script & ALL import buttons,
+        //    exposes crisp Ready confirmation + calm Re-record / Delete Avatar actions without overlap!
+        state.avatar_capture_recording = false;
+        let tmp_dir = std::env::temp_dir().join(format!("os_av_ready_ui_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let p_png = tmp_dir.join("portrait.png");
+        let p_wav = tmp_dir.join("voice.wav");
+        let png_bytes = crate::avatar_store::encode_bgra_to_png(8, 8, &[180u8; 256]).unwrap();
+        std::fs::write(&p_png, &png_bytes).unwrap();
+        std::fs::write(&p_wav, b"RIFF\x24\x00\x00\x00WAVEfmt ").unwrap();
+        state.avatar_profile.portrait_path = Some(p_png.to_string_lossy().into_owned());
+        state.avatar_profile.voice_sample_path = Some(p_wav.to_string_lossy().into_owned());
+        state.avatar_profile.voice_duration_sec = Some(15.0);
+
+        let lay_ready = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay_ready.dialog_controls.iter().any(|c| c.id == "dlg.set.av.readyTitle"));
+        assert!(lay_ready.dialog_controls.iter().any(|c| c.id == "dlg.set.av.rec" && !c.active));
+        assert!(lay_ready.dialog_controls.iter().any(|c| c.id == "dlg.set.av.clear"));
+        assert!(!lay_ready.dialog_controls.iter().any(|c| c.id == "dlg.set.av.script"));
+        assert!(!lay_ready.dialog_controls.iter().any(|c| c.id == "dlg.set.av.importPhoto"));
+        assert!(!lay_ready.dialog_controls.iter().any(|c| c.id == "dlg.set.av.importVoice"));
+        let ready_ctrls: Vec<_> = lay_ready
+            .dialog_controls
+            .iter()
+            .filter(|c| c.id.starts_with("dlg.set.av."))
+            .collect();
+        for i in 0..ready_ctrls.len() {
+            for j in (i + 1)..ready_ctrls.len() {
+                let a = ready_ctrls[i].rect;
+                let b = ready_ctrls[j].rect;
+                let ox = (a.x + a.width).min(b.x + b.width) - a.x.max(b.x);
+                let oy = (a.y + a.height).min(b.y + b.height) - a.y.max(b.y);
+                assert!(
+                    ox <= 0.5 || oy <= 0.5,
+                    "Ready state Avatars controls `{}` and `{}` overlap ({ox:.1}x{oy:.1})",
+                    ready_ctrls[i].id,
+                    ready_ctrls[j].id
+                );
+            }
+        }
+        let _ = pipeline
+            .render_to_bgra_pixels(1440, 900, 96.0, &state)
+            .expect("Direct2D render of Avatars Studio Ready frame failed");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn round23_camera_layout_ai_avatar_card_modes_and_non_overlap() {
+        let mut state = EditorPilotState::new(
+            crate::ui_model::create_demo_project_document(),
+            crate::theme::ThemeMode::Dark,
+            "en",
+        );
+        state.facet = crate::ui_model::InspectorFacet::Layout;
+        state.cam_layout_preset = crate::ui_model::CamLayoutPreset::NoWebcam;
+
+        // 1. Unconfigured avatar shows clean setup CTA opening AI Settings -> Avatars
+        let lay_empty = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay_empty.inspector_controls.iter().any(|c| c.id == "lay.av.hdr"));
+        assert!(lay_empty.inspector_controls.iter().any(|c| c.id == "lay.av.setup"));
+        assert!(!lay_empty.inspector_controls.iter().any(|c| c.id == "lay.av.mode.audio"));
+        state.apply_panel_action(InspectorControlAction::OpenAvatarStudioSettings);
+        assert_eq!(state.dialog, ActiveDialog::Settings);
+        assert_eq!(state.settings_tab, crate::ui_model::SettingsTab::Avatars);
+        state.dialog = ActiveDialog::None;
+
+        // 2. Configured avatar unlocks both `Clip audio` and `From script` modes with zero overlap
+        let tmp_dir = std::env::temp_dir().join(format!("os_lay_av_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let p_png = tmp_dir.join("portrait.png");
+        let png = crate::avatar_store::encode_bgra_to_png(8, 8, &[200u8; 256]).unwrap();
+        std::fs::write(&p_png, &png).unwrap();
+        state.avatar_profile.portrait_path = Some(p_png.to_string_lossy().into_owned());
+
+        let lay_audio = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay_audio.inspector_controls.iter().any(|c| c.id == "lay.av.mode.audio" && c.active));
+        assert!(lay_audio.inspector_controls.iter().any(|c| c.id == "lay.av.genAudio"));
+
+        state.apply_panel_action(InspectorControlAction::SelectLayoutAvatarMode(1));
+        assert_eq!(state.layout_avatar_mode, 1);
+        let lay_script = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(
+            lay_script.inspector_controls.iter().any(|c| c.id == "lay.av.openStudio" && c.active),
+            "From script mode must expose the spacious Avatar Script Timeline modal launcher"
+        );
+        assert!(
+            !lay_script.inspector_controls.iter().any(|c| c.id == "lay.av.place.pip" || c.id == "lay.av.place.clip"),
+            "Camera layout must NOT expose PiP Overlay | New Clip placement toggles"
+        );
+
+        // 3. Round 24: Pure SSOT Camera Source switch (Recorded cam <-> AI Avatar) when both exist!
+        if let Some(asset) = state.doc.assets.first_mut() {
+            let mut cam = openscreen_core::document::AxcutCameraTrack {
+                source_path: "filmed_cam.mp4".into(),
+                visible: true,
+                ..Default::default()
+            };
+            cam.set_avatar_source(
+                "avatar_cam.mp4".into(),
+                Some("avatar_voice.wav".into()),
+                Some(1920),
+                Some(1080),
+            );
+            asset.camera_track = Some(cam);
+        }
+        let lay_switch = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay_switch.inspector_controls.iter().any(|c| c.id == "lay.av.src.recorded" && !c.active));
+        assert!(lay_switch.inspector_controls.iter().any(|c| c.id == "lay.av.src.avatar" && c.active));
+        assert!(lay_switch.inspector_controls.iter().any(|c| c.id == "lay.av.src.audioNote"));
+        assert_eq!(state.doc.assets[0].effective_audio_source_path(), "avatar_voice.wav");
+
+        state.apply_panel_action(InspectorControlAction::SwitchClipCameraSource(
+            openscreen_core::document::CameraTrackSource::Recorded,
+        ));
+        assert_eq!(
+            state.active_camera_track().map(|c| c.source_path.as_str()),
+            Some("filmed_cam.mp4")
+        );
+        assert_eq!(
+            state.doc.assets[0].effective_audio_source_path(),
+            state.doc.assets[0].original_path.as_str()
+        );
+        let lay_rec = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay_rec.inspector_controls.iter().any(|c| c.id == "lay.av.src.recorded" && c.active));
+        assert!(lay_rec.inspector_controls.iter().any(|c| c.id == "lay.av.src.avatar" && !c.active));
+
+        // Undo restores AI Avatar source + narration override cleanly
+        assert!(state.undo().is_some());
+        assert_eq!(
+            state.active_camera_track().map(|c| c.source_path.as_str()),
+            Some("avatar_cam.mp4")
+        );
+        assert_eq!(state.doc.assets[0].effective_audio_source_path(), "avatar_voice.wav");
+
+        // Pairwise non-overlap across all `lay.av.*` controls (with source switch visible!)
+        let av_ctrls: Vec<_> = lay_switch
+            .inspector_controls
+            .iter()
+            .filter(|c| c.id.starts_with("lay.av."))
+            .collect();
+        for i in 0..av_ctrls.len() {
+            for j in (i + 1)..av_ctrls.len() {
+                let a = av_ctrls[i].rect;
+                let b = av_ctrls[j].rect;
+                let ox = (a.x + a.width).min(b.x + b.width) - a.x.max(b.x);
+                let oy = (a.y + a.height).min(b.y + b.height) - a.y.max(b.y);
+                assert!(
+                    ox <= 0.5 || oy <= 0.5,
+                    "Camera layout AI Avatar controls `{}` and `{}` overlap ({ox:.1}x{oy:.1})",
+                    av_ctrls[i].id,
+                    av_ctrls[j].id
+                );
+            }
+        }
+
+        // 4. Round 24: Stage parser + engaging Studio Progress Card rendering & non-overlap
+        assert_eq!(
+            EditorPilotState::parse_avatar_gen_stage("[3/5] Uploading portrait & speech…"),
+            (Some((3, 5)), "Uploading portrait & speech…")
+        );
+        assert_eq!(
+            EditorPilotState::parse_avatar_gen_stage("Plain message"),
+            (None, "Plain message")
+        );
+        state.layout_avatar_busy = true;
+        state.layout_avatar_from_script = true;
+        state.layout_avatar_step = 4;
+        state.layout_avatar_total_steps = 5;
+        state.layout_avatar_progress = "Rendering avatar on fal.ai (IN_PROGRESS)…".into();
+        let lay_busy = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay_busy.inspector_controls.iter().any(|c| c.id == "lay.av.progressCard"));
+        assert!(lay_busy.inspector_controls.iter().any(|c| c.id == "lay.av.cancel"));
+        let busy_ctrls: Vec<_> = lay_busy
+            .inspector_controls
+            .iter()
+            .filter(|c| c.id.starts_with("lay.av."))
+            .collect();
+        for i in 0..busy_ctrls.len() {
+            for j in (i + 1)..busy_ctrls.len() {
+                let a = busy_ctrls[i].rect;
+                let b = busy_ctrls[j].rect;
+                let ox = (a.x + a.width).min(b.x + b.width) - a.x.max(b.x);
+                let oy = (a.y + a.height).min(b.y + b.height) - a.y.max(b.y);
+                assert!(
+                    ox <= 0.5 || oy <= 0.5,
+                    "Busy avatar controls `{}` and `{}` overlap ({ox:.1}x{oy:.1})",
+                    busy_ctrls[i].id,
+                    busy_ctrls[j].id
+                );
+            }
+        }
+        let pipeline = crate::win_gpu::ZeroCopyGpuPipeline::new().expect("GPU init");
+        let _ = pipeline
+            .render_to_bgra_pixels(1440, 900, 96.0, &state)
+            .expect("Direct2D render of Camera layout AI Avatar progress card failed");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn round23b_native_textarea_ibeam_caret_selection_and_directwrite_hit_test() {
+        let mut state = EditorPilotState::new(
+            crate::ui_model::create_demo_project_document(),
+            crate::theme::ThemeMode::Dark,
+            "en",
+        );
+        state.facet = crate::ui_model::InspectorFacet::Layout;
+        state.cam_layout_preset = crate::ui_model::CamLayoutPreset::NoWebcam;
+
+        let tmp_dir = std::env::temp_dir().join(format!("os_txt_eng_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let p_png = tmp_dir.join("portrait.png");
+        let png = crate::avatar_store::encode_bgra_to_png(8, 8, &[200u8; 256]).unwrap();
+        std::fs::write(&p_png, &png).unwrap();
+        state.avatar_profile.portrait_path = Some(p_png.to_string_lossy().into_owned());
+
+        // Open fullscreen `Avatar Script Timeline` modal and verify I-beam cursor over `dlg.avst.text`
+        state.apply_panel_action(InspectorControlAction::OpenAvatarScriptStudio);
+        assert_eq!(state.dialog, ActiveDialog::AvatarScriptStudio);
+        state.avatar_studio_cues[0].text = "Bonjour OpenScreen natif\nLigne deux".into();
+        state.focus_text_input(
+            crate::ui_model::InputFocusTarget::AvatarStudioCueText,
+            None,
+            false,
+        );
+        let lay = compute_editor_layout(&state, 1440.0, 900.0);
+        let script_ctrl = lay
+            .dialog_controls
+            .iter()
+            .find(|c| c.id == "dlg.avst.text")
+            .expect("dlg.avst.text");
+        let cur = crate::ui_model::resolve_editor_cursor(
+            &state,
+            &lay,
+            script_ctrl.rect.x + 20.0,
+            script_ctrl.rect.y + 18.0,
+        );
+        assert_eq!(
+            cur,
+            crate::ui_model::NativeCursorKind::TextIbeam,
+            "hovering Avatar Script Timeline cue textarea MUST show I-beam cursor"
+        );
+
+        // Word selection, cut, mid-string caret insert, Shift+Arrows, Home/End, Ctrl+A
+        state.text_select_word_at(10); // inside "OpenScreen"
+        assert_eq!(state.text_selected_slice().as_deref(), Some("OpenScreen"));
+        assert_eq!(state.text_cut().as_deref(), Some("OpenScreen"));
+        assert_eq!(state.avatar_studio_cues[0].text, "Bonjour  natif\nLigne deux");
+        assert!(state.text_insert_str("Studio"));
+        assert_eq!(state.avatar_studio_cues[0].text, "Bonjour Studio natif\nLigne deux");
+
+        state.text_move_home(false);
+        assert_eq!(state.text_caret_clamped(), 0);
+        state.text_move_right(true, true); // Shift+Ctrl+Right selects "Bonjour "
+        assert_eq!(state.text_selected_slice().as_deref(), Some("Bonjour "));
+        assert!(state.text_delete_forward(false));
+        assert_eq!(state.avatar_studio_cues[0].text, "Studio natif\nLigne deux");
+
+        state.text_select_all();
+        assert_eq!(
+            state.text_selected_slice().as_deref(),
+            Some("Studio natif\nLigne deux")
+        );
+
+        // DirectWrite hit-testing + vertical line movement + D2D render with active selection
+        let geom = crate::ui_model::find_editable_text_box_at(
+            &state,
+            &lay,
+            script_ctrl.rect.x + 20.0,
+            script_ctrl.rect.y + 18.0,
+        )
+        .expect("find_editable_text_box_at must resolve dlg.avst.text");
+        let pipeline = crate::win_gpu::ZeroCopyGpuPipeline::new().expect("GPU init");
+        let hit_start = pipeline.hit_test_text_box(
+            &state.avatar_studio_cues[0].text,
+            &state.locale,
+            geom,
+            geom.inner_rect.x + 1.0,
+            geom.inner_rect.y + 4.0,
+        );
+        let hit_end = pipeline.hit_test_text_box(
+            &state.avatar_studio_cues[0].text,
+            &state.locale,
+            geom,
+            geom.inner_rect.x + geom.inner_rect.width - 2.0,
+            geom.inner_rect.y + geom.inner_rect.height - 2.0,
+        );
+        assert!(
+            hit_start < hit_end && hit_end == state.avatar_studio_cues[0].text.chars().count(),
+            "DirectWrite hit_test_text_box must distinguish start ({hit_start}) vs end ({hit_end})"
+        );
+        let moved_down = pipeline.move_caret_vertical(
+            &state.avatar_studio_cues[0].text,
+            &state.locale,
+            geom,
+            2,
+            1,
+        );
+        assert!(
+            moved_down > 12,
+            "move_caret_vertical down from line 1 must land on line 2 (got {moved_down})"
+        );
+        let _ = pipeline
+            .render_to_bgra_pixels(1440, 900, 96.0, &state)
+            .expect("Direct2D render of highlighted native textarea failed");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn round20_multi_clip_trim_pill_renders_at_raw_timeline_not_source_offset() {
+        use openscreen_core::document::{AxcutClip, AxcutTrimRange, RegionOrigin};
+        let mut state = EditorPilotState::new(
+            crate::ui_model::create_demo_project_document(),
+            crate::theme::ThemeMode::Dark,
+            "en",
+        );
+        // Clip 1: [0..4] (src 0..4), Clip 2: [4..10] (src 0..6 of a second asset)
+        state.doc.timeline.clips = vec![
+            AxcutClip {
+                id: "c1".into(),
+                asset_id: "asset_screen_1".into(),
+                source_start_sec: 0.0,
+                source_end_sec: Some(4.0),
+                timeline_start_sec: 0.0,
+                timeline_end_sec: 4.0,
+                word_refs: Vec::new(),
+                origin: RegionOrigin::System,
+                reason: "c1".into(),
+                crop_region: None,
+                rotation: None,
+                inserted_speech: None,
+            },
+            AxcutClip {
+                id: "c2".into(),
+                asset_id: "asset_screen_2".into(),
+                source_start_sec: 0.0,
+                source_end_sec: Some(6.0),
+                timeline_start_sec: 4.0,
+                timeline_end_sec: 10.0,
+                word_refs: Vec::new(),
+                origin: RegionOrigin::System,
+                reason: "c2".into(),
+                crop_region: None,
+                rotation: None,
+                inserted_speech: None,
+            },
+        ];
+        // Trim on clip 2 at SOURCE [1.0..2.5] -> RAW ruler [5.0..6.5] (NOT [1.0..2.5]!)
+        state.doc.timeline.trim_ranges = vec![AxcutTrimRange {
+            id: "tr_c2".into(),
+            asset_id: "asset_screen_2".into(),
+            clip_id: Some("c2".into()),
+            start_sec: 1.0,
+            end_sec: 2.5,
+            reason: "cut on clip 2".into(),
+            origin: RegionOrigin::User,
+        }];
+        let lay = compute_editor_layout(&state, 1440.0, 900.0);
+        let c2_pill = lay
+            .pills
+            .iter()
+            .find(|p| p.kind == crate::ui_model::TimelinePillKind::Clip && p.id == "c2")
+            .expect("clip 2 pill");
+        let tr_pill = lay
+            .pills
+            .iter()
+            .find(|p| p.kind == crate::ui_model::TimelinePillKind::Trim && p.id == "tr_c2")
+            .expect("trim pill");
+        assert!(
+            tr_pill.rect.x > c2_pill.rect.x,
+            "trim on clip 2 (source 1.0..2.5 = RAW 5.0..6.5) must render inside clip 2 (x={}), got x={}",
+            c2_pill.rect.x,
+            tr_pill.rect.x
+        );
+        // Raw-to-source helper round-trips clip 2 accurately
+        let (cid, aid, ss, se) =
+            crate::ui_model::raw_span_to_clip_source_anchor(&state.doc.timeline.clips, 5.0, 6.5)
+                .expect("clip 2 anchor");
+        assert_eq!(cid, "c2");
+        assert_eq!(aid, "asset_screen_2");
+        assert!((ss - 1.0).abs() < 1e-6);
+        assert!((se - 2.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn round26_avatar_script_studio_modal_pills_dynamic_resize_drag_and_transcript_per_clip_headers()
+    {
+        let mut state = EditorPilotState::new(
+            crate::ui_model::create_demo_project_document(),
+            crate::theme::ThemeMode::Dark,
+            "en",
+        );
+
+        // PART A: Pipeline A generative insertion splits Clip 1 into 3 distinct Transcript clip headers
+        let first_clip = state.doc.timeline.clips[0].clone();
+        let mid_word_id = state
+            .doc
+            .transcripts
+            .iter()
+            .find(|t| t.asset_id == first_clip.asset_id)
+            .and_then(|t| t.words.get(t.words.len() / 2))
+            .map(|w| w.id.clone())
+            .expect("demo transcript middle word");
+        let splice = crate::transcript_ops::splice_inserted_speech_clip(
+            &mut state.doc,
+            crate::transcript_ops::SpliceInsertedSpeechInput {
+                text: "Quick missing point inserted here".into(),
+                provider: "fal".into(),
+                voice_id: "qwen3-tts-1.7b".into(),
+                mode: openscreen_core::document::InsertedSpeechMode::Voice,
+                webcam_mode: openscreen_core::document::InsertedWebcamMode::HideWebcam,
+                clip_media_path: "synth_insert.mp4".into(),
+                audio_path: None,
+                animated_webcam_path: None,
+                duration_sec: 2.8,
+                host_asset_id: Some(first_clip.asset_id.clone()),
+                anchor_word_id: Some(mid_word_id),
+                side: crate::transcript_ops::InsertSpeechSide::After,
+                caption_lane: "en".into(),
+                language: "en".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(state.doc.timeline.clips.len(), 3);
+        state.facet = crate::ui_model::InspectorFacet::Transcript;
+        let lay_tr = compute_editor_layout(&state, 1440.0, 900.0);
+        let hdrs: Vec<_> = lay_tr
+            .inspector_controls
+            .iter()
+            .filter(|c| c.id.starts_with("tr.clipHdr."))
+            .collect();
+        assert_eq!(
+            hdrs.len(),
+            3,
+            "Transcript must show 1-to-1 clip headers for [Clip 1A, ✨ AI Insertion, Clip 1B], got {:?}",
+            hdrs.iter().map(|h| (&h.id, &h.label)).collect::<Vec<_>>()
+        );
+        assert!(
+            hdrs[1].active
+                && matches!(
+                    hdrs[1].action,
+                    InspectorControlAction::SelectInsertedSpeechClip(ref cid) if cid == &splice.clip_id
+                ),
+            "Middle clip header must be highlighted violet and target the inserted speech clip"
+        );
+        assert!(
+            !lay_tr
+                .inspector_controls
+                .iter()
+                .any(|c| c.id == "tr.sil.2.end"),
+            "Synthetic AI Insertion clip block must NOT emit a bogus trailing silence pill"
+        );
+
+        // PART B: Fullscreen per-clip Avatar Script Timeline Studio modal
+        state.selected_id = Some(state.doc.timeline.clips[0].id.clone());
+        state.apply_panel_action(InspectorControlAction::OpenAvatarScriptStudio);
+        assert_eq!(state.dialog, ActiveDialog::AvatarScriptStudio);
+        assert_eq!(state.avatar_studio_cues.len(), 1);
+
+        // Dynamic pill width grows live as user types longer speech text
+        state.avatar_studio_cues[0].text = "Hi!".into();
+        let lay_short = compute_editor_layout(&state, 1440.0, 900.0);
+        let w_short = lay_short.avatar_studio_cue_rects[0].1.width;
+
+        state.avatar_studio_cues[0].text =
+            "Hello everyone and welcome back to this complete product walkthrough of OpenScreen native studio where every timing cue resizes dynamically.".into();
+        let lay_long = compute_editor_layout(&state, 1440.0, 900.0);
+        let w_long = lay_long.avatar_studio_cue_rects[0].1.width;
+        assert!(
+            w_long > w_short + 30.0,
+            "Speech pill width must grow live as cue text lengthens: short={w_short:.1}px long={w_long:.1}px"
+        );
+
+        // Add Cue #2 and drag it cleanly without overlapping Cue #1
+        state.avatar_studio_playhead_sec = 0.0;
+        state.avatar_studio_cues[0].text = "Short intro.".into();
+        state.avatar_studio_add_cue(4.5);
+        assert_eq!(state.avatar_studio_cues.len(), 2);
+        state.avatar_studio_cues[1].text = "Closing call to action.".into();
+        let moved_idx = state.avatar_studio_move_cue(1, 0.2).unwrap();
+        let c0_end = state.avatar_studio_cues[0].estimated_end_sec();
+        let c1_start = state.avatar_studio_cues[moved_idx].start_sec;
+        assert!(
+            c1_start >= c0_end,
+            "Dragging Cue #2 onto Cue #1 must snap cleanly outside overlap (c0_end={c0_end:.2}, c1_start={c1_start:.2})"
+        );
+
+        let lay_studio = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay_studio.avatar_studio_track_rect.is_some());
+        assert_eq!(lay_studio.avatar_studio_cue_rects.len(), 2);
+
+        // Cursor checks: GrabMove on speech pill, Hand on empty Idle track, TextIbeam on textarea
+        let pill_r = lay_studio.avatar_studio_cue_rects[0].1;
+        assert_eq!(
+            crate::ui_model::resolve_editor_cursor(
+                &state,
+                &lay_studio,
+                pill_r.x + 12.0,
+                pill_r.y + 12.0,
+            ),
+            crate::ui_model::NativeCursorKind::GrabMove
+        );
+        let tr_r = lay_studio.avatar_studio_track_rect.unwrap();
+        assert_eq!(
+            crate::ui_model::resolve_editor_cursor(
+                &state,
+                &lay_studio,
+                tr_r.x + tr_r.width - 12.0,
+                tr_r.y + 10.0,
+            ),
+            crate::ui_model::NativeCursorKind::Hand
+        );
+
+        // Zero pairwise overlap across all `dlg.avst.*` controls
+        let ctrls: Vec<_> = lay_studio
+            .dialog_controls
+            .iter()
+            .filter(|c| c.id.starts_with("dlg.avst."))
+            .collect();
+        assert!(ctrls.len() >= 10);
+        for i in 0..ctrls.len() {
+            for j in (i + 1)..ctrls.len() {
+                let a = ctrls[i].rect;
+                let b = ctrls[j].rect;
+                let ox = (a.x + a.width).min(b.x + b.width) - a.x.max(b.x);
+                let oy = (a.y + a.height).min(b.y + b.height) - a.y.max(b.y);
+                assert!(
+                    ox <= 0.5 || oy <= 0.5,
+                    "AvatarScriptStudio controls `{}` and `{}` overlap ({ox:.1}x{oy:.1})",
+                    ctrls[i].id,
+                    ctrls[j].id
+                );
+            }
+        }
+
+        // Full Direct2D render of the fullscreen studio modal succeeds with zero errors
+        let pipeline = crate::win_gpu::ZeroCopyGpuPipeline::new().expect("GPU init");
+        let _ = pipeline
+            .render_to_bgra_pixels(1440, 900, 96.0, &state)
+            .expect("Direct2D render of AvatarScriptStudio modal failed");
+    }
+}

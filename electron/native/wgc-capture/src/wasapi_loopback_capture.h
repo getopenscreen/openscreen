@@ -47,6 +47,8 @@ private:
     Microsoft::WRL::ComPtr<IMMDevice> device_;
     Microsoft::WRL::ComPtr<IAudioClient> audioClient_;
     Microsoft::WRL::ComPtr<IAudioCaptureClient> captureClient_;
+    HANDLE audioEvent_ = nullptr;
+    bool useEventCallback_ = false;
     WAVEFORMATEX* mixFormat_ = nullptr;
     AudioInputFormat inputFormat_{};
     std::wstring selectedDeviceName_;

@@ -1,8 +1,11 @@
 #include "webcam_capture.h"
 
+#include "frame_visibility.h"
 #include "realtime_scheduling.h"
 #include "webcam_format.h"
+#include "webcam_preview_shm.h"
 
+#include <d3d10.h>
 #include <mfapi.h>
 #include <mferror.h>
 #include <propvarutil.h>
@@ -13,6 +16,34 @@
 #include <iostream>
 
 namespace {
+
+bool envFlagEnabled(const char* name) {
+    char raw[16]{};
+    const DWORD length = GetEnvironmentVariableA(name, raw, static_cast<DWORD>(sizeof(raw)));
+    return length > 0 && length < sizeof(raw) && raw[0] == '1';
+}
+
+bool hasVisibleStridedBgra(const uint8_t* bgra, int stride, uint32_t width, uint32_t height) {
+    if (!bgra || width == 0 || height == 0 || stride < static_cast<int>(width * 4u)) {
+        return false;
+    }
+    const uint64_t totalPixels = static_cast<uint64_t>(width) * height;
+    const uint64_t step = std::max<uint64_t>(1, totalPixels / 4096u);
+    uint64_t lumaTotal = 0;
+    int maxLuma = 0;
+    uint64_t sampled = 0;
+    for (uint64_t idx = 0; idx < totalPixels; idx += step) {
+        const uint32_t y = static_cast<uint32_t>(idx / width);
+        const uint32_t x = static_cast<uint32_t>(idx % width);
+        const uint8_t* p = bgra + static_cast<size_t>(y) * static_cast<size_t>(stride) + static_cast<size_t>(x) * 4u;
+        const int luma = (p[2] * 54 + p[1] * 183 + p[0] * 19) >> 8;
+        lumaTotal += static_cast<uint64_t>(luma);
+        maxLuma = std::max(maxLuma, luma);
+        sampled += 1;
+    }
+    const uint64_t avgLuma = sampled > 0 ? lumaTotal / sampled : 0;
+    return maxLuma > 24 || avgLuma > 4;
+}
 
 bool succeeded(HRESULT hr, const char* label) {
     if (SUCCEEDED(hr)) {
@@ -378,126 +409,345 @@ void selectNativeFormat(IMFSourceReader* reader, const WebcamFormat& wanted) {
 
 }  // namespace
 
+bool WebcamCapture::initializeD3dManager() {
+    releaseD3dManager();
+    const UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
+    D3D_FEATURE_LEVEL featureLevels[] = {
+        D3D_FEATURE_LEVEL_11_1,
+        D3D_FEATURE_LEVEL_11_0,
+        D3D_FEATURE_LEVEL_10_1,
+        D3D_FEATURE_LEVEL_10_0,
+    };
+    D3D_FEATURE_LEVEL featureLevel{};
+    if (!succeeded(
+            D3D11CreateDevice(
+                nullptr,
+                D3D_DRIVER_TYPE_HARDWARE,
+                nullptr,
+                flags,
+                featureLevels,
+                ARRAYSIZE(featureLevels),
+                D3D11_SDK_VERSION,
+                &d3dDevice_,
+                &featureLevel,
+                &d3dContext_),
+            "D3D11CreateDevice(webcam)")) {
+        return false;
+    }
+    Microsoft::WRL::ComPtr<ID3D10Multithread> multithread;
+    if (!succeeded(d3dContext_.As(&multithread), "Query ID3D10Multithread(webcam)")) {
+        releaseD3dManager();
+        return false;
+    }
+    multithread->SetMultithreadProtected(TRUE);
+    if (!succeeded(
+            MFCreateDXGIDeviceManager(&dxgiResetToken_, &dxgiDeviceManager_),
+            "MFCreateDXGIDeviceManager(webcam)") ||
+        !succeeded(
+            dxgiDeviceManager_->ResetDevice(d3dDevice_.Get(), dxgiResetToken_),
+            "IMFDXGIDeviceManager::ResetDevice(webcam)")) {
+        releaseD3dManager();
+        return false;
+    }
+    usingD3dManager_ = true;
+    return true;
+}
+
+void WebcamCapture::releaseD3dManager() {
+    previewInputView_.Reset();
+    previewOutView_.Reset();
+    previewProcessor_.Reset();
+    previewEnumerator_.Reset();
+    previewOutTexture_.Reset();
+    previewStagingTexture_.Reset();
+    previewVideoContext_.Reset();
+    previewVideoDevice_.Reset();
+    previewOutWidth_ = 0;
+    previewOutHeight_ = 0;
+    previewSrcWidth_ = 0;
+    previewSrcHeight_ = 0;
+    previewSrcFormat_ = DXGI_FORMAT_UNKNOWN;
+    previewPipelineFailed_ = false;
+    latestGpuTexture_.Reset();
+    latestGpuFormat_ = DXGI_FORMAT_UNKNOWN;
+    dxgiDeviceManager_.Reset();
+    dxgiResetToken_ = 0;
+    d3dContext_.Reset();
+    d3dDevice_.Reset();
+    usingD3dManager_ = false;
+}
+
 bool WebcamCapture::configureReader(
     int requestedWidth,
     int requestedHeight,
     int requestedFps,
     bool preferNv12) {
-    Microsoft::WRL::ComPtr<IMFAttributes> attributes;
-    if (!succeeded(MFCreateAttributes(&attributes, 3), "MFCreateAttributes(webcam reader)")) {
-        return false;
-    }
-    attributes->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE);
-    attributes->SetUINT32(MF_READWRITE_DISABLE_CONVERTERS, FALSE);
-    // Ask the pipeline to minimize internal buffering/lookahead so a frame
-    // reaches ReadSample() as soon as possible after the driver delivers it,
-    // rather than sitting queued behind MF's default lookahead buffering.
-    attributes->SetUINT32(MF_LOW_LATENCY, TRUE);
-
-    if (!succeeded(MFCreateSourceReaderFromMediaSource(mediaSource_.Get(), attributes.Get(), &sourceReader_),
-                   "MFCreateSourceReaderFromMediaSource(webcam)")) {
-        return false;
-    }
-
-    // Pick the capture format, then SELECT it on the source before asking for
-    // an output type.
-    //
-    // Both halves matter. Handing Media Foundation an output type with no
-    // MF_MT_FRAME_SIZE leaves the device on its default format -- 640x480 on a
-    // BRIO that offers 3840x2160 -- and that default is what the overlay was
-    // upscaling. But naming the size on the *output* type alone is not enough
-    // either: with MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING the reader answers
-    // S_OK by inserting a converter in front of whichever native type is
-    // already selected, so the camera keeps running at 640x480 and the size we
-    // asked for is quietly dropped. Selecting the native type first is what
-    // actually reconfigures the camera.
-    const WebcamFormat chosen = chooseWebcamFormat(
-        readNativeFormats(sourceReader_.Get()),
-        requestedWidth > 0 ? requestedWidth : 1920,
-        requestedHeight > 0 ? requestedHeight : 1080,
-        std::max(1, requestedFps));
-    std::cerr << "INFO: Native webcam format " << chosen.width << "x" << chosen.height << "@"
-              << chosen.fps << (chosen.compressed ? " (compressed)" : " (uncompressed)") << std::endl;
-    selectNativeFormat(sourceReader_.Get(), chosen);
-
-    // Asks for `subtype` at the chosen size, then without one: some drivers
-    // refuse a size they nonetheless enumerate, and a slightly soft camera
-    // beats no camera -- the device default is what this code used before it
-    // asked for anything.
-    const auto requestOutput = [&](const GUID& subtype) {
-        for (const bool sized : {true, false}) {
-            Microsoft::WRL::ComPtr<IMFMediaType> outputType;
-            if (FAILED(MFCreateMediaType(&outputType))) {
+    auto configureWithMode = [&](bool enableD3dManager) -> bool {
+        sourceReader_.Reset();
+        Microsoft::WRL::ComPtr<IMFAttributes> attributes;
+        if (!succeeded(MFCreateAttributes(&attributes, 4), "MFCreateAttributes(webcam reader)")) {
+            return false;
+        }
+        if (enableD3dManager && dxgiDeviceManager_) {
+            if (FAILED(attributes->SetUnknown(MF_SOURCE_READER_D3D_MANAGER, dxgiDeviceManager_.Get()))) {
                 return false;
             }
-            outputType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
-            outputType->SetGUID(MF_MT_SUBTYPE, subtype);
-            if (sized) {
-                MFSetAttributeSize(
-                    outputType.Get(),
-                    MF_MT_FRAME_SIZE,
-                    static_cast<UINT32>(chosen.width),
-                    static_cast<UINT32>(chosen.height));
-                // The selected mode's own rate: asking 30 of a 24 fps mode is
-                // accepted, and the reader then reports 30 -- a rate the
-                // camera does not have.
-                MFSetAttributeRatio(
-                    outputType.Get(),
-                    MF_MT_FRAME_RATE,
-                    static_cast<UINT32>(chosen.fps > 0 ? chosen.fps : std::max(1, requestedFps)),
-                    1);
-            }
-            if (SUCCEEDED(sourceReader_->SetCurrentMediaType(
-                    MF_SOURCE_READER_FIRST_VIDEO_STREAM, nullptr, outputType.Get()))) {
-                return true;
-            }
-            if (sized) {
-                std::cerr << "WARNING: Webcam rejected "
-                          << (subtype == MFVideoFormat_NV12 ? "NV12" : "RGB32") << " at " << chosen.width
-                          << "x" << chosen.height << "; trying the device default size" << std::endl;
-            }
+            attributes->SetUINT32(MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, TRUE);
+        } else {
+            attributes->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE);
         }
-        return false;
+        attributes->SetUINT32(MF_READWRITE_DISABLE_CONVERTERS, FALSE);
+        // Ask the pipeline to minimize internal buffering/lookahead so a frame
+        // reaches ReadSample() as soon as possible after the driver delivers it,
+        // rather than sitting queued behind MF's default lookahead buffering.
+        attributes->SetUINT32(MF_LOW_LATENCY, TRUE);
+
+        if (FAILED(MFCreateSourceReaderFromMediaSource(
+                mediaSource_.Get(), attributes.Get(), &sourceReader_))) {
+            return false;
+        }
+
+        const WebcamFormat chosen = chooseWebcamFormat(
+            readNativeFormats(sourceReader_.Get()),
+            requestedWidth > 0 ? requestedWidth : 1920,
+            requestedHeight > 0 ? requestedHeight : 1080,
+            std::max(1, requestedFps));
+        std::cerr << "INFO: Native webcam format " << chosen.width << "x" << chosen.height << "@"
+                  << chosen.fps << (chosen.compressed ? " (compressed)" : " (uncompressed)")
+                  << (enableD3dManager ? " [d3d-manager]" : " [cpu-reader]") << std::endl;
+        selectNativeFormat(sourceReader_.Get(), chosen);
+
+        const auto requestOutput = [&](const GUID& subtype) {
+            for (const bool sized : {true, false}) {
+                Microsoft::WRL::ComPtr<IMFMediaType> outputType;
+                if (FAILED(MFCreateMediaType(&outputType))) {
+                    return false;
+                }
+                outputType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+                outputType->SetGUID(MF_MT_SUBTYPE, subtype);
+                if (sized) {
+                    MFSetAttributeSize(
+                        outputType.Get(),
+                        MF_MT_FRAME_SIZE,
+                        static_cast<UINT32>(chosen.width),
+                        static_cast<UINT32>(chosen.height));
+                    MFSetAttributeRatio(
+                        outputType.Get(),
+                        MF_MT_FRAME_RATE,
+                        static_cast<UINT32>(chosen.fps > 0 ? chosen.fps : std::max(1, requestedFps)),
+                        1);
+                }
+                if (SUCCEEDED(sourceReader_->SetCurrentMediaType(
+                        MF_SOURCE_READER_FIRST_VIDEO_STREAM, nullptr, outputType.Get()))) {
+                    return true;
+                }
+                if (sized) {
+                    std::cerr << "WARNING: Webcam rejected "
+                              << (subtype == MFVideoFormat_NV12 ? "NV12" : "RGB32") << " at "
+                              << chosen.width << "x" << chosen.height
+                              << "; trying the device default size" << std::endl;
+                }
+            }
+            return false;
+        };
+
+        deliversNv12_ = preferNv12 && requestOutput(MFVideoFormat_NV12);
+        if (preferNv12 && !deliversNv12_) {
+            std::cerr << "WARNING: Webcam cannot deliver NV12; capturing RGB32 instead" << std::endl;
+        }
+        if (!deliversNv12_ && !requestOutput(MFVideoFormat_RGB32)) {
+            return false;
+        }
+        sourceReader_->SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS, FALSE);
+        sourceReader_->SetStreamSelection(MF_SOURCE_READER_FIRST_VIDEO_STREAM, TRUE);
+
+        Microsoft::WRL::ComPtr<IMFMediaType> currentType;
+        if (!succeeded(
+                sourceReader_->GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, &currentType),
+                "GetCurrentMediaType(webcam)")) {
+            return false;
+        }
+
+        UINT32 width = 0;
+        UINT32 height = 0;
+        if (FAILED(MFGetAttributeSize(currentType.Get(), MF_MT_FRAME_SIZE, &width, &height)) ||
+            width == 0 || height == 0) {
+            width = static_cast<UINT32>(requestedWidth > 0 ? requestedWidth : 1280);
+            height = static_cast<UINT32>(requestedHeight > 0 ? requestedHeight : 720);
+        }
+        width_ = static_cast<int>(width);
+        height_ = static_cast<int>(height);
+        return true;
     };
 
-    // NV12 when the frame only has to reach the webcam encoder, which wants
-    // NV12 anyway. Asking for RGB32 instead makes the source reader decode AND
-    // convert every frame: measured at 92ms per 3840x2160 frame against 32ms
-    // for NV12, which is the difference between 11 fps and the camera's full
-    // 30. BGRA is still used when the frame is composited into the screen
-    // recording inline, which needs it in that layout.
-    //
-    // RGB32 is also the fallback for NV12, because it is the only conversion
-    // MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING documents: "Conversion from YUV
-    // to RGB-32". A reader that turns down NV12 from a YUY2 or MJPEG source is
-    // within its contract -- Windows 11 accepted both here, nothing promises
-    // it -- and without this fallback the refusal costs the take its camera.
-    // The webcam encoder takes BGRA as well as NV12.
-    deliversNv12_ = preferNv12 && requestOutput(MFVideoFormat_NV12);
-    if (preferNv12 && !deliversNv12_) {
-        std::cerr << "WARNING: Webcam cannot deliver NV12; capturing RGB32 instead" << std::endl;
+    const bool tryD3dManager = !envFlagEnabled("OPENSCREEN_WGC_DISABLE_WEBCAM_D3D_MANAGER");
+    if (tryD3dManager && initializeD3dManager()) {
+        if (configureWithMode(true)) {
+            return true;
+        }
+        std::cerr << "WARNING: Webcam IMFSourceReader with MF_SOURCE_READER_D3D_MANAGER failed; "
+                  << "falling back to CPU source reader" << std::endl;
+        sourceReader_.Reset();
+        releaseD3dManager();
     }
-    if (!deliversNv12_ && !requestOutput(MFVideoFormat_RGB32)) {
+
+    if (!configureWithMode(false)) {
         std::cerr << "ERROR: Webcam accepted neither NV12 nor RGB32 output" << std::endl;
         return false;
     }
-    sourceReader_->SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS, FALSE);
-    sourceReader_->SetStreamSelection(MF_SOURCE_READER_FIRST_VIDEO_STREAM, TRUE);
+    return true;
+}
 
-    Microsoft::WRL::ComPtr<IMFMediaType> currentType;
-    if (!succeeded(sourceReader_->GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, &currentType),
-                   "GetCurrentMediaType(webcam)")) {
+bool WebcamCapture::ensureGpuPreviewPipeline(int srcWidth, int srcHeight, DXGI_FORMAT srcFormat) {
+    if (previewPipelineFailed_ || !d3dDevice_ || !d3dContext_ || !latestGpuTexture_) {
+        return false;
+    }
+    if (previewProcessor_ && previewSrcWidth_ == srcWidth && previewSrcHeight_ == srcHeight &&
+        previewSrcFormat_ == srcFormat && previewInputView_ && previewOutView_ && previewStagingTexture_) {
+        return true;
+    }
+
+    previewInputView_.Reset();
+    previewOutView_.Reset();
+    previewProcessor_.Reset();
+    previewEnumerator_.Reset();
+    previewOutTexture_.Reset();
+    previewStagingTexture_.Reset();
+
+    uint32_t outW = 0;
+    uint32_t outH = 0;
+    if (!computeWebcamPreviewShmSize(srcWidth, srcHeight, outW, outH)) {
+        previewPipelineFailed_ = true;
         return false;
     }
 
-    UINT32 width = 0;
-    UINT32 height = 0;
-    if (FAILED(MFGetAttributeSize(currentType.Get(), MF_MT_FRAME_SIZE, &width, &height)) || width == 0 || height == 0) {
-        width = static_cast<UINT32>(requestedWidth > 0 ? requestedWidth : 1280);
-        height = static_cast<UINT32>(requestedHeight > 0 ? requestedHeight : 720);
+    if (!previewVideoDevice_ && FAILED(d3dDevice_.As(&previewVideoDevice_))) {
+        previewPipelineFailed_ = true;
+        return false;
     }
-    width_ = static_cast<int>(width);
-    height_ = static_cast<int>(height);
+    if (!previewVideoContext_ && FAILED(d3dContext_.As(&previewVideoContext_))) {
+        previewPipelineFailed_ = true;
+        return false;
+    }
+
+    D3D11_VIDEO_PROCESSOR_CONTENT_DESC contentDesc{};
+    contentDesc.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
+    contentDesc.InputFrameRate = {static_cast<UINT>(std::max(1, fps_)), 1};
+    contentDesc.InputWidth = static_cast<UINT>(srcWidth);
+    contentDesc.InputHeight = static_cast<UINT>(srcHeight);
+    contentDesc.OutputFrameRate = {static_cast<UINT>(std::max(1, fps_)), 1};
+    contentDesc.OutputWidth = outW;
+    contentDesc.OutputHeight = outH;
+    contentDesc.Usage = D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
+
+    if (FAILED(previewVideoDevice_->CreateVideoProcessorEnumerator(&contentDesc, &previewEnumerator_)) ||
+        FAILED(previewVideoDevice_->CreateVideoProcessor(previewEnumerator_.Get(), 0, &previewProcessor_))) {
+        previewPipelineFailed_ = true;
+        return false;
+    }
+
+    const RECT srcRect{0, 0, srcWidth, srcHeight};
+    const RECT dstRect{0, 0, static_cast<LONG>(outW), static_cast<LONG>(outH)};
+    previewVideoContext_->VideoProcessorSetOutputTargetRect(previewProcessor_.Get(), TRUE, &dstRect);
+    previewVideoContext_->VideoProcessorSetStreamFrameFormat(
+        previewProcessor_.Get(), 0, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);
+    previewVideoContext_->VideoProcessorSetStreamSourceRect(previewProcessor_.Get(), 0, TRUE, &srcRect);
+    previewVideoContext_->VideoProcessorSetStreamDestRect(previewProcessor_.Get(), 0, TRUE, &dstRect);
+    previewVideoContext_->VideoProcessorSetStreamAutoProcessingMode(previewProcessor_.Get(), 0, FALSE);
+
+    D3D11_VIDEO_PROCESSOR_COLOR_SPACE inCs{};
+    if (srcFormat == DXGI_FORMAT_NV12) {
+        inCs.YCbCr_Matrix = 1;
+        inCs.Nominal_Range = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_16_235;
+    } else {
+        inCs.RGB_Range = 0;
+        inCs.Nominal_Range = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_0_255;
+    }
+    previewVideoContext_->VideoProcessorSetStreamColorSpace(previewProcessor_.Get(), 0, &inCs);
+
+    D3D11_VIDEO_PROCESSOR_COLOR_SPACE outCs{};
+    outCs.RGB_Range = 0;
+    outCs.Nominal_Range = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_0_255;
+    previewVideoContext_->VideoProcessorSetOutputColorSpace(previewProcessor_.Get(), &outCs);
+
+    D3D11_TEXTURE2D_DESC outDesc{};
+    outDesc.Width = outW;
+    outDesc.Height = outH;
+    outDesc.MipLevels = 1;
+    outDesc.ArraySize = 1;
+    outDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    outDesc.SampleDesc.Count = 1;
+    outDesc.Usage = D3D11_USAGE_DEFAULT;
+    outDesc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    if (FAILED(d3dDevice_->CreateTexture2D(&outDesc, nullptr, &previewOutTexture_))) {
+        previewPipelineFailed_ = true;
+        return false;
+    }
+
+    D3D11_TEXTURE2D_DESC stagingDesc = outDesc;
+    stagingDesc.Usage = D3D11_USAGE_STAGING;
+    stagingDesc.BindFlags = 0;
+    stagingDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    if (FAILED(d3dDevice_->CreateTexture2D(&stagingDesc, nullptr, &previewStagingTexture_))) {
+        previewPipelineFailed_ = true;
+        return false;
+    }
+
+    D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC inViewDesc{};
+    inViewDesc.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
+    D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC outViewDesc{};
+    outViewDesc.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
+    if (FAILED(previewVideoDevice_->CreateVideoProcessorInputView(
+            latestGpuTexture_.Get(), previewEnumerator_.Get(), &inViewDesc, &previewInputView_)) ||
+        FAILED(previewVideoDevice_->CreateVideoProcessorOutputView(
+            previewOutTexture_.Get(), previewEnumerator_.Get(), &outViewDesc, &previewOutView_))) {
+        previewPipelineFailed_ = true;
+        return false;
+    }
+
+    previewOutWidth_ = outW;
+    previewOutHeight_ = outH;
+    previewSrcWidth_ = srcWidth;
+    previewSrcHeight_ = srcHeight;
+    previewSrcFormat_ = srcFormat;
+    return true;
+}
+
+bool WebcamCapture::publishGpuPreviewFrame(
+    int srcWidth,
+    int srcHeight,
+    DXGI_FORMAT srcFormat,
+    bool& outVisible) {
+    if (!ensureGpuPreviewPipeline(srcWidth, srcHeight, srcFormat)) {
+        return false;
+    }
+    D3D11_VIDEO_PROCESSOR_STREAM stream{};
+    stream.Enable = TRUE;
+    stream.pInputSurface = previewInputView_.Get();
+    if (FAILED(previewVideoContext_->VideoProcessorBlt(
+            previewProcessor_.Get(), previewOutView_.Get(), 0, 1, &stream))) {
+        return false;
+    }
+    d3dContext_->CopyResource(previewStagingTexture_.Get(), previewOutTexture_.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(d3dContext_->Map(previewStagingTexture_.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
+        return false;
+    }
+    const auto* pixels = static_cast<const uint8_t*>(mapped.pData);
+    outVisible = hasVisibleStridedBgra(
+        pixels, static_cast<int>(mapped.RowPitch), previewOutWidth_, previewOutHeight_);
+    {
+        std::scoped_lock previewLock(previewMutex_);
+        if (shmPreviewWriter_ && shmPreviewWriter_->isOpen()) {
+            shmPreviewWriter_->publishBgraWithStride(
+                pixels,
+                static_cast<int>(mapped.RowPitch),
+                previewOutWidth_,
+                previewOutHeight_,
+                webcamPreviewNowUs());
+        }
+    }
+    d3dContext_->Unmap(previewStagingTexture_.Get(), 0);
     return true;
 }
 
@@ -525,6 +775,7 @@ void WebcamCapture::stop() {
     }
     sourceReader_.Reset();
     mediaSource_.Reset();
+    releaseD3dManager();
     if (mfStarted_) {
         MFShutdown();
         mfStarted_ = false;
@@ -575,19 +826,105 @@ void WebcamCapture::captureLoop() {
             continue;
         }
 
+        // Zero-copy GPU path: when MF_SOURCE_READER_D3D_MANAGER is active and
+        // the driver/MFT delivers an IMFDXGIBuffer, keep the full-resolution
+        // frame in VRAM and only downscale <= 640x360 BGRA for the live SHM
+        // preview & visibility check.
+        bool storedGpuFrame = false;
+        bool publishedShmThisFrame = false;
+        if (usingD3dManager_ && d3dDevice_ && d3dContext_) {
+            Microsoft::WRL::ComPtr<IMFMediaBuffer> firstBuffer;
+            Microsoft::WRL::ComPtr<IMFDXGIBuffer> dxgiBuffer;
+            Microsoft::WRL::ComPtr<ID3D11Texture2D> gpuTexture;
+            if (SUCCEEDED(sample->GetBufferByIndex(0, &firstBuffer)) && firstBuffer &&
+                SUCCEEDED(firstBuffer.As(&dxgiBuffer)) && dxgiBuffer &&
+                SUCCEEDED(dxgiBuffer->GetResource(
+                    __uuidof(ID3D11Texture2D),
+                    reinterpret_cast<void**>(gpuTexture.GetAddressOf()))) &&
+                gpuTexture) {
+                UINT subresourceIndex = 0;
+                dxgiBuffer->GetSubresourceIndex(&subresourceIndex);
+                D3D11_TEXTURE2D_DESC texDesc{};
+                gpuTexture->GetDesc(&texDesc);
+                const DXGI_FORMAT expectedFmt =
+                    deliversNv12_ ? DXGI_FORMAT_NV12 : DXGI_FORMAT_B8G8R8A8_UNORM;
+                if (texDesc.Format == expectedFmt &&
+                    texDesc.Width == static_cast<UINT>(width_) &&
+                    texDesc.Height == static_cast<UINT>(height_)) {
+                    if (framesDelivered_ == 0) {
+                        const auto waitedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                                  std::chrono::steady_clock::now() - loopStartedAt)
+                                                  .count();
+                        std::cerr << "INFO: First GPU webcam frame after " << waitedMs << "ms"
+                                  << std::endl;
+                    }
+                    const auto storeStartedAt = std::chrono::steady_clock::now();
+                    {
+                        std::scoped_lock lock(frameMutex_);
+                        if (!latestGpuTexture_ || latestGpuFormat_ != texDesc.Format) {
+                            D3D11_TEXTURE2D_DESC copyDesc{};
+                            copyDesc.Width = texDesc.Width;
+                            copyDesc.Height = texDesc.Height;
+                            copyDesc.MipLevels = 1;
+                            copyDesc.ArraySize = 1;
+                            copyDesc.Format = texDesc.Format;
+                            copyDesc.SampleDesc.Count = 1;
+                            copyDesc.Usage = D3D11_USAGE_DEFAULT;
+                            copyDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+                            if (SUCCEEDED(d3dDevice_->CreateTexture2D(&copyDesc, nullptr, &latestGpuTexture_))) {
+                                latestGpuFormat_ = texDesc.Format;
+                                previewInputView_.Reset();
+                            }
+                        }
+                        if (latestGpuTexture_) {
+                            d3dContext_->CopySubresourceRegion(
+                                latestGpuTexture_.Get(), 0, 0, 0, 0, gpuTexture.Get(), subresourceIndex, nullptr);
+                            latestFrameIsGpu_ = true;
+                            latestFrameSequence_ += 1;
+                            storedGpuFrame = true;
+                        }
+                    }
+                    if (storedGpuFrame) {
+                        framesDelivered_ += 1;
+                        sawGpuFrame_.store(true, std::memory_order_relaxed);
+                        bool hasPreviewListener = false;
+                        {
+                            std::scoped_lock previewLock(previewMutex_);
+                            hasPreviewListener = shmPreviewWriter_ && shmPreviewWriter_->isOpen();
+                        }
+                        if (hasPreviewListener || !latestFrameVisible_.load(std::memory_order_relaxed)) {
+                            bool visible = false;
+                            if (publishGpuPreviewFrame(width_, height_, texDesc.Format, visible)) {
+                                publishedShmThisFrame = true;
+                                if (visible) {
+                                    latestFrameVisible_.store(true, std::memory_order_relaxed);
+                                }
+                            }
+                        }
+                        storeUs_ += static_cast<uint64_t>(
+                            std::chrono::duration_cast<std::chrono::microseconds>(
+                                std::chrono::steady_clock::now() - storeStartedAt)
+                                .count());
+                        if (!needsCpuFrames_.load(std::memory_order_relaxed) && publishedShmThisFrame) {
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+
         // `Lock()` below is enough; row padding cannot reach `latestFrame_`.
         //
         // A 2-D media buffer may well pad each row out to a stride wider than
         // the frame, but that padding is never what `Lock()` hands back:
         // "The Lock method returns a buffer that is guaranteed to be
         // contiguous. If the underlying buffer is not contiguous, the method
-        // copies the data into a new buffer" (IMF2DBuffer, Remarks). Reading
-        // the native pitch through IMF2DBuffer::Lock2D would only be worth it
-        // as a measured optimisation -- it saves that copy -- and mixing the
-        // two interfaces on one buffer is advised against in the same page.
+        // copies the data into a new buffer" (IMF2DBuffer, Remarks).
         Microsoft::WRL::ComPtr<IMFMediaBuffer> buffer;
         if (FAILED(sample->ConvertToContiguousBuffer(&buffer)) || !buffer) {
-            bufferFailures_ += 1;
+            if (!storedGpuFrame) {
+                bufferFailures_ += 1;
+            }
             continue;
         }
 
@@ -595,7 +932,9 @@ void WebcamCapture::captureLoop() {
         DWORD maxLength = 0;
         DWORD currentLength = 0;
         if (FAILED(buffer->Lock(&data, &maxLength, &currentLength)) || !data) {
-            bufferFailures_ += 1;
+            if (!storedGpuFrame) {
+                bufferFailures_ += 1;
+            }
             continue;
         }
 
@@ -603,29 +942,49 @@ void WebcamCapture::captureLoop() {
         const DWORD expectedLength =
             static_cast<DWORD>(deliversNv12_ ? pixels * 3 / 2 : pixels * 4);
         if (currentLength >= expectedLength && expectedLength > 0) {
-            if (framesDelivered_ == 0) {
+            if (!storedGpuFrame && framesDelivered_ == 0) {
                 const auto waitedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                                           std::chrono::steady_clock::now() - loopStartedAt)
                                           .count();
                 std::cerr << "INFO: First webcam frame after " << waitedMs << "ms" << std::endl;
             }
-            framesDelivered_ += 1;
+            if (!storedGpuFrame) {
+                framesDelivered_ += 1;
+            }
+            if (!publishedShmThisFrame) {
+                std::scoped_lock previewLock(previewMutex_);
+                if (shmPreviewWriter_ && shmPreviewWriter_->isOpen()) {
+                    shmPreviewWriter_->publishFrame(
+                        std::span<const uint8_t>(data, expectedLength),
+                        width_,
+                        height_,
+                        deliversNv12_,
+                        webcamPreviewNowUs());
+                }
+            }
             const auto storeStartedAt = std::chrono::steady_clock::now();
             {
                 std::scoped_lock lock(frameMutex_);
                 latestFrame_.assign(data, data + expectedLength);
-                latestFrameSequence_ += 1;
+                if (!storedGpuFrame) {
+                    latestFrameIsGpu_ = false;
+                    latestFrameSequence_ += 1;
+                }
+            }
+            if (!latestFrameVisible_.load(std::memory_order_relaxed)) {
+                std::vector<uint8_t> probe;
+                {
+                    std::scoped_lock lock(frameMutex_);
+                    if (hasVisibleWebcamContent(latestFrame_, deliversNv12_)) {
+                        latestFrameVisible_.store(true, std::memory_order_relaxed);
+                    }
+                }
             }
             storeUs_ += static_cast<uint64_t>(
                 std::chrono::duration_cast<std::chrono::microseconds>(
                     std::chrono::steady_clock::now() - storeStartedAt)
                     .count());
-        } else if (shortBuffers_++, !reportedShortBuffer_) {
-            // Every frame arriving short means the reader is handing us something
-            // other than the RGB32 we asked for -- a compressed frame it never
-            // converted, most often. Silently dropped, that reads downstream as a
-            // camera that produced nothing at all, with no clue why. Said once,
-            // because it is true for every frame that follows.
+        } else if (!storedGpuFrame && (shortBuffers_++, !reportedShortBuffer_)) {
             reportedShortBuffer_ = true;
             std::cerr << "WARNING: Webcam frame is " << currentLength << " bytes, expected "
                       << expectedLength << " for " << width_ << "x" << height_ << " "
@@ -653,6 +1012,64 @@ bool WebcamCapture::copyLatestFrame(WebcamFrameSnapshot& destination, uint64_t l
     std::scoped_lock lock(frameMutex_);
     return snapshotWebcamFrame(
         latestFrame_, width_, height_, latestFrameSequence_, lastSeenSequence, destination);
+}
+
+bool WebcamCapture::copyLatestGpuTexture(
+    Microsoft::WRL::ComPtr<ID3D11Texture2D>& destinationTexture,
+    uint64_t& outSequence,
+    bool& outVisible,
+    uint64_t lastSeenSequence) {
+    if (usingDirectShow_ || !usingD3dManager_ || !d3dDevice_ || !d3dContext_) {
+        return false;
+    }
+    std::scoped_lock lock(frameMutex_);
+    if (!latestFrameIsGpu_ || !latestGpuTexture_ || latestFrameSequence_ == lastSeenSequence) {
+        return false;
+    }
+    if (!destinationTexture) {
+        D3D11_TEXTURE2D_DESC desc{};
+        latestGpuTexture_->GetDesc(&desc);
+        desc.BindFlags = 0;
+        desc.CPUAccessFlags = 0;
+        desc.MiscFlags = 0;
+        if (FAILED(d3dDevice_->CreateTexture2D(&desc, nullptr, &destinationTexture))) {
+            return false;
+        }
+    }
+    d3dContext_->CopyResource(destinationTexture.Get(), latestGpuTexture_.Get());
+    outSequence = latestFrameSequence_;
+    outVisible = latestFrameVisible_.load(std::memory_order_relaxed);
+    return true;
+}
+
+void WebcamCapture::setShmPreviewWriter(WebcamPreviewShmWriter* writer) {
+    directShowCapture_.setShmPreviewWriter(writer);
+    std::scoped_lock previewLock(previewMutex_);
+    shmPreviewWriter_ = writer;
+}
+
+void WebcamCapture::setNeedsCpuFrames(bool needsCpu) {
+    needsCpuFrames_.store(needsCpu, std::memory_order_relaxed);
+}
+
+ID3D11Device* WebcamCapture::device() const {
+    return usingDirectShow_ ? nullptr : d3dDevice_.Get();
+}
+
+ID3D11DeviceContext* WebcamCapture::context() const {
+    return usingDirectShow_ ? nullptr : d3dContext_.Get();
+}
+
+bool WebcamCapture::usesD3dManager() const {
+    return !usingDirectShow_ && usingD3dManager_;
+}
+
+bool WebcamCapture::hasGpuFrames() const {
+    return !usingDirectShow_ && sawGpuFrame_.load(std::memory_order_relaxed);
+}
+
+bool WebcamCapture::hasVisibleFrame() const {
+    return latestFrameVisible_.load(std::memory_order_relaxed);
 }
 
 bool WebcamCapture::deliversNv12() const {

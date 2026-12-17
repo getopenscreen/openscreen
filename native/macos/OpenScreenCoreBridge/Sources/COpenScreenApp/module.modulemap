@@ -1,0 +1,4 @@
+module COpenScreenApp {
+    header "../../../../../crates/openscreen-app/include/openscreen_app.h"
+    export *
+}

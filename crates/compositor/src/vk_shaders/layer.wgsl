@@ -223,7 +223,7 @@ fn quad_round_alpha(local: vec2<f32>, quad_px: vec2<f32>, radius_px: f32) -> f32
     }
     let halfsz = quad_px * 0.5;
     let d = sd_round_rect(local - halfsz, halfsz, radius_px);
-    return 1.0 - smoothstep(0.0, 1.5, d); // meme feather ~1.5px que la queue
+    return 1.0 - smoothstep(-1.25, 0.0, d); // inward AA feather so circles never clip at quad edge
 }
 
 // Le slot d'un layout en bloc, qui rogne le plan incline (mode 8, cf. HLSL). Negatif : coins
@@ -234,7 +234,7 @@ fn slot_alpha(local: vec2<f32>, quad_px: vec2<f32>, r: f32) -> f32 {
     }
     let halfsz = quad_px * 0.5;
     let p = local - halfsz;
-    return 1.0 - smoothstep(0.0, 1.5, sd_round_rect(p, halfsz, select(-r, 0.0, p.y < 0.0)));
+    return 1.0 - smoothstep(-1.25, 0.0, sd_round_rect(p, halfsz, select(-r, 0.0, p.y < 0.0)));
 }
 
 // ---- Primitives du tilt 3D (modes 8 et 12), portees de `shaders.metal` ----
@@ -2903,7 +2903,7 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
         } else {
             d = sd_round_rect(p, halfsz, layer.radius_px);
         }
-        alpha *= 1.0 - smoothstep(0.0, 1.5, d);
+        alpha *= 1.0 - smoothstep(-1.25, 0.0, d);
     }
 
     return vec4<f32>(rgb * alpha, alpha); // alpha prémultiplié

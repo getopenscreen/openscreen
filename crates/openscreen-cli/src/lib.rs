@@ -1,0 +1,883 @@
+//! Headless native OpenScreen CLI replacing hidden Electron `Cli*Runner` windows.
+//!
+//! Subcommands: `info`, `validate`, `migrate`, `migrate-keys`, `scene`, `projects`, `mcp`, `eval`.
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use openscreen_core::document::{
+    migrate_v2_project_to_axcut_document, parse_document_file, validate_document, AxcutDocument,
+};
+use openscreen_core::scene::{build_scene_description, SceneOutput};
+use openscreen_core::secrets::{
+    migrate_electron_safestorage, InMemorySecretStore, NativeSafeStorageDecryptor,
+    SafeStorageHandoffPayload,
+};
+use openscreen_core::store::{now_iso8601, write_file_atomic, ProjectStore};
+use openscreen_eval::{
+    load_cassette, run_all_built_in_scenarios, run_scenario_with_cassette, scenarios,
+};
+use openscreen_mcp::http::McpHttpServer;
+use openscreen_mcp::McpServer;
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LegacyV2Media {
+    screen_video_path: Option<String>,
+    webcam_video_path: Option<String>,
+    cursor_capture_mode: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LegacyV2File {
+    version: Option<u32>,
+    video_path: Option<String>,
+    media: Option<LegacyV2Media>,
+    editor: Option<Value>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectInfoSummary {
+    pub project_path: PathBuf,
+    pub version: Option<u32>,
+    pub screen_video_path: Option<String>,
+    pub screen_video_exists: bool,
+    pub webcam_video_path: Option<String>,
+    pub cursor_capture_mode: Option<String>,
+    pub export_format: Option<String>,
+    pub export_quality: Option<String>,
+    pub aspect_ratio: Option<String>,
+    pub zoom_regions: usize,
+    pub trim_regions: usize,
+    pub speed_regions: usize,
+    pub annotation_regions: usize,
+    pub shader_effect_regions: usize,
+}
+
+pub fn default_projects_dir() -> PathBuf {
+    if let Ok(dir) = std::env::var("OPENSCREEN_PROJECTS_DIR") {
+        if !dir.trim().is_empty() {
+            return PathBuf::from(dir);
+        }
+    }
+    std::env::current_dir()
+        .unwrap_or_else(|_| PathBuf::from("."))
+        .join("openscreen-projects")
+}
+
+pub fn print_help(out: &mut dyn Write) -> Result<()> {
+    writeln!(
+        out,
+        "openscreen-cli {}\n\nUSAGE:\n  openscreen-cli <COMMAND> [OPTIONS]\n\nCOMMANDS:\n  info <project-file> [--json]\n  validate <project-file> [--json]\n  migrate <input-file> [--v2] [--id <id>] [--title <title>] [--out <file>]\n  migrate-keys --user-data <dir> [--handoff <file>] [--dry-run] [--json]\n  scene <project-file> [--width <W>] [--height <H>] [--fps <F>] [--out <file>]\n  projects <list|create|migrate-extensions> [--projects-dir <dir>] [--json] [<title>]\n  mcp [--projects-dir <dir>] [--http <port>] [--token <token>] [--allow-edits]\n  eval [--scenario <id|all>] [--cassette <file>] [--json]",
+        env!("CARGO_PKG_VERSION")
+    )?;
+    Ok(())
+}
+
+/// Execute the CLI with explicit arguments and output writers; returns an OS exit code.
+pub fn run_cli(
+    args: &[String],
+    out: &mut dyn Write,
+    err_out: &mut dyn Write,
+) -> Result<i32> {
+    let Some(cmd) = args.first().map(String::as_str) else {
+        print_help(out)?;
+        return Ok(0);
+    };
+
+    match cmd {
+        "-h" | "--help" | "help" => {
+            print_help(out)?;
+            Ok(0)
+        }
+        "-V" | "--version" => {
+            writeln!(out, "openscreen-cli {}", env!("CARGO_PKG_VERSION"))?;
+            Ok(0)
+        }
+        "info" => cmd_info(&args[1..], out),
+        "validate" => cmd_validate(&args[1..], out),
+        "migrate" => cmd_migrate(&args[1..], out),
+        "migrate-keys" => cmd_migrate_keys(&args[1..], out),
+        "scene" => cmd_scene(&args[1..], out),
+        "projects" => cmd_projects(&args[1..], out),
+        "mcp" => cmd_mcp(&args[1..], err_out),
+        "eval" => cmd_eval(&args[1..], out),
+        other => bail!("unknown command `{other}`; run `openscreen-cli --help`"),
+    }
+}
+
+fn take_flag_value(args: &[String], idx: &mut usize, flag: &str) -> Result<String> {
+    *idx += 1;
+    args.get(*idx)
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("flag `{flag}` requires a value"))
+}
+
+fn info_from_document(project_path: PathBuf, doc: &AxcutDocument) -> ProjectInfoSummary {
+    let primary = doc
+        .project
+        .primary_asset_id
+        .as_deref()
+        .and_then(|pid| doc.assets.iter().find(|a| a.id == pid))
+        .or_else(|| doc.assets.first());
+    let editor = doc.legacy_editor.as_ref();
+    let str_field = |k: &str| {
+        editor
+            .and_then(|e| e.get(k))
+            .and_then(Value::as_str)
+            .map(ToString::to_string)
+    };
+    let speed_regions = editor
+        .and_then(|e| e.get("speedRegions"))
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+
+    let screen_video_path = primary.map(|a| a.original_path.clone());
+    let screen_video_exists = screen_video_path
+        .as_deref()
+        .is_some_and(|p| Path::new(p).is_file());
+
+    ProjectInfoSummary {
+        project_path,
+        version: Some(doc.schema_version),
+        screen_video_path,
+        screen_video_exists,
+        webcam_video_path: primary
+            .and_then(|a| a.camera_track.as_ref())
+            .map(|c| c.source_path.clone()),
+        cursor_capture_mode: None,
+        export_format: str_field("exportFormat"),
+        export_quality: str_field("exportQuality"),
+        aspect_ratio: str_field("aspectRatio"),
+        zoom_regions: doc.zoom_ranges.len(),
+        trim_regions: doc.timeline.trim_ranges.len(),
+        speed_regions,
+        annotation_regions: doc.annotations.len(),
+        shader_effect_regions: doc.shader_effect_ranges.as_ref().map_or(0, Vec::len),
+    }
+}
+
+fn info_from_v2(project_path: PathBuf, v2: &LegacyV2File) -> ProjectInfoSummary {
+    let editor = v2.editor.as_ref();
+    let count = |k: &str| {
+        editor
+            .and_then(|e| e.get(k))
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len)
+    };
+    let str_field = |k: &str| {
+        editor
+            .and_then(|e| e.get(k))
+            .and_then(Value::as_str)
+            .map(ToString::to_string)
+    };
+    let screen_video_path = v2
+        .media
+        .as_ref()
+        .and_then(|m| m.screen_video_path.clone())
+        .or_else(|| v2.video_path.clone());
+    let screen_video_exists = screen_video_path
+        .as_deref()
+        .is_some_and(|p| Path::new(p).is_file());
+
+    ProjectInfoSummary {
+        project_path,
+        version: v2.version,
+        screen_video_path,
+        screen_video_exists,
+        webcam_video_path: v2.media.as_ref().and_then(|m| m.webcam_video_path.clone()),
+        cursor_capture_mode: v2.media.as_ref().and_then(|m| m.cursor_capture_mode.clone()),
+        export_format: str_field("exportFormat"),
+        export_quality: str_field("exportQuality"),
+        aspect_ratio: str_field("aspectRatio"),
+        zoom_regions: count("zoomRegions"),
+        trim_regions: count("trimRegions"),
+        speed_regions: count("speedRegions"),
+        annotation_regions: count("annotationRegions"),
+        shader_effect_regions: 0,
+    }
+}
+
+fn cmd_info(args: &[String], out: &mut dyn Write) -> Result<i32> {
+    let mut path: Option<PathBuf> = None;
+    let mut json_mode = false;
+    for arg in args {
+        if arg == "--json" {
+            json_mode = true;
+        } else if arg.starts_with('-') {
+            bail!("unknown flag `{arg}` for `info`");
+        } else if path.is_none() {
+            path = Some(PathBuf::from(arg));
+        } else {
+            bail!("unexpected positional argument `{arg}`");
+        }
+    }
+    let project_path = path.context("usage: openscreen-cli info <project-file> [--json]")?;
+    let raw = fs::read_to_string(&project_path)
+        .with_context(|| format!("failed to read {}", project_path.display()))?;
+    let value: Value = serde_json::from_str(&raw)?;
+
+    let summary = if value.get("schemaVersion").is_some() {
+        let doc = parse_document_file(&raw)?;
+        info_from_document(project_path, &doc)
+    } else {
+        let v2: LegacyV2File = serde_json::from_value(value)?;
+        info_from_v2(project_path, &v2)
+    };
+
+    if json_mode {
+        writeln!(out, "{}", serde_json::to_string(&summary)?)?;
+    } else {
+        let missing = if summary.screen_video_exists {
+            ""
+        } else {
+            "  [MISSING]"
+        };
+        writeln!(
+            out,
+            "Project:  {} (version {})\nVideo:    {}{}\nWebcam:   {}\nCursor:   {}\nExport:   {} / {} / {}\nTimeline: {} zooms, {} trims, {} speed regions, {} annotations, {} effects",
+            summary.project_path.display(),
+            summary
+                .version
+                .map_or_else(|| "?".to_string(), |v| v.to_string()),
+            summary.screen_video_path.as_deref().unwrap_or("(none)"),
+            missing,
+            summary.webcam_video_path.as_deref().unwrap_or("(none)"),
+            summary
+                .cursor_capture_mode
+                .as_deref()
+                .unwrap_or("(unknown)"),
+            summary.export_format.as_deref().unwrap_or("?"),
+            summary.export_quality.as_deref().unwrap_or("?"),
+            summary.aspect_ratio.as_deref().unwrap_or("?"),
+            summary.zoom_regions,
+            summary.trim_regions,
+            summary.speed_regions,
+            summary.annotation_regions,
+            summary.shader_effect_regions,
+        )?;
+    }
+
+    if summary.screen_video_path.is_some() && !summary.screen_video_exists {
+        Ok(1)
+    } else {
+        Ok(0)
+    }
+}
+
+fn cmd_validate(args: &[String], out: &mut dyn Write) -> Result<i32> {
+    let mut path: Option<PathBuf> = None;
+    let mut json_mode = false;
+    for arg in args {
+        if arg == "--json" {
+            json_mode = true;
+        } else if arg.starts_with('-') {
+            bail!("unknown flag `{arg}` for `validate`");
+        } else if path.is_none() {
+            path = Some(PathBuf::from(arg));
+        } else {
+            bail!("unexpected positional argument `{arg}`");
+        }
+    }
+    let project_path = path.context("usage: openscreen-cli validate <project-file> [--json]")?;
+    let raw = fs::read_to_string(&project_path)
+        .with_context(|| format!("failed to read {}", project_path.display()))?;
+    let doc = parse_document_file(&raw)?;
+    validate_document(&doc)?;
+
+    if json_mode {
+        writeln!(
+            out,
+            "{}",
+            json!({
+                "valid": true,
+                "schemaVersion": doc.schema_version,
+                "projectId": doc.project.id,
+                "title": doc.project.title,
+                "assets": doc.assets.len(),
+                "clips": doc.timeline.clips.len(),
+            })
+        )?;
+    } else {
+        writeln!(
+            out,
+            "VALID: {} (schema v{}, id={}, title=\"{}\")",
+            project_path.display(),
+            doc.schema_version,
+            doc.project.id,
+            doc.project.title
+        )?;
+    }
+    Ok(0)
+}
+
+fn cmd_migrate(args: &[String], out: &mut dyn Write) -> Result<i32> {
+    let mut input: Option<PathBuf> = None;
+    let mut out_path: Option<PathBuf> = None;
+    let mut force_v2 = false;
+    let mut project_id: Option<String> = None;
+    let mut title: Option<String> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--v2" => force_v2 = true,
+            "--out" => out_path = Some(PathBuf::from(take_flag_value(args, &mut i, "--out")?)),
+            "--id" => project_id = Some(take_flag_value(args, &mut i, "--id")?),
+            "--title" => title = Some(take_flag_value(args, &mut i, "--title")?),
+            other if other.starts_with('-') => bail!("unknown flag `{other}` for `migrate`"),
+            pos if input.is_none() => input = Some(PathBuf::from(pos)),
+            pos => bail!("unexpected argument `{pos}`"),
+        }
+        i += 1;
+    }
+
+    let input_path = input.context(
+        "usage: openscreen-cli migrate <input-file> [--v2] [--id <id>] [--title <title>] [--out <file>]",
+    )?;
+    let raw = fs::read_to_string(&input_path)
+        .with_context(|| format!("failed to read {}", input_path.display()))?;
+    let val: Value = serde_json::from_str(&raw)?;
+
+    let doc = if force_v2 || val.get("schemaVersion").is_none() {
+        let stem = input_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("migrated_project");
+        let id = project_id.unwrap_or_else(|| {
+            stem.chars()
+                .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+                .collect()
+        });
+        let proj_title = title.unwrap_or_else(|| stem.to_string());
+        migrate_v2_project_to_axcut_document(&raw, &id, &proj_title, &now_iso8601())?
+    } else {
+        parse_document_file(&raw)?
+    };
+    validate_document(&doc)?;
+
+    let pretty = serde_json::to_string_pretty(&doc)?;
+    if let Some(target) = out_path {
+        write_file_atomic(&target, pretty.as_bytes())?;
+        writeln!(out, "Migrated to v{} at {}", doc.schema_version, target.display())?;
+    } else {
+        writeln!(out, "{pretty}")?;
+    }
+    Ok(0)
+}
+
+fn cmd_scene(args: &[String], out: &mut dyn Write) -> Result<i32> {
+    let mut input: Option<PathBuf> = None;
+    let mut out_path: Option<PathBuf> = None;
+    let mut width: u32 = 1920;
+    let mut height: u32 = 1080;
+    let mut fps: Option<f64> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--width" => {
+                width = take_flag_value(args, &mut i, "--width")?.parse()?;
+            }
+            "--height" => {
+                height = take_flag_value(args, &mut i, "--height")?.parse()?;
+            }
+            "--fps" => {
+                fps = Some(take_flag_value(args, &mut i, "--fps")?.parse()?);
+            }
+            "--out" => out_path = Some(PathBuf::from(take_flag_value(args, &mut i, "--out")?)),
+            other if other.starts_with('-') => bail!("unknown flag `{other}` for `scene`"),
+            pos if input.is_none() => input = Some(PathBuf::from(pos)),
+            pos => bail!("unexpected argument `{pos}`"),
+        }
+        i += 1;
+    }
+
+    let input_path = input.context(
+        "usage: openscreen-cli scene <project-file> [--width W] [--height H] [--fps F] [--out <file>]",
+    )?;
+    let raw = fs::read_to_string(&input_path)?;
+    let doc = parse_document_file(&raw)?;
+    let scene = build_scene_description(&doc, SceneOutput { width, height, fps });
+    let json = serde_json::to_string_pretty(&scene)?;
+
+    if let Some(target) = out_path {
+        write_file_atomic(&target, json.as_bytes())?;
+        writeln!(out, "Wrote scene JSON to {}", target.display())?;
+    } else {
+        writeln!(out, "{json}")?;
+    }
+    Ok(0)
+}
+
+fn cmd_projects(args: &[String], out: &mut dyn Write) -> Result<i32> {
+    let Some(sub) = args.first().map(String::as_str) else {
+        bail!("usage: openscreen-cli projects <list|create|migrate-extensions> [--projects-dir <dir>] [--json]");
+    };
+    let mut projects_dir = default_projects_dir();
+    let mut json_mode = false;
+    let mut positionals: Vec<String> = Vec::new();
+
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--projects-dir" => {
+                projects_dir = PathBuf::from(take_flag_value(args, &mut i, "--projects-dir")?);
+            }
+            "--json" => json_mode = true,
+            other if other.starts_with('-') => bail!("unknown flag `{other}` for `projects`"),
+            pos => positionals.push(pos.to_string()),
+        }
+        i += 1;
+    }
+
+    let store = ProjectStore::new(&projects_dir);
+    match sub {
+        "list" => {
+            let list = store.list_projects()?;
+            if json_mode {
+                writeln!(out, "{}", serde_json::to_string(&list)?)?;
+            } else if list.is_empty() {
+                writeln!(out, "No projects found in {}", projects_dir.display())?;
+            } else {
+                for p in list {
+                    writeln!(
+                        out,
+                        "{}  \"{}\"  ({} assets, {} clips, updated {})",
+                        p.id, p.title, p.asset_count, p.clip_count, p.updated_at
+                    )?;
+                }
+            }
+            Ok(0)
+        }
+        "create" => {
+            let title = if positionals.is_empty() {
+                "Untitled Project".to_string()
+            } else {
+                positionals.join(" ")
+            };
+            let doc = store.create_project(&title)?;
+            if json_mode {
+                writeln!(out, "{}", serde_json::to_string(&doc)?)?;
+            } else {
+                writeln!(
+                    out,
+                    "Created project {} (\"{}\") at {}",
+                    doc.project.id,
+                    doc.project.title,
+                    store.file_for(&doc.project.id).display()
+                )?;
+            }
+            Ok(0)
+        }
+        "migrate-extensions" => {
+            let count = store.migrate_legacy_axcut_extensions()?;
+            if json_mode {
+                writeln!(out, "{}", json!({ "migrated": count }))?;
+            } else {
+                writeln!(out, "Migrated {count} legacy .axcut file(s)")?;
+            }
+            Ok(0)
+        }
+        other => bail!("unknown `projects` subcommand `{other}`"),
+    }
+}
+
+fn cmd_mcp(args: &[String], err_out: &mut dyn Write) -> Result<i32> {
+    let mut projects_dir = default_projects_dir();
+    let mut http_port: Option<u16> = None;
+    let mut token: Option<String> = None;
+    let mut allow_edits = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--projects-dir" => {
+                projects_dir = PathBuf::from(take_flag_value(args, &mut i, "--projects-dir")?);
+            }
+            "--http" => {
+                http_port = Some(take_flag_value(args, &mut i, "--http")?.parse()?);
+            }
+            "--token" => token = Some(take_flag_value(args, &mut i, "--token")?),
+            "--allow-edits" => allow_edits = true,
+            other => bail!("unknown flag `{other}` for `mcp`"),
+        }
+        i += 1;
+    }
+
+    let server = Arc::new(McpServer::new(ProjectStore::new(&projects_dir), allow_edits));
+    if let Some(port) = http_port {
+        let auth_token = token.unwrap_or_else(|| "openscreen-dev-token".to_string());
+        let http = McpHttpServer::bind(port, auth_token, server)?;
+        writeln!(
+            err_out,
+            "openscreen-mcp HTTP listening on http://{} (projects={}, allowEdits={})",
+            http.local_addr(),
+            projects_dir.display(),
+            allow_edits
+        )?;
+        http.run()?;
+    } else {
+        server.serve_stdio()?;
+    }
+    Ok(0)
+}
+
+fn cmd_migrate_keys(args: &[String], out: &mut dyn Write) -> Result<i32> {
+    let mut user_data_dir: Option<PathBuf> = None;
+    let mut handoff_path: Option<PathBuf> = None;
+    let mut dry_run = false;
+    let mut json_mode = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--user-data" => {
+                user_data_dir = Some(PathBuf::from(take_flag_value(args, &mut i, "--user-data")?));
+            }
+            "--handoff" => {
+                handoff_path = Some(PathBuf::from(take_flag_value(args, &mut i, "--handoff")?));
+            }
+            "--dry-run" => dry_run = true,
+            "--json" => json_mode = true,
+            other => bail!("unknown flag `{other}` for `migrate-keys`"),
+        }
+        i += 1;
+    }
+
+    let dir = user_data_dir.unwrap_or_else(default_projects_dir);
+    let handoff: Option<SafeStorageHandoffPayload> = match handoff_path {
+        Some(p) => {
+            let raw = fs::read_to_string(&p)
+                .with_context(|| format!("failed to read handoff file {}", p.display()))?;
+            Some(serde_json::from_str(&raw)?)
+        }
+        None => None,
+    };
+
+    let vault = InMemorySecretStore::new();
+    let report = migrate_electron_safestorage(
+        &dir,
+        handoff.as_ref(),
+        &NativeSafeStorageDecryptor,
+        &vault,
+        dry_run,
+    )?;
+
+    if json_mode {
+        writeln!(out, "{}", serde_json::to_string_pretty(&report)?)?;
+    } else {
+        writeln!(
+            out,
+            "Migration status: {:?} (dryRun={}, backend={:?}, providers={:?}, mcpToken={})",
+            report.status,
+            report.dry_run,
+            report.vault_backend,
+            report.migrated_providers,
+            report.migrated_mcp_token
+        )?;
+        for w in &report.warnings {
+            writeln!(out, "  warning: {w}")?;
+        }
+    }
+    Ok(0)
+}
+
+fn cmd_eval(args: &[String], out: &mut dyn Write) -> Result<i32> {
+    let mut scenario_id = "all".to_string();
+    let mut cassette_path: Option<PathBuf> = None;
+    let mut json_mode = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--scenario" => scenario_id = take_flag_value(args, &mut i, "--scenario")?,
+            "--cassette" => {
+                cassette_path = Some(PathBuf::from(take_flag_value(args, &mut i, "--cassette")?));
+            }
+            "--json" => json_mode = true,
+            other => bail!("unknown flag `{other}` for `eval`"),
+        }
+        i += 1;
+    }
+
+    if scenario_id == "all" && cassette_path.is_none() {
+        let summary = run_all_built_in_scenarios()?;
+        if json_mode {
+            writeln!(out, "{}", serde_json::to_string_pretty(&summary)?)?;
+        } else {
+            for r in &summary.results {
+                writeln!(
+                    out,
+                    "[{}] {} — beh={:.2} dsl={:.2} gate={:.2} (threshold {:.2})",
+                    if r.passed { "PASS" } else { "FAIL" },
+                    r.scenario_id,
+                    r.behaviour.score,
+                    r.dsl.score,
+                    r.gate_score,
+                    r.gate_threshold
+                )?;
+            }
+            writeln!(
+                out,
+                "Eval summary: {}/{} passed (min gate {:.2})",
+                summary.passed, summary.total, summary.min_gate_score
+            )?;
+        }
+        return Ok(if summary.failed == 0 { 0 } else { 1 });
+    }
+
+    if scenario_id == "mcp-checkpoint-guard" {
+        let res = scenarios::run_mcp_checkpoint_guard_scenario();
+        if json_mode {
+            writeln!(out, "{}", serde_json::to_string_pretty(&res)?)?;
+        } else {
+            writeln!(
+                out,
+                "[{}] {} — beh={:.2} dsl={:.2} gate={:.2}",
+                if res.passed { "PASS" } else { "FAIL" },
+                res.scenario_id,
+                res.behaviour.score,
+                res.dsl.score,
+                res.gate_score
+            )?;
+        }
+        return Ok(if res.passed { 0 } else { 1 });
+    }
+
+    let scn = scenarios::built_in_scenarios()
+        .into_iter()
+        .find(|s| s.id == scenario_id)
+        .ok_or_else(|| anyhow::anyhow!("unknown eval scenario `{scenario_id}`"))?;
+    let cassette = match cassette_path {
+        Some(p) => load_cassette(&p)?,
+        None => (scn.default_cassette)(),
+    };
+    let res = run_scenario_with_cassette(&scn, cassette)?;
+    if json_mode {
+        writeln!(out, "{}", serde_json::to_string_pretty(&res)?)?;
+    } else {
+        writeln!(
+            out,
+            "[{}] {} — beh={:.2} dsl={:.2} gate={:.2}",
+            if res.passed { "PASS" } else { "FAIL" },
+            res.scenario_id,
+            res.behaviour.score,
+            res.dsl.score,
+            res.gate_score
+        )?;
+    }
+    Ok(if res.passed { 0 } else { 1 })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openscreen_core::document::create_empty_document;
+    use openscreen_core::store::next_unique_id;
+
+    fn temp_cli_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "openscreen_cli_test_{name}_{}",
+            next_unique_id("c")
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn s(items: &[&str]) -> Vec<String> {
+        items.iter().map(|x| (*x).to_string()).collect()
+    }
+
+    #[test]
+    fn cli_projects_create_list_validate_info_and_scene() {
+        let dir = temp_cli_dir("e2e");
+        let dir_str = dir.to_string_lossy().into_owned();
+
+        // Create a project via `projects create`
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = run_cli(
+            &s(&[
+                "projects",
+                "create",
+                "CLI Demo",
+                "--projects-dir",
+                &dir_str,
+                "--json",
+            ]),
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        assert_eq!(code, 0);
+        let created: AxcutDocument = serde_json::from_slice(&out).unwrap();
+        assert_eq!(created.project.title, "CLI Demo");
+
+        // List projects
+        out.clear();
+        let code = run_cli(
+            &s(&["projects", "list", "--projects-dir", &dir_str, "--json"]),
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        assert_eq!(code, 0);
+        let list: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(list.as_array().unwrap().len(), 1);
+
+        let proj_file = dir.join(format!("{}.openscreen", created.project.id));
+        let proj_str = proj_file.to_string_lossy().into_owned();
+
+        // Validate project file
+        out.clear();
+        let code = run_cli(&s(&["validate", &proj_str, "--json"]), &mut out, &mut err).unwrap();
+        assert_eq!(code, 0);
+        let val_json: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(val_json["valid"], true);
+
+        // Info command
+        out.clear();
+        let code = run_cli(&s(&["info", &proj_str, "--json"]), &mut out, &mut err).unwrap();
+        assert_eq!(code, 0);
+        let info_json: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(info_json["version"], 9);
+
+        // Scene command
+        let scene_out = dir.join("scene.json");
+        let scene_out_str = scene_out.to_string_lossy().into_owned();
+        out.clear();
+        let code = run_cli(
+            &s(&[
+                "scene",
+                &proj_str,
+                "--width",
+                "1280",
+                "--height",
+                "720",
+                "--fps",
+                "30",
+                "--out",
+                &scene_out_str,
+            ]),
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        assert_eq!(code, 0);
+        let scene_val: Value =
+            serde_json::from_str(&fs::read_to_string(&scene_out).unwrap()).unwrap();
+        assert_eq!(scene_val["output"]["width"], 1280);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cli_migrate_v2_and_info_missing_media_exit_code() {
+        let dir = temp_cli_dir("migrate");
+        let v2_path = dir.join("legacy.openscreen");
+        let v2_json = json!({
+            "version": 2,
+            "media": { "screenVideoPath": "/does/not/exist/screen.mp4" },
+            "editor": {
+                "aspectRatio": "16:9",
+                "zoomRegions": [{ "id": "z1", "startMs": 100, "endMs": 600, "depth": 2, "focus": { "cx": 0.5, "cy": 0.5 } }],
+                "trimRegions": []
+            }
+        });
+        fs::write(&v2_path, v2_json.to_string()).unwrap();
+
+        // `info` on legacy v2 with missing screen video exits with code 1.
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = run_cli(
+            &s(&["info", &v2_path.to_string_lossy(), "--json"]),
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        assert_eq!(code, 1);
+        let info: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(info["screenVideoExists"], false);
+        assert_eq!(info["zoomRegions"], 1);
+
+        // `migrate --v2` converts to v9 AxcutDocument
+        let out_v9 = dir.join("migrated.openscreen");
+        out.clear();
+        let code = run_cli(
+            &s(&[
+                "migrate",
+                &v2_path.to_string_lossy(),
+                "--v2",
+                "--id",
+                "migrated_1",
+                "--title",
+                "Migrated Recording",
+                "--out",
+                &out_v9.to_string_lossy(),
+            ]),
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        assert_eq!(code, 0);
+
+        let migrated_doc = parse_document_file(&fs::read_to_string(&out_v9).unwrap()).unwrap();
+        assert_eq!(migrated_doc.schema_version, 9);
+        assert_eq!(migrated_doc.project.id, "migrated_1");
+        assert_eq!(migrated_doc.zoom_ranges.len(), 1);
+
+        // Sanity check empty doc validation too
+        let empty = create_empty_document("e1", "Empty", "2026-01-01T00:00:00Z");
+        assert!(validate_document(&empty).is_ok());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cli_eval_and_migrate_keys_commands() {
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = run_cli(&s(&["eval", "--json"]), &mut out, &mut err).unwrap();
+        assert_eq!(code, 0);
+        let summary: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(summary["total"], 4);
+        assert_eq!(summary["failed"], 0);
+
+        let dir = temp_cli_dir("keys");
+        let handoff = dir.join("handoff.json");
+        fs::write(
+            &handoff,
+            r#"{"version":1,"llmCredentials":{"openai":{"kind":"api-key","apiKey":"sk-test-123"}}}"#,
+        )
+        .unwrap();
+        out.clear();
+        let code = run_cli(
+            &s(&[
+                "migrate-keys",
+                "--user-data",
+                &dir.to_string_lossy(),
+                "--handoff",
+                &handoff.to_string_lossy(),
+                "--dry-run",
+                "--json",
+            ]),
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        assert_eq!(code, 0);
+        let rep: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(rep["status"], "migrated");
+        assert_eq!(rep["migratedProviders"][0], "openai");
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

@@ -846,19 +846,14 @@ bool MFEncoder::initialize(
     // Leaving the GPU path on would make it prove something else: the DXGI
     // attempt would eat the injection and the run would land on the plain CPU
     // encoder, never reaching the software encoder the knob is aimed at.
-    // The DXGI path converts at the capture size; a scaled capture takes the
-    // CPU readback, behind the scale pass.
-    useDxgiInput_ = options.useDxgiInput && !options.injectDefaultSinkWriterFailureOnce && !scaled;
+    // Scaled captures now run directly on the DXGI D3D11 VideoProcessor (which
+    // scales + converts BGRA->NV12 BT.709 in one GPU pass in VRAM).
+    useDxgiInput_ = options.useDxgiInput && !options.injectDefaultSinkWriterFailureOnce;
+    dxgiInputIsNv12_ = useDxgiInput_ && options.dxgiInputIsNv12;
     videoEncoderSelection_ = kVideoEncoderSelectionDefault;
     videoEncoderRuntime_ = kVideoEncoderRuntimeUnknown;
 
     if (!succeeded(MFStartup(MF_VERSION), "MFStartup")) {
-        return false;
-    }
-
-    if (scaled && !initializeScaler()) {
-        std::cerr << "ERROR: Could not scale the " << sourceWidth_ << "x" << sourceHeight_
-                  << " capture to " << width_ << "x" << height_ << " for H.264" << std::endl;
         return false;
     }
 
@@ -867,7 +862,20 @@ bool MFEncoder::initialize(
                   << "using the CPU readback path." << std::endl;
         releaseDxgiPipeline();
         useDxgiInput_ = false;
+        dxgiInputIsNv12_ = false;
     }
+
+    auto ensureCpuScalerIfNeeded = [&]() {
+        if (!scaled || scaleOutputView_) {
+            return true;
+        }
+        if (!initializeScaler()) {
+            std::cerr << "ERROR: Could not scale the " << sourceWidth_ << "x" << sourceHeight_
+                      << " capture to " << width_ << "x" << height_ << " for H.264" << std::endl;
+            return false;
+        }
+        return true;
+    };
 
     Microsoft::WRL::ComPtr<IMFMediaType> outputType;
     if (!succeeded(MFCreateMediaType(&outputType), "MFCreateMediaType(output)")) {
@@ -948,7 +956,11 @@ bool MFEncoder::initialize(
                   << "using the CPU readback path." << std::endl;
         releaseDxgiPipeline();
         useDxgiInput_ = false;
+        dxgiInputIsNv12_ = false;
         configureVideoInputType(false);
+    }
+    if (!useDxgiInput_ && !ensureCpuScalerIfNeeded()) {
+        return false;
     }
 
     bool injectedDefaultSinkWriterFailure = false;
@@ -1077,6 +1089,12 @@ bool MFEncoder::initialize(
 
         videoEncoderSelection_ = selection;
         videoEncoderRuntime_ = detectVideoEncoderRuntime(sinkWriter_.Get(), videoStreamIndex_);
+        if (useDxgiInput_ && !forceSoftwareEncoder &&
+            std::strcmp(videoEncoderRuntime_, kVideoEncoderRuntimeSoftware) == 0) {
+            std::cerr << "WARNING: Media Foundation resolved a software H.264 MFT while DXGI "
+                      << "input was active; falling back to the CPU readback path." << std::endl;
+            return false;
+        }
         containerFormat_ = fragmented ? kContainerFormatFragmentedMp4 : kContainerFormatMp4;
         return true;
     };
@@ -1122,7 +1140,11 @@ bool MFEncoder::initialize(
             << std::endl;
         releaseDxgiPipeline();
         useDxgiInput_ = false;
+        dxgiInputIsNv12_ = false;
         configureVideoInputType(false);
+        if (!ensureCpuScalerIfNeeded()) {
+            return false;
+        }
         if (configureSinkWriterAttempt(false, kVideoEncoderSelectionDefault, false, true)) {
             return true;
         }
@@ -1461,15 +1483,20 @@ bool MFEncoder::scaleFrame(ID3D11Texture2D* texture) {
 }
 
 bool MFEncoder::initializeDxgiPipeline() {
-    return initializeDxgiEncodingDevice() &&
-        succeeded(
+    if (!initializeDxgiEncodingDevice() ||
+        !succeeded(
             MFCreateDXGIDeviceManager(&dxgiResetToken_, &dxgiDeviceManager_),
-            "MFCreateDXGIDeviceManager") &&
-        succeeded(
+            "MFCreateDXGIDeviceManager") ||
+        !succeeded(
             dxgiDeviceManager_->ResetDevice(device_.Get(), dxgiResetToken_),
-            "IMFDXGIDeviceManager::ResetDevice") &&
-        initializeVideoProcessor() &&
-        initializeBridgeTexture();
+            "IMFDXGIDeviceManager::ResetDevice")) {
+        return false;
+    }
+    const bool directNv12Copy = dxgiInputIsNv12_ && sourceWidth_ == width_ && sourceHeight_ == height_;
+    if (!directNv12Copy && !initializeVideoProcessor()) {
+        return false;
+    }
+    return initializeBridgeTexture();
 }
 
 // Built here rather than on the first frame, which is the whole point: this
@@ -1480,21 +1507,21 @@ bool MFEncoder::initializeDxgiPipeline() {
 // the CPU path instead of failing the recording on frame one, long after the
 // sink writer has been configured for NV12 and no fallback is possible.
 //
-// The descriptor comes from width_/height_ rather than from a captured frame,
-// which is exactly equivalent: captureDxgiSample rejects any texture whose
-// dimensions or format do not match those same values before it ever reaches
-// convertBgraTextureToNv12, so no frame that could disagree with this
-// descriptor can reach the bridge.
+// The descriptor comes from sourceWidth_/sourceHeight_ rather than from a
+// captured frame, which is exactly equivalent: captureDxgiSample rejects any
+// texture whose dimensions or format do not match before it ever reaches the
+// bridge, and VideoProcessor scales sourceWidth_xsourceHeight_ -> width_xheight_
+// directly into NV12 in one GPU pass.
 bool MFEncoder::initializeBridgeTexture() {
     D3D11_TEXTURE2D_DESC bridgeDesc{};
-    bridgeDesc.Width = static_cast<UINT>(width_);
-    bridgeDesc.Height = static_cast<UINT>(height_);
+    bridgeDesc.Width = static_cast<UINT>(sourceWidth_);
+    bridgeDesc.Height = static_cast<UINT>(sourceHeight_);
     bridgeDesc.MipLevels = 1;
     bridgeDesc.ArraySize = 1;
-    bridgeDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    bridgeDesc.Format = dxgiInputIsNv12_ ? DXGI_FORMAT_NV12 : DXGI_FORMAT_B8G8R8A8_UNORM;
     bridgeDesc.SampleDesc.Count = 1;
     bridgeDesc.SampleDesc.Quality = 0;
-    bridgeDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+    bridgeDesc.BindFlags = dxgiInputIsNv12_ ? 0 : (D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET);
     bridgeDesc.CPUAccessFlags = 0;
     bridgeDesc.Usage = D3D11_USAGE_DEFAULT;
     bridgeDesc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
@@ -1527,6 +1554,10 @@ bool MFEncoder::initializeBridgeTexture() {
         return false;
     }
 
+    if (!videoProcessor_) {
+        return true;
+    }
+
     // The bridge is the only input this processor ever reads, so its view is
     // built once here rather than per frame. Views describe a resource, they do
     // not read it, so this needs no keyed-mutex ownership.
@@ -1545,6 +1576,10 @@ bool MFEncoder::initializeBridgeTexture() {
 }
 
 void MFEncoder::releaseDxgiPipeline() {
+    lastDxgiTexture_.Reset();
+    lastDxgiSample_.Reset();
+    outputViewCache_.clear();
+    nv12UploadStagingTexture_.Reset();
     bridgeInputView_.Reset();
     encoderBridgeMutex_.Reset();
     encoderBridgeTexture_.Reset();
@@ -1618,8 +1653,8 @@ bool MFEncoder::initializeVideoProcessor() {
     D3D11_VIDEO_PROCESSOR_CONTENT_DESC contentDesc{};
     contentDesc.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
     contentDesc.InputFrameRate = {static_cast<UINT>(fps_), 1};
-    contentDesc.InputWidth = static_cast<UINT>(width_);
-    contentDesc.InputHeight = static_cast<UINT>(height_);
+    contentDesc.InputWidth = static_cast<UINT>(sourceWidth_);
+    contentDesc.InputHeight = static_cast<UINT>(sourceHeight_);
     contentDesc.OutputFrameRate = {static_cast<UINT>(fps_), 1};
     contentDesc.OutputWidth = static_cast<UINT>(width_);
     contentDesc.OutputHeight = static_cast<UINT>(height_);
@@ -1656,16 +1691,19 @@ bool MFEncoder::initializeVideoProcessor() {
     }
 
     // Processor state, not per-blt arguments. Nothing below changes for the
-    // life of the recording -- the capture size is fixed at initialize() --
-    // so setting it once keeps four driver round trips out of every frame.
-    const RECT frameRect{0, 0, width_, height_};
-    videoContext_->VideoProcessorSetOutputTargetRect(videoProcessor_.Get(), TRUE, &frameRect);
+    // life of the recording -- the capture and encode sizes are fixed at
+    // initialize() -- so setting it once keeps four driver round trips out of
+    // every frame and performs scaling + BGRA->NV12 BT.709 in one GPU pass.
+    const RECT sourceRect{0, 0, sourceWidth_, sourceHeight_};
+    const RECT targetRect{0, 0, width_, height_};
+    videoContext_->VideoProcessorSetOutputTargetRect(videoProcessor_.Get(), TRUE, &targetRect);
     videoContext_->VideoProcessorSetStreamFrameFormat(
         videoProcessor_.Get(),
         0,
         D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);
-    videoContext_->VideoProcessorSetStreamSourceRect(videoProcessor_.Get(), 0, TRUE, &frameRect);
-    videoContext_->VideoProcessorSetStreamDestRect(videoProcessor_.Get(), 0, TRUE, &frameRect);
+    videoContext_->VideoProcessorSetStreamSourceRect(videoProcessor_.Get(), 0, TRUE, &sourceRect);
+    videoContext_->VideoProcessorSetStreamDestRect(videoProcessor_.Get(), 0, TRUE, &targetRect);
+    videoContext_->VideoProcessorSetStreamAutoProcessingMode(videoProcessor_.Get(), 0, FALSE);
 
     // Screen pixels are full-range sRGB and H.264 in an MP4 is conventionally
     // studio-range BT.709. Say both out loud: the driver's default is BT.601
@@ -1673,8 +1711,13 @@ bool MFEncoder::initializeVideoProcessor() {
     // the recording comes back with visibly shifted colours. The matching tags
     // go on the media types in initialize().
     D3D11_VIDEO_PROCESSOR_COLOR_SPACE inputColorSpace{};
-    inputColorSpace.RGB_Range = 0;  // full range, 0-255
-    inputColorSpace.Nominal_Range = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_0_255;
+    if (dxgiInputIsNv12_) {
+        inputColorSpace.YCbCr_Matrix = 1;  // BT.709
+        inputColorSpace.Nominal_Range = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_16_235;
+    } else {
+        inputColorSpace.RGB_Range = 0;  // full range, 0-255
+        inputColorSpace.Nominal_Range = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_0_255;
+    }
     videoContext_->VideoProcessorSetStreamColorSpace(videoProcessor_.Get(), 0, &inputColorSpace);
 
     D3D11_VIDEO_PROCESSOR_COLOR_SPACE outputColorSpace{};
@@ -1752,6 +1795,7 @@ bool MFEncoder::initializeSampleAllocator(IMFMediaType* inputType) {
 
 MFEncoder::Nv12ConvertResult MFEncoder::convertBgraTextureToNv12(
     ID3D11Texture2D* texture,
+    UINT subresourceIndex,
     ID3D11Texture2D* outputTexture) {
     // Short on purpose. This runs on the video-writer thread while it holds
     // main.cpp's frame lock, and that lock is what issue #252 was about: any
@@ -1783,7 +1827,12 @@ MFEncoder::Nv12ConvertResult MFEncoder::convertBgraTextureToNv12(
         return Nv12ConvertResult::Failed;
     }
     encodeStage_ = "bridge-copy";
-    captureContext_->CopyResource(captureBridgeTexture_.Get(), texture);
+    if (subresourceIndex == 0) {
+        captureContext_->CopyResource(captureBridgeTexture_.Get(), texture);
+    } else {
+        captureContext_->CopySubresourceRegion(
+            captureBridgeTexture_.Get(), 0, 0, 0, 0, texture, subresourceIndex, nullptr);
+    }
     encodeStage_ = "bridge-release-capture";
     if (!succeeded(captureBridgeMutex_->ReleaseSync(1), "Release capture bridge")) {
         return Nv12ConvertResult::Failed;
@@ -1806,24 +1855,34 @@ MFEncoder::Nv12ConvertResult MFEncoder::convertBgraTextureToNv12(
         return succeeded(encoderBridgeMutex_->ReleaseSync(0), "Release encoder bridge");
     };
 
-    // Recreated per frame because the allocator hands out a different texture
-    // from its pool each time. The input view and every processor setting are
-    // hoisted out; this one call is what is genuinely per-frame.
-    D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC outputViewDesc{};
-    outputViewDesc.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
-    outputViewDesc.Texture2D.MipSlice = 0;
+    // Cache ID3D11VideoProcessorOutputView per pool texture pointer so the
+    // bounded allocator pool (<= 30 textures) does not recreate a view 60x/sec.
+    ID3D11VideoProcessorOutputView* outputView = nullptr;
+    auto cachedIt = outputViewCache_.find(outputTexture);
+    if (cachedIt != outputViewCache_.end()) {
+        outputView = cachedIt->second.Get();
+    } else {
+        if (outputViewCache_.size() >= 64) {
+            outputViewCache_.clear();
+        }
+        D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC outputViewDesc{};
+        outputViewDesc.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
+        outputViewDesc.Texture2D.MipSlice = 0;
 
-    Microsoft::WRL::ComPtr<ID3D11VideoProcessorOutputView> outputView;
-    encodeStage_ = "output-view";
-    if (!succeeded(
-            videoDevice_->CreateVideoProcessorOutputView(
-                outputTexture,
-                videoProcessorEnumerator_.Get(),
-                &outputViewDesc,
-                &outputView),
-            "CreateVideoProcessorOutputView")) {
-        releaseEncoderBridge();
-        return Nv12ConvertResult::Failed;
+        Microsoft::WRL::ComPtr<ID3D11VideoProcessorOutputView> createdView;
+        encodeStage_ = "output-view";
+        if (!succeeded(
+                videoDevice_->CreateVideoProcessorOutputView(
+                    outputTexture,
+                    videoProcessorEnumerator_.Get(),
+                    &outputViewDesc,
+                    &createdView),
+                "CreateVideoProcessorOutputView")) {
+            releaseEncoderBridge();
+            return Nv12ConvertResult::Failed;
+        }
+        outputView = createdView.Get();
+        outputViewCache_.emplace(outputTexture, std::move(createdView));
     }
 
     D3D11_VIDEO_PROCESSOR_STREAM stream{};
@@ -1838,7 +1897,7 @@ MFEncoder::Nv12ConvertResult MFEncoder::convertBgraTextureToNv12(
     const bool converted = succeeded(
         videoContext_->VideoProcessorBlt(
             videoProcessor_.Get(),
-            outputView.Get(),
+            outputView,
             0,
             1,
             &stream),
@@ -1848,10 +1907,96 @@ MFEncoder::Nv12ConvertResult MFEncoder::convertBgraTextureToNv12(
     return converted && released ? Nv12ConvertResult::Ok : Nv12ConvertResult::Failed;
 }
 
+MFEncoder::Nv12ConvertResult MFEncoder::copyNv12TextureAcrossBridge(
+    ID3D11Texture2D* texture,
+    UINT subresourceIndex,
+    ID3D11Texture2D* outputTexture) {
+    const DWORD acquireTimeoutMs = static_cast<DWORD>(std::max(50, 4000 / fps_));
+    const StageGuard stageGuard{encodeStage_};
+
+    encodeStage_ = "bridge-acquire-capture";
+    const HRESULT captureAcquireHr = captureBridgeMutex_->AcquireSync(0, acquireTimeoutMs);
+    if (captureAcquireHr == static_cast<HRESULT>(WAIT_TIMEOUT)) {
+        return Nv12ConvertResult::Contended;
+    }
+    if (!succeeded(captureAcquireHr, "Acquire capture bridge(NV12)")) {
+        return Nv12ConvertResult::Failed;
+    }
+    encodeStage_ = "bridge-copy";
+    if (subresourceIndex == 0) {
+        captureContext_->CopyResource(captureBridgeTexture_.Get(), texture);
+    } else {
+        captureContext_->CopySubresourceRegion(
+            captureBridgeTexture_.Get(), 0, 0, 0, 0, texture, subresourceIndex, nullptr);
+    }
+    encodeStage_ = "bridge-release-capture";
+    if (!succeeded(captureBridgeMutex_->ReleaseSync(1), "Release capture bridge(NV12)")) {
+        return Nv12ConvertResult::Failed;
+    }
+    encodeStage_ = "bridge-acquire-encoder";
+    const HRESULT encoderAcquireHr = encoderBridgeMutex_->AcquireSync(1, acquireTimeoutMs);
+    if (encoderAcquireHr == static_cast<HRESULT>(WAIT_TIMEOUT)) {
+        std::cerr << "ERROR: Acquire encoder bridge(NV12) timed out" << std::endl;
+        return Nv12ConvertResult::Failed;
+    }
+    if (!succeeded(encoderAcquireHr, "Acquire encoder bridge(NV12)")) {
+        return Nv12ConvertResult::Failed;
+    }
+    encodeStage_ = "bridge-copy-nv12";
+    context_->CopyResource(outputTexture, encoderBridgeTexture_.Get());
+    encodeStage_ = "bridge-release-encoder";
+    return succeeded(encoderBridgeMutex_->ReleaseSync(0), "Release encoder bridge(NV12)")
+        ? Nv12ConvertResult::Ok
+        : Nv12ConvertResult::Failed;
+}
+
+bool MFEncoder::uploadCpuNv12ToTexture(const Nv12FrameView& frame, ID3D11Texture2D* outputTexture) {
+    if (!frame.data || frame.width != width_ || frame.height != height_ || !outputTexture) {
+        return false;
+    }
+    if (!nv12UploadStagingTexture_) {
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = static_cast<UINT>(width_);
+        desc.Height = static_cast<UINT>(height_);
+        desc.MipLevels = 1;
+        desc.ArraySize = 1;
+        desc.Format = DXGI_FORMAT_NV12;
+        desc.SampleDesc.Count = 1;
+        desc.Usage = D3D11_USAGE_STAGING;
+        desc.BindFlags = 0;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        if (!succeeded(
+                device_->CreateTexture2D(&desc, nullptr, &nv12UploadStagingTexture_),
+                "CreateTexture2D(NV12 upload staging)")) {
+            return false;
+        }
+    }
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (!succeeded(
+            context_->Map(nv12UploadStagingTexture_.Get(), 0, D3D11_MAP_WRITE, 0, &mapped),
+            "Map(NV12 upload staging)")) {
+        return false;
+    }
+    auto* dst = static_cast<BYTE*>(mapped.pData);
+    const BYTE* srcY = frame.data;
+    const BYTE* srcUv = frame.data + static_cast<size_t>(width_) * height_;
+    for (int y = 0; y < height_; ++y) {
+        std::memcpy(dst + static_cast<size_t>(y) * mapped.RowPitch, srcY + static_cast<size_t>(y) * width_, width_);
+    }
+    BYTE* dstUv = dst + static_cast<size_t>(height_) * mapped.RowPitch;
+    for (int y = 0; y < height_ / 2; ++y) {
+        std::memcpy(dstUv + static_cast<size_t>(y) * mapped.RowPitch, srcUv + static_cast<size_t>(y) * width_, width_);
+    }
+    context_->Unmap(nv12UploadStagingTexture_.Get(), 0);
+    context_->CopyResource(outputTexture, nv12UploadStagingTexture_.Get());
+    return true;
+}
+
 bool MFEncoder::captureDxgiSample(
     ID3D11Texture2D* texture,
     int64_t timestampHns,
-    Microsoft::WRL::ComPtr<IMFSample>& outSample) {
+    Microsoft::WRL::ComPtr<IMFSample>& outSample,
+    UINT subresourceIndex) {
     outSample.Reset();
     if (!texture) {
         return false;
@@ -1859,10 +2004,15 @@ bool MFEncoder::captureDxgiSample(
 
     D3D11_TEXTURE2D_DESC desc{};
     texture->GetDesc(&desc);
-    if (desc.Width != static_cast<UINT>(width_) ||
-        desc.Height != static_cast<UINT>(height_) ||
-        desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM) {
-        std::cerr << "ERROR: Unexpected WGC DXGI texture format or dimensions" << std::endl;
+    const DXGI_FORMAT expectedFormat =
+        dxgiInputIsNv12_ ? DXGI_FORMAT_NV12 : DXGI_FORMAT_B8G8R8A8_UNORM;
+    if (desc.Width != static_cast<UINT>(sourceWidth_) ||
+        desc.Height != static_cast<UINT>(sourceHeight_) ||
+        desc.Format != expectedFormat) {
+        std::cerr << "ERROR: Unexpected WGC DXGI texture format or dimensions (got "
+                  << desc.Width << "x" << desc.Height << " fmt=" << desc.Format
+                  << ", expected " << sourceWidth_ << "x" << sourceHeight_
+                  << " fmt=" << expectedFormat << ")" << std::endl;
         return false;
     }
     // Declared after the two early returns above, which run before any stage is
@@ -1871,7 +2021,17 @@ bool MFEncoder::captureDxgiSample(
 
     Microsoft::WRL::ComPtr<IMFSample> sample;
     encodeStage_ = "allocate-sample";
-    if (!succeeded(videoSampleAllocator_->AllocateSample(&sample), "Allocate DXGI video sample")) {
+    HRESULT allocHr = videoSampleAllocator_->AllocateSample(&sample);
+    for (int attempt = 0; allocHr == MF_E_SAMPLEALLOCATOR_EMPTY && attempt < 25; ++attempt) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        allocHr = videoSampleAllocator_->AllocateSample(&sample);
+    }
+    if (allocHr == MF_E_SAMPLEALLOCATOR_EMPTY) {
+        // Pool temporarily saturated by async hardware MFT backpressure; drop
+        // this single frame rather than failing the whole recording.
+        return true;
+    }
+    if (!succeeded(allocHr, "Allocate DXGI video sample")) {
         return false;
     }
 
@@ -1892,7 +2052,11 @@ bool MFEncoder::captureDxgiSample(
             "IMFDXGIBuffer::GetResource")) {
         return false;
     }
-    switch (convertBgraTextureToNv12(texture, nv12Texture.Get())) {
+    const Nv12ConvertResult convertResult =
+        (dxgiInputIsNv12_ && !videoProcessor_)
+            ? copyNv12TextureAcrossBridge(texture, subresourceIndex, nv12Texture.Get())
+            : convertBgraTextureToNv12(texture, subresourceIndex, nv12Texture.Get());
+    switch (convertResult) {
         case Nv12ConvertResult::Ok:
             break;
         case Nv12ConvertResult::Contended:
@@ -1921,6 +2085,76 @@ bool MFEncoder::captureDxgiSample(
 
     sample->SetSampleTime(sampleTime);
     sample->SetSampleDuration(sampleDuration);
+    lastDxgiSample_ = sample;
+    lastDxgiTexture_ = nv12Texture;
+    outSample = sample;
+    return true;
+}
+
+bool MFEncoder::captureDxgiCpuNv12Sample(
+    const Nv12FrameView& frame,
+    int64_t timestampHns,
+    Microsoft::WRL::ComPtr<IMFSample>& outSample) {
+    outSample.Reset();
+    if (!useDxgiInput_ || !frame.data || frame.width != width_ || frame.height != height_) {
+        return false;
+    }
+    const StageGuard stageGuard{encodeStage_};
+
+    Microsoft::WRL::ComPtr<IMFSample> sample;
+    encodeStage_ = "allocate-sample";
+    HRESULT allocHr = videoSampleAllocator_->AllocateSample(&sample);
+    for (int attempt = 0; allocHr == MF_E_SAMPLEALLOCATOR_EMPTY && attempt < 25; ++attempt) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        allocHr = videoSampleAllocator_->AllocateSample(&sample);
+    }
+    if (allocHr == MF_E_SAMPLEALLOCATOR_EMPTY) {
+        return true;
+    }
+    if (!succeeded(allocHr, "Allocate DXGI webcam sample")) {
+        return false;
+    }
+
+    Microsoft::WRL::ComPtr<IMFMediaBuffer> buffer;
+    if (!succeeded(sample->GetBufferByIndex(0, &buffer), "Get DXGI webcam buffer")) {
+        return false;
+    }
+
+    Microsoft::WRL::ComPtr<IMFDXGIBuffer> dxgiBuffer;
+    if (!succeeded(buffer.As(&dxgiBuffer), "Query IMFDXGIBuffer(webcam)")) {
+        return false;
+    }
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> nv12Texture;
+    if (!succeeded(
+            dxgiBuffer->GetResource(
+                __uuidof(ID3D11Texture2D),
+                reinterpret_cast<void**>(nv12Texture.GetAddressOf())),
+            "IMFDXGIBuffer::GetResource(webcam)")) {
+        return false;
+    }
+
+    encodeStage_ = "upload-cpu-nv12";
+    if (!uploadCpuNv12ToTexture(frame, nv12Texture.Get())) {
+        return false;
+    }
+
+    const int64_t sampleDuration = 10'000'000LL / fps_;
+    const int64_t sampleTime = nextSampleTime(timestampHns, sampleDuration);
+
+    DWORD maximumLength = 0;
+    if (!succeeded(buffer->GetMaxLength(&maximumLength), "IMFMediaBuffer::GetMaxLength(DXGI webcam)")) {
+        return false;
+    }
+    if (!succeeded(
+            buffer->SetCurrentLength(maximumLength),
+            "IMFMediaBuffer::SetCurrentLength(DXGI webcam)")) {
+        return false;
+    }
+
+    sample->SetSampleTime(sampleTime);
+    sample->SetSampleDuration(sampleDuration);
+    lastDxgiSample_ = sample;
+    lastDxgiTexture_ = nv12Texture;
     outSample = sample;
     return true;
 }
@@ -1976,6 +2210,64 @@ bool MFEncoder::captureVideoSample(
 
 bool MFEncoder::repeatLastVideoSample(int64_t timestampHns, Microsoft::WRL::ComPtr<IMFSample>& outSample) {
     outSample.Reset();
+    if (useDxgiInput_) {
+        if (!lastDxgiSample_ || !lastDxgiTexture_) {
+            return false;
+        }
+        const StageGuard stageGuard{encodeStage_};
+        Microsoft::WRL::ComPtr<IMFSample> sample;
+        encodeStage_ = "allocate-sample";
+        HRESULT allocHr = videoSampleAllocator_->AllocateSample(&sample);
+        for (int attempt = 0; allocHr == MF_E_SAMPLEALLOCATOR_EMPTY && attempt < 25; ++attempt) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            allocHr = videoSampleAllocator_->AllocateSample(&sample);
+        }
+        if (allocHr == MF_E_SAMPLEALLOCATOR_EMPTY) {
+            return true;
+        }
+        if (!succeeded(allocHr, "Allocate DXGI repeat sample")) {
+            return false;
+        }
+        Microsoft::WRL::ComPtr<IMFMediaBuffer> buffer;
+        if (!succeeded(sample->GetBufferByIndex(0, &buffer), "Get DXGI repeat buffer")) {
+            return false;
+        }
+        Microsoft::WRL::ComPtr<IMFDXGIBuffer> dxgiBuffer;
+        if (!succeeded(buffer.As(&dxgiBuffer), "Query IMFDXGIBuffer(repeat)")) {
+            return false;
+        }
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> dstNv12Texture;
+        if (!succeeded(
+                dxgiBuffer->GetResource(
+                    __uuidof(ID3D11Texture2D),
+                    reinterpret_cast<void**>(dstNv12Texture.GetAddressOf())),
+                "IMFDXGIBuffer::GetResource(repeat)")) {
+            return false;
+        }
+        // Pure same-device VRAM copy of the already-converted NV12 frame:
+        // zero KeyedMutex handshake, zero VideoProcessorBlt, zero CPU copy,
+        // and each submitted sample stays cleanly allocator-owned without
+        // pinning source samples inside downstream MFT/fMP4 buffers.
+        encodeStage_ = "dxgi-repeat-copy";
+        context_->CopyResource(dstNv12Texture.Get(), lastDxgiTexture_.Get());
+
+        const int64_t sampleDuration = 10'000'000LL / fps_;
+        const int64_t sampleTime = nextSampleTime(timestampHns, sampleDuration);
+
+        DWORD maximumLength = 0;
+        if (!succeeded(buffer->GetMaxLength(&maximumLength), "IMFMediaBuffer::GetMaxLength(repeat)")) {
+            return false;
+        }
+        if (!succeeded(
+                buffer->SetCurrentLength(maximumLength),
+                "IMFMediaBuffer::SetCurrentLength(repeat)")) {
+            return false;
+        }
+        sample->SetSampleTime(sampleTime);
+        sample->SetSampleDuration(sampleDuration);
+        outSample = sample;
+        return true;
+    }
     if (!lastVideoBuffer_) {
         return false;
     }
@@ -2039,6 +2331,7 @@ bool MFEncoder::captureNv12Sample(
     sample->SetSampleTime(sampleTime);
     sample->SetSampleDuration(sampleDuration);
 
+    lastVideoBuffer_ = buffer;
     outSample = sample;
     return true;
 }
@@ -2080,6 +2373,7 @@ bool MFEncoder::captureBgraSample(
     sample->SetSampleTime(sampleTime);
     sample->SetSampleDuration(sampleDuration);
 
+    lastVideoBuffer_ = buffer;
     outSample = sample;
     return true;
 }
@@ -2273,6 +2567,7 @@ bool MFEncoder::finalize() {
         }
     }
     pendingVideoSample_.Reset();
+    lastVideoBuffer_.Reset();
     releaseSinkWriter();
     stagingTexture_.Reset();
     scaleOutputView_.Reset();

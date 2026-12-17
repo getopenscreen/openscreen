@@ -550,6 +550,182 @@ void checkScaledCapture(ID3D11Device* device, ID3D11DeviceContext* context) {
     DeleteFileA(path.c_str());
 }
 
+// Verifies DXGI zero-copy GPU path with cached ID3D11VideoProcessorOutputView
+// and zero-copy DXGI static-frame repeat across >60 frames (exceeding the 30-slot
+// sample allocator pool to guarantee pool recycling works cleanly).
+void checkDxgiZeroCopyAndRepeat(ID3D11Device* device, ID3D11DeviceContext* context) {
+    std::vector<BYTE> bgra(static_cast<size_t>(kWidth) * kHeight * 4);
+    for (int y = 0; y < kHeight; y += 1) {
+        for (int x = 0; x < kWidth; x += 1) {
+            BYTE* pixel = &bgra[(static_cast<size_t>(y) * kWidth + x) * 4];
+            const int band = x * 3 / kWidth;
+            pixel[0] = band == 2 ? 255 : 0;
+            pixel[1] = band == 1 ? 255 : 0;
+            pixel[2] = band == 0 ? 255 : 0;
+            pixel[3] = 255;
+        }
+    }
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = kWidth;
+    desc.Height = kHeight;
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    D3D11_SUBRESOURCE_DATA initial{bgra.data(), static_cast<UINT>(kWidth * 4), 0};
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+    if (FAILED(device->CreateTexture2D(&desc, &initial, &texture))) {
+        expect("dxgi-repeat-setup", false, "CreateTexture2D");
+        return;
+    }
+
+    char tempDir[MAX_PATH]{};
+    GetTempPathA(MAX_PATH, tempDir);
+    const std::string path = std::string(tempDir) + "openscreen-mf-encoder-dxgi-repeat.mp4";
+    DeleteFileA(path.c_str());
+
+    constexpr int totalFrames = 90;
+    bool usedDxgi = false;
+    {
+        MFEncoder encoder;
+        MFEncoderOptions options;
+        options.useDxgiInput = true;
+        if (!encoder.initialize(widen(path), kWidth, kHeight, 60, 4'000'000, device, context, nullptr, options)) {
+            expect("dxgi-repeat-initialize", false, "initialize failed");
+            return;
+        }
+        usedDxgi = encoder.usesDxgiInput();
+        std::cout << "DXGI_RAW runtime=" << encoder.videoEncoderRuntime()
+                  << " usesDxgi=" << (usedDxgi ? "true" : "false") << "\n";
+        if (!usedDxgi) {
+            skip("dxgi-zero-copy-repeat", "host has no DXGI hardware H.264 encoder");
+            encoder.finalize();
+            DeleteFileA(path.c_str());
+            return;
+        }
+        Microsoft::WRL::ComPtr<IMFSample> sample;
+        bool wrote = !encoder.repeatLastVideoSample(0, sample);
+        for (int i = 0; i < totalFrames && wrote; i += 1) {
+            const int64_t ts = static_cast<int64_t>(i) * 166'667;
+            // Alternate new GPU conversions (to exercise outputViewCache_ past 30 pool slots)
+            // and static repeats (to exercise DXGI repeatLastVideoSample pin lifecycle).
+            if (i == 0 || (i % 2 == 0)) {
+                wrote = encoder.captureDxgiSample(texture.Get(), ts, sample) &&
+                    sample != nullptr && encoder.submitVideoSample(sample.Get());
+            } else {
+                wrote = encoder.repeatLastVideoSample(ts, sample) &&
+                    sample != nullptr && encoder.submitVideoSample(sample.Get());
+            }
+        }
+        expect("dxgi-repeat-writes", wrote && encoder.finalize(), "write or finalize failed");
+    }
+
+    const std::string frames = run(
+        "ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames "
+        "-of default=nw=1:nk=1 \"" + path + "\"");
+    expect("dxgi-repeat-frame-count", std::atoi(frames.c_str()) == totalFrames, frames);
+    const std::string yuv = run(
+        "ffmpeg -v error -sseof -0.2 -i \"" + path + "\" -frames:v 1 -f rawvideo -pix_fmt yuv420p -");
+    const size_t lumaSize = static_cast<size_t>(kWidth) * kHeight;
+    if (yuv.size() >= lumaSize * 3 / 2) {
+        for (int band = 0; band < 3; band += 1) {
+            const int x = kWidth * (2 * band + 1) / 6;
+            const int y = kHeight / 2;
+            const int luma = static_cast<unsigned char>(yuv[static_cast<size_t>(y) * kWidth + x]);
+            const size_t chroma = static_cast<size_t>(y / 2) * (kWidth / 2) + x / 2;
+            const int cb = static_cast<unsigned char>(yuv[lumaSize + chroma]);
+            const int cr = static_cast<unsigned char>(yuv[lumaSize + lumaSize / 4 + chroma]);
+            const Expected& want = kBands[band];
+            char detail[128]{};
+            sprintf_s(detail, "%s Y=%d Cb=%d Cr=%d wants %d/%d/%d", want.name, luma, cb, cr, want.y, want.cb, want.cr);
+            expect(
+                std::string("dxgi-bt709-") + want.name,
+                std::abs(luma - want.y) <= 4 && std::abs(cb - want.cb) <= 4 && std::abs(cr - want.cr) <= 4,
+                detail);
+        }
+    } else {
+        expect("dxgi-repeat-yuv-readback", false, "short yuv");
+    }
+    DeleteFileA(path.c_str());
+}
+
+// Verifies scaled DXGI zero-copy (5120x2160 -> 4096x1728 in one D3D11 VideoProcessor pass).
+void checkDxgiScaledCapture(ID3D11Device* device, ID3D11DeviceContext* context) {
+    constexpr int sourceWidth = 5120;
+    constexpr int sourceHeight = 2160;
+    const FrameSize size = fitH264FrameSize(sourceWidth, sourceHeight, 60);
+    std::vector<BYTE> bgra(static_cast<size_t>(sourceWidth) * sourceHeight * 4);
+    for (int y = 0; y < sourceHeight; y += 1) {
+        for (int x = 0; x < sourceWidth; x += 1) {
+            BYTE* pixel = &bgra[(static_cast<size_t>(y) * sourceWidth + x) * 4];
+            const int band = x * 3 / sourceWidth;
+            pixel[0] = band == 2 ? 255 : 0;
+            pixel[1] = band == 1 ? 255 : 0;
+            pixel[2] = band == 0 ? 255 : 0;
+            pixel[3] = 255;
+        }
+    }
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = sourceWidth;
+    desc.Height = sourceHeight;
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    D3D11_SUBRESOURCE_DATA initial{bgra.data(), static_cast<UINT>(sourceWidth * 4), 0};
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+    if (FAILED(device->CreateTexture2D(&desc, &initial, &texture))) {
+        expect("dxgi-scaled-setup", false, "CreateTexture2D");
+        return;
+    }
+
+    char tempDir[MAX_PATH]{};
+    GetTempPathA(MAX_PATH, tempDir);
+    const std::string path = std::string(tempDir) + "openscreen-mf-encoder-dxgi-scaled.mp4";
+    DeleteFileA(path.c_str());
+    {
+        MFEncoder encoder;
+        MFEncoderOptions options;
+        options.useDxgiInput = true;
+        options.sourceWidth = sourceWidth;
+        options.sourceHeight = sourceHeight;
+        if (!encoder.initialize(
+                widen(path), size.width, size.height, 60, 28'000'000, device, context, nullptr, options)) {
+            expect("dxgi-scaled-initialize", false, "initialize failed");
+            return;
+        }
+        if (!encoder.usesDxgiInput()) {
+            skip("dxgi-scaled", "host fell back to CPU for scaled DXGI");
+            encoder.finalize();
+            DeleteFileA(path.c_str());
+            return;
+        }
+        bool wrote = true;
+        double captureMs = 0.0;
+        for (int i = 0; i < kFrames && wrote; i += 1) {
+            Microsoft::WRL::ComPtr<IMFSample> sample;
+            const auto start = std::chrono::steady_clock::now();
+            wrote = encoder.captureDxgiSample(texture.Get(), static_cast<int64_t>(i) * 166'667, sample) &&
+                sample != nullptr;
+            captureMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+            wrote = wrote && encoder.submitVideoSample(sample.Get());
+        }
+        std::cout << "DXGI_SCALED_RAW runtime=" << encoder.videoEncoderRuntime() << " gpu-scale+csc "
+                  << captureMs / kFrames << " ms per frame" << std::endl;
+        expect("dxgi-scaled-writes", wrote && encoder.finalize(), "write or finalize failed");
+    }
+
+    const std::string probe =
+        run("ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of default=nw=1 \"" + path + "\"");
+    expect(
+        "dxgi-scaled-file-size",
+        field(probe, "width") == std::to_string(size.width) && field(probe, "height") == std::to_string(size.height),
+        probe);
+    DeleteFileA(path.c_str());
+}
+
 } // namespace
 
 // A key frame at least every second, whatever the encoder's own default GOP:
@@ -563,7 +739,7 @@ void checkKeyFrameInterval(ID3D11Device* device, ID3D11DeviceContext* context, b
     DeleteFileA(path.c_str());
 
     constexpr int kFps = 30;
-    constexpr int kFrames = kFps * 4;
+    constexpr int kGopFrames = kFps * 4;
     {
         std::vector<BYTE> bgra(static_cast<size_t>(kWidth) * kHeight * 4, 0);
         const BgraFrameView frame{bgra.data(), kWidth, kHeight};
@@ -575,7 +751,7 @@ void checkKeyFrameInterval(ID3D11Device* device, ID3D11DeviceContext* context, b
             return;
         }
         bool wrote = true;
-        for (int i = 0; i < kFrames && wrote; i += 1) {
+        for (int i = 0; i < kGopFrames && wrote; i += 1) {
             // A moving picture, so no encoder can treat the take as one still.
             std::fill(bgra.begin(), bgra.end(), static_cast<BYTE>((i * 7) % 256));
             Microsoft::WRL::ComPtr<IMFSample> sample;
@@ -602,7 +778,7 @@ void checkKeyFrameInterval(ID3D11Device* device, ID3D11DeviceContext* context, b
     }
     std::cout << "GOP " << label << " frames=" << frames << " longest run without a key frame=" << longestRun
               << "\n";
-    expect("key-frame-interval-" + label, frames == kFrames && longestRun <= kFps,
+    expect("key-frame-interval-" + label, frames == kGopFrames && longestRun <= kFps,
         std::to_string(longestRun) + " frames between key frames");
     DeleteFileA(path.c_str());
 }
@@ -635,6 +811,8 @@ int main() {
     timeFullHd(device.Get(), context.Get());
     checkRepeatedFrames(device.Get(), context.Get());
     checkScaledCapture(device.Get(), context.Get());
+    checkDxgiZeroCopyAndRepeat(device.Get(), context.Get());
+    checkDxgiScaledCapture(device.Get(), context.Get());
     checkSampleTimesKept(device.Get(), context.Get(), true);
     checkSampleTimesKept(device.Get(), context.Get(), false);
     checkKeyFrameInterval(device.Get(), context.Get(), true);

@@ -1,0 +1,670 @@
+//! Real-time Linux audio playback (PipeWire / PulseAudio) driven by
+//! `openscreen_core::audio_live`.
+//!
+//! Uses dynamic `dlopen("libpulse-simple.so.0")` (PipeWire provides full PulseAudio ABI via
+//! `pipewire-pulse`) or `pw-play`/`pacat` subprocess streaming so compilation requires zero
+//! extra C `-dev` headers beyond GTK4/Libadwaita.
+
+use std::ffi::{c_char, c_int, c_void, CString};
+use std::io::{Read, Write};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use anyhow::{bail, Result};
+use openscreen_app::settings_store::resolve_ffmpeg_executable;
+use openscreen_core::audio_live::{
+    heard_ceiling_in_kept_span, mix_pcm_buffers, next_kept_raw_start_for_doc, resolve_audio_mix,
+    AtomicPlaybackClock, AudioMixerPlan, MasterAvClock,
+};
+use openscreen_core::document::AxcutDocument;
+
+pub const SAMPLE_RATE_HZ: u32 = 48_000;
+pub const CHANNELS: u8 = 2;
+
+pub trait AudioSink: Send {
+    fn backend_name(&self) -> &'static str;
+    fn write_interleaved_f32(&mut self, samples: &[f32]) -> Result<()>;
+    fn flush(&mut self) -> Result<()>;
+}
+
+/// Deterministic headless sink for unit & contract tests.
+#[derive(Debug, Default)]
+pub struct CaptureRingSink {
+    pub written_samples: Vec<f32>,
+    pub flushes: usize,
+}
+
+impl AudioSink for CaptureRingSink {
+    fn backend_name(&self) -> &'static str {
+        "capture-ring"
+    }
+
+    fn write_interleaved_f32(&mut self, samples: &[f32]) -> Result<()> {
+        self.written_samples.extend_from_slice(samples);
+        Ok(())
+    }
+
+    fn flush(&mut self) -> Result<()> {
+        self.flushes += 1;
+        Ok(())
+    }
+}
+
+#[repr(C)]
+struct PaSampleSpec {
+    format: c_int,
+    rate: u32,
+    channels: u8,
+}
+
+const PA_STREAM_PLAYBACK: c_int = 1;
+const PA_SAMPLE_FLOAT32LE: c_int = 5;
+
+type PaSimpleNewFn = unsafe extern "C" fn(
+    server: *const c_char,
+    name: *const c_char,
+    dir: c_int,
+    dev: *const c_char,
+    stream_name: *const c_char,
+    ss: *const PaSampleSpec,
+    map: *const c_void,
+    attr: *const c_void,
+    error: *mut c_int,
+) -> *mut c_void;
+
+type PaSimpleWriteFn =
+    unsafe extern "C" fn(s: *mut c_void, data: *const c_void, bytes: usize, error: *mut c_int) -> c_int;
+type PaSimpleDrainFn = unsafe extern "C" fn(s: *mut c_void, error: *mut c_int) -> c_int;
+type PaSimpleFreeFn = unsafe extern "C" fn(s: *mut c_void);
+
+/// Real-time PulseAudio/PipeWire-Pulse stream loaded dynamically via `dlopen`.
+pub struct DynamicPulseSink {
+    lib_handle: *mut c_void,
+    stream: *mut c_void,
+    write_fn: PaSimpleWriteFn,
+    drain_fn: PaSimpleDrainFn,
+    free_fn: PaSimpleFreeFn,
+}
+
+// SAFETY: `pa_simple` stream is owned exclusively by this sink behind `&mut self`.
+unsafe impl Send for DynamicPulseSink {}
+
+impl DynamicPulseSink {
+    pub fn try_open(app_name: &str, stream_name: &str) -> Result<Self> {
+        let soname = CString::new("libpulse-simple.so.0")?;
+        // SAFETY: standard POSIX `dlopen` of versioned shared library if installed.
+        let lib_handle = unsafe { libc::dlopen(soname.as_ptr(), libc::RTLD_LAZY) };
+        if lib_handle.is_null() {
+            bail!("libpulse-simple.so.0 not present");
+        }
+
+        unsafe {
+            let sym_new = CString::new("pa_simple_new")?;
+            let sym_write = CString::new("pa_simple_write")?;
+            let sym_drain = CString::new("pa_simple_drain")?;
+            let sym_free = CString::new("pa_simple_free")?;
+
+            let p_new = libc::dlsym(lib_handle, sym_new.as_ptr());
+            let p_write = libc::dlsym(lib_handle, sym_write.as_ptr());
+            let p_drain = libc::dlsym(lib_handle, sym_drain.as_ptr());
+            let p_free = libc::dlsym(lib_handle, sym_free.as_ptr());
+
+            if p_new.is_null() || p_write.is_null() || p_drain.is_null() || p_free.is_null() {
+                libc::dlclose(lib_handle);
+                bail!("missing symbols in libpulse-simple.so.0");
+            }
+
+            let new_fn: PaSimpleNewFn = std::mem::transmute(p_new);
+            let write_fn: PaSimpleWriteFn = std::mem::transmute(p_write);
+            let drain_fn: PaSimpleDrainFn = std::mem::transmute(p_drain);
+            let free_fn: PaSimpleFreeFn = std::mem::transmute(p_free);
+
+            let c_app = CString::new(app_name)?;
+            let c_stream = CString::new(stream_name)?;
+            let spec = PaSampleSpec {
+                format: PA_SAMPLE_FLOAT32LE,
+                rate: SAMPLE_RATE_HZ,
+                channels: CHANNELS,
+            };
+            let mut err: c_int = 0;
+            let stream = new_fn(
+                ptr::null(),
+                c_app.as_ptr(),
+                PA_STREAM_PLAYBACK,
+                ptr::null(),
+                c_stream.as_ptr(),
+                &spec,
+                ptr::null(),
+                ptr::null(),
+                &mut err,
+            );
+            if stream.is_null() {
+                libc::dlclose(lib_handle);
+                bail!("pa_simple_new failed with error code {err}");
+            }
+
+            Ok(Self {
+                lib_handle,
+                stream,
+                write_fn,
+                drain_fn,
+                free_fn,
+            })
+        }
+    }
+}
+
+impl AudioSink for DynamicPulseSink {
+    fn backend_name(&self) -> &'static str {
+        "pipewire-pulse-simple"
+    }
+
+    fn write_interleaved_f32(&mut self, samples: &[f32]) -> Result<()> {
+        if samples.is_empty() {
+            return Ok(());
+        }
+        let mut err: c_int = 0;
+        let bytes = std::mem::size_of_val(samples);
+        // SAFETY: `samples` byte length is exact for `f32` slice.
+        let rc = unsafe {
+            (self.write_fn)(
+                self.stream,
+                samples.as_ptr() as *const c_void,
+                bytes,
+                &mut err,
+            )
+        };
+        if rc < 0 {
+            bail!("pa_simple_write failed with error {err}");
+        }
+        Ok(())
+    }
+
+    fn flush(&mut self) -> Result<()> {
+        let mut err: c_int = 0;
+        let rc = unsafe { (self.drain_fn)(self.stream, &mut err) };
+        if rc < 0 {
+            bail!("pa_simple_drain failed with error {err}");
+        }
+        Ok(())
+    }
+}
+
+impl Drop for DynamicPulseSink {
+    fn drop(&mut self) {
+        unsafe {
+            (self.free_fn)(self.stream);
+            libc::dlclose(self.lib_handle);
+        }
+    }
+}
+
+/// PipeWire `pw-play` / PulseAudio `pacat` CLI fallback when `libpulse-simple.so.0` is absent.
+pub struct SubprocessAudioSink {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    name: &'static str,
+}
+
+impl SubprocessAudioSink {
+    pub fn try_open() -> Result<Self> {
+        if let Ok(mut child) = Command::new("pw-play")
+            .args([
+                "--rate",
+                "48000",
+                "--channels",
+                "2",
+                "--format",
+                "f32",
+                "-",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            let stdin = child.stdin.take();
+            return Ok(Self {
+                child,
+                stdin,
+                name: "pw-play",
+            });
+        }
+        if let Ok(mut child) = Command::new("pacat")
+            .args(["--rate=48000", "--channels=2", "--format=float32le"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            let stdin = child.stdin.take();
+            return Ok(Self {
+                child,
+                stdin,
+                name: "pacat",
+            });
+        }
+        bail!("neither pw-play nor pacat available")
+    }
+}
+
+impl AudioSink for SubprocessAudioSink {
+    fn backend_name(&self) -> &'static str {
+        self.name
+    }
+
+    fn write_interleaved_f32(&mut self, samples: &[f32]) -> Result<()> {
+        let Some(stdin) = self.stdin.as_mut() else {
+            bail!("audio subprocess stdin closed");
+        };
+        let mut bytes = Vec::with_capacity(samples.len() * 4);
+        for &s in samples {
+            bytes.extend_from_slice(&s.to_le_bytes());
+        }
+        stdin.write_all(&bytes)?;
+        Ok(())
+    }
+
+    fn flush(&mut self) -> Result<()> {
+        if let Some(stdin) = self.stdin.as_mut() {
+            stdin.flush()?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for SubprocessAudioSink {
+    fn drop(&mut self) {
+        self.stdin.take();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Open the best available real-time Linux audio sink, falling back to `CaptureRingSink` when
+/// running headless without an active PipeWire/PulseAudio daemon.
+pub fn open_best_audio_sink() -> Box<dyn AudioSink> {
+    if let Ok(pulse) = DynamicPulseSink::try_open("OpenScreen", "Preview Playback") {
+        return Box::new(pulse);
+    }
+    if let Ok(sub) = SubprocessAudioSink::try_open() {
+        return Box::new(sub);
+    }
+    Box::new(CaptureRingSink::default())
+}
+
+/// Real-time audio engine binding `openscreen_core::audio_live::MasterAvClock` to a Linux
+/// `AudioSink`.
+pub struct LiveAudioEngine {
+    pub clock: MasterAvClock,
+    pub sink: Box<dyn AudioSink>,
+    pub last_plan: Option<AudioMixerPlan>,
+}
+
+impl LiveAudioEngine {
+    pub fn new(sink: Box<dyn AudioSink>) -> Self {
+        Self {
+            clock: MasterAvClock::default(),
+            sink,
+            last_plan: None,
+        }
+    }
+
+    pub fn tick_and_mix(
+        &mut self,
+        doc: &AxcutDocument,
+        dt_sec: f64,
+        primary_pcm: &[f32],
+        track_pcms: &[(&str, &[f32])],
+    ) -> Result<AudioMixerPlan> {
+        let plan = self.clock.advance(dt_sec, doc);
+        let frame_samples = ((dt_sec.max(0.001) * SAMPLE_RATE_HZ as f64).round() as usize)
+            * CHANNELS as usize;
+        let out_len = frame_samples.max(primary_pcm.len());
+
+        let mut mix_inputs: Vec<(&[f32], f32)> = Vec::new();
+        if !plan.primary_muted && plan.primary_gain > 0.0 {
+            mix_inputs.push((primary_pcm, plan.primary_gain));
+        }
+        for active in &plan.tracks {
+            if active.muted || active.gain <= 0.0 {
+                continue;
+            }
+            if let Some(&(_, pcm)) = track_pcms.iter().find(|&&(id, _)| id == active.track_id) {
+                mix_inputs.push((pcm, active.gain));
+            }
+        }
+        let mixed = mix_pcm_buffers(&mix_inputs, out_len);
+        self.sink.write_interleaved_f32(&mixed)?;
+        self.last_plan = Some(plan.clone());
+        Ok(plan)
+    }
+
+    pub fn preview_plan(&self, doc: &AxcutDocument) -> AudioMixerPlan {
+        resolve_audio_mix(doc, self.clock.timeline_sec, self.clock.mute_recording)
+    }
+}
+
+/// Background audio render thread that owns `MasterAvClock` + `AudioSink` and publishes
+/// exact 1.00x hardware-heard playback timestamps into `Arc<AtomicPlaybackClock>`.
+///
+/// The UI thread NEVER locks this audio render loop during playback or scrubbing:
+/// play/pause/seek commands and heard-time reads are 100% lock-free atomics.
+type DecodedPcmSlot = Arc<Mutex<(Option<PathBuf>, Arc<Vec<f32>>)>>;
+
+pub struct LiveAudioWorker {
+    pub atomic_clock: Arc<AtomicPlaybackClock>,
+    doc_slot: Arc<Mutex<AxcutDocument>>,
+    pcm_slot: DecodedPcmSlot,
+    stop_flag: Arc<AtomicBool>,
+    _worker: Option<JoinHandle<()>>,
+}
+
+impl LiveAudioWorker {
+    pub fn spawn(initial_doc: AxcutDocument, use_real_sink: bool) -> Self {
+        let atomic_clock = Arc::new(AtomicPlaybackClock::new());
+        let doc_slot = Arc::new(Mutex::new(initial_doc.clone()));
+        let pcm_slot = Arc::new(Mutex::new((None, Arc::new(Vec::new()))));
+        let stop_flag = Arc::new(AtomicBool::new(false));
+
+        // Kick off background PCM decode for primary media asset
+        spawn_pcm_decoder(&initial_doc, Arc::clone(&pcm_slot));
+
+        let clock_w = Arc::clone(&atomic_clock);
+        let doc_w = Arc::clone(&doc_slot);
+        let pcm_w = Arc::clone(&pcm_slot);
+        let stop_w = Arc::clone(&stop_flag);
+
+        let worker = std::thread::Builder::new()
+            .name("openscreen-audio-clock".to_string())
+            .spawn(move || {
+                let mut sink: Box<dyn AudioSink> = if use_real_sink {
+                    open_best_audio_sink()
+                } else {
+                    Box::new(CaptureRingSink::default())
+                };
+                let mut master = MasterAvClock::default();
+                clock_w.set_audio_active(true);
+
+                const QUANTUM_SEC: f64 = 0.010;
+                const QUANTUM_FRAMES: usize = (SAMPLE_RATE_HZ as usize) / 100; // 480 stereo frames
+                const QUANTUM_SAMPLES: usize = QUANTUM_FRAMES * (CHANNELS as usize);
+                let quantum_dur = Duration::from_micros(10_000);
+                let mut next_tick = Instant::now();
+
+                while !stop_w.load(Ordering::Relaxed) {
+                    let doc_snap = doc_w.lock().expect("audio doc mutex").clone();
+                    let _sought = clock_w.drain_commands(&mut master, &doc_snap);
+
+                    if master.playing {
+                        if let Some(next_kept) =
+                            next_kept_raw_start_for_doc(&doc_snap, master.timeline_sec)
+                        {
+                            if (next_kept - master.timeline_sec).abs() > 1e-6 {
+                                master.timeline_sec = next_kept;
+                            }
+                        }
+                        let start_t = master.timeline_sec;
+                        let start_plan =
+                            resolve_audio_mix(&doc_snap, start_t, master.mute_recording);
+                        let _ = master.advance(QUANTUM_SEC, &doc_snap);
+                        let end_t = master.timeline_sec;
+
+                        // Slice primary decoded PCM at pre-advance source_time_sec if available
+                        let mut primary_slice = vec![0.0_f32; QUANTUM_SAMPLES];
+                        if let Some(src_t) = start_plan.source_time_sec {
+                            let pcm = pcm_w.lock().expect("pcm mutex").1.clone();
+                            let start_idx =
+                                ((src_t.max(0.0) * SAMPLE_RATE_HZ as f64).round() as usize)
+                                    * (CHANNELS as usize);
+                            if start_idx < pcm.len() {
+                                let avail = (pcm.len() - start_idx).min(QUANTUM_SAMPLES);
+                                primary_slice[..avail]
+                                    .copy_from_slice(&pcm[start_idx..start_idx + avail]);
+                            }
+                        }
+
+                        let mut inputs: Vec<(&[f32], f32)> = Vec::new();
+                        if !start_plan.primary_muted && start_plan.primary_gain > 0.0 {
+                            inputs.push((primary_slice.as_slice(), start_plan.primary_gain));
+                        }
+                        let mixed = mix_pcm_buffers(&inputs, QUANTUM_SAMPLES);
+                        // Non-fatal audio write (headless/device disconnect degrades gracefully)
+                        let _ = sink.write_interleaved_f32(&mixed);
+
+                        let ceil_t = heard_ceiling_in_kept_span(&doc_snap, start_t, end_t);
+                        clock_w.publish_audio_state(
+                            start_t,
+                            ceil_t,
+                            start_plan.playback_rate,
+                            master.playing,
+                        );
+
+                        // Wall-pace every 10ms quantum so playback stays locked at exact 1.00x
+                        next_tick += quantum_dur;
+                        let now = Instant::now();
+                        if next_tick > now {
+                            std::thread::sleep(next_tick - now);
+                        } else if now.saturating_duration_since(next_tick) > Duration::from_millis(80)
+                        {
+                            next_tick = now;
+                        }
+                    } else {
+                        next_tick = Instant::now();
+                        std::thread::sleep(Duration::from_millis(8));
+                    }
+                }
+                clock_w.set_audio_active(false);
+            })
+            .ok();
+
+        Self {
+            atomic_clock,
+            doc_slot,
+            pcm_slot,
+            stop_flag,
+            _worker: worker,
+        }
+    }
+
+    pub fn update_document(&self, doc: &AxcutDocument) {
+        *self.doc_slot.lock().expect("audio doc update mutex") = doc.clone();
+        spawn_pcm_decoder(doc, Arc::clone(&self.pcm_slot));
+    }
+
+    pub fn request_seek(&self, sec: f64) {
+        self.atomic_clock.request_seek(sec);
+    }
+
+    pub fn set_playing(&self, playing: bool, current_sec: f64) {
+        self.atomic_clock.set_playing(playing, current_sec);
+    }
+
+    pub fn read_heard_state(&self) -> (f64, bool) {
+        self.atomic_clock.read_heard_state()
+    }
+}
+
+impl Drop for LiveAudioWorker {
+    fn drop(&mut self) {
+        self.stop_flag.store(true, Ordering::Relaxed);
+    }
+}
+
+fn spawn_pcm_decoder(doc: &AxcutDocument, pcm_slot: DecodedPcmSlot) {
+    let Some(path) = doc
+        .assets
+        .first()
+        .map(|a| PathBuf::from(&a.original_path))
+        .filter(|p| p.is_file())
+    else {
+        return;
+    };
+    {
+        let guard = pcm_slot.lock().expect("pcm check mutex");
+        if guard.0.as_ref() == Some(&path) {
+            return;
+        }
+    }
+    std::thread::spawn(move || {
+        let ffmpeg = resolve_ffmpeg_executable().unwrap_or_else(|| PathBuf::from("ffmpeg"));
+        let Ok(mut child) = Command::new(ffmpeg)
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+            ])
+            .arg(&path)
+            .args([
+                "-vn",
+                "-f",
+                "f32le",
+                "-ac",
+                "2",
+                "-ar",
+                "48000",
+                "pipe:1",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+        else {
+            return;
+        };
+        let mut raw = Vec::new();
+        if let Some(out) = child.stdout.take() {
+            // Cap decoded preview audio RAM (~15 min stereo f32 = ~320MB max; fixture is <5MB)
+            let _ = out.take(128 * 1024 * 1024).read_to_end(&mut raw);
+        }
+        let _ = child.wait();
+        let mut samples = Vec::with_capacity(raw.len() / 4);
+        for chunk in raw.chunks_exact(4) {
+            samples.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+        }
+        *pcm_slot.lock().expect("pcm store mutex") = (Some(path), Arc::new(samples));
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openscreen_core::document::{
+        create_empty_document, AssetKind, AudioTrackKind, AxcutAsset, AxcutAudioTrack, AxcutClip,
+        AxcutRange, RegionOrigin,
+    };
+
+    #[test]
+    fn live_audio_engine_mixes_via_openscreen_core() {
+        let mut doc = create_empty_document("aud_linux", "Linux Audio", "2026-01-01T00:00:00Z");
+        doc.assets.push(AxcutAsset {
+            id: "a1".into(),
+            kind: AssetKind::Video,
+            label: "Screen".into(),
+            original_path: "screen.mp4".into(),
+            proxy_path: None,
+            waveform_path: None,
+            duration_sec: Some(10.0),
+            size_bytes: None,
+            video: None,
+            audio: None,
+            transcription_failure: None,
+            camera_track: None,
+        });
+        doc.timeline.clips.push(AxcutClip {
+            id: "c1".into(),
+            asset_id: "a1".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(10.0),
+            timeline_start_sec: 0.0,
+            timeline_end_sec: 10.0,
+            word_refs: Vec::new(),
+            origin: RegionOrigin::System,
+            reason: "Main".into(),
+            crop_region: None,
+            rotation: None,
+            inserted_speech: None,
+        });
+        doc.timeline.mute_ranges.push(AxcutRange {
+            start_sec: 2.0,
+            end_sec: 4.0,
+            reason: "mute".into(),
+        });
+        doc.audio_tracks.push(AxcutAudioTrack {
+            id: "vo1".into(),
+            track_id: None,
+            asset_id: "a_vo".into(),
+            clip_id: None,
+            source_start_sec: Some(0.0),
+            source_end_sec: Some(6.0),
+            start_ms: 0.0,
+            end_ms: 6000.0,
+            kind: AudioTrackKind::Voiceover,
+            duration_sec: 6.0,
+            offset_ms: 0,
+            gain_db: 0.0,
+            loop_enabled: false,
+            fade_in_ms: 0,
+            fade_out_ms: 0,
+            end_overflow_ms: None,
+            muted: false,
+            label: "VO".into(),
+            origin: RegionOrigin::User,
+        });
+
+        let mut engine = LiveAudioEngine::new(Box::new(CaptureRingSink::default()));
+        engine.clock.playing = true;
+        engine.clock.seek(2.5, &doc);
+
+        let primary = vec![0.4_f32; 4];
+        let vo = vec![0.25_f32; 4];
+        let plan = engine
+            .tick_and_mix(&doc, 0.02, &primary, &[("vo1", &vo)])
+            .unwrap();
+        assert!(plan.primary_muted);
+        assert_eq!(plan.tracks.len(), 1);
+        assert!((plan.tracks[0].gain - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn live_audio_worker_drives_atomic_clock_at_exact_1x_rate() {
+        let mut doc = create_empty_document("clk_1x", "1x Clock", "2026-01-01T00:00:00Z");
+        doc.timeline.clips.push(AxcutClip {
+            id: "c1".into(),
+            asset_id: "a1".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(12.0),
+            timeline_start_sec: 0.0,
+            timeline_end_sec: 12.0,
+            word_refs: Vec::new(),
+            origin: RegionOrigin::System,
+            reason: "Main".into(),
+            crop_region: None,
+            rotation: None,
+            inserted_speech: None,
+        });
+
+        let worker = LiveAudioWorker::spawn(doc, false);
+        assert!(worker.atomic_clock.is_audio_active() || {
+            std::thread::sleep(Duration::from_millis(30));
+            worker.atomic_clock.is_audio_active()
+        });
+        worker.set_playing(true, 0.0);
+        let t0 = Instant::now();
+        std::thread::sleep(Duration::from_millis(450));
+        let wall = t0.elapsed().as_secs_f64();
+        let (heard, playing) = worker.read_heard_state();
+        assert!(playing);
+        let rate = heard / wall;
+        assert!(
+            (0.85..=1.15).contains(&rate),
+            "expected ~1.00x playback rate, got {rate:.3}x (heard={heard:.3}s, wall={wall:.3}s)"
+        );
+    }
+}

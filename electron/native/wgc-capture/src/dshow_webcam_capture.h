@@ -9,6 +9,8 @@
 #include <thread>
 #include <vector>
 
+class WebcamPreviewShmWriter;
+
 struct WebcamFrameSnapshot {
     std::vector<BYTE> data;
     int width = 0;
@@ -61,6 +63,7 @@ public:
     bool start();
     void stop();
     bool copyLatestFrame(WebcamFrameSnapshot& destination, uint64_t lastSeenSequence);
+    void setShmPreviewWriter(WebcamPreviewShmWriter* writer);
 
     int width() const;
     int height() const;
@@ -116,6 +119,8 @@ private:
     std::mutex frameMutex_;
     std::vector<BYTE> latestFrame_;
     uint64_t latestFrameSequence_ = 0;
+    std::mutex previewMutex_;
+    WebcamPreviewShmWriter* shmPreviewWriter_ = nullptr;
     int width_ = 0;
     int height_ = 0;
     int fps_ = 30;

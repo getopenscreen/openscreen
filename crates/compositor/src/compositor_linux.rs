@@ -474,6 +474,8 @@ pub struct Compositor {
     seg_scratch: RefCell<Vec<u8>>,
     /// Le chargement du modele a echoue : ne pas reessayer a chaque frame.
     seg_failed: RefCell<bool>,
+    /// Optional wakeup callback invoked by `SegmentationWorker` when a new mask arrives.
+    seg_mask_ready_cb: RefCell<Option<std::sync::Arc<dyn Fn() + Send + Sync>>>,
 
     /// Layout des effets shader : les quatre bindings du prélude (`shader_fx::PRELUDE_V1`).
     shader_fx_bgl: wgpu::BindGroupLayout,
@@ -884,6 +886,7 @@ impl Compositor {
             seg_rate: RefCell::new(crate::segmentation::RateLimiter::new(SEGMENTATION_HZ)),
             seg_scratch: RefCell::new(Vec::new()),
             seg_failed: RefCell::new(false),
+            seg_mask_ready_cb: RefCell::new(None),
             shader_fx_bgl,
             shader_fx_layout,
             shader_fx: RefCell::new(std::collections::HashMap::new()),
@@ -1288,7 +1291,18 @@ impl Compositor {
     }
 
     pub fn set_scene(&self, s: Option<Scene>) {
+        let wants_seg = s
+            .as_ref()
+            .and_then(|sc| sc.webcam_effect.as_ref())
+            .is_some_and(|e| e.shader_code() > 0.0);
         *self.scene.borrow_mut() = s;
+        if !wants_seg
+            && (self.seg_worker.borrow().is_some()
+                || self.seg_sync.borrow().is_some()
+                || self.webcam_mask.borrow().is_some())
+        {
+            self.disable_segmentation();
+        }
         // Les effets nouveaux partent compiler tout de suite, hors du thread de rendu : à la
         // première frame qui les montre, ils sont en général déjà prêts. Après la pose de la
         // scène : l'éviction épargne ce qu'elle montre.
@@ -2458,6 +2472,12 @@ impl Compositor {
             }
         };
         if !wants_effect {
+            if self.seg_worker.borrow().is_some()
+                || self.seg_sync.borrow().is_some()
+                || self.webcam_mask.borrow().is_some()
+            {
+                self.disable_segmentation();
+            }
             return Ok(());
         }
 
@@ -2471,14 +2491,6 @@ impl Compositor {
                 // Une scene qui reste identique retenterait a chaque frame ; on
                 // leve le verrou plutot que de journaliser 60 fois par seconde.
                 *self.seg_failed.borrow_mut() = true;
-                return Ok(());
-            }
-            // En preview on rend cette frame sans masque : le worker vient de
-            // demarrer et l'effet apparaitra dans quelques millisecondes, ce que
-            // personne ne voit. A l'export cette frame part dans le fichier — on
-            // enchaine donc sur la capture et l'inference plutot que de la laisser
-            // sortir non detouree.
-            if !self.seg_deterministic.get() {
                 return Ok(());
             }
         }
@@ -2562,14 +2574,45 @@ impl Compositor {
             return Ok(());
         }
         let inbox = std::sync::Arc::clone(&self.seg_inbox);
+        let on_ready = self.seg_mask_ready_cb.borrow().clone();
         let worker =
             crate::segmentation::SegmentationWorker::spawn(segmenter, move |mask, _, _| {
                 // Ecrase le masque precedent s'il n'a pas encore ete televerse :
                 // c'est le plus recent qui vaut, jamais une file.
                 *inbox.lock().unwrap() = Some(mask.to_vec());
+                if let Some(ref cb) = on_ready {
+                    cb();
+                }
             });
         *self.seg_worker.borrow_mut() = Some(worker);
         Ok(())
+    }
+
+    /// Tear down the ONNX segmentation worker, session, capture buffers, and GPU mask cleanly
+    /// when returning `webcam_effect` to `None` (zero lingering threads or stale mask).
+    pub fn disable_segmentation(&self) {
+        *self.seg_worker.borrow_mut() = None;
+        *self.seg_sync.borrow_mut() = None;
+        *self.seg_capture.borrow_mut() = None;
+        *self.seg_inbox.lock().unwrap() = None;
+        *self.webcam_mask.borrow_mut() = None;
+        self.seg_rate.borrow_mut().reset();
+        *self.seg_failed.borrow_mut() = false;
+    }
+
+    pub fn set_segmentation_mask_ready_callback(
+        &self,
+        cb: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+    ) {
+        *self.seg_mask_ready_cb.borrow_mut() = cb;
+    }
+
+    pub fn has_segmentation_worker(&self) -> bool {
+        self.seg_worker.borrow().is_some() || self.seg_sync.borrow().is_some()
+    }
+
+    pub fn has_webcam_mask(&self) -> bool {
+        self.webcam_mask.borrow().is_some()
     }
 
     /// Bascule la segmentation en mode reproductible, pour l'export.

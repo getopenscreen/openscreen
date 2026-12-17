@@ -1,0 +1,4 @@
+module COpenScreenApp {
+    header "openscreen_app.h"
+    export *
+}

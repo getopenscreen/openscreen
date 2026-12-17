@@ -2,6 +2,7 @@
 
 #include "realtime_scheduling.h"
 #include "webcam_format.h"
+#include "webcam_preview_shm.h"
 
 #include <initguid.h>
 #include <dshow.h>
@@ -487,17 +488,27 @@ void DirectShowWebcamCapture::stop() {
 void DirectShowWebcamCapture::captureLoop() {
     const MmcssThread mmcss(L"Capture");
     const HRESULT coinitHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    const auto interval = std::chrono::microseconds(1'000'000 / std::max(1, fps_));
+    auto nextDeadline = std::chrono::steady_clock::now();
+    std::vector<BYTE> buffer;
     while (!stopRequested_ && impl_ && impl_->sampleGrabber) {
         long bufferSize = 0;
         HRESULT hr = impl_->sampleGrabber->GetCurrentBuffer(&bufferSize, nullptr);
         if (SUCCEEDED(hr) && bufferSize > 0) {
-            std::vector<BYTE> buffer(static_cast<size_t>(bufferSize));
+            if (buffer.size() < static_cast<size_t>(bufferSize)) {
+                buffer.resize(static_cast<size_t>(bufferSize));
+            }
             hr = impl_->sampleGrabber->GetCurrentBuffer(&bufferSize, reinterpret_cast<long*>(buffer.data()));
             if (SUCCEEDED(hr)) {
                 storeFrame(buffer.data(), bufferSize);
             }
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(1000 / std::max(1, fps_)));
+        nextDeadline += interval;
+        const auto now = std::chrono::steady_clock::now();
+        if (nextDeadline < now) {
+            nextDeadline = now;
+        }
+        std::this_thread::sleep_until(nextDeadline);
     }
     if (SUCCEEDED(coinitHr)) {
         CoUninitialize();
@@ -575,9 +586,26 @@ void DirectShowWebcamCapture::storeFrame(const BYTE* buffer, long length) {
         }
     }
 
+    {
+        std::scoped_lock previewLock(previewMutex_);
+        if (shmPreviewWriter_ && shmPreviewWriter_->isOpen()) {
+            shmPreviewWriter_->publishFrame(
+                std::span<const uint8_t>(frame.data(), frame.size()),
+                width_,
+                height_,
+                false,
+                webcamPreviewNowUs());
+        }
+    }
+
     std::scoped_lock lock(frameMutex_);
     latestFrame_ = std::move(frame);
     latestFrameSequence_ += 1;
+}
+
+void DirectShowWebcamCapture::setShmPreviewWriter(WebcamPreviewShmWriter* writer) {
+    std::scoped_lock previewLock(previewMutex_);
+    shmPreviewWriter_ = writer;
 }
 
 bool DirectShowWebcamCapture::copyLatestFrame(WebcamFrameSnapshot& destination, uint64_t lastSeenSequence) {

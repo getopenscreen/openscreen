@@ -1,0 +1,17514 @@
+//! Pure-Rust editor & HUD UI layout, hit-testing, UIA accessibility tree, and IME composition state
+//! aligned with OpenScreen v4 (`EditorTopBar`, `ChatStripPanel`, `FloatingInspector`, `V4Timeline`,
+//! `MediaStage`, `RecStage`, `ExportDialog`, and `SettingsDialog`).
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+
+use openscreen_core::ai::{run_agent_loop, AgentLoopConfig, AgentTransport, ChatMessage};
+use openscreen_core::audio_live::{resolve_audio_mix, AudioMixerPlan};
+use openscreen_core::commands::{CommandHistory, CommandOutcome, DocumentCommand};
+use openscreen_core::document::{
+    create_empty_document, AnnotationStyle, AnnotationType, AssetKind,
+    AxcutAnnotationRegion, AxcutAsset, AxcutClip, AxcutClipCropRegion,
+    AxcutDocument, AxcutRange, AxcutTranscript, AxcutWord, AxcutZoomRegion, Point2D,
+    RegionOrigin, Rotation3DPreset, Size2D, WordSource, ZoomFocus, ZoomFocusMode,
+};
+use openscreen_core::export::{build_export_plan, ExportConfig, ExportFormat, ExportPlan, ExportQuality};
+use openscreen_core::stt::{
+    normalize_whisper_inference, parse_backend, SttTiming, SttTranscribeResponse, SttTransport,
+};
+use openscreen_core::surface::{
+    compute_preview_viewport, hit_test_overlays, project_overlays_at_time, OverlayHitBox,
+    ViewportRect,
+};
+use openscreen_core::timeline::resequence_clips;
+
+use crate::theme::{is_rtl_locale, resolve_locale_bundle, LocaleBundle, ThemeMode, ThemeTokens};
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RectF {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl RectF {
+    pub fn contains(self, px: f32, py: f32) -> bool {
+        px >= self.x && px <= self.x + self.width && py >= self.y && py <= self.y + self.height
+    }
+}
+
+/// Panic-free size clamp: never panics when dynamic upper bound `max_v` drops below `min_v`
+/// (e.g. narrow `9:16` portrait preview card or resized small window) or when any input is NaN.
+#[inline]
+pub fn safe_clamp_size(val: f32, min_v: f32, max_v: f32) -> f32 {
+    let hi = if max_v.is_finite() { max_v.max(1.0) } else { 1.0 };
+    let lo = if min_v.is_finite() { min_v.min(hi) } else { 1.0 };
+    if val.is_finite() {
+        val.clamp(lo, hi)
+    } else {
+        lo
+    }
+}
+
+/// Panic-free coordinate clamp: pins to `min_v` when `max_v < min_v` instead of panicking in `f32::clamp`.
+#[inline]
+pub fn safe_clamp_pos(val: f32, min_v: f32, max_v: f32) -> f32 {
+    let lo = if min_v.is_finite() { min_v } else { 0.0 };
+    let hi = if max_v.is_finite() { max_v.max(lo) } else { lo };
+    if val.is_finite() {
+        val.clamp(lo, hi)
+    } else {
+        lo
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NativeCursorKind {
+    Arrow,
+    Hand,
+    ResizeEw,
+    ResizeNs,
+    ResizeNwse,
+    ResizeNesw,
+    GrabMove,
+    TextIbeam,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CropHandleKind {
+    Move,
+    Nw,
+    Ne,
+    Sw,
+    Se,
+    N,
+    S,
+    W,
+    E,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditClipTrimHandle {
+    Start,
+    End,
+    Playhead,
+}
+
+/// Hit-test interactive crop box handles (4 corner L-brackets, optional 4 edge bars, and interior move).
+pub fn hit_test_crop_handles(
+    crop_rect: RectF,
+    px: f32,
+    py: f32,
+    corners_only: bool,
+) -> Option<CropHandleKind> {
+    let r = crop_rect;
+    let x1 = r.x;
+    let y1 = r.y;
+    let x2 = r.x + r.width;
+    let y2 = r.y + r.height;
+    let c = 11.0_f32;
+    let near = |a: f32, b: f32, tol: f32| (a - b).abs() <= tol;
+
+    if near(px, x1, c) && near(py, y1, c) {
+        return Some(CropHandleKind::Nw);
+    }
+    if near(px, x2, c) && near(py, y1, c) {
+        return Some(CropHandleKind::Ne);
+    }
+    if near(px, x1, c) && near(py, y2, c) {
+        return Some(CropHandleKind::Sw);
+    }
+    if near(px, x2, c) && near(py, y2, c) {
+        return Some(CropHandleKind::Se);
+    }
+    if !corners_only {
+        let e = 8.0_f32;
+        if near(py, y1, e) && px >= x1 && px <= x2 {
+            return Some(CropHandleKind::N);
+        }
+        if near(py, y2, e) && px >= x1 && px <= x2 {
+            return Some(CropHandleKind::S);
+        }
+        if near(px, x1, e) && py >= y1 && py <= y2 {
+            return Some(CropHandleKind::W);
+        }
+        if near(px, x2, e) && py >= y1 && py <= y2 {
+            return Some(CropHandleKind::E);
+        }
+    }
+    if crop_rect.contains(px, py) {
+        return Some(CropHandleKind::Move);
+    }
+    None
+}
+
+/// Apply normalized crop box drag delta `[dx_norm, dy_norm]` with optional aspect ratio lock.
+/// `locked_ratio` is visual `(width / height)` in display coordinates, and `preview_aspect` is
+/// `preview_rect.width / preview_rect.height`.
+pub fn apply_crop_drag(
+    orig: [f32; 4],
+    handle: CropHandleKind,
+    dx_norm: f32,
+    dy_norm: f32,
+    locked_ratio: Option<f32>,
+    preview_aspect: f32,
+) -> [f32; 4] {
+    let min_sz = 0.10_f32;
+    let [ox, oy, ow, oh] = orig;
+    let right = (ox + ow).clamp(min_sz, 1.0);
+    let bottom = (oy + oh).clamp(min_sz, 1.0);
+
+    if handle == CropHandleKind::Move {
+        let nx = (ox + dx_norm).clamp(0.0, (1.0 - ow).max(0.0));
+        let ny = (oy + dy_norm).clamp(0.0, (1.0 - oh).max(0.0));
+        return [nx, ny, ow, oh];
+    }
+
+    let mut nx1 = ox;
+    let mut ny1 = oy;
+    let mut nx2 = right;
+    let mut ny2 = bottom;
+
+    match handle {
+        CropHandleKind::Nw => {
+            nx1 = (ox + dx_norm).clamp(0.0, right - min_sz);
+            ny1 = (oy + dy_norm).clamp(0.0, bottom - min_sz);
+        }
+        CropHandleKind::Ne => {
+            nx2 = (right + dx_norm).clamp(ox + min_sz, 1.0);
+            ny1 = (oy + dy_norm).clamp(0.0, bottom - min_sz);
+        }
+        CropHandleKind::Sw => {
+            nx1 = (ox + dx_norm).clamp(0.0, right - min_sz);
+            ny2 = (bottom + dy_norm).clamp(oy + min_sz, 1.0);
+        }
+        CropHandleKind::Se => {
+            nx2 = (right + dx_norm).clamp(ox + min_sz, 1.0);
+            ny2 = (bottom + dy_norm).clamp(oy + min_sz, 1.0);
+        }
+        CropHandleKind::N => ny1 = (oy + dy_norm).clamp(0.0, bottom - min_sz),
+        CropHandleKind::S => ny2 = (bottom + dy_norm).clamp(oy + min_sz, 1.0),
+        CropHandleKind::W => nx1 = (ox + dx_norm).clamp(0.0, right - min_sz),
+        CropHandleKind::E => nx2 = (right + dx_norm).clamp(ox + min_sz, 1.0),
+        CropHandleKind::Move => {}
+    }
+
+    let mut nw = (nx2 - nx1).max(min_sz);
+    let mut nh = (ny2 - ny1).max(min_sz);
+
+    if let Some(ratio) = locked_ratio {
+        let norm_ratio = (ratio / preview_aspect.max(0.1)).max(0.05);
+        // Fit `nw` and `nh` to `nw / nh == norm_ratio` while staying inside bounds anchored to the opposite edge
+        match handle {
+            CropHandleKind::N | CropHandleKind::S => {
+                nw = (nh * norm_ratio).max(min_sz);
+                let cx = ox + ow * 0.5;
+                nx1 = (cx - nw * 0.5).clamp(0.0, (1.0 - nw).max(0.0));
+                if nx1 + nw > 1.0 {
+                    nw = 1.0 - nx1;
+                    nh = (nw / norm_ratio).max(min_sz);
+                }
+                if handle == CropHandleKind::N {
+                    ny1 = (bottom - nh).max(0.0);
+                } else {
+                    ny2 = (oy + nh).min(1.0);
+                    nh = ny2 - oy;
+                }
+            }
+            _ => {
+                nh = nw / norm_ratio;
+                if matches!(handle, CropHandleKind::Nw | CropHandleKind::Ne) {
+                    if nh > bottom {
+                        nh = bottom;
+                        nw = nh * norm_ratio;
+                    }
+                    if matches!(handle, CropHandleKind::Nw) {
+                        nx1 = (right - nw).max(0.0);
+                    }
+                    ny1 = (bottom - nh).max(0.0);
+                } else {
+                    if oy + nh > 1.0 {
+                        nh = 1.0 - oy;
+                        nw = nh * norm_ratio;
+                    }
+                    if matches!(handle, CropHandleKind::Sw | CropHandleKind::W) {
+                        nx1 = (right - nw).max(0.0);
+                    }
+                }
+                nh = nh.max(min_sz);
+                nw = nw.max(min_sz);
+            }
+        }
+    }
+
+    let final_x = nx1.clamp(0.0, (1.0 - min_sz).max(0.0));
+    let final_y = ny1.clamp(0.0, (1.0 - min_sz).max(0.0));
+    let final_w = nw.clamp(min_sz, 1.0 - final_x);
+    let final_h = nh.clamp(min_sz, 1.0 - final_y);
+    [final_x, final_y, final_w, final_h]
+}
+
+/// Center a normalized crop rectangle matching `target_ratio` inside a viewport of `preview_aspect`.
+pub fn fit_crop_to_ratio(target_ratio: f32, preview_aspect: f32) -> [f32; 4] {
+    let norm_ratio = (target_ratio / preview_aspect.max(0.1)).max(0.05);
+    let (w, h) = if norm_ratio >= 1.0 {
+        (1.0_f32, (1.0 / norm_ratio).clamp(0.1, 1.0))
+    } else {
+        (norm_ratio.clamp(0.1, 1.0), 1.0_f32)
+    };
+    [((1.0 - w) * 0.5).max(0.0), ((1.0 - h) * 0.5).max(0.0), w, h]
+}
+
+/// Hit-test the EditClip trim track: left trim handle, right trim handle, or scrubber body.
+pub fn hit_test_edit_clip_trim(
+    track_rect: RectF,
+    start_sec: f64,
+    end_sec: f64,
+    orig_dur: f64,
+    px: f32,
+    py: f32,
+) -> Option<EditClipTrimHandle> {
+    if py < track_rect.y - 6.0 || py > track_rect.y + track_rect.height + 6.0 {
+        return None;
+    }
+    let dur = orig_dur.max(0.2);
+    let sx = track_rect.x + ((start_sec / dur).clamp(0.0, 1.0) as f32) * track_rect.width;
+    let ex = track_rect.x + ((end_sec / dur).clamp(0.0, 1.0) as f32) * track_rect.width;
+    if (px - sx).abs() <= 11.0 && (ex - sx >= 14.0 || px <= sx) {
+        return Some(EditClipTrimHandle::Start);
+    }
+    if (px - ex).abs() <= 11.0 {
+        return Some(EditClipTrimHandle::End);
+    }
+    if px >= track_rect.x - 4.0 && px <= track_rect.x + track_rect.width + 4.0 {
+        return Some(EditClipTrimHandle::Playhead);
+    }
+    None
+}
+
+/// Electron `WebcamFraming` minimum crop size (1/3 = 300% zoom).
+pub const WEBCAM_MIN_CROP_SIZE: f32 = 1.0 / 3.0;
+
+/// Compute normalized `SceneCrop` `[x, y, width, height]` from `WebcamFraming` `(size, pan_x, pan_y)`.
+pub fn webcam_crop_region_from_framing(size: f32, pan_x: f32, pan_y: f32) -> [f32; 4] {
+    let s = size.clamp(WEBCAM_MIN_CROP_SIZE, 1.0);
+    let slack = (1.0 - s).max(0.0);
+    let x = pan_x.clamp(0.0, 1.0) * slack;
+    let y = pan_y.clamp(0.0, 1.0) * slack;
+    [x, y, s, s]
+}
+
+/// Apply corner-zoom or interior-pan drag on the `WebcamFraming` widget (`RightPanes.tsx`).
+pub fn apply_webcam_framing_drag(
+    orig_size: f32,
+    orig_pan: [f32; 2],
+    handle: CropHandleKind,
+    dx_norm: f32,
+    dy_norm: f32,
+) -> (f32, [f32; 2]) {
+    let os = orig_size.clamp(WEBCAM_MIN_CROP_SIZE, 1.0);
+    let orig_slack = (1.0 - os).max(0.0);
+    if handle == CropHandleKind::Move {
+        if orig_slack <= 0.0005 {
+            return (os, [0.5, 0.5]);
+        }
+        let px = (orig_pan[0] + dx_norm / orig_slack).clamp(0.0, 1.0);
+        let py = (orig_pan[1] + dy_norm / orig_slack).clamp(0.0, 1.0);
+        return (os, [px, py]);
+    }
+    let ox = orig_pan[0].clamp(0.0, 1.0) * orig_slack;
+    let oy = orig_pan[1].clamp(0.0, 1.0) * orig_slack;
+    let delta = match handle {
+        CropHandleKind::Se => dx_norm.max(dy_norm),
+        CropHandleKind::Nw => (-dx_norm).max(-dy_norm),
+        CropHandleKind::Ne => dx_norm.max(-dy_norm),
+        CropHandleKind::Sw => (-dx_norm).max(dy_norm),
+        _ => 0.0,
+    };
+    let anchor_right = matches!(handle, CropHandleKind::Nw | CropHandleKind::Sw);
+    let anchor_bottom = matches!(handle, CropHandleKind::Nw | CropHandleKind::Ne);
+    let max_size = {
+        let mx = if anchor_right { ox + os } else { 1.0 - ox };
+        let my = if anchor_bottom { oy + os } else { 1.0 - oy };
+        mx.min(my).clamp(WEBCAM_MIN_CROP_SIZE, 1.0)
+    };
+    let ns = (os + delta).clamp(WEBCAM_MIN_CROP_SIZE, max_size);
+    let nx = if anchor_right { (ox + os) - ns } else { ox };
+    let ny = if anchor_bottom { (oy + os) - ns } else { oy };
+    let new_slack = (1.0 - ns).max(0.0);
+    if new_slack <= 0.0005 {
+        (ns, [0.5, 0.5])
+    } else {
+        (
+            ns,
+            [
+                (nx / new_slack).clamp(0.0, 1.0),
+                (ny / new_slack).clamp(0.0, 1.0),
+            ],
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PillEdge {
+    Left,
+    Right,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZoomTrailKind {
+    ZoomIn,
+    ZoomOut,
+    Pan,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ZoomTrailRect {
+    pub zoom_id: String,
+    pub kind: ZoomTrailKind,
+    pub rect: RectF,
+    pub cut_rect: Option<RectF>,
+}
+
+/// Pure geometry hit-test for timeline pill resize handles (left/right edge).
+///
+/// Mirrors `V4Timeline.tsx`'s dual-mode handle affordance:
+/// - Roomy pills (`width >= 20px`) host 8px inside resize handles (`-2..+8` from each edge)
+/// - Compact narrow pills (`width < 20px`) mount flanking handles just outside the pill
+///   so short pills remain both movable and resizable at any zoom level.
+pub fn pill_resize_edge_hit(
+    rect: RectF,
+    kind: TimelinePillKind,
+    px: f32,
+    py: f32,
+) -> Option<PillEdge> {
+    if kind == TimelinePillKind::Clip || py < rect.y - 1.0 || py > rect.y + rect.height + 1.0 {
+        return None;
+    }
+    if rect.width >= 20.0 {
+        if px >= rect.x - 2.0 && px <= rect.x + 8.0 {
+            Some(PillEdge::Left)
+        } else if px >= rect.x + rect.width - 8.0 && px <= rect.x + rect.width + 2.0 {
+            Some(PillEdge::Right)
+        } else {
+            None
+        }
+    } else if px >= rect.x - 9.0 && px <= rect.x - 1.0 {
+        Some(PillEdge::Left)
+    } else if px >= rect.x + rect.width + 1.0 && px <= rect.x + rect.width + 9.0 {
+        Some(PillEdge::Right)
+    } else {
+        None
+    }
+}
+
+pub fn pill_expanded_hit(rect: RectF, kind: TimelinePillKind, px: f32, py: f32) -> bool {
+    rect.contains(px, py) || pill_resize_edge_hit(rect, kind, px, py).is_some()
+}
+
+/// Circular edit-clip badge (`30×30`, inset `8px`) matching `.tlClipEdit` in `EditorShellV4.module.css`.
+pub fn clip_edit_badge_rect(pill_rect: RectF) -> Option<RectF> {
+    if pill_rect.width <= 46.0 {
+        return None;
+    }
+    Some(RectF {
+        x: pill_rect.x + 8.0,
+        y: pill_rect.y + 8.0,
+        width: 30.0,
+        height: 30.0,
+    })
+}
+
+/// Circular delete-clip (`Trash2`) badge (`30×30`, top-right inset `8px`) shown on the selected clip card.
+pub fn clip_delete_badge_rect(pill_rect: RectF, selected: bool) -> Option<RectF> {
+    if !selected || pill_rect.width < 96.0 {
+        return None;
+    }
+    Some(RectF {
+        x: pill_rect.x + pill_rect.width - 38.0,
+        y: pill_rect.y + 8.0,
+        width: 30.0,
+        height: 30.0,
+    })
+}
+
+pub fn zoom_transition_sec(scale: f64) -> f64 {
+    0.600 + 0.550 * scale.max(1.0).ln()
+}
+
+/// Convert a RAW timeline span `[raw_start, raw_end]` into the carrying clip's source anchor
+/// `(clip_id, asset_id, source_start_sec, source_end_sec)`.
+pub(crate) fn raw_span_to_clip_source_anchor(
+    clips: &[AxcutClip],
+    raw_start: f64,
+    raw_end: f64,
+) -> Option<(String, String, f64, f64)> {
+    let lo = raw_start.min(raw_end).max(0.0);
+    let hi = raw_start.max(raw_end).max(lo + 0.05);
+    let clip = clips
+        .iter()
+        .find(|c| lo >= c.timeline_start_sec - 1e-4 && lo < c.timeline_end_sec - 1e-4)
+        .or_else(|| {
+            clips
+                .iter()
+                .find(|c| hi > c.timeline_start_sec + 1e-4 && lo < c.timeline_end_sec - 1e-4)
+        })
+        .or_else(|| clips.last())?;
+    let src_end_limit = clip.resolved_source_end_sec().max(clip.source_start_sec + 0.05);
+    let s0 = (clip.source_start_sec + (lo - clip.timeline_start_sec))
+        .clamp(clip.source_start_sec, (src_end_limit - 0.05).max(clip.source_start_sec));
+    let s1 = (clip.source_start_sec + (hi - clip.timeline_start_sec))
+        .clamp((s0 + 0.05).min(src_end_limit), src_end_limit);
+    Some((clip.id.clone(), clip.asset_id.clone(), s0, s1.max(s0 + 0.01)))
+}
+
+pub fn raw_timeline_duration_sec(doc: &AxcutDocument) -> f64 {
+    openscreen_core::audio_live::raw_timeline_duration_sec(doc)
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExportPhase {
+    #[default]
+    Idle,
+    Configuring,
+    Rendering,
+    Writing,
+    Done,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SttPhase {
+    #[default]
+    Idle,
+    Downloading,
+    Starting,
+    Transcribing,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimelinePillRect {
+    pub id: String,
+    pub kind: TimelinePillKind,
+    pub label: String,
+    pub selected: bool,
+    #[serde(default)]
+    pub is_synth_speech: bool,
+    pub rect: RectF,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TimelinePillKind {
+    Clip,
+    Zoom,
+    Trim,
+    Annotation,
+    Speed,
+    Audio,
+    Layout,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EditorWorkspaceMode {
+    Media,
+    #[default]
+    Edit,
+    Rec,
+}
+
+/// Real 5 facets matching `src/components/ai-edition/v4/FloatingInspector.tsx`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TranscriptSubtab {
+    #[default]
+    Transcript,
+    Captions,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InspectorFacet {
+    #[default]
+    Effects,
+    Layout,
+    Audio,
+    Cursor,
+    Transcript,
+}
+
+pub const ALL_INSPECTOR_FACETS: [InspectorFacet; 5] = [
+    InspectorFacet::Effects,
+    InspectorFacet::Layout,
+    InspectorFacet::Audio,
+    InspectorFacet::Cursor,
+    InspectorFacet::Transcript,
+];
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SettingsTab {
+    #[default]
+    Llm,
+    AudioStt,
+    TtsHeygen,
+    Avatars,
+    Mcp,
+    SafeStorageMigration,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ActiveDialog {
+    #[default]
+    None,
+    Export,
+    Settings,
+    EditClip,
+    ManageRecordings,
+    Shortcuts,
+    About,
+    RecordSourcePicker,
+    ChatHistory,
+    UnsavedChanges,
+    OpenProject,
+    NewProject,
+    ElevenLabsSetupGuide,
+    AvatarScriptStudio,
+}
+
+/// Editable speech cue pill inside `ActiveDialog::AvatarScriptStudio` (scoped to one clip).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AvatarStudioCueDraft {
+    pub id: String,
+    pub start_sec: f64,
+    pub text: String,
+}
+
+impl AvatarStudioCueDraft {
+    pub fn estimated_dur_sec(&self) -> f64 {
+        crate::avatar_store::estimate_speech_duration_sec(&self.text)
+    }
+
+    pub fn estimated_end_sec(&self) -> f64 {
+        self.start_sec.max(0.0) + self.estimated_dur_sec()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PendingUnsavedAction {
+    Close,
+    New,
+    Open(Option<PathBuf>),
+    Record,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditClipCropField {
+    X,
+    Y,
+    W,
+    H,
+}
+
+/// Rotate normalized crop rect `[x, y, w, h]` when clip rotation changes (`F6-2`).
+pub fn turn_crop_region(
+    mut x: f32,
+    mut y: f32,
+    mut w: f32,
+    mut h: f32,
+    from_deg: u16,
+    to_deg: u16,
+) -> [f32; 4] {
+    let steps = ((to_deg % 360) + 360 - (from_deg % 360)) % 360 / 90;
+    for _ in 0..steps {
+        let nx = (1.0 - (y + h)).clamp(0.0, 0.9);
+        let ny = x.clamp(0.0, 0.9);
+        let nw = h.clamp(0.05, 1.0 - nx);
+        let nh = w.clamp(0.05, 1.0 - ny);
+        x = nx;
+        y = ny;
+        w = nw;
+        h = nh;
+    }
+    [x, y, w, h]
+}
+
+pub use openscreen_app::style_types::{
+    BgTabKind, CamAnchorKind, CamBackgroundMode, CamCornerKind, CamLayoutPreset, CamMaskShape,
+    FrameStyleKind, FrameThemeKind, ShadowLevelKind, StudioPresetSpec, WallpaperMotionKind,
+    STUDIO_PRESETS,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimelineToolKind {
+    AutoEnhance,
+    AddTrim,
+    AddAnnotation,
+    AddAudio,
+    AddSpeed,
+    AddZoom,
+    AutoFocusAll,
+    ChangeLayout,
+    ClearTimeline,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppMenuAction {
+    NewProject,
+    OpenProject,
+    ManageRecordings,
+    SaveProject,
+    SaveProjectAs,
+    OpenShortcuts,
+    OpenSettings,
+    ToggleNotes,
+    ToggleTheme,
+    ToggleLanguageSubmenu,
+    SelectLocale(&'static str),
+    UpdateAvailable,
+    CheckForUpdates,
+    ShowAbout,
+    SaveDiagnostics,
+    StarOnGithub,
+    OpenExport,
+    CloseMenu,
+}
+
+/// Identifies which selector or right-click menu opened the shared native dropdown overlay (`B-1..B-12`, `D-12`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DropdownKind {
+    RecMicDevice,
+    RecCamDevice,
+    TtsProvider,
+    CaptionTargetLang,
+    CaptionDisplayLang,
+    WhisperModel,
+    Locale,
+    LlmModel,
+    ReasoningEffort,
+    MediaTranscriptLang,
+    TimelineContext,
+    MediaCardContext,
+    TranscriptInsertProvider,
+    TranscriptInsertVoice,
+    InsertedClipProvider,
+    InsertedClipVoice,
+    SettingsTtsVoice,
+    SettingsElevenLabsModel,
+    SettingsFalVoiceModel,
+    SettingsFalVideoModel,
+    SettingsFalAvatarModel,
+}
+
+/// Action executed when a row inside `OpenDropdownState` is activated via click or `Enter`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DropdownOptionAction {
+    SelectRecMicDevice(usize),
+    SelectRecCamDevice(usize),
+    SelectTtsProvider(usize),
+    SelectCaptionTargetLang(String),
+    SelectCaptionDisplayLang(Option<String>),
+    SelectWhisperModel(usize),
+    SelectLocale(String),
+    SelectLlmModel(String),
+    SelectReasoningEffort(String),
+    SelectMediaTranscriptLang(String),
+    ContextDeleteItem(String),
+    ContextDuplicateItem(String),
+    ContextSplitClipAtPlayhead(String),
+    ContextEditClip(String),
+    ContextRevealInExplorer(String),
+    ContextAddMediaToTimeline(String),
+    SelectTranscriptInsertProvider(String),
+    SelectTranscriptInsertVoice(String),
+    SelectInsertedClipProvider(String),
+    SelectInsertedClipVoice(String),
+    SelectSettingsTtsVoice(String),
+    SelectElevenLabsModel(String),
+    SelectFalVoiceModel(String),
+    SelectFalVideoModel(String),
+    SelectFalAvatarModel(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DropdownOption {
+    pub id: String,
+    pub label: String,
+    pub badge: Option<String>,
+    pub checked: bool,
+    pub danger: bool,
+    pub action: DropdownOptionAction,
+}
+
+/// Reusable floating native dropdown / context-menu overlay rendered above all panels and dialogs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpenDropdownState {
+    pub kind: DropdownKind,
+    pub anchor: RectF,
+    pub items: Vec<DropdownOption>,
+    pub scroll_y: f32,
+    pub hovered_idx: Option<usize>,
+    pub min_width: f32,
+}
+
+impl OpenDropdownState {
+    pub const ROW_H: f32 = 30.0;
+    pub const PAD_Y: f32 = 6.0;
+    pub const MAX_VISIBLE_ROWS: usize = 8;
+
+    pub fn visible_rows(&self) -> usize {
+        self.items.len().clamp(1, Self::MAX_VISIBLE_ROWS)
+    }
+
+    pub fn max_scroll(&self) -> f32 {
+        let content_h = (self.items.len() as f32) * Self::ROW_H;
+        let view_h = (self.visible_rows() as f32) * Self::ROW_H;
+        (content_h - view_h).max(0.0)
+    }
+
+    pub fn panel_rect(&self, win_w: f32, win_h: f32) -> RectF {
+        let w = self
+            .anchor
+            .width
+            .max(self.min_width)
+            .clamp(160.0, (win_w - 24.0).max(160.0));
+        let h = (self.visible_rows() as f32) * Self::ROW_H + Self::PAD_Y * 2.0;
+        let x = self.anchor.x.clamp(12.0, (win_w - w - 12.0).max(12.0));
+        let below_y = self.anchor.y + self.anchor.height + 4.0;
+        let y = if below_y + h <= win_h - 12.0 {
+            below_y
+        } else {
+            (self.anchor.y - h - 4.0).clamp(12.0, (win_h - h - 12.0).max(12.0))
+        };
+        RectF { x: x.round(), y: y.round(), width: w.round(), height: h.round() }
+    }
+
+    pub fn row_rect(&self, panel: RectF, idx: usize) -> RectF {
+        RectF {
+            x: panel.x + 5.0,
+            y: panel.y + Self::PAD_Y + (idx as f32) * Self::ROW_H - self.scroll_y,
+            width: (panel.width - 10.0).max(40.0),
+            height: Self::ROW_H - 2.0,
+        }
+    }
+
+    pub fn hit_test(&self, win_w: f32, win_h: f32, px: f32, py: f32) -> Option<usize> {
+        let panel = self.panel_rect(win_w, win_h);
+        if !panel.contains(px, py) {
+            return None;
+        }
+        let body_top = panel.y + Self::PAD_Y;
+        let body_bot = panel.y + panel.height - Self::PAD_Y;
+        if py < body_top || py > body_bot {
+            return None;
+        }
+        for i in 0..self.items.len() {
+            let r = self.row_rect(panel, i);
+            if r.y + r.height < body_top || r.y > body_bot {
+                continue;
+            }
+            if r.contains(px, py) {
+                return Some(i);
+            }
+        }
+        None
+    }
+
+    pub fn scroll_by(&mut self, delta_px: f32) {
+        self.scroll_y = (self.scroll_y + delta_px).clamp(0.0, self.max_scroll());
+    }
+
+    pub fn move_selection(&mut self, delta: isize) {
+        if self.items.is_empty() {
+            self.hovered_idx = None;
+            return;
+        }
+        let len = self.items.len() as isize;
+        let cur = self
+            .hovered_idx
+            .or_else(|| self.items.iter().position(|it| it.checked))
+            .map(|i| i as isize)
+            .unwrap_or(if delta >= 0 { -1 } else { 0 });
+        let next = (cur + delta).rem_euclid(len) as usize;
+        self.hovered_idx = Some(next);
+        let row_top = (next as f32) * Self::ROW_H;
+        let row_bot = row_top + Self::ROW_H;
+        let view_h = (self.visible_rows() as f32) * Self::ROW_H;
+        if row_top < self.scroll_y {
+            self.scroll_y = row_top;
+        } else if row_bot > self.scroll_y + view_h {
+            self.scroll_y = (row_bot - view_h).clamp(0.0, self.max_scroll());
+        }
+    }
+
+    pub fn active_action(&self) -> Option<DropdownOptionAction> {
+        let idx = self
+            .hovered_idx
+            .or_else(|| self.items.iter().position(|it| it.checked))?;
+        self.items.get(idx).map(|it| it.action.clone())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PanelControlKind {
+    SegmentedTab,
+    PillButton,
+    Swatch,
+    Slider,
+    ToggleRow,
+    WordChip,
+    ActionButton,
+    SectionHeader,
+    TextInput,
+    LayoutPresetTile,
+    CamBgModeTile,
+    AnchorCell,
+    WebcamFramingBox,
+    KeycapRow,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ControlVisual {
+    Default,
+    UploadPlus,
+    WallpaperThumb(u8),
+    CursorThemeThumb(&'static str),
+    CustomImage(String),
+    GradientSwatch(u32, u32),
+    SolidSwatch(u32),
+    FrameTile(crate::lucide_data::VectorIcon),
+    CamPreset(CamLayoutPreset),
+    CamPresetDisabled(CamLayoutPreset),
+    CamShape(CamMaskShape),
+    CamBgMode(CamBackgroundMode),
+    CamAnchor(CamAnchorKind),
+    DangerOutline,
+    HelpPopover,
+    ProseWord {
+        active_playhead: bool,
+        trimmed: bool,
+        edited: bool,
+        editing: bool,
+        blanked: bool,
+        synth: bool,
+    },
+    InlineInsertDraft {
+        is_first: bool,
+        is_last: bool,
+        is_placeholder: bool,
+        busy: bool,
+        editing_existing: bool,
+        char_start: usize,
+        char_end: usize,
+    },
+    SilencePill {
+        trimmed: bool,
+    },
+    ClipBlockHead(usize),
+    DashedNotice,
+    GuideImage(usize),
+    EmptyTranscriptHero,
+    DisclosureRow {
+        expanded: bool,
+    },
+    InlineActionBadge(crate::lucide_data::VectorIcon),
+    RecRowToggle {
+        icon: crate::lucide_data::VectorIcon,
+    },
+    RecRowPicker {
+        icon: crate::lucide_data::VectorIcon,
+    },
+    SourceThumbCard {
+        is_window: bool,
+        resolution: String,
+    },
+    ExportFormatCard(crate::lucide_data::VectorIcon),
+    ExportQualityCard,
+    ProviderCard {
+        model: String,
+        connected: bool,
+    },
+    PrimaryIconButton(crate::lucide_data::VectorIcon),
+    SettingsToggleRow {
+        side_label: String,
+        note: Option<String>,
+    },
+    Zoom3dCard(&'static str),
+    ResetIconButton,
+    PresetMenuRow {
+        is_builtin: bool,
+        is_default: bool,
+    },
+    PresetDivider,
+    DividerLine,
+    InlineSectionHeader,
+    GhostButton,
+    GhostIconButton(crate::lucide_data::VectorIcon),
+    AvatarStudioFrame,
+    AvatarGenProgress {
+        step_index: u8,
+        total_steps: u8,
+        from_script: bool,
+    },
+    BgSegmentedTab,
+    InlineLabeledInput,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum InspectorControlAction {
+    None,
+    SetBgTab(BgTabKind),
+    UploadCustomWallpaper,
+    SelectWallpaperNum(u8),
+    SelectCustomWallpaper(String),
+    SelectGradientPreset(usize),
+    SelectSolidColor(usize),
+    SelectBgPreset(usize),
+    SetWallpaperMotion(WallpaperMotionKind),
+    SetBgBlur(f32),
+    SetAspectRatio(String),
+    SetFormatFollowCursor(bool),
+    SetFrameStyle(FrameStyleKind),
+    SetFrameTheme(FrameThemeKind),
+    SetShadowLevel(ShadowLevelKind),
+    SetPadding(f32),
+    SetRoundness(f32),
+    SetMotionBlur(f32),
+    ToggleCamPip,
+    SetCamCorner(CamCornerKind),
+    SetCamSize(f32),
+    ToggleCamMirror,
+    SetCamPreset(CamLayoutPreset),
+    ToggleCamReactiveZoom,
+    SetCamShadow(ShadowLevelKind),
+    SetCamShape(CamMaskShape),
+    SetCamRoundness(f32),
+    SetCamAnchor(CamAnchorKind),
+    SetCamBgMode(CamBackgroundMode),
+    SetCamBlurIntensity(f32),
+    SetCamCustomBg(String),
+    SetCamBgTab(BgTabKind),
+    SelectCamWallpaperNum(u8),
+    SelectCamGradientPreset(usize),
+    SelectCamSolidColor(usize),
+    OpenColorPicker(ColorPickerTarget),
+    ResetCamFraming,
+    ToggleMuteRecording,
+    SetOutputGain(f32),
+    ToggleVoiceEnhance,
+    SelectTtsProvider(usize),
+    GenerateVoiceover,
+    ResetAudio,
+    ToggleShowCursor,
+    ToggleCursorAutoHide,
+    SelectCursorTheme(&'static str),
+    SetCursorSize(f32),
+    ResetCursorSize,
+    ToggleCursorSmooth,
+    ToggleClickBounce,
+    ToggleClickImpact,
+    ToggleCursor3d,
+    SetCursorMotionBlur(f32),
+    ResetCursorMotionBlur,
+    SetTranscriptSubtab(TranscriptSubtab),
+    ToggleCaptions,
+    SelectCaptionStyle(usize),
+    SetCaptionFont(&'static str),
+    ToggleCaptionBold,
+    SetCaptionFontSize(f32),
+    SetCaptionColor(&'static str),
+    SetCaptionPlate(&'static str),
+    SetCaptionPlateOpacity(f32),
+    SetCaptionAnchor(&'static str, &'static str),
+    SetCaptionInsetY(f32),
+    SetCaptionInsetX(f32),
+    SetCaptionMinWords(usize),
+    SetCaptionMaxWords(usize),
+    SelectCaptionDisplayLang(Option<String>),
+    SelectCaptionTargetLang(String),
+    DeleteCaptionTranslation,
+    SetCaptionLane(&'static str),
+    TranslateCaptions,
+    ToggleCaptionsCustomize,
+    SeekTranscriptWord(f64),
+    SelectTranscriptWord(String, f64),
+    ToggleTrimSelectedWord,
+    CutSelectedTranscriptWords { backward: bool },
+    TrimSelectedProseWords,
+    ToggleTrimSilence(f64, f64),
+    RevertEditedWord(String),
+    RestoreTrimmedWord(String),
+    StartEditSelectedWord,
+    CommitEditSelectedWord,
+    InsertSynthWord,
+    OpenTranscriptInsertCard,
+    CloseTranscriptInsertCard,
+    SetTranscriptInsertSide(bool),
+    SetTranscriptInsertSubtitleOnly(bool),
+    CycleTranscriptInsertProvider,
+    CycleTranscriptInsertVoice,
+    SelectTranscriptInsertProvider(String),
+    SelectTranscriptInsertVoice(String),
+    SelectSettingsTtsVoice(String),
+    SelectElevenLabsModel(String),
+    SelectFalVoiceModel(String),
+    SelectFalVideoModel(String),
+    SelectFalVideoResolution(String),
+    SelectFalLipsyncMode(String),
+    SelectAvatarModel(String),
+    SelectAvatarResolution(String),
+    AvatarStartGuidedCapture,
+    AvatarStopGuidedCapture,
+    AvatarCancelGuidedCapture,
+    AvatarImportPortrait,
+    AvatarImportVoice,
+    AvatarClearProfile,
+    OpenAvatarStudioSettings,
+    OpenAvatarScriptStudio,
+    AvatarStudioTogglePlay,
+    AvatarStudioAddCueAtPlayhead,
+    AvatarStudioSelectCue(usize),
+    AvatarStudioDeleteSelectedCue,
+    AvatarStudioNudgeSelectedStart(f64),
+    AvatarStudioSnapSelectedToPlayhead,
+    AvatarStudioGenerate,
+    SelectLayoutAvatarMode(u8),
+    SwitchClipCameraSource(openscreen_core::document::CameraTrackSource),
+    GenerateLayoutAvatarFromAudio,
+    GenerateLayoutAvatarFromScript,
+    CancelLayoutAvatarGen,
+    RefreshElevenLabsVoices,
+    CloneVoiceFromRecording,
+    ToggleTranscriptInsertAnimatePip,
+    ResetProjectVoiceClone,
+    SubmitTranscriptInsert,
+    CancelTranscriptInsert,
+    SelectInsertedSpeechClip(String),
+    CloseInsertedSpeechInspector,
+    CycleInsertedClipProvider,
+    CycleInsertedClipVoice,
+    SelectInsertedClipProvider(String),
+    SelectInsertedClipVoice(String),
+    SetInsertedClipSubtitleOnly(bool),
+    RegenerateInsertedSpeechClip(String),
+    DeleteInsertedSpeechClip(String),
+    BeginInlineEditInsertedClip(String),
+    DismissTranscriptInsertBanner,
+    OpenVoiceSettings,
+    OpenElevenLabsSetupGuide,
+    OpenExternalUrl(&'static str),
+    CutTranscriptSilences,
+    CutTranscriptFillers,
+    SetZoomDepth(u8),
+    SetZoom3dCamera(&'static str),
+    SetZoomFocusMode(&'static str),
+    SetZoomHideCursor(bool),
+    ResetZoomFocus,
+    SetSpeedMultiplier(f32),
+    SplitSelectedClip,
+    DeleteSelectedRegion,
+    ClearSelection,
+    RecToggleSystemAudio,
+    RecToggleMic,
+    RecToggleCamera,
+    RecToggleEditableCursor,
+    RecToggleAutoZoom,
+    RecToggleHideIcons,
+    ApplyStudioPreset(usize),
+    DialogSelectFormat(&'static str),
+    DialogSelectFps(u32),
+    DialogSelectQuality(&'static str),
+    DialogConfirmExport,
+    DialogCancel,
+    DialogSettingsTab(SettingsTab),
+    DialogToggleAgentEdits,
+    SelectLlmProvider(usize),
+    SelectWhisperModel(usize),
+    SelectReasoningEffort(String),
+    SelectMediaTranscriptLang(String),
+    OpenDropdown(DropdownKind),
+    ToggleAutoTranscribe,
+    SelectSttLanguage(&'static str),
+    TranscribeActiveClip,
+    FocusSettingsField(InputFocusTarget),
+    SaveLlmApiKey,
+    ClearLlmApiKey,
+    TestLlmConnection,
+    SaveTtsApiKey,
+    ClearTtsApiKey,
+    ToggleMcpServer,
+    ToggleMcpAllowEdits,
+    ApplyMcpPort,
+    ToggleMcpShowToken,
+    CopyMcpToken,
+    RegenerateMcpToken,
+    CopyMcpClaudeCmd,
+    CopyMcpCodexCmd,
+    RunMigrationDryRun,
+    RunMigrationApply,
+    VerifyNativeVault,
+    ShortcutsResetDefaults,
+    OpenSettingsFromChat,
+    ChatNewConversation,
+    ChatSelectSession(String),
+    ChatDeleteSession(String),
+    ChatCancelTurn,
+    ChatUndoBatch,
+    ChatSummarize,
+    RefreshLlmModels,
+    SelectLlmModel(String),
+    ApplyStylePresetById(String),
+    PresetStartCreate,
+    PresetSubmitCreate,
+    PresetCancelInline,
+    PresetExpandRow(String),
+    PresetUpdate(String),
+    PresetStartRename(String),
+    PresetSubmitRename,
+    PresetDelete(String),
+    PresetSetDefault(String),
+    PresetRevealFolder,
+    CancelExport,
+    RevealExportFile,
+    OpenExportFile,
+    SetExportGifSize(openscreen_core::export::GifSizePreset),
+    ToggleExportGifLoop,
+    ExportStarOnGithub,
+    DismissExportStarPrompt,
+    CloseExportModal,
+    CancelSttTranscription,
+    VoiceoverBarStart,
+    VoiceoverBarPauseResume,
+    VoiceoverBarStop,
+    VoiceoverBarCancel,
+    VoiceoverBarImportFile,
+    VoiceoverBarClose,
+    ImportAudioTrack,
+    CancelTtsSynthesis,
+    SetAudioTrackGainDb(f32),
+    SetAudioTrackFadeInMs(u32),
+    SetAudioTrackFadeOutMs(u32),
+    ToggleAudioTrackMute,
+    ToggleAudioTrackLoop,
+    ResetSelectedAudioTrack,
+    OpenEditClip(Option<String>),
+    EditClipSelectClip(String),
+    EditClipSetStart(f64),
+    EditClipSetEnd(f64),
+    EditClipSetCropX(f32),
+    EditClipSetCropY(f32),
+    EditClipSetCropW(f32),
+    EditClipSetCropH(f32),
+    EditClipSetCropRatio(Option<f32>),
+    EditClipSetRotation(u16),
+    EditClipSetPlayhead(f64),
+    EditClipReset,
+    EditClipSplitAtPlayhead,
+    EditClipApply,
+    UploadCustomCamBg,
+    RecordVoiceoverToggle,
+    ToggleNotesWindow,
+    RecSetSourceFilter(&'static str),
+    OpenRecordSourcePicker,
+    RefreshRecordSources,
+    SetRecordSourceModalTab(&'static str),
+    SelectRecordSourceById(String),
+    SelectRecMicDevice(usize),
+    SelectRecCamDevice(usize),
+    RecToggleCountdown,
+    RecChangeFolder,
+    RecResetFolder,
+    RecOpenFolder,
+    ManageRecRefresh,
+    ManageRecOpen(PathBuf),
+    ManageRecReveal(PathBuf),
+    ManageRecDelete(PathBuf),
+    ShortcutBeginCapture(crate::shortcuts_store::ShortcutActionId),
+    SettingsOpenProvider(usize),
+    SettingsBackToProviders,
+    ToggleAudioTts,
+    PresetRequestDelete(String),
+    PresetCancelDelete,
+    OpenChatHistory,
+    // Wave 2 — Unsaved Guard, Open/New Project, EditClip, Shortcuts Draft, ManageRecordings
+    UnsavedCancel,
+    UnsavedDiscard,
+    UnsavedSaveContinue,
+    OpenProjectSelect(usize),
+    OpenProjectConfirm(PathBuf),
+    OpenProjectBrowse,
+    OpenProjectRequestDelete(PathBuf),
+    OpenProjectToggleDeleteRecs,
+    OpenProjectConfirmDelete(PathBuf),
+    OpenProjectCancelDelete,
+    NewProjectCreateMedia,
+    NewProjectCreateRecord,
+    EditClipTogglePlay,
+    ShortcutsSaveDraft,
+    ShortcutsCancelDraft,
+    ShortcutsSwapConflict,
+    ShortcutsCancelConflict,
+    ShortcutsResetSingle(crate::shortcuts_store::ShortcutActionId),
+    ManageRecToggleSelect(PathBuf),
+    ManageRecSelectUnused,
+    ManageRecSelectAll,
+    ManageRecRequestDeleteSelected,
+    ManageRecCancelDelete,
+    ManageRecConfirmDelete,
+    // Wave 3 — Chat, Media Detail, Captions Export, Settings Whisper, About, Cursor SFX, Auto-Enhance
+    ChatRevertCheckpoint(usize),
+    ChatConfirmRevert,
+    ChatCancelRevert,
+    ChatCopyMessage(usize),
+    MediaAddToTimeline(String),
+    MediaRevealAsset(String),
+    MediaDeleteAsset(String),
+    MediaCloseDetail,
+    ExportCaptionsSrt,
+    ExportCaptionsVtt,
+    DownloadWhisperModel(usize),
+    DeleteWhisperModel(usize),
+    AboutCopyInfo,
+    AboutOpenUrl(&'static str),
+    ToggleCursorClickSound,
+    SetCursorClickVolumeDb(f32),
+    ToggleCursorType(String),
+    AutoEnhanceZooms,
+    AutoEnhanceSmartCuts,
+    AddLayoutChange(CamLayoutPreset),
+    SetLayoutSegmentPreset {
+        segment_id: String,
+        preset: CamLayoutPreset,
+    },
+    RemoveLayoutChange(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PanelControl {
+    pub id: String,
+    pub rect: RectF,
+    pub kind: PanelControlKind,
+    pub label: String,
+    pub value_label: String,
+    pub active: bool,
+    pub slider_frac: f32,
+    pub swatch_colors: Option<[u32; 2]>,
+    pub visual: ControlVisual,
+    pub action: InspectorControlAction,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LayoutSegmentRect {
+    pub id: String,
+    pub ids: Vec<String>,
+    pub index: usize,
+    pub start_sec: f64,
+    pub end_sec: f64,
+    pub preset: CamLayoutPreset,
+    pub selected: bool,
+    pub rect: RectF,
+    pub boundary_handle: Option<RectF>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TooltipSide {
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct EditorTooltipSpec {
+    pub id: String,
+    pub text: String,
+    pub shortcut: Option<String>,
+    pub anchor: RectF,
+    pub preferred_side: TooltipSide,
+}
+
+pub fn cam_preset_to_core(p: CamLayoutPreset) -> openscreen_core::document::LayoutPreset {
+    match p {
+        CamLayoutPreset::PictureInPicture => openscreen_core::document::LayoutPreset::PictureInPicture,
+        CamLayoutPreset::DualFrame => openscreen_core::document::LayoutPreset::DualFrame,
+        CamLayoutPreset::VerticalStack => openscreen_core::document::LayoutPreset::VerticalStack,
+        CamLayoutPreset::CameraOnly => openscreen_core::document::LayoutPreset::CameraOnly,
+        CamLayoutPreset::NoWebcam => openscreen_core::document::LayoutPreset::NoWebcam,
+    }
+}
+
+pub fn core_to_cam_preset(p: openscreen_core::document::LayoutPreset) -> CamLayoutPreset {
+    match p {
+        openscreen_core::document::LayoutPreset::PictureInPicture => CamLayoutPreset::PictureInPicture,
+        openscreen_core::document::LayoutPreset::DualFrame => CamLayoutPreset::DualFrame,
+        openscreen_core::document::LayoutPreset::VerticalStack => CamLayoutPreset::VerticalStack,
+        openscreen_core::document::LayoutPreset::CameraOnly => CamLayoutPreset::CameraOnly,
+        openscreen_core::document::LayoutPreset::NoWebcam => CamLayoutPreset::NoWebcam,
+    }
+}
+
+pub fn layout_preset_display_name(state: &EditorPilotState, p: CamLayoutPreset) -> String {
+    match p {
+        CamLayoutPreset::PictureInPicture => state
+            .tr_bi("timeline.layouts.picture-in-picture", "Picture in picture", "Incrustation")
+            .to_string(),
+        CamLayoutPreset::DualFrame => state
+            .tr_bi("timeline.layouts.dual-frame", "Side by side", "Côte à côte")
+            .to_string(),
+        CamLayoutPreset::VerticalStack => state
+            .tr_bi("timeline.layouts.vertical-stack", "Top / bottom", "Haut / bas")
+            .to_string(),
+        CamLayoutPreset::CameraOnly => state
+            .tr_bi("timeline.layouts.camera-only", "Camera only", "Caméra seule")
+            .to_string(),
+        CamLayoutPreset::NoWebcam => state
+            .tr_bi("timeline.layouts.no-webcam", "Screen only", "Écran seul")
+            .to_string(),
+    }
+}
+
+pub fn format_layout_from_until(state: &EditorPilotState, start_sec: f64, end_sec: f64) -> String {
+    let raw = state.tr_bi(
+        "timeline.layouts.fromUntil",
+        "From {{start}} to {{end}}",
+        "De {{start}} à {{end}}",
+    );
+    raw.replace("{{start}}", &format_timecode(start_sec))
+        .replace("{{end}}", &format_timecode(end_sec))
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LabeledButtonRect {
+    pub id: String,
+    pub label: String,
+    pub rect: RectF,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct EditorLayout {
+    pub width: f32,
+    pub height: f32,
+    pub rtl: bool,
+    pub topbar: RectF,
+    pub chat_toggle_btn: RectF,
+    pub brand_menu_btn: RectF,
+    pub project_badge_rect: RectF,
+    pub mode_switch_bg: RectF,
+    pub mode_media_btn: RectF,
+    pub mode_edit_btn: RectF,
+    pub mode_rec_btn: RectF,
+    pub undo_btn: RectF,
+    pub redo_btn: RectF,
+    pub presets_btn: RectF,
+    pub theme_btn: RectF,
+    pub locale_btn: RectF,
+    pub settings_btn: RectF,
+    pub export_btn: RectF,
+    pub win_min_btn: RectF,
+    pub win_max_btn: RectF,
+    pub win_close_btn: RectF,
+    pub chat_panel: Option<RectF>,
+    pub chat_close_btn: RectF,
+    pub chat_messages_rect: RectF,
+    pub chat_input_rect: RectF,
+    pub chat_send_btn: RectF,
+    pub rail: RectF,
+    pub rail_edit_clip_btn: RectF,
+    pub stage: RectF,
+    pub viewport: ViewportRect,
+    pub inspector: RectF,
+    pub inspector_body_rect: RectF,
+    pub inspector_content_height: f32,
+    pub inspector_help_btn: RectF,
+    pub inspector_settings_btn: Option<RectF>,
+    pub inspector_collapse_btn: RectF,
+    pub inspector_header_action_btn: Option<RectF>,
+    pub inspector_facet_btns: Vec<(InspectorFacet, RectF)>,
+    pub inspector_controls: Vec<PanelControl>,
+    pub media_search_rect: RectF,
+    pub media_stt_lang_btn: RectF,
+    pub media_regen_btn: RectF,
+    pub media_vocab_rect: RectF,
+    pub media_import_btn: RectF,
+    pub media_cards: Vec<(String, String, RectF)>,
+    pub rec_preview_rect: RectF,
+    pub rec_source_pill: RectF,
+    pub rec_settings_card: RectF,
+    pub rec_add_to_project_btn: RectF,
+    pub rec_new_recording_btn: RectF,
+    pub rec_cancel_btn: RectF,
+    pub timeline_dock: RectF,
+    pub timeline_toolbar_rect: RectF,
+    pub timeline_tools: Vec<(TimelineToolKind, RectF)>,
+    pub transport_play_btn: RectF,
+    pub transport_timecode_rect: RectF,
+    pub scrub_track: RectF,
+    pub lane_clip_rect: RectF,
+    pub lane_zoom_rect: RectF,
+    pub lane_layout_rect: Option<RectF>,
+    pub lane_ann_rect: RectF,
+    pub lane_speed_rect: RectF,
+    pub lane_trim_rect: RectF,
+    pub lane_audio_rect: RectF,
+    pub playhead_x: f32,
+    pub pills: Vec<TimelinePillRect>,
+    pub layout_segments: Vec<LayoutSegmentRect>,
+    pub zoom_trails: Vec<ZoomTrailRect>,
+    pub overlays: Vec<OverlayHitBox>,
+    pub app_menu_panel: Option<RectF>,
+    pub app_menu_items: Vec<(AppMenuAction, String, RectF, bool)>,
+    pub presets_menu_panel: Option<RectF>,
+    pub presets_menu_items: Vec<(usize, String, RectF)>,
+    pub presets_controls: Vec<PanelControl>,
+    pub chat_controls: Vec<PanelControl>,
+    pub dialog_panel: Option<RectF>,
+    pub dialog_body_rect: Option<RectF>,
+    pub dialog_content_height: f32,
+    pub dialog_controls: Vec<PanelControl>,
+    pub clip_picker_panel: Option<RectF>,
+    pub clip_picker_controls: Vec<PanelControl>,
+    pub chat_resize_handle_rect: RectF,
+    pub edit_clip_preview_rect: Option<RectF>,
+    pub edit_clip_crop_rect: Option<RectF>,
+    pub edit_clip_trim_track_rect: Option<RectF>,
+    pub avatar_studio_track_rect: Option<RectF>,
+    pub avatar_studio_scale_dur_sec: f64,
+    pub avatar_studio_cue_rects: Vec<(usize, RectF)>,
+    pub webcam_framing_box_rect: Option<RectF>,
+    pub webcam_framing_crop_rect: Option<RectF>,
+    pub zoom_focus_box_rect: Option<RectF>,
+    pub chat_summarize_btn: RectF,
+    pub chat_settings_btn: RectF,
+    pub chat_history_btn: RectF,
+    pub chat_new_btn: RectF,
+    pub chat_onboarding_btn: RectF,
+    pub audio_popover_panel: Option<RectF>,
+    pub audio_popover_controls: Vec<PanelControl>,
+    pub voiceover_bar_rect: Option<RectF>,
+    pub voiceover_bar_controls: Vec<PanelControl>,
+    pub topbar_update_btn: RectF,
+    pub chat_model_pill_rect: RectF,
+    pub chat_content_height: f32,
+    pub auto_enhance_popover_panel: Option<RectF>,
+    pub auto_enhance_popover_controls: Vec<PanelControl>,
+    pub layout_popover_panel: Option<RectF>,
+    pub layout_popover_header: String,
+    pub layout_popover_no_camera: bool,
+    pub layout_popover_controls: Vec<PanelControl>,
+    pub nav_thumb_rect: Option<RectF>,
+    pub nav_left_grip: Option<RectF>,
+    pub nav_right_grip: Option<RectF>,
+    pub media_detail_panel: Option<RectF>,
+    pub media_detail_controls: Vec<PanelControl>,
+    pub transcript_prose_rects: Vec<RectF>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HudSourceTab {
+    Screens,
+    Windows,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HudPopoverKind {
+    None,
+    SourcePicker {
+        tab: HudSourceTab,
+        record_after_select: bool,
+    },
+    DeviceSettings,
+    LanguageMenu,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HudPopoverAction {
+    Close,
+    SwitchSourceTab(HudSourceTab),
+    RefreshSources,
+    SelectSource(usize),
+    SelectMic(usize),
+    SelectCamera(usize),
+    SelectCameraQuality(String),
+    ToggleCountdown,
+    SelectLocale(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HudPopoverItemKind {
+    CloseButton,
+    Tab,
+    RefreshButton,
+    SourceCard { is_window: bool },
+    RadioRow,
+    QualityChip,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HudPopoverItem {
+    pub id: String,
+    pub label: String,
+    pub sublabel: String,
+    pub rect: RectF,
+    pub active: bool,
+    pub kind: HudPopoverItemKind,
+    pub action: HudPopoverAction,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HudHitAction {
+    DragBar,
+    ToggleLayout,
+    ToggleSourcePicker,
+    ToggleSysAudio,
+    ToggleMic,
+    ToggleCamera,
+    ToggleCameraPreview,
+    OpenDeviceSettings,
+    ToggleCursor,
+    ToggleRecord,
+    PauseResume,
+    RestartRecord,
+    CancelRecord,
+    OpenStudio,
+    ToggleNotes,
+    ToggleLanguageMenu,
+    HideHud,
+    CloseHud,
+    UpdateAvailable,
+    PopoverItem(HudPopoverAction),
+}
+
+pub const HUD_CANVAS_W: f32 = 906.0;
+pub const HUD_CANVAS_H: f32 = 694.0;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HudPilotState {
+    pub visible: bool,
+    pub recording: bool,
+    pub saving: bool,
+    pub paused: bool,
+    pub elapsed_sec: f64,
+    pub content_protection_enabled: bool,
+    pub vertical_layout: bool,
+    pub mic_enabled: bool,
+    pub system_audio_enabled: bool,
+    pub camera_enabled: bool,
+    pub camera_preview_visible: bool,
+    pub editable_cursor: bool,
+    pub source_chosen: bool,
+    pub notes_open: bool,
+    pub source_label: String,
+    pub locale_label: String,
+    pub active_locale: String,
+    pub mic_level: f32,
+    pub camera_quality: String,
+    pub countdown_sec: u8,
+    pub status_notice: Option<String>,
+    pub open_popover: HudPopoverKind,
+    pub popover_rect: Option<RectF>,
+    pub popover_scroll_y: f32,
+    pub popover_content_h: f32,
+    pub popover_items: Vec<HudPopoverItem>,
+    pub popover_source_ids: Vec<String>,
+    pub popover_mic_meter_rect: Option<RectF>,
+    pub popover_cam_preview_rect: Option<RectF>,
+    pub popover_has_camera: bool,
+    pub popover_mic_empty: bool,
+    pub popover_cam_empty: bool,
+    pub hover_action: Option<HudHitAction>,
+    pub hover_rect: Option<RectF>,
+    /// Full transparent DirectComposition overlay window rect in virtual screen coordinates (`906×694`).
+    pub bounds: RectF,
+    /// Painted HUD pill bar rect in screen coordinates (`666×54` horizontal idle at local `(120, 620)`).
+    pub bar_rect: RectF,
+    pub dividers: Vec<RectF>,
+    pub drag_btn: RectF,
+    pub layout_toggle_btn: RectF,
+    pub source_btn: RectF,
+    pub sys_audio_btn: RectF,
+    pub device_group_rect: RectF,
+    pub mic_btn: RectF,
+    pub camera_btn: RectF,
+    pub camera_preview_btn: RectF,
+    pub device_settings_btn: RectF,
+    pub cursor_btn: RectF,
+    pub record_btn: RectF,
+    pub studio_btn: RectF,
+    pub pause_btn: RectF,
+    pub restart_btn: RectF,
+    pub cancel_btn: RectF,
+    pub notes_btn: RectF,
+    pub locale_btn: RectF,
+    pub hide_btn: RectF,
+    pub close_btn: RectF,
+    pub available_update_version: Option<String>,
+    pub update_btn: RectF,
+}
+
+impl HudPilotState {
+    /// Bottom-centered transparent `906×694` HUD overlay anchored to the primary monitor work area,
+    /// placing the `666×54` idle bar at local `(120, 620)` matching Legacy `01_hud.png` to the pixel.
+    pub fn bottom_centered(screen_w: f32, screen_h: f32, content_protection_enabled: bool) -> Self {
+        Self::bottom_centered_in_work_area(0.0, 0.0, screen_w, screen_h, content_protection_enabled)
+    }
+
+    pub fn bottom_centered_in_work_area(
+        work_x: f32,
+        work_y: f32,
+        work_w: f32,
+        work_h: f32,
+        content_protection_enabled: bool,
+    ) -> Self {
+        let cw = HUD_CANVAS_W.min(work_w.max(320.0));
+        let ch = HUD_CANVAS_H.min(work_h.max(240.0));
+        let x = (work_x + (work_w - cw) * 0.5).round();
+        let y = (work_y + work_h - ch).round();
+        let zero = RectF { x: 0.0, y: 0.0, width: 0.0, height: 0.0 };
+        let mut hud = Self {
+            visible: true,
+            recording: false,
+            saving: false,
+            paused: false,
+            elapsed_sec: 0.0,
+            content_protection_enabled,
+            vertical_layout: false,
+            mic_enabled: false,
+            system_audio_enabled: false,
+            camera_enabled: false,
+            camera_preview_visible: true,
+            editable_cursor: true,
+            source_chosen: false,
+            notes_open: false,
+            source_label: "Screen".into(),
+            locale_label: "EN".into(),
+            active_locale: "en".into(),
+            mic_level: 0.0,
+            camera_quality: "2160p".into(),
+            countdown_sec: 0,
+            status_notice: None,
+            open_popover: HudPopoverKind::None,
+            popover_rect: None,
+            popover_scroll_y: 0.0,
+            popover_content_h: 0.0,
+            popover_items: Vec::new(),
+            popover_source_ids: Vec::new(),
+            popover_mic_meter_rect: None,
+            popover_cam_preview_rect: None,
+            popover_has_camera: false,
+            popover_mic_empty: false,
+            popover_cam_empty: false,
+            hover_action: None,
+            hover_rect: None,
+            bounds: RectF { x, y, width: cw, height: ch },
+            bar_rect: zero,
+            dividers: Vec::new(),
+            drag_btn: zero,
+            layout_toggle_btn: zero,
+            source_btn: zero,
+            sys_audio_btn: zero,
+            device_group_rect: zero,
+            mic_btn: zero,
+            camera_btn: zero,
+            camera_preview_btn: zero,
+            device_settings_btn: zero,
+            cursor_btn: zero,
+            record_btn: zero,
+            studio_btn: zero,
+            pause_btn: zero,
+            restart_btn: zero,
+            cancel_btn: zero,
+            notes_btn: zero,
+            locale_btn: zero,
+            hide_btn: zero,
+            close_btn: zero,
+            available_update_version: None,
+            update_btn: zero,
+        };
+        hud.recompute_layout();
+        hud
+    }
+
+    pub fn translate_by(&mut self, dx: f32, dy: f32) {
+        if dx.abs() <= 0.01 && dy.abs() <= 0.01 {
+            return;
+        }
+        self.bounds.x += dx;
+        self.bounds.y += dy;
+        self.bar_rect.x += dx;
+        self.bar_rect.y += dy;
+        for d in &mut self.dividers {
+            d.x += dx;
+            d.y += dy;
+        }
+        if let Some(pr) = &mut self.popover_rect {
+            pr.x += dx;
+            pr.y += dy;
+        }
+        if let Some(mr) = &mut self.popover_mic_meter_rect {
+            mr.x += dx;
+            mr.y += dy;
+        }
+        if let Some(cr) = &mut self.popover_cam_preview_rect {
+            cr.x += dx;
+            cr.y += dy;
+        }
+        for it in &mut self.popover_items {
+            it.rect.x += dx;
+            it.rect.y += dy;
+        }
+        for r in [
+            &mut self.drag_btn,
+            &mut self.layout_toggle_btn,
+            &mut self.source_btn,
+            &mut self.sys_audio_btn,
+            &mut self.device_group_rect,
+            &mut self.mic_btn,
+            &mut self.camera_btn,
+            &mut self.camera_preview_btn,
+            &mut self.device_settings_btn,
+            &mut self.cursor_btn,
+            &mut self.record_btn,
+            &mut self.studio_btn,
+            &mut self.pause_btn,
+            &mut self.restart_btn,
+            &mut self.cancel_btn,
+            &mut self.notes_btn,
+            &mut self.locale_btn,
+            &mut self.hide_btn,
+            &mut self.close_btn,
+            &mut self.update_btn,
+        ] {
+            r.x += dx;
+            r.y += dy;
+        }
+    }
+
+    /// Recompute exact bar geometry across Horizontal Idle (`666×54` matching `01_hud.png`),
+    /// Horizontal Recording (`Stop+timer` pill + Pause/Restart/Cancel + Notes), and Vertical H↔V.
+    pub fn recompute_layout(&mut self) {
+        let zero = RectF { x: 0.0, y: 0.0, width: 0.0, height: 0.0 };
+        self.dividers.clear();
+        let active_take = self.recording || self.saving;
+        let show_cam_eye = self.camera_enabled && !self.saving;
+
+        if !self.vertical_layout {
+            let src_extra = if self.source_chosen || self.source_label.chars().count() > 6 {
+                let extra_chars = self.source_label.chars().count().saturating_sub(6) as f32;
+                (18.0 + extra_chars * 6.5).clamp(18.0, 56.0)
+            } else {
+                0.0
+            };
+            let cam_extra = if show_cam_eye { 34.0 } else { 0.0 };
+            let rec_extra = if active_take { 114.0 } else { 0.0 };
+            let bar_w = 666.0 + src_extra + cam_extra + rec_extra;
+            let bar_h = 54.0;
+            let bx = (self.bounds.x + (self.bounds.width - bar_w) * 0.5).round();
+            let by = (self.bounds.y + self.bounds.height - 20.0 - bar_h).round();
+            self.bar_rect = RectF { x: bx, y: by, width: bar_w, height: bar_h };
+
+            let div_y = by + (bar_h - 20.0) * 0.5;
+            let push_div = |divs: &mut Vec<RectF>, rel_x: f32| {
+                divs.push(RectF { x: bx + rel_x, y: div_y, width: 1.0, height: 20.0 });
+            };
+
+            self.drag_btn = RectF { x: bx + 12.0, y: by + 10.0, width: 28.0, height: 34.0 };
+            push_div(&mut self.dividers, 46.5);
+            self.layout_toggle_btn = RectF { x: bx + 52.0, y: by + 10.0, width: 32.0, height: 34.0 };
+            self.source_btn =
+                RectF { x: bx + 90.0, y: by + 10.0, width: 88.0 + src_extra, height: 34.0 };
+            push_div(&mut self.dividers, 186.5 + src_extra);
+            self.sys_audio_btn =
+                RectF { x: bx + 194.0 + src_extra, y: by + 10.0, width: 32.0, height: 34.0 };
+
+            let dg_w = 106.0 + cam_extra;
+            self.device_group_rect =
+                RectF { x: bx + 235.0 + src_extra, y: by + 8.0, width: dg_w, height: 38.0 };
+            self.mic_btn =
+                RectF { x: bx + 238.0 + src_extra, y: by + 11.0, width: 32.0, height: 32.0 };
+            self.camera_btn =
+                RectF { x: bx + 272.0 + src_extra, y: by + 11.0, width: 32.0, height: 32.0 };
+            if show_cam_eye {
+                self.camera_preview_btn =
+                    RectF { x: bx + 306.0 + src_extra, y: by + 11.0, width: 32.0, height: 32.0 };
+                self.device_settings_btn =
+                    RectF { x: bx + 340.0 + src_extra, y: by + 11.0, width: 32.0, height: 32.0 };
+            } else {
+                self.camera_preview_btn = zero;
+                self.device_settings_btn =
+                    RectF { x: bx + 306.0 + src_extra, y: by + 11.0, width: 32.0, height: 32.0 };
+            }
+
+            let ox = src_extra + cam_extra;
+            self.cursor_btn = RectF { x: bx + 349.0 + ox, y: by + 10.0, width: 35.0, height: 34.0 };
+            push_div(&mut self.dividers, 388.5 + ox);
+
+            if active_take {
+                self.record_btn = RectF { x: bx + 394.0 + ox, y: by + 10.0, width: 82.0, height: 34.0 };
+                self.studio_btn = zero;
+                self.pause_btn = RectF { x: bx + 482.0 + ox, y: by + 11.0, width: 32.0, height: 32.0 };
+                self.restart_btn = RectF { x: bx + 516.0 + ox, y: by + 11.0, width: 32.0, height: 32.0 };
+                self.cancel_btn = RectF { x: bx + 550.0 + ox, y: by + 11.0, width: 32.0, height: 32.0 };
+                self.notes_btn = RectF { x: bx + 585.0 + ox, y: by + 10.0, width: 34.0, height: 34.0 };
+                push_div(&mut self.dividers, 624.5 + ox);
+                self.locale_btn = RectF { x: bx + 632.0 + ox, y: by + 10.0, width: 58.0, height: 34.0 };
+                push_div(&mut self.dividers, 695.5 + ox);
+                self.hide_btn = RectF { x: bx + 700.0 + ox, y: by + 10.0, width: 32.0, height: 34.0 };
+                self.close_btn = RectF { x: bx + 736.0 + ox, y: by + 10.0, width: 34.0, height: 34.0 };
+            } else {
+                self.record_btn = RectF { x: bx + 394.0 + ox, y: by + 10.0, width: 34.0, height: 34.0 };
+                self.studio_btn = RectF { x: bx + 433.0 + ox, y: by + 10.0, width: 34.0, height: 34.0 };
+                self.pause_btn = zero;
+                self.restart_btn = zero;
+                self.cancel_btn = zero;
+                self.notes_btn = RectF { x: bx + 471.0 + ox, y: by + 10.0, width: 34.0, height: 34.0 };
+                push_div(&mut self.dividers, 510.5 + ox);
+                self.locale_btn = RectF { x: bx + 518.0 + ox, y: by + 10.0, width: 58.0, height: 34.0 };
+                push_div(&mut self.dividers, 581.5 + ox);
+                self.hide_btn = RectF { x: bx + 586.0 + ox, y: by + 10.0, width: 32.0, height: 34.0 };
+                self.close_btn = RectF { x: bx + 622.0 + ox, y: by + 10.0, width: 34.0, height: 34.0 };
+            }
+        } else {
+            // Vertical HUD pill layout (`54px` idle / `86px` recording, anchored bottom-center)
+            let bar_w = if active_take { 86.0 } else { 54.0 };
+            let cam_extra = if show_cam_eye { 34.0 } else { 0.0 };
+            let rec_extra = if active_take { 68.0 } else { 0.0 };
+            let bar_h = (520.0_f32 + cam_extra + rec_extra).min(self.bounds.height - 28.0);
+            let bx = (self.bounds.x + (self.bounds.width - bar_w) * 0.5).round();
+            let by = (self.bounds.y + self.bounds.height - 20.0 - bar_h)
+                .max(self.bounds.y + 8.0)
+                .round();
+            self.bar_rect = RectF { x: bx, y: by, width: bar_w, height: bar_h };
+
+            let cx_btn = |bw: f32| bx + (bar_w - bw) * 0.5;
+            let mut cy = by + 9.0;
+            self.drag_btn = RectF { x: cx_btn(34.0), y: cy, width: 34.0, height: 22.0 };
+            cy += 26.0;
+            self.dividers.push(RectF { x: cx_btn(22.0), y: cy, width: 22.0, height: 1.0 });
+            cy += 6.0;
+            self.layout_toggle_btn = RectF { x: cx_btn(34.0), y: cy, width: 34.0, height: 32.0 };
+            cy += 36.0;
+            self.source_btn = RectF { x: cx_btn(34.0), y: cy, width: 34.0, height: 32.0 };
+            cy += 36.0;
+            self.dividers.push(RectF { x: cx_btn(22.0), y: cy, width: 22.0, height: 1.0 });
+            cy += 6.0;
+            self.sys_audio_btn = RectF { x: cx_btn(34.0), y: cy, width: 34.0, height: 32.0 };
+            cy += 36.0;
+
+            let dg_y = cy;
+            let dg_h = 104.0 + cam_extra;
+            self.device_group_rect = RectF { x: cx_btn(38.0), y: dg_y, width: 38.0, height: dg_h };
+            self.mic_btn = RectF { x: cx_btn(32.0), y: dg_y + 3.0, width: 32.0, height: 30.0 };
+            self.camera_btn = RectF { x: cx_btn(32.0), y: dg_y + 35.0, width: 32.0, height: 30.0 };
+            if show_cam_eye {
+                self.camera_preview_btn = RectF { x: cx_btn(32.0), y: dg_y + 67.0, width: 32.0, height: 30.0 };
+                self.device_settings_btn = RectF { x: cx_btn(32.0), y: dg_y + 99.0, width: 32.0, height: 30.0 };
+            } else {
+                self.camera_preview_btn = zero;
+                self.device_settings_btn = RectF { x: cx_btn(32.0), y: dg_y + 67.0, width: 32.0, height: 30.0 };
+            }
+            cy += dg_h + 5.0;
+            self.cursor_btn = RectF { x: cx_btn(34.0), y: cy, width: 34.0, height: 32.0 };
+            cy += 37.0;
+            self.dividers.push(RectF { x: cx_btn(22.0), y: cy, width: 22.0, height: 1.0 });
+            cy += 6.0;
+
+            if active_take {
+                self.record_btn = RectF { x: cx_btn(74.0), y: cy, width: 74.0, height: 32.0 };
+                cy += 36.0;
+                self.studio_btn = zero;
+                self.pause_btn = RectF { x: cx_btn(32.0), y: cy, width: 32.0, height: 30.0 };
+                cy += 33.0;
+                self.restart_btn = RectF { x: cx_btn(32.0), y: cy, width: 32.0, height: 30.0 };
+                cy += 33.0;
+                self.cancel_btn = RectF { x: cx_btn(32.0), y: cy, width: 32.0, height: 30.0 };
+                cy += 34.0;
+            } else {
+                self.record_btn = RectF { x: cx_btn(34.0), y: cy, width: 34.0, height: 34.0 };
+                cy += 38.0;
+                self.studio_btn = RectF { x: cx_btn(34.0), y: cy, width: 34.0, height: 32.0 };
+                cy += 36.0;
+                self.pause_btn = zero;
+                self.restart_btn = zero;
+                self.cancel_btn = zero;
+            }
+            self.notes_btn = RectF { x: cx_btn(34.0), y: cy, width: 34.0, height: 30.0 };
+            cy += 35.0;
+            self.dividers.push(RectF { x: cx_btn(22.0), y: cy, width: 22.0, height: 1.0 });
+            cy += 6.0;
+            self.locale_btn = RectF { x: cx_btn(34.0), y: cy, width: 34.0, height: 30.0 };
+            cy += 35.0;
+            self.dividers.push(RectF { x: cx_btn(22.0), y: cy, width: 22.0, height: 1.0 });
+            cy += 6.0;
+            self.hide_btn = RectF { x: cx_btn(32.0), y: cy, width: 32.0, height: 28.0 };
+            cy += 31.0;
+            self.close_btn = RectF { x: cx_btn(32.0), y: cy, width: 32.0, height: 28.0 };
+            cy += 35.0;
+            // Tight-fit bar_rect height to exact vertical stack
+            let exact_h = (cy - by).min(self.bounds.height - 24.0);
+            self.bar_rect.height = exact_h;
+        }
+        // Floating blue Update pill above bar when update available & idle (`F11-1`)
+        if self.available_update_version.is_some()
+            && !active_take
+            && self.open_popover == HudPopoverKind::None
+        {
+            let uw = 176.0_f32;
+            let uh = 28.0_f32;
+            let ux = (self.bar_rect.x + (self.bar_rect.width - uw) * 0.5)
+                .clamp(self.bounds.x + 8.0, (self.bounds.x + self.bounds.width - uw - 8.0).max(self.bounds.x + 8.0));
+            let uy = (self.bar_rect.y - uh - 8.0).max(self.bounds.y + 8.0);
+            self.update_btn = RectF { x: ux.round(), y: uy.round(), width: uw, height: uh };
+        } else {
+            self.update_btn = zero;
+        }
+    }
+
+    /// Recompute floating popover card & interactive items inside the `906×694` transparent reserve.
+    pub fn sync_popover_layout(
+        &mut self,
+        sources: &[DisplaySourceOption],
+        active_source_idx: usize,
+        mics: &[String],
+        active_mic_idx: usize,
+        cams: &[String],
+        active_cam_idx: usize,
+    ) {
+        self.popover_items.clear();
+        self.popover_rect = None;
+        self.popover_mic_meter_rect = None;
+        self.popover_cam_preview_rect = None;
+        self.popover_has_camera = !cams.is_empty();
+        self.popover_mic_empty = mics.is_empty();
+        self.popover_cam_empty = cams.is_empty();
+        self.popover_content_h = 0.0;
+
+        let anchor_box = |bounds: RectF, bar: RectF, vertical: bool, pw: f32, ph: f32| -> RectF {
+            let max_h = (bounds.height - 32.0).max(160.0);
+            let h = ph.min(max_h);
+            let (px, py) = if vertical {
+                let right_x = bar.x + bar.width + 10.0;
+                let left_x = bar.x - pw - 10.0;
+                let x = if right_x + pw <= bounds.x + bounds.width - 8.0 {
+                    right_x
+                } else {
+                    left_x.max(bounds.x + 8.0)
+                };
+                let y = safe_clamp_pos(
+                    bar.y + bar.height - h,
+                    bounds.y + 8.0,
+                    bounds.y + bounds.height - h - 8.0,
+                );
+                (x, y)
+            } else {
+                let x = safe_clamp_pos(
+                    bounds.x + (bounds.width - pw) * 0.5,
+                    bounds.x + 8.0,
+                    bounds.x + bounds.width - pw - 8.0,
+                );
+                let y = (bar.y - 8.0 - h).max(bounds.y + 8.0);
+                (x, y)
+            };
+            RectF { x: px.round(), y: py.round(), width: pw, height: h.round() }
+        };
+
+        match self.open_popover {
+            HudPopoverKind::None => {
+                self.popover_scroll_y = 0.0;
+            }
+            HudPopoverKind::SourcePicker { tab, .. } => {
+                self.popover_source_ids = sources.iter().map(|s| s.id.clone()).collect();
+                let displays: Vec<(usize, &DisplaySourceOption)> = sources
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| s.source_type != "window")
+                    .collect();
+                let windows: Vec<(usize, &DisplaySourceOption)> = sources
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| s.source_type == "window")
+                    .collect();
+                let active_list = if tab == HudSourceTab::Windows { &windows } else { &displays };
+                let rows = active_list.len().div_ceil(2).clamp(1, 3);
+                let pw = 468.0_f32;
+                let ph = (106.0 + (rows as f32) * 116.0).clamp(240.0, 460.0);
+                let pr = anchor_box(self.bounds, self.bar_rect, self.vertical_layout, pw, ph);
+                self.popover_rect = Some(pr);
+
+                self.popover_items.push(HudPopoverItem {
+                    id: "hud.pop.refresh".into(),
+                    label: "Refresh".into(),
+                    sublabel: String::new(),
+                    rect: RectF { x: pr.x + pr.width - 72.0, y: pr.y + 8.0, width: 30.0, height: 30.0 },
+                    active: false,
+                    kind: HudPopoverItemKind::RefreshButton,
+                    action: HudPopoverAction::RefreshSources,
+                });
+                self.popover_items.push(HudPopoverItem {
+                    id: "hud.pop.close".into(),
+                    label: "Close".into(),
+                    sublabel: String::new(),
+                    rect: RectF { x: pr.x + pr.width - 38.0, y: pr.y + 8.0, width: 30.0, height: 30.0 },
+                    active: false,
+                    kind: HudPopoverItemKind::CloseButton,
+                    action: HudPopoverAction::Close,
+                });
+
+                let tab_w = (pr.width - 30.0) * 0.5;
+                self.popover_items.push(HudPopoverItem {
+                    id: "hud.pop.tab.screens".into(),
+                    label: format!("Screens ({})", displays.len()),
+                    sublabel: String::new(),
+                    rect: RectF { x: pr.x + 12.0, y: pr.y + 44.0, width: tab_w, height: 30.0 },
+                    active: tab == HudSourceTab::Screens,
+                    kind: HudPopoverItemKind::Tab,
+                    action: HudPopoverAction::SwitchSourceTab(HudSourceTab::Screens),
+                });
+                self.popover_items.push(HudPopoverItem {
+                    id: "hud.pop.tab.windows".into(),
+                    label: format!("Windows ({})", windows.len()),
+                    sublabel: String::new(),
+                    rect: RectF {
+                        x: pr.x + 18.0 + tab_w,
+                        y: pr.y + 44.0,
+                        width: tab_w,
+                        height: 30.0,
+                    },
+                    active: tab == HudSourceTab::Windows,
+                    kind: HudPopoverItemKind::Tab,
+                    action: HudPopoverAction::SwitchSourceTab(HudSourceTab::Windows),
+                });
+
+                let card_w = (pr.width - 34.0) * 0.5;
+                let card_h = 104.0_f32;
+                let grid_y0 = pr.y + 84.0;
+                let total_rows = active_list.len().div_ceil(2);
+                self.popover_content_h = (total_rows as f32) * (card_h + 10.0);
+                let visible_h = (pr.height - 94.0).max(80.0);
+                let max_scroll = (self.popover_content_h - visible_h).max(0.0);
+                self.popover_scroll_y = self.popover_scroll_y.clamp(0.0, max_scroll);
+
+                for (vis_idx, (src_idx, src)) in active_list.iter().enumerate() {
+                    let col = vis_idx % 2;
+                    let row = vis_idx / 2;
+                    let cx = pr.x + 12.0 + (col as f32) * (card_w + 10.0);
+                    let cy = grid_y0 + (row as f32) * (card_h + 10.0) - self.popover_scroll_y;
+                    if cy + card_h < pr.y + 78.0 || cy > pr.y + pr.height - 4.0 {
+                        continue;
+                    }
+                    let short_name = src
+                        .label
+                        .split(" · ")
+                        .next()
+                        .unwrap_or(&src.label)
+                        .to_string();
+                    self.popover_items.push(HudPopoverItem {
+                        id: format!("hud.pop.source.{src_idx}"),
+                        label: short_name,
+                        sublabel: format!("{}×{}", src.width, src.height),
+                        rect: RectF { x: cx, y: cy, width: card_w, height: card_h },
+                        active: self.source_chosen && *src_idx == active_source_idx,
+                        kind: HudPopoverItemKind::SourceCard {
+                            is_window: src.source_type == "window",
+                        },
+                        action: HudPopoverAction::SelectSource(*src_idx),
+                    });
+                }
+            }
+            HudPopoverKind::DeviceSettings => {
+                let pw = 360.0_f32;
+                let mic_rows = mics.len().max(1) as f32;
+                let cam_rows = cams.len().max(1) as f32;
+                let preview_extra = if cams.is_empty() { 0.0 } else { 200.0 };
+                let full_content_h = 206.0 + mic_rows * 30.0 + cam_rows * 30.0 + preview_extra;
+                let max_h = (self.bounds.height - 96.0).clamp(240.0, 568.0);
+                let ph = full_content_h.min(max_h);
+                let pr = anchor_box(self.bounds, self.bar_rect, self.vertical_layout, pw, ph);
+                self.popover_rect = Some(pr);
+
+                let max_scroll = (full_content_h - ph).max(0.0);
+                self.popover_scroll_y = self.popover_scroll_y.clamp(0.0, max_scroll);
+                let scroll = self.popover_scroll_y;
+                let vis_top = pr.y + 44.0;
+                let vis_bot = pr.y + pr.height - 34.0;
+
+                self.popover_items.push(HudPopoverItem {
+                    id: "hud.pop.close".into(),
+                    label: "Close".into(),
+                    sublabel: String::new(),
+                    rect: RectF { x: pr.x + pr.width - 38.0, y: pr.y + 6.0, width: 30.0, height: 30.0 },
+                    active: false,
+                    kind: HudPopoverItemKind::CloseButton,
+                    action: HudPopoverAction::Close,
+                });
+
+                let mut y = pr.y + 62.0 - scroll;
+                if mics.is_empty() {
+                    y += 28.0;
+                } else {
+                    for (idx, name) in mics.iter().enumerate() {
+                        if y + 28.0 >= vis_top && y <= vis_bot {
+                            self.popover_items.push(HudPopoverItem {
+                                id: format!("hud.pop.mic.{idx}"),
+                                label: name.clone(),
+                                sublabel: String::new(),
+                                rect: RectF { x: pr.x + 8.0, y, width: pr.width - 16.0, height: 28.0 },
+                                active: idx == active_mic_idx,
+                                kind: HudPopoverItemKind::RadioRow,
+                                action: HudPopoverAction::SelectMic(idx),
+                            });
+                        }
+                        y += 30.0;
+                    }
+                }
+                if y + 22.0 >= vis_top && y <= vis_bot {
+                    self.popover_mic_meter_rect = Some(RectF {
+                        x: pr.x + 12.0,
+                        y: y + 4.0,
+                        width: pr.width - 24.0,
+                        height: 18.0,
+                    });
+                }
+                y += 72.0;
+
+                if !cams.is_empty() {
+                    for (idx, name) in cams.iter().enumerate() {
+                        if y + 28.0 >= vis_top && y <= vis_bot {
+                            self.popover_items.push(HudPopoverItem {
+                                id: format!("hud.pop.cam.{idx}"),
+                                label: name.clone(),
+                                sublabel: String::new(),
+                                rect: RectF { x: pr.x + 8.0, y, width: pr.width - 16.0, height: 28.0 },
+                                active: idx == active_cam_idx,
+                                kind: HudPopoverItemKind::RadioRow,
+                                action: HudPopoverAction::SelectCamera(idx),
+                            });
+                        }
+                        y += 30.0;
+                    }
+                    let qw = (pr.width - 36.0) / 3.0;
+                    if y + 30.0 >= vis_top && y <= vis_bot {
+                        for (qi, &(qid, qlbl)) in [("1080p", "1080p"), ("1440p", "1440p"), ("2160p", "4K")]
+                            .iter()
+                            .enumerate()
+                        {
+                            self.popover_items.push(HudPopoverItem {
+                                id: format!("hud.pop.camq.{qid}"),
+                                label: qlbl.into(),
+                                sublabel: String::new(),
+                                rect: RectF {
+                                    x: pr.x + 12.0 + (qi as f32) * (qw + 6.0),
+                                    y: y + 4.0,
+                                    width: qw,
+                                    height: 26.0,
+                                },
+                                active: self.camera_quality == qid,
+                                kind: HudPopoverItemKind::QualityChip,
+                                action: HudPopoverAction::SelectCameraQuality(qid.into()),
+                            });
+                        }
+                    }
+                    y += 38.0;
+                    let pv_w = pr.width - 24.0;
+                    let pv_h = (pv_w * 9.0 / 16.0).round();
+                    if pv_h >= 60.0 && y + pv_h >= vis_top && y <= vis_bot {
+                        self.popover_cam_preview_rect = Some(RectF {
+                            x: pr.x + 12.0,
+                            y,
+                            width: pv_w,
+                            height: pv_h,
+                        });
+                    }
+                }
+                self.popover_items.push(HudPopoverItem {
+                    id: "hud.pop.countdown".into(),
+                    label: if self.countdown_sec > 0 {
+                        "Countdown: 3s".into()
+                    } else {
+                        "Countdown: Off".into()
+                    },
+                    sublabel: String::new(),
+                    rect: RectF {
+                        x: pr.x + pr.width - 118.0,
+                        y: pr.y + pr.height - 29.0,
+                        width: 106.0,
+                        height: 22.0,
+                    },
+                    active: self.countdown_sec > 0,
+                    kind: HudPopoverItemKind::QualityChip,
+                    action: HudPopoverAction::ToggleCountdown,
+                });
+            }
+            HudPopoverKind::LanguageMenu => {
+                let pw = 220.0_f32;
+                let ph = 320.0_f32;
+                let mut pr = anchor_box(self.bounds, self.bar_rect, self.vertical_layout, pw, ph);
+                if !self.vertical_layout {
+                    // Align above Language button cleanly
+                    pr.x = safe_clamp_pos(
+                        self.locale_btn.x + self.locale_btn.width * 0.5 - pw * 0.5,
+                        self.bounds.x + 8.0,
+                        self.bounds.x + self.bounds.width - pw - 8.0,
+                    )
+                    .round();
+                }
+                self.popover_rect = Some(pr);
+                let row_h = 30.0_f32;
+                self.popover_content_h = (crate::theme::SUPPORTED_LOCALES.len() as f32) * row_h + 12.0;
+                let max_scroll = (self.popover_content_h - (pr.height - 12.0)).max(0.0);
+                self.popover_scroll_y = self.popover_scroll_y.clamp(0.0, max_scroll);
+
+                for (i, &code) in crate::theme::SUPPORTED_LOCALES.iter().enumerate() {
+                    let ry = pr.y + 6.0 + (i as f32) * row_h - self.popover_scroll_y;
+                    if ry + row_h < pr.y + 4.0 || ry > pr.y + pr.height - 4.0 {
+                        continue;
+                    }
+                    let native_name = locale_display_name(code);
+                    self.popover_items.push(HudPopoverItem {
+                        id: format!("hud.pop.lang.{code}"),
+                        label: native_name.into(),
+                        sublabel: code.to_ascii_uppercase(),
+                        rect: RectF { x: pr.x + 6.0, y: ry, width: pr.width - 12.0, height: 28.0 },
+                        active: self.active_locale == code,
+                        kind: HudPopoverItemKind::RadioRow,
+                        action: HudPopoverAction::SelectLocale(code.into()),
+                    });
+                }
+            }
+        }
+    }
+
+    pub fn hit_local(&self, lx: f32, ly: f32) -> Option<HudHitAction> {
+        let gx = self.bounds.x + lx;
+        let gy = self.bounds.y + ly;
+        self.hit_screen(gx, gy).map(|(act, _)| act)
+    }
+
+    pub fn hit_screen(&self, gx: f32, gy: f32) -> Option<(HudHitAction, RectF)> {
+        if !self.visible {
+            return None;
+        }
+        // Check open floating popover first (on top of bar reserve)
+        if let Some(pr) = self.popover_rect {
+            if pr.contains(gx, gy) {
+                for item in &self.popover_items {
+                    if item.rect.contains(gx, gy) {
+                        return Some((HudHitAction::PopoverItem(item.action.clone()), item.rect));
+                    }
+                }
+                return None;
+            }
+        }
+        if self.update_btn.width > 0.0 && self.update_btn.contains(gx, gy) {
+            return Some((HudHitAction::UpdateAvailable, self.update_btn));
+        }
+        if !self.bar_rect.contains(gx, gy) {
+            return None;
+        }
+        let locked = self.recording || self.saving;
+        if self.record_btn.contains(gx, gy) {
+            return Some((HudHitAction::ToggleRecord, self.record_btn));
+        }
+        if self.recording {
+            if self.pause_btn.contains(gx, gy) {
+                return Some((HudHitAction::PauseResume, self.pause_btn));
+            }
+            if self.restart_btn.contains(gx, gy) {
+                return Some((HudHitAction::RestartRecord, self.restart_btn));
+            }
+            if self.cancel_btn.contains(gx, gy) {
+                return Some((HudHitAction::CancelRecord, self.cancel_btn));
+            }
+        } else if self.studio_btn.contains(gx, gy) {
+            return Some((HudHitAction::OpenStudio, self.studio_btn));
+        }
+        if self.notes_btn.contains(gx, gy) {
+            return Some((HudHitAction::ToggleNotes, self.notes_btn));
+        }
+        if self.close_btn.contains(gx, gy) {
+            return Some((HudHitAction::CloseHud, self.close_btn));
+        }
+        if self.hide_btn.contains(gx, gy) {
+            return Some((HudHitAction::HideHud, self.hide_btn));
+        }
+        if self.layout_toggle_btn.contains(gx, gy) {
+            return Some((HudHitAction::ToggleLayout, self.layout_toggle_btn));
+        }
+        if self.source_btn.contains(gx, gy) {
+            return Some((HudHitAction::ToggleSourcePicker, self.source_btn));
+        }
+        if self.sys_audio_btn.contains(gx, gy) {
+            return Some((HudHitAction::ToggleSysAudio, self.sys_audio_btn));
+        }
+        if self.mic_btn.contains(gx, gy) {
+            return Some((HudHitAction::ToggleMic, self.mic_btn));
+        }
+        if self.camera_btn.contains(gx, gy) {
+            return Some((HudHitAction::ToggleCamera, self.camera_btn));
+        }
+        if self.camera_preview_btn.width > 0.0 && self.camera_preview_btn.contains(gx, gy) {
+            return Some((HudHitAction::ToggleCameraPreview, self.camera_preview_btn));
+        }
+        if self.device_settings_btn.contains(gx, gy) {
+            return Some((HudHitAction::OpenDeviceSettings, self.device_settings_btn));
+        }
+        if self.cursor_btn.contains(gx, gy) {
+            return Some((HudHitAction::ToggleCursor, self.cursor_btn));
+        }
+        if self.locale_btn.contains(gx, gy) {
+            return Some((HudHitAction::ToggleLanguageMenu, self.locale_btn));
+        }
+        if self.drag_btn.contains(gx, gy) || (!locked && self.bar_rect.contains(gx, gy)) || self.bar_rect.contains(gx, gy) {
+            return Some((HudHitAction::DragBar, self.drag_btn));
+        }
+        None
+    }
+
+    pub fn is_action_locked(&self, act: &HudHitAction) -> bool {
+        if self.saving {
+            return true;
+        }
+        if !self.recording {
+            return false;
+        }
+        matches!(
+            act,
+            HudHitAction::ToggleSourcePicker
+                | HudHitAction::ToggleSysAudio
+                | HudHitAction::ToggleMic
+                | HudHitAction::ToggleCamera
+                | HudHitAction::OpenDeviceSettings
+                | HudHitAction::ToggleCursor
+                | HudHitAction::ToggleLanguageMenu
+                | HudHitAction::CloseHud
+        )
+    }
+
+    pub fn tooltip_text_for(&self, act: &HudHitAction) -> Option<String> {
+        let s = match act {
+            HudHitAction::DragBar => return None,
+            HudHitAction::ToggleLayout => {
+                if self.vertical_layout {
+                    "Horizontal bar".into()
+                } else {
+                    "Vertical bar".into()
+                }
+            }
+            HudHitAction::ToggleSourcePicker => {
+                if self.source_chosen {
+                    format!("Recording: {} (click to change)", self.source_label)
+                } else {
+                    "Choose a screen or window to record".into()
+                }
+            }
+            HudHitAction::ToggleSysAudio => {
+                if self.system_audio_enabled {
+                    "System audio: on".into()
+                } else {
+                    "System audio: off".into()
+                }
+            }
+            HudHitAction::ToggleMic => {
+                if self.mic_enabled {
+                    "Microphone: on".into()
+                } else {
+                    "Microphone: off".into()
+                }
+            }
+            HudHitAction::ToggleCamera => {
+                if self.camera_enabled {
+                    "Camera: on".into()
+                } else {
+                    "Camera: off".into()
+                }
+            }
+            HudHitAction::ToggleCameraPreview => {
+                if self.camera_preview_visible {
+                    "Hide camera preview".into()
+                } else {
+                    "Show camera preview".into()
+                }
+            }
+            HudHitAction::OpenDeviceSettings => "Device settings".into(),
+            HudHitAction::ToggleCursor => {
+                if self.editable_cursor {
+                    "Editable cursor (styled in Studio)".into()
+                } else {
+                    "System cursor (baked into video)".into()
+                }
+            }
+            HudHitAction::ToggleRecord => {
+                if self.saving {
+                    "Saving recording…".into()
+                } else if self.recording {
+                    "Stop recording".into()
+                } else if !self.source_chosen {
+                    "Choose a screen or window to record".into()
+                } else {
+                    "Start recording".into()
+                }
+            }
+            HudHitAction::PauseResume => {
+                if self.paused {
+                    "Resume recording".into()
+                } else {
+                    "Pause recording".into()
+                }
+            }
+            HudHitAction::RestartRecord => "Restart recording".into(),
+            HudHitAction::CancelRecord => "Cancel recording".into(),
+            HudHitAction::OpenStudio => "Open Studio".into(),
+            HudHitAction::ToggleNotes => "Speaker notes".into(),
+            HudHitAction::ToggleLanguageMenu => {
+                format!("Language: {}", locale_display_name(&self.active_locale))
+            }
+            HudHitAction::HideHud => "Hide recording bar (click tray icon to restore)".into(),
+            HudHitAction::CloseHud => "Quit OpenScreen".into(),
+            HudHitAction::UpdateAvailable => format!(
+                "Update to v{}",
+                self.available_update_version.as_deref().unwrap_or("")
+            ),
+            HudHitAction::PopoverItem(_) => return None,
+        };
+        Some(s)
+    }
+
+    /// Click-through HUD rule: only points over painted interactive surfaces (`bar_rect` or open
+    /// `popover_rect`) lift `WS_EX_TRANSPARENT`; empty reserve pixels pass clicks straight through!
+    pub fn hit_test_interactive(&self, px: f32, py: f32) -> bool {
+        if !self.visible {
+            return false;
+        }
+        if self.bar_rect.contains(px, py) {
+            return true;
+        }
+        if self.update_btn.width > 0.0 && self.update_btn.contains(px, py) {
+            return true;
+        }
+        if let Some(pr) = self.popover_rect {
+            if pr.contains(px, py) {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn hit_test_interactive_local(&self, lx: f32, ly: f32) -> bool {
+        self.hit_test_interactive(self.bounds.x + lx, self.bounds.y + ly)
+    }
+}
+
+pub fn locale_display_name(code: &str) -> &'static str {
+    match code.split('-').next().unwrap_or("en") {
+        "ar" => "العربية",
+        "cs" => "Čeština",
+        "de" => "Deutsch",
+        "es" => "Español",
+        "fa" => "فارسی",
+        "fr" => "Français",
+        "hi" => "हिन्दी",
+        "id" => "Bahasa Indonesia",
+        "it" => "Italiano",
+        "ja" => "日本語",
+        "ko" => "한국어",
+        "nl" => "Nederlands",
+        "pl" => "Polski",
+        "pt" => "Português",
+        "ru" => "Русский",
+        "tr" => "Türkçe",
+        "zh" => "中文",
+        _ => "English",
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimelineNavDragMode {
+    Pan,
+    ResizeLeft,
+    ResizeRight,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextInputSpec {
+    pub multiline: bool,
+    pub secret_mask: bool,
+    pub digits_only: Option<usize>,
+    pub hex_only: bool,
+}
+
+/// Exact text-box geometry shared 1:1 between DirectWrite rendering (`win_gpu.rs`) and mouse
+/// click/drag/double-click hit-testing + vertical caret navigation (`win_shell.rs`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EditableTextBoxGeometry {
+    pub target: InputFocusTarget,
+    pub outer_rect: RectF,
+    pub inner_rect: RectF,
+    pub font_size: f32,
+    pub monospace: bool,
+    pub multiline: bool,
+}
+
+/// Pure SSOT helper computing the exact inner text box for any `PanelControlKind::TextInput`.
+pub fn editable_text_box_geometry_for_control(ctrl: &PanelControl) -> Option<EditableTextBoxGeometry> {
+    if ctrl.kind != PanelControlKind::TextInput {
+        return None;
+    }
+    let target = match ctrl.action {
+        InspectorControlAction::FocusSettingsField(t) => t,
+        _ => return None,
+    };
+    if !EditorPilotState::is_unified_text_target(target) {
+        return None;
+    }
+    let spec = EditorPilotState::text_input_spec(target);
+    let is_composer = ctrl.id == "tr.insertCard.text"
+        || ctrl.id == "tr.synthInspector.text"
+        || ctrl.id == "lay.av.script"
+        || spec.multiline;
+    if matches!(ctrl.visual, ControlVisual::InlineLabeledInput) {
+        let lbl_w = ((ctrl.label.chars().count() as f32) * 6.8 + 14.0).clamp(34.0, 74.0) + 8.0;
+        let box_r = RectF {
+            x: ctrl.rect.x + lbl_w,
+            y: ctrl.rect.y + 1.0,
+            width: (ctrl.rect.width - lbl_w).max(24.0),
+            height: (ctrl.rect.height - 2.0).max(18.0),
+        };
+        return Some(EditableTextBoxGeometry {
+            target,
+            outer_rect: ctrl.rect,
+            inner_rect: RectF {
+                x: box_r.x + 8.0,
+                y: box_r.y,
+                width: (box_r.width - 14.0).max(16.0),
+                height: box_r.height,
+            },
+            font_size: 12.0,
+            monospace: false,
+            multiline: false,
+        });
+    }
+    if is_composer {
+        return Some(EditableTextBoxGeometry {
+            target,
+            outer_rect: ctrl.rect,
+            inner_rect: RectF {
+                x: ctrl.rect.x + 10.0,
+                y: ctrl.rect.y + 7.0,
+                width: (ctrl.rect.width - 20.0).max(24.0),
+                height: (ctrl.rect.height - 14.0).max(18.0),
+            },
+            font_size: 12.0,
+            monospace: false,
+            multiline: true,
+        });
+    }
+    if ctrl.label.is_empty() {
+        return Some(EditableTextBoxGeometry {
+            target,
+            outer_rect: ctrl.rect,
+            inner_rect: RectF {
+                x: ctrl.rect.x + 12.0,
+                y: ctrl.rect.y,
+                width: (ctrl.rect.width - 24.0).max(20.0),
+                height: ctrl.rect.height,
+            },
+            font_size: 12.5,
+            monospace: true,
+            multiline: false,
+        });
+    }
+    let lbl_w = if ctrl.rect.width < 180.0 {
+        (ctrl.rect.width * 0.58).max(46.0)
+    } else {
+        ((ctrl.label.chars().count() as f32) * 6.8 + 24.0).clamp(84.0, ctrl.rect.width * 0.44)
+    };
+    Some(EditableTextBoxGeometry {
+        target,
+        outer_rect: ctrl.rect,
+        inner_rect: RectF {
+            x: ctrl.rect.x + lbl_w,
+            y: ctrl.rect.y,
+            width: (ctrl.rect.width - lbl_w - 10.0).max(20.0),
+            height: ctrl.rect.height,
+        },
+        font_size: 11.5,
+        monospace: true,
+        multiline: false,
+    })
+}
+
+pub fn chat_input_text_box_geometry(layout: &EditorLayout) -> Option<EditableTextBoxGeometry> {
+    if layout.chat_panel.is_none() || layout.chat_input_rect.width <= 0.0 {
+        return None;
+    }
+    let r = layout.chat_input_rect;
+    Some(EditableTextBoxGeometry {
+        target: InputFocusTarget::ChatInput,
+        outer_rect: r,
+        inner_rect: RectF {
+            x: r.x + 14.0,
+            y: r.y + 10.0,
+            width: (r.width - 28.0).max(40.0),
+            height: (r.height - 52.0).max(24.0),
+        },
+        font_size: 12.5,
+        monospace: false,
+        multiline: true,
+    })
+}
+
+/// Find the unified editable text box under client point `(px, py)` (respecting modal z-order).
+pub fn find_editable_text_box_at(
+    state: &EditorPilotState,
+    layout: &EditorLayout,
+    px: f32,
+    py: f32,
+) -> Option<EditableTextBoxGeometry> {
+    if state.open_dropdown.is_some() {
+        return None;
+    }
+    if let Some(ref cp) = state.color_picker {
+        let g = cp.geometry(layout.width, layout.height, layout.rtl);
+        if g.hex_input_rect.contains(px, py) {
+            return Some(EditableTextBoxGeometry {
+                target: InputFocusTarget::ColorPickerHex,
+                outer_rect: g.hex_input_rect,
+                inner_rect: RectF {
+                    x: g.hex_input_rect.x + 8.0,
+                    y: g.hex_input_rect.y,
+                    width: (g.hex_input_rect.width - 16.0).max(20.0),
+                    height: g.hex_input_rect.height,
+                },
+                font_size: 12.0,
+                monospace: true,
+                multiline: false,
+            });
+        }
+        return None;
+    }
+    if state.dialog != ActiveDialog::None {
+        for ctrl in layout.dialog_controls.iter().rev() {
+            if ctrl.rect.contains(px, py) {
+                if let Some(geom) = editable_text_box_geometry_for_control(ctrl) {
+                    return Some(geom);
+                }
+            }
+        }
+        return None;
+    }
+    if state.presets_menu_open {
+        for ctrl in layout.presets_controls.iter().rev() {
+            if ctrl.rect.contains(px, py) {
+                if let Some(geom) = editable_text_box_geometry_for_control(ctrl) {
+                    return Some(geom);
+                }
+            }
+        }
+        return None;
+    }
+    if state.mode == EditorWorkspaceMode::Media {
+        if let Some(dp) = layout.media_detail_panel {
+            if dp.contains(px, py) {
+                for ctrl in layout.media_detail_controls.iter().rev() {
+                    if ctrl.rect.contains(px, py) {
+                        if let Some(geom) = editable_text_box_geometry_for_control(ctrl) {
+                            return Some(geom);
+                        }
+                    }
+                }
+                return None;
+            }
+        }
+        if layout.media_search_rect.width > 0.0 && layout.media_search_rect.contains(px, py) {
+            let r = layout.media_search_rect;
+            return Some(EditableTextBoxGeometry {
+                target: InputFocusTarget::MediaSearch,
+                outer_rect: r,
+                inner_rect: RectF {
+                    x: r.x + 32.0,
+                    y: r.y,
+                    width: (r.width - 40.0).max(24.0),
+                    height: r.height,
+                },
+                font_size: 12.5,
+                monospace: false,
+                multiline: false,
+            });
+        }
+        if layout.media_vocab_rect.width > 0.0 && layout.media_vocab_rect.contains(px, py) {
+            let r = layout.media_vocab_rect;
+            return Some(EditableTextBoxGeometry {
+                target: InputFocusTarget::SttVocabulary,
+                outer_rect: r,
+                inner_rect: RectF {
+                    x: r.x + 12.0,
+                    y: r.y,
+                    width: (r.width - 24.0).max(24.0),
+                    height: r.height,
+                },
+                font_size: 12.0,
+                monospace: false,
+                multiline: false,
+            });
+        }
+    }
+    if let Some(chat_g) = chat_input_text_box_geometry(layout) {
+        if chat_g.outer_rect.contains(px, py)
+            && !layout.chat_send_btn.contains(px, py)
+            && !(layout.chat_model_pill_rect.width > 0.0
+                && layout.chat_model_pill_rect.contains(px, py))
+        {
+            return Some(chat_g);
+        }
+    }
+    if state.mode == EditorWorkspaceMode::Edit
+        && layout.inspector.width > 0.0
+        && layout.inspector_body_rect.contains(px, py)
+    {
+        for ctrl in layout.inspector_controls.iter().rev() {
+            if ctrl.rect.contains(px, py) {
+                if let Some(geom) = editable_text_box_geometry_for_control(ctrl) {
+                    return Some(geom);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Find the geometry for the currently focused `InputFocusTarget` (used for Up/Down line navigation).
+pub fn find_editable_text_box_for_target(
+    state: &EditorPilotState,
+    layout: &EditorLayout,
+    target: InputFocusTarget,
+) -> Option<EditableTextBoxGeometry> {
+    if target == InputFocusTarget::ChatInput {
+        return chat_input_text_box_geometry(layout);
+    }
+    if state.dialog != ActiveDialog::None {
+        for ctrl in &layout.dialog_controls {
+            if let Some(g) = editable_text_box_geometry_for_control(ctrl) {
+                if g.target == target {
+                    return Some(g);
+                }
+            }
+        }
+    }
+    for ctrl in &layout.inspector_controls {
+        if let Some(g) = editable_text_box_geometry_for_control(ctrl) {
+            if g.target == target {
+                return Some(g);
+            }
+        }
+    }
+    for ctrl in &layout.presets_controls {
+        if let Some(g) = editable_text_box_geometry_for_control(ctrl) {
+            if g.target == target {
+                return Some(g);
+            }
+        }
+    }
+    for ctrl in &layout.media_detail_controls {
+        if let Some(g) = editable_text_box_geometry_for_control(ctrl) {
+            if g.target == target {
+                return Some(g);
+            }
+        }
+    }
+    None
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ActiveDrag {
+    TimelineScrub,
+    TimelineNav {
+        mode: TimelineNavDragMode,
+        anchor_x: f32,
+        orig_zoom: f32,
+        orig_scroll_x: f32,
+    },
+    Slider {
+        index: usize,
+    },
+    DialogSlider {
+        index: usize,
+    },
+    TimelinePillMove {
+        id: String,
+        kind: TimelinePillKind,
+        anchor_x: f32,
+        orig_start_sec: f64,
+        orig_end_sec: f64,
+    },
+    TimelinePillResizeLeft {
+        id: String,
+        kind: TimelinePillKind,
+        orig_start_sec: f64,
+        orig_end_sec: f64,
+    },
+    TimelinePillResizeRight {
+        id: String,
+        kind: TimelinePillKind,
+        orig_start_sec: f64,
+        orig_end_sec: f64,
+    },
+    ClipReorder {
+        clip_id: String,
+        orig_index: usize,
+        target_index: usize,
+        cur_x: f32,
+    },
+    EditClipCrop {
+        handle: CropHandleKind,
+        anchor_x: f32,
+        anchor_y: f32,
+        orig_crop: [f32; 4],
+        preview_rect: RectF,
+    },
+    EditClipTrim {
+        handle: EditClipTrimHandle,
+        track_rect: RectF,
+    },
+    AvatarStudioDrag {
+        cue_idx: Option<usize>,
+        track_rect: RectF,
+        scale_dur_sec: f64,
+        grab_offset_sec: f64,
+    },
+    WebcamFraming {
+        handle: CropHandleKind,
+        anchor_x: f32,
+        anchor_y: f32,
+        orig_size: f32,
+        orig_pan: [f32; 2],
+        box_rect: RectF,
+    },
+    ZoomFocus {
+        id: String,
+        viewport_rect: RectF,
+    },
+    MediaCardDrag {
+        asset_id: String,
+        anchor_x: f32,
+        anchor_y: f32,
+        cur_x: f32,
+        cur_y: f32,
+    },
+    TranscriptProseSelect {
+        anchor_word_id: String,
+        anchor_word_sec: f64,
+        anchor_x: f32,
+        anchor_y: f32,
+        dragged: bool,
+    },
+    InlineTextSelect {
+        editing_existing: bool,
+    },
+    TextInputSelect(EditableTextBoxGeometry),
+    LayoutBoundary {
+        segment_id: String,
+        orig_start_sec: f64,
+        orig_doc: Box<AxcutDocument>,
+    },
+    TimelineAudioSlip {
+        id: String,
+        anchor_x: f32,
+        orig_offset_ms: i64,
+        duration_sec: f64,
+    },
+    ChatResize,
+    ColorPickerSv,
+    ColorPickerHue,
+}
+
+pub const BG_PRESETS: &[(u32, u32, &str)] = &[
+    (0xff6b5b, 0x3b82f6, "Sunset Studio"),
+    (0x10b981, 0x0f766e, "Emerald Mint"),
+    (0x6366f1, 0xa855f7, "Ultraviolet"),
+    (0xf97316, 0xec4899, "Coral Glow"),
+    (0x0ea5e9, 0x1d4ed8, "Cobalt Ocean"),
+    (0x84cc16, 0x14b8a6, "Aurora Lime"),
+    (0x1e293b, 0x0f172a, "Obsidian Slate"),
+    (0xf43f5e, 0xfb923c, "Crimson Peach"),
+];
+
+/// Exact 16 curated gradients matching `RightPanes.tsx` `GRAD_PRESETS`.
+pub const GRAD_PRESETS: &[(&str, u32, u32)] = &[
+    ("linear-gradient(135deg, #eaebed, #bcc0c6)", 0xeaebed, 0xbcc0c6),
+    ("linear-gradient(135deg, #3b82f6, #8b5cf6)", 0x3b82f6, 0x8b5cf6),
+    ("linear-gradient(135deg, #8b5cf6, #ec4899)", 0x8b5cf6, 0xec4899),
+    ("linear-gradient(135deg, #f97316, #ec4899)", 0xf97316, 0xec4899),
+    ("linear-gradient(135deg, #f59e0b, #f97316)", 0xf59e0b, 0xf97316),
+    ("linear-gradient(135deg, #10b981, #3b82f6)", 0x10b981, 0x3b82f6),
+    ("linear-gradient(135deg, #22c55e, #10b981)", 0x22c55e, 0x10b981),
+    ("linear-gradient(135deg, #6b7280, #16171d)", 0x6b7280, 0x16171d),
+    ("linear-gradient(135deg, #ec4899, #ef4444)", 0xec4899, 0xef4444),
+    ("linear-gradient(135deg, #3b82f6, #22c55e)", 0x3b82f6, 0x22c55e),
+    ("linear-gradient(135deg, #8b5cf6, #3b82f6)", 0x8b5cf6, 0x3b82f6),
+    ("linear-gradient(135deg, #f59e0b, #ef4444)", 0xf59e0b, 0xef4444),
+    ("linear-gradient(135deg, #16171d, #1e293b)", 0x16171d, 0x1e293b),
+    ("linear-gradient(135deg, #34d399, #3b82f6)", 0x34d399, 0x3b82f6),
+    ("linear-gradient(135deg, #ef4444, #8b5cf6)", 0xef4444, 0x8b5cf6),
+    ("linear-gradient(135deg, #bcc0c6, #eaebed)", 0xbcc0c6, 0xeaebed),
+];
+
+/// Exact 16 common ColorField presets (2 rows × 8 cols) matching `ColorField.tsx:22-39`.
+pub const COLOR_FIELD_PRESETS: &[(&str, u32)] = &[
+    ("#ffffff", 0xffffff),
+    ("#bcc0c6", 0xbcc0c6),
+    ("#6b7280", 0x6b7280),
+    ("#16171d", 0x16171d),
+    ("#0f172a", 0x0f172a),
+    ("#10b981", 0x10b981),
+    ("#22c55e", 0x22c55e),
+    ("#3b82f6", 0x3b82f6),
+    ("#0ea5e9", 0x0ea5e9),
+    ("#6366f1", 0x6366f1),
+    ("#8b5cf6", 0x8b5cf6),
+    ("#ec4899", 0xec4899),
+    ("#f43f5e", 0xf43f5e),
+    ("#ef4444", 0xef4444),
+    ("#f97316", 0xf97316),
+    ("#f59e0b", 0xf59e0b),
+];
+
+pub fn normalize_hex_color(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let body = trimmed.strip_prefix('#').unwrap_or(trimmed);
+    if body.len() == 3 && body.chars().all(|c| c.is_ascii_hexdigit()) {
+        let mut out = String::with_capacity(7);
+        out.push('#');
+        for ch in body.chars() {
+            let lc = ch.to_ascii_lowercase();
+            out.push(lc);
+            out.push(lc);
+        }
+        Some(out)
+    } else if body.len() == 6 && body.chars().all(|c| c.is_ascii_hexdigit()) {
+        Some(format!("#{}", body.to_ascii_lowercase()))
+    } else {
+        None
+    }
+}
+
+pub fn parse_hex_rgb(hex: &str) -> Option<(u8, u8, u8)> {
+    let norm = normalize_hex_color(hex)?;
+    let n = u32::from_str_radix(&norm[1..], 16).ok()?;
+    Some((((n >> 16) & 0xff) as u8, ((n >> 8) & 0xff) as u8, (n & 0xff) as u8))
+}
+
+pub fn parse_hex_u32(hex: &str) -> Option<u32> {
+    let norm = normalize_hex_color(hex)?;
+    u32::from_str_radix(&norm[1..], 16).ok()
+}
+
+pub fn rgb_to_hex(r: u8, g: u8, b: u8) -> String {
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+
+pub fn rgb_to_hsv(r: u8, g: u8, b: u8) -> (f32, f32, f32) {
+    let rf = r as f32 / 255.0;
+    let gf = g as f32 / 255.0;
+    let bf = b as f32 / 255.0;
+    let max = rf.max(gf).max(bf);
+    let min = rf.min(gf).min(bf);
+    let d = max - min;
+    let v = max;
+    let s = if max <= 1e-6 { 0.0 } else { d / max };
+    let h = if d <= 1e-6 {
+        0.0
+    } else if (max - rf).abs() <= 1e-6 {
+        (((gf - bf) / d) + if gf < bf { 6.0 } else { 0.0 }) * 60.0
+    } else if (max - gf).abs() <= 1e-6 {
+        (((bf - rf) / d) + 2.0) * 60.0
+    } else {
+        (((rf - gf) / d) + 4.0) * 60.0
+    };
+    (h.rem_euclid(360.0), s.clamp(0.0, 1.0), v.clamp(0.0, 1.0))
+}
+
+pub fn hsv_to_rgb(h: f32, s: f32, v: f32) -> (u8, u8, u8) {
+    let h = h.rem_euclid(360.0);
+    let s = s.clamp(0.0, 1.0);
+    let v = v.clamp(0.0, 1.0);
+    let c = v * s;
+    let x = c * (1.0 - (((h / 60.0) % 2.0) - 1.0).abs());
+    let m = v - c;
+    let (r1, g1, b1) = if h < 60.0 {
+        (c, x, 0.0)
+    } else if h < 120.0 {
+        (x, c, 0.0)
+    } else if h < 180.0 {
+        (0.0, c, x)
+    } else if h < 240.0 {
+        (0.0, x, c)
+    } else if h < 300.0 {
+        (x, 0.0, c)
+    } else {
+        (c, 0.0, x)
+    };
+    (
+        ((r1 + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+        ((g1 + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+        ((b1 + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+    )
+}
+
+fn hex_to_hsl(hex: &str) -> (f32, f32, f32) {
+    let (r8, g8, b8) = parse_hex_rgb(hex).unwrap_or((16, 185, 129));
+    let r = r8 as f32 / 255.0;
+    let g = g8 as f32 / 255.0;
+    let b = b8 as f32 / 255.0;
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let l = (max + min) * 0.5;
+    let d = max - min;
+    if d <= 1e-6 {
+        return (0.0, 0.0, l * 100.0);
+    }
+    let s = d / (1.0 - (2.0 * l - 1.0).abs());
+    let h = if (max - r).abs() <= 1e-6 {
+        ((g - b) / d + if g < b { 6.0 } else { 0.0 }) * 60.0
+    } else if (max - g).abs() <= 1e-6 {
+        ((b - r) / d + 2.0) * 60.0
+    } else {
+        ((r - g) / d + 4.0) * 60.0
+    };
+    (h.rem_euclid(360.0), (s * 100.0).clamp(0.0, 100.0), (l * 100.0).clamp(0.0, 100.0))
+}
+
+fn hsl_to_hex(h: f32, s: f32, l: f32) -> String {
+    let h = h.rem_euclid(360.0);
+    let sat = (s / 100.0).clamp(0.0, 1.0);
+    let lig = (l / 100.0).clamp(0.0, 1.0);
+    let a = sat * lig.min(1.0 - lig);
+    let ch = |k: f32| -> u8 {
+        let p = (k + h / 30.0).rem_euclid(12.0);
+        let v = lig - a * (p - 3.0).min(9.0 - p).clamp(-1.0, 1.0);
+        (v * 255.0).round().clamp(0.0, 255.0) as u8
+    };
+    rgb_to_hex(ch(0.0), ch(8.0), ch(4.0))
+}
+
+/// Exact port of Legacy `src/lib/gradientBuilder.ts:10-22` (`oneColorGradient`):
+/// holds lightness within `[35, 85]`, steps `±12` lightness and `+18°` hue at `135deg`.
+pub fn one_color_gradient(hex: &str) -> String {
+    const ANGLE_DEG: i32 = 135;
+    const L_MIN: f32 = 35.0;
+    const L_MAX: f32 = 85.0;
+    const HUE_TURN: f32 = 18.0;
+    const LIGHTNESS_STEP: f32 = 12.0;
+    let (h, s, l) = hex_to_hsl(hex);
+    let from = l.clamp(L_MIN, L_MAX);
+    let to = if from - LIGHTNESS_STEP >= L_MIN {
+        from - LIGHTNESS_STEP
+    } else {
+        from + LIGHTNESS_STEP
+    };
+    format!(
+        "linear-gradient({ANGLE_DEG}deg, {}, {})",
+        hsl_to_hex(h, s, from),
+        hsl_to_hex((h + HUE_TURN).rem_euclid(360.0), s, to)
+    )
+}
+
+pub fn two_stop_gradient(angle_deg: f32, stop1: &str, stop2: &str) -> String {
+    let c1 = normalize_hex_color(stop1).unwrap_or_else(|| "#10b981".to_string());
+    let c2 = normalize_hex_color(stop2).unwrap_or_else(|| "#0f766e".to_string());
+    let deg = angle_deg.round().rem_euclid(360.0) as i32;
+    format!("linear-gradient({deg}deg, {c1}, {c2})")
+}
+
+/// Parses CSS `linear-gradient(...)` angle (default `135.0`) and first/last `#rrggbb` stops.
+pub fn parse_css_gradient_stops_and_angle(css: &str) -> Option<(f32, u32, u32)> {
+    let trimmed = css.trim();
+    let inner = trimmed
+        .strip_prefix("linear-gradient(")
+        .and_then(|s| s.strip_suffix(')'))?;
+    let mut angle = 135.0_f32;
+    let mut stops = Vec::new();
+    for (idx, part) in inner.split(',').enumerate() {
+        let p = part.trim();
+        if idx == 0 && !p.starts_with('#') {
+            let lower = p.to_ascii_lowercase();
+            if let Some(d) = lower.strip_suffix("deg").and_then(|s| s.trim().parse::<f32>().ok()) {
+                if d.is_finite() {
+                    angle = d.rem_euclid(360.0);
+                    continue;
+                }
+            }
+        }
+        if let Some(tok) = p.split_whitespace().next() {
+            if tok.starts_with('#') {
+                if let Some(u) = parse_hex_u32(tok) {
+                    stops.push(u);
+                }
+            }
+        }
+    }
+    if stops.len() >= 2 {
+        Some((angle, stops[0], *stops.last().unwrap_or(&stops[0])))
+    } else {
+        None
+    }
+}
+
+/// Exact port of Legacy `gradientSeedColor` (`gradientBuilder.ts:25-28`).
+pub fn gradient_seed_color(wallpaper: &str) -> Option<String> {
+    let (_, first, _) = parse_css_gradient_stops_and_angle(wallpaper)?;
+    Some(format!("#{first:06x}"))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColorPickerTarget {
+    BgGradient,
+    BgSolid,
+    CamBgGradient,
+    CamBgSolid,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ColorPickerGeometry {
+    pub panel: RectF,
+    pub sv_rect: RectF,
+    pub hue_rect: RectF,
+    pub hex_input_rect: RectF,
+    pub preset_rects: Vec<(RectF, &'static str, u32)>,
+    pub mode_toggle_rect: Option<RectF>,
+    pub stop1_btn_rect: Option<RectF>,
+    pub stop2_btn_rect: Option<RectF>,
+    pub angle_btn_rect: Option<RectF>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColorPickerHitKind {
+    Preset(usize),
+    HexInput,
+    ToggleTwoStop,
+    SelectStop(u8),
+    CycleAngle,
+    Dismiss,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ColorPickerPopoverState {
+    pub target: ColorPickerTarget,
+    pub anchor_rect: RectF,
+    pub hue: f32,
+    pub sat: f32,
+    pub val: f32,
+    pub hex_draft: String,
+    pub two_stop_mode: bool,
+    pub active_stop: u8,
+    pub stop1_hex: String,
+    pub stop2_hex: String,
+    pub angle_deg: f32,
+    pub undo_snapshot: Option<AxcutDocument>,
+}
+
+impl ColorPickerPopoverState {
+    pub fn is_gradient_target(&self) -> bool {
+        matches!(
+            self.target,
+            ColorPickerTarget::BgGradient | ColorPickerTarget::CamBgGradient
+        )
+    }
+
+    pub fn current_hex(&self) -> String {
+        let (r, g, b) = hsv_to_rgb(self.hue, self.sat, self.val);
+        rgb_to_hex(r, g, b)
+    }
+
+    pub fn set_from_hex(&mut self, hex: &str) {
+        if let Some(norm) = normalize_hex_color(hex) {
+            if let Some((r, g, b)) = parse_hex_rgb(&norm) {
+                let (h, s, v) = rgb_to_hsv(r, g, b);
+                if s > 0.001 {
+                    self.hue = h;
+                }
+                self.sat = s;
+                self.val = v;
+            }
+            self.hex_draft = norm.clone();
+            if self.active_stop == 1 && self.two_stop_mode {
+                self.stop2_hex = norm;
+            } else {
+                self.stop1_hex = norm;
+            }
+        }
+    }
+
+    pub fn set_sv(&mut self, sat: f32, val: f32) {
+        self.sat = sat.clamp(0.0, 1.0);
+        self.val = val.clamp(0.0, 1.0);
+        let hex = self.current_hex();
+        self.hex_draft = hex.clone();
+        if self.active_stop == 1 && self.two_stop_mode {
+            self.stop2_hex = hex;
+        } else {
+            self.stop1_hex = hex;
+        }
+    }
+
+    pub fn set_hue(&mut self, hue: f32) {
+        self.hue = hue.clamp(0.0, 359.9);
+        let hex = self.current_hex();
+        self.hex_draft = hex.clone();
+        if self.active_stop == 1 && self.two_stop_mode {
+            self.stop2_hex = hex;
+        } else {
+            self.stop1_hex = hex;
+        }
+    }
+
+    pub fn select_active_stop(&mut self, stop: u8) {
+        self.active_stop = if stop == 1 { 1 } else { 0 };
+        let hex = if self.active_stop == 1 {
+            self.stop2_hex.clone()
+        } else {
+            self.stop1_hex.clone()
+        };
+        if let Some((r, g, b)) = parse_hex_rgb(&hex) {
+            let (h, s, v) = rgb_to_hsv(r, g, b);
+            if s > 0.001 {
+                self.hue = h;
+            }
+            self.sat = s;
+            self.val = v;
+        }
+        self.hex_draft = hex;
+    }
+
+    pub fn output_value(&self) -> String {
+        if !self.is_gradient_target() {
+            return self.current_hex();
+        }
+        if self.two_stop_mode {
+            two_stop_gradient(self.angle_deg, &self.stop1_hex, &self.stop2_hex)
+        } else {
+            one_color_gradient(&self.stop1_hex)
+        }
+    }
+
+    pub fn geometry(&self, win_w: f32, win_h: f32, rtl: bool) -> ColorPickerGeometry {
+        let pw = 216.0_f32;
+        let pad = 12.0_f32;
+        let inner_w = pw - pad * 2.0; // 192px
+        let sv_h = 132.0_f32;
+        let hue_h = 14.0_f32;
+        let hex_h = 28.0_f32;
+        let swatch_h = 20.0_f32;
+        let swatch_gap = 5.0_f32;
+        let swatch_grid_h = swatch_h * 2.0 + swatch_gap;
+        let grad_bar_h = if self.is_gradient_target() { 26.0 } else { 0.0 };
+        let grad_bar_gap = if self.is_gradient_target() { 8.0 } else { 0.0 };
+        let ph = pad
+            + grad_bar_h
+            + grad_bar_gap
+            + sv_h
+            + 10.0
+            + hue_h
+            + 10.0
+            + hex_h
+            + 10.0
+            + swatch_grid_h
+            + pad;
+
+        let pref_x = if rtl {
+            self.anchor_rect.x + self.anchor_rect.width + 10.0
+        } else {
+            self.anchor_rect.x - pw - 10.0
+        };
+        let px = safe_clamp_pos(pref_x, 12.0, (win_w - pw - 12.0).max(12.0));
+        let py = safe_clamp_pos(
+            self.anchor_rect.y - 18.0,
+            12.0,
+            (win_h - ph - 12.0).max(12.0),
+        );
+        let panel = RectF {
+            x: px,
+            y: py,
+            width: pw,
+            height: ph,
+        };
+        let mut cy = py + pad;
+        let (mode_toggle_rect, stop1_btn_rect, stop2_btn_rect, angle_btn_rect) =
+            if self.is_gradient_target() {
+                let mode_r = RectF {
+                    x: px + pad,
+                    y: cy,
+                    width: 66.0,
+                    height: 24.0,
+                };
+                let (s1, s2, ang) = if self.two_stop_mode {
+                    (
+                        Some(RectF {
+                            x: px + pad + 72.0,
+                            y: cy,
+                            width: 34.0,
+                            height: 24.0,
+                        }),
+                        Some(RectF {
+                            x: px + pad + 110.0,
+                            y: cy,
+                            width: 34.0,
+                            height: 24.0,
+                        }),
+                        Some(RectF {
+                            x: px + pad + 148.0,
+                            y: cy,
+                            width: 44.0,
+                            height: 24.0,
+                        }),
+                    )
+                } else {
+                    (None, None, None)
+                };
+                cy += grad_bar_h + grad_bar_gap;
+                (Some(mode_r), s1, s2, ang)
+            } else {
+                (None, None, None, None)
+            };
+        let sv_rect = RectF {
+            x: px + pad,
+            y: cy,
+            width: inner_w,
+            height: sv_h,
+        };
+        cy += sv_h + 10.0;
+        let hue_rect = RectF {
+            x: px + pad,
+            y: cy,
+            width: inner_w,
+            height: hue_h,
+        };
+        cy += hue_h + 10.0;
+        let hex_input_rect = RectF {
+            x: px + pad,
+            y: cy,
+            width: inner_w,
+            height: hex_h,
+        };
+        cy += hex_h + 10.0;
+        let sw = (inner_w - swatch_gap * 7.0) / 8.0;
+        let mut preset_rects = Vec::with_capacity(COLOR_FIELD_PRESETS.len());
+        for (i, &(hex_s, hex_u)) in COLOR_FIELD_PRESETS.iter().enumerate() {
+            let col = i % 8;
+            let row = i / 8;
+            preset_rects.push((
+                RectF {
+                    x: px + pad + (col as f32) * (sw + swatch_gap),
+                    y: cy + (row as f32) * (swatch_h + swatch_gap),
+                    width: sw,
+                    height: swatch_h,
+                },
+                hex_s,
+                hex_u,
+            ));
+        }
+        ColorPickerGeometry {
+            panel,
+            sv_rect,
+            hue_rect,
+            hex_input_rect,
+            preset_rects,
+            mode_toggle_rect,
+            stop1_btn_rect,
+            stop2_btn_rect,
+            angle_btn_rect,
+        }
+    }
+}
+
+/// Exact 16 solid colors matching `RightPanes.tsx` `COLOR_PALETTE`.
+pub const COLOR_PALETTE: &[(&str, u32)] = &[
+    ("#16171d", 0x16171d),
+    ("#6b7280", 0x6b7280),
+    ("#bcc0c6", 0xbcc0c6),
+    ("#eaebed", 0xeaebed),
+    ("#ffffff", 0xffffff),
+    ("#10b981", 0x10b981),
+    ("#0ea371", 0x0ea371),
+    ("#34d399", 0x34d399),
+    ("#f59e0b", 0xf59e0b),
+    ("#ef4444", 0xef4444),
+    ("#3b82f6", 0x3b82f6),
+    ("#8b5cf6", 0x8b5cf6),
+    ("#ec4899", 0xec4899),
+    ("#f97316", 0xf97316),
+    ("#22c55e", 0x22c55e),
+    ("#1e293b", 0x1e293b),
+];
+
+pub const ASPECT_PRESETS: &[&str] = &["Auto", "16:9", "9:16", "1:1", "4:3", "4:5", "16:10", "10:16"];
+
+pub const LLM_PROVIDERS: &[&str] = &[
+    "Gemini",
+    "OpenAI",
+    "Claude",
+    "Mistral",
+    "OpenRouter",
+    "Custom / Ollama",
+];
+pub const WHISPER_MODELS: &[&str] = &["Tiny", "Base", "Small", "Medium"];
+pub const TTS_PROVIDERS: &[&str] =
+    &["Gemini", "ElevenLabs", "Kokoro (Local)", "Piper (Local)", "HeyGen", "fal.ai"];
+pub const CAPTION_STYLES: &[&str] = &["Classic", "Bold", "Minimal", "Light"];
+
+fn default_display_source_type() -> String {
+    "display".to_owned()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MediaDeviceOption {
+    pub id: String,
+    pub name: String,
+    /// Optional DirectShow filter CLSID (populated for virtual cameras such as OBS Virtual Camera
+    /// / NVIDIA Broadcast so `wgc-capture.exe` can fall back cleanly to DirectShow capture).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub clsid: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DisplaySourceOption {
+    pub id: String,
+    #[serde(default = "default_display_source_type")]
+    pub source_type: String,
+    pub label: String,
+    pub width: u32,
+    pub height: u32,
+    #[serde(default)]
+    pub x: i32,
+    #[serde(default)]
+    pub y: i32,
+    #[serde(default)]
+    pub display_id: i64,
+    #[serde(default)]
+    pub is_primary: bool,
+}
+
+// `StudioPresetSpec` and `STUDIO_PRESETS` are re-exported from `openscreen_app::style_types`.
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputFocusTarget {
+    ChatInput,
+    MediaSearch,
+    ProjectTitle,
+    SettingsApiKey,
+    SettingsModel,
+    SettingsBaseUrl,
+    SettingsTtsApiKey,
+    SettingsTtsVoice,
+    McpPortInput,
+    PresetNameInput,
+    TranscriptWordEdit,
+    TranscriptInsertText,
+    InsertedClipEditText,
+    SttVocabulary,
+    TtsScriptInput,
+    LayoutAvatarScript,
+    AvatarStudioCueText,
+    EditClipCropField(EditClipCropField),
+    OpenProjectSearch,
+    NewProjectTitle,
+    ColorPickerHex,
+}
+
+pub struct EditorPilotState {
+    pub doc: AxcutDocument,
+    pub history: CommandHistory,
+    pub theme: ThemeMode,
+    pub locale: String,
+    pub locale_bundle: LocaleBundle,
+    pub mode: EditorWorkspaceMode,
+    pub facet: InspectorFacet,
+    pub chat_open: bool,
+    pub inspector_open: bool,
+    pub app_menu_open: bool,
+    pub presets_menu_open: bool,
+    pub dialog: ActiveDialog,
+    pub settings_tab: SettingsTab,
+    pub llm_provider_idx: usize,
+    pub whisper_model_idx: usize,
+    pub auto_transcribe_import: bool,
+    pub timeline_sec: f64,
+    pub playing: bool,
+    pub dirty: bool,
+    pub mute_recording: bool,
+    pub selected_id: Option<String>,
+    pub provider_id: String,
+    pub model_id: String,
+    pub allow_agent_edits: bool,
+    pub chat_history: Vec<ChatMessage>,
+    pub chat_messages: Vec<String>,
+    pub bg_tab: BgTabKind,
+    pub bg_preset_idx: usize,
+    pub wallpaper_value: String,
+    pub custom_wallpapers: Vec<String>,
+    pub wallpaper_motion: WallpaperMotionKind,
+    pub bg_blur_pct: f32,
+    pub padding_pct: f32,
+    pub roundness_px: f32,
+    pub frame_style: FrameStyleKind,
+    pub frame_theme: FrameThemeKind,
+    pub shadow_level: ShadowLevelKind,
+    pub motion_blur_pct: f32,
+    pub depth_of_field: bool,
+    pub aspect_ratio: String,
+    pub format_follow_cursor: bool,
+    pub app_menu_lang_open: bool,
+    pub app_menu_lang_scroll: f32,
+    pub help_popover_open: bool,
+    pub captions_customize_open: bool,
+    pub transcript_prose_selected_ids: Vec<String>,
+    pub transcript_selection_anchor_id: Option<String>,
+    pub transcript_caret_on_left: bool,
+    pub transcript_hovered_word_id: Option<String>,
+    pub media_selected_asset_id: Option<String>,
+    pub timeline_zoom: f32,
+    pub timeline_scroll_x: f32,
+    pub waveform_peaks: Vec<f32>,
+    pub cam_pip_enabled: bool,
+    pub cam_corner: CamCornerKind,
+    pub cam_size_pct: f32,
+    pub cam_mirror: bool,
+    pub cam_layout_preset: CamLayoutPreset,
+    pub cam_reactive_zoom: bool,
+    pub cam_shadow_level: ShadowLevelKind,
+    pub cam_mask_shape: CamMaskShape,
+    pub cam_roundness_pct: f32,
+    pub cam_anchor: CamAnchorKind,
+    pub cam_bg_mode: CamBackgroundMode,
+    pub cam_blur_intensity_pct: f32,
+    pub cam_custom_bg: String,
+    pub cam_bg_tab: BgTabKind,
+    pub cam_crop_size: f32,
+    pub cam_crop_pan_x: f32,
+    pub cam_crop_pan_y: f32,
+    pub onnx_ready: bool,
+    pub output_gain_pct: f32,
+    pub voice_enhance_enabled: bool,
+    pub tts_provider_idx: usize,
+    pub status_banner: Option<String>,
+    pub cursor_visible: bool,
+    pub cursor_auto_hide: bool,
+    pub cursor_theme: String,
+    pub cursor_size_pct: f32,
+    pub cursor_smoothing: bool,
+    pub cursor_click_bounce: bool,
+    pub click_impact: bool,
+    pub cursor_3d: bool,
+    pub cursor_motion_blur_pct: f32,
+    pub transcript_subtab: TranscriptSubtab,
+    pub captions_enabled: bool,
+    pub caption_style_idx: usize,
+    pub caption_language: String,
+    pub caption_settings: openscreen_core::captions::CaptionSettings,
+    pub caption_target_lang: String,
+    pub selected_transcript_word_id: Option<String>,
+    pub transcript_word_edit_draft: String,
+    pub mcp_server_enabled: bool,
+    pub mcp_status: crate::mcp_runtime::McpRuntimeStatus,
+    pub mcp_port_draft: String,
+    pub mcp_show_token: bool,
+    pub style_presets: Vec<crate::presets_store::StylePresetEntry>,
+    pub preset_inline_mode: crate::presets_store::PresetInlineMode,
+    pub preset_name_draft: String,
+    pub preset_expanded_id: Option<String>,
+    pub preset_confirm_delete_id: Option<String>,
+    pub dialog_scroll_y: f32,
+    pub settings_provider_detail_open: bool,
+    pub clip_picker_open: bool,
+    pub chat_panel_width: f32,
+    pub audio_tts_expanded: bool,
+    pub chat_sessions: crate::chat_store::ChatSessionStore,
+    pub chat_undo_batch_doc: Option<AxcutDocument>,
+    pub available_llm_models: Vec<String>,
+    pub export_running: bool,
+    pub export_last_output_path: Option<PathBuf>,
+    pub auto_focus_all: bool,
+    pub rec_system_audio: bool,
+    pub rec_mic: bool,
+    pub rec_camera: bool,
+    pub rec_editable_cursor: bool,
+    pub rec_auto_zoom: bool,
+    pub rec_hide_icons: bool,
+    pub rec_sources: Vec<DisplaySourceOption>,
+    pub rec_source_idx: usize,
+    pub rec_source_chosen: bool,
+    pub rec_source_modal_tab: &'static str,
+    pub rec_source_filter: String,
+    pub rec_mic_devices: Vec<String>,
+    pub rec_mic_device_ids: Vec<String>,
+    pub rec_mic_device_idx: usize,
+    pub rec_preferred_mic_id: Option<String>,
+    pub rec_cam_devices: Vec<String>,
+    pub rec_cam_device_ids: Vec<String>,
+    pub rec_cam_device_clsids: Vec<String>,
+    pub rec_cam_device_idx: usize,
+    pub rec_preferred_cam_id: Option<String>,
+    pub rec_camera_quality: String,
+    pub rec_camera_preview_png: Option<Vec<u8>>,
+    pub rec_camera_starting: bool,
+    pub rec_countdown_sec: u8,
+    pub rec_countdown_remaining: Option<u8>,
+    pub rec_mic_level: f32,
+    pub voiceover_recording: bool,
+    pub notes_window_open: bool,
+    pub shortcuts: crate::shortcuts_store::ShortcutMap,
+    pub capturing_shortcut: Option<crate::shortcuts_store::ShortcutActionId>,
+    pub recordings_dir_override: Option<PathBuf>,
+    pub recordings_entries: Vec<crate::recordings_store::RecordingFolderEntry>,
+    pub export_format: String,
+    pub export_fps: u32,
+    pub export_quality: String,
+    pub project_path: Option<PathBuf>,
+    pub default_export_out: Option<PathBuf>,
+    pub export_status_text: Option<String>,
+    pub hover_point: Option<(f32, f32)>,
+    pub active_drag: Option<ActiveDrag>,
+    pub window_maximized: bool,
+    pub scene_dirty: bool,
+    pub wallpaper_anim_sec: f64,
+    pub inspector_scroll_y: f32,
+    pub chat_scroll_y: f32,
+    pub media_search_query: String,
+    pub focused_input: Option<InputFocusTarget>,
+    pub text_caret_char: usize,
+    pub text_sel_anchor_char: Option<usize>,
+    pub text_blink_epoch: std::time::Instant,
+    pub ime: ImeCompositionState,
+    // Edit Clip Modal Draft
+    pub editing_clip_id: Option<String>,
+    pub edit_clip_source_start_sec: f64,
+    pub edit_clip_source_end_sec: f64,
+    pub edit_clip_orig_dur_sec: f64,
+    pub edit_clip_crop_x: f32,
+    pub edit_clip_crop_y: f32,
+    pub edit_clip_crop_w: f32,
+    pub edit_clip_crop_h: f32,
+    pub edit_clip_rotation_deg: u16,
+    pub edit_clip_playhead_sec: f64,
+    pub edit_clip_crop_ratio: Option<f32>,
+    pub edit_clip_video_w: u32,
+    pub edit_clip_video_h: u32,
+    // Persisted AI / STT / TTS Settings
+    pub llm_base_url: String,
+    pub settings_api_key_draft: String,
+    pub settings_api_key_status: String,
+    pub stt_language: String,
+    pub stt_status: String,
+    pub tts_voice: String,
+    pub settings_tts_key_draft: String,
+    pub settings_tts_key_status: String,
+    pub migration_status: String,
+    pub settings_dir: PathBuf,
+    pub settings_status_line: String,
+    /// In-memory timeline clipboard for `Copy` / `Paste` shortcuts (`C-3`).
+    pub clipboard_region: Option<CopiedRegion>,
+    /// Shared floating native dropdown / context-menu overlay (`B-1..B-12`, `D-12`).
+    pub open_dropdown: Option<OpenDropdownState>,
+    /// Reusable floating `216 px` ColorField / Custom Gradient popover (`#229`).
+    pub color_picker: Option<ColorPickerPopoverState>,
+    /// LLM reasoning effort (`"low"` | `"medium"` | `"high"`) persisted in `LlmConfig` (`B-8`).
+    pub reasoning_effort: String,
+    /// Language selected in Media Stage for regenerating clip transcripts (`B-9`).
+    pub media_transcript_lang: String,
+    /// Latest release download URL populated by real HTTPS `CheckForUpdates` (`D-7`).
+    pub available_update_url: Option<String>,
+    // Wave 0 — STT Lifecycle (`STT-1..STT-8`)
+    pub stt_phase: SttPhase,
+    pub stt_progress_pct: f32,
+    pub stt_progress_label: String,
+    pub stt_backend_label: String,
+    pub stt_models_disk_bytes: u64,
+    pub stt_vocabulary: String,
+    // Wave 1 — Export Modal Lifecycle (`EXP-1..EXP-12`)
+    pub export_phase: ExportPhase,
+    pub export_current_frame: u64,
+    pub export_total_frames: u64,
+    pub export_elapsed_sec: f64,
+    pub export_video_duration_s: f64,
+    pub export_output_bytes: u64,
+    pub export_error_message: Option<String>,
+    pub export_cancel_pending: bool,
+    pub export_gif_size: openscreen_core::export::GifSizePreset,
+    pub export_gif_loop: bool,
+    pub export_used_cpu_compositor: bool,
+    pub successful_exports: u32,
+    pub star_prompt_dismissed: bool,
+    pub export_star_prompt_visible: bool,
+    // Wave 1B — Mic Voiceover vs AI TTS & Per-Asset Waveforms (`AUD-1..AUD-7`)
+    pub audio_popover_open: bool,
+    pub voiceover_bar_open: bool,
+    pub voiceover_paused: bool,
+    pub voiceover_elapsed_sec: f64,
+    pub voiceover_start_timeline_sec: f64,
+    pub voiceover_mute_recording_during_take: bool,
+    pub tts_script_draft: String,
+    pub tts_running: bool,
+    pub asset_waveform_peaks: HashMap<String, Vec<f32>>,
+    // Wave 2 — Data-Safety Guards, Autosave, Open/New Project, EditClip, Shortcuts Draft, ManageRecordings
+    pub pending_unsaved_action: Option<PendingUnsavedAction>,
+    pub last_edit_instant: Option<std::time::Instant>,
+    pub recent_project_paths: Vec<PathBuf>,
+    pub open_project_entries: Vec<crate::recordings_store::OpenProjectEntry>,
+    pub open_project_search: String,
+    pub open_project_selected_idx: usize,
+    pub open_project_confirm_delete_path: Option<PathBuf>,
+    pub open_project_delete_recordings: bool,
+    pub new_project_title_draft: String,
+    pub edit_clip_crop_x_draft: String,
+    pub edit_clip_crop_y_draft: String,
+    pub edit_clip_crop_w_draft: String,
+    pub edit_clip_crop_h_draft: String,
+    pub edit_clip_playing: bool,
+    pub shortcuts_draft: Option<crate::shortcuts_store::ShortcutMap>,
+    pub shortcut_conflict_error: Option<String>,
+    pub shortcut_pending_swap: Option<(
+        crate::shortcuts_store::ShortcutActionId,
+        crate::shortcuts_store::ShortcutActionId,
+        crate::shortcuts_store::ShortcutBinding,
+    )>,
+    pub managed_recordings: Vec<crate::recordings_store::ManagedRecordingBundle>,
+    pub managed_recordings_corrupt: Vec<String>,
+    pub managed_recordings_error: Option<String>,
+    pub managed_recordings_selected: std::collections::HashSet<PathBuf>,
+    pub managed_recordings_confirm_delete: bool,
+    // Wave 3 — Chat Streaming/Checkpoints, Captions, Presets, Settings Busy, Updates/About, Cursor SFX, Auto-Enhance
+    pub chat_running: bool,
+    pub chat_stream_partial: String,
+    pub chat_active_steps: Vec<String>,
+    pub chat_checkpoints: Vec<(usize, AxcutDocument)>,
+    pub chat_confirm_revert_idx: Option<usize>,
+    pub caption_translating: bool,
+    pub caption_translate_error: Option<String>,
+    pub preset_form_error: Option<String>,
+    pub settings_testing_llm: bool,
+    pub settings_loading_models: bool,
+    pub available_update_version: Option<String>,
+    pub gpu_backend_label: String,
+    pub cursor_click_sound: bool,
+    pub cursor_click_volume_db: f32,
+    pub cursor_as_arrow: Vec<String>,
+    pub recorded_cursor_types: Vec<String>,
+    pub auto_enhance_popover_open: bool,
+    pub layout_change_popover_open: bool,
+    pub hover_tooltip_target: Option<EditorTooltipSpec>,
+    pub hover_tooltip_since: Option<std::time::Instant>,
+    pub hover_tooltip_visible: bool,
+    pub hover_tooltip_last_closed_at: Option<std::time::Instant>,
+    // Round 15 — Atomic Inserted-Speech Clip composer & contextual inspector
+    pub transcript_insert_open: bool,
+    pub transcript_insert_text: String,
+    pub transcript_insert_anchor_word_id: Option<String>,
+    pub transcript_insert_anchor_label: String,
+    pub transcript_insert_side_after: bool,
+    pub transcript_insert_subtitle_only: bool,
+    pub transcript_insert_provider: String,
+    pub transcript_insert_voice: String,
+    pub transcript_insert_animate_pip: bool,
+    pub transcript_insert_busy: bool,
+    pub transcript_insert_status: String,
+    pub transcript_insert_error: Option<String>,
+    pub transcript_insert_notice: Option<String>,
+    pub selected_inserted_clip_id: Option<String>,
+    pub inserted_clip_edit_text: String,
+    pub inserted_clip_edit_provider: String,
+    pub inserted_clip_edit_voice: String,
+    pub inserted_clip_edit_subtitle_only: bool,
+    pub updating_inserted_clip_id: Option<String>,
+    pub inserted_clip_status: String,
+    // Round 15.5 — Live ElevenLabs voice catalog (`GET /v1/voices`) & Instant Voice Cloning
+    pub elevenlabs_voices: Vec<crate::settings_store::TtsVoiceOption>,
+    pub elevenlabs_voices_loading: bool,
+    pub elevenlabs_voices_loaded: bool,
+    pub elevenlabs_voices_status: String,
+    pub elevenlabs_model_id: String,
+    pub voice_clone_busy: bool,
+    pub voice_clone_status: String,
+    // Round 17 — Live ElevenLabs key plan & permission diagnostics (`#314`)
+    pub elevenlabs_key_caps: Option<crate::settings_store::ElevenLabsKeyCapabilities>,
+    pub elevenlabs_key_caps_loading: bool,
+    pub elevenlabs_key_caps_probed: bool,
+    // Round 18 — Unified `fal.ai` voice model, PiP video model, & cached MiniMax cloned voice ID
+    pub fal_voice_model: String,
+    pub fal_video_model: String,
+    pub fal_video_resolution: String,
+    pub fal_lipsync_mode: String,
+    pub fal_minimax_voice_id: Option<String>,
+    // Round 22 — Single Personal Avatar Studio SSOT (`config_dir/avatar/`)
+    pub avatar_profile: crate::avatar_store::AvatarProfile,
+    pub avatar_capture_recording: bool,
+    pub avatar_capture_elapsed_sec: f32,
+    pub avatar_status_msg: String,
+    pub avatar_capture_error: bool,
+    pub layout_avatar_mode: u8,
+    pub layout_avatar_script: String,
+    pub layout_avatar_busy: bool,
+    pub layout_avatar_from_script: bool,
+    pub layout_avatar_step: u8,
+    pub layout_avatar_total_steps: u8,
+    pub layout_avatar_started: Option<std::time::Instant>,
+    pub layout_avatar_progress: String,
+    pub layout_avatar_error: String,
+    // Round 26 — Fullscreen per-clip Avatar Script Timeline Studio modal state
+    pub avatar_studio_clip_id: Option<String>,
+    pub avatar_studio_clip_dur_sec: f64,
+    pub avatar_studio_clip_src_start_sec: f64,
+    pub avatar_studio_playhead_sec: f64,
+    pub avatar_studio_playing: bool,
+    pub avatar_studio_cues: Vec<AvatarStudioCueDraft>,
+    pub avatar_studio_selected_idx: Option<usize>,
+    pub avatar_studio_error: String,
+    // Round 19 — Free-caret & substring selection inside inline transcript drafts
+    pub inline_caret_char: usize,
+    pub inline_sel_anchor_char: Option<usize>,
+}
+
+/// Snapshot of a timeline item copied via `ShortcutActionId::Copy` (`Ctrl+C`) for `Paste` (`Ctrl+V`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum CopiedRegion {
+    Clip(AxcutClip),
+    Zoom(openscreen_core::document::AxcutZoomRegion),
+    Annotation(Box<AxcutAnnotationRegion>),
+    Speed(AxcutRange),
+    Trim(openscreen_core::document::AxcutTrimRange),
+    AudioTrack(openscreen_core::document::AxcutAudioTrack),
+}
+
+impl EditorPilotState {
+    pub fn new(doc: AxcutDocument, theme: ThemeMode, locale: impl Into<String>) -> Self {
+        let locale_str = locale.into();
+        let locale_bundle = resolve_locale_bundle(None, &locale_str);
+        Self::with_bundle(doc, theme, locale_bundle)
+    }
+
+    pub fn with_bundle(doc: AxcutDocument, theme: ThemeMode, locale_bundle: LocaleBundle) -> Self {
+        let locale = locale_bundle.locale.clone();
+        let welcome = locale_bundle
+            .get(
+                "editor.chat.emptyState",
+                "Ask the AI assistant to tighten pauses, trim silences, add zooms, or generate captions.",
+            )
+            .to_string();
+        let legacy = doc.legacy_editor.as_ref().and_then(|v| v.as_object());
+        let raw_wallpaper = legacy
+            .and_then(|m| m.get("wallpaper"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let wallpaper_value = raw_wallpaper.clone().unwrap_or_else(|| {
+            if let Some(grad) = legacy.and_then(|m| m.get("wallpaperGradient")) {
+                if let Some(stops) = grad.get("stops").and_then(|v| v.as_array()) {
+                    let s0 = stops.first().and_then(|v| v.as_str()).unwrap_or("#3b82f6");
+                    let s1 = stops.get(1).and_then(|v| v.as_str()).unwrap_or("#8b5cf6");
+                    return format!("linear-gradient(135deg, {s0}, {s1})");
+                }
+            }
+            "/wallpapers/wallpaper11.jpg".to_string()
+        });
+        let bg_tab = if legacy.and_then(|m| m.get("wallpaperGradient")).is_some()
+            || wallpaper_value.starts_with("linear-gradient(")
+            || wallpaper_value.starts_with("radial-gradient(")
+            || wallpaper_value.starts_with("conic-gradient(")
+        {
+            BgTabKind::Gradient
+        } else if wallpaper_value.starts_with('#') {
+            BgTabKind::Color
+        } else {
+            BgTabKind::Image
+        };
+        let mut custom_wallpapers = Vec::new();
+        if bg_tab == BgTabKind::Image
+            && !wallpaper_value.starts_with("/wallpapers/")
+            && !wallpaper_value.starts_with("wallpapers/")
+        {
+            custom_wallpapers.push(wallpaper_value.clone());
+        }
+        let wallpaper_motion = match legacy.and_then(|m| m.get("wallpaperMotion")).and_then(|v| v.as_str()) {
+            Some("drift") => WallpaperMotionKind::Drift,
+            Some("aurora") => WallpaperMotionKind::Aurora,
+            Some("waves") => WallpaperMotionKind::Waves,
+            _ => WallpaperMotionKind::None,
+        };
+        let bg_blur_pct = legacy
+            .and_then(|m| m.get("backgroundBlur"))
+            .and_then(|v| v.as_f64())
+            .map(|b| (b * 100.0).clamp(0.0, 100.0) as f32)
+            .unwrap_or(0.0);
+        let padding_pct = legacy
+            .and_then(|m| m.get("padding"))
+            .and_then(|v| v.as_f64())
+            .map(|p| p.clamp(0.0, 100.0) as f32)
+            .unwrap_or(50.0);
+        let roundness_px = legacy
+            .and_then(|m| m.get("borderRadius"))
+            .and_then(|v| v.as_f64())
+            .map(|r| r.clamp(0.0, 48.0) as f32)
+            .unwrap_or(12.0);
+        let shadow_level = legacy
+            .and_then(|m| m.get("shadowIntensity"))
+            .and_then(|v| v.as_f64())
+            .map(|s| {
+                if s <= 0.05 {
+                    ShadowLevelKind::None
+                } else if s < 0.5 {
+                    ShadowLevelKind::Light
+                } else if s < 0.8 {
+                    ShadowLevelKind::Medium
+                } else {
+                    ShadowLevelKind::Strong
+                }
+            })
+            .unwrap_or(ShadowLevelKind::Medium);
+        let frame_style = match legacy.and_then(|m| m.get("frame")).and_then(|v| v.as_str()) {
+            Some("window") | Some("browser") | Some("window-light") | Some("window-dark") => {
+                FrameStyleKind::Window
+            }
+            Some("monitor") | Some("screen") => FrameStyleKind::Browser,
+            Some("laptop") => FrameStyleKind::Laptop,
+            Some("phone") => FrameStyleKind::Phone,
+            _ => FrameStyleKind::None,
+        };
+        let frame_theme = match legacy.and_then(|m| m.get("frameTheme")).and_then(|v| v.as_str()) {
+            Some("light") => FrameThemeKind::Light,
+            _ => FrameThemeKind::Dark,
+        };
+        let motion_blur_pct = legacy
+            .and_then(|m| m.get("motionBlurAmount"))
+            .and_then(|v| v.as_f64())
+            .map(|m| (m * 100.0).clamp(0.0, 100.0) as f32)
+            .unwrap_or(0.0);
+        let depth_of_field = legacy
+            .and_then(|m| m.get("depthOfField"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let aspect_ratio = match legacy.and_then(|m| m.get("aspectRatio")).and_then(|v| v.as_str()) {
+            Some("auto") | Some("Auto") | None => "Auto".to_string(),
+            Some(other) => other.to_string(),
+        };
+        let format_follow_cursor = legacy
+            .and_then(|m| m.get("formatFollowCursor"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        let mute_recording = legacy
+            .and_then(|m| m.get("recordingMuted"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let cursor_visible = legacy
+            .and_then(|m| m.get("cursorShow"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        let cursor_auto_hide = legacy
+            .and_then(|m| m.get("cursorAutoHide"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let cursor_theme = legacy
+            .and_then(|m| m.get("cursorTheme"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("default")
+            .to_string();
+        let cursor_3d = legacy
+            .and_then(|m| m.get("cursorModel3d").or_else(|| m.get("cursor3d")))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let click_impact = legacy
+            .and_then(|m| m.get("cursorClickImpact"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let cursor_click_sound = legacy
+            .and_then(|m| m.get("cursorClickSound"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let cursor_click_volume_db = legacy
+            .and_then(|m| m.get("cursorClickSoundGainDb"))
+            .and_then(|v| v.as_f64())
+            .map(|v| (v as f32).clamp(-24.0, 0.0))
+            .unwrap_or(0.0);
+        let cursor_as_arrow: Vec<String> = legacy
+            .and_then(|m| m.get("cursorAsArrow"))
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(|s| s.trim().to_ascii_lowercase()))
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let recorded_cursor_types = openscreen_app::scene_assets::collect_recorded_cursor_types(&doc);
+        let cursor_motion_blur_pct = legacy
+            .and_then(|m| m.get("cursorMotionBlur"))
+            .and_then(|v| v.as_f64())
+            .map(|b| (b * 100.0).clamp(0.0, 100.0) as f32)
+            .unwrap_or(30.0);
+        let cam_mirror = legacy
+            .and_then(|m| m.get("webcamMirrored").or_else(|| m.get("webcamMirror")))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let cam_layout_preset = legacy
+            .and_then(|m| m.get("webcamLayoutPreset"))
+            .and_then(|v| v.as_str())
+            .map(CamLayoutPreset::from_key)
+            .unwrap_or_else(|| {
+                if legacy.and_then(|m| m.get("showWebcam")).and_then(|v| v.as_bool()) == Some(false)
+                {
+                    CamLayoutPreset::NoWebcam
+                } else {
+                    CamLayoutPreset::PictureInPicture
+                }
+            });
+        let cam_pip_enabled = cam_layout_preset != CamLayoutPreset::NoWebcam;
+        let cam_reactive_zoom = legacy
+            .and_then(|m| m.get("webcamReactiveZoom"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        let cam_mask_shape = match legacy.and_then(|m| m.get("webcamMaskShape")).and_then(|v| v.as_str()) {
+            Some("rectangle") => CamMaskShape::Rectangle,
+            _ => CamMaskShape::Square,
+        };
+        let cam_roundness_pct = legacy
+            .and_then(|m| m.get("webcamRoundness"))
+            .and_then(|v| v.as_f64())
+            .map(|r| (r * 100.0).clamp(0.0, 100.0) as f32)
+            .unwrap_or(if cam_mask_shape == CamMaskShape::Square { 70.0 } else { 40.0 });
+        let cam_size_pct = legacy
+            .and_then(|m| m.get("webcamSizePreset"))
+            .and_then(|v| v.as_f64())
+            .map(|s| (s as f32).clamp(12.0, 50.0))
+            .unwrap_or(40.0);
+        let cam_anchor = legacy
+            .and_then(|m| m.get("webcamAnchor"))
+            .and_then(|v| v.as_str())
+            .map(CamAnchorKind::from_key)
+            .unwrap_or(CamAnchorKind::BottomRight);
+        let cam_corner = match cam_anchor {
+            CamAnchorKind::TopLeft | CamAnchorKind::Top | CamAnchorKind::Left => CamCornerKind::TopLeft,
+            CamAnchorKind::TopRight | CamAnchorKind::Right => CamCornerKind::TopRight,
+            CamAnchorKind::BottomLeft | CamAnchorKind::Bottom => CamCornerKind::BottomLeft,
+            CamAnchorKind::BottomRight => CamCornerKind::BottomRight,
+        };
+        let cam_shadow_level = legacy
+            .and_then(|m| m.get("webcamShadowIntensity"))
+            .and_then(|v| v.as_f64())
+            .map(|s| {
+                if s <= 0.05 {
+                    ShadowLevelKind::None
+                } else if s < 0.35 {
+                    ShadowLevelKind::Light
+                } else if s < 0.65 {
+                    ShadowLevelKind::Medium
+                } else {
+                    ShadowLevelKind::Strong
+                }
+            })
+            .unwrap_or(ShadowLevelKind::Medium);
+        let cam_bg_mode = legacy
+            .and_then(|m| m.get("webcamBackgroundMode"))
+            .and_then(|v| v.as_str())
+            .map(CamBackgroundMode::from_key)
+            .unwrap_or(CamBackgroundMode::None);
+        let cam_blur_intensity_pct = legacy
+            .and_then(|m| m.get("webcamBlurIntensity"))
+            .and_then(|v| v.as_f64())
+            .map(|b| (b * 100.0).clamp(0.0, 100.0) as f32)
+            .unwrap_or(50.0);
+        let cam_custom_bg = legacy
+            .and_then(|m| m.get("webcamWallpaper"))
+            .and_then(|v| v.as_str())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| "#10b981".to_string());
+        let cam_bg_tab = if cam_custom_bg.trim().starts_with("linear-gradient(") {
+            BgTabKind::Gradient
+        } else if cam_custom_bg.trim().starts_with('#') || cam_custom_bg.trim().is_empty() {
+            BgTabKind::Color
+        } else {
+            BgTabKind::Image
+        };
+        let (cam_crop_size, cam_crop_pan_x, cam_crop_pan_y) = legacy
+            .and_then(|m| m.get("webcamCropRegion"))
+            .and_then(|v| v.as_object())
+            .and_then(|cr| {
+                let s = (cr.get("width").and_then(|v| v.as_f64())? as f32)
+                    .clamp(WEBCAM_MIN_CROP_SIZE, 1.0);
+                let slack = (1.0 - s).max(0.0);
+                if slack <= 0.0005 {
+                    Some((s, 0.5, 0.5))
+                } else {
+                    let x = cr.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                    let y = cr.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                    Some((s, (x / slack).clamp(0.0, 1.0), (y / slack).clamp(0.0, 1.0)))
+                }
+            })
+            .unwrap_or((1.0, 0.5, 0.5));
+        let onnx_ready = crate::settings_store::onnx_segmentation_ready();
+        let mut caption_settings = openscreen_core::captions::read_caption_settings(&doc);
+        if legacy.is_none_or(|m| m.get("captions").is_none() && m.get("captionSettings").is_none()) {
+            caption_settings.enabled = false;
+        }
+        let caption_style_idx = caption_settings
+            .active_style_id()
+            .and_then(|id| {
+                openscreen_core::captions::CAPTION_STYLE_NAMES
+                    .iter()
+                    .position(|s| *s == id)
+            })
+            .unwrap_or(0);
+        let settings_dir = crate::settings_store::default_app_config_dir();
+        let style_presets = crate::presets_store::StylePresetStore::new(&settings_dir).list();
+        let chat_sessions = crate::chat_store::ChatSessionStore::load(&settings_dir);
+        let available_llm_models = crate::chat_store::curated_models_for_provider("google");
+        let voice_enhance_enabled = legacy
+            .and_then(|m| m.get("voiceEnhance"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let cursor_size_pct = legacy
+            .and_then(|m| m.get("cursorSize"))
+            .and_then(|v| v.as_f64())
+            .map(|c| ((c as f32) * 50.0).clamp(75.0, 300.0))
+            .unwrap_or(180.0);
+        let legacy_stt_vocab = legacy
+            .and_then(|m| m.get("sttVocabulary"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+
+        Self {
+            doc,
+            history: CommandHistory::default(),
+            theme,
+            locale,
+            locale_bundle,
+            mode: EditorWorkspaceMode::Edit,
+            facet: InspectorFacet::Effects,
+            chat_open: false,
+            inspector_open: true,
+            app_menu_open: false,
+            presets_menu_open: false,
+            dialog: ActiveDialog::None,
+            settings_tab: SettingsTab::Llm,
+            llm_provider_idx: 0,
+            whisper_model_idx: 1,
+            auto_transcribe_import: true,
+            timeline_sec: 0.0,
+            playing: false,
+            dirty: false,
+            mute_recording,
+            selected_id: None,
+            provider_id: "google".into(),
+            model_id: "gemini-3-flash-preview".into(),
+            allow_agent_edits: true,
+            chat_history: Vec::new(),
+            chat_messages: vec![welcome],
+            bg_tab,
+            bg_preset_idx: 0,
+            wallpaper_value,
+            custom_wallpapers,
+            wallpaper_motion,
+            bg_blur_pct,
+            padding_pct,
+            roundness_px,
+            frame_style,
+            frame_theme,
+            shadow_level,
+            motion_blur_pct,
+            depth_of_field,
+            aspect_ratio,
+            format_follow_cursor,
+            app_menu_lang_open: false,
+            app_menu_lang_scroll: 0.0,
+            help_popover_open: false,
+            captions_customize_open: false,
+            transcript_prose_selected_ids: Vec::new(),
+            transcript_selection_anchor_id: None,
+            transcript_caret_on_left: false,
+            transcript_hovered_word_id: None,
+            media_selected_asset_id: None,
+            timeline_zoom: 1.0,
+            timeline_scroll_x: 0.0,
+            waveform_peaks: Vec::new(),
+            cam_pip_enabled,
+            cam_corner,
+            cam_size_pct,
+            cam_mirror,
+            cam_layout_preset,
+            cam_reactive_zoom,
+            cam_shadow_level,
+            cam_mask_shape,
+            cam_roundness_pct,
+            cam_anchor,
+            cam_bg_mode,
+            cam_blur_intensity_pct,
+            cam_custom_bg,
+            cam_bg_tab,
+            cam_crop_size,
+            cam_crop_pan_x,
+            cam_crop_pan_y,
+            onnx_ready,
+            output_gain_pct: 100.0,
+            voice_enhance_enabled,
+            tts_provider_idx: crate::settings_store::default_tts_provider_index(),
+            status_banner: None,
+            cursor_visible,
+            cursor_auto_hide,
+            cursor_theme,
+            cursor_size_pct,
+            cursor_smoothing: true,
+            cursor_click_bounce: true,
+            click_impact,
+            cursor_3d,
+            cursor_motion_blur_pct,
+            transcript_subtab: TranscriptSubtab::Transcript,
+            captions_enabled: caption_settings.enabled,
+            caption_style_idx,
+            caption_language: caption_settings
+                .language
+                .clone()
+                .unwrap_or_else(|| "Original".into()),
+            caption_settings,
+            caption_target_lang: "fr".into(),
+            selected_transcript_word_id: None,
+            transcript_word_edit_draft: String::new(),
+            mcp_server_enabled: false,
+            mcp_status: crate::mcp_runtime::McpRuntimeStatus::default(),
+            mcp_port_draft: openscreen_core::secrets::DEFAULT_MCP_PORT.to_string(),
+            mcp_show_token: false,
+            style_presets,
+            preset_inline_mode: crate::presets_store::PresetInlineMode::Idle,
+            preset_name_draft: String::new(),
+            preset_expanded_id: None,
+            preset_confirm_delete_id: None,
+            dialog_scroll_y: 0.0,
+            settings_provider_detail_open: false,
+            clip_picker_open: false,
+            chat_panel_width: 392.0,
+            audio_tts_expanded: false,
+            chat_sessions,
+            chat_undo_batch_doc: None,
+            available_llm_models,
+            export_running: false,
+            export_last_output_path: None,
+            auto_focus_all: false,
+            rec_system_audio: false,
+            rec_mic: false,
+            rec_camera: false,
+            rec_editable_cursor: true,
+            rec_auto_zoom: true,
+            rec_hide_icons: false,
+            rec_sources: Vec::new(),
+            rec_source_idx: 0,
+            rec_source_chosen: false,
+            rec_source_modal_tab: "screens",
+            rec_source_filter: "display".into(),
+            rec_mic_devices: Vec::new(),
+            rec_mic_device_ids: Vec::new(),
+            rec_mic_device_idx: 0,
+            rec_preferred_mic_id: None,
+            rec_cam_devices: Vec::new(),
+            rec_cam_device_ids: Vec::new(),
+            rec_cam_device_clsids: Vec::new(),
+            rec_cam_device_idx: 0,
+            rec_preferred_cam_id: None,
+            rec_camera_quality: "2160p".into(),
+            rec_camera_preview_png: None,
+            rec_camera_starting: false,
+            rec_countdown_sec: 0,
+            rec_countdown_remaining: None,
+            rec_mic_level: 0.0,
+            voiceover_recording: false,
+            notes_window_open: false,
+            shortcuts: crate::shortcuts_store::ShortcutMap::default_bindings(),
+            capturing_shortcut: None,
+            recordings_dir_override: None,
+            recordings_entries: Vec::new(),
+            export_format: "mp4".into(),
+            export_fps: 60,
+            export_quality: "1080p".into(),
+            project_path: None,
+            default_export_out: None,
+            export_status_text: None,
+            hover_point: None,
+            active_drag: None,
+            window_maximized: false,
+            scene_dirty: true,
+            wallpaper_anim_sec: 0.0,
+            inspector_scroll_y: 0.0,
+            chat_scroll_y: 0.0,
+            media_search_query: String::new(),
+            focused_input: None,
+            text_caret_char: 0,
+            text_sel_anchor_char: None,
+            text_blink_epoch: std::time::Instant::now(),
+            ime: ImeCompositionState::default(),
+            editing_clip_id: None,
+            edit_clip_source_start_sec: 0.0,
+            edit_clip_source_end_sec: 1.0,
+            edit_clip_orig_dur_sec: 1.0,
+            edit_clip_crop_x: 0.0,
+            edit_clip_crop_y: 0.0,
+            edit_clip_crop_w: 1.0,
+            edit_clip_crop_h: 1.0,
+            edit_clip_rotation_deg: 0,
+            edit_clip_playhead_sec: 0.0,
+            edit_clip_crop_ratio: None,
+            edit_clip_video_w: 1920,
+            edit_clip_video_h: 1080,
+            llm_base_url: String::new(),
+            settings_api_key_draft: String::new(),
+            settings_api_key_status: "Not set".into(),
+            stt_language: "auto".into(),
+            stt_status: "Not checked".into(),
+            tts_voice: crate::settings_store::AUTO_CLONE_VOICE_ID.into(),
+            settings_tts_key_draft: String::new(),
+            settings_tts_key_status: "Not set".into(),
+            migration_status: "Ready".into(),
+            settings_dir,
+            settings_status_line: String::new(),
+            clipboard_region: None,
+            open_dropdown: None,
+            color_picker: None,
+            reasoning_effort: "medium".into(),
+            media_transcript_lang: "auto".into(),
+            available_update_url: None,
+            stt_phase: SttPhase::Idle,
+            stt_progress_pct: 0.0,
+            stt_progress_label: String::new(),
+            stt_backend_label: String::new(),
+            stt_models_disk_bytes: 0,
+            stt_vocabulary: legacy_stt_vocab,
+            export_phase: ExportPhase::Idle,
+            export_current_frame: 0,
+            export_total_frames: 0,
+            export_elapsed_sec: 0.0,
+            export_video_duration_s: 0.0,
+            export_output_bytes: 0,
+            export_error_message: None,
+            export_cancel_pending: false,
+            export_gif_size: openscreen_core::export::GifSizePreset::Medium,
+            export_gif_loop: true,
+            export_used_cpu_compositor: false,
+            successful_exports: 0,
+            star_prompt_dismissed: false,
+            export_star_prompt_visible: false,
+            audio_popover_open: false,
+            voiceover_bar_open: false,
+            voiceover_paused: false,
+            voiceover_elapsed_sec: 0.0,
+            voiceover_start_timeline_sec: 0.0,
+            voiceover_mute_recording_during_take: true,
+            tts_script_draft: String::new(),
+            tts_running: false,
+            asset_waveform_peaks: HashMap::new(),
+            pending_unsaved_action: None,
+            last_edit_instant: None,
+            recent_project_paths: Vec::new(),
+            open_project_entries: Vec::new(),
+            open_project_search: String::new(),
+            open_project_selected_idx: 0,
+            open_project_confirm_delete_path: None,
+            open_project_delete_recordings: false,
+            new_project_title_draft: String::new(),
+            edit_clip_crop_x_draft: "0".into(),
+            edit_clip_crop_y_draft: "0".into(),
+            edit_clip_crop_w_draft: "1920".into(),
+            edit_clip_crop_h_draft: "1080".into(),
+            edit_clip_playing: false,
+            shortcuts_draft: None,
+            shortcut_conflict_error: None,
+            shortcut_pending_swap: None,
+            managed_recordings: Vec::new(),
+            managed_recordings_corrupt: Vec::new(),
+            managed_recordings_error: None,
+            managed_recordings_selected: std::collections::HashSet::new(),
+            managed_recordings_confirm_delete: false,
+            chat_running: false,
+            chat_stream_partial: String::new(),
+            chat_active_steps: Vec::new(),
+            chat_checkpoints: Vec::new(),
+            chat_confirm_revert_idx: None,
+            caption_translating: false,
+            caption_translate_error: None,
+            preset_form_error: None,
+            settings_testing_llm: false,
+            settings_loading_models: false,
+            available_update_version: None,
+            gpu_backend_label: "Direct3D 11 Hardware".into(),
+            cursor_click_sound,
+            cursor_click_volume_db,
+            cursor_as_arrow,
+            recorded_cursor_types,
+            auto_enhance_popover_open: false,
+            layout_change_popover_open: false,
+            hover_tooltip_target: None,
+            hover_tooltip_since: None,
+            hover_tooltip_visible: false,
+            hover_tooltip_last_closed_at: None,
+            transcript_insert_open: false,
+            transcript_insert_text: String::new(),
+            transcript_insert_anchor_word_id: None,
+            transcript_insert_anchor_label: String::new(),
+            transcript_insert_side_after: true,
+            transcript_insert_subtitle_only: false,
+            transcript_insert_provider: crate::settings_store::DEFAULT_TTS_PROVIDER_ID.into(),
+            transcript_insert_voice: crate::settings_store::AUTO_CLONE_VOICE_ID.into(),
+            transcript_insert_animate_pip: false,
+            transcript_insert_busy: false,
+            transcript_insert_status: String::new(),
+            transcript_insert_error: None,
+            transcript_insert_notice: None,
+            selected_inserted_clip_id: None,
+            inserted_clip_edit_text: String::new(),
+            inserted_clip_edit_provider: crate::settings_store::DEFAULT_TTS_PROVIDER_ID.into(),
+            inserted_clip_edit_voice: crate::settings_store::AUTO_CLONE_VOICE_ID.into(),
+            inserted_clip_edit_subtitle_only: false,
+            updating_inserted_clip_id: None,
+            inserted_clip_status: String::new(),
+            elevenlabs_voices: Vec::new(),
+            elevenlabs_voices_loading: false,
+            elevenlabs_voices_loaded: false,
+            elevenlabs_voices_status: String::new(),
+            elevenlabs_model_id: crate::settings_store::DEFAULT_ELEVENLABS_TTS_MODEL_ID.into(),
+            voice_clone_busy: false,
+            voice_clone_status: String::new(),
+            elevenlabs_key_caps: None,
+            elevenlabs_key_caps_loading: false,
+            elevenlabs_key_caps_probed: false,
+            fal_voice_model: crate::settings_store::DEFAULT_FAL_VOICE_MODEL_ID.into(),
+            fal_video_model: crate::settings_store::DEFAULT_FAL_VIDEO_MODEL_ID.into(),
+            fal_video_resolution: crate::settings_store::DEFAULT_FAL_VIDEO_RESOLUTION.into(),
+            fal_lipsync_mode: crate::settings_store::DEFAULT_FAL_LIPSYNC_MODE.into(),
+            fal_minimax_voice_id: None,
+            avatar_profile: crate::avatar_store::AvatarProfile::default(),
+            avatar_capture_recording: false,
+            avatar_capture_elapsed_sec: 0.0,
+            avatar_status_msg: String::new(),
+            avatar_capture_error: false,
+            layout_avatar_mode: 0,
+            layout_avatar_script: String::new(),
+            layout_avatar_busy: false,
+            layout_avatar_from_script: false,
+            layout_avatar_step: 0,
+            layout_avatar_total_steps: 4,
+            layout_avatar_started: None,
+            layout_avatar_progress: String::new(),
+            layout_avatar_error: String::new(),
+            avatar_studio_clip_id: None,
+            avatar_studio_clip_dur_sec: 8.0,
+            avatar_studio_clip_src_start_sec: 0.0,
+            avatar_studio_playhead_sec: 0.0,
+            avatar_studio_playing: false,
+            avatar_studio_cues: Vec::new(),
+            avatar_studio_selected_idx: None,
+            avatar_studio_error: String::new(),
+            inline_caret_char: 0,
+            inline_sel_anchor_char: None,
+        }
+    }
+
+    /// Parse structured backend avatar progress strings like `"[3/5] Uploading portrait…"` into
+    /// `(Some((3, 5)), "Uploading portrait…")`.
+    pub fn parse_avatar_gen_stage(msg: &str) -> (Option<(u8, u8)>, &str) {
+        let trimmed = msg.trim();
+        if let Some(rest) = trimmed.strip_prefix('[') {
+            if let Some((tag, tail)) = rest.split_once(']') {
+                if let Some((a, b)) = tag.split_once('/') {
+                    if let (Ok(step), Ok(total)) = (a.trim().parse::<u8>(), b.trim().parse::<u8>()) {
+                        if step >= 1 && total >= step {
+                            return (Some((step, total)), tail.trim());
+                        }
+                    }
+                }
+            }
+        }
+        (None, trimmed)
+    }
+
+    /// Open the fullscreen per-clip Avatar Script Timeline modal scoped to the active clip.
+    pub fn open_avatar_script_studio(&mut self) {
+        let clip = self
+            .selected_id
+            .as_deref()
+            .and_then(|sid| self.doc.timeline.clips.iter().find(|c| c.id == sid && !c.is_synth_speech()))
+            .or_else(|| {
+                let t = self.timeline_sec;
+                self.doc
+                    .timeline
+                    .clips
+                    .iter()
+                    .find(|c| !c.is_synth_speech() && t >= c.timeline_start_sec && t <= c.timeline_end_sec)
+            })
+            .or_else(|| self.doc.timeline.clips.iter().find(|c| !c.is_synth_speech()))
+            .cloned();
+        let Some(clip) = clip else {
+            self.layout_avatar_error =
+                "Add or record a clip first to open the Avatar Script Timeline.".into();
+            return;
+        };
+        let clip_dur = (clip.timeline_end_sec - clip.timeline_start_sec).max(1.0);
+        let rel_t = (self.timeline_sec - clip.timeline_start_sec).clamp(0.0, clip_dur);
+        let stored_cues: Vec<AvatarStudioCueDraft> = self
+            .doc
+            .assets
+            .iter()
+            .find(|a| a.id == clip.asset_id)
+            .and_then(|a| a.camera_track.as_ref())
+            .map(|ct| {
+                ct.avatar_cues
+                    .iter()
+                    .map(|c| AvatarStudioCueDraft {
+                        id: c.id.clone(),
+                        start_sec: c.start_sec.max(0.0),
+                        text: c.text.clone(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        self.avatar_studio_clip_id = Some(clip.id);
+        self.avatar_studio_clip_dur_sec = clip_dur;
+        self.avatar_studio_clip_src_start_sec = clip.source_start_sec.max(0.0);
+        self.avatar_studio_playhead_sec = rel_t;
+        self.avatar_studio_playing = false;
+        self.avatar_studio_error.clear();
+        if !stored_cues.is_empty() {
+            self.avatar_studio_cues = stored_cues;
+        } else {
+            let seed_text = self.layout_avatar_script.trim().to_owned();
+            self.avatar_studio_cues = vec![AvatarStudioCueDraft {
+                id: openscreen_core::store::next_unique_id("av_cue"),
+                start_sec: 0.0,
+                text: seed_text,
+            }];
+        }
+        self.avatar_studio_selected_idx = Some(0);
+        self.dialog = ActiveDialog::AvatarScriptStudio;
+        self.dialog_scroll_y = 0.0;
+        self.open_dropdown = None;
+        self.focus_text_input(InputFocusTarget::AvatarStudioCueText, None, false);
+    }
+
+    /// Return the cue index currently speaking at clip-relative `sec`, if any (else `None` = Idle Loop).
+    pub fn avatar_studio_active_cue_at(&self, sec: f64) -> Option<usize> {
+        self.avatar_studio_cues
+            .iter()
+            .position(|c| sec >= c.start_sec && sec <= c.estimated_end_sec())
+    }
+
+    /// Add a new speech cue pill at `at_sec` (nudging cleanly past any colliding pill), select it,
+    /// and focus the multiline DirectWrite textarea.
+    pub fn avatar_studio_add_cue(&mut self, at_sec: f64) {
+        let mut start = (at_sec.max(0.0) * 10.0).round() / 10.0;
+        for _ in 0..8 {
+            if let Some(hit) = self
+                .avatar_studio_cues
+                .iter()
+                .find(|c| start + 1.0 > c.start_sec && start < c.estimated_end_sec() + 0.15)
+            {
+                start = ((hit.estimated_end_sec() + 0.20) * 10.0).round() / 10.0;
+            } else {
+                break;
+            }
+        }
+        let id = openscreen_core::store::next_unique_id("av_cue");
+        self.avatar_studio_cues.push(AvatarStudioCueDraft {
+            id: id.clone(),
+            start_sec: start,
+            text: String::new(),
+        });
+        self.avatar_studio_cues
+            .sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
+        self.avatar_studio_selected_idx = self.avatar_studio_cues.iter().position(|c| c.id == id);
+        self.avatar_studio_playhead_sec = start;
+        self.avatar_studio_error.clear();
+        self.focus_text_input(InputFocusTarget::AvatarStudioCueText, None, false);
+    }
+
+    /// Reposition cue `idx` to `desired_start` (>= 0.0) without overlapping neighboring cues,
+    /// returning the cue's sorted index after the move.
+    pub fn avatar_studio_move_cue(&mut self, idx: usize, desired_start: f64) -> Option<usize> {
+        if idx >= self.avatar_studio_cues.len() {
+            return None;
+        }
+        let moved_id = self.avatar_studio_cues[idx].id.clone();
+        let dur = self.avatar_studio_cues[idx].estimated_dur_sec();
+        let mut cand = (desired_start.max(0.0) * 20.0).round() / 20.0;
+
+        // Avoid overlapping neighbors: clamp against immediate left/right neighbor windows.
+        let mut others: Vec<(f64, f64)> = self
+            .avatar_studio_cues
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != idx)
+            .map(|(_, c)| (c.start_sec, c.estimated_end_sec()))
+            .collect();
+        others.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (os, oe) in &others {
+            if cand < *oe + 0.12 && cand + dur > *os - 0.12 {
+                // Snap cleanly to the closer side of the neighbor pill.
+                let mid_other = (*os + *oe) * 0.5;
+                let mid_cand = cand + dur * 0.5;
+                if mid_cand < mid_other {
+                    cand = (*os - dur - 0.15).max(0.0);
+                } else {
+                    cand = *oe + 0.15;
+                }
+            }
+        }
+        // Final forward-pass guarantee so no overlap can survive dense stacks.
+        for (os, oe) in &others {
+            if cand < *oe + 0.12 && cand + dur > *os - 0.12 {
+                cand = *oe + 0.15;
+            }
+        }
+
+        self.avatar_studio_cues[idx].start_sec = cand.max(0.0);
+        self.avatar_studio_cues
+            .sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
+        let new_idx = self
+            .avatar_studio_cues
+            .iter()
+            .position(|c| c.id == moved_id);
+        self.avatar_studio_selected_idx = new_idx;
+        self.avatar_studio_error.clear();
+        new_idx
+    }
+
+    /// Resolve the asset index backing the active clip (selected clip -> clip under playhead ->
+    /// first non-synth clip -> first asset with a camera track).
+    pub fn active_camera_asset_index(&self) -> Option<usize> {
+        let clip_asset_id = self
+            .selected_id
+            .as_deref()
+            .and_then(|sid| self.doc.timeline.clips.iter().find(|c| c.id == sid))
+            .or_else(|| {
+                let t = self.timeline_sec;
+                self.doc
+                    .timeline
+                    .clips
+                    .iter()
+                    .find(|c| !c.is_synth_speech() && t >= c.timeline_start_sec && t <= c.timeline_end_sec)
+            })
+            .or_else(|| self.doc.timeline.clips.iter().find(|c| !c.is_synth_speech()))
+            .map(|c| c.asset_id.as_str());
+        if let Some(aid) = clip_asset_id {
+            if let Some(idx) = self.doc.assets.iter().position(|a| a.id == aid) {
+                return Some(idx);
+            }
+        }
+        self.doc.assets.iter().position(|a| a.camera_track.is_some())
+    }
+
+    /// Return the active clip's SSOT `AxcutCameraTrack`, if any.
+    pub fn active_camera_track(&self) -> Option<&openscreen_core::document::AxcutCameraTrack> {
+        self.active_camera_asset_index()
+            .and_then(|idx| self.doc.assets.get(idx))
+            .and_then(|a| a.camera_track.as_ref())
+    }
+
+    /// Project-cached Qwen3-TTS `.safetensors` speaker embedding URL (`doc.legacy_editor["falQwenSpeakerEmbeddingUrl"]`).
+    pub fn cached_fal_qwen_embedding_url(&self) -> Option<String> {
+        self.doc
+            .legacy_editor
+            .as_ref()
+            .and_then(|v| v.get("falQwenSpeakerEmbeddingUrl"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+    }
+
+    pub fn set_cached_fal_qwen_embedding_url(&mut self, url: Option<&str>) {
+        match url.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(u) => {
+                set_legacy_editor_field(
+                    &mut self.doc,
+                    "falQwenSpeakerEmbeddingUrl",
+                    serde_json::json!(u),
+                );
+                self.dirty = true;
+            }
+            None => {
+                if let Some(obj) = self
+                    .doc
+                    .legacy_editor
+                    .as_mut()
+                    .and_then(serde_json::Value::as_object_mut)
+                {
+                    if obj.remove("falQwenSpeakerEmbeddingUrl").is_some() {
+                        self.dirty = true;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Project-cached Chatterbox uploaded reference audio URL (`doc.legacy_editor["falChatterboxRefAudioUrl"]`).
+    pub fn cached_fal_chatterbox_ref_url(&self) -> Option<String> {
+        self.doc
+            .legacy_editor
+            .as_ref()
+            .and_then(|v| v.get("falChatterboxRefAudioUrl"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+    }
+
+    pub fn set_cached_fal_chatterbox_ref_url(&mut self, url: Option<&str>) {
+        match url.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(u) => {
+                set_legacy_editor_field(
+                    &mut self.doc,
+                    "falChatterboxRefAudioUrl",
+                    serde_json::json!(u),
+                );
+                self.dirty = true;
+            }
+            None => {
+                if let Some(obj) = self
+                    .doc
+                    .legacy_editor
+                    .as_mut()
+                    .and_then(serde_json::Value::as_object_mut)
+                {
+                    if obj.remove("falChatterboxRefAudioUrl").is_some() {
+                        self.dirty = true;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether any user-level (`fal_minimax_voice_id`) or project-level cloned voice cache exists.
+    pub fn has_any_cached_fal_voice_clone(&self) -> bool {
+        self.fal_minimax_voice_id
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+            || self.cached_fal_qwen_embedding_url().is_some()
+            || self.cached_fal_chatterbox_ref_url().is_some()
+            || self.cached_auto_cloned_voice_id().is_some()
+    }
+
+    /// Project-cached ElevenLabs voice ID created by transparent Auto-Clone (`doc.legacy_editor["autoClonedVoiceId"]`).
+    pub fn cached_auto_cloned_voice_id(&self) -> Option<String> {
+        self.doc
+            .legacy_editor
+            .as_ref()
+            .and_then(|v| v.get("autoClonedVoiceId"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+    }
+
+    pub fn set_cached_auto_cloned_voice_id(&mut self, voice_id: Option<&str>) {
+        match voice_id.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(id) => {
+                set_legacy_editor_field(&mut self.doc, "autoClonedVoiceId", serde_json::json!(id));
+                self.dirty = true;
+            }
+            None => {
+                if let Some(obj) = self
+                    .doc
+                    .legacy_editor
+                    .as_mut()
+                    .and_then(serde_json::Value::as_object_mut)
+                {
+                    if obj.remove("autoClonedVoiceId").is_some() {
+                        self.dirty = true;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Live ElevenLabs voices when fetched, falling back cleanly to curated provider defaults.
+    pub fn voices_for_provider(&self, provider_id: &str) -> Vec<crate::settings_store::TtsVoiceOption> {
+        if provider_id == "elevenlabs" && !self.elevenlabs_voices.is_empty() {
+            return self.elevenlabs_voices.clone();
+        }
+        crate::settings_store::voices_for_tts_provider(provider_id)
+            .iter()
+            .map(|&(id, name)| crate::settings_store::TtsVoiceOption {
+                voice_id: id.to_owned(),
+                name: name.to_owned(),
+                category: "premade".into(),
+                badge: None,
+            })
+            .collect()
+    }
+
+    /// Voice options for the Transcript Insertion Card: prepends `"Auto-clone from recording"`
+    /// at index 0 for ElevenLabs ahead of real account voices from `GET /v1/voices`.
+    pub fn insert_card_voices_for_provider(
+        &self,
+        provider_id: &str,
+    ) -> Vec<crate::settings_store::TtsVoiceOption> {
+        let mut list = Vec::new();
+        if provider_id == "elevenlabs" {
+            let cached = self.cached_auto_cloned_voice_id().is_some();
+            list.push(crate::settings_store::TtsVoiceOption {
+                voice_id: crate::settings_store::AUTO_CLONE_VOICE_ID.to_owned(),
+                name: "Auto-clone from recording".to_owned(),
+                category: "auto".into(),
+                badge: Some(if cached { "Cached" } else { "Auto" }.into()),
+            });
+        }
+        list.extend(self.voices_for_provider(provider_id));
+        list
+    }
+
+    pub fn voice_display_label(&self, provider_id: &str, voice_id: &str) -> String {
+        if voice_id == crate::settings_store::AUTO_CLONE_VOICE_ID {
+            return if self.cached_auto_cloned_voice_id().is_some() {
+                "Auto-clone (Cached)".to_owned()
+            } else {
+                "Auto-clone from recording".to_owned()
+            };
+        }
+        let voices = self.voices_for_provider(provider_id);
+        if let Some(found) = voices.iter().find(|v| v.voice_id == voice_id) {
+            return found.display_label();
+        }
+        if voice_id.trim().is_empty() {
+            let def_id = crate::settings_store::default_voice_for_tts_provider(provider_id);
+            if let Some(found) = voices.iter().find(|v| v.voice_id == def_id) {
+                return found.display_label();
+            }
+            def_id.to_owned()
+        } else {
+            voice_id.to_owned()
+        }
+    }
+
+    /// Apply freshly fetched ElevenLabs account voices (sorted personal/cloned first).
+    /// Keeps `AUTO_CLONE_VOICE_ID` untouched as the Transcript Insertion Card default while
+    /// promoting the user's top personal/cloned voice for AI Settings when still on stock Rachel.
+    pub fn apply_fetched_elevenlabs_voices(
+        &mut self,
+        voices: Vec<crate::settings_store::TtsVoiceOption>,
+    ) {
+        self.elevenlabs_voices_loading = false;
+        self.elevenlabs_voices_loaded = true;
+        let count = voices.len();
+        let top_personal = voices
+            .first()
+            .filter(|v| v.badge.is_some())
+            .map(|v| v.voice_id.clone());
+        self.elevenlabs_voices = voices;
+        if let Some(personal_id) = top_personal {
+            if self.inserted_clip_edit_provider == "elevenlabs"
+                && (self.inserted_clip_edit_voice.trim().is_empty()
+                    || self.inserted_clip_edit_voice == crate::settings_store::DEFAULT_ELEVENLABS_VOICE_ID)
+            {
+                self.inserted_clip_edit_voice = personal_id.clone();
+            }
+            let active_id = crate::settings_store::TTS_PROVIDER_SPECS
+                [self.tts_provider_idx % crate::settings_store::TTS_PROVIDER_SPECS.len()]
+                .0;
+            if active_id == "elevenlabs"
+                && (self.tts_voice.trim().is_empty()
+                    || self.tts_voice == crate::settings_store::DEFAULT_ELEVENLABS_VOICE_ID)
+            {
+                self.tts_voice = personal_id;
+            }
+        }
+        self.elevenlabs_voices_status = if count == 0 {
+            "No ElevenLabs voices returned".into()
+        } else {
+            format!("{count} ElevenLabs voices loaded")
+        };
+    }
+
+    pub fn select_inserted_speech_clip(&mut self, clip_id: &str) -> bool {
+        let Some(clip) = self
+            .doc
+            .timeline
+            .clips
+            .iter()
+            .find(|c| c.id == clip_id && c.is_synth_speech())
+            .cloned()
+        else {
+            return false;
+        };
+        let Some(meta) = clip.inserted_speech else {
+            return false;
+        };
+        self.selected_id = None;
+        self.selected_transcript_word_id = None;
+        self.transcript_prose_selected_ids.clear();
+        self.selected_inserted_clip_id = Some(clip.id);
+        self.inserted_clip_edit_text = meta.text;
+        self.inserted_clip_edit_provider = if meta.provider.trim().is_empty()
+            || !crate::settings_store::is_tts_provider_enabled(&meta.provider)
+        {
+            crate::settings_store::DEFAULT_TTS_PROVIDER_ID.into()
+        } else {
+            meta.provider
+        };
+        self.inserted_clip_edit_voice = if meta.voice_id.trim().is_empty()
+            || (self.inserted_clip_edit_provider == "elevenlabs" && meta.voice_id == "Kore")
+        {
+            crate::settings_store::default_voice_for_tts_provider(&self.inserted_clip_edit_provider)
+                .to_owned()
+        } else {
+            meta.voice_id
+        };
+        self.inserted_clip_edit_subtitle_only =
+            meta.mode == openscreen_core::document::InsertedSpeechMode::SubtitleOnly;
+        self.inserted_clip_status.clear();
+        self.transcript_insert_open = false;
+        if self.focused_input == Some(InputFocusTarget::TranscriptInsertText) {
+            self.focused_input = None;
+        }
+        self.facet = InspectorFacet::Transcript;
+        self.transcript_subtab = TranscriptSubtab::Transcript;
+        self.inspector_open = true;
+        true
+    }
+
+    pub fn has_transcript_words(&self) -> bool {
+        let lane = self.caption_settings.caption_lane.as_str();
+        !crate::transcript_ops::build_transcript_words(&self.doc, lane).is_empty()
+    }
+
+    /// True when the Transcript prose caret is active and ready to accept pure Descript inline typing.
+    pub fn transcript_caret_ready_for_inline_typing(&self) -> bool {
+        self.dialog == ActiveDialog::None
+            && self.mode == EditorWorkspaceMode::Edit
+            && self.facet == InspectorFacet::Transcript
+            && self.transcript_subtab == TranscriptSubtab::Transcript
+            && self.inspector_open
+            && self.selected_id.is_none()
+            && self.selected_inserted_clip_id.is_none()
+            && self.open_dropdown.is_none()
+            && self.focused_input.is_none()
+            && !self.transcript_insert_busy
+            && (self.selected_transcript_word_id.is_some()
+                || (!self.chat_open && self.has_transcript_words()))
+    }
+
+    /// Block single-letter timeline/editor shortcuts (`C`, `S`, `Z`, `V`, `A`, `I`, `M`, etc.)
+    /// AND `Space` (`0x20`) when the Transcript caret is active so typing or pressing Space
+    /// NEVER hijacks playback/shortcuts while editing prose (`#295`, Round 19).
+    /// Keeps `Ctrl+*` shortcuts, `AltGr`, arrows, `Backspace`/`Delete`, and `Escape`.
+    pub fn should_block_single_key_shortcut_for_transcript(
+        &self,
+        vk: u16,
+        ctrl: bool,
+        alt: bool,
+    ) -> bool {
+        if ctrl || alt || !self.transcript_caret_ready_for_inline_typing() {
+            return false;
+        }
+        matches!(vk, 0x20 | 0x30..=0x39 | 0x41..=0x5A | 0xBA..=0xDF | 0xE2)
+    }
+
+    /// Open a Descript-style inline editable insertion run right at the active transcript caret,
+    /// optionally seeded with the first typed character.
+    pub fn begin_inline_transcript_insert(&mut self, initial_char: Option<char>) {
+        self.facet = InspectorFacet::Transcript;
+        self.transcript_subtab = TranscriptSubtab::Transcript;
+        self.inspector_open = true;
+        self.selected_id = None;
+        self.selected_inserted_clip_id = None;
+        self.transcript_insert_open = true;
+        self.transcript_insert_error = None;
+        self.transcript_insert_notice = None;
+        self.transcript_insert_status.clear();
+        self.transcript_insert_subtitle_only = false;
+        self.transcript_insert_side_after = !self.transcript_caret_on_left;
+
+        let lane = self.caption_settings.caption_lane.clone();
+        let words = crate::transcript_ops::build_transcript_words(&self.doc, &lane);
+        let anchor = self
+            .selected_transcript_word_id
+            .as_deref()
+            .and_then(|wid| words.iter().find(|w| w.word_id == wid))
+            .or_else(|| words.last());
+        if let Some(w) = anchor {
+            self.selected_transcript_word_id = Some(w.word_id.clone());
+            self.transcript_insert_anchor_word_id = Some(w.word_id.clone());
+            let at_sec = if self.transcript_insert_side_after {
+                w.timeline_end_sec
+            } else {
+                w.timeline_start_sec
+            };
+            self.transcript_insert_anchor_label =
+                format!("\"{}\" ({})", w.text, format_timecode(at_sec));
+        } else {
+            self.transcript_insert_anchor_word_id = None;
+            let end_s = raw_timeline_duration_sec(&self.doc);
+            self.transcript_insert_anchor_label = format!("end ({})", format_timecode(end_s));
+        }
+
+        if let Some(ch) = initial_char {
+            self.transcript_insert_text.clear();
+            self.transcript_insert_text.push(ch);
+            self.inline_caret_char = 1;
+        } else {
+            self.inline_caret_char = self.transcript_insert_text.chars().count();
+        }
+        self.inline_sel_anchor_char = None;
+        self.focused_input = Some(InputFocusTarget::TranscriptInsertText);
+    }
+
+    /// Open inline prose editing directly on an existing inserted speech clip (`Enter` regenerates).
+    pub fn begin_inline_edit_inserted_clip(&mut self, clip_id: &str) -> bool {
+        if !self.select_inserted_speech_clip(clip_id) {
+            return false;
+        }
+        self.transcript_insert_error = None;
+        self.transcript_insert_notice = None;
+        self.inline_caret_char = self.inserted_clip_edit_text.chars().count();
+        self.inline_sel_anchor_char = None;
+        self.focused_input = Some(InputFocusTarget::InsertedClipEditText);
+        true
+    }
+
+    /// Return the active inline draft string when focused on either new insertion or existing clip edit.
+    pub fn inline_active_text(&self) -> Option<&str> {
+        match self.focused_input {
+            Some(InputFocusTarget::TranscriptInsertText) => Some(self.transcript_insert_text.as_str()),
+            Some(InputFocusTarget::InsertedClipEditText) => Some(self.inserted_clip_edit_text.as_str()),
+            _ => None,
+        }
+    }
+
+    /// Return a mutable reference to the active inline draft string.
+    pub fn inline_active_text_mut(&mut self) -> Option<&mut String> {
+        match self.focused_input {
+            Some(InputFocusTarget::TranscriptInsertText) => Some(&mut self.transcript_insert_text),
+            Some(InputFocusTarget::InsertedClipEditText) => Some(&mut self.inserted_clip_edit_text),
+            _ => None,
+        }
+    }
+
+    /// Return sorted `(lo, hi)` char selection range clamped to `char_len`, or `None` if collapsed.
+    pub fn inline_sel_range(&self) -> Option<(usize, usize)> {
+        let text = self.inline_active_text()?;
+        let anchor = self.inline_sel_anchor_char?;
+        let len = text.chars().count();
+        let a = anchor.min(len);
+        let b = self.inline_caret_char.min(len);
+        if a == b {
+            None
+        } else if a < b {
+            Some((a, b))
+        } else {
+            Some((b, a))
+        }
+    }
+
+    /// Move the inline caret to `char_idx`, optionally extending the active selection.
+    pub fn inline_set_caret(&mut self, char_idx: usize, extend_sel: bool) {
+        let len = self
+            .inline_active_text()
+            .map(|s| s.chars().count())
+            .unwrap_or(0);
+        let clamped = char_idx.min(len);
+        if extend_sel {
+            if self.inline_sel_anchor_char.is_none() {
+                self.inline_sel_anchor_char = Some(self.inline_caret_char.min(len));
+            }
+            self.inline_caret_char = clamped;
+        } else {
+            self.inline_caret_char = clamped;
+            self.inline_sel_anchor_char = None;
+        }
+    }
+
+    // ── Unified Native `<input>` / `<textarea>` Caret & Selection Engine (SSOT) ──
+
+    pub fn is_unified_text_target(target: InputFocusTarget) -> bool {
+        !matches!(
+            target,
+            InputFocusTarget::TranscriptInsertText | InputFocusTarget::InsertedClipEditText
+        )
+    }
+
+    pub fn text_input_spec(target: InputFocusTarget) -> TextInputSpec {
+        match target {
+            InputFocusTarget::LayoutAvatarScript
+            | InputFocusTarget::AvatarStudioCueText
+            | InputFocusTarget::ChatInput
+            | InputFocusTarget::TtsScriptInput => TextInputSpec {
+                multiline: true,
+                secret_mask: false,
+                digits_only: None,
+                hex_only: false,
+            },
+            InputFocusTarget::SettingsApiKey | InputFocusTarget::SettingsTtsApiKey => {
+                TextInputSpec {
+                    multiline: false,
+                    secret_mask: true,
+                    digits_only: None,
+                    hex_only: false,
+                }
+            }
+            InputFocusTarget::McpPortInput | InputFocusTarget::EditClipCropField(_) => {
+                TextInputSpec {
+                    multiline: false,
+                    secret_mask: false,
+                    digits_only: Some(5),
+                    hex_only: false,
+                }
+            }
+            InputFocusTarget::ColorPickerHex => TextInputSpec {
+                multiline: false,
+                secret_mask: false,
+                digits_only: None,
+                hex_only: true,
+            },
+            _ => TextInputSpec {
+                multiline: false,
+                secret_mask: false,
+                digits_only: None,
+                hex_only: false,
+            },
+        }
+    }
+
+    pub fn text_buffer_for(&self, target: InputFocusTarget) -> Option<String> {
+        if !Self::is_unified_text_target(target) {
+            return None;
+        }
+        Some(match target {
+            InputFocusTarget::ChatInput => self.ime.committed.clone(),
+            InputFocusTarget::MediaSearch => self.media_search_query.clone(),
+            InputFocusTarget::ProjectTitle => self.doc.project.title.clone(),
+            InputFocusTarget::SettingsApiKey => self.settings_api_key_draft.clone(),
+            InputFocusTarget::SettingsModel => self.model_id.clone(),
+            InputFocusTarget::SettingsBaseUrl => self.llm_base_url.clone(),
+            InputFocusTarget::SettingsTtsApiKey => self.settings_tts_key_draft.clone(),
+            InputFocusTarget::SettingsTtsVoice => self.tts_voice.clone(),
+            InputFocusTarget::McpPortInput => self.mcp_port_draft.clone(),
+            InputFocusTarget::PresetNameInput => self.preset_name_draft.clone(),
+            InputFocusTarget::TranscriptWordEdit => self.transcript_word_edit_draft.clone(),
+            InputFocusTarget::SttVocabulary => self.stt_vocabulary.clone(),
+            InputFocusTarget::TtsScriptInput => self.tts_script_draft.clone(),
+            InputFocusTarget::LayoutAvatarScript => self.layout_avatar_script.clone(),
+            InputFocusTarget::AvatarStudioCueText => self
+                .avatar_studio_selected_idx
+                .and_then(|i| self.avatar_studio_cues.get(i))
+                .map(|c| c.text.clone())
+                .unwrap_or_default(),
+            InputFocusTarget::EditClipCropField(field) => match field {
+                EditClipCropField::X => self.edit_clip_crop_x_draft.clone(),
+                EditClipCropField::Y => self.edit_clip_crop_y_draft.clone(),
+                EditClipCropField::W => self.edit_clip_crop_w_draft.clone(),
+                EditClipCropField::H => self.edit_clip_crop_h_draft.clone(),
+            },
+            InputFocusTarget::OpenProjectSearch => self.open_project_search.clone(),
+            InputFocusTarget::NewProjectTitle => self.new_project_title_draft.clone(),
+            InputFocusTarget::ColorPickerHex => self
+                .color_picker
+                .as_ref()
+                .map(|cp| cp.hex_draft.clone())
+                .unwrap_or_default(),
+            InputFocusTarget::TranscriptInsertText | InputFocusTarget::InsertedClipEditText => {
+                return None;
+            }
+        })
+    }
+
+    fn text_buffer_mut_for(&mut self, target: InputFocusTarget) -> Option<&mut String> {
+        match target {
+            InputFocusTarget::ChatInput => Some(&mut self.ime.committed),
+            InputFocusTarget::MediaSearch => Some(&mut self.media_search_query),
+            InputFocusTarget::ProjectTitle => Some(&mut self.doc.project.title),
+            InputFocusTarget::SettingsApiKey => Some(&mut self.settings_api_key_draft),
+            InputFocusTarget::SettingsModel => Some(&mut self.model_id),
+            InputFocusTarget::SettingsBaseUrl => Some(&mut self.llm_base_url),
+            InputFocusTarget::SettingsTtsApiKey => Some(&mut self.settings_tts_key_draft),
+            InputFocusTarget::SettingsTtsVoice => Some(&mut self.tts_voice),
+            InputFocusTarget::McpPortInput => Some(&mut self.mcp_port_draft),
+            InputFocusTarget::PresetNameInput => Some(&mut self.preset_name_draft),
+            InputFocusTarget::TranscriptWordEdit => Some(&mut self.transcript_word_edit_draft),
+            InputFocusTarget::SttVocabulary => Some(&mut self.stt_vocabulary),
+            InputFocusTarget::TtsScriptInput => Some(&mut self.tts_script_draft),
+            InputFocusTarget::LayoutAvatarScript => Some(&mut self.layout_avatar_script),
+            InputFocusTarget::AvatarStudioCueText => self
+                .avatar_studio_selected_idx
+                .and_then(|i| self.avatar_studio_cues.get_mut(i))
+                .map(|c| &mut c.text),
+            InputFocusTarget::EditClipCropField(field) => Some(match field {
+                EditClipCropField::X => &mut self.edit_clip_crop_x_draft,
+                EditClipCropField::Y => &mut self.edit_clip_crop_y_draft,
+                EditClipCropField::W => &mut self.edit_clip_crop_w_draft,
+                EditClipCropField::H => &mut self.edit_clip_crop_h_draft,
+            }),
+            InputFocusTarget::OpenProjectSearch => Some(&mut self.open_project_search),
+            InputFocusTarget::NewProjectTitle => Some(&mut self.new_project_title_draft),
+            InputFocusTarget::ColorPickerHex => {
+                self.color_picker.as_mut().map(|cp| &mut cp.hex_draft)
+            }
+            InputFocusTarget::TranscriptInsertText | InputFocusTarget::InsertedClipEditText => None,
+        }
+    }
+
+    fn post_edit_unified_text(&mut self, target: InputFocusTarget) {
+        match target {
+            InputFocusTarget::ProjectTitle => {
+                self.dirty = true;
+            }
+            InputFocusTarget::SttVocabulary => {
+                self.sync_stt_vocabulary_to_doc();
+            }
+            InputFocusTarget::LayoutAvatarScript => {
+                self.layout_avatar_error.clear();
+            }
+            InputFocusTarget::AvatarStudioCueText => {
+                self.avatar_studio_error.clear();
+                // Keep downstream cues non-overlapping as the selected pill grows in real time!
+                if let Some(sel) = self.avatar_studio_selected_idx {
+                    for i in (sel + 1)..self.avatar_studio_cues.len() {
+                        let min_s = self.avatar_studio_cues[i - 1].estimated_end_sec() + 0.15;
+                        if self.avatar_studio_cues[i].start_sec < min_s {
+                            self.avatar_studio_cues[i].start_sec = (min_s * 20.0).round() / 20.0;
+                        }
+                    }
+                }
+            }
+            InputFocusTarget::OpenProjectSearch => {
+                self.open_project_selected_idx = 0;
+            }
+            InputFocusTarget::EditClipCropField(field) => {
+                self.commit_edit_clip_crop_px_field(field);
+            }
+            InputFocusTarget::ColorPickerHex => {
+                self.apply_color_picker_hex_draft();
+            }
+            _ => {}
+        }
+    }
+
+    pub fn focus_text_input(
+        &mut self,
+        target: InputFocusTarget,
+        caret_char: Option<usize>,
+        select_all: bool,
+    ) {
+        self.focused_input = Some(target);
+        if Self::is_unified_text_target(target) {
+            let len = self
+                .text_buffer_for(target)
+                .map(|s| s.chars().count())
+                .unwrap_or(0);
+            if select_all && len > 0 {
+                self.text_sel_anchor_char = Some(0);
+                self.text_caret_char = len;
+            } else {
+                self.text_sel_anchor_char = None;
+                self.text_caret_char = caret_char.unwrap_or(len).min(len);
+            }
+            self.text_blink_epoch = std::time::Instant::now();
+        }
+    }
+
+    pub fn text_caret_clamped(&self) -> usize {
+        let len = self
+            .focused_input
+            .and_then(|t| self.text_buffer_for(t))
+            .map(|s| s.chars().count())
+            .unwrap_or(0);
+        self.text_caret_char.min(len)
+    }
+
+    pub fn text_sel_range(&self) -> Option<(usize, usize)> {
+        let target = self.focused_input?;
+        let len = self.text_buffer_for(target)?.chars().count();
+        let anchor = self.text_sel_anchor_char?.min(len);
+        let caret = self.text_caret_char.min(len);
+        let (lo, hi) = if anchor <= caret {
+            (anchor, caret)
+        } else {
+            (caret, anchor)
+        };
+        (lo < hi).then_some((lo, hi))
+    }
+
+    pub fn text_selected_slice(&self) -> Option<String> {
+        let target = self.focused_input?;
+        if Self::text_input_spec(target).secret_mask {
+            return None;
+        }
+        let (lo, hi) = self.text_sel_range()?;
+        let buf = self.text_buffer_for(target)?;
+        let b0 = char_to_byte_idx(&buf, lo);
+        let b1 = char_to_byte_idx(&buf, hi);
+        Some(buf[b0..b1].to_owned())
+    }
+
+    pub fn text_copy_slice(&self) -> Option<String> {
+        let target = self.focused_input?;
+        if Self::text_input_spec(target).secret_mask {
+            return None;
+        }
+        if let Some(sel) = self.text_selected_slice() {
+            return Some(sel);
+        }
+        let buf = self.text_buffer_for(target)?;
+        (!buf.is_empty()).then_some(buf)
+    }
+
+    pub fn text_select_all(&mut self) {
+        let Some(target) = self.focused_input else {
+            return;
+        };
+        if !Self::is_unified_text_target(target) {
+            return;
+        }
+        let len = self
+            .text_buffer_for(target)
+            .map(|s| s.chars().count())
+            .unwrap_or(0);
+        if len > 0 {
+            self.text_sel_anchor_char = Some(0);
+            self.text_caret_char = len;
+        } else {
+            self.text_sel_anchor_char = None;
+            self.text_caret_char = 0;
+        }
+        self.text_blink_epoch = std::time::Instant::now();
+    }
+
+    pub fn text_set_caret(&mut self, char_idx: usize, extend_sel: bool) {
+        let Some(target) = self.focused_input else {
+            return;
+        };
+        if !Self::is_unified_text_target(target) {
+            return;
+        }
+        let len = self
+            .text_buffer_for(target)
+            .map(|s| s.chars().count())
+            .unwrap_or(0);
+        let clamped = char_idx.min(len);
+        if extend_sel {
+            if self.text_sel_anchor_char.is_none() {
+                self.text_sel_anchor_char = Some(self.text_caret_char.min(len));
+            }
+            self.text_caret_char = clamped;
+        } else {
+            self.text_caret_char = clamped;
+            self.text_sel_anchor_char = None;
+        }
+        self.text_blink_epoch = std::time::Instant::now();
+    }
+
+    pub fn text_select_word_at(&mut self, char_idx: usize) {
+        let Some(target) = self.focused_input else {
+            return;
+        };
+        let Some(buf) = self.text_buffer_for(target) else {
+            return;
+        };
+        let chars: Vec<char> = buf.chars().collect();
+        if chars.is_empty() {
+            self.text_caret_char = 0;
+            self.text_sel_anchor_char = None;
+            return;
+        }
+        let mut idx = char_idx.min(chars.len() - 1);
+        let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '\'' || c == '’';
+        if !is_word(chars[idx]) && idx > 0 && is_word(chars[idx - 1]) {
+            idx -= 1;
+        }
+        let target_is_word = is_word(chars[idx]);
+        let mut lo = idx;
+        while lo > 0 && is_word(chars[lo - 1]) == target_is_word && chars[lo - 1] != '\n' {
+            lo -= 1;
+        }
+        let mut hi = idx + 1;
+        while hi < chars.len() && is_word(chars[hi]) == target_is_word && chars[hi] != '\n' {
+            hi += 1;
+        }
+        self.text_sel_anchor_char = Some(lo);
+        self.text_caret_char = hi;
+        self.text_blink_epoch = std::time::Instant::now();
+    }
+
+    pub fn text_move_left(&mut self, by_word: bool, extend: bool) {
+        let Some(target) = self.focused_input else {
+            return;
+        };
+        let Some(buf) = self.text_buffer_for(target) else {
+            return;
+        };
+        let chars: Vec<char> = buf.chars().collect();
+        let cur = self.text_caret_char.min(chars.len());
+        if !extend && !by_word {
+            if let Some((lo, _)) = self.text_sel_range() {
+                self.text_set_caret(lo, false);
+                return;
+            }
+        }
+        let next = if by_word {
+            let mut p = cur;
+            while p > 0 && chars[p - 1].is_whitespace() {
+                p -= 1;
+            }
+            while p > 0 && !chars[p - 1].is_whitespace() {
+                p -= 1;
+            }
+            p
+        } else {
+            cur.saturating_sub(1)
+        };
+        self.text_set_caret(next, extend);
+    }
+
+    pub fn text_move_right(&mut self, by_word: bool, extend: bool) {
+        let Some(target) = self.focused_input else {
+            return;
+        };
+        let Some(buf) = self.text_buffer_for(target) else {
+            return;
+        };
+        let chars: Vec<char> = buf.chars().collect();
+        let cur = self.text_caret_char.min(chars.len());
+        if !extend && !by_word {
+            if let Some((_, hi)) = self.text_sel_range() {
+                self.text_set_caret(hi, false);
+                return;
+            }
+        }
+        let next = if by_word {
+            let mut p = cur;
+            while p < chars.len() && !chars[p].is_whitespace() {
+                p += 1;
+            }
+            while p < chars.len() && chars[p].is_whitespace() {
+                p += 1;
+            }
+            p
+        } else {
+            (cur + 1).min(chars.len())
+        };
+        self.text_set_caret(next, extend);
+    }
+
+    pub fn text_move_home(&mut self, extend: bool) {
+        let Some(target) = self.focused_input else {
+            return;
+        };
+        let Some(buf) = self.text_buffer_for(target) else {
+            return;
+        };
+        let next = if Self::text_input_spec(target).multiline {
+            let chars: Vec<char> = buf.chars().collect();
+            let mut p = self.text_caret_char.min(chars.len());
+            while p > 0 && chars[p - 1] != '\n' {
+                p -= 1;
+            }
+            p
+        } else {
+            0
+        };
+        self.text_set_caret(next, extend);
+    }
+
+    pub fn text_move_end(&mut self, extend: bool) {
+        let Some(target) = self.focused_input else {
+            return;
+        };
+        let Some(buf) = self.text_buffer_for(target) else {
+            return;
+        };
+        let chars: Vec<char> = buf.chars().collect();
+        let next = if Self::text_input_spec(target).multiline {
+            let mut p = self.text_caret_char.min(chars.len());
+            while p < chars.len() && chars[p] != '\n' {
+                p += 1;
+            }
+            p
+        } else {
+            chars.len()
+        };
+        self.text_set_caret(next, extend);
+    }
+
+    pub fn text_insert_str(&mut self, raw: &str) -> bool {
+        let Some(target) = self.focused_input else {
+            return false;
+        };
+        if !Self::is_unified_text_target(target) {
+            return false;
+        }
+        let spec = Self::text_input_spec(target);
+        let sanitized: String = if spec.digits_only.is_some() {
+            raw.chars().filter(|c| c.is_ascii_digit()).collect()
+        } else if spec.hex_only {
+            raw.chars()
+                .filter(|c| *c == '#' || c.is_ascii_hexdigit())
+                .map(|c| c.to_ascii_lowercase())
+                .collect()
+        } else if spec.multiline {
+            raw.replace("\r\n", "\n")
+                .replace('\r', "\n")
+                .chars()
+                .filter(|c| *c == '\n' || !c.is_control())
+                .collect()
+        } else {
+            raw.chars()
+                .map(|c| if c == '\r' || c == '\n' || c == '\t' { ' ' } else { c })
+                .filter(|c| !c.is_control())
+                .collect()
+        };
+        if sanitized.is_empty() {
+            return false;
+        }
+        let sel = self.text_sel_range();
+        let caret = self.text_caret_char;
+        let Some(buf) = self.text_buffer_mut_for(target) else {
+            return false;
+        };
+        let char_len = buf.chars().count();
+        let insert_at = if let Some((lo, hi)) = sel {
+            let b0 = char_to_byte_idx(buf, lo);
+            let b1 = char_to_byte_idx(buf, hi);
+            buf.replace_range(b0..b1, "");
+            lo
+        } else {
+            caret.min(char_len)
+        };
+        let b_ins = char_to_byte_idx(buf, insert_at);
+        buf.insert_str(b_ins, &sanitized);
+        let mut new_caret = insert_at + sanitized.chars().count();
+        if let Some(max_d) = spec.digits_only {
+            let cur_len = buf.chars().count();
+            if cur_len > max_d {
+                let cut = char_to_byte_idx(buf, max_d);
+                buf.truncate(cut);
+                new_caret = new_caret.min(max_d);
+            }
+        } else if spec.hex_only {
+            if !buf.is_empty() && !buf.starts_with('#') {
+                buf.insert(0, '#');
+                new_caret += 1;
+            }
+            if buf.chars().count() > 7 {
+                let cut = char_to_byte_idx(buf, 7);
+                buf.truncate(cut);
+                new_caret = new_caret.min(7);
+            }
+        }
+        self.text_caret_char = new_caret;
+        self.text_sel_anchor_char = None;
+        self.text_blink_epoch = std::time::Instant::now();
+        self.post_edit_unified_text(target);
+        true
+    }
+
+    pub fn text_backspace(&mut self, by_word: bool) -> bool {
+        let Some(target) = self.focused_input else {
+            return false;
+        };
+        if !Self::is_unified_text_target(target) {
+            return false;
+        }
+        if let Some((lo, hi)) = self.text_sel_range() {
+            let Some(buf) = self.text_buffer_mut_for(target) else {
+                return false;
+            };
+            let b0 = char_to_byte_idx(buf, lo);
+            let b1 = char_to_byte_idx(buf, hi);
+            buf.replace_range(b0..b1, "");
+            self.text_caret_char = lo;
+            self.text_sel_anchor_char = None;
+            self.text_blink_epoch = std::time::Instant::now();
+            self.post_edit_unified_text(target);
+            return true;
+        }
+        let cur = self.text_caret_clamped();
+        if cur == 0 {
+            return false;
+        }
+        let lo = if by_word {
+            let chars: Vec<char> = self
+                .text_buffer_for(target)
+                .map(|s| s.chars().collect())
+                .unwrap_or_default();
+            let mut p = cur;
+            while p > 0 && chars[p - 1].is_whitespace() {
+                p -= 1;
+            }
+            while p > 0 && !chars[p - 1].is_whitespace() {
+                p -= 1;
+            }
+            p
+        } else {
+            cur - 1
+        };
+        let Some(buf) = self.text_buffer_mut_for(target) else {
+            return false;
+        };
+        let b0 = char_to_byte_idx(buf, lo);
+        let b1 = char_to_byte_idx(buf, cur);
+        buf.replace_range(b0..b1, "");
+        self.text_caret_char = lo;
+        self.text_sel_anchor_char = None;
+        self.text_blink_epoch = std::time::Instant::now();
+        self.post_edit_unified_text(target);
+        true
+    }
+
+    pub fn text_delete_forward(&mut self, by_word: bool) -> bool {
+        let Some(target) = self.focused_input else {
+            return false;
+        };
+        if !Self::is_unified_text_target(target) {
+            return false;
+        }
+        if let Some((lo, hi)) = self.text_sel_range() {
+            let Some(buf) = self.text_buffer_mut_for(target) else {
+                return false;
+            };
+            let b0 = char_to_byte_idx(buf, lo);
+            let b1 = char_to_byte_idx(buf, hi);
+            buf.replace_range(b0..b1, "");
+            self.text_caret_char = lo;
+            self.text_sel_anchor_char = None;
+            self.text_blink_epoch = std::time::Instant::now();
+            self.post_edit_unified_text(target);
+            return true;
+        }
+        let chars: Vec<char> = self
+            .text_buffer_for(target)
+            .map(|s| s.chars().collect())
+            .unwrap_or_default();
+        let cur = self.text_caret_char.min(chars.len());
+        if cur >= chars.len() {
+            return false;
+        }
+        let hi = if by_word {
+            let mut p = cur;
+            while p < chars.len() && !chars[p].is_whitespace() {
+                p += 1;
+            }
+            while p < chars.len() && chars[p].is_whitespace() {
+                p += 1;
+            }
+            p
+        } else {
+            cur + 1
+        };
+        let Some(buf) = self.text_buffer_mut_for(target) else {
+            return false;
+        };
+        let b0 = char_to_byte_idx(buf, cur);
+        let b1 = char_to_byte_idx(buf, hi);
+        buf.replace_range(b0..b1, "");
+        self.text_caret_char = cur;
+        self.text_sel_anchor_char = None;
+        self.text_blink_epoch = std::time::Instant::now();
+        self.post_edit_unified_text(target);
+        true
+    }
+
+    pub fn text_cut(&mut self) -> Option<String> {
+        let sel = self.text_selected_slice()?;
+        self.text_delete_forward(false);
+        Some(sel)
+    }
+
+    /// Select the entire active inline draft (`Ctrl+A`).
+    pub fn inline_select_all(&mut self) {
+        let len = self
+            .inline_active_text()
+            .map(|s| s.chars().count())
+            .unwrap_or(0);
+        if len > 0 {
+            self.inline_sel_anchor_char = Some(0);
+            self.inline_caret_char = len;
+        } else {
+            self.inline_sel_anchor_char = None;
+            self.inline_caret_char = 0;
+        }
+    }
+
+    /// Return the currently selected UTF-8 substring inside the active inline draft, if non-empty.
+    pub fn inline_selected_text(&self) -> Option<String> {
+        let (lo, hi) = self.inline_sel_range()?;
+        let text = self.inline_active_text()?;
+        let b0 = char_to_byte_idx(text, lo);
+        let b1 = char_to_byte_idx(text, hi);
+        Some(text[b0..b1].to_owned())
+    }
+
+    /// Insert `s` at the inline caret (replacing any active selection), clearing selection and advancing caret.
+    pub fn inline_insert_str(&mut self, s: &str) {
+        let sel = self.inline_sel_range();
+        let caret = self.inline_caret_char;
+        let Some(buf) = self.inline_active_text_mut() else {
+            return;
+        };
+        let char_len = buf.chars().count();
+        let insert_at = if let Some((lo, hi)) = sel {
+            let b0 = char_to_byte_idx(buf, lo);
+            let b1 = char_to_byte_idx(buf, hi);
+            buf.replace_range(b0..b1, s);
+            lo
+        } else {
+            let pos = caret.min(char_len);
+            let b = char_to_byte_idx(buf, pos);
+            buf.insert_str(b, s);
+            pos
+        };
+        self.inline_caret_char = insert_at + s.chars().count();
+        self.inline_sel_anchor_char = None;
+    }
+
+    /// Delete selection or character before caret. Returns `false` if buffer was already empty
+    /// (allowing empty new drafts to close cleanly on Backspace).
+    pub fn inline_backspace(&mut self) -> bool {
+        let sel = self.inline_sel_range();
+        let caret = self.inline_caret_char;
+        let Some(buf) = self.inline_active_text_mut() else {
+            return false;
+        };
+        if buf.is_empty() {
+            self.inline_caret_char = 0;
+            self.inline_sel_anchor_char = None;
+            return false;
+        }
+        if let Some((lo, hi)) = sel {
+            let b0 = char_to_byte_idx(buf, lo);
+            let b1 = char_to_byte_idx(buf, hi);
+            buf.drain(b0..b1);
+            self.inline_caret_char = lo;
+            self.inline_sel_anchor_char = None;
+            return true;
+        }
+        let char_len = buf.chars().count();
+        let pos = caret.min(char_len);
+        if pos > 0 {
+            let b0 = char_to_byte_idx(buf, pos - 1);
+            let b1 = char_to_byte_idx(buf, pos);
+            buf.drain(b0..b1);
+            self.inline_caret_char = pos - 1;
+        } else {
+            self.inline_caret_char = 0;
+        }
+        self.inline_sel_anchor_char = None;
+        true
+    }
+
+    /// Delete selection or character after caret (forward `Delete`).
+    pub fn inline_delete_forward(&mut self) {
+        let sel = self.inline_sel_range();
+        let caret = self.inline_caret_char;
+        let Some(buf) = self.inline_active_text_mut() else {
+            return;
+        };
+        if let Some((lo, hi)) = sel {
+            let b0 = char_to_byte_idx(buf, lo);
+            let b1 = char_to_byte_idx(buf, hi);
+            buf.drain(b0..b1);
+            self.inline_caret_char = lo;
+            self.inline_sel_anchor_char = None;
+            return;
+        }
+        let char_len = buf.chars().count();
+        let pos = caret.min(char_len);
+        if pos < char_len {
+            let b0 = char_to_byte_idx(buf, pos);
+            let b1 = char_to_byte_idx(buf, pos + 1);
+            buf.drain(b0..b1);
+        }
+        self.inline_caret_char = pos;
+        self.inline_sel_anchor_char = None;
+    }
+
+    /// Jump caret left by one word (`Ctrl+Left`), optionally extending selection (`Ctrl+Shift+Left`).
+    pub fn inline_move_word_left(&mut self, extend_sel: bool) {
+        let Some(text) = self.inline_active_text() else {
+            return;
+        };
+        let chars: Vec<char> = text.chars().collect();
+        let mut i = self.inline_caret_char.min(chars.len());
+        while i > 0 && chars[i - 1].is_whitespace() {
+            i -= 1;
+        }
+        if i > 0 {
+            if is_inline_word_char(chars[i - 1]) {
+                while i > 0 && is_inline_word_char(chars[i - 1]) {
+                    i -= 1;
+                }
+            } else {
+                while i > 0 && !chars[i - 1].is_whitespace() && !is_inline_word_char(chars[i - 1]) {
+                    i -= 1;
+                }
+            }
+        }
+        self.inline_set_caret(i, extend_sel);
+    }
+
+    /// Jump caret right by one word (`Ctrl+Right`), optionally extending selection (`Ctrl+Shift+Right`).
+    pub fn inline_move_word_right(&mut self, extend_sel: bool) {
+        let Some(text) = self.inline_active_text() else {
+            return;
+        };
+        let chars: Vec<char> = text.chars().collect();
+        let mut i = self.inline_caret_char.min(chars.len());
+        if i < chars.len() {
+            if chars[i].is_whitespace() {
+                while i < chars.len() && chars[i].is_whitespace() {
+                    i += 1;
+                }
+            } else if is_inline_word_char(chars[i]) {
+                while i < chars.len() && is_inline_word_char(chars[i]) {
+                    i += 1;
+                }
+                while i < chars.len() && chars[i].is_whitespace() {
+                    i += 1;
+                }
+            } else {
+                while i < chars.len()
+                    && !chars[i].is_whitespace()
+                    && !is_inline_word_char(chars[i])
+                {
+                    i += 1;
+                }
+                while i < chars.len() && chars[i].is_whitespace() {
+                    i += 1;
+                }
+            }
+        }
+        self.inline_set_caret(i, extend_sel);
+    }
+
+    /// Select the word around `char_idx` (for double-click inside inline draft).
+    pub fn inline_select_word_at(&mut self, char_idx: usize) {
+        let Some(text) = self.inline_active_text() else {
+            return;
+        };
+        let chars: Vec<char> = text.chars().collect();
+        if chars.is_empty() {
+            self.inline_caret_char = 0;
+            self.inline_sel_anchor_char = None;
+            return;
+        }
+        let mut idx = char_idx.min(chars.len());
+        if idx == chars.len() {
+            idx = chars.len() - 1;
+        } else if chars[idx].is_whitespace() && idx > 0 && !chars[idx - 1].is_whitespace() {
+            idx -= 1;
+        }
+        let kind = inline_char_class(chars[idx]);
+        let mut lo = idx;
+        while lo > 0 && inline_char_class(chars[lo - 1]) == kind {
+            lo -= 1;
+        }
+        let mut hi = idx + 1;
+        while hi < chars.len() && inline_char_class(chars[hi]) == kind {
+            hi += 1;
+        }
+        self.inline_sel_anchor_char = Some(lo);
+        self.inline_caret_char = hi;
+    }
+
+    /// 1-click natural editing directly inside ANY purple inserted speech passage:
+    /// selects the clip (showing the compact 28px mini-bar), immediately enters inline edit
+    /// at the exact clicked character inside `clip.inserted_speech.text`, and sets the
+    /// selection anchor at `target_char` ready for drag selection.
+    pub fn click_inserted_speech_word_in_layout(
+        &mut self,
+        layout: &EditorLayout,
+        clip_id: &str,
+        clicked_ctrl_idx: usize,
+        click_x: f32,
+    ) -> Option<f64> {
+        let clicked_ctrl = layout.inspector_controls.get(clicked_ctrl_idx)?;
+        let word_ordinal = layout.inspector_controls[..clicked_ctrl_idx]
+            .iter()
+            .filter(|c| {
+                matches!(c.visual, ControlVisual::ProseWord { synth: true, .. })
+                    && c.action == InspectorControlAction::SelectInsertedSpeechClip(clip_id.to_owned())
+            })
+            .count();
+        let clip = self
+            .doc
+            .timeline
+            .clips
+            .iter()
+            .find(|c| c.id == clip_id && c.is_synth_speech())
+            .cloned()?;
+        let tl_start = clip.timeline_start_sec;
+        let full_text = clip
+            .inserted_speech
+            .as_ref()
+            .map(|m| m.text.as_str())
+            .unwrap_or("");
+        let word_char_start = synth_word_char_offset_in_clip(full_text, word_ordinal);
+        let target_char = hit_test_inline_char_in_segment(
+            &clicked_ctrl.label,
+            clicked_ctrl.rect,
+            word_char_start,
+            click_x,
+        )
+        .min(full_text.chars().count());
+        if !self.begin_inline_edit_inserted_clip(clip_id) {
+            return None;
+        }
+        self.inline_caret_char = target_char;
+        self.inline_sel_anchor_char = Some(target_char);
+        Some(tl_start)
+    }
+
+    /// Seamless edge exit when pressing `Left` at char 0 or `Right` at end of an unmodified
+    /// existing inserted speech clip: closes inline edit and places the normal transcript caret
+    /// right next to the clip (`dir < 0` -> word before clip, `dir > 0` -> word after clip).
+    pub fn exit_inline_edit_to_adjacent_normal_word(&mut self, dir: i32) -> Option<f64> {
+        if self.focused_input != Some(InputFocusTarget::InsertedClipEditText) {
+            return None;
+        }
+        let cid = self.selected_inserted_clip_id.clone()?;
+        let orig_text = self
+            .doc
+            .timeline
+            .clips
+            .iter()
+            .find(|c| c.id == cid)
+            .and_then(|c| c.inserted_speech.as_ref())
+            .map(|m| m.text.as_str())?;
+        if self.inserted_clip_edit_text != orig_text {
+            return None;
+        }
+        let lane = self.caption_settings.caption_lane.clone();
+        let words = crate::transcript_ops::build_transcript_words(&self.doc, &lane);
+        let first_synth = words.iter().position(|w| w.clip_id.as_deref() == Some(cid.as_str()))?;
+        let last_synth = words.iter().rposition(|w| w.clip_id.as_deref() == Some(cid.as_str()))?;
+        let target = if dir < 0 {
+            words[..first_synth].iter().rev().find(|w| !w.is_synth)
+        } else {
+            words[last_synth + 1..].iter().find(|w| !w.is_synth)
+        }?;
+        self.focused_input = None;
+        self.selected_inserted_clip_id = None;
+        self.inline_caret_char = 0;
+        self.inline_sel_anchor_char = None;
+        self.selected_transcript_word_id = Some(target.word_id.clone());
+        self.transcript_selection_anchor_id = Some(target.word_id.clone());
+        self.transcript_prose_selected_ids = vec![target.word_id.clone()];
+        self.transcript_word_edit_draft = target.text.clone();
+        // Stepping LEFT into the preceding word lands on its RIGHT edge; stepping RIGHT lands on LEFT edge.
+        let on_left = dir > 0;
+        self.transcript_caret_on_left = on_left;
+        self.transcript_insert_side_after = !on_left;
+        Some(if on_left {
+            target.timeline_start_sec
+        } else {
+            target.timeline_end_sec
+        })
+    }
+
+    pub fn has_clearable_timeline_regions(&self) -> bool {
+        !self.doc.zoom_ranges.is_empty()
+            || !self.doc.timeline.trim_ranges.is_empty()
+            || !self.doc.timeline.speed_ranges.is_empty()
+            || !self.doc.annotations.is_empty()
+            || openscreen_core::layout_regions::has_layout_lane(&self.doc)
+    }
+
+    pub fn sync_edit_clip_crop_px_drafts(&mut self) {
+        let vw = self.edit_clip_video_w.max(1) as f32;
+        let vh = self.edit_clip_video_h.max(1) as f32;
+        self.edit_clip_crop_x_draft = format!("{}", (self.edit_clip_crop_x * vw).round() as i32);
+        self.edit_clip_crop_y_draft = format!("{}", (self.edit_clip_crop_y * vh).round() as i32);
+        self.edit_clip_crop_w_draft = format!("{}", (self.edit_clip_crop_w * vw).round() as i32);
+        self.edit_clip_crop_h_draft = format!("{}", (self.edit_clip_crop_h * vh).round() as i32);
+    }
+
+    pub fn commit_edit_clip_crop_px_field(&mut self, field: EditClipCropField) {
+        let vw = self.edit_clip_video_w.max(1) as f32;
+        let vh = self.edit_clip_video_h.max(1) as f32;
+        let raw = match field {
+            EditClipCropField::X => self.edit_clip_crop_x_draft.trim(),
+            EditClipCropField::Y => self.edit_clip_crop_y_draft.trim(),
+            EditClipCropField::W => self.edit_clip_crop_w_draft.trim(),
+            EditClipCropField::H => self.edit_clip_crop_h_draft.trim(),
+        };
+        if let Ok(px) = raw.parse::<f32>() {
+            if px.is_finite() {
+                match field {
+                    EditClipCropField::X => {
+                        let nx = (px / vw).clamp(0.0, (1.0 - self.edit_clip_crop_w).max(0.0));
+                        self.edit_clip_crop_x = nx;
+                    }
+                    EditClipCropField::Y => {
+                        let ny = (px / vh).clamp(0.0, (1.0 - self.edit_clip_crop_h).max(0.0));
+                        self.edit_clip_crop_y = ny;
+                    }
+                    EditClipCropField::W => {
+                        let nw = (px / vw).clamp(0.05, (1.0 - self.edit_clip_crop_x).max(0.05));
+                        self.edit_clip_crop_w = nw;
+                        if let Some(ratio) = self.edit_clip_crop_ratio {
+                            let target_h = (nw * vw / ratio.max(0.1)) / vh;
+                            self.edit_clip_crop_h = target_h.clamp(0.05, (1.0 - self.edit_clip_crop_y).max(0.05));
+                        }
+                    }
+                    EditClipCropField::H => {
+                        let nh = (px / vh).clamp(0.05, (1.0 - self.edit_clip_crop_y).max(0.05));
+                        self.edit_clip_crop_h = nh;
+                        if let Some(ratio) = self.edit_clip_crop_ratio {
+                            let target_w = (nh * vh * ratio.max(0.1)) / vw;
+                            self.edit_clip_crop_w = target_w.clamp(0.05, (1.0 - self.edit_clip_crop_x).max(0.05));
+                        }
+                    }
+                }
+            }
+        }
+        self.sync_edit_clip_crop_px_drafts();
+    }
+
+    pub fn nudge_edit_clip_crop_px(&mut self, dx_px: f32, dy_px: f32) {
+        let vw = self.edit_clip_video_w.max(1) as f32;
+        let vh = self.edit_clip_video_h.max(1) as f32;
+        self.edit_clip_crop_x = (self.edit_clip_crop_x + dx_px / vw).clamp(0.0, (1.0 - self.edit_clip_crop_w).max(0.0));
+        self.edit_clip_crop_y = (self.edit_clip_crop_y + dy_px / vh).clamp(0.0, (1.0 - self.edit_clip_crop_h).max(0.0));
+        self.sync_edit_clip_crop_px_drafts();
+    }
+
+    pub fn sync_cursor_click_sound_to_doc(&mut self) {
+        set_legacy_editor_field(
+            &mut self.doc,
+            "cursorClickSound",
+            serde_json::json!(self.cursor_click_sound),
+        );
+        set_legacy_editor_field(
+            &mut self.doc,
+            "cursorClickSoundGainDb",
+            serde_json::json!(self.cursor_click_volume_db.clamp(-24.0, 0.0)),
+        );
+        set_legacy_editor_field(
+            &mut self.doc,
+            "cursorAsArrow",
+            serde_json::json!(self.cursor_as_arrow),
+        );
+        self.dirty = true;
+        self.scene_dirty = true;
+    }
+
+    pub fn export_is_busy(&self) -> bool {
+        matches!(
+            self.export_phase,
+            ExportPhase::Configuring | ExportPhase::Rendering | ExportPhase::Writing
+        )
+    }
+
+    pub fn reset_export_modal_state(&mut self) {
+        self.export_phase = ExportPhase::Idle;
+        self.export_running = false;
+        self.export_current_frame = 0;
+        self.export_total_frames = 0;
+        self.export_elapsed_sec = 0.0;
+        self.export_video_duration_s = 0.0;
+        self.export_output_bytes = 0;
+        self.export_error_message = None;
+        self.export_cancel_pending = false;
+        self.export_star_prompt_visible = false;
+    }
+
+    pub fn sync_stt_vocabulary_to_doc(&mut self) {
+        let trimmed = self.stt_vocabulary.trim();
+        if trimmed.is_empty() {
+            remove_legacy_editor_field(&mut self.doc, "sttVocabulary");
+        } else {
+            set_legacy_editor_field(&mut self.doc, "sttVocabulary", serde_json::json!(trimmed));
+        }
+        self.dirty = true;
+    }
+
+    pub fn open_edit_clip(&mut self, clip_id: Option<&str>) {
+        let target = clip_id
+            .and_then(|id| self.doc.timeline.clips.iter().find(|c| c.id == id))
+            .or_else(|| {
+                self.selected_id
+                    .as_deref()
+                    .and_then(|id| self.doc.timeline.clips.iter().find(|c| c.id == id))
+            })
+            .or_else(|| {
+                let t = self.timeline_sec;
+                self.doc
+                    .timeline
+                    .clips
+                    .iter()
+                    .find(|c| t >= c.timeline_start_sec && t <= c.timeline_end_sec)
+            })
+            .or_else(|| self.doc.timeline.clips.first())
+            .cloned();
+
+        let Some(clip) = target else {
+            self.status_banner = Some(
+                self.tr_bi("editor.editClipDialog.noClip", "No clip on timeline", "Aucun clip sur la timeline")
+                    .to_string(),
+            );
+            return;
+        };
+
+        let end_src = clip
+            .source_end_sec
+            .unwrap_or(clip.source_start_sec + (clip.timeline_end_sec - clip.timeline_start_sec).max(0.5));
+        let asset_dur = self
+            .doc
+            .assets
+            .iter()
+            .find(|a| a.id == clip.asset_id)
+            .and_then(|a| a.duration_sec)
+            .unwrap_or(end_src)
+            .max(end_src)
+            .max(0.5);
+
+        self.editing_clip_id = Some(clip.id.clone());
+        self.selected_id = Some(clip.id.clone());
+        self.edit_clip_source_start_sec = clip.source_start_sec.clamp(0.0, (asset_dur - 0.2).max(0.0));
+        let min_end = self.edit_clip_source_start_sec + 0.2;
+        self.edit_clip_source_end_sec = end_src.clamp(min_end, asset_dur.max(min_end));
+        self.edit_clip_orig_dur_sec = asset_dur;
+        if let Some(crop) = &clip.crop_region {
+            self.edit_clip_crop_x = (crop.x as f32).clamp(0.0, 0.9);
+            self.edit_clip_crop_y = (crop.y as f32).clamp(0.0, 0.9);
+            self.edit_clip_crop_w = (crop.width as f32).clamp(0.1, 1.0 - self.edit_clip_crop_x);
+            self.edit_clip_crop_h = (crop.height as f32).clamp(0.1, 1.0 - self.edit_clip_crop_y);
+        } else {
+            self.edit_clip_crop_x = 0.0;
+            self.edit_clip_crop_y = 0.0;
+            self.edit_clip_crop_w = 1.0;
+            self.edit_clip_crop_h = 1.0;
+        }
+        self.edit_clip_rotation_deg = match clip.rotation.unwrap_or(0) % 360 {
+            90 => 90,
+            180 => 180,
+            270 => 270,
+            _ => 0,
+        };
+        let (vw, vh) = self
+            .doc
+            .assets
+            .iter()
+            .find(|a| a.id == clip.asset_id)
+            .and_then(|a| a.video.as_ref())
+            .filter(|v| v.width > 0 && v.height > 0)
+            .map(|v| (v.width, v.height))
+            .unwrap_or((1920, 1080));
+        self.edit_clip_video_w = vw;
+        self.edit_clip_video_h = vh;
+        self.edit_clip_playhead_sec = self
+            .edit_clip_source_start_sec
+            .max(0.0)
+            .min(self.edit_clip_source_end_sec);
+        self.edit_clip_crop_ratio = None;
+        self.edit_clip_playing = false;
+        self.sync_edit_clip_crop_px_drafts();
+        self.dialog = ActiveDialog::EditClip;
+        self.dialog_scroll_y = 0.0;
+        self.clip_picker_open = false;
+        self.app_menu_open = false;
+        self.presets_menu_open = false;
+    }
+
+    pub fn edit_clip_is_dirty(&self) -> bool {
+        let clip = self
+            .editing_clip_id
+            .as_deref()
+            .and_then(|cid| self.doc.timeline.clips.iter().find(|c| c.id == cid))
+            .or_else(|| self.doc.timeline.clips.first());
+        let Some(clip) = clip else {
+            return false;
+        };
+        let orig_start = clip.source_start_sec;
+        let orig_end = clip
+            .source_end_sec
+            .unwrap_or(clip.source_start_sec + (clip.timeline_end_sec - clip.timeline_start_sec).max(0.5));
+        let (ox, oy, ow, oh) = clip
+            .crop_region
+            .as_ref()
+            .map(|c| (c.x as f32, c.y as f32, c.width as f32, c.height as f32))
+            .unwrap_or((0.0, 0.0, 1.0, 1.0));
+        let orig_rot = match clip.rotation.unwrap_or(0) % 360 {
+            90 => 90,
+            180 => 180,
+            270 => 270,
+            _ => 0,
+        };
+        (self.edit_clip_source_start_sec - orig_start).abs() > 0.02
+            || (self.edit_clip_source_end_sec - orig_end).abs() > 0.02
+            || (self.edit_clip_crop_x - ox).abs() > 0.002
+            || (self.edit_clip_crop_y - oy).abs() > 0.002
+            || (self.edit_clip_crop_w - ow).abs() > 0.002
+            || (self.edit_clip_crop_h - oh).abs() > 0.002
+            || self.edit_clip_rotation_deg != orig_rot
+    }
+
+    pub fn hydrate_settings(
+        &mut self,
+        config_dir: PathBuf,
+        vault: &dyn openscreen_core::secrets::SecretStore,
+    ) {
+        self.settings_dir = config_dir.clone();
+        let loaded = crate::settings_store::load_persisted_settings(&config_dir);
+        let canonical = crate::settings_store::normalize_llm_provider_id(&loaded.llm_config.provider);
+        self.provider_id = canonical.to_string();
+        self.llm_provider_idx = crate::settings_store::LLM_PROVIDER_SPECS
+            .iter()
+            .position(|(id, _)| *id == canonical)
+            .unwrap_or(0);
+        self.model_id = if loaded.llm_config.model.trim().is_empty() {
+            openscreen_core::ai::get_provider_definition(canonical)
+                .map(|d| d.default_model.to_string())
+                .unwrap_or_else(|| "gemini-3-flash-preview".to_string())
+        } else {
+            loaded.llm_config.model.clone()
+        };
+        self.llm_base_url = loaded.llm_config.base_url.clone().unwrap_or_default();
+        self.reasoning_effort = loaded
+            .llm_config
+            .reasoning_effort
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("medium")
+            .to_string();
+        self.allow_agent_edits = loaded
+            .llm_config
+            .allow_agent_edits
+            .unwrap_or(loaded.mcp_settings.allow_edits);
+
+        self.whisper_model_idx = WHISPER_MODELS
+            .iter()
+            .position(|m| m.eq_ignore_ascii_case(&loaded.tts_audio_config.whisper_model))
+            .unwrap_or(1);
+        self.stt_language = loaded.tts_audio_config.stt_language.clone();
+        self.media_transcript_lang = self.stt_language.clone();
+        self.auto_transcribe_import = loaded.tts_audio_config.auto_transcribe_import;
+        // `voice_enhance_enabled` is per-project when stored in `legacyEditor.voiceEnhance`, falling back to global preference.
+        if self
+            .doc
+            .legacy_editor
+            .as_ref()
+            .and_then(|v| v.get("voiceEnhance"))
+            .is_none()
+        {
+            self.voice_enhance_enabled = loaded.tts_audio_config.voice_enhance_enabled;
+        }
+        // `mute_recording` is strictly per-project (`legacyEditor.recordingMuted`, default false);
+        // never let global `tts-config.json` overwrite an open project's mute state.
+        let saved_tts_enabled =
+            crate::settings_store::is_tts_provider_enabled(&loaded.tts_audio_config.tts_provider);
+        self.tts_provider_idx = if saved_tts_enabled {
+            crate::settings_store::TTS_PROVIDER_SPECS
+                .iter()
+                .position(|(id, _, _, _)| *id == loaded.tts_audio_config.tts_provider)
+                .unwrap_or_else(crate::settings_store::default_tts_provider_index)
+        } else {
+            crate::settings_store::default_tts_provider_index()
+        };
+        let (hydrated_tts_id, _, hydrated_def_voice, _) =
+            crate::settings_store::TTS_PROVIDER_SPECS[self.tts_provider_idx];
+        self.tts_voice = if !saved_tts_enabled || loaded.tts_audio_config.tts_voice.trim().is_empty()
+        {
+            hydrated_def_voice.to_string()
+        } else {
+            loaded.tts_audio_config.tts_voice.clone()
+        };
+        self.transcript_insert_provider = hydrated_tts_id.to_owned();
+        self.transcript_insert_voice = self.tts_voice.clone();
+        self.transcript_insert_animate_pip = loaded.tts_audio_config.animate_webcam_on_insert;
+        self.inserted_clip_edit_provider = hydrated_tts_id.to_owned();
+        self.inserted_clip_edit_voice = self.tts_voice.clone();
+        self.elevenlabs_model_id = if loaded.tts_audio_config.elevenlabs_model_id.trim().is_empty() {
+            crate::settings_store::DEFAULT_ELEVENLABS_TTS_MODEL_ID.to_owned()
+        } else {
+            loaded.tts_audio_config.elevenlabs_model_id.clone()
+        };
+        self.fal_voice_model = if loaded.tts_audio_config.fal_voice_model.trim().is_empty() {
+            crate::settings_store::DEFAULT_FAL_VOICE_MODEL_ID.to_owned()
+        } else {
+            loaded.tts_audio_config.fal_voice_model.clone()
+        };
+        self.fal_video_model = if loaded.tts_audio_config.fal_video_model.trim().is_empty() {
+            crate::settings_store::DEFAULT_FAL_VIDEO_MODEL_ID.to_owned()
+        } else {
+            loaded.tts_audio_config.fal_video_model.clone()
+        };
+        self.fal_video_resolution = crate::settings_store::fal_normalize_video_resolution(
+            &loaded.tts_audio_config.fal_video_resolution,
+        )
+        .to_owned();
+        self.fal_lipsync_mode = crate::settings_store::fal_normalize_lipsync_mode(
+            &loaded.tts_audio_config.fal_lipsync_mode,
+        )
+        .to_owned();
+        self.fal_minimax_voice_id = loaded
+            .tts_audio_config
+            .fal_minimax_voice_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+
+        let models_dir = config_dir.join("models");
+        self.stt_status = crate::settings_store::probe_stt_runtime(&models_dir).summary;
+        self.mcp_server_enabled = loaded.mcp_settings.enabled;
+        self.mcp_port_draft = loaded.mcp_settings.port.to_string();
+        self.mcp_status.enabled = loaded.mcp_settings.enabled;
+        self.mcp_status.allow_edits = loaded.mcp_settings.allow_edits;
+        self.mcp_status.port = loaded.mcp_settings.port;
+        self.mcp_status.token =
+            crate::mcp_runtime::load_or_create_mcp_token(vault, &config_dir);
+        self.style_presets = crate::presets_store::StylePresetStore::new(&config_dir).list();
+        self.chat_sessions = crate::chat_store::ChatSessionStore::load(&config_dir);
+        if !self.chat_sessions.active_session().messages.is_empty() {
+            self.chat_history = self.chat_sessions.active_session().messages.clone();
+            self.chat_messages = self
+                .chat_history
+                .iter()
+                .map(|m| {
+                    let prefix = match m.role {
+                        openscreen_core::ai::ChatRole::User => "User: ",
+                        openscreen_core::ai::ChatRole::Assistant => "Assistant: ",
+                        openscreen_core::ai::ChatRole::Tool => "Tool: ",
+                        openscreen_core::ai::ChatRole::System => "System: ",
+                    };
+                    format!("{prefix}{}", m.content)
+                })
+                .collect();
+        }
+        self.available_llm_models =
+            crate::chat_store::curated_models_for_provider(&self.provider_id);
+        self.shortcuts = crate::shortcuts_store::ShortcutMap::load(&config_dir);
+        self.recordings_dir_override = loaded
+            .recordings_dir
+            .as_deref()
+            .or(loaded.recording_prefs.recordings_dir.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        let cd = if loaded.rec_countdown_sec > 0 {
+            loaded.rec_countdown_sec
+        } else {
+            loaded.recording_prefs.countdown_sec
+        };
+        self.rec_countdown_sec = if cd >= 3 { 3 } else { 0 };
+        self.rec_system_audio = loaded.recording_prefs.system_audio;
+        self.rec_mic = loaded.recording_prefs.mic_enabled;
+        self.rec_camera = loaded.recording_prefs.camera_enabled;
+        self.rec_editable_cursor = loaded.recording_prefs.editable_cursor;
+        self.rec_auto_zoom = loaded.recording_prefs.auto_zoom;
+        self.rec_hide_icons = loaded.recording_prefs.hide_desktop_icons;
+        if !loaded.recording_prefs.camera_quality.trim().is_empty() {
+            self.rec_camera_quality = loaded.recording_prefs.camera_quality.clone();
+        }
+        self.rec_preferred_mic_id = loaded
+            .recording_prefs
+            .mic_device_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        self.rec_preferred_cam_id = loaded
+            .recording_prefs
+            .cam_device_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        self.successful_exports = loaded.successful_exports;
+        self.star_prompt_dismissed = loaded.star_prompt_dismissed;
+        self.refresh_credential_statuses(vault);
+    }
+
+    /// Linear playback gain derived from `output_gain_pct` (`0..200%` -> `-12..+12 dB`),
+    /// matching `compositor::audio::finish_audio`'s `10^(gain_db / 20)` curve.
+    pub fn output_gain_linear(&self) -> f32 {
+        let db = (((self.output_gain_pct - 100.0) / 100.0) * 12.0).clamp(-12.0, 12.0);
+        10.0_f32.powf(db / 20.0)
+    }
+
+    pub fn effective_recordings_dir(&self) -> PathBuf {
+        self.recordings_dir_override
+            .clone()
+            .unwrap_or_else(|| crate::recordings_store::default_recordings_dir(&self.settings_dir))
+    }
+
+    pub fn refresh_recordings_entries(&mut self) {
+        let dir = self.effective_recordings_dir();
+        self.recordings_entries = crate::recordings_store::scan_recordings_dir(&dir);
+    }
+
+    pub fn refresh_credential_statuses(&mut self, vault: &dyn openscreen_core::secrets::SecretStore) {
+        let env_keys = openscreen_core::ai::get_provider_definition(&self.provider_id)
+            .map(|d| d.env_keys)
+            .unwrap_or(&[]);
+        self.settings_api_key_status = match openscreen_core::secrets::resolve_provider_api_key(
+            vault,
+            &self.provider_id,
+            env_keys,
+        ) {
+            Ok((sec, src)) => crate::settings_store::format_credential_status(&sec, src),
+            Err(_) => "Vault error".into(),
+        };
+
+        let (tts_id, _, _, is_local) = crate::settings_store::TTS_PROVIDER_SPECS
+            [self.tts_provider_idx % crate::settings_store::TTS_PROVIDER_SPECS.len()];
+        self.settings_tts_key_status = if is_local {
+            crate::settings_store::probe_local_tts_runtime(tts_id).1
+        } else {
+            match crate::settings_store::resolve_tts_api_key(vault, tts_id) {
+                Ok((sec, src)) => crate::settings_store::format_credential_status(&sec, src),
+                Err(_) => "Vault error".into(),
+            }
+        };
+    }
+
+    pub fn to_persisted_settings(&self) -> crate::settings_store::PersistedNativeSettings {
+        let (tts_id, _, _, _) = crate::settings_store::TTS_PROVIDER_SPECS
+            [self.tts_provider_idx % crate::settings_store::TTS_PROVIDER_SPECS.len()];
+        crate::settings_store::PersistedNativeSettings {
+            llm_config: openscreen_core::secrets::LlmConfig {
+                provider: self.provider_id.clone(),
+                model: self.model_id.clone(),
+                base_url: (!self.llm_base_url.trim().is_empty())
+                    .then(|| self.llm_base_url.trim().to_string()),
+                reasoning_effort: crate::settings_store::provider_supports_reasoning(&self.provider_id)
+                    .then(|| self.reasoning_effort.clone()),
+                allow_agent_edits: Some(self.allow_agent_edits),
+            },
+            mcp_settings: openscreen_core::secrets::McpSettings {
+                enabled: self.mcp_server_enabled,
+                port: self
+                    .mcp_port_draft
+                    .trim()
+                    .parse::<u16>()
+                    .ok()
+                    .filter(|p| *p >= 1024)
+                    .unwrap_or(self.mcp_status.port),
+                allow_edits: self.mcp_status.allow_edits,
+            },
+            audio_config: openscreen_core::secrets::AudioConfig {
+                stt_language: (!self.stt_language.eq_ignore_ascii_case("auto"))
+                    .then(|| self.stt_language.clone()),
+                ..openscreen_core::secrets::AudioConfig::default()
+            },
+            tts_audio_config: crate::settings_store::NativeTtsAudioConfig {
+                tts_provider: tts_id.to_string(),
+                tts_voice: self.tts_voice.clone(),
+                elevenlabs_model_id: self.elevenlabs_model_id.clone(),
+                fal_voice_model: self.fal_voice_model.clone(),
+                fal_video_model: self.fal_video_model.clone(),
+                fal_video_resolution: self.fal_video_resolution.clone(),
+                fal_lipsync_mode: self.fal_lipsync_mode.clone(),
+                fal_minimax_voice_id: self.fal_minimax_voice_id.clone(),
+                whisper_model: WHISPER_MODELS[self.whisper_model_idx % WHISPER_MODELS.len()]
+                    .to_string(),
+                stt_language: self.stt_language.clone(),
+                auto_transcribe_import: self.auto_transcribe_import,
+                voice_enhance_enabled: self.voice_enhance_enabled,
+                // Keep global tts-config.json clean; mute state lives per-project in `legacyEditor.recordingMuted`.
+                mute_recording: false,
+                animate_webcam_on_insert: self.transcript_insert_animate_pip,
+            },
+            recordings_dir: self
+                .recordings_dir_override
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned()),
+            rec_countdown_sec: self.rec_countdown_sec,
+            recording_prefs: crate::settings_store::RecordingPrefs {
+                system_audio: self.rec_system_audio,
+                mic_enabled: self.rec_mic,
+                camera_enabled: self.rec_camera,
+                mic_device_id: self
+                    .rec_mic_device_ids
+                    .get(self.rec_mic_device_idx)
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| self.rec_preferred_mic_id.clone()),
+                cam_device_id: self
+                    .rec_cam_device_ids
+                    .get(self.rec_cam_device_idx)
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| self.rec_preferred_cam_id.clone()),
+                camera_quality: self.rec_camera_quality.clone(),
+                editable_cursor: self.rec_editable_cursor,
+                auto_zoom: self.rec_auto_zoom,
+                hide_desktop_icons: self.rec_hide_icons,
+                countdown_sec: self.rec_countdown_sec,
+                recordings_dir: self
+                    .recordings_dir_override
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().into_owned()),
+            },
+            successful_exports: self.successful_exports,
+            star_prompt_dismissed: self.star_prompt_dismissed,
+        }
+    }
+
+    fn apply_llm_provider_selection(&mut self, idx: usize) {
+        let specs = crate::settings_store::LLM_PROVIDER_SPECS;
+        self.llm_provider_idx = idx % specs.len();
+        let (canonical, _) = specs[self.llm_provider_idx];
+        self.provider_id = canonical.to_string();
+        if canonical == "openai-compatible" {
+            if self.llm_base_url.trim().is_empty() {
+                self.llm_base_url = "http://127.0.0.1:11434/v1".into();
+            }
+            if self.model_id.trim().is_empty() || !self.model_id.contains(':') {
+                self.model_id = "qwen2.5:7b".into();
+            }
+        } else if let Some(def) = openscreen_core::ai::get_provider_definition(canonical) {
+            self.model_id = def.default_model.to_string();
+            self.llm_base_url.clear();
+        }
+        self.available_llm_models = crate::chat_store::curated_models_for_provider(canonical);
+    }
+
+    pub fn sync_caption_settings_to_doc(&mut self) {
+        self.caption_settings = self.caption_settings.clone().clamped();
+        self.captions_enabled = self.caption_settings.enabled;
+        self.caption_language = self
+            .caption_settings
+            .language
+            .clone()
+            .unwrap_or_else(|| "Original".into());
+        self.caption_style_idx = self
+            .caption_settings
+            .active_style_id()
+            .and_then(|id| {
+                openscreen_core::captions::CAPTION_STYLE_NAMES
+                    .iter()
+                    .position(|s| *s == id)
+            })
+            .unwrap_or(self.caption_style_idx);
+        openscreen_core::captions::write_caption_settings(&mut self.doc, &self.caption_settings);
+        self.dirty = true;
+        self.scene_dirty = true;
+    }
+
+    pub fn apply_style_preset_entry(&mut self, entry: &crate::presets_store::StylePresetEntry) {
+        let prev = self.doc.clone();
+        let a = &entry.appearance;
+        self.wallpaper_value = a.wallpaper_value.clone();
+        self.bg_tab = if self.wallpaper_value.starts_with("linear-gradient(") {
+            BgTabKind::Gradient
+        } else if self.wallpaper_value.starts_with('#') {
+            BgTabKind::Color
+        } else {
+            BgTabKind::Image
+        };
+        self.wallpaper_motion = a.wallpaper_motion;
+        self.bg_blur_pct = a.bg_blur_pct.clamp(0.0, 100.0);
+        self.aspect_ratio = a.aspect_ratio.clone();
+        self.frame_style = a.frame_style;
+        self.frame_theme = a.frame_theme;
+        self.shadow_level = a.shadow_level;
+        self.padding_pct = a.padding_pct.clamp(0.0, 100.0);
+        self.roundness_px = a.roundness_px.clamp(0.0, 48.0);
+        self.motion_blur_pct = a.motion_blur_pct.clamp(0.0, 100.0);
+        self.cam_layout_preset = a.cam_preset;
+        self.cam_pip_enabled = a.cam_preset != CamLayoutPreset::NoWebcam;
+        self.cam_mask_shape = a.cam_shape;
+        self.cam_anchor = a.cam_anchor;
+        self.cam_size_pct = a.cam_size_pct.clamp(12.0, 50.0);
+        self.cam_bg_mode = a.cam_bg_mode;
+        self.cam_shadow_level = a.cam_shadow;
+        if let Some(t) = crate::settings_store::CURSOR_THEME_IDS
+            .iter()
+            .find(|(id, _)| *id == a.cursor_theme)
+            .map(|(id, _)| *id)
+        {
+            self.cursor_theme = t.to_owned();
+        }
+        self.cursor_size_pct = a.cursor_size.clamp(75.0, 300.0);
+        self.cursor_smoothing = a.cursor_smooth;
+        self.cursor_3d = a.cursor_3d;
+        self.cursor_click_bounce = a.click_bounce;
+        self.click_impact = a.click_impact;
+
+        remove_legacy_editor_field(&mut self.doc, "wallpaperGradient");
+        set_legacy_editor_field(&mut self.doc, "wallpaper", serde_json::json!(self.wallpaper_value));
+        set_legacy_editor_field(
+            &mut self.doc,
+            "backgroundBlur",
+            serde_json::json!((self.bg_blur_pct / 100.0) as f64),
+        );
+        set_legacy_editor_field(&mut self.doc, "aspectRatio", serde_json::json!(self.aspect_ratio));
+        set_legacy_editor_field(&mut self.doc, "padding", serde_json::json!(self.padding_pct as f64));
+        set_legacy_editor_field(&mut self.doc, "borderRadius", serde_json::json!(self.roundness_px as f64));
+        set_legacy_editor_field(&mut self.doc, "cursorModel3d", serde_json::json!(self.cursor_3d));
+        set_legacy_editor_field(&mut self.doc, "cursorClickImpact", serde_json::json!(self.click_impact));
+        self.history.push_snapshot(format!("Apply preset: {}", entry.name), prev);
+        self.presets_menu_open = false;
+        self.preset_expanded_id = None;
+        self.preset_inline_mode = crate::presets_store::PresetInlineMode::Idle;
+        self.dirty = true;
+        self.scene_dirty = true;
+        self.status_banner = Some(format!("Preset applied: {}", entry.name));
+    }
+
+    pub fn reference_video_dims(&self) -> (u32, u32) {
+        for clip in &self.doc.timeline.clips {
+            if let Some(asset) = self.doc.assets.iter().find(|a| a.id == clip.asset_id) {
+                if let Some(v) = &asset.video {
+                    if v.width > 0 && v.height > 0 {
+                        return (v.width, v.height);
+                    }
+                }
+            }
+        }
+        (1920, 1080)
+    }
+
+    pub fn resolved_auto_aspect_ratio(&self) -> f32 {
+        let mut screen = {
+            let (rw, rh) = self.reference_video_dims();
+            (rw as f32, rh as f32)
+        };
+        let mut has_cam = false;
+        for clip in &self.doc.timeline.clips {
+            if let Some(asset) = self.doc.assets.iter().find(|a| a.id == clip.asset_id) {
+                has_cam = asset
+                    .camera_track
+                    .as_ref()
+                    .is_some_and(|ct| ct.visible && !ct.source_path.trim().is_empty());
+                if let Some(v) = &asset.video {
+                    if v.width > 0 && v.height > 0 {
+                        let cw = clip.crop_region.map_or(1.0, |c| c.width as f32).clamp(0.05, 1.0);
+                        let ch = clip.crop_region.map_or(1.0, |c| c.height as f32).clamp(0.05, 1.0);
+                        screen = (
+                            (v.width as f32 * cw).round().max(2.0),
+                            (v.height as f32 * ch).round().max(2.0),
+                        );
+                        break;
+                    }
+                }
+            }
+        }
+        let scene_frame = match self.frame_style {
+            FrameStyleKind::None => openscreen_core::scene::SceneFrame::None,
+            FrameStyleKind::Window => openscreen_core::scene::SceneFrame::Window,
+            FrameStyleKind::Browser => openscreen_core::scene::SceneFrame::Monitor,
+            FrameStyleKind::Laptop => openscreen_core::scene::SceneFrame::Laptop,
+            FrameStyleKind::Phone => openscreen_core::scene::SceneFrame::Phone,
+        };
+        let preset = if has_cam && self.cam_pip_enabled {
+            self.cam_layout_preset.as_str()
+        } else {
+            "no-webcam"
+        };
+        openscreen_core::scene::auto_format_aspect(screen, preset, scene_frame, self.padding_pct)
+    }
+
+    pub fn auto_dims_label(&self) -> String {
+        let (rw, rh) = self.reference_video_dims();
+        let ratio = self.resolved_auto_aspect_ratio();
+        let to_even = |val: f32| -> u32 { (((val / 2.0).round() * 2.0) as i32).max(2) as u32 };
+        let long_side = to_even(rw.max(rh) as f32);
+        let (w, h) = if ratio >= 1.0 {
+            (long_side, to_even((long_side as f32) / ratio))
+        } else {
+            (to_even((long_side as f32) * ratio), long_side)
+        };
+        format!("{w}×{h}")
+    }
+
+    pub fn format_fill_available(&self) -> bool {
+        if self.aspect_ratio.eq_ignore_ascii_case("auto")
+            || self.aspect_ratio.eq_ignore_ascii_case("native")
+        {
+            return false;
+        }
+        // Device frames & block camera layouts (`dual-frame` / `vertical-stack`) constrain the
+        // screen box to their frame/slot geometry — Format Fill ("Follow cursor") only applies
+        // when no device frame is active and the layout is not a block layout.
+        if self.frame_style != FrameStyleKind::None
+            || matches!(
+                self.cam_layout_preset,
+                CamLayoutPreset::DualFrame | CamLayoutPreset::VerticalStack
+            )
+        {
+            return false;
+        }
+        let target_ar = match openscreen_core::scene::parse_aspect_ratio_token(&self.aspect_ratio) {
+            Some(ar) => ar,
+            None => return false,
+        };
+        let (rw, rh) = self.reference_video_dims();
+        let src_ar = (rw as f32) / (rh.max(1) as f32);
+        ((src_ar / target_ar) - 1.0).abs() >= 0.01
+    }
+
+    pub fn original_format_info(&self) -> Option<(String, String)> {
+        let (rw, rh) = self.reference_video_dims();
+        if rw == 0 || rh == 0 {
+            return None;
+        }
+        fn gcd(mut a: u32, mut b: u32) -> u32 {
+            while b != 0 {
+                let t = b;
+                b = a % b;
+                a = t;
+            }
+            a.max(1)
+        }
+        let g = gcd(rw, rh);
+        let token = format!("{}:{}", rw / g, rh / g);
+        let label = format!("{token} · {rw}×{rh}");
+        Some((token, label))
+    }
+
+    pub fn friendly_selection_label(&self, sel_id: &str) -> String {
+        if let Some(z) = self.doc.zoom_ranges.iter().find(|z| z.id == sel_id) {
+            return format!(
+                "{} · {} – {}",
+                self.tr("settings.zoom.level", "Zoom level"),
+                format_timecode(z.start_ms / 1000.0),
+                format_timecode(z.end_ms / 1000.0)
+            );
+        }
+        if let Some(c) = self.doc.timeline.clips.iter().find(|c| c.id == sel_id) {
+            return format!(
+                "Clip · {} – {}",
+                format_timecode(c.timeline_start_sec),
+                format_timecode(c.timeline_end_sec)
+            );
+        }
+        if let Some(a) = self.doc.annotations.iter().find(|a| a.id == sel_id) {
+            return format!(
+                "Annotation · {} – {}",
+                format_timecode(a.start_ms / 1000.0),
+                format_timecode(a.end_ms / 1000.0)
+            );
+        }
+        if let Some(t) = self.doc.timeline.trim_ranges.iter().find(|t| t.id == sel_id) {
+            return format!(
+                "Trim · {} – {}",
+                format_timecode(t.start_sec),
+                format_timecode(t.end_sec)
+            );
+        }
+        if let Some(idx) = sel_id.strip_prefix("speed_").and_then(|s| s.parse::<usize>().ok()) {
+            if let Some(sp) = self.doc.timeline.speed_ranges.get(idx) {
+                return format!(
+                    "Speed · {} – {}",
+                    format_timecode(sp.start_sec),
+                    format_timecode(sp.end_sec)
+                );
+            }
+        }
+        if let Some(a) = self.doc.audio_tracks.iter().find(|a| a.id == sel_id) {
+            let kind_lbl = if a.id.starts_with("tts_track") || a.origin == RegionOrigin::Agent {
+                "AI Speech"
+            } else if a.kind == openscreen_core::document::AudioTrackKind::Voiceover {
+                "Voiceover"
+            } else {
+                "Audio"
+            };
+            return format!(
+                "{kind_lbl} · {} – {}",
+                format_timecode(a.start_ms / 1000.0),
+                format_timecode(a.end_ms / 1000.0)
+            );
+        }
+        sel_id.to_string()
+    }
+
+    pub fn set_locale(&mut self, next_locale: &str) {
+        self.locale = next_locale.to_string();
+        let root = self.locale_bundle.locales_root.clone();
+        self.locale_bundle = resolve_locale_bundle(root.as_deref(), next_locale);
+    }
+
+    pub fn tr<'a>(&'a self, key: &str, fallback: &'a str) -> &'a str {
+        self.locale_bundle.get(key, fallback)
+    }
+
+    pub fn tr_bi<'a>(&'a self, key: &str, en: &'a str, fr: &'a str) -> &'a str {
+        let fallback = if self.locale.starts_with("fr") { fr } else { en };
+        self.locale_bundle.get(key, fallback)
+    }
+
+    pub fn tr_hint(&self, key: &str, shortcut: &str, en_fb: &str, fr_fb: &str) -> String {
+        let raw = self.tr_bi(key, en_fb, fr_fb);
+        raw.replace("{{key}}", shortcut)
+    }
+
+    pub fn tr_annotation_hint(&self) -> String {
+        let k = self
+            .shortcuts
+            .binding_for(crate::shortcuts_store::ShortcutActionId::AddAnnotation)
+            .format_keycap();
+        self.tr_hint(
+            "timeline.hints.pressAnnotation",
+            &k,
+            "Press {{key}} to add annotation",
+            "Appuyez sur {{key}} pour ajouter une annotation",
+        )
+    }
+
+    pub fn tr_speed_hint(&self) -> String {
+        let k = self
+            .shortcuts
+            .binding_for(crate::shortcuts_store::ShortcutActionId::AddSpeed)
+            .format_keycap();
+        self.tr_hint(
+            "timeline.hints.pressSpeed",
+            &k,
+            "Press {{key}} to add speed",
+            "Appuyez sur {{key}} pour ajouter une vitesse",
+        )
+    }
+
+    pub fn tr_trim_hint(&self) -> String {
+        let k = self
+            .shortcuts
+            .binding_for(crate::shortcuts_store::ShortcutActionId::AddTrim)
+            .format_keycap();
+        self.tr_hint(
+            "timeline.hints.pressTrim",
+            &k,
+            "Press {{key}} to add trim",
+            "Appuyez sur {{key}} pour ajouter une coupe",
+        )
+    }
+
+    pub fn tr_zoom_hint(&self) -> String {
+        let k = self
+            .shortcuts
+            .binding_for(crate::shortcuts_store::ShortcutActionId::AddZoom)
+            .format_keycap();
+        self.tr_hint(
+            "timeline.hints.pressZoom",
+            &k,
+            "Press {{key}} to add zoom",
+            "Appuyez sur {{key}} pour ajouter un zoom",
+        )
+    }
+
+    pub fn tr_audio_hint(&self) -> String {
+        let aud_k = self
+            .shortcuts
+            .binding_for(crate::shortcuts_store::ShortcutActionId::AddAudio)
+            .format_keycap();
+        let vo_k = self
+            .shortcuts
+            .binding_for(crate::shortcuts_store::ShortcutActionId::RecordVoiceover)
+            .format_keycap();
+        let raw = self.tr_bi(
+            "timeline.hints.pressAudio",
+            "Press {{audioKey}} to add audio, {{voiceoverKey}} to record a voiceover",
+            "Appuyez sur {{audioKey}} pour ajouter de l'audio, {{voiceoverKey}} pour enregistrer une voix off",
+        );
+        raw.replace("{{audioKey}}", &aud_k)
+            .replace("{{voiceoverKey}}", &vo_k)
+    }
+
+    pub const TOOLTIP_OPEN_DELAY_MS: u64 = 400;
+    pub const TOOLTIP_INSTANT_SWITCH_WINDOW_MS: u64 = 300;
+
+    pub fn has_blocking_tooltip_overlay(&self) -> bool {
+        self.active_drag.is_some()
+            || self.open_dropdown.is_some()
+            || self.app_menu_open
+            || self.presets_menu_open
+            || self.audio_popover_open
+            || self.auto_enhance_popover_open
+            || self.layout_change_popover_open
+            || self.clip_picker_open
+            || (self.dialog != ActiveDialog::None && self.dialog != ActiveDialog::Settings)
+    }
+
+    /// Update global Editor hover tooltip target using exact `tooltips.md §5` timing:
+    /// - 400 ms delay on cold hover,
+    /// - 0 ms instant switch between neighboring controls (while visible or within 300 ms of closing),
+    /// - immediate dismissal while dragging or when any menu/popover/dialog is open.
+    ///
+    /// Returns `true` when visual tooltip visibility or displayed content changed.
+    pub fn update_hover_tooltip(
+        &mut self,
+        next: Option<EditorTooltipSpec>,
+        now: std::time::Instant,
+    ) -> bool {
+        if self.has_blocking_tooltip_overlay() {
+            return self.dismiss_hover_tooltip(now, false);
+        }
+        let Some(spec) = next else {
+            return self.dismiss_hover_tooltip(now, true);
+        };
+        let same_target = self
+            .hover_tooltip_target
+            .as_ref()
+            .is_some_and(|cur| cur.id == spec.id);
+        if same_target {
+            let text_changed = self
+                .hover_tooltip_target
+                .as_ref()
+                .is_some_and(|cur| cur.text != spec.text || cur.shortcut != spec.shortcut);
+            self.hover_tooltip_target = Some(spec);
+            if !self.hover_tooltip_visible
+                && self.hover_tooltip_since.is_some_and(|t| {
+                    now.saturating_duration_since(t)
+                        >= std::time::Duration::from_millis(Self::TOOLTIP_OPEN_DELAY_MS)
+                })
+            {
+                self.hover_tooltip_visible = true;
+                return true;
+            }
+            return self.hover_tooltip_visible && text_changed;
+        }
+        let instant = self.hover_tooltip_visible
+            || self.hover_tooltip_last_closed_at.is_some_and(|t| {
+                now.saturating_duration_since(t)
+                    <= std::time::Duration::from_millis(Self::TOOLTIP_INSTANT_SWITCH_WINDOW_MS)
+            });
+        self.hover_tooltip_target = Some(spec);
+        self.hover_tooltip_since = Some(now);
+        let was_visible = self.hover_tooltip_visible;
+        self.hover_tooltip_visible = instant;
+        instant || was_visible
+    }
+
+    /// Check whether a pending cold-hover tooltip has reached its 400 ms delay.
+    pub fn poll_hover_tooltip(&mut self, now: std::time::Instant) -> bool {
+        if self.has_blocking_tooltip_overlay() {
+            return self.dismiss_hover_tooltip(now, false);
+        }
+        if !self.hover_tooltip_visible && self.hover_tooltip_target.is_some() {
+            if let Some(since) = self.hover_tooltip_since {
+                if now.saturating_duration_since(since)
+                    >= std::time::Duration::from_millis(Self::TOOLTIP_OPEN_DELAY_MS)
+                {
+                    self.hover_tooltip_visible = true;
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Immediately dismiss any active or armed hover tooltip (`WM_MOUSELEAVE`, click, drag, wheel, Escape, popover).
+    pub fn dismiss_hover_tooltip(
+        &mut self,
+        now: std::time::Instant,
+        record_closed_window: bool,
+    ) -> bool {
+        let was_visible = self.hover_tooltip_visible;
+        if was_visible && record_closed_window {
+            self.hover_tooltip_last_closed_at = Some(now);
+        } else if !record_closed_window {
+            self.hover_tooltip_last_closed_at = None;
+        }
+        self.hover_tooltip_target = None;
+        self.hover_tooltip_since = None;
+        self.hover_tooltip_visible = false;
+        was_visible
+    }
+
+    /// Remaining milliseconds until an armed tooltip should appear (used to cap `MsgWaitForMultipleObjectsEx`
+    /// without spinning).
+    pub fn tooltip_remaining_delay_ms(&self, now: std::time::Instant) -> Option<u32> {
+        if self.hover_tooltip_visible || self.has_blocking_tooltip_overlay() {
+            return None;
+        }
+        let _ = self.hover_tooltip_target.as_ref()?;
+        let since = self.hover_tooltip_since?;
+        let elapsed = now.saturating_duration_since(since).as_millis() as u64;
+        if elapsed >= Self::TOOLTIP_OPEN_DELAY_MS {
+            Some(1)
+        } else {
+            Some((Self::TOOLTIP_OPEN_DELAY_MS - elapsed).min(400) as u32)
+        }
+    }
+
+    pub fn tokens(&self) -> ThemeTokens {
+        ThemeTokens::for_mode(self.theme)
+    }
+
+    pub fn audio_plan(&self) -> AudioMixerPlan {
+        resolve_audio_mix(&self.doc, self.timeline_sec, self.mute_recording)
+    }
+
+    pub fn apply_command(&mut self, cmd: DocumentCommand) -> Result<CommandOutcome> {
+        let out = self.history.apply(&mut self.doc, cmd)?;
+        self.dirty = true;
+        self.scene_dirty = true;
+        Ok(out)
+    }
+
+    pub fn sync_cached_fields_from_doc(&mut self) {
+        let legacy = self.doc.legacy_editor.as_ref().and_then(|v| v.as_object());
+        let raw_wallpaper = legacy
+            .and_then(|m| m.get("wallpaper"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        self.wallpaper_value = raw_wallpaper.unwrap_or_else(|| {
+            if let Some(grad) = legacy.and_then(|m| m.get("wallpaperGradient")) {
+                if let Some(stops) = grad.get("stops").and_then(|v| v.as_array()) {
+                    let s0 = stops.first().and_then(|v| v.as_str()).unwrap_or("#3b82f6");
+                    let s1 = stops.get(1).and_then(|v| v.as_str()).unwrap_or("#8b5cf6");
+                    return format!("linear-gradient(135deg, {s0}, {s1})");
+                }
+            }
+            "/wallpapers/wallpaper11.jpg".to_string()
+        });
+        self.bg_tab = if legacy.and_then(|m| m.get("wallpaperGradient")).is_some()
+            || self.wallpaper_value.starts_with("linear-gradient(")
+            || self.wallpaper_value.starts_with("radial-gradient(")
+            || self.wallpaper_value.starts_with("conic-gradient(")
+        {
+            BgTabKind::Gradient
+        } else if self.wallpaper_value.starts_with('#') {
+            BgTabKind::Color
+        } else {
+            BgTabKind::Image
+        };
+        self.wallpaper_motion =
+            match legacy.and_then(|m| m.get("wallpaperMotion")).and_then(|v| v.as_str()) {
+                Some("drift") => WallpaperMotionKind::Drift,
+                Some("aurora") => WallpaperMotionKind::Aurora,
+                Some("waves") => WallpaperMotionKind::Waves,
+                _ => WallpaperMotionKind::None,
+            };
+        self.bg_blur_pct = legacy
+            .and_then(|m| m.get("backgroundBlur"))
+            .and_then(|v| v.as_f64())
+            .map(|b| (b * 100.0).clamp(0.0, 100.0) as f32)
+            .unwrap_or(0.0);
+        self.padding_pct = legacy
+            .and_then(|m| m.get("padding"))
+            .and_then(|v| v.as_f64())
+            .map(|p| p.clamp(0.0, 100.0) as f32)
+            .unwrap_or(50.0);
+        self.roundness_px = legacy
+            .and_then(|m| m.get("borderRadius"))
+            .and_then(|v| v.as_f64())
+            .map(|r| r.clamp(0.0, 48.0) as f32)
+            .unwrap_or(12.0);
+        self.shadow_level = legacy
+            .and_then(|m| m.get("shadowIntensity"))
+            .and_then(|v| v.as_f64())
+            .map(|s| {
+                if s <= 0.05 {
+                    ShadowLevelKind::None
+                } else if s < 0.5 {
+                    ShadowLevelKind::Light
+                } else if s < 0.8 {
+                    ShadowLevelKind::Medium
+                } else {
+                    ShadowLevelKind::Strong
+                }
+            })
+            .unwrap_or(ShadowLevelKind::Medium);
+        self.frame_style = match legacy.and_then(|m| m.get("frame")).and_then(|v| v.as_str()) {
+            Some("window") | Some("browser") | Some("window-light") | Some("window-dark") => {
+                FrameStyleKind::Window
+            }
+            Some("monitor") | Some("screen") => FrameStyleKind::Browser,
+            Some("laptop") => FrameStyleKind::Laptop,
+            Some("phone") => FrameStyleKind::Phone,
+            _ => FrameStyleKind::None,
+        };
+        self.frame_theme = match legacy.and_then(|m| m.get("frameTheme")).and_then(|v| v.as_str()) {
+            Some("light") => FrameThemeKind::Light,
+            _ => FrameThemeKind::Dark,
+        };
+        self.motion_blur_pct = legacy
+            .and_then(|m| m.get("motionBlurAmount"))
+            .and_then(|v| v.as_f64())
+            .map(|m| (m * 100.0).clamp(0.0, 100.0) as f32)
+            .unwrap_or(0.0);
+        self.depth_of_field = legacy
+            .and_then(|m| m.get("depthOfField"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        self.aspect_ratio = match legacy.and_then(|m| m.get("aspectRatio")).and_then(|v| v.as_str())
+        {
+            Some("auto") | Some("Auto") | None => "Auto".to_string(),
+            Some(other) => other.to_string(),
+        };
+        self.format_follow_cursor = legacy
+            .and_then(|m| m.get("formatFollowCursor"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        self.mute_recording = legacy
+            .and_then(|m| m.get("recordingMuted"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        self.voice_enhance_enabled = legacy
+            .and_then(|m| m.get("voiceEnhance"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if let Some(db) = legacy
+            .and_then(|m| m.get("audioGainDb").or_else(|| m.get("outputGainDb")))
+            .and_then(|v| v.as_f64())
+        {
+            self.output_gain_pct = (100.0 + (db as f32 / 12.0) * 100.0).clamp(0.0, 200.0);
+        }
+        self.cursor_visible = legacy
+            .and_then(|m| m.get("cursorShow"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        self.cursor_auto_hide = legacy
+            .and_then(|m| m.get("cursorAutoHide"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        self.cursor_theme = legacy
+            .and_then(|m| m.get("cursorTheme"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("default")
+            .to_string();
+        if let Some(csz) = legacy.and_then(|m| m.get("cursorSize")).and_then(|v| v.as_f64()) {
+            self.cursor_size_pct = ((csz as f32) * 50.0).clamp(75.0, 300.0);
+        } else {
+            self.cursor_size_pct = 180.0;
+        }
+        self.cursor_3d = legacy
+            .and_then(|m| m.get("cursorModel3d").or_else(|| m.get("cursor3d")))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        self.click_impact = legacy
+            .and_then(|m| m.get("cursorClickImpact"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        self.cursor_motion_blur_pct = legacy
+            .and_then(|m| m.get("cursorMotionBlur"))
+            .and_then(|v| v.as_f64())
+            .map(|b| (b * 100.0).clamp(0.0, 100.0) as f32)
+            .unwrap_or(30.0);
+        self.cam_mirror = legacy
+            .and_then(|m| m.get("webcamMirrored").or_else(|| m.get("webcamMirror")))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        self.cam_layout_preset = legacy
+            .and_then(|m| m.get("webcamLayoutPreset"))
+            .and_then(|v| v.as_str())
+            .map(CamLayoutPreset::from_key)
+            .unwrap_or_else(|| {
+                if legacy.and_then(|m| m.get("showWebcam")).and_then(|v| v.as_bool()) == Some(false)
+                {
+                    CamLayoutPreset::NoWebcam
+                } else {
+                    CamLayoutPreset::PictureInPicture
+                }
+            });
+        self.cam_pip_enabled = self.cam_layout_preset != CamLayoutPreset::NoWebcam;
+        self.cam_reactive_zoom = legacy
+            .and_then(|m| m.get("webcamReactiveZoom"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        self.cam_mask_shape =
+            match legacy.and_then(|m| m.get("webcamMaskShape")).and_then(|v| v.as_str()) {
+                Some("rectangle") => CamMaskShape::Rectangle,
+                _ => CamMaskShape::Square,
+            };
+        self.cam_roundness_pct = legacy
+            .and_then(|m| m.get("webcamRoundness"))
+            .and_then(|v| v.as_f64())
+            .map(|r| (r * 100.0).clamp(0.0, 100.0) as f32)
+            .unwrap_or(if self.cam_mask_shape == CamMaskShape::Square {
+                70.0
+            } else {
+                40.0
+            });
+        self.cam_size_pct = legacy
+            .and_then(|m| m.get("webcamSizePreset"))
+            .and_then(|v| v.as_f64())
+            .map(|s| (s as f32).clamp(12.0, 50.0))
+            .unwrap_or(40.0);
+        self.cam_anchor = legacy
+            .and_then(|m| m.get("webcamAnchor"))
+            .and_then(|v| v.as_str())
+            .map(CamAnchorKind::from_key)
+            .unwrap_or(CamAnchorKind::BottomRight);
+        self.cam_corner = match self.cam_anchor {
+            CamAnchorKind::TopLeft | CamAnchorKind::Top | CamAnchorKind::Left => {
+                CamCornerKind::TopLeft
+            }
+            CamAnchorKind::TopRight | CamAnchorKind::Right => CamCornerKind::TopRight,
+            CamAnchorKind::BottomLeft | CamAnchorKind::Bottom => CamCornerKind::BottomLeft,
+            CamAnchorKind::BottomRight => CamCornerKind::BottomRight,
+        };
+        self.cam_shadow_level = legacy
+            .and_then(|m| m.get("webcamShadowIntensity"))
+            .and_then(|v| v.as_f64())
+            .map(|s| {
+                if s <= 0.05 {
+                    ShadowLevelKind::None
+                } else if s < 0.35 {
+                    ShadowLevelKind::Light
+                } else if s < 0.65 {
+                    ShadowLevelKind::Medium
+                } else {
+                    ShadowLevelKind::Strong
+                }
+            })
+            .unwrap_or(ShadowLevelKind::Medium);
+        self.cam_bg_mode = legacy
+            .and_then(|m| m.get("webcamBackgroundMode"))
+            .and_then(|v| v.as_str())
+            .map(CamBackgroundMode::from_key)
+            .unwrap_or(CamBackgroundMode::None);
+        self.cam_blur_intensity_pct = legacy
+            .and_then(|m| m.get("webcamBlurIntensity"))
+            .and_then(|v| v.as_f64())
+            .map(|b| (b * 100.0).clamp(0.0, 100.0) as f32)
+            .unwrap_or(50.0);
+        self.cam_custom_bg = legacy
+            .and_then(|m| m.get("webcamWallpaper"))
+            .and_then(|v| v.as_str())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| "#10b981".to_string());
+        self.cam_bg_tab = if self.cam_custom_bg.trim().starts_with("linear-gradient(") {
+            BgTabKind::Gradient
+        } else if self.cam_custom_bg.trim().starts_with('#') || self.cam_custom_bg.trim().is_empty()
+        {
+            BgTabKind::Color
+        } else {
+            BgTabKind::Image
+        };
+        let (csz, cpx, cpy) = legacy
+            .and_then(|m| m.get("webcamCropRegion"))
+            .and_then(|v| v.as_object())
+            .and_then(|cr| {
+                let s = (cr.get("width").and_then(|v| v.as_f64())? as f32)
+                    .clamp(WEBCAM_MIN_CROP_SIZE, 1.0);
+                let slack = (1.0 - s).max(0.0);
+                if slack <= 0.0005 {
+                    Some((s, 0.5, 0.5))
+                } else {
+                    let x = cr.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                    let y = cr.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                    Some((s, (x / slack).clamp(0.0, 1.0), (y / slack).clamp(0.0, 1.0)))
+                }
+            })
+            .unwrap_or((1.0, 0.5, 0.5));
+        self.cam_crop_size = csz;
+        self.cam_crop_pan_x = cpx;
+        self.cam_crop_pan_y = cpy;
+
+        let mut caption_settings = openscreen_core::captions::read_caption_settings(&self.doc);
+        if legacy.is_none_or(|m| m.get("captions").is_none() && m.get("captionSettings").is_none())
+        {
+            caption_settings.enabled = false;
+        }
+        self.caption_style_idx = caption_settings
+            .active_style_id()
+            .and_then(|id| {
+                openscreen_core::captions::CAPTION_STYLE_NAMES
+                    .iter()
+                    .position(|s| *s == id)
+            })
+            .unwrap_or(0);
+        self.captions_enabled = caption_settings.enabled;
+        self.caption_language = caption_settings
+            .language
+            .clone()
+            .unwrap_or_else(|| "Original".into());
+        self.caption_settings = caption_settings;
+        if let Some(vocab) = legacy.and_then(|m| m.get("sttVocabulary")).and_then(|v| v.as_str()) {
+            self.stt_vocabulary = vocab.to_string();
+        }
+    }
+
+    pub fn undo(&mut self) -> Option<String> {
+        let res = self.history.undo(&mut self.doc);
+        if res.is_some() {
+            self.sync_cached_fields_from_doc();
+            self.dirty = true;
+            self.scene_dirty = true;
+        }
+        res
+    }
+
+    pub fn redo(&mut self) -> Option<String> {
+        let res = self.history.redo(&mut self.doc);
+        if res.is_some() {
+            self.sync_cached_fields_from_doc();
+            self.dirty = true;
+            self.scene_dirty = true;
+        }
+        res
+    }
+
+    /// Execute one chat/agent turn over any [`AgentTransport`] (`HttpsSseTransport` or mock),
+    /// updating `doc`, `chat_history`, and `chat_messages`.
+    pub fn trigger_chat_turn(
+        &mut self,
+        prompt: &str,
+        transport: &mut dyn AgentTransport,
+    ) -> Result<String> {
+        self.chat_messages.push(format!("User: {prompt}"));
+        let cfg = AgentLoopConfig {
+            provider_id: self.provider_id.clone(),
+            model: self.model_id.clone(),
+            allow_agent_edits: self.allow_agent_edits,
+            reasoning_effort: None,
+            max_turns: 8,
+        };
+        let res = run_agent_loop(&self.doc, &self.chat_history, prompt, &cfg, transport)?;
+        if res.mutated {
+            self.doc = res.after;
+            self.dirty = true;
+            self.scene_dirty = true;
+        }
+        self.chat_history = res.final_history;
+        let reply = res.answer;
+        self.chat_messages.push(format!("Assistant: {reply}"));
+        Ok(reply)
+    }
+
+    /// Persist all native camera layout, framing, anchor, shape, and ONNX background fields back to
+    /// `doc.legacy_editor` and flag `dirty` + `scene_dirty` for immediate GPU compositor sync.
+    pub fn sync_camera_to_doc(&mut self) {
+        let shadow_val = match self.cam_shadow_level {
+            ShadowLevelKind::None => 0.0,
+            ShadowLevelKind::Light => 0.25,
+            ShadowLevelKind::Medium => 0.5,
+            ShadowLevelKind::Strong => 0.85,
+        };
+        let shape_str = match self.cam_mask_shape {
+            CamMaskShape::Square => "square",
+            CamMaskShape::Rectangle => "rectangle",
+        };
+        let [cx, cy, cw, ch] = webcam_crop_region_from_framing(
+            self.cam_crop_size,
+            self.cam_crop_pan_x,
+            self.cam_crop_pan_y,
+        );
+        set_legacy_editor_field(
+            &mut self.doc,
+            "webcamLayoutPreset",
+            serde_json::json!(self.cam_layout_preset.as_str()),
+        );
+        set_legacy_editor_field(
+            &mut self.doc,
+            "showWebcam",
+            serde_json::json!(self.cam_layout_preset != CamLayoutPreset::NoWebcam),
+        );
+        set_legacy_editor_field(&mut self.doc, "webcamMirrored", serde_json::json!(self.cam_mirror));
+        set_legacy_editor_field(&mut self.doc, "webcamMirror", serde_json::json!(self.cam_mirror));
+        set_legacy_editor_field(
+            &mut self.doc,
+            "webcamReactiveZoom",
+            serde_json::json!(self.cam_reactive_zoom),
+        );
+        set_legacy_editor_field(&mut self.doc, "webcamMaskShape", serde_json::json!(shape_str));
+        set_legacy_editor_field(
+            &mut self.doc,
+            "webcamRoundness",
+            serde_json::json!((self.cam_roundness_pct / 100.0) as f64),
+        );
+        set_legacy_editor_field(
+            &mut self.doc,
+            "webcamSizePreset",
+            serde_json::json!(self.cam_size_pct as f64),
+        );
+        set_legacy_editor_field(
+            &mut self.doc,
+            "webcamAnchor",
+            serde_json::json!(self.cam_anchor.as_str()),
+        );
+        set_legacy_editor_field(
+            &mut self.doc,
+            "webcamShadowIntensity",
+            serde_json::json!(shadow_val),
+        );
+        set_legacy_editor_field(
+            &mut self.doc,
+            "webcamBackgroundMode",
+            serde_json::json!(self.cam_bg_mode.as_str()),
+        );
+        set_legacy_editor_field(
+            &mut self.doc,
+            "webcamBlurIntensity",
+            serde_json::json!((self.cam_blur_intensity_pct / 100.0) as f64),
+        );
+        set_legacy_editor_field(
+            &mut self.doc,
+            "webcamWallpaper",
+            serde_json::json!(self.cam_custom_bg),
+        );
+        set_legacy_editor_field(
+            &mut self.doc,
+            "cameraBackgroundImage",
+            serde_json::json!(self.cam_custom_bg),
+        );
+        set_legacy_editor_field(
+            &mut self.doc,
+            "webcamCropRegion",
+            serde_json::json!({ "x": cx, "y": cy, "width": cw, "height": ch }),
+        );
+        set_legacy_editor_field(
+            &mut self.doc,
+            "webcamCropPan",
+            serde_json::json!({ "x": self.cam_crop_pan_x, "y": self.cam_crop_pan_y }),
+        );
+        self.dirty = true;
+        self.scene_dirty = true;
+    }
+
+    /// Build the active FFmpeg export plan for the `ExportDialog` state.
+    pub fn build_current_export_plan(&self, output_path: PathBuf) -> Result<ExportPlan> {
+        let format = match self.export_format.to_ascii_lowercase().as_str() {
+            "gif" => ExportFormat::Gif,
+            "mov" => ExportFormat::Mov,
+            _ => ExportFormat::Mp4,
+        };
+        let quality = match self.export_quality.as_str() {
+            "720p" => ExportQuality::Balanced,
+            _ => ExportQuality::High,
+        };
+        build_export_plan(
+            &self.doc,
+            &ExportConfig {
+                width: 1920,
+                height: 1080,
+                fps: self.export_fps.max(1) as f64,
+                format,
+                quality,
+                output_path,
+                mute_recording: self.mute_recording,
+                ffmpeg_binary: None,
+            },
+        )
+    }
+
+    /// Transcribe an audio/WAV file via [`SttTransport`] (`TcpWhisperTransport`) and align with VAD.
+    pub fn transcribe_via_stt(
+        &self,
+        wav_path: PathBuf,
+        wav_bytes: &[u8],
+        language: Option<&str>,
+        transport: &dyn SttTransport,
+    ) -> Result<SttTranscribeResponse> {
+        let fname = wav_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("audio.wav");
+        let raw = transport.infer(
+            wav_bytes,
+            fname,
+            language,
+            self.doc.project.vocabulary.as_deref(),
+        )?;
+        Ok(normalize_whisper_inference(
+            wav_path,
+            parse_backend(None),
+            raw,
+            None,
+            self.doc.assets.first().and_then(|a| a.duration_sec),
+            SttTiming::default(),
+        ))
+    }
+}
+
+fn set_legacy_editor_field(
+    doc: &mut AxcutDocument,
+    key: &str,
+    value: serde_json::Value,
+) {
+    let obj = doc
+        .legacy_editor
+        .get_or_insert_with(|| serde_json::json!({}));
+    if let Some(map) = obj.as_object_mut() {
+        map.insert(key.to_string(), value);
+    }
+}
+
+fn remove_legacy_editor_field(doc: &mut AxcutDocument, key: &str) {
+    if let Some(map) = doc.legacy_editor.as_mut().and_then(|v| v.as_object_mut()) {
+        map.remove(key);
+    }
+}
+
+fn apply_bg_preset_to_doc(doc: &mut AxcutDocument, tab: BgTabKind, preset_idx: usize) {
+    let (c1, c2, _) = BG_PRESETS[preset_idx % BG_PRESETS.len()];
+    match tab {
+        BgTabKind::Image => {
+            remove_legacy_editor_field(doc, "wallpaperGradient");
+            let wp_num = (preset_idx % 8) + 1;
+            set_legacy_editor_field(
+                doc,
+                "wallpaper",
+                serde_json::Value::String(format!("/wallpapers/wallpaper{wp_num}.jpg")),
+            );
+        }
+        BgTabKind::Gradient => {
+            set_legacy_editor_field(
+                doc,
+                "wallpaperGradient",
+                serde_json::json!({
+                    "angleDeg": 135.0,
+                    "stops": [format!("#{c1:06x}"), format!("#{c2:06x}")]
+                }),
+            );
+        }
+        BgTabKind::Color => {
+            remove_legacy_editor_field(doc, "wallpaperGradient");
+            set_legacy_editor_field(
+                doc,
+                "wallpaper",
+                serde_json::Value::String(format!("#{c1:06x}")),
+            );
+        }
+    }
+}
+
+fn panel_action_undo_label(action: &InspectorControlAction, dragging: bool) -> Option<&'static str> {
+    if dragging {
+        return None;
+    }
+    match action {
+        InspectorControlAction::SelectWallpaperNum(_)
+        | InspectorControlAction::SelectCustomWallpaper(_)
+        | InspectorControlAction::SelectGradientPreset(_)
+        | InspectorControlAction::SelectSolidColor(_)
+        | InspectorControlAction::SelectBgPreset(_) => Some("Change background"),
+        InspectorControlAction::SetWallpaperMotion(_) => Some("Change background motion"),
+        InspectorControlAction::SetBgBlur(_) => Some("Adjust background blur"),
+        InspectorControlAction::SetAspectRatio(_)
+        | InspectorControlAction::SetFormatFollowCursor(_) => Some("Change aspect ratio"),
+        InspectorControlAction::SetFrameStyle(_) | InspectorControlAction::SetFrameTheme(_) => {
+            Some("Change frame")
+        }
+        InspectorControlAction::SetShadowLevel(_) => Some("Change shadow"),
+        InspectorControlAction::SetPadding(_) => Some("Adjust padding"),
+        InspectorControlAction::SetRoundness(_) => Some("Adjust roundness"),
+        InspectorControlAction::SetMotionBlur(_) => Some("Adjust motion blur"),
+        InspectorControlAction::ToggleCamPip
+        | InspectorControlAction::SetCamCorner(_)
+        | InspectorControlAction::SetCamSize(_)
+        | InspectorControlAction::ToggleCamMirror
+        | InspectorControlAction::SetCamPreset(_)
+        | InspectorControlAction::ToggleCamReactiveZoom
+        | InspectorControlAction::SetCamShadow(_)
+        | InspectorControlAction::SetCamShape(_)
+        | InspectorControlAction::SetCamRoundness(_)
+        | InspectorControlAction::SetCamAnchor(_)
+        | InspectorControlAction::SetCamBgMode(_)
+        | InspectorControlAction::SetCamBlurIntensity(_)
+        | InspectorControlAction::SetCamCustomBg(_)
+        | InspectorControlAction::SelectCamWallpaperNum(_)
+        | InspectorControlAction::SelectCamGradientPreset(_)
+        | InspectorControlAction::SelectCamSolidColor(_)
+        | InspectorControlAction::ResetCamFraming => Some("Update camera layout"),
+        InspectorControlAction::ToggleMuteRecording
+        | InspectorControlAction::SetOutputGain(_)
+        | InspectorControlAction::ToggleVoiceEnhance
+        | InspectorControlAction::GenerateVoiceover
+        | InspectorControlAction::ResetAudio => Some("Update audio"),
+        InspectorControlAction::ToggleShowCursor
+        | InspectorControlAction::ToggleCursorAutoHide
+        | InspectorControlAction::SelectCursorTheme(_)
+        | InspectorControlAction::SetCursorSize(_)
+        | InspectorControlAction::ResetCursorSize
+        | InspectorControlAction::ToggleCursorSmooth
+        | InspectorControlAction::ToggleClickBounce
+        | InspectorControlAction::ToggleClickImpact
+        | InspectorControlAction::ToggleCursor3d
+        | InspectorControlAction::SetCursorMotionBlur(_)
+        | InspectorControlAction::ResetCursorMotionBlur => Some("Update cursor"),
+        InspectorControlAction::ToggleCaptions
+        | InspectorControlAction::SelectCaptionStyle(_)
+        | InspectorControlAction::SetCaptionFont(_)
+        | InspectorControlAction::ToggleCaptionBold
+        | InspectorControlAction::SetCaptionFontSize(_)
+        | InspectorControlAction::SetCaptionColor(_)
+        | InspectorControlAction::SetCaptionPlate(_)
+        | InspectorControlAction::SetCaptionPlateOpacity(_)
+        | InspectorControlAction::SetCaptionAnchor(_, _)
+        | InspectorControlAction::SetCaptionInsetY(_)
+        | InspectorControlAction::SetCaptionInsetX(_)
+        | InspectorControlAction::SetCaptionMinWords(_)
+        | InspectorControlAction::SetCaptionMaxWords(_)
+        | InspectorControlAction::SelectCaptionDisplayLang(_)
+        | InspectorControlAction::SetCaptionLane(_) => Some("Update captions"),
+        InspectorControlAction::AddLayoutChange(_) => Some("Change layout"),
+        InspectorControlAction::SetLayoutSegmentPreset { .. } => Some("Change layout preset"),
+        InspectorControlAction::RemoveLayoutChange(_) => Some("Remove layout change"),
+        _ => None,
+    }
+}
+
+impl EditorPilotState {
+    pub fn apply_panel_action(&mut self, action: InspectorControlAction) {
+        let undo_snapshot =
+            panel_action_undo_label(&action, self.active_drag.is_some()).map(|lbl| (lbl, self.doc.clone()));
+        match action {
+            InspectorControlAction::None => {}
+            InspectorControlAction::SetBgTab(tab) => {
+                self.bg_tab = tab;
+            }
+            InspectorControlAction::UploadCustomWallpaper => {}
+            InspectorControlAction::SelectWallpaperNum(num) => {
+                let path = format!("/wallpapers/wallpaper{num}.jpg");
+                self.wallpaper_value = path.clone();
+                self.bg_tab = BgTabKind::Image;
+                remove_legacy_editor_field(&mut self.doc, "wallpaperGradient");
+                set_legacy_editor_field(
+                    &mut self.doc,
+                    "wallpaper",
+                    serde_json::Value::String(path),
+                );
+                self.dirty = true;
+                self.scene_dirty = true;
+            }
+            InspectorControlAction::SelectCustomWallpaper(path) => {
+                self.wallpaper_value = path.clone();
+                self.bg_tab = BgTabKind::Image;
+                if !self.custom_wallpapers.contains(&path) {
+                    self.custom_wallpapers.insert(0, path.clone());
+                    self.custom_wallpapers.truncate(6);
+                }
+                remove_legacy_editor_field(&mut self.doc, "wallpaperGradient");
+                set_legacy_editor_field(
+                    &mut self.doc,
+                    "wallpaper",
+                    serde_json::Value::String(path),
+                );
+                self.dirty = true;
+                self.scene_dirty = true;
+            }
+            InspectorControlAction::SelectGradientPreset(idx) => {
+                let (css, c1, c2) = GRAD_PRESETS[idx % GRAD_PRESETS.len()];
+                self.wallpaper_value = css.to_string();
+                self.bg_tab = BgTabKind::Gradient;
+                set_legacy_editor_field(
+                    &mut self.doc,
+                    "wallpaper",
+                    serde_json::Value::String(css.to_string()),
+                );
+                set_legacy_editor_field(
+                    &mut self.doc,
+                    "wallpaperGradient",
+                    serde_json::json!({
+                        "angleDeg": 135.0,
+                        "stops": [format!("#{c1:06x}"), format!("#{c2:06x}")]
+                    }),
+                );
+                self.dirty = true;
+                self.scene_dirty = true;
+            }
+            InspectorControlAction::SelectSolidColor(idx) => {
+                let (hex, _) = COLOR_PALETTE[idx % COLOR_PALETTE.len()];
+                self.wallpaper_value = hex.to_string();
+                self.bg_tab = BgTabKind::Color;
+                remove_legacy_editor_field(&mut self.doc, "wallpaperGradient");
+                set_legacy_editor_field(
+                    &mut self.doc,
+                    "wallpaper",
+                    serde_json::Value::String(hex.to_string()),
+                );
+                self.dirty = true;
+                self.scene_dirty = true;
+            }
+            InspectorControlAction::SelectBgPreset(i) => {
+                self.bg_preset_idx = i % BG_PRESETS.len();
+                apply_bg_preset_to_doc(&mut self.doc, self.bg_tab, self.bg_preset_idx);
+                if let Some(w) = self
+                    .doc
+                    .legacy_editor
+                    .as_ref()
+                    .and_then(|v| v.get("wallpaper"))
+                    .and_then(|v| v.as_str())
+                {
+                    self.wallpaper_value = w.to_string();
+                }
+                self.dirty = true;
+                self.scene_dirty = true;
+            }
+            InspectorControlAction::SetWallpaperMotion(m) => {
+                self.wallpaper_motion = m;
+                let s = match m {
+                    WallpaperMotionKind::None => "none",
+                    WallpaperMotionKind::Drift => "drift",
+                    WallpaperMotionKind::Aurora => "aurora",
+                    WallpaperMotionKind::Waves => "waves",
+                };
+                set_legacy_editor_field(&mut self.doc, "wallpaperMotion", serde_json::json!(s));
+                self.dirty = true;
+                self.scene_dirty = true;
+            }
+            InspectorControlAction::SetBgBlur(v) => {
+                self.bg_blur_pct = v.clamp(0.0, 100.0);
+                set_legacy_editor_field(
+                    &mut self.doc,
+                    "backgroundBlur",
+                    serde_json::json!((self.bg_blur_pct / 100.0) as f64),
+                );
+                self.dirty = true;
+                self.scene_dirty = true;
+            }
+            InspectorControlAction::SetAspectRatio(r) => {
+                self.aspect_ratio = r;
+                let legacy_val = if self.aspect_ratio.eq_ignore_ascii_case("auto") {
+                    "auto".to_string()
+                } else {
+                    self.aspect_ratio.clone()
+                };
+                set_legacy_editor_field(&mut self.doc, "aspectRatio", serde_json::json!(legacy_val));
+                self.dirty = true;
+                self.scene_dirty = true;
+            }
+            InspectorControlAction::SetFormatFollowCursor(follow) => {
+                self.format_follow_cursor = follow;
+                set_legacy_editor_field(
+                    &mut self.doc,
+                    "formatFollowCursor",
+                    serde_json::json!(follow),
+                );
+                self.dirty = true;
+                self.scene_dirty = true;
+            }
+            InspectorControlAction::SetFrameStyle(s) => {
+                self.frame_style = s;
+                let str_val = match s {
+                    FrameStyleKind::None => "none",
+                    FrameStyleKind::Window => "window",
+                    FrameStyleKind::Browser => "monitor",
+                    FrameStyleKind::Laptop => "laptop",
+                    FrameStyleKind::Phone => "phone",
+                };
+                set_legacy_editor_field(&mut self.doc, "frame", serde_json::json!(str_val));
+                self.dirty = true;
+                self.scene_dirty = true;
+            }
+            InspectorControlAction::SetFrameTheme(t) => {
+                self.frame_theme = t;
+                let str_val = match t {
+                    FrameThemeKind::Dark => "dark",
+                    FrameThemeKind::Light => "light",
+                };
+                set_legacy_editor_field(&mut self.doc, "frameTheme", serde_json::json!(str_val));
+                self.dirty = true;
+                self.scene_dirty = true;
+            }
+            InspectorControlAction::SetShadowLevel(s) => {
+                self.shadow_level = s;
+                let intensity = match s {
+                    ShadowLevelKind::None => 0.0,
+                    ShadowLevelKind::Light => 0.35,
+                    ShadowLevelKind::Medium => 0.65,
+                    ShadowLevelKind::Strong => 0.95,
+                };
+                set_legacy_editor_field(
+                    &mut self.doc,
+                    "shadowIntensity",
+                    serde_json::json!(intensity),
+                );
+                self.dirty = true;
+                self.scene_dirty = true;
+            }
+            InspectorControlAction::SetPadding(v) => {
+                self.padding_pct = v.clamp(0.0, 100.0);
+                set_legacy_editor_field(
+                    &mut self.doc,
+                    "padding",
+                    serde_json::json!(self.padding_pct.round() as i32),
+                );
+                self.dirty = true;
+                self.scene_dirty = true;
+            }
+            InspectorControlAction::SetRoundness(v) => {
+                self.roundness_px = v.clamp(0.0, 48.0);
+                set_legacy_editor_field(
+                    &mut self.doc,
+                    "borderRadius",
+                    serde_json::json!(self.roundness_px as f64),
+                );
+                self.dirty = true;
+                self.scene_dirty = true;
+            }
+            InspectorControlAction::SetMotionBlur(v) => {
+                self.motion_blur_pct = v.clamp(0.0, 100.0);
+                set_legacy_editor_field(
+                    &mut self.doc,
+                    "motionBlurAmount",
+                    serde_json::json!((self.motion_blur_pct / 100.0) as f64),
+                );
+                self.dirty = true;
+                self.scene_dirty = true;
+            }
+            InspectorControlAction::ToggleCamPip => {
+                self.cam_pip_enabled = !self.cam_pip_enabled;
+                self.cam_layout_preset = if self.cam_pip_enabled {
+                    CamLayoutPreset::PictureInPicture
+                } else {
+                    CamLayoutPreset::NoWebcam
+                };
+                self.sync_camera_to_doc();
+            }
+            InspectorControlAction::SetCamCorner(c) => {
+                self.cam_corner = c;
+                self.cam_anchor = match c {
+                    CamCornerKind::TopLeft => CamAnchorKind::TopLeft,
+                    CamCornerKind::TopRight => CamAnchorKind::TopRight,
+                    CamCornerKind::BottomLeft => CamAnchorKind::BottomLeft,
+                    CamCornerKind::BottomRight => CamAnchorKind::BottomRight,
+                };
+                self.sync_camera_to_doc();
+            }
+            InspectorControlAction::SetCamSize(v) => {
+                self.cam_size_pct = v.clamp(12.0, 50.0);
+                self.sync_camera_to_doc();
+            }
+            InspectorControlAction::ToggleCamMirror => {
+                self.cam_mirror = !self.cam_mirror;
+                self.sync_camera_to_doc();
+            }
+            InspectorControlAction::SetCamPreset(preset) => {
+                self.cam_layout_preset = preset;
+                self.cam_pip_enabled = preset != CamLayoutPreset::NoWebcam;
+                self.sync_camera_to_doc();
+            }
+            InspectorControlAction::ToggleCamReactiveZoom => {
+                self.cam_reactive_zoom = !self.cam_reactive_zoom;
+                self.sync_camera_to_doc();
+            }
+            InspectorControlAction::SetCamShadow(level) => {
+                self.cam_shadow_level = level;
+                self.sync_camera_to_doc();
+            }
+            InspectorControlAction::SetCamShape(shape) => {
+                if self.cam_mask_shape != shape {
+                    // Preserve user-customized roundness when switching Square <-> Rectangle (`E-10`):
+                    // only swap to the new shape's factory default if roundness was still untouched.
+                    let old_default = match self.cam_mask_shape {
+                        CamMaskShape::Square => 100.0_f32,
+                        CamMaskShape::Rectangle => 15.0_f32,
+                    };
+                    let old_v250_default = match self.cam_mask_shape {
+                        CamMaskShape::Square => 70.0_f32,
+                        CamMaskShape::Rectangle => 40.0_f32,
+                    };
+                    let was_default = (self.cam_roundness_pct - old_default).abs() < 0.5
+                        || (self.cam_roundness_pct - old_v250_default).abs() < 0.5;
+                    self.cam_mask_shape = shape;
+                    if was_default {
+                        self.cam_roundness_pct = match shape {
+                            CamMaskShape::Square => 70.0,
+                            CamMaskShape::Rectangle => 40.0,
+                        };
+                    }
+                    self.sync_camera_to_doc();
+                }
+            }
+            InspectorControlAction::SetCamRoundness(v) => {
+                self.cam_roundness_pct = v.clamp(0.0, 100.0);
+                self.sync_camera_to_doc();
+            }
+            InspectorControlAction::SetCamAnchor(anchor) => {
+                self.cam_anchor = anchor;
+                self.cam_corner = match anchor {
+                    CamAnchorKind::TopLeft | CamAnchorKind::Top | CamAnchorKind::Left => CamCornerKind::TopLeft,
+                    CamAnchorKind::TopRight | CamAnchorKind::Right => CamCornerKind::TopRight,
+                    CamAnchorKind::BottomLeft | CamAnchorKind::Bottom => CamCornerKind::BottomLeft,
+                    CamAnchorKind::BottomRight => CamCornerKind::BottomRight,
+                };
+                self.sync_camera_to_doc();
+            }
+            InspectorControlAction::SetCamBgMode(mode) => {
+                self.cam_bg_mode = mode;
+                self.onnx_ready = crate::settings_store::onnx_segmentation_ready();
+                self.sync_camera_to_doc();
+            }
+            InspectorControlAction::SetCamBlurIntensity(v) => {
+                self.cam_blur_intensity_pct = v.clamp(0.0, 100.0);
+                self.sync_camera_to_doc();
+            }
+            InspectorControlAction::SetCamCustomBg(val) => {
+                self.cam_custom_bg = val;
+                self.cam_bg_mode = CamBackgroundMode::Custom;
+                self.sync_camera_to_doc();
+            }
+            InspectorControlAction::SetCamBgTab(tab) => {
+                self.cam_bg_tab = tab;
+            }
+            InspectorControlAction::SelectCamWallpaperNum(num) => {
+                self.cam_custom_bg = format!("/wallpapers/wallpaper{num}.jpg");
+                self.cam_bg_tab = BgTabKind::Image;
+                self.cam_bg_mode = CamBackgroundMode::Custom;
+                self.sync_camera_to_doc();
+            }
+            InspectorControlAction::SelectCamGradientPreset(idx) => {
+                let (css, _, _) = GRAD_PRESETS[idx % GRAD_PRESETS.len()];
+                self.cam_custom_bg = css.to_string();
+                self.cam_bg_tab = BgTabKind::Gradient;
+                self.cam_bg_mode = CamBackgroundMode::Custom;
+                self.sync_camera_to_doc();
+            }
+            InspectorControlAction::SelectCamSolidColor(idx) => {
+                let (hex, _) = COLOR_PALETTE[idx % COLOR_PALETTE.len()];
+                self.cam_custom_bg = hex.to_string();
+                self.cam_bg_tab = BgTabKind::Color;
+                self.cam_bg_mode = CamBackgroundMode::Custom;
+                self.sync_camera_to_doc();
+            }
+            InspectorControlAction::OpenColorPicker(_) => {
+                // Handled in `win_shell.rs` with exact control `anchor_rect`.
+            }
+            InspectorControlAction::ResetCamFraming => {
+                self.cam_crop_size = 1.0;
+                self.cam_crop_pan_x = 0.5;
+                self.cam_crop_pan_y = 0.5;
+                self.sync_camera_to_doc();
+            }
+            InspectorControlAction::ToggleMuteRecording => {
+                self.mute_recording = !self.mute_recording;
+                set_legacy_editor_field(
+                    &mut self.doc,
+                    "recordingMuted",
+                    serde_json::json!(self.mute_recording),
+                );
+                self.dirty = true;
+                self.scene_dirty = true;
+            }
+            InspectorControlAction::SetOutputGain(v) => {
+                self.output_gain_pct = v.clamp(0.0, 200.0);
+                let db = ((self.output_gain_pct - 100.0) / 100.0) * 12.0;
+                set_legacy_editor_field(&mut self.doc, "audioGainDb", serde_json::json!(db));
+                self.dirty = true;
+                self.scene_dirty = true;
+            }
+            InspectorControlAction::ToggleVoiceEnhance => {
+                self.voice_enhance_enabled = !self.voice_enhance_enabled;
+                set_legacy_editor_field(
+                    &mut self.doc,
+                    "voiceEnhance",
+                    serde_json::json!(self.voice_enhance_enabled),
+                );
+                self.dirty = true;
+                self.scene_dirty = true;
+            }
+            InspectorControlAction::SelectTtsProvider(idx) => {
+                let cand = idx % crate::settings_store::TTS_PROVIDER_SPECS.len();
+                let next = if crate::settings_store::is_tts_provider_enabled(
+                    crate::settings_store::TTS_PROVIDER_SPECS[cand].0,
+                ) {
+                    cand
+                } else {
+                    crate::settings_store::default_tts_provider_index()
+                };
+                self.tts_provider_idx = next;
+                let (id, _, default_voice, _) = crate::settings_store::TTS_PROVIDER_SPECS[next];
+                let picked_voice = if id == "elevenlabs" {
+                    self.elevenlabs_voices
+                        .first()
+                        .filter(|v| v.badge.is_some())
+                        .map(|v| v.voice_id.clone())
+                        .unwrap_or_else(|| default_voice.to_string())
+                } else {
+                    default_voice.to_string()
+                };
+                self.tts_voice = picked_voice.clone();
+                self.transcript_insert_provider = id.to_owned();
+                self.transcript_insert_voice = if id == "elevenlabs" || id == "fal" {
+                    crate::settings_store::AUTO_CLONE_VOICE_ID.to_owned()
+                } else {
+                    picked_voice
+                };
+                set_legacy_editor_field(&mut self.doc, "ttsProvider", serde_json::json!(id));
+            }
+            InspectorControlAction::GenerateVoiceover => {
+                // Solely handled by async real TTS synthesis in `win_shell.rs` (`D-8`).
+            }
+            InspectorControlAction::ResetAudio => {
+                self.output_gain_pct = 100.0;
+                self.mute_recording = false;
+                self.voice_enhance_enabled = false;
+                set_legacy_editor_field(&mut self.doc, "recordingMuted", serde_json::json!(false));
+                set_legacy_editor_field(&mut self.doc, "audioGainDb", serde_json::json!(0.0));
+                set_legacy_editor_field(&mut self.doc, "voiceEnhance", serde_json::json!(false));
+                self.dirty = true;
+                self.scene_dirty = true;
+                self.status_banner = Some("Audio reset to 0.0 dB".into());
+            }
+            InspectorControlAction::ToggleShowCursor => {
+                self.cursor_visible = !self.cursor_visible;
+                set_legacy_editor_field(&mut self.doc, "cursorShow", serde_json::json!(self.cursor_visible));
+                self.dirty = true;
+                self.scene_dirty = true;
+            }
+            InspectorControlAction::ToggleCursorAutoHide => {
+                self.cursor_auto_hide = !self.cursor_auto_hide;
+                set_legacy_editor_field(
+                    &mut self.doc,
+                    "cursorAutoHide",
+                    serde_json::json!(self.cursor_auto_hide),
+                );
+                self.dirty = true;
+                self.scene_dirty = true;
+            }
+            InspectorControlAction::SelectCursorTheme(theme_id) => {
+                self.cursor_theme = theme_id.to_string();
+                set_legacy_editor_field(&mut self.doc, "cursorTheme", serde_json::json!(theme_id));
+                self.dirty = true;
+                self.scene_dirty = true;
+            }
+            InspectorControlAction::SetCursorSize(v) => {
+                self.cursor_size_pct = v.clamp(75.0, 300.0);
+                set_legacy_editor_field(
+                    &mut self.doc,
+                    "cursorSize",
+                    serde_json::json!((self.cursor_size_pct / 50.0) as f64),
+                );
+                self.dirty = true;
+                self.scene_dirty = true;
+            }
+            InspectorControlAction::ResetCursorSize => {
+                self.cursor_size_pct = 180.0;
+                set_legacy_editor_field(&mut self.doc, "cursorSize", serde_json::json!(3.6));
+                self.dirty = true;
+                self.scene_dirty = true;
+            }
+            InspectorControlAction::ToggleCursorSmooth => {
+                self.cursor_smoothing = !self.cursor_smoothing;
+                set_legacy_editor_field(
+                    &mut self.doc,
+                    "cursorSmoothing",
+                    serde_json::json!(if self.cursor_smoothing { 0.3 } else { 0.0 }),
+                );
+                self.dirty = true;
+                self.scene_dirty = true;
+            }
+            InspectorControlAction::ToggleClickBounce => {
+                self.cursor_click_bounce = !self.cursor_click_bounce;
+                set_legacy_editor_field(
+                    &mut self.doc,
+                    "cursorClickBounce",
+                    serde_json::json!(if self.cursor_click_bounce { 1.0 } else { 0.0 }),
+                );
+                self.dirty = true;
+                self.scene_dirty = true;
+            }
+            InspectorControlAction::ToggleClickImpact => {
+                self.click_impact = !self.click_impact;
+                set_legacy_editor_field(
+                    &mut self.doc,
+                    "cursorClickImpact",
+                    serde_json::json!(self.click_impact),
+                );
+                self.dirty = true;
+                self.scene_dirty = true;
+            }
+            InspectorControlAction::ToggleCursor3d => {
+                self.cursor_3d = !self.cursor_3d;
+                set_legacy_editor_field(
+                    &mut self.doc,
+                    "cursorModel3d",
+                    serde_json::json!(self.cursor_3d),
+                );
+                self.dirty = true;
+                self.scene_dirty = true;
+            }
+            InspectorControlAction::SetCursorMotionBlur(v) => {
+                self.cursor_motion_blur_pct = v.clamp(0.0, 100.0);
+                set_legacy_editor_field(
+                    &mut self.doc,
+                    "cursorMotionBlur",
+                    serde_json::json!((self.cursor_motion_blur_pct / 100.0) as f64),
+                );
+                self.dirty = true;
+                self.scene_dirty = true;
+            }
+            InspectorControlAction::ResetCursorMotionBlur => {
+                self.cursor_motion_blur_pct = 30.0;
+                set_legacy_editor_field(&mut self.doc, "cursorMotionBlur", serde_json::json!(0.30));
+                self.dirty = true;
+                self.scene_dirty = true;
+            }
+            InspectorControlAction::SetTranscriptSubtab(tab) => {
+                self.transcript_subtab = tab;
+                self.inspector_scroll_y = 0.0;
+            }
+            InspectorControlAction::ToggleCaptions => {
+                self.caption_settings.enabled = !self.caption_settings.enabled;
+                self.sync_caption_settings_to_doc();
+            }
+            InspectorControlAction::SelectCaptionStyle(idx) => {
+                self.caption_style_idx = idx % CAPTION_STYLES.len();
+                let name = openscreen_core::captions::CAPTION_STYLE_NAMES[self.caption_style_idx];
+                openscreen_core::captions::apply_named_caption_style(&mut self.caption_settings, name);
+                self.sync_caption_settings_to_doc();
+            }
+            InspectorControlAction::SetCaptionFont(font) => {
+                self.caption_settings.font_family = font.to_string();
+                self.sync_caption_settings_to_doc();
+            }
+            InspectorControlAction::ToggleCaptionBold => {
+                self.caption_settings.font_weight = if self.caption_settings.font_weight == "bold" {
+                    "normal".into()
+                } else {
+                    "bold".into()
+                };
+                self.sync_caption_settings_to_doc();
+            }
+            InspectorControlAction::SetCaptionFontSize(sz) => {
+                self.caption_settings.font_size = sz;
+                self.sync_caption_settings_to_doc();
+            }
+            InspectorControlAction::SetCaptionColor(hex) => {
+                self.caption_settings.color = hex.to_string();
+                self.sync_caption_settings_to_doc();
+            }
+            InspectorControlAction::SetCaptionPlate(plate) => {
+                match plate {
+                    "none" => self.caption_settings.background_enabled = false,
+                    "light" => {
+                        self.caption_settings.background_enabled = true;
+                        self.caption_settings.background_color = "#ffffff".into();
+                        if self.caption_settings.color.eq_ignore_ascii_case("#ffffff") {
+                            self.caption_settings.color = "#111111".into();
+                        }
+                    }
+                    _ => {
+                        self.caption_settings.background_enabled = true;
+                        self.caption_settings.background_color = "#000000".into();
+                        if self.caption_settings.color.eq_ignore_ascii_case("#111111") {
+                            self.caption_settings.color = "#ffffff".into();
+                        }
+                    }
+                }
+                self.sync_caption_settings_to_doc();
+            }
+            InspectorControlAction::SetCaptionPlateOpacity(op) => {
+                self.caption_settings.background_opacity = op;
+                self.sync_caption_settings_to_doc();
+            }
+            InspectorControlAction::SetCaptionAnchor(v, h) => {
+                self.caption_settings.anchor_v = v.to_string();
+                self.caption_settings.anchor_h = h.to_string();
+                self.sync_caption_settings_to_doc();
+            }
+            InspectorControlAction::SetCaptionInsetY(v) => {
+                self.caption_settings.inset_y = v;
+                self.sync_caption_settings_to_doc();
+            }
+            InspectorControlAction::SetCaptionInsetX(v) => {
+                self.caption_settings.inset_x = v;
+                self.sync_caption_settings_to_doc();
+            }
+            InspectorControlAction::SetCaptionMinWords(n) => {
+                self.caption_settings.min_words_per_line =
+                    n.min(self.caption_settings.max_words_per_line.max(1));
+                self.sync_caption_settings_to_doc();
+            }
+            InspectorControlAction::SetCaptionMaxWords(n) => {
+                self.caption_settings.max_words_per_line =
+                    n.max(self.caption_settings.min_words_per_line);
+                self.sync_caption_settings_to_doc();
+            }
+            InspectorControlAction::SelectCaptionDisplayLang(lang) => {
+                self.caption_settings.language = lang;
+                self.sync_caption_settings_to_doc();
+            }
+            InspectorControlAction::SelectCaptionTargetLang(code) => {
+                self.caption_target_lang = code;
+            }
+            InspectorControlAction::DeleteCaptionTranslation => {
+                if let Some(code) = self.caption_settings.language.clone() {
+                    let prev = self.doc.clone();
+                    openscreen_core::captions::delete_caption_translation(&mut self.doc, &code);
+                    self.history.push_snapshot("Delete caption translation", prev);
+                    self.caption_settings.language = None;
+                    self.sync_caption_settings_to_doc();
+                    self.status_banner = Some(format!("Deleted translation `{code}`"));
+                }
+            }
+            InspectorControlAction::SetCaptionLane(lane) => {
+                self.caption_settings.caption_lane = lane.to_string();
+                self.sync_caption_settings_to_doc();
+                self.inspector_scroll_y = 0.0;
+            }
+            InspectorControlAction::TranslateCaptions => {
+                // Async LLM translation handled cleanly in win_shell::handle_ui_hit.
+                self.status_banner = Some(format!("Translating captions -> {}...", self.caption_target_lang));
+            }
+            InspectorControlAction::ToggleCaptionsCustomize => {
+                self.captions_customize_open = !self.captions_customize_open;
+            }
+            InspectorControlAction::SeekTranscriptWord(sec) => {
+                let max_t = raw_timeline_duration_sec(&self.doc).max(1.0);
+                self.timeline_sec = sec.clamp(0.0, max_t);
+            }
+            InspectorControlAction::SelectTranscriptWord(word_id, sec) => {
+                let max_t = raw_timeline_duration_sec(&self.doc).max(1.0);
+                self.timeline_sec = sec.clamp(0.0, max_t);
+                let lane = self.caption_settings.caption_lane.clone();
+                let words = crate::transcript_ops::build_transcript_words(&self.doc, &lane);
+                if let Some(w) = words.iter().find(|item| item.word_id == word_id) {
+                    self.transcript_word_edit_draft = w.text.clone();
+                }
+                self.selected_transcript_word_id = Some(word_id.clone());
+                self.transcript_selection_anchor_id = Some(word_id.clone());
+                self.transcript_prose_selected_ids = vec![word_id];
+            }
+            InspectorControlAction::CutSelectedTranscriptWords { backward } => {
+                let target_ids: Vec<String> = if !self.transcript_prose_selected_ids.is_empty() {
+                    self.transcript_prose_selected_ids.clone()
+                } else {
+                    self.selected_transcript_word_id.clone().into_iter().collect()
+                };
+                if !target_ids.is_empty() {
+                    let lane = self.caption_settings.caption_lane.clone();
+                    let words = crate::transcript_ops::build_transcript_words(&self.doc, &lane);
+                    let sel_indices: Vec<usize> = words
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, w)| target_ids.iter().any(|id| id == &w.word_id))
+                        .map(|(i, _)| i)
+                        .collect();
+                    let prev = self.doc.clone();
+                    let changed = crate::transcript_ops::cut_kept_words_with_breathe(
+                        &mut self.doc,
+                        &words,
+                        &target_ids,
+                    );
+                    if changed {
+                        self.history.push_snapshot("Cut transcript words", prev);
+                        self.dirty = true;
+                        self.scene_dirty = true;
+                    }
+                    // Advance caret to previous (Backspace) or next (Delete) remaining kept word!
+                    let updated = crate::transcript_ops::build_transcript_words(&self.doc, &lane);
+                    let next_word = if let (Some(&first_i), Some(&last_i)) =
+                        (sel_indices.first(), sel_indices.last())
+                    {
+                        if backward {
+                            (0..first_i)
+                                .rev()
+                                .find_map(|idx| updated.get(idx).filter(|w| !w.trimmed))
+                                .or_else(|| {
+                                    ((last_i + 1)..updated.len())
+                                        .find_map(|idx| updated.get(idx).filter(|w| !w.trimmed))
+                                })
+                        } else {
+                            ((last_i + 1)..updated.len())
+                                .find_map(|idx| updated.get(idx).filter(|w| !w.trimmed))
+                                .or_else(|| {
+                                    (0..first_i)
+                                        .rev()
+                                        .find_map(|idx| updated.get(idx).filter(|w| !w.trimmed))
+                                })
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(nw) = next_word {
+                        self.selected_transcript_word_id = Some(nw.word_id.clone());
+                        self.transcript_selection_anchor_id = Some(nw.word_id.clone());
+                        self.transcript_prose_selected_ids = vec![nw.word_id.clone()];
+                        self.transcript_word_edit_draft = nw.text.clone();
+                    } else {
+                        self.selected_transcript_word_id = None;
+                        self.transcript_selection_anchor_id = None;
+                        self.transcript_prose_selected_ids.clear();
+                    }
+                }
+            }
+            InspectorControlAction::ToggleTrimSelectedWord => {
+                let target_ids: Vec<String> = if !self.transcript_prose_selected_ids.is_empty() {
+                    self.transcript_prose_selected_ids.clone()
+                } else {
+                    self.selected_transcript_word_id.clone().into_iter().collect()
+                };
+                if !target_ids.is_empty() {
+                    let lane = self.caption_settings.caption_lane.clone();
+                    let words = crate::transcript_ops::build_transcript_words(&self.doc, &lane);
+                    let matched: Vec<_> = words
+                        .into_iter()
+                        .filter(|w| target_ids.iter().any(|id| id == &w.word_id))
+                        .collect();
+                    if !matched.is_empty() {
+                        let prev = self.doc.clone();
+                        let changed = if matched.len() == 1 {
+                            crate::transcript_ops::toggle_trim_for_word(&mut self.doc, &matched[0])
+                        } else {
+                            crate::transcript_ops::trim_word_span(&mut self.doc, &matched)
+                        };
+                        if changed {
+                            self.history.push_snapshot("Toggle transcript trim", prev);
+                            self.dirty = true;
+                            self.scene_dirty = true;
+                        }
+                    }
+                }
+            }
+            InspectorControlAction::TrimSelectedProseWords => {
+                self.apply_panel_action(InspectorControlAction::ToggleTrimSelectedWord);
+            }
+            InspectorControlAction::ToggleTrimSilence(s0, s1) => {
+                if s1 > s0 + 0.05 {
+                    let asset_id = self
+                        .active_clip_for_edit()
+                        .map(|c| c.asset_id.clone())
+                        .unwrap_or_else(|| "asset_screen_1".into());
+                    let prev = self.doc.clone();
+                    if crate::transcript_ops::toggle_trim_span(&mut self.doc, &asset_id, s0, s1, "Silence cut") {
+                        self.history.push_snapshot("Toggle silence trim", prev);
+                        self.dirty = true;
+                        self.scene_dirty = true;
+                    }
+                }
+            }
+            InspectorControlAction::RestoreTrimmedWord(word_id) => {
+                let lane = self.caption_settings.caption_lane.clone();
+                let words = crate::transcript_ops::build_transcript_words(&self.doc, &lane);
+                if let Some(item) = words.into_iter().find(|w| w.word_id == word_id && w.trimmed) {
+                    let prev = self.doc.clone();
+                    if crate::transcript_ops::toggle_trim_for_word(&mut self.doc, &item) {
+                        self.history.push_snapshot("Restore trimmed word", prev);
+                        self.dirty = true;
+                        self.scene_dirty = true;
+                    }
+                }
+            }
+            InspectorControlAction::RevertEditedWord(word_id) => {
+                let lane = self.caption_settings.caption_lane.clone();
+                let words = crate::transcript_ops::build_transcript_words(&self.doc, &lane);
+                if let Some(item) = words.into_iter().find(|w| w.word_id == word_id) {
+                    let prev = self.doc.clone();
+                    if crate::transcript_ops::revert_word_text(&mut self.doc, &item.asset_id, &word_id) {
+                        self.history.push_snapshot("Revert edited word", prev);
+                        self.dirty = true;
+                        self.scene_dirty = true;
+                    }
+                }
+            }
+            InspectorControlAction::StartEditSelectedWord => {
+                if let Some(wid) = self.selected_transcript_word_id.clone() {
+                    let lane = self.caption_settings.caption_lane.clone();
+                    let words = crate::transcript_ops::build_transcript_words(&self.doc, &lane);
+                    if let Some(item) = words.into_iter().find(|w| w.word_id == wid) {
+                        self.transcript_word_edit_draft = item.text;
+                        self.focused_input = Some(InputFocusTarget::TranscriptWordEdit);
+                    }
+                }
+            }
+            InspectorControlAction::CommitEditSelectedWord => {
+                if let Some(wid) = self.selected_transcript_word_id.clone() {
+                    let lane = self.caption_settings.caption_lane.clone();
+                    let words = crate::transcript_ops::build_transcript_words(&self.doc, &lane);
+                    if let Some(item) = words.into_iter().find(|w| w.word_id == wid) {
+                        let prev = self.doc.clone();
+                        if crate::transcript_ops::set_word_text(
+                            &mut self.doc,
+                            &item.asset_id,
+                            &wid,
+                            &self.transcript_word_edit_draft,
+                        ) {
+                            self.history.push_snapshot("Edit transcript word", prev);
+                            self.dirty = true;
+                            self.scene_dirty = true;
+                            self.status_banner = Some("Word updated".into());
+                        }
+                    }
+                }
+                if self.focused_input == Some(InputFocusTarget::TranscriptWordEdit) {
+                    self.focused_input = None;
+                }
+            }
+            InspectorControlAction::OpenTranscriptInsertCard => {
+                self.begin_inline_transcript_insert(None);
+            }
+            InspectorControlAction::CloseTranscriptInsertCard => {
+                self.transcript_insert_open = false;
+                self.transcript_insert_text.clear();
+                self.inline_caret_char = 0;
+                self.inline_sel_anchor_char = None;
+                self.transcript_insert_error = None;
+                self.transcript_insert_notice = None;
+                if !self.transcript_insert_busy {
+                    self.transcript_insert_status.clear();
+                }
+                self.inserted_clip_status.clear();
+                if self.focused_input == Some(InputFocusTarget::TranscriptInsertText) {
+                    self.focused_input = None;
+                }
+            }
+            InspectorControlAction::SetTranscriptInsertSide(after) => {
+                self.transcript_insert_side_after = after;
+                if let Some(wid) = self.transcript_insert_anchor_word_id.clone() {
+                    let lane = self.caption_settings.caption_lane.clone();
+                    let words = crate::transcript_ops::build_transcript_words(&self.doc, &lane);
+                    if let Some(w) = words.iter().find(|item| item.word_id == wid) {
+                        let at_sec = if after {
+                            w.timeline_end_sec
+                        } else {
+                            w.timeline_start_sec
+                        };
+                        self.transcript_insert_anchor_label =
+                            format!("\"{}\" ({})", w.text, format_timecode(at_sec));
+                    }
+                }
+            }
+            InspectorControlAction::SetTranscriptInsertSubtitleOnly(sub_only) => {
+                self.transcript_insert_subtitle_only = sub_only;
+            }
+            InspectorControlAction::CycleTranscriptInsertProvider => {
+                let enabled = crate::settings_store::enabled_tts_provider_specs();
+                if !enabled.is_empty() {
+                    let idx = enabled
+                        .iter()
+                        .position(|(_, id, _, _, _)| *id == self.transcript_insert_provider.as_str())
+                        .unwrap_or(0);
+                    let (_, next, _, _, _) = enabled[(idx + 1) % enabled.len()];
+                    self.transcript_insert_provider = next.to_owned();
+                    self.transcript_insert_voice = self
+                        .insert_card_voices_for_provider(next)
+                        .first()
+                        .map(|v| v.voice_id.clone())
+                        .unwrap_or_else(|| {
+                            crate::settings_store::default_voice_for_tts_provider(next).to_owned()
+                        });
+                }
+            }
+            InspectorControlAction::CycleTranscriptInsertVoice => {
+                let voices = self.insert_card_voices_for_provider(&self.transcript_insert_provider);
+                if !voices.is_empty() {
+                    let idx = voices
+                        .iter()
+                        .position(|v| v.voice_id == self.transcript_insert_voice)
+                        .unwrap_or(0);
+                    self.transcript_insert_voice =
+                        voices[(idx + 1) % voices.len()].voice_id.clone();
+                }
+            }
+            InspectorControlAction::SelectTranscriptInsertProvider(pid) => {
+                if crate::settings_store::is_tts_provider_enabled(&pid) {
+                    self.transcript_insert_provider = pid.clone();
+                    self.transcript_insert_voice = self
+                        .insert_card_voices_for_provider(&pid)
+                        .first()
+                        .map(|v| v.voice_id.clone())
+                        .unwrap_or_else(|| {
+                            crate::settings_store::default_voice_for_tts_provider(&pid).to_owned()
+                        });
+                }
+            }
+            InspectorControlAction::SelectTranscriptInsertVoice(vid) => {
+                if !vid.trim().is_empty() {
+                    self.transcript_insert_voice = vid;
+                }
+            }
+            InspectorControlAction::ToggleTranscriptInsertAnimatePip => {
+                self.transcript_insert_animate_pip = !self.transcript_insert_animate_pip;
+            }
+            InspectorControlAction::SelectSettingsTtsVoice(vid) => {
+                if !vid.trim().is_empty() {
+                    self.tts_voice = vid.clone();
+                    self.transcript_insert_voice = vid;
+                }
+            }
+            InspectorControlAction::SelectElevenLabsModel(mid) => {
+                if !mid.trim().is_empty() {
+                    self.elevenlabs_model_id = mid;
+                }
+            }
+            InspectorControlAction::SelectFalVoiceModel(mid) => {
+                if !mid.trim().is_empty() {
+                    self.fal_voice_model = mid;
+                }
+            }
+            InspectorControlAction::SelectFalVideoModel(mid) => {
+                if !mid.trim().is_empty() {
+                    self.fal_video_model = mid;
+                }
+            }
+            InspectorControlAction::SelectFalVideoResolution(res) => {
+                self.fal_video_resolution =
+                    crate::settings_store::fal_normalize_video_resolution(&res).to_owned();
+            }
+            InspectorControlAction::SelectFalLipsyncMode(mode) => {
+                self.fal_lipsync_mode =
+                    crate::settings_store::fal_normalize_lipsync_mode(&mode).to_owned();
+            }
+            InspectorControlAction::SelectAvatarModel(mid) => {
+                self.avatar_profile.avatar_model =
+                    crate::settings_store::fal_normalize_avatar_model(&mid).to_owned();
+            }
+            InspectorControlAction::SelectAvatarResolution(res) => {
+                self.avatar_profile.avatar_resolution =
+                    crate::settings_store::fal_normalize_video_resolution(&res).to_owned();
+            }
+            InspectorControlAction::AvatarStartGuidedCapture
+            | InspectorControlAction::AvatarStopGuidedCapture
+            | InspectorControlAction::AvatarCancelGuidedCapture
+            | InspectorControlAction::AvatarImportPortrait
+            | InspectorControlAction::AvatarImportVoice
+            | InspectorControlAction::AvatarClearProfile
+            | InspectorControlAction::GenerateLayoutAvatarFromAudio
+            | InspectorControlAction::GenerateLayoutAvatarFromScript
+            | InspectorControlAction::AvatarStudioGenerate
+            | InspectorControlAction::CancelLayoutAvatarGen => {
+                // Live 15s capture, native file dialogs, async fal.ai generation, and disk
+                // persistence are handled in `win_shell.rs`.
+            }
+            InspectorControlAction::OpenAvatarScriptStudio => {
+                self.open_avatar_script_studio();
+            }
+            InspectorControlAction::AvatarStudioTogglePlay => {
+                self.avatar_studio_playing = !self.avatar_studio_playing;
+            }
+            InspectorControlAction::AvatarStudioAddCueAtPlayhead => {
+                let t = self.avatar_studio_playhead_sec;
+                self.avatar_studio_add_cue(t);
+            }
+            InspectorControlAction::AvatarStudioSelectCue(idx) => {
+                if idx < self.avatar_studio_cues.len() {
+                    self.avatar_studio_selected_idx = Some(idx);
+                    self.avatar_studio_playhead_sec = self.avatar_studio_cues[idx].start_sec;
+                    self.focus_text_input(InputFocusTarget::AvatarStudioCueText, None, false);
+                }
+            }
+            InspectorControlAction::AvatarStudioDeleteSelectedCue => {
+                if let Some(sel) = self.avatar_studio_selected_idx {
+                    if sel < self.avatar_studio_cues.len() {
+                        self.avatar_studio_cues.remove(sel);
+                        if self.avatar_studio_cues.is_empty() {
+                            self.avatar_studio_selected_idx = None;
+                            if self.focused_input == Some(InputFocusTarget::AvatarStudioCueText) {
+                                self.focused_input = None;
+                            }
+                        } else {
+                            let next = sel.min(self.avatar_studio_cues.len() - 1);
+                            self.avatar_studio_selected_idx = Some(next);
+                            self.focus_text_input(
+                                InputFocusTarget::AvatarStudioCueText,
+                                None,
+                                false,
+                            );
+                        }
+                    }
+                }
+            }
+            InspectorControlAction::AvatarStudioNudgeSelectedStart(delta) => {
+                if let Some(sel) = self.avatar_studio_selected_idx {
+                    if let Some(c) = self.avatar_studio_cues.get(sel) {
+                        let next_t = (c.start_sec + delta).max(0.0);
+                        if let Some(new_i) = self.avatar_studio_move_cue(sel, next_t) {
+                            self.avatar_studio_playhead_sec =
+                                self.avatar_studio_cues[new_i].start_sec;
+                        }
+                    }
+                }
+            }
+            InspectorControlAction::AvatarStudioSnapSelectedToPlayhead => {
+                if let Some(sel) = self.avatar_studio_selected_idx {
+                    let t = self.avatar_studio_playhead_sec;
+                    let _ = self.avatar_studio_move_cue(sel, t);
+                }
+            }
+            InspectorControlAction::OpenAvatarStudioSettings => {
+                self.dialog = ActiveDialog::Settings;
+                self.settings_tab = SettingsTab::Avatars;
+                self.dialog_scroll_y = 0.0;
+                self.open_dropdown = None;
+                self.focused_input = None;
+            }
+            InspectorControlAction::SelectLayoutAvatarMode(mode) => {
+                self.layout_avatar_mode = mode.min(1);
+                self.layout_avatar_error.clear();
+                if self.focused_input == Some(InputFocusTarget::LayoutAvatarScript) {
+                    self.focused_input = None;
+                }
+            }
+            InspectorControlAction::SwitchClipCameraSource(target) => {
+                if let Some(idx) = self.active_camera_asset_index() {
+                    let can_switch = self
+                        .doc
+                        .assets
+                        .get(idx)
+                        .and_then(|a| a.camera_track.as_ref())
+                        .is_some_and(|ct| {
+                            ct.active_source != target
+                                && match target {
+                                    openscreen_core::document::CameraTrackSource::Recorded => {
+                                        ct.recorded_path().is_some()
+                                    }
+                                    openscreen_core::document::CameraTrackSource::Avatar => {
+                                        ct.avatar_path().is_some()
+                                    }
+                                }
+                        });
+                    if can_switch {
+                        let prev = self.doc.clone();
+                        let has_audio_override =
+                            crate::transcript_ops::switch_asset_camera_source(
+                                &mut self.doc,
+                                idx,
+                                target,
+                            );
+                        if let Some(had_av_audio) = has_audio_override {
+                            let is_fr = self.locale.to_ascii_lowercase().starts_with("fr");
+                            let undo_lbl = match target {
+                                openscreen_core::document::CameraTrackSource::Avatar => {
+                                    "Switch camera source to AI Avatar"
+                                }
+                                openscreen_core::document::CameraTrackSource::Recorded => {
+                                    "Switch camera source to Recorded webcam"
+                                }
+                            };
+                            self.history.push_snapshot(undo_lbl, prev);
+                            self.sync_cached_fields_from_doc();
+                            self.dirty = true;
+                            self.scene_dirty = true;
+                            self.layout_avatar_error.clear();
+                            self.status_banner = Some(match (target, had_av_audio, is_fr) {
+                                (
+                                    openscreen_core::document::CameraTrackSource::Avatar,
+                                    true,
+                                    true,
+                                ) => "Source caméra : Avatar IA (vidéo + voix)".into(),
+                                (
+                                    openscreen_core::document::CameraTrackSource::Avatar,
+                                    true,
+                                    false,
+                                ) => "Camera source: AI Avatar (video + voice)".into(),
+                                (
+                                    openscreen_core::document::CameraTrackSource::Avatar,
+                                    false,
+                                    true,
+                                ) => "Source caméra : Avatar IA".into(),
+                                (
+                                    openscreen_core::document::CameraTrackSource::Avatar,
+                                    false,
+                                    false,
+                                ) => "Camera source: AI Avatar".into(),
+                                (
+                                    openscreen_core::document::CameraTrackSource::Recorded,
+                                    true,
+                                    true,
+                                ) => "Source caméra : Caméra filmée (micro d'origine restauré)"
+                                    .into(),
+                                (
+                                    openscreen_core::document::CameraTrackSource::Recorded,
+                                    true,
+                                    false,
+                                ) => "Camera source: Recorded cam (original mic restored)".into(),
+                                (
+                                    openscreen_core::document::CameraTrackSource::Recorded,
+                                    false,
+                                    true,
+                                ) => "Source caméra : Caméra filmée".into(),
+                                (
+                                    openscreen_core::document::CameraTrackSource::Recorded,
+                                    false,
+                                    false,
+                                ) => "Camera source: Recorded cam".into(),
+                            });
+                        }
+                    }
+                }
+            }
+            InspectorControlAction::RefreshElevenLabsVoices
+            | InspectorControlAction::CloneVoiceFromRecording
+            | InspectorControlAction::ResetProjectVoiceClone
+            | InspectorControlAction::SubmitTranscriptInsert
+            | InspectorControlAction::CancelTranscriptInsert
+            | InspectorControlAction::RegenerateInsertedSpeechClip(_) => {
+                // Async off-thread voice fetch/cloning/synthesis/ffmpeg/continuity handled in `win_shell.rs`.
+            }
+            InspectorControlAction::SelectInsertedSpeechClip(clip_id) => {
+                self.select_inserted_speech_clip(&clip_id);
+            }
+            InspectorControlAction::CloseInsertedSpeechInspector => {
+                if self.selected_id == self.selected_inserted_clip_id {
+                    self.selected_id = None;
+                }
+                self.selected_inserted_clip_id = None;
+                self.inline_caret_char = 0;
+                self.inline_sel_anchor_char = None;
+                if self.focused_input == Some(InputFocusTarget::InsertedClipEditText) {
+                    self.focused_input = None;
+                }
+            }
+            InspectorControlAction::CycleInsertedClipProvider => {
+                let enabled = crate::settings_store::enabled_tts_provider_specs();
+                if !enabled.is_empty() {
+                    let idx = enabled
+                        .iter()
+                        .position(|(_, id, _, _, _)| *id == self.inserted_clip_edit_provider.as_str())
+                        .unwrap_or(0);
+                    let (_, next, _, _, _) = enabled[(idx + 1) % enabled.len()];
+                    self.inserted_clip_edit_provider = next.to_owned();
+                    self.inserted_clip_edit_voice = self
+                        .voices_for_provider(next)
+                        .first()
+                        .map(|v| v.voice_id.clone())
+                        .unwrap_or_else(|| {
+                            crate::settings_store::default_voice_for_tts_provider(next).to_owned()
+                        });
+                }
+            }
+            InspectorControlAction::CycleInsertedClipVoice => {
+                let voices = self.voices_for_provider(&self.inserted_clip_edit_provider);
+                if !voices.is_empty() {
+                    let idx = voices
+                        .iter()
+                        .position(|v| v.voice_id == self.inserted_clip_edit_voice)
+                        .unwrap_or(0);
+                    self.inserted_clip_edit_voice =
+                        voices[(idx + 1) % voices.len()].voice_id.clone();
+                }
+            }
+            InspectorControlAction::SelectInsertedClipProvider(pid) => {
+                if crate::settings_store::is_tts_provider_enabled(&pid) {
+                    self.inserted_clip_edit_provider = pid.clone();
+                    self.inserted_clip_edit_voice = self
+                        .voices_for_provider(&pid)
+                        .first()
+                        .map(|v| v.voice_id.clone())
+                        .unwrap_or_else(|| {
+                            crate::settings_store::default_voice_for_tts_provider(&pid).to_owned()
+                        });
+                }
+            }
+            InspectorControlAction::SelectInsertedClipVoice(vid) => {
+                if !vid.trim().is_empty() {
+                    self.inserted_clip_edit_voice = vid;
+                }
+            }
+            InspectorControlAction::SetInsertedClipSubtitleOnly(sub_only) => {
+                self.inserted_clip_edit_subtitle_only = sub_only;
+            }
+            InspectorControlAction::DeleteInsertedSpeechClip(clip_id) => {
+                let prev = self.doc.clone();
+                if crate::transcript_ops::remove_inserted_speech_clip(&mut self.doc, &clip_id) {
+                    self.history.push_snapshot("Delete inserted speech", prev);
+                    if self.selected_inserted_clip_id.as_deref() == Some(clip_id.as_str()) {
+                        self.selected_inserted_clip_id = None;
+                    }
+                    if self.updating_inserted_clip_id.as_deref() == Some(clip_id.as_str()) {
+                        self.updating_inserted_clip_id = None;
+                    }
+                    if self.selected_id.as_deref() == Some(clip_id.as_str()) {
+                        self.selected_id = None;
+                    }
+                    if self.focused_input == Some(InputFocusTarget::InsertedClipEditText) {
+                        self.focused_input = None;
+                        self.inline_caret_char = 0;
+                        self.inline_sel_anchor_char = None;
+                    }
+                    self.dirty = true;
+                    self.scene_dirty = true;
+                    self.status_banner = Some("Deleted inserted speech & rejoined clip".into());
+                }
+            }
+            InspectorControlAction::BeginInlineEditInsertedClip(clip_id) => {
+                let _ = self.begin_inline_edit_inserted_clip(&clip_id);
+            }
+            InspectorControlAction::DismissTranscriptInsertBanner => {
+                self.transcript_insert_error = None;
+                self.transcript_insert_notice = None;
+                if !self.transcript_insert_busy {
+                    self.transcript_insert_status.clear();
+                }
+                self.inserted_clip_status.clear();
+            }
+            InspectorControlAction::OpenVoiceSettings => {
+                self.dialog = ActiveDialog::Settings;
+                self.settings_tab = SettingsTab::TtsHeygen;
+                self.dialog_scroll_y = 0.0;
+                self.settings_provider_detail_open = false;
+                self.open_dropdown = None;
+                self.focused_input = None;
+            }
+            InspectorControlAction::OpenElevenLabsSetupGuide => {
+                self.dialog = ActiveDialog::ElevenLabsSetupGuide;
+                self.dialog_scroll_y = 0.0;
+                self.open_dropdown = None;
+                self.focused_input = None;
+            }
+            InspectorControlAction::OpenExternalUrl(_) => {
+                // Handled in `win_shell.rs` via Win32 `ShellExecuteW`.
+            }
+            InspectorControlAction::InsertSynthWord => {
+                let asset_id = self
+                    .active_clip_for_edit()
+                    .map(|c| c.asset_id.clone())
+                    .or_else(|| self.doc.transcripts.first().map(|t| t.asset_id.clone()))
+                    .or_else(|| self.doc.transcript.as_ref().map(|t| t.asset_id.clone()));
+                if let Some(aid) = asset_id {
+                    let prev = self.doc.clone();
+                    if let Some(new_id) = crate::transcript_ops::insert_synth_word(
+                        &mut self.doc,
+                        &aid,
+                        self.selected_transcript_word_id.as_deref(),
+                        "[note]",
+                    ) {
+                        self.history.push_snapshot("Insert transcript word", prev);
+                        self.selected_transcript_word_id = Some(new_id);
+                        self.transcript_word_edit_draft = "[note]".into();
+                        self.focused_input = Some(InputFocusTarget::TranscriptWordEdit);
+                        self.dirty = true;
+                        self.scene_dirty = true;
+                    }
+                }
+            }
+            InspectorControlAction::CutTranscriptSilences => {
+                let prev = self.doc.clone();
+                let count = crate::transcript_ops::cut_silences(&mut self.doc, 0.7);
+                if count > 0 {
+                    self.history.push_snapshot("Cut silences", prev);
+                    self.dirty = true;
+                    self.scene_dirty = true;
+                    self.status_banner = Some(format!("Cut {count} silence gap(s)"));
+                } else {
+                    self.status_banner = Some("No long silences detected".into());
+                }
+            }
+            InspectorControlAction::CutTranscriptFillers => {
+                let prev = self.doc.clone();
+                let count = crate::transcript_ops::cut_fillers(&mut self.doc);
+                if count > 0 {
+                    self.history.push_snapshot("Cut filler words", prev);
+                    self.dirty = true;
+                    self.scene_dirty = true;
+                    self.status_banner = Some(format!("Cut {count} filler word(s)"));
+                } else {
+                    self.status_banner = Some("No filler words found".into());
+                }
+            }
+            InspectorControlAction::SetZoomDepth(depth) => {
+                if let Some(sel) = self.selected_id.clone() {
+                    if let Some(z) = self.doc.zoom_ranges.iter_mut().find(|z| z.id == sel) {
+                        z.depth = depth;
+                        z.custom_scale = None;
+                        self.dirty = true;
+                        self.scene_dirty = true;
+                    }
+                }
+            }
+            InspectorControlAction::SetZoom3dCamera(mode) => {
+                if let Some(sel) = self.selected_id.clone() {
+                    if let Some(z) = self.doc.zoom_ranges.iter_mut().find(|z| z.id == sel) {
+                        z.rotation_preset = match mode {
+                            "orbit" => Some(Rotation3DPreset::Orbit),
+                            "left" => Some(Rotation3DPreset::Left),
+                            "right" => Some(Rotation3DPreset::Right),
+                            _ => None,
+                        };
+                        self.dirty = true;
+                        self.scene_dirty = true;
+                    }
+                }
+            }
+            InspectorControlAction::SetZoomFocusMode(mode) => {
+                if let Some(sel) = self.selected_id.clone() {
+                    if let Some(z) = self.doc.zoom_ranges.iter_mut().find(|z| z.id == sel) {
+                        z.focus_mode = Some(if mode == "auto" {
+                            ZoomFocusMode::Auto
+                        } else {
+                            ZoomFocusMode::Manual
+                        });
+                        self.dirty = true;
+                        self.scene_dirty = true;
+                    }
+                }
+            }
+            InspectorControlAction::SetZoomHideCursor(hide) => {
+                if let Some(sel) = self.selected_id.clone() {
+                    if let Some(z) = self.doc.zoom_ranges.iter_mut().find(|z| z.id == sel) {
+                        z.hide_cursor = Some(hide);
+                        self.dirty = true;
+                        self.scene_dirty = true;
+                    }
+                }
+            }
+            InspectorControlAction::ResetZoomFocus => {
+                if let Some(sel) = self.selected_id.clone() {
+                    if let Some(z) = self.doc.zoom_ranges.iter_mut().find(|z| z.id == sel) {
+                        z.focus.cx = 0.5;
+                        z.focus.cy = 0.5;
+                        self.dirty = true;
+                        self.scene_dirty = true;
+                    }
+                }
+            }
+            InspectorControlAction::SetSpeedMultiplier(mult) => {
+                if let Some(sel) = self.selected_id.clone() {
+                    if let Some(idx) = sel.strip_prefix("speed_").and_then(|s| s.parse::<usize>().ok()) {
+                        if idx < self.doc.timeline.speed_ranges.len() {
+                            let prev = self.doc.clone();
+                            self.doc.timeline.speed_ranges[idx].reason = format!("{mult:.2}×");
+                            self.sync_legacy_speed_regions();
+                            self.history.push_snapshot("Change speed", prev);
+                            self.dirty = true;
+                            self.scene_dirty = true;
+                        }
+                    }
+                }
+            }
+            InspectorControlAction::SplitSelectedClip => {
+                if let Some(sel) = self.selected_id.clone() {
+                    let at_sec = self.timeline_sec;
+                    let _ = self.apply_command(DocumentCommand::SplitClip {
+                        clip_id: sel,
+                        at_timeline_sec: at_sec,
+                    });
+                }
+            }
+            InspectorControlAction::DeleteSelectedRegion => {
+                if let Some(sel) = self.selected_id.clone() {
+                    if self.doc.timeline.clips.iter().any(|c| c.id == sel) {
+                        if self
+                            .apply_command(DocumentCommand::DeleteClip { clip_id: sel })
+                            .is_ok()
+                        {
+                            self.selected_id = None;
+                            let max_t = raw_timeline_duration_sec(&self.doc).max(0.0);
+                            self.timeline_sec = self.timeline_sec.clamp(0.0, max_t);
+                            self.sync_legacy_speed_regions();
+                        }
+                    } else {
+                        let prev = self.doc.clone();
+                        let mut removed = false;
+                        let z_before = self.doc.zoom_ranges.len();
+                        self.doc.zoom_ranges.retain(|z| z.id != sel);
+                        removed |= self.doc.zoom_ranges.len() != z_before;
+
+                        let a_before = self.doc.annotations.len();
+                        self.doc.annotations.retain(|a| a.id != sel);
+                        removed |= self.doc.annotations.len() != a_before;
+
+                        if let Some(idx) =
+                            sel.strip_prefix("speed_").and_then(|s| s.parse::<usize>().ok())
+                        {
+                            if idx < self.doc.timeline.speed_ranges.len() {
+                                self.doc.timeline.speed_ranges.remove(idx);
+                                self.sync_legacy_speed_regions();
+                                removed = true;
+                            }
+                        }
+
+                        let t_before = self.doc.timeline.trim_ranges.len();
+                        self.doc.timeline.trim_ranges.retain(|t| t.id != sel);
+                        removed |= self.doc.timeline.trim_ranges.len() != t_before;
+
+                        let au_before = self.doc.audio_tracks.len();
+                        self.doc.audio_tracks.retain(|a| a.id != sel);
+                        removed |= self.doc.audio_tracks.len() != au_before;
+
+                        self.selected_id = None;
+                        if removed {
+                            self.history.push_snapshot("Delete region", prev);
+                            self.dirty = true;
+                            self.scene_dirty = true;
+                        }
+                    }
+                }
+            }
+            InspectorControlAction::ClearSelection => {
+                self.selected_id = None;
+            }
+            InspectorControlAction::RecToggleSystemAudio => {
+                self.rec_system_audio = !self.rec_system_audio;
+            }
+            InspectorControlAction::RecToggleMic => {
+                self.rec_mic = !self.rec_mic;
+            }
+            InspectorControlAction::RecToggleCamera => {
+                self.rec_camera = !self.rec_camera;
+            }
+            InspectorControlAction::RecToggleEditableCursor => {
+                self.rec_editable_cursor = !self.rec_editable_cursor;
+            }
+            InspectorControlAction::RecToggleAutoZoom => {
+                self.rec_auto_zoom = !self.rec_auto_zoom;
+            }
+            InspectorControlAction::RecToggleHideIcons => {
+                self.rec_hide_icons = !self.rec_hide_icons;
+            }
+            InspectorControlAction::DialogSelectFormat(fmt) => {
+                if self.export_is_busy() {
+                    return;
+                }
+                self.export_format = fmt.to_string();
+                if fmt == "gif" {
+                    if ![10_u32, 15, 20, 30].contains(&self.export_fps) {
+                        self.export_fps = 15;
+                    }
+                    if self.export_quality == "Source" {
+                        self.export_quality = "720p".to_string();
+                    }
+                } else {
+                    if ![24_u32, 30, 60].contains(&self.export_fps) {
+                        self.export_fps = 60;
+                    }
+                    if self.export_quality == "480p" {
+                        self.export_quality = "1080p".to_string();
+                    }
+                }
+            }
+            InspectorControlAction::DialogSelectFps(fps) => {
+                if !self.export_is_busy() {
+                    self.export_fps = fps;
+                }
+            }
+            InspectorControlAction::DialogSelectQuality(q) => {
+                if !self.export_is_busy() {
+                    self.export_quality = q.to_string();
+                }
+            }
+            InspectorControlAction::SetExportGifSize(sz) => {
+                if !self.export_is_busy() {
+                    self.export_gif_size = sz;
+                }
+            }
+            InspectorControlAction::ToggleExportGifLoop => {
+                if !self.export_is_busy() {
+                    self.export_gif_loop = !self.export_gif_loop;
+                }
+            }
+            InspectorControlAction::ExportStarOnGithub
+            | InspectorControlAction::DismissExportStarPrompt => {
+                self.star_prompt_dismissed = true;
+                self.export_star_prompt_visible = false;
+            }
+            InspectorControlAction::CloseExportModal => {
+                if !self.export_is_busy() {
+                    self.reset_export_modal_state();
+                    self.dialog = ActiveDialog::None;
+                    self.dialog_scroll_y = 0.0;
+                    self.focused_input = None;
+                }
+            }
+            InspectorControlAction::DialogConfirmExport => {
+                if !self.export_is_busy() {
+                    let out_path = PathBuf::from(openscreen_core::export::sanitize_export_filename(
+                        &self.doc.project.title,
+                        &self.export_format,
+                    ));
+                    let _ = self.build_current_export_plan(out_path.clone());
+                    self.export_phase = ExportPhase::Done;
+                    self.export_running = false;
+                    self.export_last_output_path = Some(out_path);
+                    self.export_elapsed_sec = 0.1;
+                    self.export_video_duration_s =
+                        openscreen_core::export::speed_adjusted_output_duration_sec(&self.doc);
+                    self.successful_exports = self.successful_exports.saturating_add(1);
+                    self.export_star_prompt_visible = crate::settings_store::offers_star_prompt(
+                        self.successful_exports,
+                        self.star_prompt_dismissed,
+                        false,
+                    );
+                    self.status_banner = Some(format!(
+                        "Export plan ready: {} · {} · {} fps",
+                        self.export_format.to_ascii_uppercase(),
+                        self.export_quality,
+                        self.export_fps
+                    ));
+                }
+            }
+            InspectorControlAction::DialogCancel => {
+                if self.dialog == ActiveDialog::Export && self.export_is_busy() {
+                    return;
+                }
+                if self.dialog == ActiveDialog::Export {
+                    self.reset_export_modal_state();
+                }
+                self.edit_clip_playing = false;
+                self.avatar_studio_playing = false;
+                self.dialog = ActiveDialog::None;
+                self.dialog_scroll_y = 0.0;
+                self.settings_provider_detail_open = false;
+                self.capturing_shortcut = None;
+                self.focused_input = None;
+            }
+            InspectorControlAction::SetAudioTrackGainDb(db) => {
+                let snapped = ((db.clamp(-36.0, 12.0) * 2.0).round() / 2.0) as f64;
+                if let Some(sel_id) = self.selected_id.clone() {
+                    if let Some(track) = self.doc.audio_tracks.iter_mut().find(|t| t.id == sel_id) {
+                        track.gain_db = snapped;
+                        self.dirty = true;
+                        self.scene_dirty = true;
+                    }
+                }
+            }
+            InspectorControlAction::SetAudioTrackFadeInMs(ms) => {
+                let snapped = (((ms.min(5000) + 25) / 50) * 50) as u64;
+                if let Some(sel_id) = self.selected_id.clone() {
+                    if let Some(track) = self.doc.audio_tracks.iter_mut().find(|t| t.id == sel_id) {
+                        track.fade_in_ms = snapped;
+                        self.dirty = true;
+                        self.scene_dirty = true;
+                    }
+                }
+            }
+            InspectorControlAction::SetAudioTrackFadeOutMs(ms) => {
+                let snapped = (((ms.min(5000) + 25) / 50) * 50) as u64;
+                if let Some(sel_id) = self.selected_id.clone() {
+                    if let Some(track) = self.doc.audio_tracks.iter_mut().find(|t| t.id == sel_id) {
+                        track.fade_out_ms = snapped;
+                        self.dirty = true;
+                        self.scene_dirty = true;
+                    }
+                }
+            }
+            InspectorControlAction::ToggleAudioTrackMute => {
+                if let Some(sel_id) = self.selected_id.clone() {
+                    let prev = self.doc.clone();
+                    if let Some(track) = self.doc.audio_tracks.iter_mut().find(|t| t.id == sel_id) {
+                        track.muted = !track.muted;
+                        self.history.push_snapshot("Toggle audio track mute", prev);
+                        self.dirty = true;
+                        self.scene_dirty = true;
+                    }
+                }
+            }
+            InspectorControlAction::ToggleAudioTrackLoop => {
+                if let Some(sel_id) = self.selected_id.clone() {
+                    let prev = self.doc.clone();
+                    let prog_end_ms = raw_timeline_duration_sec(&self.doc) * 1000.0;
+                    if let Some(track) = self.doc.audio_tracks.iter_mut().find(|t| t.id == sel_id) {
+                        track.loop_enabled = !track.loop_enabled;
+                        if track.loop_enabled && prog_end_ms > track.end_ms {
+                            track.end_ms = prog_end_ms;
+                        }
+                        self.history.push_snapshot("Toggle audio track loop", prev);
+                        self.dirty = true;
+                        self.scene_dirty = true;
+                    }
+                }
+            }
+            InspectorControlAction::ResetSelectedAudioTrack => {
+                if let Some(sel_id) = self.selected_id.clone() {
+                    let prev = self.doc.clone();
+                    if let Some(track) = self.doc.audio_tracks.iter_mut().find(|t| t.id == sel_id) {
+                        if track.kind == openscreen_core::document::AudioTrackKind::Music {
+                            track.gain_db = -18.0;
+                            track.fade_in_ms = 1000;
+                            track.fade_out_ms = 1000;
+                        } else {
+                            track.gain_db = 0.0;
+                            track.fade_in_ms = 0;
+                            track.fade_out_ms = 0;
+                        }
+                        track.muted = false;
+                        track.loop_enabled = false;
+                        self.history.push_snapshot("Reset audio track", prev);
+                        self.dirty = true;
+                        self.scene_dirty = true;
+                    }
+                }
+            }
+            InspectorControlAction::VoiceoverBarClose => {
+                if !self.voiceover_recording {
+                    self.voiceover_bar_open = false;
+                }
+            }
+            InspectorControlAction::OpenExportFile
+            | InspectorControlAction::CancelSttTranscription
+            | InspectorControlAction::VoiceoverBarStart
+            | InspectorControlAction::VoiceoverBarPauseResume
+            | InspectorControlAction::VoiceoverBarStop
+            | InspectorControlAction::VoiceoverBarCancel
+            | InspectorControlAction::VoiceoverBarImportFile
+            | InspectorControlAction::ImportAudioTrack
+            | InspectorControlAction::CancelTtsSynthesis => {}
+            InspectorControlAction::DialogSettingsTab(tab) => {
+                self.settings_tab = tab;
+                self.dialog_scroll_y = 0.0;
+                self.settings_provider_detail_open = false;
+                self.settings_status_line.clear();
+                self.focused_input = None;
+                self.open_dropdown = None;
+            }
+            InspectorControlAction::SettingsOpenProvider(idx) => {
+                self.apply_llm_provider_selection(idx);
+                self.settings_provider_detail_open = true;
+                self.dialog_scroll_y = 0.0;
+                self.focused_input = None;
+            }
+            InspectorControlAction::SettingsBackToProviders => {
+                self.settings_provider_detail_open = false;
+                self.dialog_scroll_y = 0.0;
+                self.focused_input = None;
+            }
+            InspectorControlAction::ToggleAudioTts => {
+                self.audio_tts_expanded = !self.audio_tts_expanded;
+            }
+            InspectorControlAction::OpenChatHistory => {
+                self.dialog = ActiveDialog::ChatHistory;
+                self.dialog_scroll_y = 0.0;
+            }
+            InspectorControlAction::DialogToggleAgentEdits => {
+                self.allow_agent_edits = !self.allow_agent_edits;
+            }
+            InspectorControlAction::ApplyStudioPreset(idx) => {
+                let preset = STUDIO_PRESETS[idx % STUDIO_PRESETS.len()];
+                self.bg_preset_idx = idx % STUDIO_PRESETS.len();
+                self.bg_tab = preset.bg_tab;
+                self.wallpaper_value = preset.wallpaper.to_string();
+                self.padding_pct = preset.padding_pct;
+                self.roundness_px = preset.roundness_px;
+                self.shadow_level = preset.shadow;
+                self.frame_style = preset.frame;
+                self.aspect_ratio = preset.ratio.to_string();
+                let frame_str = match preset.frame {
+                    FrameStyleKind::None => "none",
+                    FrameStyleKind::Window => "window",
+                    FrameStyleKind::Browser => "monitor",
+                    FrameStyleKind::Laptop => "laptop",
+                    FrameStyleKind::Phone => "phone",
+                };
+                let shadow_val = match preset.shadow {
+                    ShadowLevelKind::None => 0.0_f64,
+                    ShadowLevelKind::Light => 0.35,
+                    ShadowLevelKind::Medium => 0.6,
+                    ShadowLevelKind::Strong => 0.9,
+                };
+                set_legacy_editor_field(&mut self.doc, "wallpaper", serde_json::json!(preset.wallpaper));
+                set_legacy_editor_field(&mut self.doc, "padding", serde_json::json!(preset.padding_pct as f64));
+                set_legacy_editor_field(&mut self.doc, "borderRadius", serde_json::json!(preset.roundness_px as f64));
+                set_legacy_editor_field(&mut self.doc, "aspectRatio", serde_json::json!(preset.ratio));
+                set_legacy_editor_field(&mut self.doc, "frame", serde_json::json!(frame_str));
+                set_legacy_editor_field(&mut self.doc, "shadowIntensity", serde_json::json!(shadow_val));
+                self.presets_menu_open = false;
+                self.dirty = true;
+                self.scene_dirty = true;
+                self.status_banner = Some(format!("Preset applied: {}", preset.label));
+            }
+            InspectorControlAction::SelectLlmProvider(idx) => {
+                self.apply_llm_provider_selection(idx);
+            }
+            InspectorControlAction::SelectWhisperModel(idx) => {
+                self.whisper_model_idx = idx % WHISPER_MODELS.len();
+            }
+            InspectorControlAction::SelectReasoningEffort(eff) => {
+                self.reasoning_effort = eff;
+            }
+            InspectorControlAction::SelectMediaTranscriptLang(lang) => {
+                self.media_transcript_lang = lang.clone();
+                self.stt_language = lang;
+            }
+            InspectorControlAction::OpenDropdown(_) => {
+                // Anchored dropdown opening handled in `win_shell.rs` with control rect.
+            }
+            InspectorControlAction::ToggleAutoTranscribe => {
+                self.auto_transcribe_import = !self.auto_transcribe_import;
+            }
+            InspectorControlAction::SelectSttLanguage(lang) => {
+                self.stt_language = lang.to_string();
+            }
+            InspectorControlAction::TranscribeActiveClip => {
+                let st = crate::settings_store::probe_stt_runtime(&self.settings_dir.join("models"));
+                self.stt_status = st.summary.clone();
+                self.settings_status_line = st.summary;
+            }
+            InspectorControlAction::FocusSettingsField(target) => {
+                self.focus_text_input(target, None, false);
+            }
+            InspectorControlAction::ToggleMcpServer => {
+                self.mcp_server_enabled = !self.mcp_server_enabled;
+                self.mcp_status.enabled = self.mcp_server_enabled;
+                self.settings_status_line = if self.mcp_server_enabled {
+                    "Starting MCP HTTP server...".into()
+                } else {
+                    "MCP server stopped".into()
+                };
+            }
+            InspectorControlAction::ToggleMcpAllowEdits => {
+                self.mcp_status.allow_edits = !self.mcp_status.allow_edits;
+                self.allow_agent_edits = self.mcp_status.allow_edits;
+            }
+            InspectorControlAction::ToggleMcpShowToken => {
+                self.mcp_show_token = !self.mcp_show_token;
+            }
+            InspectorControlAction::ApplyMcpPort
+            | InspectorControlAction::CopyMcpToken
+            | InspectorControlAction::RegenerateMcpToken
+            | InspectorControlAction::CopyMcpClaudeCmd
+            | InspectorControlAction::CopyMcpCodexCmd => {}
+            InspectorControlAction::ShortcutsResetDefaults => {
+                if let Some(ref mut draft) = self.shortcuts_draft {
+                    draft.reset_defaults();
+                    self.shortcut_conflict_error = None;
+                    self.shortcut_pending_swap = None;
+                } else {
+                    self.shortcuts.reset_defaults();
+                    if let Err(err) = self.shortcuts.save(&self.settings_dir) {
+                        eprintln!("[ui_model] shortcuts save failed: {err:#}");
+                    }
+                }
+                self.capturing_shortcut = None;
+                self.status_banner = Some("Shortcuts reset to defaults".into());
+            }
+            InspectorControlAction::ShortcutBeginCapture(act) => {
+                self.shortcut_conflict_error = None;
+                self.shortcut_pending_swap = None;
+                self.capturing_shortcut = if self.capturing_shortcut == Some(act) {
+                    None
+                } else {
+                    Some(act)
+                };
+            }
+            InspectorControlAction::RecSetSourceFilter(filter) => {
+                self.rec_source_filter = filter.to_string();
+                if let Some(idx) = self
+                    .rec_sources
+                    .iter()
+                    .position(|s| s.source_type == filter)
+                {
+                    self.rec_source_idx = idx;
+                }
+            }
+            InspectorControlAction::OpenRecordSourcePicker => {
+                self.dialog = ActiveDialog::RecordSourcePicker;
+                self.app_menu_open = false;
+                self.presets_menu_open = false;
+            }
+            InspectorControlAction::RefreshRecordSources => {
+                let prev_id = self
+                    .rec_sources
+                    .get(self.rec_source_idx)
+                    .map(|s| s.id.clone());
+                self.rec_sources = crate::capture::enumerate_capture_sources();
+                if let Some(pid) = prev_id {
+                    if let Some(pos) = self.rec_sources.iter().position(|s| s.id == pid) {
+                        self.rec_source_idx = pos;
+                    } else {
+                        self.rec_source_idx = 0;
+                    }
+                }
+            }
+            InspectorControlAction::SetRecordSourceModalTab(tab) => {
+                self.rec_source_modal_tab = tab;
+                self.rec_source_filter = if tab == "windows" {
+                    "window".into()
+                } else {
+                    "display".into()
+                };
+            }
+            InspectorControlAction::SelectRecordSourceById(id) => {
+                if let Some(pos) = self.rec_sources.iter().position(|s| s.id == id) {
+                    self.rec_source_idx = pos;
+                    self.rec_source_chosen = true;
+                    self.rec_source_filter = self.rec_sources[pos].source_type.clone();
+                }
+                self.dialog = ActiveDialog::None;
+            }
+            InspectorControlAction::SelectRecMicDevice(idx) => {
+                if !self.rec_mic_devices.is_empty() {
+                    self.rec_mic_device_idx = idx.min(self.rec_mic_devices.len() - 1);
+                    self.rec_preferred_mic_id = self
+                        .rec_mic_device_ids
+                        .get(self.rec_mic_device_idx)
+                        .filter(|s| !s.is_empty())
+                        .cloned();
+                }
+            }
+            InspectorControlAction::SelectRecCamDevice(idx) => {
+                if !self.rec_cam_devices.is_empty() {
+                    self.rec_cam_device_idx = idx.min(self.rec_cam_devices.len() - 1);
+                    self.rec_preferred_cam_id = self
+                        .rec_cam_device_ids
+                        .get(self.rec_cam_device_idx)
+                        .filter(|s| !s.is_empty())
+                        .cloned();
+                }
+            }
+            InspectorControlAction::RecToggleCountdown => {
+                self.rec_countdown_sec = if self.rec_countdown_sec == 0 { 3 } else { 0 };
+            }
+            InspectorControlAction::ToggleNotesWindow => {
+                self.notes_window_open = !self.notes_window_open;
+            }
+            InspectorControlAction::UploadCustomCamBg
+            | InspectorControlAction::RecordVoiceoverToggle
+            | InspectorControlAction::RecChangeFolder
+            | InspectorControlAction::RecResetFolder
+            | InspectorControlAction::RecOpenFolder
+            | InspectorControlAction::ManageRecRefresh
+            | InspectorControlAction::ManageRecOpen(_)
+            | InspectorControlAction::ManageRecReveal(_)
+            | InspectorControlAction::ManageRecDelete(_) => {}
+            InspectorControlAction::OpenSettingsFromChat => {
+                self.dialog = ActiveDialog::Settings;
+            }
+            InspectorControlAction::ChatNewConversation => {
+                let rec_title = self.chat_sessions.create_session().title.clone();
+                if let Err(err) = self.chat_sessions.save(&self.settings_dir) {
+                    eprintln!("[ui_model] chat_sessions save failed: {err:#}");
+                }
+                self.chat_history.clear();
+                self.chat_messages = vec![format!(
+                    "[{rec_title}] {}",
+                    self.tr_bi(
+                        "editor.chat.welcome",
+                        "Ask AI Editor to add zooms, cut pauses, or polish captions.",
+                        "Demandez à l'éditeur IA d'ajouter des zooms ou de couper les silences.",
+                    )
+                )];
+                if self.dialog == ActiveDialog::ChatHistory {
+                    self.dialog = ActiveDialog::None;
+                }
+            }
+            InspectorControlAction::ChatSelectSession(id) => {
+                if self.chat_sessions.select_session(&id) {
+                    if let Err(err) = self.chat_sessions.save(&self.settings_dir) {
+                        eprintln!("[ui_model] chat_sessions save failed: {err:#}");
+                    }
+                    self.chat_history = self.chat_sessions.active_session().messages.clone();
+                    self.chat_messages = if self.chat_history.is_empty() {
+                        vec![self
+                            .tr_bi(
+                                "editor.chat.welcome",
+                                "Ask AI Editor to add zooms, cut pauses, or polish captions.",
+                                "Demandez à l'éditeur IA d'ajouter des zooms ou de couper les silences.",
+                            )
+                            .to_string()]
+                    } else {
+                        self.chat_history
+                            .iter()
+                            .map(|m| {
+                                let p = match m.role {
+                                    openscreen_core::ai::ChatRole::User => "User: ",
+                                    openscreen_core::ai::ChatRole::Assistant => "Assistant: ",
+                                    openscreen_core::ai::ChatRole::Tool => "Tool: ",
+                                    openscreen_core::ai::ChatRole::System => "System: ",
+                                };
+                                format!("{p}{}", m.content)
+                            })
+                            .collect()
+                    };
+                    if self.dialog == ActiveDialog::ChatHistory {
+                        self.dialog = ActiveDialog::None;
+                    }
+                }
+            }
+            InspectorControlAction::ChatDeleteSession(id) => {
+                if self.chat_sessions.delete_session(&id) {
+                    let active_id = self.chat_sessions.active_session_id.clone();
+                    self.apply_panel_action(InspectorControlAction::ChatSelectSession(active_id));
+                }
+            }
+            InspectorControlAction::ChatCancelTurn => {
+                self.status_banner = Some("Cancelling AI turn...".into());
+            }
+            InspectorControlAction::ChatUndoBatch => {
+                if let Some(prev) = self.chat_undo_batch_doc.take() {
+                    let current = self.doc.clone();
+                    self.doc = prev;
+                    self.history.push_snapshot("Undo AI batch", current);
+                    self.dirty = true;
+                    self.scene_dirty = true;
+                    self.status_banner = Some("Reverted last AI edit batch".into());
+                }
+            }
+            InspectorControlAction::ChatSummarize => {
+                self.chat_sessions.active_session_mut().messages = self.chat_history.clone();
+                let (reduced, before, after) = self.chat_sessions.compact_active_session();
+                self.chat_history = self.chat_sessions.active_session().messages.clone();
+                if let Err(err) = self.chat_sessions.save(&self.settings_dir) {
+                    eprintln!("[ui_model] chat_sessions save failed: {err:#}");
+                }
+                if reduced {
+                    self.chat_messages.push(format!(
+                        "Assistant: Context compacted (~{before} -> ~{after} tok)."
+                    ));
+                    self.status_banner = Some(format!("Compacted ~{before} -> ~{after} tokens"));
+                } else {
+                    self.status_banner = Some(format!("Context ready (~{before} tokens)"));
+                }
+            }
+            InspectorControlAction::RefreshLlmModels => {
+                self.status_banner = Some("Refreshing model list...".into());
+            }
+            InspectorControlAction::SelectLlmModel(model) => {
+                self.model_id = model;
+            }
+            InspectorControlAction::ApplyStylePresetById(id) => {
+                if let Some(entry) = self.style_presets.iter().find(|p| p.id == id).cloned() {
+                    self.apply_style_preset_entry(&entry);
+                }
+            }
+            InspectorControlAction::PresetStartCreate => {
+                self.preset_inline_mode = crate::presets_store::PresetInlineMode::Create;
+                self.preset_name_draft.clear();
+                self.preset_form_error = None;
+                self.focused_input = Some(InputFocusTarget::PresetNameInput);
+            }
+            InspectorControlAction::PresetCancelInline => {
+                self.preset_inline_mode = crate::presets_store::PresetInlineMode::Idle;
+                self.preset_name_draft.clear();
+                self.preset_form_error = None;
+                if self.focused_input == Some(InputFocusTarget::PresetNameInput) {
+                    self.focused_input = None;
+                }
+            }
+            InspectorControlAction::PresetExpandRow(id) => {
+                self.preset_expanded_id = if self.preset_expanded_id.as_deref() == Some(id.as_str()) {
+                    None
+                } else {
+                    Some(id)
+                };
+            }
+            InspectorControlAction::PresetSubmitCreate => {
+                let store = crate::presets_store::StylePresetStore::new(&self.settings_dir);
+                let app = crate::presets_store::appearance_from_editor_state(self);
+                match store.create(&self.preset_name_draft, app) {
+                    Ok(created) => {
+                        self.style_presets = store.list();
+                        self.preset_inline_mode = crate::presets_store::PresetInlineMode::Idle;
+                        self.preset_name_draft.clear();
+                        self.preset_form_error = None;
+                        self.focused_input = None;
+                        self.status_banner = Some(format!("Preset saved: {}", created.name));
+                    }
+                    Err(err) => {
+                        let msg = format!("{err}");
+                        self.preset_form_error = Some(msg.clone());
+                        self.status_banner = Some(msg);
+                    }
+                }
+            }
+            InspectorControlAction::PresetStartRename(id) => {
+                if let Some(entry) = self.style_presets.iter().find(|p| p.id == id) {
+                    self.preset_name_draft = entry.name.clone();
+                    self.preset_form_error = None;
+                    self.preset_inline_mode = crate::presets_store::PresetInlineMode::Rename(id);
+                    self.focused_input = Some(InputFocusTarget::PresetNameInput);
+                }
+            }
+            InspectorControlAction::PresetSubmitRename => {
+                if let crate::presets_store::PresetInlineMode::Rename(id) =
+                    self.preset_inline_mode.clone()
+                {
+                    let store = crate::presets_store::StylePresetStore::new(&self.settings_dir);
+                    match store.rename(&id, &self.preset_name_draft) {
+                        Ok(renamed) => {
+                            self.style_presets = store.list();
+                            self.preset_inline_mode = crate::presets_store::PresetInlineMode::Idle;
+                            self.preset_name_draft.clear();
+                            self.preset_form_error = None;
+                            self.focused_input = None;
+                            self.status_banner = Some(format!("Renamed preset: {}", renamed.name));
+                        }
+                        Err(err) => {
+                            let msg = format!("{err}");
+                            self.preset_form_error = Some(msg.clone());
+                            self.status_banner = Some(msg);
+                        }
+                    }
+                }
+            }
+            InspectorControlAction::PresetUpdate(id) => {
+                let store = crate::presets_store::StylePresetStore::new(&self.settings_dir);
+                let app = crate::presets_store::appearance_from_editor_state(self);
+                if let Err(err) = store.update(&id, app) {
+                    self.status_banner = Some(format!("{err}"));
+                } else {
+                    self.style_presets = store.list();
+                    self.status_banner = Some("Preset updated from current composition".into());
+                }
+            }
+            InspectorControlAction::PresetRequestDelete(id) => {
+                self.preset_confirm_delete_id = Some(id);
+            }
+            InspectorControlAction::PresetCancelDelete => {
+                self.preset_confirm_delete_id = None;
+            }
+            InspectorControlAction::PresetDelete(id) => {
+                let store = crate::presets_store::StylePresetStore::new(&self.settings_dir);
+                if let Err(err) = store.delete(&id) {
+                    self.status_banner = Some(format!("{err}"));
+                } else {
+                    self.style_presets = store.list();
+                    self.preset_expanded_id = None;
+                    self.preset_confirm_delete_id = None;
+                    self.status_banner = Some("Preset deleted".into());
+                }
+            }
+            InspectorControlAction::PresetSetDefault(id) => {
+                let store = crate::presets_store::StylePresetStore::new(&self.settings_dir);
+                let next = if store.default_preset_id().as_deref() == Some(id.as_str()) {
+                    None
+                } else {
+                    Some(id.as_str())
+                };
+                if let Err(err) = store.set_default_for_new(next) {
+                    self.status_banner = Some(format!("{err}"));
+                } else {
+                    self.style_presets = store.list();
+                    self.status_banner = Some(if next.is_some() {
+                        "Default preset set for new projects".into()
+                    } else {
+                        "Cleared default preset for new projects".into()
+                    });
+                }
+            }
+            InspectorControlAction::PresetRevealFolder
+            | InspectorControlAction::CancelExport
+            | InspectorControlAction::RevealExportFile => {}
+            InspectorControlAction::SaveLlmApiKey
+            | InspectorControlAction::ClearLlmApiKey
+            | InspectorControlAction::TestLlmConnection
+            | InspectorControlAction::SaveTtsApiKey
+            | InspectorControlAction::ClearTtsApiKey
+            | InspectorControlAction::RunMigrationDryRun
+            | InspectorControlAction::RunMigrationApply => {}
+            InspectorControlAction::VerifyNativeVault => {
+                let status = format!("{:?}", crate::vault::open_native_vault().backend());
+                self.status_banner = Some(format!("Vault ready: {status}"));
+                self.settings_status_line = format!("Vault ready: {status}");
+            }
+            InspectorControlAction::OpenEditClip(clip_id) => {
+                self.open_edit_clip(clip_id.as_deref());
+            }
+            InspectorControlAction::EditClipSelectClip(clip_id) => {
+                self.open_edit_clip(Some(&clip_id));
+            }
+            InspectorControlAction::EditClipSetStart(sec) => {
+                let max_start = (self.edit_clip_source_end_sec - 0.2).max(0.0);
+                self.edit_clip_source_start_sec = sec.clamp(0.0, max_start);
+                self.edit_clip_playhead_sec = self
+                    .edit_clip_playhead_sec
+                    .clamp(self.edit_clip_source_start_sec, self.edit_clip_source_end_sec);
+            }
+            InspectorControlAction::EditClipSetEnd(sec) => {
+                let min_end = (self.edit_clip_source_start_sec + 0.2).min(self.edit_clip_orig_dur_sec);
+                self.edit_clip_source_end_sec = sec.clamp(min_end, self.edit_clip_orig_dur_sec.max(min_end));
+                self.edit_clip_playhead_sec = self
+                    .edit_clip_playhead_sec
+                    .clamp(self.edit_clip_source_start_sec, self.edit_clip_source_end_sec);
+            }
+            InspectorControlAction::EditClipSetCropX(v) => {
+                let x = v.clamp(0.0, 0.9);
+                self.edit_clip_crop_x = x;
+                if self.edit_clip_crop_x + self.edit_clip_crop_w > 1.0 {
+                    self.edit_clip_crop_w = (1.0 - self.edit_clip_crop_x).max(0.1);
+                }
+                self.sync_edit_clip_crop_px_drafts();
+            }
+            InspectorControlAction::EditClipSetCropY(v) => {
+                let y = v.clamp(0.0, 0.9);
+                self.edit_clip_crop_y = y;
+                if self.edit_clip_crop_y + self.edit_clip_crop_h > 1.0 {
+                    self.edit_clip_crop_h = (1.0 - self.edit_clip_crop_y).max(0.1);
+                }
+                self.sync_edit_clip_crop_px_drafts();
+            }
+            InspectorControlAction::EditClipSetCropW(v) => {
+                self.edit_clip_crop_w = v.clamp(0.1, (1.0 - self.edit_clip_crop_x).max(0.1));
+                self.sync_edit_clip_crop_px_drafts();
+            }
+            InspectorControlAction::EditClipSetCropH(v) => {
+                self.edit_clip_crop_h = v.clamp(0.1, (1.0 - self.edit_clip_crop_y).max(0.1));
+                self.sync_edit_clip_crop_px_drafts();
+            }
+            InspectorControlAction::EditClipSetCropRatio(ratio) => {
+                self.edit_clip_crop_ratio = ratio;
+                if let Some(r) = ratio {
+                    let va = (self.edit_clip_video_w.max(1) as f32) / (self.edit_clip_video_h.max(1) as f32);
+                    let [x, y, w, h] = fit_crop_to_ratio(r, va);
+                    self.edit_clip_crop_x = x;
+                    self.edit_clip_crop_y = y;
+                    self.edit_clip_crop_w = w;
+                    self.edit_clip_crop_h = h;
+                }
+                self.sync_edit_clip_crop_px_drafts();
+            }
+            InspectorControlAction::EditClipSetRotation(deg) => {
+                let prev_deg = self.edit_clip_rotation_deg;
+                let next_deg = match deg % 360 {
+                    90 => 90,
+                    180 => 180,
+                    270 => 270,
+                    _ => 0,
+                };
+                if next_deg != prev_deg {
+                    let [nx, ny, nw, nh] = turn_crop_region(
+                        self.edit_clip_crop_x,
+                        self.edit_clip_crop_y,
+                        self.edit_clip_crop_w,
+                        self.edit_clip_crop_h,
+                        prev_deg,
+                        next_deg,
+                    );
+                    self.edit_clip_crop_x = nx;
+                    self.edit_clip_crop_y = ny;
+                    self.edit_clip_crop_w = nw;
+                    self.edit_clip_crop_h = nh;
+                    self.edit_clip_rotation_deg = next_deg;
+                    self.sync_edit_clip_crop_px_drafts();
+                }
+            }
+            InspectorControlAction::EditClipSetPlayhead(sec) => {
+                let lo = self.edit_clip_source_start_sec.max(0.0);
+                let hi = self.edit_clip_source_end_sec.max(lo);
+                self.edit_clip_playhead_sec = sec.clamp(lo, hi);
+            }
+            InspectorControlAction::EditClipTogglePlay => {
+                self.edit_clip_playing = !self.edit_clip_playing;
+            }
+            InspectorControlAction::EditClipReset => {
+                // F6-2: Restore pre-modal clip state cleanly (not raw 0..orig)
+                let cid = self.editing_clip_id.clone();
+                self.open_edit_clip(cid.as_deref());
+            }
+            InspectorControlAction::EditClipSplitAtPlayhead => {
+                if let Some(clip_id) = self.editing_clip_id.clone() {
+                    if let Some(c) = self.doc.timeline.clips.iter().find(|c| c.id == clip_id).cloned() {
+                        let at = if self.timeline_sec > c.timeline_start_sec + 0.1
+                            && self.timeline_sec < c.timeline_end_sec - 0.1
+                        {
+                            self.timeline_sec
+                        } else {
+                            (c.timeline_start_sec + c.timeline_end_sec) * 0.5
+                        };
+                        if let Ok(out) = self.apply_command(DocumentCommand::SplitClip {
+                            clip_id,
+                            at_timeline_sec: at,
+                        }) {
+                            let next_id = out.created_id.or_else(|| {
+                                self.doc.timeline.clips.first().map(|clip| clip.id.clone())
+                            });
+                            self.open_edit_clip(next_id.as_deref());
+                            self.status_banner = Some(
+                                self.tr_bi("editor.editClipDialog.splitDone", "Clip split", "Clip divisé")
+                                    .to_string(),
+                            );
+                        }
+                    }
+                }
+            }
+            InspectorControlAction::EditClipApply => {
+                if let Some(clip_id) = self.editing_clip_id.clone() {
+                    let prev_doc = self.doc.clone();
+                    let mut applied_start = 0.0_f64;
+                    let mut applied_end = 0.2_f64;
+                    if let Some(clip) = self.doc.timeline.clips.iter_mut().find(|c| c.id == clip_id) {
+                        let start = self.edit_clip_source_start_sec.max(0.0);
+                        let end = self.edit_clip_source_end_sec.max(start + 0.2);
+                        applied_start = start;
+                        applied_end = end;
+                        clip.source_start_sec = start;
+                        clip.source_end_sec = Some(end);
+                        clip.timeline_end_sec = clip.timeline_start_sec + (end - start);
+                        let full_frame = self.edit_clip_crop_x <= 0.002
+                            && self.edit_clip_crop_y <= 0.002
+                            && self.edit_clip_crop_w >= 0.998
+                            && self.edit_clip_crop_h >= 0.998;
+                        clip.crop_region = if full_frame {
+                            None
+                        } else {
+                            Some(AxcutClipCropRegion {
+                                x: self.edit_clip_crop_x as f64,
+                                y: self.edit_clip_crop_y as f64,
+                                width: self.edit_clip_crop_w as f64,
+                                height: self.edit_clip_crop_h as f64,
+                            })
+                        };
+                        clip.rotation = (self.edit_clip_rotation_deg != 0)
+                            .then_some(self.edit_clip_rotation_deg);
+                    }
+                    // F6-1: Ripple-recompute subsequent clips' timeline bounds & clamp/re-derive anchored regions!
+                    self.doc.timeline.clips = resequence_clips(&self.doc.timeline.clips);
+                    let clip_map: HashMap<String, (f64, f64, f64)> = self
+                        .doc
+                        .timeline
+                        .clips
+                        .iter()
+                        .map(|c| {
+                            let se = c
+                                .source_end_sec
+                                .unwrap_or(c.source_start_sec + (c.timeline_end_sec - c.timeline_start_sec));
+                            (c.id.clone(), (c.timeline_start_sec, c.source_start_sec, se))
+                        })
+                        .collect();
+                    self.doc.zoom_ranges.retain_mut(|z| {
+                        let Some(cid) = z.clip_id.as_deref() else {
+                            return true;
+                        };
+                        let Some(&(t0, s0, s1)) = clip_map.get(cid) else {
+                            return false;
+                        };
+                        let z_s0 = z.source_start_sec.unwrap_or(s0).clamp(s0, s1);
+                        let z_s1 = z.source_end_sec.unwrap_or(s1).clamp(s0, s1);
+                        if z_s1 - z_s0 < 0.05 {
+                            return false;
+                        }
+                        if cid == clip_id {
+                            let cs0 = z_s0.clamp(applied_start, applied_end);
+                            let cs1 = z_s1.clamp(applied_start, applied_end);
+                            if cs1 - cs0 < 0.05 {
+                                return false;
+                            }
+                            z.source_start_sec = Some(cs0);
+                            z.source_end_sec = Some(cs1);
+                            z.start_ms = (t0 + (cs0 - s0)) * 1000.0;
+                            z.end_ms = (t0 + (cs1 - s0)) * 1000.0;
+                        } else {
+                            z.start_ms = (t0 + (z_s0 - s0)) * 1000.0;
+                            z.end_ms = (t0 + (z_s1 - s0)) * 1000.0;
+                        }
+                        true
+                    });
+                    self.doc.annotations.retain_mut(|a| {
+                        let Some(cid) = a.clip_id.as_deref() else {
+                            return true;
+                        };
+                        let Some(&(t0, s0, s1)) = clip_map.get(cid) else {
+                            return false;
+                        };
+                        let a_s0 = a.source_start_sec.unwrap_or(s0).clamp(s0, s1);
+                        let a_s1 = a.source_end_sec.unwrap_or(s1).clamp(s0, s1);
+                        if a_s1 - a_s0 < 0.05 {
+                            return false;
+                        }
+                        a.source_start_sec = Some(a_s0);
+                        a.source_end_sec = Some(a_s1);
+                        a.start_ms = (t0 + (a_s0 - s0)) * 1000.0;
+                        a.end_ms = (t0 + (a_s1 - s0)) * 1000.0;
+                        true
+                    });
+                    let total_dur = raw_timeline_duration_sec(&self.doc);
+                    self.timeline_sec = self.timeline_sec.clamp(0.0, total_dur);
+                    self.edit_clip_playing = false;
+                    self.history.push_snapshot("Edit clip", prev_doc);
+                    self.dirty = true;
+                    self.scene_dirty = true;
+                    self.dialog = ActiveDialog::None;
+                    self.status_banner = Some(
+                        self.tr_bi("editor.editClipDialog.applied", "Clip updated", "Clip mis à jour")
+                            .to_string(),
+                    );
+                }
+            }
+            InspectorControlAction::UnsavedCancel => {
+                self.pending_unsaved_action = None;
+                self.dialog = ActiveDialog::None;
+            }
+            InspectorControlAction::OpenProjectSelect(idx) => {
+                self.open_project_selected_idx = idx;
+                self.open_project_confirm_delete_path = None;
+            }
+            InspectorControlAction::OpenProjectRequestDelete(path) => {
+                self.open_project_confirm_delete_path = Some(path);
+                self.open_project_delete_recordings = false;
+            }
+            InspectorControlAction::OpenProjectToggleDeleteRecs => {
+                self.open_project_delete_recordings = !self.open_project_delete_recordings;
+            }
+            InspectorControlAction::OpenProjectCancelDelete => {
+                self.open_project_confirm_delete_path = None;
+                self.open_project_delete_recordings = false;
+            }
+            InspectorControlAction::ShortcutsSaveDraft => {
+                if let Some(draft) = self.shortcuts_draft.take() {
+                    self.shortcuts = draft;
+                    let _ = self.shortcuts.save(&self.settings_dir);
+                    self.status_banner = Some("Keyboard shortcuts saved".into());
+                }
+                self.capturing_shortcut = None;
+                self.shortcut_conflict_error = None;
+                self.shortcut_pending_swap = None;
+                self.dialog = ActiveDialog::None;
+            }
+            InspectorControlAction::ShortcutsCancelDraft => {
+                self.shortcuts_draft = None;
+                self.capturing_shortcut = None;
+                self.shortcut_conflict_error = None;
+                self.shortcut_pending_swap = None;
+                self.dialog = ActiveDialog::None;
+            }
+            InspectorControlAction::ShortcutsSwapConflict => {
+                if let Some((act, _other, binding)) = self.shortcut_pending_swap.take() {
+                    let draft = self
+                        .shortcuts_draft
+                        .get_or_insert_with(|| self.shortcuts.clone());
+                    draft.rebind(act, binding);
+                    self.shortcut_conflict_error = None;
+                    self.capturing_shortcut = None;
+                }
+            }
+            InspectorControlAction::ShortcutsCancelConflict => {
+                self.shortcut_pending_swap = None;
+                self.shortcut_conflict_error = None;
+                self.capturing_shortcut = None;
+            }
+            InspectorControlAction::ShortcutsResetSingle(act) => {
+                let draft = self
+                    .shortcuts_draft
+                    .get_or_insert_with(|| self.shortcuts.clone());
+                draft.reset_action(act);
+                self.shortcut_conflict_error = None;
+                self.shortcut_pending_swap = None;
+            }
+            InspectorControlAction::ManageRecToggleSelect(path) => {
+                let is_locked = self
+                    .managed_recordings
+                    .iter()
+                    .any(|b| b.primary_path == path && b.in_open_project);
+                if !is_locked {
+                    if !self.managed_recordings_selected.remove(&path) {
+                        self.managed_recordings_selected.insert(path);
+                    }
+                    self.managed_recordings_confirm_delete = false;
+                }
+            }
+            InspectorControlAction::ManageRecSelectUnused => {
+                self.managed_recordings_selected.clear();
+                for b in &self.managed_recordings {
+                    if !b.in_open_project && b.used_by.is_empty() {
+                        self.managed_recordings_selected.insert(b.primary_path.clone());
+                    }
+                }
+                self.managed_recordings_confirm_delete = false;
+            }
+            InspectorControlAction::ManageRecSelectAll => {
+                self.managed_recordings_selected.clear();
+                for b in &self.managed_recordings {
+                    if !b.in_open_project {
+                        self.managed_recordings_selected.insert(b.primary_path.clone());
+                    }
+                }
+                self.managed_recordings_confirm_delete = false;
+            }
+            InspectorControlAction::ManageRecRequestDeleteSelected => {
+                if !self.managed_recordings_selected.is_empty() {
+                    self.managed_recordings_confirm_delete = true;
+                }
+            }
+            InspectorControlAction::ManageRecCancelDelete => {
+                self.managed_recordings_confirm_delete = false;
+            }
+            InspectorControlAction::ChatRevertCheckpoint(msg_idx) => {
+                self.chat_confirm_revert_idx = Some(msg_idx);
+            }
+            InspectorControlAction::ChatCancelRevert => {
+                self.chat_confirm_revert_idx = None;
+            }
+            InspectorControlAction::ChatConfirmRevert => {
+                if let Some(target_idx) = self.chat_confirm_revert_idx.take() {
+                    if let Some((_, snap_doc)) = self
+                        .chat_checkpoints
+                        .iter()
+                        .find(|(idx, _)| *idx == target_idx)
+                        .cloned()
+                    {
+                        let current = self.doc.clone();
+                        self.doc = snap_doc;
+                        self.history.push_snapshot("Revert chat turn", current);
+                        self.chat_history.truncate(target_idx);
+                        self.chat_checkpoints.retain(|(idx, _)| *idx < target_idx);
+                        self.chat_messages = self
+                            .chat_history
+                            .iter()
+                            .map(|m| {
+                                let p = match m.role {
+                                    openscreen_core::ai::ChatRole::User => "User: ",
+                                    openscreen_core::ai::ChatRole::Assistant => "Assistant: ",
+                                    openscreen_core::ai::ChatRole::Tool => "Tool: ",
+                                    openscreen_core::ai::ChatRole::System => "System: ",
+                                };
+                                format!("{p}{}", m.content)
+                            })
+                            .collect();
+                        self.chat_sessions.active_session_mut().messages = self.chat_history.clone();
+                        let _ = self.chat_sessions.save(&self.settings_dir);
+                        self.dirty = true;
+                        self.scene_dirty = true;
+                        self.status_banner = Some("Reverted project to selected chat checkpoint".into());
+                    }
+                }
+            }
+            InspectorControlAction::MediaCloseDetail => {
+                self.media_selected_asset_id = None;
+            }
+            InspectorControlAction::ToggleCursorClickSound => {
+                self.cursor_click_sound = !self.cursor_click_sound;
+                self.sync_cursor_click_sound_to_doc();
+            }
+            InspectorControlAction::SetCursorClickVolumeDb(db) => {
+                self.cursor_click_volume_db = db.clamp(-24.0, 0.0);
+                self.sync_cursor_click_sound_to_doc();
+            }
+            InspectorControlAction::ToggleCursorType(shape) => {
+                let key = shape.trim().to_ascii_lowercase();
+                if let Some(pos) = self.cursor_as_arrow.iter().position(|s| s == &key) {
+                    self.cursor_as_arrow.remove(pos);
+                } else if !key.is_empty() {
+                    self.cursor_as_arrow.push(key);
+                }
+                self.sync_cursor_click_sound_to_doc();
+            }
+            InspectorControlAction::AddLayoutChange(preset) => {
+                let next = openscreen_core::layout_regions::add_layout_change(
+                    &self.doc,
+                    self.timeline_sec,
+                    cam_preset_to_core(preset),
+                );
+                if next != self.doc {
+                    self.doc = next;
+                    self.sync_cached_fields_from_doc();
+                    self.dirty = true;
+                    self.scene_dirty = true;
+                }
+                self.layout_change_popover_open = false;
+            }
+            InspectorControlAction::SetLayoutSegmentPreset { segment_id, preset } => {
+                let next = openscreen_core::layout_regions::set_layout_preset(
+                    &self.doc,
+                    &segment_id,
+                    cam_preset_to_core(preset),
+                );
+                if next != self.doc {
+                    self.doc = next;
+                    self.sync_cached_fields_from_doc();
+                    if !openscreen_core::layout_regions::has_layout_lane(&self.doc)
+                        && self.selected_id.as_deref() == Some(segment_id.as_str())
+                    {
+                        self.selected_id = None;
+                    }
+                    self.dirty = true;
+                    self.scene_dirty = true;
+                }
+            }
+            InspectorControlAction::RemoveLayoutChange(segment_id) => {
+                let next = openscreen_core::layout_regions::remove_layout_change(
+                    &self.doc,
+                    &segment_id,
+                );
+                if next != self.doc {
+                    self.doc = next;
+                    self.sync_cached_fields_from_doc();
+                    self.selected_id = None;
+                    self.dirty = true;
+                    self.scene_dirty = true;
+                }
+            }
+            InspectorControlAction::UnsavedDiscard
+            | InspectorControlAction::UnsavedSaveContinue
+            | InspectorControlAction::OpenProjectConfirm(_)
+            | InspectorControlAction::OpenProjectBrowse
+            | InspectorControlAction::OpenProjectConfirmDelete(_)
+            | InspectorControlAction::NewProjectCreateMedia
+            | InspectorControlAction::NewProjectCreateRecord
+            | InspectorControlAction::ManageRecConfirmDelete
+            | InspectorControlAction::ChatCopyMessage(_)
+            | InspectorControlAction::MediaAddToTimeline(_)
+            | InspectorControlAction::MediaRevealAsset(_)
+            | InspectorControlAction::MediaDeleteAsset(_)
+            | InspectorControlAction::ExportCaptionsSrt
+            | InspectorControlAction::ExportCaptionsVtt
+            | InspectorControlAction::DownloadWhisperModel(_)
+            | InspectorControlAction::DeleteWhisperModel(_)
+            | InspectorControlAction::AboutCopyInfo
+            | InspectorControlAction::AboutOpenUrl(_)
+            | InspectorControlAction::AutoEnhanceZooms
+            | InspectorControlAction::AutoEnhanceSmartCuts => {}
+        }
+        if let Some((lbl, prev_doc)) = undo_snapshot {
+            if self.doc != prev_doc {
+                self.history.push_snapshot(lbl, prev_doc);
+            }
+        }
+    }
+
+    /// Reset the editor state to a fresh, empty project while preserving UI theme, locale, and settings.
+    pub fn reset_to_new_project(&mut self) {
+        let fresh_doc = create_empty_document(
+            openscreen_core::store::next_unique_id("proj"),
+            "Untitled Project",
+            crate::capture::utc_iso_now(),
+        );
+        self.doc = fresh_doc;
+        self.history = CommandHistory::default();
+        self.project_path = None;
+        self.selected_id = None;
+        self.editing_clip_id = None;
+        self.dialog = ActiveDialog::None;
+        self.app_menu_open = false;
+        self.presets_menu_open = false;
+        self.timeline_sec = 0.0;
+        self.playing = false;
+        self.waveform_peaks.clear();
+        self.selected_transcript_word_id = None;
+        self.caption_settings = openscreen_core::captions::CaptionSettings::default();
+        self.captions_enabled = false;
+        self.caption_language = "Original".into();
+        if let Some(def_id) =
+            crate::presets_store::StylePresetStore::new(&self.settings_dir).default_preset_id()
+        {
+            if let Some(entry) = self.style_presets.iter().find(|p| p.id == def_id).cloned() {
+                self.apply_style_preset_entry(&entry);
+            }
+        }
+        self.dirty = false;
+        self.scene_dirty = true;
+        self.status_banner = Some("New project created".into());
+    }
+
+    /// Resolve the active clip for multi-clip operations (`D-5`):
+    /// 1. Explicitly selected clip (`selected_id`) if it names a clip,
+    /// 2. Clip containing the current playhead (`timeline_sec`),
+    /// 3. Fallback to first clip on timeline.
+    pub fn active_clip_for_edit(&self) -> Option<&AxcutClip> {
+        if let Some(sel) = self.selected_id.as_deref() {
+            if let Some(c) = self.doc.timeline.clips.iter().find(|c| c.id == sel) {
+                return Some(c);
+            }
+        }
+        let visible = openscreen_core::timeline::resolve_playback_segments(
+            &self.doc.timeline.clips,
+            &self.doc.timeline.trim_ranges,
+        );
+        if let Some(pos) = openscreen_core::timeline::resolve_native_position(
+            self.timeline_sec,
+            &visible,
+            &self.doc.timeline.clips,
+        ) {
+            if let Some(c) = self
+                .doc
+                .timeline
+                .clips
+                .iter()
+                .find(|c| c.id == pos.clip.id)
+            {
+                return Some(c);
+            }
+        }
+        self.doc
+            .timeline
+            .clips
+            .iter()
+            .find(|c| {
+                self.timeline_sec >= c.timeline_start_sec - 0.01
+                    && self.timeline_sec <= c.timeline_end_sec + 0.01
+            })
+            .or_else(|| self.doc.timeline.clips.first())
+    }
+
+    /// Build a reusable floating dropdown state for any selector kind (`B-1..B-9`).
+    pub fn build_dropdown_for_kind(
+        &self,
+        kind: DropdownKind,
+        anchor: RectF,
+    ) -> Option<OpenDropdownState> {
+        let mut items: Vec<DropdownOption> = Vec::new();
+        let min_width: f32;
+
+        match kind {
+            DropdownKind::RecMicDevice => {
+                min_width = anchor.width.max(240.0);
+                if self.rec_mic_devices.is_empty() {
+                    items.push(DropdownOption {
+                        id: "dd.mic.0".into(),
+                        label: if self.dialog == ActiveDialog::Settings
+                            && self.settings_tab == SettingsTab::Avatars
+                        {
+                            if self.locale.starts_with("fr") {
+                                "Aucun micro détecté".into()
+                            } else {
+                                "No microphone found".into()
+                            }
+                        } else {
+                            "Default microphone".into()
+                        },
+                        badge: None,
+                        checked: true,
+                        danger: false,
+                        action: DropdownOptionAction::SelectRecMicDevice(0),
+                    });
+                } else {
+                    for (idx, name) in self.rec_mic_devices.iter().enumerate() {
+                        items.push(DropdownOption {
+                            id: format!("dd.mic.{idx}"),
+                            label: name.clone(),
+                            badge: (idx == 0).then(|| "System".into()),
+                            checked: idx == self.rec_mic_device_idx,
+                            danger: false,
+                            action: DropdownOptionAction::SelectRecMicDevice(idx),
+                        });
+                    }
+                }
+            }
+            DropdownKind::RecCamDevice => {
+                min_width = anchor.width.max(240.0);
+                if self.rec_cam_devices.is_empty() {
+                    items.push(DropdownOption {
+                        id: "dd.cam.0".into(),
+                        label: if self.locale.starts_with("fr") {
+                            "Aucune caméra détectée".into()
+                        } else {
+                            "No camera found".into()
+                        },
+                        badge: None,
+                        checked: true,
+                        danger: false,
+                        action: DropdownOptionAction::SelectRecCamDevice(0),
+                    });
+                } else {
+                    for (idx, name) in self.rec_cam_devices.iter().enumerate() {
+                        items.push(DropdownOption {
+                            id: format!("dd.cam.{idx}"),
+                            label: name.clone(),
+                            badge: None,
+                            checked: idx == self.rec_cam_device_idx,
+                            danger: false,
+                            action: DropdownOptionAction::SelectRecCamDevice(idx),
+                        });
+                    }
+                }
+            }
+            DropdownKind::TtsProvider => {
+                min_width = anchor.width.max(230.0);
+                let vault = crate::vault::open_native_vault();
+                for (idx, id, label, _, is_local) in
+                    crate::settings_store::enabled_tts_provider_specs()
+                {
+                    let badge = if is_local {
+                        if crate::settings_store::probe_local_tts_runtime(id).0 {
+                            Some("Ready".into())
+                        } else {
+                            Some("Local".into())
+                        }
+                    } else if crate::settings_store::resolve_tts_api_key(vault.as_ref(), id)
+                        .ok()
+                        .and_then(|(s, _)| s)
+                        .is_some()
+                    {
+                        Some("Ready".into())
+                    } else {
+                        Some("API key".into())
+                    };
+                    items.push(DropdownOption {
+                        id: format!("dd.tts.{id}"),
+                        label: label.to_string(),
+                        badge,
+                        checked: idx == self.tts_provider_idx,
+                        danger: false,
+                        action: DropdownOptionAction::SelectTtsProvider(idx),
+                    });
+                }
+            }
+            DropdownKind::TranscriptInsertProvider | DropdownKind::InsertedClipProvider => {
+                min_width = anchor.width.max(210.0);
+                let is_edit = kind == DropdownKind::InsertedClipProvider;
+                let current = if is_edit {
+                    self.inserted_clip_edit_provider.as_str()
+                } else {
+                    self.transcript_insert_provider.as_str()
+                };
+                let vault = crate::vault::open_native_vault();
+                for (_, id, label, _, is_local) in
+                    crate::settings_store::enabled_tts_provider_specs()
+                {
+                    let badge = if is_local {
+                        if crate::settings_store::probe_local_tts_runtime(id).0 {
+                            Some("Ready".into())
+                        } else {
+                            Some("Local".into())
+                        }
+                    } else if crate::settings_store::resolve_tts_api_key(vault.as_ref(), id)
+                        .ok()
+                        .and_then(|(s, _)| s)
+                        .is_some()
+                    {
+                        Some("Ready".into())
+                    } else {
+                        Some("API key".into())
+                    };
+                    items.push(DropdownOption {
+                        id: format!("dd.insProv.{id}"),
+                        label: label.to_string(),
+                        badge,
+                        checked: current == id,
+                        danger: false,
+                        action: if is_edit {
+                            DropdownOptionAction::SelectInsertedClipProvider(id.to_owned())
+                        } else {
+                            DropdownOptionAction::SelectTranscriptInsertProvider(id.to_owned())
+                        },
+                    });
+                }
+            }
+            DropdownKind::TranscriptInsertVoice
+            | DropdownKind::InsertedClipVoice
+            | DropdownKind::SettingsTtsVoice => {
+                min_width = anchor.width.max(250.0);
+                let (provider_id, current_voice) = match kind {
+                    DropdownKind::TranscriptInsertVoice => (
+                        self.transcript_insert_provider.as_str(),
+                        self.transcript_insert_voice.as_str(),
+                    ),
+                    DropdownKind::InsertedClipVoice => (
+                        self.inserted_clip_edit_provider.as_str(),
+                        self.inserted_clip_edit_voice.as_str(),
+                    ),
+                    _ => (
+                        crate::settings_store::TTS_PROVIDER_SPECS
+                            [self.tts_provider_idx % crate::settings_store::TTS_PROVIDER_SPECS.len()]
+                            .0,
+                        self.tts_voice.as_str(),
+                    ),
+                };
+                let voice_list = if matches!(
+                    kind,
+                    DropdownKind::TranscriptInsertVoice | DropdownKind::SettingsTtsVoice
+                ) {
+                    self.insert_card_voices_for_provider(provider_id)
+                } else {
+                    self.voices_for_provider(provider_id)
+                };
+                for v in voice_list {
+                    let checked = v.voice_id == current_voice;
+                    let vid = v.voice_id.clone();
+                    items.push(DropdownOption {
+                        id: format!("dd.voice.{vid}"),
+                        label: v.name,
+                        badge: v.badge,
+                        checked,
+                        danger: false,
+                        action: match kind {
+                            DropdownKind::TranscriptInsertVoice => {
+                                DropdownOptionAction::SelectTranscriptInsertVoice(vid)
+                            }
+                            DropdownKind::InsertedClipVoice => {
+                                DropdownOptionAction::SelectInsertedClipVoice(vid)
+                            }
+                            _ => DropdownOptionAction::SelectSettingsTtsVoice(vid),
+                        },
+                    });
+                }
+            }
+            DropdownKind::SettingsElevenLabsModel => {
+                min_width = anchor.width.max(250.0);
+                for &(mid, label) in crate::settings_store::ELEVENLABS_TTS_MODELS {
+                    items.push(DropdownOption {
+                        id: format!("dd.elModel.{mid}"),
+                        label: label.to_string(),
+                        badge: (mid == crate::settings_store::DEFAULT_ELEVENLABS_TTS_MODEL_ID)
+                            .then(|| "Default".into()),
+                        checked: self.elevenlabs_model_id == mid,
+                        danger: false,
+                        action: DropdownOptionAction::SelectElevenLabsModel(mid.to_owned()),
+                    });
+                }
+            }
+            DropdownKind::SettingsFalVoiceModel => {
+                min_width = anchor.width.max(280.0);
+                for &(mid, label) in crate::settings_store::FAL_VOICE_MODELS {
+                    items.push(DropdownOption {
+                        id: format!("dd.falVoice.{mid}"),
+                        label: label.to_string(),
+                        badge: (mid == crate::settings_store::DEFAULT_FAL_VOICE_MODEL_ID)
+                            .then(|| "Default".into()),
+                        checked: self.fal_voice_model == mid,
+                        danger: false,
+                        action: DropdownOptionAction::SelectFalVoiceModel(mid.to_owned()),
+                    });
+                }
+            }
+            DropdownKind::SettingsFalVideoModel => {
+                min_width = anchor.width.max(280.0);
+                for &(mid, label) in crate::settings_store::FAL_VIDEO_MODELS {
+                    items.push(DropdownOption {
+                        id: format!("dd.falVideo.{mid}"),
+                        label: label.to_string(),
+                        badge: (mid == crate::settings_store::DEFAULT_FAL_VIDEO_MODEL_ID)
+                            .then(|| "Default".into()),
+                        checked: self.fal_video_model == mid,
+                        danger: false,
+                        action: DropdownOptionAction::SelectFalVideoModel(mid.to_owned()),
+                    });
+                }
+            }
+            DropdownKind::SettingsFalAvatarModel => {
+                min_width = anchor.width.max(300.0);
+                for &(mid, label) in crate::settings_store::FAL_PHOTO_AVATAR_MODELS {
+                    items.push(DropdownOption {
+                        id: format!("dd.falAvatar.{mid}"),
+                        label: label.to_string(),
+                        badge: (mid == crate::settings_store::DEFAULT_FAL_AVATAR_MODEL_ID)
+                            .then(|| "Default".into()),
+                        checked: self.avatar_profile.avatar_model == mid,
+                        danger: false,
+                        action: DropdownOptionAction::SelectFalAvatarModel(mid.to_owned()),
+                    });
+                }
+            }
+            DropdownKind::CaptionTargetLang => {
+                min_width = anchor.width.max(210.0);
+                for &(code, label) in crate::settings_store::TRANSLATION_LANGUAGES {
+                    items.push(DropdownOption {
+                        id: format!("dd.capTarget.{code}"),
+                        label: label.to_string(),
+                        badge: Some(code.to_ascii_uppercase()),
+                        checked: self.caption_target_lang.eq_ignore_ascii_case(code),
+                        danger: false,
+                        action: DropdownOptionAction::SelectCaptionTargetLang(code.to_string()),
+                    });
+                }
+            }
+            DropdownKind::CaptionDisplayLang => {
+                min_width = anchor.width.max(210.0);
+                items.push(DropdownOption {
+                    id: "dd.capDisp.orig".into(),
+                    label: "Original".into(),
+                    badge: None,
+                    checked: self.caption_settings.language.is_none(),
+                    danger: false,
+                    action: DropdownOptionAction::SelectCaptionDisplayLang(None),
+                });
+                let translations = openscreen_core::captions::read_caption_translations(&self.doc);
+                let mut codes: Vec<String> = translations.keys().cloned().collect();
+                codes.sort();
+                for code in codes {
+                    let lbl = crate::settings_store::TRANSLATION_LANGUAGES
+                        .iter()
+                        .find(|(c, _)| c.eq_ignore_ascii_case(&code))
+                        .map(|(_, l)| (*l).to_string())
+                        .unwrap_or_else(|| code.clone());
+                    let is_cur = self
+                        .caption_settings
+                        .language
+                        .as_deref()
+                        .is_some_and(|c| c.eq_ignore_ascii_case(&code));
+                    items.push(DropdownOption {
+                        id: format!("dd.capDisp.{code}"),
+                        label: lbl,
+                        badge: Some(code.to_ascii_uppercase()),
+                        checked: is_cur,
+                        danger: false,
+                        action: DropdownOptionAction::SelectCaptionDisplayLang(Some(code)),
+                    });
+                }
+            }
+            DropdownKind::WhisperModel => {
+                min_width = anchor.width.max(280.0);
+                let ggml_dir = self.settings_dir.join("models").join("whisper-ggml");
+                let existing_files: Vec<String> = std::fs::read_dir(&ggml_dir)
+                    .ok()
+                    .map(|rd| {
+                        rd.filter_map(|e| e.ok())
+                            .filter_map(|e| e.file_name().into_string().ok())
+                            .map(|s| s.to_ascii_lowercase())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                for (idx, &(name, hint, size_lbl)) in
+                    crate::settings_store::WHISPER_MODEL_SPECS.iter().enumerate()
+                {
+                    let installed = existing_files.iter().any(|f| f.starts_with(hint));
+                    let badge = if installed {
+                        format!("{size_lbl} · Installed")
+                    } else {
+                        size_lbl.to_string()
+                    };
+                    items.push(DropdownOption {
+                        id: format!("dd.whisper.{idx}"),
+                        label: name.to_string(),
+                        badge: Some(badge),
+                        checked: idx == self.whisper_model_idx,
+                        danger: false,
+                        action: DropdownOptionAction::SelectWhisperModel(idx),
+                    });
+                }
+            }
+            DropdownKind::Locale => {
+                min_width = 220.0;
+                for &code in crate::theme::SUPPORTED_LOCALES {
+                    items.push(DropdownOption {
+                        id: format!("dd.locale.{code}"),
+                        label: locale_display_name(code).to_string(),
+                        badge: Some(code.to_ascii_uppercase()),
+                        checked: self.locale == code,
+                        danger: false,
+                        action: DropdownOptionAction::SelectLocale(code.to_string()),
+                    });
+                }
+            }
+            DropdownKind::LlmModel => {
+                min_width = anchor.width.max(280.0);
+                let list = if self.available_llm_models.is_empty() {
+                    crate::chat_store::curated_models_for_provider(&self.provider_id)
+                } else {
+                    self.available_llm_models.clone()
+                };
+                for (idx, model) in list.into_iter().enumerate() {
+                    let checked = self.model_id == model;
+                    items.push(DropdownOption {
+                        id: format!("dd.llmModel.{idx}"),
+                        label: model.clone(),
+                        badge: None,
+                        checked,
+                        danger: false,
+                        action: DropdownOptionAction::SelectLlmModel(model),
+                    });
+                }
+            }
+            DropdownKind::ReasoningEffort => {
+                min_width = anchor.width.max(200.0);
+                for &(wire, label) in crate::settings_store::REASONING_EFFORTS {
+                    items.push(DropdownOption {
+                        id: format!("dd.effort.{wire}"),
+                        label: label.to_string(),
+                        badge: None,
+                        checked: self.reasoning_effort.eq_ignore_ascii_case(wire),
+                        danger: false,
+                        action: DropdownOptionAction::SelectReasoningEffort(wire.to_string()),
+                    });
+                }
+            }
+            DropdownKind::MediaTranscriptLang => {
+                min_width = 216.0;
+                for &(code, label) in openscreen_core::stt::WHISPER_LANGUAGES {
+                    items.push(DropdownOption {
+                        id: format!("dd.mediaLang.{code}"),
+                        label: label.to_string(),
+                        badge: Some(code.to_ascii_uppercase()),
+                        checked: self.media_transcript_lang.eq_ignore_ascii_case(code),
+                        danger: false,
+                        action: DropdownOptionAction::SelectMediaTranscriptLang(code.to_string()),
+                    });
+                }
+            }
+            DropdownKind::TimelineContext | DropdownKind::MediaCardContext => return None,
+        }
+
+        if items.is_empty() {
+            return None;
+        }
+        let checked_idx = items.iter().position(|it| it.checked);
+        let mut dd = OpenDropdownState {
+            kind,
+            anchor,
+            items,
+            scroll_y: 0.0,
+            hovered_idx: checked_idx,
+            min_width,
+        };
+        if let Some(ci) = checked_idx {
+            let row_bot = ((ci + 1) as f32) * OpenDropdownState::ROW_H;
+            let view_h = (dd.visible_rows() as f32) * OpenDropdownState::ROW_H;
+            if row_bot > view_h {
+                dd.scroll_y = (row_bot - view_h).clamp(0.0, dd.max_scroll());
+            }
+        }
+        Some(dd)
+    }
+
+    pub fn toggle_dropdown_for_kind(&mut self, kind: DropdownKind, anchor: RectF) {
+        if self.open_dropdown.as_ref().is_some_and(|d| d.kind == kind) {
+            self.open_dropdown = None;
+        } else {
+            self.open_dropdown = self.build_dropdown_for_kind(kind, anchor);
+        }
+    }
+
+    pub fn selected_transcript_plain_text(&self) -> String {
+        let target_ids: Vec<&str> = if !self.transcript_prose_selected_ids.is_empty() {
+            self.transcript_prose_selected_ids
+                .iter()
+                .map(|s| s.as_str())
+                .collect()
+        } else {
+            self.selected_transcript_word_id.as_deref().into_iter().collect()
+        };
+        if target_ids.is_empty() {
+            return String::new();
+        }
+        let lane = self.caption_settings.caption_lane.clone();
+        let words = crate::transcript_ops::build_transcript_words(&self.doc, &lane);
+        words
+            .iter()
+            .filter(|w| target_ids.contains(&w.word_id.as_str()))
+            .map(|w| w.text.trim())
+            .filter(|t| !t.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    pub fn select_all_transcript_words(&mut self) -> usize {
+        let lane = self.caption_settings.caption_lane.clone();
+        let words = crate::transcript_ops::build_transcript_words(&self.doc, &lane);
+        if words.is_empty() {
+            return 0;
+        }
+        // If a word is selected and belongs to a clip, select that clip's block; otherwise select all.
+        let active_clip = self.selected_transcript_word_id.as_deref().and_then(|wid| {
+            words
+                .iter()
+                .find(|w| w.word_id == wid)
+                .and_then(|w| w.clip_id.clone())
+        });
+        let ids: Vec<String> = words
+            .iter()
+            .filter(|w| active_clip.is_none() || w.clip_id == active_clip)
+            .map(|w| w.word_id.clone())
+            .collect();
+        let n = ids.len();
+        if let (Some(first), Some(last)) = (ids.first().cloned(), ids.last().cloned()) {
+            self.transcript_selection_anchor_id = Some(first);
+            self.selected_transcript_word_id = Some(last);
+            self.transcript_prose_selected_ids = ids;
+        }
+        n
+    }
+
+    /// Move word caret by `delta` (`-1` or `+1`); with `extend`, grows/shrinks selection from anchor.
+    /// When `!extend`, visits every inter-word boundary seamlessly including before word 0 (`|w0`)
+    /// and after the last word (`w_{N-1}|`), keeping `transcript_caret_on_left` and
+    /// `transcript_insert_side_after` strictly synchronized (`#295`).
+    pub fn navigate_transcript_caret(&mut self, delta: i32, extend: bool) -> Option<f64> {
+        let lane = self.caption_settings.caption_lane.clone();
+        let words = crate::transcript_ops::build_transcript_words(&self.doc, &lane);
+        if words.is_empty() {
+            return None;
+        }
+        let cur_idx = self
+            .selected_transcript_word_id
+            .as_deref()
+            .and_then(|wid| words.iter().position(|w| w.word_id == wid))?;
+
+        if extend {
+            let next_idx = (cur_idx as isize + delta as isize)
+                .clamp(0, (words.len() as isize) - 1) as usize;
+            let target = &words[next_idx];
+            self.selected_transcript_word_id = Some(target.word_id.clone());
+            self.transcript_word_edit_draft = target.text.clone();
+            let anchor_id = self
+                .transcript_selection_anchor_id
+                .clone()
+                .unwrap_or_else(|| words[cur_idx].word_id.clone());
+            self.transcript_selection_anchor_id = Some(anchor_id.clone());
+            let anchor_idx = words
+                .iter()
+                .position(|w| w.word_id == anchor_id)
+                .unwrap_or(cur_idx);
+            let (lo, hi) = if anchor_idx <= next_idx {
+                (anchor_idx, next_idx)
+            } else {
+                (next_idx, anchor_idx)
+            };
+            self.transcript_prose_selected_ids = words[lo..=hi]
+                .iter()
+                .map(|w| w.word_id.clone())
+                .collect();
+            self.transcript_caret_on_left = delta < 0;
+            self.transcript_insert_side_after = !self.transcript_caret_on_left;
+            return Some(target.timeline_start_sec);
+        }
+
+        // Non-shift caret stepping: every boundary between words (0..=N) is 1 step apart.
+        let (next_idx, on_left) = if delta > 0 {
+            if self.transcript_caret_on_left {
+                (cur_idx, false)
+            } else if cur_idx + 1 < words.len() {
+                (cur_idx + 1, false)
+            } else {
+                (cur_idx, false)
+            }
+        } else if delta < 0 {
+            if !self.transcript_caret_on_left {
+                if cur_idx > 0 {
+                    (cur_idx - 1, false)
+                } else {
+                    (0, true)
+                }
+            } else if cur_idx > 0 {
+                (cur_idx - 1, true)
+            } else {
+                (0, true)
+            }
+        } else {
+            (cur_idx, self.transcript_caret_on_left)
+        };
+
+        let target = &words[next_idx];
+        self.selected_transcript_word_id = Some(target.word_id.clone());
+        self.transcript_word_edit_draft = target.text.clone();
+        self.transcript_selection_anchor_id = Some(target.word_id.clone());
+        self.transcript_prose_selected_ids = vec![target.word_id.clone()];
+        self.transcript_caret_on_left = on_left;
+        self.transcript_insert_side_after = !on_left;
+        Some(if on_left {
+            target.timeline_start_sec
+        } else {
+            target.timeline_end_sec
+        })
+    }
+
+    pub fn open_color_picker(&mut self, target: ColorPickerTarget, anchor_rect: RectF) {
+        // If already open for the same target, commit & close (toggle behavior matching Radix Popover).
+        if self
+            .color_picker
+            .as_ref()
+            .is_some_and(|cp| cp.target == target)
+        {
+            self.commit_and_close_color_picker();
+            return;
+        }
+        // Commit any previous color picker before switching target.
+        if self.color_picker.is_some() {
+            self.commit_and_close_color_picker();
+        }
+        self.open_dropdown = None;
+        let current_val = match target {
+            ColorPickerTarget::BgGradient | ColorPickerTarget::BgSolid => {
+                self.wallpaper_value.clone()
+            }
+            ColorPickerTarget::CamBgGradient | ColorPickerTarget::CamBgSolid => {
+                self.cam_custom_bg.clone()
+            }
+        };
+        let (seed_hex, stop2_hex, angle_deg, two_stop_mode) = match target {
+            ColorPickerTarget::BgGradient | ColorPickerTarget::CamBgGradient => {
+                if let Some((ang, c1, c2)) = parse_css_gradient_stops_and_angle(&current_val) {
+                    let s1 = format!("#{c1:06x}");
+                    let s2 = format!("#{c2:06x}");
+                    // Detect if existing gradient matches `one_color_gradient(&s1)`; otherwise preserve 2-stop mode!
+                    let is_one_color = one_color_gradient(&s1).eq_ignore_ascii_case(current_val.trim());
+                    (s1, s2, ang, !is_one_color)
+                } else {
+                    ("#10b981".to_string(), "#0f766e".to_string(), 135.0, false)
+                }
+            }
+            ColorPickerTarget::BgSolid | ColorPickerTarget::CamBgSolid => {
+                let s = normalize_hex_color(&current_val).unwrap_or_else(|| "#10b981".to_string());
+                (s.clone(), s, 135.0, false)
+            }
+        };
+        let (h, s, v) = parse_hex_rgb(&seed_hex)
+            .map(|(r, g, b)| rgb_to_hsv(r, g, b))
+            .unwrap_or((160.0, 0.91, 0.73));
+        self.color_picker = Some(ColorPickerPopoverState {
+            target,
+            anchor_rect,
+            hue: h,
+            sat: s,
+            val: v,
+            hex_draft: seed_hex.clone(),
+            two_stop_mode,
+            active_stop: 0,
+            stop1_hex: seed_hex,
+            stop2_hex,
+            angle_deg,
+            undo_snapshot: Some(self.doc.clone()),
+        });
+    }
+
+    pub fn apply_color_picker_live(&mut self) {
+        let Some(ref cp) = self.color_picker else {
+            return;
+        };
+        let target = cp.target;
+        let val = cp.output_value();
+        match target {
+            ColorPickerTarget::BgGradient => {
+                self.wallpaper_value = val.clone();
+                self.bg_tab = BgTabKind::Gradient;
+                set_legacy_editor_field(
+                    &mut self.doc,
+                    "wallpaper",
+                    serde_json::Value::String(val.clone()),
+                );
+                if let Some((ang, c1, c2)) = parse_css_gradient_stops_and_angle(&val) {
+                    set_legacy_editor_field(
+                        &mut self.doc,
+                        "wallpaperGradient",
+                        serde_json::json!({
+                            "angleDeg": ang,
+                            "stops": [format!("#{c1:06x}"), format!("#{c2:06x}")]
+                        }),
+                    );
+                }
+                self.dirty = true;
+                self.scene_dirty = true;
+            }
+            ColorPickerTarget::BgSolid => {
+                self.wallpaper_value = val.clone();
+                self.bg_tab = BgTabKind::Color;
+                remove_legacy_editor_field(&mut self.doc, "wallpaperGradient");
+                set_legacy_editor_field(
+                    &mut self.doc,
+                    "wallpaper",
+                    serde_json::Value::String(val),
+                );
+                self.dirty = true;
+                self.scene_dirty = true;
+            }
+            ColorPickerTarget::CamBgGradient => {
+                self.cam_custom_bg = val;
+                self.cam_bg_tab = BgTabKind::Gradient;
+                self.cam_bg_mode = CamBackgroundMode::Custom;
+                self.sync_camera_to_doc();
+            }
+            ColorPickerTarget::CamBgSolid => {
+                self.cam_custom_bg = val;
+                self.cam_bg_tab = BgTabKind::Color;
+                self.cam_bg_mode = CamBackgroundMode::Custom;
+                self.sync_camera_to_doc();
+            }
+        }
+    }
+
+    pub fn apply_color_picker_hex_draft(&mut self) {
+        let valid_norm = self
+            .color_picker
+            .as_ref()
+            .and_then(|cp| normalize_hex_color(&cp.hex_draft));
+        if let Some(norm) = valid_norm {
+            if let Some(ref mut cp) = self.color_picker {
+                if let Some((r, g, b)) = parse_hex_rgb(&norm) {
+                    let (h, s, v) = rgb_to_hsv(r, g, b);
+                    if s > 0.001 {
+                        cp.hue = h;
+                    }
+                    cp.sat = s;
+                    cp.val = v;
+                }
+                if cp.active_stop == 1 && cp.two_stop_mode {
+                    cp.stop2_hex = norm;
+                } else {
+                    cp.stop1_hex = norm;
+                }
+            }
+            self.apply_color_picker_live();
+        }
+    }
+
+    pub fn commit_and_close_color_picker(&mut self) {
+        if let Some(cp) = self.color_picker.take() {
+            if let Some(prev_doc) = cp.undo_snapshot {
+                if self.doc != prev_doc {
+                    let label = match cp.target {
+                        ColorPickerTarget::BgGradient | ColorPickerTarget::BgSolid => {
+                            "Change background"
+                        }
+                        ColorPickerTarget::CamBgGradient | ColorPickerTarget::CamBgSolid => {
+                            "Update camera layout"
+                        }
+                    };
+                    self.history.push_snapshot(label, prev_doc);
+                }
+            }
+        }
+        if self.focused_input == Some(InputFocusTarget::ColorPickerHex) {
+            self.focused_input = None;
+        }
+    }
+
+    pub fn cancel_color_picker(&mut self) {
+        if let Some(cp) = self.color_picker.take() {
+            if let Some(prev_doc) = cp.undo_snapshot {
+                if self.doc != prev_doc {
+                    self.doc = prev_doc;
+                    self.sync_cached_fields_from_doc();
+                    self.scene_dirty = true;
+                }
+            }
+        }
+        if self.focused_input == Some(InputFocusTarget::ColorPickerHex) {
+            self.focused_input = None;
+        }
+    }
+
+    /// Open a native right-click context menu on a timeline pill (`D-12`).
+    pub fn open_timeline_context_menu(&mut self, id: String, kind: TimelinePillKind, px: f32, py: f32) {
+        self.selected_id = Some(id.clone());
+        let mut items = Vec::new();
+        if kind == TimelinePillKind::Clip {
+            items.push(DropdownOption {
+                id: "ctx.editClip".into(),
+                label: self.tr("editor.editClip", "Edit clip").to_string(),
+                badge: None,
+                checked: false,
+                danger: false,
+                action: DropdownOptionAction::ContextEditClip(id.clone()),
+            });
+            items.push(DropdownOption {
+                id: "ctx.splitClip".into(),
+                label: self.tr("timeline.splitAtPlayhead", "Split at playhead").to_string(),
+                badge: Some("S".into()),
+                checked: false,
+                danger: false,
+                action: DropdownOptionAction::ContextSplitClipAtPlayhead(id.clone()),
+            });
+        }
+        items.push(DropdownOption {
+            id: "ctx.duplicate".into(),
+            label: self.tr("common.actions.duplicate", "Duplicate").to_string(),
+            badge: Some("Ctrl+D".into()),
+            checked: false,
+            danger: false,
+            action: DropdownOptionAction::ContextDuplicateItem(id.clone()),
+        });
+        items.push(DropdownOption {
+            id: "ctx.delete".into(),
+            label: self.tr("common.actions.delete", "Delete").to_string(),
+            badge: Some("Del".into()),
+            checked: false,
+            danger: true,
+            action: DropdownOptionAction::ContextDeleteItem(id),
+        });
+        self.open_dropdown = Some(OpenDropdownState {
+            kind: DropdownKind::TimelineContext,
+            anchor: RectF { x: px, y: py, width: 1.0, height: 1.0 },
+            items,
+            scroll_y: 0.0,
+            hovered_idx: Some(0),
+            min_width: 204.0,
+        });
+    }
+
+    /// Open a native right-click context menu on a Media Stage card (`D-12`).
+    pub fn open_media_card_context_menu(&mut self, asset_id: String, px: f32, py: f32) {
+        self.media_selected_asset_id = Some(asset_id.clone());
+        let items = vec![
+            DropdownOption {
+                id: "ctx.media.add".into(),
+                label: self.tr("media.addToTimeline", "Add to timeline").to_string(),
+                badge: None,
+                checked: false,
+                danger: false,
+                action: DropdownOptionAction::ContextAddMediaToTimeline(asset_id.clone()),
+            },
+            DropdownOption {
+                id: "ctx.media.reveal".into(),
+                label: self.tr("common.actions.revealInExplorer", "Reveal in Explorer").to_string(),
+                badge: None,
+                checked: false,
+                danger: false,
+                action: DropdownOptionAction::ContextRevealInExplorer(asset_id),
+            },
+        ];
+        self.open_dropdown = Some(OpenDropdownState {
+            kind: DropdownKind::MediaCardContext,
+            anchor: RectF { x: px, y: py, width: 1.0, height: 1.0 },
+            items,
+            scroll_y: 0.0,
+            hovered_idx: Some(0),
+            min_width: 210.0,
+        });
+    }
+
+    /// Mirror canonical `doc.timeline.speed_ranges` into `legacyEditor.speedRegions` so legacy
+    /// Electron readers and any fallback code see identical speed regions.
+    pub fn sync_legacy_speed_regions(&mut self) {
+        if self.doc.timeline.speed_ranges.is_empty() {
+            remove_legacy_editor_field(&mut self.doc, "speedRegions");
+            return;
+        }
+        let arr: Vec<serde_json::Value> = self
+            .doc
+            .timeline
+            .speed_ranges
+            .iter()
+            .enumerate()
+            .map(|(idx, sp)| {
+                let speed = openscreen_core::audio_live::parse_speed_multiplier(&sp.reason);
+                serde_json::json!({
+                    "id": format!("speed_{idx}"),
+                    "startMs": sp.start_sec * 1000.0,
+                    "endMs": sp.end_sec * 1000.0,
+                    "speed": speed,
+                })
+            })
+            .collect();
+        set_legacy_editor_field(&mut self.doc, "speedRegions", serde_json::Value::Array(arr));
+    }
+
+    /// Copy the currently selected timeline item (clip, zoom, annotation, speed, trim, or audio track).
+    pub fn copy_selected_region(&mut self) -> bool {
+        let Some(sel_id) = self.selected_id.clone() else {
+            return false;
+        };
+        let copied = if let Some(clip) = self.doc.timeline.clips.iter().find(|c| c.id == sel_id).cloned() {
+            Some(CopiedRegion::Clip(clip))
+        } else if let Some(z) = self.doc.zoom_ranges.iter().find(|z| z.id == sel_id).cloned() {
+            Some(CopiedRegion::Zoom(z))
+        } else if let Some(a) = self.doc.annotations.iter().find(|a| a.id == sel_id).cloned() {
+            Some(CopiedRegion::Annotation(Box::new(a)))
+        } else if let Some(idx) = sel_id.strip_prefix("speed_").and_then(|s| s.parse::<usize>().ok()) {
+            self.doc.timeline.speed_ranges.get(idx).cloned().map(CopiedRegion::Speed)
+        } else if let Some(tr) = self.doc.timeline.trim_ranges.iter().find(|t| t.id == sel_id).cloned() {
+            Some(CopiedRegion::Trim(tr))
+        } else {
+            self.doc
+                .audio_tracks
+                .iter()
+                .find(|t| t.id == sel_id)
+                .cloned()
+                .map(CopiedRegion::AudioTrack)
+        };
+        if let Some(item) = copied {
+            self.clipboard_region = Some(item);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Paste the previously copied timeline item at the current playhead (or end of clips for clips).
+    pub fn paste_copied_region(&mut self) -> bool {
+        let Some(item) = self.clipboard_region.clone() else {
+            return false;
+        };
+        let prev = self.doc.clone();
+        let at_sec = self.timeline_sec.max(0.0);
+        match item {
+            CopiedRegion::Clip(mut clip) => {
+                let dur = (clip.timeline_end_sec - clip.timeline_start_sec).max(0.1);
+                let new_id = openscreen_core::store::next_unique_id("clip");
+                clip.id = new_id.clone();
+                let end = self
+                    .doc
+                    .timeline
+                    .clips
+                    .iter()
+                    .map(|c| c.timeline_end_sec)
+                    .fold(0.0_f64, f64::max);
+                clip.timeline_start_sec = end;
+                clip.timeline_end_sec = end + dur;
+                self.doc.timeline.clips.push(clip);
+                self.doc.timeline.clips =
+                    openscreen_core::timeline::resequence_clips(&self.doc.timeline.clips);
+                self.selected_id = Some(new_id);
+            }
+            CopiedRegion::Zoom(mut z) => {
+                let dur_ms = (z.end_ms - z.start_ms).max(200.0);
+                let new_id = openscreen_core::store::next_unique_id("zoom");
+                z.id = new_id.clone();
+                z.start_ms = at_sec * 1000.0;
+                z.end_ms = z.start_ms + dur_ms;
+                if let Some((cid, _, ss, se)) = raw_span_to_clip_source_anchor(
+                    &self.doc.timeline.clips,
+                    at_sec,
+                    at_sec + dur_ms / 1000.0,
+                ) {
+                    z.clip_id = Some(cid);
+                    z.source_start_sec = Some(ss);
+                    z.source_end_sec = Some(se);
+                } else {
+                    z.source_start_sec = Some(at_sec);
+                    z.source_end_sec = Some(at_sec + dur_ms / 1000.0);
+                }
+                self.doc.zoom_ranges.push(z);
+                self.selected_id = Some(new_id);
+            }
+            CopiedRegion::Annotation(mut a) => {
+                let dur_ms = (a.end_ms - a.start_ms).max(200.0);
+                let new_id = openscreen_core::store::next_unique_id("ann");
+                a.id = new_id.clone();
+                a.start_ms = at_sec * 1000.0;
+                a.end_ms = a.start_ms + dur_ms;
+                if let Some((cid, _, ss, se)) = raw_span_to_clip_source_anchor(
+                    &self.doc.timeline.clips,
+                    at_sec,
+                    at_sec + dur_ms / 1000.0,
+                ) {
+                    a.clip_id = Some(cid);
+                    a.source_start_sec = Some(ss);
+                    a.source_end_sec = Some(se);
+                } else {
+                    a.source_start_sec = Some(at_sec);
+                    a.source_end_sec = Some(at_sec + dur_ms / 1000.0);
+                }
+                self.doc.annotations.push(*a);
+                self.selected_id = Some(new_id);
+            }
+            CopiedRegion::Speed(mut sp) => {
+                let dur = (sp.end_sec - sp.start_sec).max(0.2);
+                sp.start_sec = at_sec;
+                sp.end_sec = at_sec + dur;
+                let new_idx = self.doc.timeline.speed_ranges.len();
+                self.doc.timeline.speed_ranges.push(sp);
+                self.sync_legacy_speed_regions();
+                self.selected_id = Some(format!("speed_{new_idx}"));
+            }
+            CopiedRegion::Trim(mut tr) => {
+                let dur = (tr.end_sec - tr.start_sec).max(0.2);
+                let new_id = openscreen_core::store::next_unique_id("trim");
+                tr.id = new_id.clone();
+                if let Some((cid, aid, ss, se)) =
+                    raw_span_to_clip_source_anchor(&self.doc.timeline.clips, at_sec, at_sec + dur)
+                {
+                    tr.clip_id = Some(cid);
+                    tr.asset_id = aid;
+                    tr.start_sec = ss;
+                    tr.end_sec = se;
+                } else {
+                    tr.start_sec = at_sec;
+                    tr.end_sec = at_sec + dur;
+                }
+                self.doc.timeline.trim_ranges.push(tr);
+                self.selected_id = Some(new_id);
+            }
+            CopiedRegion::AudioTrack(mut au) => {
+                let new_id = openscreen_core::store::next_unique_id("audio");
+                au.id = new_id.clone();
+                au.start_ms = at_sec * 1000.0;
+                self.doc.audio_tracks.push(au);
+                self.selected_id = Some(new_id);
+            }
+        }
+        self.history.push_snapshot("Paste region", prev);
+        self.dirty = true;
+        self.scene_dirty = true;
+        true
+    }
+
+    /// Duplicate the currently selected clip, zoom, annotation, speed, trim, or audio track (`Ctrl+D`).
+    pub fn duplicate_selected_region(&mut self) -> bool {
+        let Some(sel_id) = self.selected_id.clone() else {
+            return false;
+        };
+        let prev = self.doc.clone();
+        if let Some(pos) = self.doc.timeline.clips.iter().position(|c| c.id == sel_id) {
+            let mut copy = self.doc.timeline.clips[pos].clone();
+            let new_id = openscreen_core::store::next_unique_id("clip");
+            copy.id = new_id.clone();
+            self.doc.timeline.clips.insert(pos + 1, copy);
+            self.doc.timeline.clips =
+                openscreen_core::timeline::resequence_clips(&self.doc.timeline.clips);
+            self.selected_id = Some(new_id);
+        } else if let Some(z) = self.doc.zoom_ranges.iter().find(|z| z.id == sel_id).cloned() {
+            let mut copy = z;
+            let new_id = openscreen_core::store::next_unique_id("zoom");
+            copy.id = new_id.clone();
+            copy.start_ms += 500.0;
+            copy.end_ms += 500.0;
+            copy.source_start_sec = copy.source_start_sec.map(|s| s + 0.5);
+            copy.source_end_sec = copy.source_end_sec.map(|s| s + 0.5);
+            self.doc.zoom_ranges.push(copy);
+            self.selected_id = Some(new_id);
+        } else if let Some(a) = self.doc.annotations.iter().find(|a| a.id == sel_id).cloned() {
+            let mut copy = a;
+            let new_id = openscreen_core::store::next_unique_id("ann");
+            copy.id = new_id.clone();
+            copy.start_ms += 500.0;
+            copy.end_ms += 500.0;
+            copy.source_start_sec = copy.source_start_sec.map(|s| s + 0.5);
+            copy.source_end_sec = copy.source_end_sec.map(|s| s + 0.5);
+            self.doc.annotations.push(copy);
+            self.selected_id = Some(new_id);
+        } else if let Some(idx) = sel_id.strip_prefix("speed_").and_then(|s| s.parse::<usize>().ok()) {
+            if let Some(sp) = self.doc.timeline.speed_ranges.get(idx).cloned() {
+                let mut copy = sp;
+                copy.start_sec += 0.5;
+                copy.end_sec += 0.5;
+                let new_idx = self.doc.timeline.speed_ranges.len();
+                self.doc.timeline.speed_ranges.push(copy);
+                self.sync_legacy_speed_regions();
+                self.selected_id = Some(format!("speed_{new_idx}"));
+            } else {
+                return false;
+            }
+        } else if let Some(tr) = self.doc.timeline.trim_ranges.iter().find(|t| t.id == sel_id).cloned() {
+            let mut copy = tr;
+            let new_id = openscreen_core::store::next_unique_id("trim");
+            copy.id = new_id.clone();
+            copy.start_sec += 0.5;
+            copy.end_sec += 0.5;
+            self.doc.timeline.trim_ranges.push(copy);
+            self.selected_id = Some(new_id);
+        } else if let Some(au) = self.doc.audio_tracks.iter().find(|a| a.id == sel_id).cloned() {
+            let mut copy = au;
+            let new_id = openscreen_core::store::next_unique_id("audio");
+            copy.id = new_id.clone();
+            copy.start_ms += 500.0;
+            self.doc.audio_tracks.push(copy);
+            self.selected_id = Some(new_id);
+        } else {
+            return false;
+        }
+        self.history.push_snapshot("Duplicate region", prev);
+        self.dirty = true;
+        self.scene_dirty = true;
+        true
+    }
+}
+
+/// Parse an OpenScreen project JSON file supporting both v9 `AxcutDocument` and legacy Electron v2 files.
+pub fn load_document_any_version(raw_json: &str, fallback_title: &str) -> anyhow::Result<AxcutDocument> {
+    if let Ok(doc) = openscreen_core::document::parse_document_file(raw_json) {
+        return Ok(doc);
+    }
+    openscreen_core::document::migrate_v2_project_to_axcut_document(
+        raw_json,
+        &openscreen_core::store::next_unique_id("proj_v2"),
+        fallback_title,
+        &crate::capture::utc_iso_now(),
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowCaptionAction {
+    Minimize,
+    MaximizeToggle,
+    Close,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum UiControlHit {
+    FocusInput(InputFocusTarget),
+    ToggleChatPanel,
+    ToggleAppMenu,
+    AppMenuItem(AppMenuAction),
+    SetMode(EditorWorkspaceMode),
+    Undo,
+    Redo,
+    TogglePresetsMenu,
+    ApplyPreset(usize),
+    ToggleTheme,
+    OpenLocaleDropdown,
+    OpenDialog(ActiveDialog),
+    WindowCaption(WindowCaptionAction),
+    SelectFacet(InspectorFacet),
+    ToggleInspectorHelp,
+    ToggleInspectorOpen,
+    CloseChatPanel,
+    SendChat,
+    PanelControl(InspectorControlAction),
+    MediaImport,
+    MediaSelectAsset(String),
+    MediaTranscriptLangDropdown,
+    MediaRegenerateTranscript,
+    RecAddToCurrentProject,
+    RecNewRecording,
+    RecCancel,
+    TimelineTool(TimelineToolKind),
+    PlayPause,
+    ScrubToSec(f64),
+    TimelinePill { id: String, kind: TimelinePillKind },
+    OpenEditClip(Option<String>),
+    DeleteClip(String),
+    Overlay(String),
+    DropdownOption(usize),
+    DismissDropdown,
+    ColorPickerHit(ColorPickerHitKind),
+    DismissAudioPopover,
+    DismissAutoEnhancePopover,
+    DismissLayoutPopover,
+    LayoutBoundaryHandle {
+        segment_id: String,
+        start_sec: f64,
+    },
+    ChatModelPill,
+    UpdateAvailableClick,
+}
+
+pub fn create_demo_project_document() -> AxcutDocument {
+    let mut doc = create_empty_document("win_native_demo", "OpenScreen Demo", "2026-12-12T00:00:00Z");
+    doc.assets.push(AxcutAsset {
+        id: "asset_screen_1".into(),
+        kind: AssetKind::Video,
+        label: "openscreen-demo.mp4".into(),
+        original_path: "openscreen-demo.mp4".into(),
+        proxy_path: None,
+        waveform_path: None,
+        duration_sec: Some(12.4),
+        size_bytes: Some(4_820_000),
+        video: None,
+        audio: None,
+        transcription_failure: None,
+        camera_track: None,
+    });
+    doc.timeline.clips.push(AxcutClip {
+        id: "clip_1".into(),
+        asset_id: "asset_screen_1".into(),
+        source_start_sec: 0.0,
+        source_end_sec: Some(12.4),
+        timeline_start_sec: 0.0,
+        timeline_end_sec: 12.4,
+        word_refs: Vec::new(),
+        origin: RegionOrigin::System,
+        reason: "openscreen-demo.mp4".into(),
+        crop_region: None,
+        rotation: None,
+        inserted_speech: None,
+    });
+    doc.zoom_ranges.push(AxcutZoomRegion {
+        id: "zoom_1".into(),
+        start_ms: 2400.0,
+        end_ms: 6200.0,
+        clip_id: Some("clip_1".into()),
+        source_start_sec: Some(2.4),
+        source_end_sec: Some(6.2),
+        depth: 2,
+        focus: ZoomFocus { cx: 0.42, cy: 0.48 },
+        focus_mode: None,
+        rotation_preset: None,
+        custom_scale: Some(1.8),
+        source: None,
+        hide_cursor: None,
+    });
+    doc.zoom_ranges.push(AxcutZoomRegion {
+        id: "zoom_2".into(),
+        start_ms: 8200.0,
+        end_ms: 10800.0,
+        clip_id: Some("clip_1".into()),
+        source_start_sec: Some(8.2),
+        source_end_sec: Some(10.8),
+        depth: 3,
+        focus: ZoomFocus { cx: 0.65, cy: 0.40 },
+        focus_mode: None,
+        rotation_preset: None,
+        custom_scale: Some(2.0),
+        source: None,
+        hide_cursor: None,
+    });
+    doc.annotations.push(AxcutAnnotationRegion {
+        id: "ann_1".into(),
+        start_ms: 1200.0,
+        end_ms: 3600.0,
+        clip_id: Some("clip_1".into()),
+        source_start_sec: Some(1.2),
+        source_end_sec: Some(3.6),
+        kind: AnnotationType::Text,
+        content: "Zero-Copy GPU Preview".into(),
+        text_content: Some("Zero-Copy GPU Preview".into()),
+        image_content: None,
+        space: None,
+        position: Point2D { x: 14.0, y: 12.0 },
+        size: Size2D {
+            width: 34.0,
+            height: 12.0,
+        },
+        style: AnnotationStyle {
+            color: "#ffffff".into(),
+            background_color: "rgba(16, 185, 129, 0.25)".into(),
+            last_background_color: None,
+            font_size: 20.0,
+            font_family: "Segoe UI".into(),
+            font_weight: Default::default(),
+            font_style: Default::default(),
+            text_decoration: Default::default(),
+            text_align: Default::default(),
+            text_animation: None,
+        },
+        z_index: 2,
+        annotation_source: None,
+        figure_data: None,
+        blur_data: None,
+    });
+    doc.timeline.speed_ranges.push(AxcutRange {
+        start_sec: 6.6,
+        end_sec: 7.8,
+        reason: "1.50×".into(),
+    });
+    let words_data = [
+        ("Welcome", 0.3, 0.8),
+        ("to", 0.8, 1.0),
+        ("OpenScreen", 1.0, 1.8),
+        ("Studio", 1.8, 2.4),
+        ("native", 2.5, 3.1),
+        ("GPU", 3.1, 3.6),
+        ("compositor", 3.6, 4.5),
+        ("and", 4.6, 4.9),
+        ("timeline", 4.9, 5.8),
+        ("editor.", 5.8, 6.6),
+    ];
+    doc.transcripts.push(AxcutTranscript {
+        asset_id: "asset_screen_1".into(),
+        language: "en".into(),
+        source_dsl_path: None,
+        source_json_path: None,
+        words: words_data
+            .iter()
+            .enumerate()
+            .map(|(i, (text, s, e))| AxcutWord {
+                id: format!("w_{i}"),
+                segment_id: "seg_0".into(),
+                text: (*text).into(),
+                start_sec: *s,
+                end_sec: *e,
+                original_text: None,
+                source: Some(WordSource::Asr),
+            })
+            .collect(),
+        segments: Vec::new(),
+    });
+    doc
+}
+
+pub fn format_timecode(sec: f64) -> String {
+    let clamped = sec.max(0.0);
+    let mins = (clamped / 60.0).floor() as u32;
+    let rem = clamped - (mins as f64) * 60.0;
+    format!("{mins}:{rem:04.1}")
+}
+
+/// Wrap `cur / total` with Unicode Left-to-Right Mark (`U+200E`) so RTL Arabic BiDi never swaps them.
+pub fn format_timecode_pair(cur: f64, total: f64) -> String {
+    format!("\u{200E}{} / {}\u{200E}", format_timecode(cur), format_timecode(total))
+}
+
+struct ShellTaffyBoxes {
+    topbar: RectF,
+    chat_panel: Option<RectF>,
+    stage: RectF,
+    inspector: RectF,
+    rail: RectF,
+    timeline_dock: RectF,
+}
+
+struct ShellTaffySpec {
+    w: f32,
+    h: f32,
+    rtl: bool,
+    topbar_h: f32,
+    chat_w: f32,
+    show_inspector: bool,
+    inspector_w: f32,
+    rail_w: f32,
+    bottom_h: f32,
+}
+
+fn solve_shell_taffy(spec: ShellTaffySpec) -> ShellTaffyBoxes {
+    let ShellTaffySpec {
+        w,
+        h,
+        rtl,
+        topbar_h,
+        chat_w,
+        show_inspector,
+        inspector_w,
+        rail_w,
+        bottom_h,
+    } = spec;
+    use taffy::prelude::*;
+    let mut tree: TaffyTree<()> = TaffyTree::with_capacity(12);
+
+    let topbar_node = tree
+        .new_leaf(Style {
+            size: Size {
+                width: percent(1.0),
+                height: length(topbar_h),
+            },
+            flex_shrink: 0.0,
+            ..Default::default()
+        })
+        .expect("taffy topbar leaf");
+
+    let chat_node = tree
+        .new_leaf(Style {
+            size: Size {
+                width: length(chat_w),
+                height: percent(1.0),
+            },
+            flex_shrink: 0.0,
+            ..Default::default()
+        })
+        .expect("taffy chat leaf");
+
+    let stage_node = tree
+        .new_leaf(Style {
+            flex_grow: 1.0,
+            min_size: Size {
+                width: length(200.0),
+                height: length(160.0),
+            },
+            ..Default::default()
+        })
+        .expect("taffy stage leaf");
+
+    let inspector_pad = if show_inspector { 20.0_f32 } else { 0.0 };
+    let inspector_node = tree
+        .new_leaf(Style {
+            size: Size {
+                width: length(inspector_w),
+                height: auto(),
+            },
+            flex_shrink: 0.0,
+            margin: Rect {
+                left: if inspector_w > 0.0 { length(1.0) } else { zero() },
+                right: if inspector_w > 0.0 { length(10.0) } else { zero() },
+                top: length(inspector_pad),
+                bottom: length(inspector_pad),
+            },
+            ..Default::default()
+        })
+        .expect("taffy inspector leaf");
+
+    let rail_node = tree
+        .new_leaf(Style {
+            size: Size {
+                width: length(if show_inspector { rail_w } else { 0.0 }),
+                height: auto(),
+            },
+            flex_shrink: 0.0,
+            margin: Rect {
+                left: if rtl && show_inspector { length(inspector_pad) } else { zero() },
+                right: if !rtl && show_inspector { length(inspector_pad) } else { zero() },
+                top: length(inspector_pad),
+                bottom: length(inspector_pad),
+            },
+            ..Default::default()
+        })
+        .expect("taffy rail leaf");
+
+    let body_children = if rtl {
+        vec![rail_node, inspector_node, stage_node, chat_node]
+    } else {
+        vec![chat_node, stage_node, inspector_node, rail_node]
+    };
+    let body_node = tree
+        .new_with_children(
+            Style {
+                flex_direction: FlexDirection::Row,
+                flex_grow: 1.0,
+                size: Size {
+                    width: percent(1.0),
+                    height: auto(),
+                },
+                min_size: Size {
+                    width: length(0.0),
+                    height: length(0.0),
+                },
+                ..Default::default()
+            },
+            &body_children,
+        )
+        .expect("taffy body node");
+
+    let timeline_node = tree
+        .new_leaf(Style {
+            size: Size {
+                width: percent(1.0),
+                height: length(bottom_h),
+            },
+            flex_shrink: 0.0,
+            ..Default::default()
+        })
+        .expect("taffy timeline leaf");
+
+    let root = tree
+        .new_with_children(
+            Style {
+                flex_direction: FlexDirection::Column,
+                size: Size {
+                    width: length(w),
+                    height: length(h),
+                },
+                ..Default::default()
+            },
+            &[topbar_node, body_node, timeline_node],
+        )
+        .expect("taffy root node");
+
+    let _ = tree.compute_layout(
+        root,
+        Size {
+            width: AvailableSpace::Definite(w),
+            height: AvailableSpace::Definite(h),
+        },
+    );
+
+    let to_rect = |n, ox: f32, oy: f32| -> RectF {
+        let l = tree.layout(n).expect("taffy computed layout");
+        RectF {
+            x: ox + l.location.x,
+            y: oy + l.location.y,
+            width: l.size.width,
+            height: l.size.height,
+        }
+    };
+
+    let topbar = to_rect(topbar_node, 0.0, 0.0);
+    let body = to_rect(body_node, 0.0, 0.0);
+    let chat_r = to_rect(chat_node, body.x, body.y);
+    let stage = to_rect(stage_node, body.x, body.y);
+    let insp_full = to_rect(inspector_node, body.x, body.y);
+    let rail_full = to_rect(rail_node, body.x, body.y);
+    let timeline_dock = to_rect(timeline_node, 0.0, 0.0);
+
+    let body_top = topbar.y + topbar.height;
+    let body_bottom = timeline_dock.y;
+    let avail_h = (body_bottom - body_top - 2.0 * inspector_pad).max(0.0);
+    let insp_clamped = RectF {
+        x: insp_full.x,
+        y: body_top + inspector_pad,
+        width: insp_full.width,
+        height: if inspector_w > 0.0 { avail_h } else { 0.0 },
+    };
+    let rail_h = 260.0_f32.min(avail_h);
+    ShellTaffyBoxes {
+        topbar,
+        chat_panel: if chat_w > 0.0 { Some(chat_r) } else { None },
+        stage,
+        inspector: insp_clamped,
+        rail: RectF {
+            x: rail_full.x,
+            y: body_top + inspector_pad,
+            width: rail_full.width,
+            height: if show_inspector { rail_h } else { 0.0 },
+        },
+        timeline_dock,
+    }
+}
+
+pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) -> EditorLayout {
+    let tokens = state.tokens();
+    let w = width.max(760.0);
+    let h = height.max(540.0);
+    let rtl = is_rtl_locale(&state.locale);
+
+    // ── TopBar (57px, matching EditorTopBar.tsx + EditorShellV4.module.css) ──
+    let top_btn_y = (tokens.topbar_h - 32.0) * 0.5;
+    let show_chat_toggle = state.mode == EditorWorkspaceMode::Edit;
+    let chat_toggle_btn = if !show_chat_toggle {
+        RectF {
+            x: 0.0,
+            y: 0.0,
+            width: 0.0,
+            height: 0.0,
+        }
+    } else if rtl {
+        RectF {
+            x: w - 50.0,
+            y: top_btn_y,
+            width: 32.0,
+            height: 32.0,
+        }
+    } else {
+        RectF {
+            x: 18.0,
+            y: top_btn_y,
+            width: 32.0,
+            height: 32.0,
+        }
+    };
+    let brand_menu_btn = if rtl {
+        RectF {
+            x: w - 226.0,
+            y: top_btn_y,
+            width: 154.0,
+            height: 32.0,
+        }
+    } else {
+        RectF {
+            x: 72.0,
+            y: top_btn_y,
+            width: 154.0,
+            height: 32.0,
+        }
+    };
+    let project_w = if w < 1240.0 { 130.0 } else { 180.0 };
+    let presets_w = if rtl || state.locale.starts_with("fr") {
+        112.0
+    } else {
+        88.0
+    };
+    let export_w = if state.locale.starts_with("fr") {
+        104.0
+    } else {
+        93.0
+    };
+    let project_badge_rect = if rtl {
+        RectF {
+            x: w - 250.0 - project_w,
+            y: top_btn_y + 1.0,
+            width: project_w,
+            height: 30.0,
+        }
+    } else {
+        RectF {
+            x: 250.0,
+            y: top_btn_y + 1.0,
+            width: project_w,
+            height: 30.0,
+        }
+    };
+
+    // Right action cluster matching Electron EditorTopBar.tsx: Undo, Redo, Presets, Export
+    // plus Windows 11 WCO caption buttons (46px each -> 138px reserve + 18px right gutter).
+    let hidden_rect = RectF {
+        x: 0.0,
+        y: 0.0,
+        width: 0.0,
+        height: 0.0,
+    };
+    let cap_w = 46.0;
+    let cap_h = tokens.topbar_h;
+    let (win_min_btn, win_max_btn, win_close_btn) = if rtl {
+        (
+            RectF { x: cap_w * 2.0, y: 0.0, width: cap_w, height: cap_h },
+            RectF { x: cap_w, y: 0.0, width: cap_w, height: cap_h },
+            RectF { x: 0.0, y: 0.0, width: cap_w, height: cap_h },
+        )
+    } else {
+        (
+            RectF { x: w - cap_w * 3.0, y: 0.0, width: cap_w, height: cap_h },
+            RectF { x: w - cap_w * 2.0, y: 0.0, width: cap_w, height: cap_h },
+            RectF { x: w - cap_w, y: 0.0, width: cap_w, height: cap_h },
+        )
+    };
+    let cap_reserve = cap_w * 3.0;
+    let (export_btn, settings_btn, locale_btn, theme_btn, presets_btn, redo_btn, undo_btn) =
+        if rtl {
+            let x0 = cap_reserve + 18.0;
+            let p_x = x0 + export_w + 14.0;
+            let r_x = p_x + presets_w + 14.0;
+            let u_x = r_x + 32.0 + 14.0;
+            (
+                RectF { x: x0, y: top_btn_y, width: export_w, height: 32.0 },
+                hidden_rect,
+                hidden_rect,
+                hidden_rect,
+                RectF { x: p_x, y: top_btn_y, width: presets_w, height: 32.0 },
+                RectF { x: r_x, y: top_btn_y, width: 32.0, height: 32.0 },
+                RectF { x: u_x, y: top_btn_y, width: 32.0, height: 32.0 },
+            )
+        } else {
+            let xr = w - cap_reserve - 18.0;
+            let exp_x = xr - export_w;
+            let pre_x = exp_x - 14.0 - presets_w;
+            let redo_x = pre_x - 14.0 - 32.0;
+            let undo_x = redo_x - 14.0 - 32.0;
+            (
+                RectF { x: exp_x, y: top_btn_y, width: export_w, height: 32.0 },
+                hidden_rect,
+                hidden_rect,
+                hidden_rect,
+                RectF { x: pre_x, y: top_btn_y, width: presets_w, height: 32.0 },
+                RectF { x: redo_x, y: top_btn_y, width: 32.0, height: 32.0 },
+                RectF { x: undo_x, y: top_btn_y, width: 32.0, height: 32.0 },
+            )
+        };
+
+    let topbar_update_btn = if state.available_update_url.is_some() {
+        let uw = 134.0_f32;
+        if rtl {
+            RectF { x: undo_btn.x + undo_btn.width + 10.0, y: top_btn_y, width: uw, height: 32.0 }
+        } else {
+            RectF { x: undo_btn.x - 10.0 - uw, y: top_btn_y, width: uw, height: 32.0 }
+        }
+    } else {
+        hidden_rect
+    };
+
+    // Centered equal-width 3-tab segmented switch (Media | Edit | Record) matching CSS `margin: 0 auto`
+    let left_edge = if rtl {
+        let right_of_undo = if topbar_update_btn.width > 0.0 {
+            topbar_update_btn.x + topbar_update_btn.width
+        } else {
+            undo_btn.x + undo_btn.width
+        };
+        right_of_undo + 14.0
+    } else {
+        project_badge_rect.x + project_badge_rect.width + 14.0
+    };
+    let right_edge = if rtl {
+        project_badge_rect.x - 14.0
+    } else {
+        let left_of_undo = if topbar_update_btn.width > 0.0 {
+            topbar_update_btn.x
+        } else {
+            undo_btn.x
+        };
+        left_of_undo - 14.0
+    };
+    let avail_mid = (right_edge - left_edge).max(180.0);
+    let tab_w = ((avail_mid - 16.0) / 3.0).clamp(62.0, 77.0);
+    let switch_w = tab_w * 3.0 + 10.0;
+    let switch_x = ((left_edge + right_edge - switch_w) * 0.5)
+        .clamp(left_edge, (right_edge - switch_w).max(left_edge));
+    let mode_switch_bg = RectF {
+        x: switch_x,
+        y: (tokens.topbar_h - 36.0) * 0.5,
+        width: switch_w,
+        height: 36.0,
+    };
+    let mode_media_btn = RectF {
+        x: switch_x + 3.0,
+        y: mode_switch_bg.y + 3.0,
+        width: tab_w,
+        height: 30.0,
+    };
+    let mode_edit_btn = RectF {
+        x: switch_x + 5.0 + tab_w,
+        y: mode_switch_bg.y + 3.0,
+        width: tab_w,
+        height: 30.0,
+    };
+    let mode_rec_btn = RectF {
+        x: switch_x + 7.0 + tab_w * 2.0,
+        y: mode_switch_bg.y + 3.0,
+        width: tab_w,
+        height: 30.0,
+    };
+
+    // ── Body & Timeline Regions solved via Taffy Flexbox Engine ───────────────
+    let show_layout_lane = state.mode == EditorWorkspaceMode::Edit
+        && openscreen_core::layout_regions::has_layout_lane(&state.doc);
+    let body_top = tokens.topbar_h;
+    let bottom_h = match state.mode {
+        EditorWorkspaceMode::Edit => {
+            let base = if show_layout_lane {
+                tokens.bottom_h + 32.0
+            } else {
+                tokens.bottom_h
+            };
+            let max_frac = if show_layout_lane { 0.52 } else { 0.48 };
+            base.min((h - body_top) * max_frac)
+        }
+        EditorWorkspaceMode::Media => 188.0_f32.min((h - body_top) * 0.32),
+        EditorWorkspaceMode::Rec => 0.0,
+    };
+    let chat_w = if state.chat_open {
+        state
+            .chat_panel_width
+            .clamp(280.0, 560.0)
+            .min((w * 0.42).max(280.0))
+    } else {
+        0.0
+    };
+    let show_right_inspector = state.mode == EditorWorkspaceMode::Edit;
+    let target_inspector_w = (w * 0.22).clamp(300.0, 380.0);
+    let effective_inspector_w =
+        if show_right_inspector && (state.inspector_open || state.selected_id.is_some()) {
+            target_inspector_w.min((w - chat_w) * 0.38).max(240.0)
+        } else {
+            0.0
+        };
+    let shell = solve_shell_taffy(ShellTaffySpec {
+        w,
+        h,
+        rtl,
+        topbar_h: tokens.topbar_h,
+        chat_w,
+        show_inspector: show_right_inspector,
+        inspector_w: effective_inspector_w,
+        rail_w: tokens.rail_w,
+        bottom_h,
+    });
+    let topbar = shell.topbar;
+    let chat_panel = shell.chat_panel;
+    let chat_panel_rect = chat_panel.unwrap_or(RectF {
+        x: 0.0,
+        y: body_top,
+        width: 0.0,
+        height: 0.0,
+    });
+    let chat_resize_handle_rect = if state.chat_open && chat_panel_rect.width > 0.0 {
+        RectF {
+            x: if rtl {
+                chat_panel_rect.x - 4.0
+            } else {
+                chat_panel_rect.x + chat_panel_rect.width - 4.0
+            },
+            y: chat_panel_rect.y,
+            width: 8.0,
+            height: chat_panel_rect.height,
+        }
+    } else {
+        hidden_rect
+    };
+    // Exact v2.5.0 Left Chat Header (`06_chat_panel.png`, 48px high):
+    // left soft-green `0% context` pill; right 4 ghost 30×30 icons (Compact, Settings, History, New Chat).
+    let chat_close_btn = hidden_rect;
+    let chat_new_btn = RectF {
+        x: chat_panel_rect.x + (chat_panel_rect.width - 40.0).max(0.0),
+        y: chat_panel_rect.y + 9.0,
+        width: 30.0,
+        height: 30.0,
+    };
+    let chat_history_btn = RectF {
+        x: chat_new_btn.x - 34.0,
+        y: chat_panel_rect.y + 9.0,
+        width: 30.0,
+        height: 30.0,
+    };
+    let chat_settings_btn = RectF {
+        x: chat_history_btn.x - 34.0,
+        y: chat_panel_rect.y + 9.0,
+        width: 30.0,
+        height: 30.0,
+    };
+    let chat_summarize_btn = RectF {
+        x: chat_settings_btn.x - 34.0,
+        y: chat_panel_rect.y + 9.0,
+        width: 30.0,
+        height: 30.0,
+    };
+    let chat_messages_rect = RectF {
+        x: chat_panel_rect.x + 16.0,
+        y: chat_panel_rect.y + 52.0,
+        width: (chat_panel_rect.width - 32.0).max(0.0),
+        height: (chat_panel_rect.height - 178.0).max(0.0),
+    };
+    let mut chat_controls = Vec::new();
+    let mut chat_content_height = 0.0_f32;
+    if state.chat_open && chat_panel_rect.width > 120.0 {
+        let msg_w = (chat_messages_rect.width - 14.0).max(120.0);
+        let chars_per_line = ((msg_w - 28.0) / 6.7).floor().max(18.0) as usize;
+        let mut msg_rows: Vec<(usize, f32, f32, bool, bool)> = Vec::with_capacity(state.chat_messages.len());
+        let mut cy = 4.0_f32;
+        for (idx, msg) in state.chat_messages.iter().enumerate() {
+            let body = msg
+                .strip_prefix("User: ")
+                .or_else(|| msg.strip_prefix("Assistant: "))
+                .or_else(|| msg.strip_prefix("Tool: "))
+                .or_else(|| msg.strip_prefix("System: "))
+                .unwrap_or(msg.as_str());
+            let is_user = msg.starts_with("User: ");
+            let is_asst = msg.starts_with("Assistant: ");
+            let lines = body
+                .split('\n')
+                .map(|ln| ln.chars().count().max(1).div_ceil(chars_per_line))
+                .sum::<usize>()
+                .clamp(1, 16);
+            let has_checkpoint = is_user
+                && state
+                    .chat_checkpoints
+                    .iter()
+                    .any(|(ci, _)| *ci == idx);
+            let footer_h = if is_asst || has_checkpoint { 22.0 } else { 0.0 };
+            let bh = 16.0 + (lines as f32) * 16.5 + footer_h;
+            msg_rows.push((idx, cy, bh, is_asst, has_checkpoint));
+            cy += bh + 8.0;
+        }
+        if state.chat_running {
+            let stream_lines = if state.chat_stream_partial.trim().is_empty() {
+                1usize
+            } else {
+                state
+                    .chat_stream_partial
+                    .chars()
+                    .count()
+                    .div_ceil(chars_per_line)
+                    .clamp(1, 10)
+            };
+            let steps_h = (state.chat_active_steps.len().min(4) as f32) * 20.0;
+            cy += 28.0 + (stream_lines as f32) * 16.5 + steps_h + 10.0;
+        }
+        chat_content_height = cy;
+        let effective_chat_scroll = state
+            .chat_scroll_y
+            .clamp(0.0, (chat_content_height - chat_messages_rect.height).max(0.0));
+        for (idx, row_cy, bh, is_asst, has_checkpoint) in msg_rows {
+            let screen_y = chat_messages_rect.y + row_cy - effective_chat_scroll;
+            if screen_y + bh >= chat_messages_rect.y - 2.0
+                && screen_y <= chat_messages_rect.y + chat_messages_rect.height + 2.0
+            {
+                if is_asst {
+                    chat_controls.push(PanelControl {
+                        id: format!("chat.copy.{idx}"),
+                        rect: RectF {
+                            x: chat_messages_rect.x + 6.0,
+                            y: screen_y + bh - 20.0,
+                            width: 48.0,
+                            height: 18.0,
+                        },
+                        kind: PanelControlKind::PillButton,
+                        label: "Copy".into(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::ChatCopyMessage(idx),
+                    });
+                }
+                if has_checkpoint {
+                    chat_controls.push(PanelControl {
+                        id: format!("chat.revert.{idx}"),
+                        rect: RectF {
+                            x: chat_messages_rect.x + msg_w - 72.0,
+                            y: screen_y + bh - 20.0,
+                            width: 66.0,
+                            height: 18.0,
+                        },
+                        kind: PanelControlKind::PillButton,
+                        label: "↩ Revert".into(),
+                        value_label: String::new(),
+                        active: state.chat_confirm_revert_idx == Some(idx),
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::ChatRevertCheckpoint(idx),
+                    });
+                }
+            }
+        }
+
+        if state.chat_confirm_revert_idx.is_some() {
+            let by = chat_panel_rect.y + (chat_panel_rect.height - 146.0).max(56.0);
+            chat_controls.push(PanelControl {
+                id: "chat.revertConfirm".into(),
+                rect: RectF { x: chat_panel_rect.x + 16.0, y: by, width: 112.0, height: 24.0 },
+                kind: PanelControlKind::ActionButton,
+                label: "Confirm revert".into(),
+                value_label: String::new(),
+                active: true,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::DangerOutline,
+                action: InspectorControlAction::ChatConfirmRevert,
+            });
+            chat_controls.push(PanelControl {
+                id: "chat.revertCancel".into(),
+                rect: RectF { x: chat_panel_rect.x + 134.0, y: by, width: 64.0, height: 24.0 },
+                kind: PanelControlKind::PillButton,
+                label: "Cancel".into(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::ChatCancelRevert,
+            });
+        } else if state.chat_undo_batch_doc.is_some() {
+            chat_controls.push(PanelControl {
+                id: "chat.undoAi".into(),
+                rect: RectF {
+                    x: chat_panel_rect.x + 16.0,
+                    y: chat_panel_rect.y + (chat_panel_rect.height - 144.0).max(56.0),
+                    width: 96.0,
+                    height: 24.0,
+                },
+                kind: PanelControlKind::PillButton,
+                label: "Undo AI".into(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::ChatUndoBatch,
+            });
+        }
+    }
+    let ob_card_w = (chat_messages_rect.width - 8.0).clamp(220.0, 326.0);
+    let ob_card_x = chat_messages_rect.x + (chat_messages_rect.width - ob_card_w) * 0.5;
+    let ob_top = chat_messages_rect.y + ((chat_messages_rect.height - 252.0) * 0.5).max(8.0);
+    let chat_onboarding_btn = RectF {
+        x: ob_card_x,
+        y: ob_top + 210.0,
+        width: ob_card_w,
+        height: 38.0,
+    };
+    let chat_input_rect = RectF {
+        x: chat_panel_rect.x + 14.0,
+        y: chat_panel_rect.y + (chat_panel_rect.height - 114.0).max(0.0),
+        width: (chat_panel_rect.width - 28.0).max(0.0),
+        height: 98.0,
+    };
+    let chat_send_btn = RectF {
+        x: chat_input_rect.x + (chat_input_rect.width - 42.0).max(0.0),
+        y: chat_input_rect.y + chat_input_rect.height - 40.0,
+        width: 32.0,
+        height: 32.0,
+    };
+    let chat_model_pill_rect = if state.chat_open && chat_input_rect.width > 120.0 {
+        RectF {
+            x: chat_input_rect.x + 8.0,
+            y: chat_input_rect.y + chat_input_rect.height - 34.0,
+            width: (chat_input_rect.width - 62.0).clamp(80.0, 196.0),
+            height: 24.0,
+        }
+    } else {
+        hidden_rect
+    };
+    let rail = shell.rail;
+    let mut inspector = shell.inspector;
+    let stage = shell.stage;
+    let timeline_dock = shell.timeline_dock;
+    let _body_h = stage.height;
+
+    // Floating vertical rail buttons (5 facets + edit clip, evenly spaced 6x38px inside 52x260 rail)
+    let rail_btn_w = 38.0_f32;
+    let rail_btn_x = rail.x + (rail.width - rail_btn_w) * 0.5;
+    let rail_step = if rail.height < 252.0 {
+        ((rail.height - 12.0) / 6.0).max(28.0)
+    } else {
+        42.0
+    };
+    let rail_btn_h = (rail_step - 4.0).clamp(24.0, 38.0);
+    let inspector_facet_btns: Vec<(InspectorFacet, RectF)> = if show_right_inspector {
+        ALL_INSPECTOR_FACETS
+            .iter()
+            .enumerate()
+            .map(|(i, &facet)| {
+                (
+                    facet,
+                    RectF {
+                        x: rail_btn_x,
+                        y: rail.y + 6.0 + (i as f32) * rail_step,
+                        width: rail_btn_w,
+                        height: rail_btn_h,
+                    },
+                )
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let rail_edit_clip_btn = RectF {
+        x: rail_btn_x,
+        y: rail.y + 6.0 + (ALL_INSPECTOR_FACETS.len() as f32) * rail_step,
+        width: rail_btn_w,
+        height: rail_btn_h,
+    };
+    let insp_header_h = 52.0_f32;
+    let is_selection_pane = state.mode == EditorWorkspaceMode::Edit && state.selected_id.is_some();
+    let is_captions_pane = state.mode == EditorWorkspaceMode::Edit
+        && state.selected_id.is_none()
+        && state.facet == InspectorFacet::Transcript
+        && state.transcript_subtab == TranscriptSubtab::Captions;
+    let is_transcript_pane = state.mode == EditorWorkspaceMode::Edit
+        && state.selected_id.is_none()
+        && state.facet == InspectorFacet::Transcript
+        && state.transcript_subtab == TranscriptSubtab::Transcript;
+    let inspector_collapse_btn = if is_selection_pane {
+        hidden_rect
+    } else {
+        let right_off = if is_transcript_pane { 36.0 } else { 39.0 };
+        RectF {
+            x: inspector.x + (inspector.width - right_off).max(0.0),
+            y: inspector.y + 16.0,
+            width: 26.0,
+            height: 26.0,
+        }
+    };
+    let inspector_help_btn = if is_captions_pane || is_selection_pane {
+        hidden_rect
+    } else {
+        let right_off = if is_transcript_pane { 66.0 } else { 76.0 };
+        RectF {
+            x: inspector.x + (inspector.width - right_off).max(0.0),
+            y: inspector.y + 16.0,
+            width: 26.0,
+            height: 26.0,
+        }
+    };
+    let inspector_settings_btn = if show_right_inspector
+        && effective_inspector_w > 0.0
+        && is_transcript_pane
+    {
+        Some(RectF {
+            x: inspector.x + (inspector.width - 96.0).max(0.0),
+            y: inspector.y + 16.0,
+            width: 26.0,
+            height: 26.0,
+        })
+    } else {
+        None
+    };
+    let inspector_header_action_btn = if show_right_inspector && effective_inspector_w > 0.0 {
+        if is_selection_pane {
+            Some(RectF {
+                x: inspector.x + (inspector.width - 39.0).max(0.0),
+                y: inspector.y + 16.0,
+                width: 26.0,
+                height: 26.0,
+            })
+        } else if is_transcript_pane {
+            Some(RectF {
+                x: inspector.x + (inspector.width - 190.0).max(0.0),
+                y: inspector.y + 14.0,
+                width: 88.0,
+                height: 30.0,
+            })
+        } else if is_captions_pane {
+            Some(RectF {
+                x: inspector.x + (inspector.width - 76.0).max(0.0),
+                y: inspector.y + 16.0,
+                width: 26.0,
+                height: 26.0,
+            })
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let mut inspector_body_rect = RectF {
+        x: inspector.x,
+        y: inspector.y + insp_header_h,
+        width: inspector.width,
+        height: (inspector.height - insp_header_h - 10.0).max(0.0),
+    };
+
+    // Stage preview viewport (respects selected aspect ratio including exact Auto dimensions!)
+    let (ar_w, ar_h) = if state.aspect_ratio.eq_ignore_ascii_case("auto") {
+        (state.resolved_auto_aspect_ratio(), 1.0_f32)
+    } else {
+        match state.aspect_ratio.as_str() {
+            "9:16" => (9.0_f32, 16.0),
+            "1:1" => (1.0, 1.0),
+            "4:3" => (4.0, 3.0),
+            "4:5" => (4.0, 5.0),
+            "16:10" => (16.0, 10.0),
+            "10:16" => (10.0, 16.0),
+            "16:9" => (16.0, 9.0),
+            other => {
+                if let Some((a, b)) = other.split_once(':') {
+                    if let (Ok(aw), Ok(ah)) = (a.parse::<f32>(), b.parse::<f32>()) {
+                        if aw > 0.0 && ah > 0.0 {
+                            (aw, ah)
+                        } else {
+                            (16.0, 9.0)
+                        }
+                    } else {
+                        (16.0, 9.0)
+                    }
+                } else {
+                    (16.0, 9.0)
+                }
+            }
+        }
+    };
+    let rel_vp = compute_preview_viewport(stage.width, stage.height, ar_w * 100.0, ar_h * 100.0, 17.0);
+    let viewport = ViewportRect {
+        x: (stage.x + rel_vp.x).floor(),
+        y: (stage.y + rel_vp.y).round(),
+        width: rel_vp.width.round(),
+        height: rel_vp.height.round(),
+        scale: rel_vp.scale,
+    };
+    let overlays = project_overlays_at_time(&state.doc, state.timeline_sec, viewport);
+
+    // ── Inspector Body Controls (real scrollable widgets!) ──────────────────
+    let (inspector_controls, inspector_content_height) =
+        if show_right_inspector && effective_inspector_w > 0.0 {
+            crate::inspector_layout::build_inspector_controls(state, inspector, inspector_body_rect)
+        } else {
+            (Vec::new(), 0.0)
+        };
+    if show_right_inspector && effective_inspector_w > 0.0 && inspector_content_height > 0.0 {
+        let natural_h = insp_header_h + inspector_content_height + 10.0;
+        if natural_h < inspector.height {
+            inspector.height = natural_h.max(160.0);
+            inspector_body_rect.height = (inspector.height - insp_header_h - 10.0).max(0.0);
+        }
+    }
+
+    // ── Media Stage Controls (exact v2.5.0 MediaStage.tsx 900px centered layout + F10-1 Detail Drawer) ─
+    let media_selected_asset = if state.mode == EditorWorkspaceMode::Media {
+        state
+            .media_selected_asset_id
+            .as_deref()
+            .and_then(|id| state.doc.assets.iter().find(|a| a.id == id))
+    } else {
+        None
+    };
+    let detail_reserve_w = if media_selected_asset.is_some() && stage.width >= 760.0 {
+        312.0_f32
+    } else {
+        0.0
+    };
+    let media_stage_avail_w = (stage.width - detail_reserve_w).max(360.0);
+    let media_panel_w = (media_stage_avail_w - 80.0).clamp(320.0, 900.0);
+    let media_panel_x = stage.x + (media_stage_avail_w - media_panel_w) * 0.5;
+    let media_regen_w = 132.0_f32;
+    let media_lang_w = 104.0_f32;
+    let media_tools_reserve = if media_panel_w >= 540.0 {
+        media_regen_w + media_lang_w + 16.0
+    } else {
+        0.0
+    };
+    let media_search_rect = RectF {
+        x: media_panel_x + 28.0,
+        y: stage.y + 34.0,
+        width: (media_panel_w - 28.0 - media_tools_reserve).max(160.0),
+        height: 40.0,
+    };
+    let media_stt_lang_btn = if media_tools_reserve > 0.0 {
+        RectF {
+            x: media_search_rect.x + media_search_rect.width + 8.0,
+            y: stage.y + 37.0,
+            width: media_lang_w,
+            height: 34.0,
+        }
+    } else {
+        hidden_rect
+    };
+    let media_regen_btn = if media_tools_reserve > 0.0 {
+        RectF {
+            x: media_stt_lang_btn.x + media_stt_lang_btn.width + 8.0,
+            y: stage.y + 37.0,
+            width: media_regen_w,
+            height: 34.0,
+        }
+    } else {
+        hidden_rect
+    };
+    let mut media_cards = Vec::new();
+    let card_gap = 18.0_f32;
+    let cols = if media_panel_w >= 640.0 { 3 } else { 2 };
+    let card_w = ((media_panel_w - card_gap * (cols as f32 - 1.0)) / (cols as f32)).max(160.0);
+    let card_h = 141.0_f32;
+    let media_q = state.media_search_query.trim().to_ascii_lowercase();
+    for (idx, asset) in state
+        .doc
+        .assets
+        .iter()
+        .filter(|a| {
+            a.kind != AssetKind::Audio
+                && (media_q.is_empty()
+                    || a.label.to_ascii_lowercase().contains(&media_q)
+                    || a.original_path.to_ascii_lowercase().contains(&media_q))
+        })
+        .enumerate()
+    {
+        let col = idx % cols;
+        let row = idx / cols;
+        let cx = media_panel_x + (col as f32) * (card_w + card_gap);
+        let cy = media_search_rect.y + 57.0 + (row as f32) * (card_h + card_gap);
+        media_cards.push((
+            asset.id.clone(),
+            asset.label.clone(),
+            RectF {
+                x: cx,
+                y: cy,
+                width: card_w,
+                height: card_h,
+            },
+        ));
+    }
+    let rows_used = if media_cards.is_empty() {
+        0
+    } else {
+        ((media_cards.len() - 1) / cols) + 1
+    };
+    let cards_bottom = if rows_used == 0 {
+        media_search_rect.y + 62.0
+    } else {
+        media_search_rect.y + 57.0 + (rows_used as f32) * card_h + ((rows_used - 1) as f32) * card_gap
+    };
+    let media_import_btn = RectF {
+        x: media_panel_x,
+        y: cards_bottom + 52.0,
+        width: media_panel_w,
+        height: 44.0,
+    };
+    let media_vocab_rect =
+        if detail_reserve_w == 0.0 && (state.media_selected_asset_id.is_some() || !state.stt_vocabulary.is_empty()) {
+            RectF {
+                x: media_panel_x,
+                y: media_import_btn.y + media_import_btn.height + 12.0,
+                width: media_panel_w,
+                height: 34.0,
+            }
+        } else {
+            hidden_rect
+        };
+    let (media_detail_panel, media_detail_controls) = if let Some(asset) = media_selected_asset {
+        let dp_w = 296.0_f32.min((stage.width - 40.0).max(240.0));
+        let dp_x = stage.x + stage.width - dp_w - 16.0;
+        let dp_y = stage.y + 20.0;
+        let dp_h = (stage.height - 40.0).max(260.0);
+        let dp = RectF { x: dp_x, y: dp_y, width: dp_w, height: dp_h };
+        let in_timeline = state.doc.timeline.clips.iter().any(|c| c.asset_id == asset.id);
+        let mut dctrls = Vec::new();
+        dctrls.push(PanelControl {
+            id: "media.detail.close".into(),
+            rect: RectF { x: dp.x + dp.width - 36.0, y: dp.y + 12.0, width: 26.0, height: 26.0 },
+            kind: PanelControlKind::PillButton,
+            label: "×".into(),
+            value_label: String::new(),
+            active: false,
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: ControlVisual::Default,
+            action: InspectorControlAction::MediaCloseDetail,
+        });
+        let btn_w = dp.width - 28.0;
+        let mut dy = dp.y + 168.0;
+        dctrls.push(PanelControl {
+            id: "media.detail.add".into(),
+            rect: RectF { x: dp.x + 14.0, y: dy, width: btn_w, height: 32.0 },
+            kind: PanelControlKind::ActionButton,
+            label: "+ Add to timeline".into(),
+            value_label: String::new(),
+            active: true,
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: ControlVisual::Default,
+            action: InspectorControlAction::MediaAddToTimeline(asset.id.clone()),
+        });
+        dy += 38.0;
+        let hw = (btn_w - 8.0) * 0.5;
+        dctrls.push(PanelControl {
+            id: "media.detail.reveal".into(),
+            rect: RectF { x: dp.x + 14.0, y: dy, width: hw, height: 28.0 },
+            kind: PanelControlKind::PillButton,
+            label: "Reveal".into(),
+            value_label: String::new(),
+            active: false,
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: ControlVisual::Default,
+            action: InspectorControlAction::MediaRevealAsset(asset.id.clone()),
+        });
+        dctrls.push(PanelControl {
+            id: "media.detail.delete".into(),
+            rect: RectF { x: dp.x + 22.0 + hw, y: dy, width: hw, height: 28.0 },
+            kind: PanelControlKind::PillButton,
+            label: if in_timeline { "In timeline" } else { "Delete asset" }.into(),
+            value_label: String::new(),
+            active: false,
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: if in_timeline {
+                ControlVisual::Default
+            } else {
+                ControlVisual::DangerOutline
+            },
+            action: if in_timeline {
+                InspectorControlAction::None
+            } else {
+                InspectorControlAction::MediaDeleteAsset(asset.id.clone())
+            },
+        });
+        dy += 44.0;
+        dctrls.push(PanelControl {
+            id: "media.detail.vocab".into(),
+            rect: RectF { x: dp.x + 14.0, y: dy, width: btn_w, height: 30.0 },
+            kind: PanelControlKind::TextInput,
+            label: "Names and terms".into(),
+            value_label: if state.stt_vocabulary.is_empty() {
+                "Names, products, acronyms…".into()
+            } else {
+                state.stt_vocabulary.clone()
+            },
+            active: state.focused_input == Some(InputFocusTarget::SttVocabulary),
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: ControlVisual::Default,
+            action: InspectorControlAction::FocusSettingsField(InputFocusTarget::SttVocabulary),
+        });
+        dy += 38.0;
+        dctrls.push(PanelControl {
+            id: "media.detail.regen".into(),
+            rect: RectF { x: dp.x + 14.0, y: dy, width: btn_w, height: 30.0 },
+            kind: PanelControlKind::PillButton,
+            label: if state.stt_phase == SttPhase::Transcribing {
+                "Transcribing…".into()
+            } else {
+                "Regenerate transcript".into()
+            },
+            value_label: state.media_transcript_lang.to_ascii_uppercase(),
+            active: false,
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: ControlVisual::Default,
+            action: InspectorControlAction::TranscribeActiveClip,
+        });
+        (Some(dp), dctrls)
+    } else {
+        (None, Vec::new())
+    };
+
+    // ── Rec Stage Controls (exact v2.5.0 RecStage.tsx 08_mode_record.png + T-001) ─
+    let rec_card_w = 360.0_f32.min(stage.width * 0.38);
+    let rec_card_h = (stage.height - 143.0).clamp(480.0, 700.0);
+    let rec_settings_card = RectF {
+        x: if rtl {
+            stage.x + 30.0
+        } else {
+            stage.x + stage.width - rec_card_w - 30.0
+        },
+        y: stage.y + 25.0,
+        width: rec_card_w,
+        height: rec_card_h,
+    };
+    let rec_left_area_w = (stage.width - rec_card_w - 30.0).max(240.0);
+    let rec_pv_w = (rec_left_area_w - 40.0).clamp(240.0, 720.0);
+    let rec_pv_h = (rec_pv_w * 9.0 / 16.0).min((rec_card_h - 40.0).max(160.0));
+    let rec_preview_rect = RectF {
+        x: if rtl {
+            rec_settings_card.x + rec_settings_card.width + (rec_left_area_w - rec_pv_w) * 0.5
+        } else {
+            stage.x + (rec_left_area_w - rec_pv_w) * 0.5
+        },
+        y: rec_settings_card.y + (rec_card_h - rec_pv_h) * 0.5,
+        width: rec_pv_w,
+        height: rec_pv_h,
+    };
+    let rec_source_pill = RectF {
+        x: rec_preview_rect.x + 14.0,
+        y: rec_preview_rect.y + 14.0,
+        width: 188.0_f32.min((rec_pv_w - 28.0).max(140.0)),
+        height: 30.0,
+    };
+    // Exact v2.5.0 RecordFooter: centered `Cancel` (82×44) + mint `Start recording` (176×52)
+    let rec_footer_mid_x = stage.x + stage.width * 0.5;
+    let rec_footer_y = rec_settings_card.y + rec_settings_card.height + 15.0;
+    let rec_cancel_btn = RectF {
+        x: rec_footer_mid_x - 134.0,
+        y: rec_footer_y + 4.0,
+        width: 82.0,
+        height: 44.0,
+    };
+    let rec_new_recording_btn = RectF {
+        x: rec_footer_mid_x - 42.0,
+        y: rec_footer_y,
+        width: 176.0,
+        height: 52.0,
+    };
+    // T-001 additive `Add to current project` button cleanly housed inside bottom of settings card
+    let rec_add_to_project_btn = RectF {
+        x: rec_settings_card.x + 18.0,
+        y: rec_settings_card.y + rec_settings_card.height - 52.0,
+        width: (rec_settings_card.width - 36.0).max(140.0),
+        height: 34.0,
+    };
+
+    // ── Bottom V4Timeline Dock (exact v2.5.0 proportions: 48px toolbar, 41px ruler, bottom-anchored tracks) ─
+    let timeline_toolbar_rect = RectF {
+        x: 0.0,
+        y: timeline_dock.y,
+        width: w,
+        height: if bottom_h > 0.0 { 48.0 } else { 0.0 },
+    };
+
+    // Left timeline tool strip (exact 9 Lucide icons + 2 dividers; ClearTimeline hidden when 0 regions `CHK-6`)
+    let mut timeline_tools = Vec::new();
+    if state.mode == EditorWorkspaceMode::Edit {
+        let mut tools = vec![
+            TimelineToolKind::AutoEnhance,
+            TimelineToolKind::AddTrim,
+            TimelineToolKind::AddAnnotation,
+            TimelineToolKind::AddAudio,
+            TimelineToolKind::AddSpeed,
+            TimelineToolKind::AddZoom,
+            TimelineToolKind::AutoFocusAll,
+            TimelineToolKind::ChangeLayout,
+        ];
+        if state.has_clearable_timeline_regions() {
+            tools.push(TimelineToolKind::ClearTimeline);
+        }
+        for (i, kind) in tools.iter().enumerate() {
+            let offset_x = if i == 0 {
+                16.0
+            } else if i <= 7 {
+                68.0 + ((i - 1) as f32) * 38.0
+            } else {
+                350.0
+            };
+            let tx = if rtl { w - 32.0 - offset_x } else { offset_x };
+            timeline_tools.push((
+                *kind,
+                RectF {
+                    x: tx,
+                    y: timeline_dock.y + 8.0,
+                    width: 32.0,
+                    height: 32.0,
+                },
+            ));
+        }
+    }
+
+    // Center transport cluster (34px white circular Play/Pause + tabular timecode)
+    let transport_play_btn = RectF {
+        x: w * 0.5 - 75.0,
+        y: timeline_dock.y + 7.5,
+        width: 34.0,
+        height: 34.0,
+    };
+    let transport_timecode_rect = RectF {
+        x: w * 0.5 - 26.0,
+        y: timeline_dock.y + 10.0,
+        width: 132.0,
+        height: 28.0,
+    };
+
+    let track_x = if state.mode == EditorWorkspaceMode::Media {
+        20.0_f32
+    } else {
+        21.0_f32
+    };
+    let track_w = (w - track_x * 2.0).max(120.0);
+    let scrub_track = RectF {
+        x: track_x,
+        y: if state.mode == EditorWorkspaceMode::Media {
+            timeline_dock.y + 52.0
+        } else {
+            timeline_dock.y + 49.0
+        },
+        width: track_w,
+        height: 41.0,
+    };
+
+    let total_dur = raw_timeline_duration_sec(&state.doc).max(1.0);
+    let vis_span = (total_dur / (state.timeline_zoom.max(1.0) as f64)).max(0.25);
+    let max_scroll_s = (total_dur - vis_span).max(0.0);
+    let scroll_s = (state.timeline_scroll_x as f64).clamp(0.0, max_scroll_s);
+    let playhead_x = compute_playhead_x(state, scrub_track, rtl);
+
+    // Bottom-anchored lanes matching V4Timeline.tsx flex-direction: column-reverse.
+    let dock_bottom = timeline_dock.y + timeline_dock.height;
+    let nav_band_h = 36.0_f32; // 14px nav thumb + 8px bottom + 14px top gap
+    let clip_h = if state.mode == EditorWorkspaceMode::Media {
+        65.0_f32.min((timeline_dock.height - 96.0).max(40.0))
+    } else if timeline_dock.height < 320.0 {
+        48.0
+    } else {
+        66.0
+    };
+    let lane_clip_rect = if state.mode == EditorWorkspaceMode::Media {
+        RectF {
+            x: track_x,
+            y: (dock_bottom - 9.0 - clip_h).max(scrub_track.y + scrub_track.height + 6.0),
+            width: track_w,
+            height: clip_h,
+        }
+    } else {
+        RectF {
+            x: track_x,
+            y: (dock_bottom - nav_band_h - clip_h - 1.0).max(scrub_track.y + scrub_track.height + 6.0),
+            width: track_w,
+            height: clip_h,
+        }
+    };
+    let compact_lanes = timeline_dock.height < 320.0;
+    let audio_h = if compact_lanes { 22.0 } else { 32.0 };
+    let effect_h = if compact_lanes { 20.0 } else { 24.0 };
+    let lane_gap = if compact_lanes { 3.0 } else { 5.0 };
+
+    // Multi-row greedy interval packing for overlapping audio tracks (`AUD-4`).
+    // Preserves the exact single-row `audio_h` when 0 or 1 row is needed (zero visual regression).
+    let mut audio_track_rows: Vec<(usize, usize)> = Vec::with_capacity(state.doc.audio_tracks.len());
+    let mut audio_row_ends: Vec<f64> = Vec::new();
+    {
+        let mut order: Vec<usize> = (0..state.doc.audio_tracks.len()).collect();
+        order.sort_by(|&a, &b| {
+            state.doc.audio_tracks[a]
+                .start_ms
+                .total_cmp(&state.doc.audio_tracks[b].start_ms)
+        });
+        for idx in order {
+            let tr = &state.doc.audio_tracks[idx];
+            let mut assigned = None;
+            for (r, end_ms) in audio_row_ends.iter_mut().enumerate() {
+                if *end_ms <= tr.start_ms + 1.0 {
+                    *end_ms = tr.end_ms;
+                    assigned = Some(r);
+                    break;
+                }
+            }
+            let row = match assigned {
+                Some(r) => r,
+                None => {
+                    if audio_row_ends.len() < 4 {
+                        let r = audio_row_ends.len();
+                        audio_row_ends.push(tr.end_ms);
+                        r
+                    } else {
+                        let r = audio_row_ends.len() - 1;
+                        audio_row_ends[r] = audio_row_ends[r].max(tr.end_ms);
+                        r
+                    }
+                }
+            };
+            audio_track_rows.push((idx, row));
+        }
+    }
+    let audio_row_count = audio_row_ends.len().max(1);
+    let audio_row_gap = 3.0_f32;
+    let (audio_row_h, lane_audio_h) = if audio_row_count <= 1 {
+        (audio_h, audio_h)
+    } else {
+        let rh = if compact_lanes { 18.0 } else { 24.0 };
+        let total_h = (audio_row_count as f32) * rh + ((audio_row_count - 1) as f32) * audio_row_gap;
+        let max_avail = (lane_clip_rect.y - (scrub_track.y + scrub_track.height) - 4.0 * (effect_h + lane_gap) - 10.0).max(audio_h);
+        if total_h <= max_avail {
+            (rh, total_h)
+        } else {
+            let shrunk = ((max_avail - ((audio_row_count - 1) as f32) * audio_row_gap) / (audio_row_count as f32)).max(14.0);
+            (shrunk, max_avail)
+        }
+    };
+
+    let lane_audio_rect = RectF {
+        x: track_x,
+        y: lane_clip_rect.y - 6.0 - lane_audio_h,
+        width: track_w,
+        height: lane_audio_h,
+    };
+    let layout_lane_h = if compact_lanes { 24.0 } else { 28.0 };
+    let (lane_layout_rect, above_layout_y) = if show_layout_lane {
+        let lr = RectF {
+            x: track_x,
+            y: lane_audio_rect.y - lane_gap - layout_lane_h,
+            width: track_w,
+            height: layout_lane_h,
+        };
+        (Some(lr), lr.y)
+    } else {
+        (None, lane_audio_rect.y)
+    };
+    let lane_zoom_rect = RectF {
+        x: track_x,
+        y: above_layout_y - lane_gap - effect_h,
+        width: track_w,
+        height: effect_h,
+    };
+    let lane_trim_rect = RectF {
+        x: track_x,
+        y: lane_zoom_rect.y - lane_gap - effect_h,
+        width: track_w,
+        height: effect_h,
+    };
+    let lane_speed_rect = RectF {
+        x: track_x,
+        y: lane_trim_rect.y - lane_gap - effect_h,
+        width: track_w,
+        height: effect_h,
+    };
+    let lane_ann_rect = RectF {
+        x: track_x,
+        y: lane_speed_rect.y - lane_gap - effect_h,
+        width: track_w,
+        height: effect_h,
+    };
+
+    let pill_x_for = |start_s: f64, end_s: f64| -> (f32, f32) {
+        let s = ((start_s - scroll_s) / vis_span).clamp(0.0, 1.0) as f32;
+        let e = ((end_s - scroll_s) / vis_span).clamp(0.0, 1.0) as f32;
+        let pw = ((e - s) * track_w).max(28.0);
+        let px = if rtl {
+            track_x + (1.0 - e) * track_w
+        } else {
+            track_x + s * track_w
+        };
+        (px, pw)
+    };
+
+    let mut pills = Vec::new();
+    let mut zoom_trails = Vec::new();
+    let span_x_for = |start_s: f64, end_s: f64| -> (f32, f32) {
+        let s = ((start_s - scroll_s) / vis_span).clamp(0.0, 1.0) as f32;
+        let e = ((end_s - scroll_s) / vis_span).clamp(0.0, 1.0) as f32;
+        let x0 = if rtl {
+            track_x + (1.0 - e) * track_w
+        } else {
+            track_x + s * track_w
+        };
+        let x1 = if rtl {
+            track_x + (1.0 - s) * track_w
+        } else {
+            track_x + e * track_w
+        };
+        (x0.min(x1), (x1 - x0).abs())
+    };
+    let trim_raw_spans: Vec<(String, f64, f64)> = state
+        .doc
+        .timeline
+        .trim_ranges
+        .iter()
+        .map(|tr| {
+            let (rs, re) =
+                openscreen_core::timeline::trim_to_timeline_span(tr, &state.doc.timeline.clips)
+                    .map_or((tr.start_sec, tr.end_sec), |iv| (iv.start_sec, iv.end_sec));
+            (tr.id.clone(), rs, re)
+        })
+        .collect();
+    let overlap_trim_rect = |start_s: f64, end_s: f64, ry: f32, rh: f32| -> Option<RectF> {
+        for (_, ts, te) in &trim_raw_spans {
+            let cs = ts.max(start_s);
+            let ce = te.min(end_s);
+            if ce > cs + 0.01 {
+                let (cx, cw) = span_x_for(cs, ce);
+                if cw >= 1.5 {
+                    return Some(RectF {
+                        x: cx,
+                        y: ry,
+                        width: cw,
+                        height: rh,
+                    });
+                }
+            }
+        }
+        None
+    };
+    let clip_count = state.doc.timeline.clips.len();
+    for (ci, clip) in state.doc.timeline.clips.iter().enumerate() {
+        let (mut px, mut pw) = pill_x_for(clip.timeline_start_sec, clip.timeline_end_sec);
+        // Subtract 6px gutter between adjacent clips without displacing clip start times (V4Timeline.tsx).
+        if ci + 1 < clip_count && pw > 10.0 {
+            pw -= 6.0;
+            if rtl {
+                px += 6.0;
+            }
+        }
+        let dur_sec = (clip.timeline_end_sec - clip.timeline_start_sec).max(0.0);
+        let dur_lbl = if let Some(meta) = &clip.inserted_speech {
+            let preview: String = if meta.text.chars().count() <= 20 {
+                meta.text.clone()
+            } else {
+                format!("{}…", meta.text.chars().take(19).collect::<String>())
+            };
+            format!("✨ \"{preview}\" · {dur_sec:.1}s")
+        } else {
+            format_timecode(dur_sec)
+        };
+        pills.push(TimelinePillRect {
+            id: clip.id.clone(),
+            kind: TimelinePillKind::Clip,
+            label: dur_lbl,
+            selected: state.selected_id.as_deref() == Some(clip.id.as_str()),
+            is_synth_speech: clip.is_synth_speech(),
+            rect: RectF {
+                x: px,
+                y: lane_clip_rect.y,
+                width: pw,
+                height: lane_clip_rect.height,
+            },
+        });
+    }
+    if state.mode == EditorWorkspaceMode::Edit {
+        let mut sorted_zooms: Vec<_> = state.doc.zoom_ranges.iter().collect();
+        sorted_zooms.sort_by(|a, b| a.start_ms.total_cmp(&b.start_ms));
+        let trail_h = 12.0_f32;
+        let trail_y = lane_zoom_rect.y + (lane_zoom_rect.height - trail_h) * 0.5;
+        let has_trim_between = |s0: f64, s1: f64| -> bool {
+            trim_raw_spans.iter().any(|(_, ts, te)| *te > s0 && *ts < s1)
+        };
+
+        for (zi, zoom) in sorted_zooms.iter().enumerate() {
+            let start_s = (zoom.start_ms / 1000.0).max(0.0);
+            let end_s = (zoom.end_ms / 1000.0).max(start_s + 0.05);
+            let (px, pw) = pill_x_for(start_s, end_s);
+            let scale = openscreen_core::scene::effective_zoom_scale(zoom.depth, zoom.custom_scale);
+            let dur_s = zoom_transition_sec(scale);
+
+            let prev_chained = zi > 0 && {
+                let prev_end_s = sorted_zooms[zi - 1].end_ms / 1000.0;
+                start_s - prev_end_s <= 1.5 && !has_trim_between(prev_end_s, start_s)
+            };
+            if !prev_chained {
+                let in_from_s = (start_s - dur_s).max(0.0);
+                if start_s > in_from_s + 0.01 {
+                    let (mut tx, mut tw) = span_x_for(in_from_s, start_s);
+                    if !rtl {
+                        tw = (px - tx).max(0.0);
+                    } else {
+                        tx = px + pw;
+                    }
+                    if tw >= 2.0 {
+                        zoom_trails.push(ZoomTrailRect {
+                            zoom_id: zoom.id.clone(),
+                            kind: ZoomTrailKind::ZoomIn,
+                            rect: RectF {
+                                x: tx,
+                                y: trail_y,
+                                width: tw,
+                                height: trail_h,
+                            },
+                            cut_rect: overlap_trim_rect(in_from_s, start_s, trail_y, trail_h),
+                        });
+                    }
+                }
+            }
+
+            let next_chained = sorted_zooms.get(zi + 1).is_some_and(|nxt| {
+                let next_start_s = nxt.start_ms / 1000.0;
+                next_start_s - end_s <= 1.5 && !has_trim_between(end_s, next_start_s)
+            });
+            if next_chained {
+                let pan_end_s = (sorted_zooms[zi + 1].start_ms / 1000.0).min(end_s + 1.0);
+                if pan_end_s > end_s + 0.01 {
+                    let (nx, _) = pill_x_for(pan_end_s, (sorted_zooms[zi + 1].end_ms / 1000.0).max(pan_end_s));
+                    let (bx, bw) = if !rtl {
+                        let start_x = px + pw;
+                        (start_x, (nx - start_x).max(0.0))
+                    } else {
+                        let start_x = nx;
+                        (start_x, (px - start_x).max(0.0))
+                    };
+                    if bw >= 2.0 {
+                        zoom_trails.push(ZoomTrailRect {
+                            zoom_id: zoom.id.clone(),
+                            kind: ZoomTrailKind::Pan,
+                            rect: RectF {
+                                x: bx,
+                                y: trail_y,
+                                width: bw,
+                                height: trail_h,
+                            },
+                            cut_rect: None,
+                        });
+                    }
+                }
+            } else {
+                let out_until_s = (end_s + dur_s).min(total_dur);
+                if out_until_s > end_s + 0.01 {
+                    let (mut ox, mut ow) = span_x_for(end_s, out_until_s);
+                    if !rtl {
+                        let right_edge = ox + ow;
+                        ox = px + pw;
+                        ow = (right_edge - ox).max(0.0);
+                    } else {
+                        ow = (px - ox).max(0.0);
+                    }
+                    if ow >= 2.0 {
+                        zoom_trails.push(ZoomTrailRect {
+                            zoom_id: zoom.id.clone(),
+                            kind: ZoomTrailKind::ZoomOut,
+                            rect: RectF {
+                                x: ox,
+                                y: trail_y,
+                                width: ow,
+                                height: trail_h,
+                            },
+                            cut_rect: overlap_trim_rect(end_s, out_until_s, trail_y, trail_h),
+                        });
+                    }
+                }
+            }
+
+            pills.push(TimelinePillRect {
+                id: zoom.id.clone(),
+                kind: TimelinePillKind::Zoom,
+                label: format!("{scale:.2}×"),
+                selected: state.selected_id.as_deref() == Some(zoom.id.as_str()),
+                is_synth_speech: false,
+                rect: RectF {
+                    x: px,
+                    y: lane_zoom_rect.y + 1.0,
+                    width: pw,
+                    height: lane_zoom_rect.height - 2.0,
+                },
+            });
+        }
+        for ann in &state.doc.annotations {
+            let (px, pw) = pill_x_for(ann.start_ms / 1000.0, ann.end_ms / 1000.0);
+            pills.push(TimelinePillRect {
+                id: ann.id.clone(),
+                kind: TimelinePillKind::Annotation,
+                label: ann.content.clone(),
+                selected: state.selected_id.as_deref() == Some(ann.id.as_str()),
+                is_synth_speech: false,
+                rect: RectF {
+                    x: px,
+                    y: lane_ann_rect.y + 1.0,
+                    width: pw,
+                    height: lane_ann_rect.height - 2.0,
+                },
+            });
+        }
+        for (idx, sp) in state.doc.timeline.speed_ranges.iter().enumerate() {
+            let (px, pw) = pill_x_for(sp.start_sec, sp.end_sec);
+            let id = format!("speed_{idx}");
+            let mult: f64 = sp
+                .reason
+                .trim()
+                .trim_end_matches(['×', 'x', 'X'])
+                .parse()
+                .unwrap_or(1.5);
+            let eff_dur = (sp.end_sec - sp.start_sec) / mult.max(0.25);
+            let label = format!("{mult}× · {}", format_timecode(eff_dur));
+            pills.push(TimelinePillRect {
+                selected: state.selected_id.as_deref() == Some(id.as_str()),
+                id,
+                kind: TimelinePillKind::Speed,
+                label,
+                is_synth_speech: false,
+                rect: RectF {
+                    x: px,
+                    y: lane_speed_rect.y + 1.0,
+                    width: pw,
+                    height: lane_speed_rect.height - 2.0,
+                },
+            });
+        }
+        for (tr_id, raw_s, raw_e) in &trim_raw_spans {
+            let (px, pw) = pill_x_for(*raw_s, *raw_e);
+            let trim_dur = (*raw_e - *raw_s).max(0.0);
+            pills.push(TimelinePillRect {
+                id: tr_id.clone(),
+                kind: TimelinePillKind::Trim,
+                label: format_timecode(trim_dur),
+                selected: state.selected_id.as_deref() == Some(tr_id.as_str()),
+                is_synth_speech: false,
+                rect: RectF {
+                    x: px,
+                    y: lane_trim_rect.y + 1.0,
+                    width: pw,
+                    height: lane_trim_rect.height - 2.0,
+                },
+            });
+        }
+        for (idx, aud) in state.doc.audio_tracks.iter().enumerate() {
+            let (px, pw) = pill_x_for(aud.start_ms / 1000.0, aud.end_ms / 1000.0);
+            let row = audio_track_rows
+                .iter()
+                .find(|(ti, _)| *ti == idx)
+                .map(|(_, r)| *r)
+                .unwrap_or(0);
+            let pill_y = lane_audio_rect.y + (row as f32) * (audio_row_h + audio_row_gap) + 1.0;
+            let pill_h = (audio_row_h - 2.0).max(14.0);
+            let lbl = if aud.label.trim().is_empty() {
+                "Audio".to_string()
+            } else {
+                aud.label.clone()
+            };
+            pills.push(TimelinePillRect {
+                id: aud.id.clone(),
+                kind: TimelinePillKind::Audio,
+                label: lbl,
+                selected: state.selected_id.as_deref() == Some(aud.id.as_str()),
+                is_synth_speech: false,
+                rect: RectF {
+                    x: px,
+                    y: pill_y,
+                    width: pw,
+                    height: pill_h,
+                },
+            });
+        }
+    }
+
+    // ── LayoutLane segments & draggable boundary handles (shown when > 1 layout segment) ─
+    let mut layout_segments = Vec::new();
+    if let Some(lane_r) = lane_layout_rect {
+        let runs = openscreen_core::layout_regions::layout_runs(&state.doc);
+        for (index, run) in runs.iter().enumerate() {
+            let (sx, sw) = span_x_for(run.start, run.end);
+            if sw < 2.0 {
+                continue;
+            }
+            let primary_id = run
+                .ids
+                .first()
+                .cloned()
+                .unwrap_or_else(|| format!("layout_seg_{index}"));
+            let selected = state
+                .selected_id
+                .as_deref()
+                .is_some_and(|sel| run.ids.iter().any(|x| x == sel));
+            let seg_rect = RectF {
+                x: sx,
+                y: lane_r.y + 1.0,
+                width: sw,
+                height: (lane_r.height - 2.0).max(16.0),
+            };
+            let boundary_handle = (index > 0).then(|| {
+                let bx = if rtl { sx + sw } else { sx };
+                RectF {
+                    x: bx - 6.0,
+                    y: seg_rect.y,
+                    width: 12.0,
+                    height: seg_rect.height,
+                }
+            });
+            layout_segments.push(LayoutSegmentRect {
+                id: primary_id,
+                ids: run.ids.clone(),
+                index,
+                start_sec: run.start,
+                end_sec: run.end,
+                preset: core_to_cam_preset(run.member.preset),
+                selected,
+                rect: seg_rect,
+                boundary_handle,
+            });
+        }
+    }
+
+    // ── Bottom Pan/Zoom Navigator Scrollbar bounds (for tooltip & hit-test parity) ─
+    let (nav_thumb_rect, nav_left_grip, nav_right_grip) = if state.mode == EditorWorkspaceMode::Edit
+    {
+        let nav_h = 14.0_f32;
+        let nav_y = timeline_dock.y + timeline_dock.height - 23.0;
+        let thumb_w = safe_clamp_size(
+            scrub_track.width / state.timeline_zoom.max(1.0),
+            36.0,
+            scrub_track.width,
+        );
+        let thumb_x = if max_scroll_s > 0.0 {
+            scrub_track.x + ((scroll_s / max_scroll_s) as f32) * (scrub_track.width - thumb_w)
+        } else {
+            scrub_track.x
+        };
+        let thumb = RectF {
+            x: thumb_x,
+            y: nav_y,
+            width: thumb_w,
+            height: nav_h,
+        };
+        let left_g = RectF {
+            x: thumb.x,
+            y: thumb.y,
+            width: 12.0_f32.min(thumb.width * 0.3),
+            height: thumb.height,
+        };
+        let right_g = RectF {
+            x: thumb.x + thumb.width - 12.0_f32.min(thumb.width * 0.3),
+            y: thumb.y,
+            width: 12.0_f32.min(thumb.width * 0.3),
+            height: thumb.height,
+        };
+        (Some(thumb), Some(left_g), Some(right_g))
+    } else {
+        (None, None, None)
+    };
+
+    // ── AppMenu Popover (exact v2.5.0 EditorTopBar.tsx + inline scrollable locale list) ─
+    let (app_menu_panel, app_menu_items) = if state.app_menu_open {
+        let mw = 230.0_f32;
+        let mx = safe_clamp_pos(
+            if rtl {
+                brand_menu_btn.x + brand_menu_btn.width - mw
+            } else {
+                80.0_f32
+            },
+            8.0,
+            w - mw - 8.0,
+        );
+        let my = tokens.topbar_h - 6.0;
+        let lang_name = match state.locale.split('-').next().unwrap_or("en") {
+            "ar" => "عربي",
+            "cs" => "Čeština",
+            "de" => "Deutsch",
+            "es" => "Español",
+            "fa" => "فارسی",
+            "fr" => "Français",
+            "hi" => "हिन्दी",
+            "id" => "Bahasa Indonesia",
+            "it" => "Italiano",
+            "ja" => "日本語",
+            "ko" => "한국어",
+            "nl" => "Nederlands",
+            "pl" => "Polski",
+            "pt" => "Português",
+            "ru" => "Русский",
+            "tr" => "Türkçe",
+            "zh" => "中文",
+            _ => "English",
+        };
+        let mut entries: Vec<(AppMenuAction, String, bool)> = vec![
+            (
+                AppMenuAction::NewProject,
+                state.tr("editor.topbar.newProject", "New project").to_string(),
+                false,
+            ),
+            (
+                AppMenuAction::OpenProject,
+                state.tr("editor.topbar.openProject", "Open project").to_string(),
+                false,
+            ),
+            (
+                AppMenuAction::ManageRecordings,
+                state.tr("editor.recordingsDialog.title", "Manage recordings").to_string(),
+                false,
+            ),
+            (
+                AppMenuAction::SaveProject,
+                state.tr("editor.topbar.saveProject", "Save project").to_string(),
+                false,
+            ),
+            (
+                AppMenuAction::SaveProjectAs,
+                state.tr("editor.topbar.saveProjectAs", "Save project as…").to_string(),
+                true,
+            ),
+            (
+                AppMenuAction::OpenShortcuts,
+                state.tr("shortcuts.title", "Keyboard Shortcuts").to_string(),
+                false,
+            ),
+            (
+                AppMenuAction::OpenSettings,
+                state.tr("editor.providerSettings.title", "AI settings").to_string(),
+                false,
+            ),
+            (
+                AppMenuAction::ToggleTheme,
+                if state.theme == ThemeMode::Dark {
+                    state.tr("editor.topbar.switchToLightTheme", "Switch to light theme").to_string()
+                } else {
+                    state.tr("editor.topbar.switchToDarkTheme", "Switch to dark theme").to_string()
+                },
+                false,
+            ),
+            (
+                AppMenuAction::ToggleLanguageSubmenu,
+                format!(
+                    "{}\t{}",
+                    state.tr("editor.topbar.changeLanguage", "Change language"),
+                    lang_name
+                ),
+                !state.app_menu_lang_open,
+            ),
+        ];
+        if state.app_menu_lang_open {
+            const LOCALE_LABELS: &[(&str, &str)] = &[
+                ("en", "English"),
+                ("ar", "عربي"),
+                ("cs", "Čeština"),
+                ("de", "Deutsch"),
+                ("es", "Español"),
+                ("fa", "فارسی"),
+                ("fr", "Français"),
+                ("hi", "हिन्दी"),
+                ("id", "Bahasa Indonesia"),
+                ("it", "Italiano"),
+                ("ja", "日本語"),
+                ("ko", "한국어"),
+                ("nl", "Nederlands"),
+                ("pl", "Polski"),
+                ("pt", "Português"),
+                ("ru", "Русский"),
+                ("tr", "Türkçe"),
+                ("zh", "中文"),
+            ];
+            let visible_count = 7usize;
+            let max_start = LOCALE_LABELS.len().saturating_sub(visible_count);
+            let start = (state.app_menu_lang_scroll.round() as usize).min(max_start);
+            let slice = &LOCALE_LABELS[start..(start + visible_count).min(LOCALE_LABELS.len())];
+            for (idx, &(code, label)) in slice.iter().enumerate() {
+                entries.push((
+                    AppMenuAction::SelectLocale(code),
+                    label.to_string(),
+                    idx + 1 == slice.len(),
+                ));
+            }
+        }
+        if let Some(ref ver) = state.available_update_version {
+            entries.push((
+                AppMenuAction::UpdateAvailable,
+                format!("Update to v{ver}"),
+                false,
+            ));
+        }
+        entries.extend([
+            (
+                AppMenuAction::CheckForUpdates,
+                state.tr("common.actions.checkForUpdates", "Check for Updates").to_string(),
+                false,
+            ),
+            (
+                AppMenuAction::ShowAbout,
+                format!(
+                    "{}\t{}",
+                    state.tr("common.actions.about", "About OpenScreen"),
+                    crate::settings_store::APP_VERSION
+                ),
+                false,
+            ),
+            (
+                AppMenuAction::SaveDiagnostics,
+                state.tr("common.actions.saveDiagnostics", "Save Diagnostics").to_string(),
+                false,
+            ),
+            (
+                AppMenuAction::StarOnGithub,
+                state.tr("common.actions.starOnGithub", "Star on GitHub").to_string(),
+                false,
+            ),
+        ]);
+        let mut cy = my + 8.0;
+        let mut items = Vec::with_capacity(entries.len());
+        for (act, lbl, sep_after) in entries {
+            let is_sub_locale = matches!(act, AppMenuAction::SelectLocale(_));
+            let row_h = 29.0_f32;
+            items.push((
+                act,
+                lbl,
+                RectF {
+                    x: mx + 8.0,
+                    y: cy,
+                    width: mw - 16.0,
+                    height: row_h,
+                },
+                sep_after,
+            ));
+            cy += if is_sub_locale { 29.0 } else { 31.0 };
+            if sep_after {
+                cy += 8.0;
+            }
+        }
+        let mh = (cy - my) + 8.0;
+        (
+            Some(RectF {
+                x: mx,
+                y: my,
+                width: mw,
+                height: mh,
+            }),
+            items,
+        )
+    } else {
+        (None, Vec::new())
+    };
+
+    // ── Style Presets Popover (exact v2.5.0 `04_presets_menu.png`, 216px wide) ─
+    let (presets_menu_panel, presets_menu_items, presets_controls) = if state.presets_menu_open {
+        let pmw = 216.0_f32;
+        let pmx = safe_clamp_pos(presets_btn.x + presets_btn.width - pmw, 8.0, w - pmw - 8.0);
+        let pmy = tokens.topbar_h - 6.0;
+        let mut pcy = pmy + 36.0;
+        let mut pitems = Vec::new();
+        let mut pctrls = Vec::new();
+        for (i, entry) in state.style_presets.iter().enumerate() {
+            let row_w = if entry.builtin { pmw - 16.0 } else { pmw - 44.0 };
+            let r = RectF {
+                x: pmx + 8.0,
+                y: pcy,
+                width: row_w,
+                height: 30.0,
+            };
+            let lbl = entry.name.clone();
+            if entry.builtin {
+                pitems.push((i, lbl.clone(), r));
+            }
+            pctrls.push(PanelControl {
+                id: format!("preset.row.{}", entry.id),
+                rect: r,
+                kind: PanelControlKind::PillButton,
+                label: lbl,
+                value_label: if entry.builtin { "Built-in".into() } else { String::new() },
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::PresetMenuRow {
+                    is_builtin: entry.builtin,
+                    is_default: entry.default_for_new,
+                },
+                action: InspectorControlAction::ApplyStylePresetById(entry.id.clone()),
+            });
+            if !entry.builtin {
+                pctrls.push(PanelControl {
+                    id: format!("preset.more.{}", entry.id),
+                    rect: RectF {
+                        x: pmx + pmw - 34.0,
+                        y: pcy + 2.0,
+                        width: 26.0,
+                        height: 26.0,
+                    },
+                    kind: PanelControlKind::PillButton,
+                    label: "⋯".into(),
+                    value_label: String::new(),
+                    active: state.preset_expanded_id.as_deref() == Some(entry.id.as_str()),
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::PresetExpandRow(entry.id.clone()),
+                });
+            }
+            pcy += 34.0;
+
+            if !entry.builtin && state.preset_expanded_id.as_deref() == Some(entry.id.as_str()) {
+                if state.preset_confirm_delete_id.as_deref() == Some(entry.id.as_str()) {
+                    let hw = (pmw - 24.0) * 0.5;
+                    pctrls.push(PanelControl {
+                        id: format!("preset.delCancel.{}", entry.id),
+                        rect: RectF { x: pmx + 10.0, y: pcy, width: hw, height: 24.0 },
+                        kind: PanelControlKind::PillButton,
+                        label: "Cancel".into(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::PresetCancelDelete,
+                    });
+                    pctrls.push(PanelControl {
+                        id: format!("preset.delConfirm.{}", entry.id),
+                        rect: RectF { x: pmx + 14.0 + hw, y: pcy, width: hw, height: 24.0 },
+                        kind: PanelControlKind::ActionButton,
+                        label: "Delete".into(),
+                        value_label: String::new(),
+                        active: true,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::DangerOutline,
+                        action: InspectorControlAction::PresetDelete(entry.id.clone()),
+                    });
+                    pcy += 30.0;
+                } else {
+                    let bw = (pmw - 28.0) / 3.0;
+                    for (bi, (bid, blbl, act)) in [
+                        ("upd", "Update", InspectorControlAction::PresetUpdate(entry.id.clone())),
+                        ("ren", "Rename", InspectorControlAction::PresetStartRename(entry.id.clone())),
+                        ("del", "Delete", InspectorControlAction::PresetRequestDelete(entry.id.clone())),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        pctrls.push(PanelControl {
+                            id: format!("preset.{bid}.{}", entry.id),
+                            rect: RectF {
+                                x: pmx + 10.0 + (bi as f32) * (bw + 4.0),
+                                y: pcy,
+                                width: bw,
+                                height: 24.0,
+                            },
+                            kind: PanelControlKind::PillButton,
+                            label: blbl.into(),
+                            value_label: String::new(),
+                            active: false,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: act,
+                        });
+                    }
+                    pcy += 28.0;
+                    let hw2 = (pmw - 24.0) * 0.5;
+                    pctrls.push(PanelControl {
+                        id: format!("preset.def.{}", entry.id),
+                        rect: RectF { x: pmx + 10.0, y: pcy, width: hw2, height: 24.0 },
+                        kind: PanelControlKind::PillButton,
+                        label: if entry.default_for_new { "Stop for new" } else { "Set for new" }.into(),
+                        value_label: String::new(),
+                        active: entry.default_for_new,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::PresetSetDefault(entry.id.clone()),
+                    });
+                    pctrls.push(PanelControl {
+                        id: format!("preset.dir.{}", entry.id),
+                        rect: RectF { x: pmx + 14.0 + hw2, y: pcy, width: hw2, height: 24.0 },
+                        kind: PanelControlKind::PillButton,
+                        label: "Show folder".into(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::PresetRevealFolder,
+                    });
+                    pcy += 30.0;
+                }
+            }
+        }
+        // Subtle divider above footer (`04_presets_menu.png`)
+        pctrls.push(PanelControl {
+            id: "preset.divider".into(),
+            rect: RectF { x: pmx + 1.0, y: pcy + 2.0, width: pmw - 2.0, height: 1.0 },
+            kind: PanelControlKind::SectionHeader,
+            label: String::new(),
+            value_label: String::new(),
+            active: false,
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: ControlVisual::PresetDivider,
+            action: InspectorControlAction::None,
+        });
+        pcy += 8.0;
+        if state.preset_inline_mode != crate::presets_store::PresetInlineMode::Idle {
+            let is_ren = matches!(
+                state.preset_inline_mode,
+                crate::presets_store::PresetInlineMode::Rename(_)
+            );
+            pctrls.push(PanelControl {
+                id: "preset.nameInput".into(),
+                rect: RectF { x: pmx + 8.0, y: pcy, width: pmw - 16.0, height: 30.0 },
+                kind: PanelControlKind::TextInput,
+                label: if is_ren { "Name".into() } else { "Preset".into() },
+                value_label: state.preset_name_draft.clone(),
+                active: state.focused_input == Some(InputFocusTarget::PresetNameInput),
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::FocusSettingsField(InputFocusTarget::PresetNameInput),
+            });
+            pcy += 36.0;
+            if let Some(ref err_msg) = state.preset_form_error {
+                pctrls.push(PanelControl {
+                    id: "preset.formError".into(),
+                    rect: RectF { x: pmx + 8.0, y: pcy, width: pmw - 16.0, height: 20.0 },
+                    kind: PanelControlKind::SectionHeader,
+                    label: err_msg.clone(),
+                    value_label: String::new(),
+                    active: true,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::DangerOutline,
+                    action: InspectorControlAction::None,
+                });
+                pcy += 24.0;
+            }
+            let hw = (pmw - 22.0) * 0.5;
+            pctrls.push(PanelControl {
+                id: "preset.inlineCancel".into(),
+                rect: RectF { x: pmx + 8.0, y: pcy, width: hw, height: 28.0 },
+                kind: PanelControlKind::PillButton,
+                label: "Cancel".into(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::PresetCancelInline,
+            });
+            pctrls.push(PanelControl {
+                id: "preset.inlineSave".into(),
+                rect: RectF { x: pmx + 14.0 + hw, y: pcy, width: hw, height: 28.0 },
+                kind: PanelControlKind::ActionButton,
+                label: "Save".into(),
+                value_label: String::new(),
+                active: true,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: if is_ren {
+                    InspectorControlAction::PresetSubmitRename
+                } else {
+                    InspectorControlAction::PresetSubmitCreate
+                },
+            });
+            pcy += 34.0;
+        } else {
+            pctrls.push(PanelControl {
+                id: "preset.create".into(),
+                rect: RectF { x: pmx + 8.0, y: pcy, width: pmw - 16.0, height: 32.0 },
+                kind: PanelControlKind::PillButton,
+                label: state
+                    .tr("settings.stylePresets.createNew", "Create new preset...")
+                    .to_string(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::PresetMenuRow {
+                    is_builtin: false,
+                    is_default: false,
+                },
+                action: InspectorControlAction::PresetStartCreate,
+            });
+            pcy += 38.0;
+        }
+        (
+            Some(RectF {
+                x: pmx,
+                y: pmy,
+                width: pmw,
+                height: (pcy - pmy) + 4.0,
+            }),
+            pitems,
+            pctrls,
+        )
+    } else {
+        (None, Vec::new(), Vec::new())
+    };
+
+    // ── Portalled "Choose a clip to edit" Popover (`S06/step_01..02`) ────────
+    let (clip_picker_panel, clip_picker_controls) =
+        if state.clip_picker_open && state.mode == EditorWorkspaceMode::Edit && state.dialog == ActiveDialog::None {
+            let cpw = 224.0_f32;
+            let cpx = if rtl {
+                (rail_edit_clip_btn.x + rail_edit_clip_btn.width + 10.0).min(w - cpw - 8.0)
+            } else {
+                (rail_edit_clip_btn.x - cpw - 10.0).max(8.0)
+            };
+            let mut cctrls = Vec::new();
+            let n_clips = state.doc.timeline.clips.len().clamp(1, 8);
+            let cph = 40.0 + (n_clips as f32) * 34.0 + 8.0;
+            let cpy = (rail_edit_clip_btn.y - 16.0).clamp(tokens.topbar_h + 8.0, (h - cph - 12.0).max(tokens.topbar_h + 8.0));
+            let mut row_y = cpy + 36.0;
+            for (ci, clip) in state.doc.timeline.clips.iter().take(8).enumerate() {
+                let dur_lbl = format!(
+                    "{}–{}",
+                    format_timecode(clip.timeline_start_sec),
+                    format_timecode(clip.timeline_end_sec)
+                );
+                cctrls.push(PanelControl {
+                    id: format!("clipPicker.{ci}"),
+                    rect: RectF {
+                        x: cpx + 8.0,
+                        y: row_y,
+                        width: cpw - 16.0,
+                        height: 30.0,
+                    },
+                    kind: PanelControlKind::PillButton,
+                    label: format!("Clip {}", ci + 1),
+                    value_label: dur_lbl,
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::PresetMenuRow {
+                        is_builtin: false,
+                        is_default: false,
+                    },
+                    action: InspectorControlAction::OpenEditClip(Some(clip.id.clone())),
+                });
+                row_y += 34.0;
+            }
+            (
+                Some(RectF {
+                    x: cpx,
+                    y: cpy,
+                    width: cpw,
+                    height: cph,
+                }),
+                cctrls,
+            )
+        } else {
+            (None, Vec::new())
+        };
+
+    // ── Timeline Audio Add Popover (`AUD-3`: Add voiceover V / Add audio track M) ─
+    let (audio_popover_panel, audio_popover_controls) = if state.audio_popover_open
+        && state.mode == EditorWorkspaceMode::Edit
+        && state.dialog == ActiveDialog::None
+    {
+        let anchor_r = timeline_tools
+            .iter()
+            .find(|(k, _)| *k == TimelineToolKind::AddAudio)
+            .map(|(_, r)| *r)
+            .unwrap_or(RectF {
+                x: 144.0,
+                y: timeline_dock.y + 8.0,
+                width: 32.0,
+                height: 32.0,
+            });
+        let apw = 236.0_f32;
+        let aph = 78.0_f32;
+        let apx = safe_clamp_pos(anchor_r.x, 8.0, w - apw - 8.0);
+        let apy = (anchor_r.y - aph - 8.0).max(tokens.topbar_h + 8.0);
+        let actrls = vec![
+            PanelControl {
+                id: "audioPop.voiceover".into(),
+                rect: RectF {
+                    x: apx + 6.0,
+                    y: apy + 6.0,
+                    width: apw - 12.0,
+                    height: 30.0,
+                },
+                kind: PanelControlKind::PillButton,
+                label: state
+                    .tr_bi("timeline.audio.addVoiceover", "Add voiceover", "Ajouter une voix off")
+                    .to_string(),
+                value_label: state
+                    .shortcuts
+                    .binding_for(crate::shortcuts_store::ShortcutActionId::RecordVoiceover)
+                    .format_keycap(),
+                active: state.voiceover_bar_open || state.voiceover_recording,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::PresetMenuRow {
+                    is_builtin: false,
+                    is_default: false,
+                },
+                action: InspectorControlAction::RecordVoiceoverToggle,
+            },
+            PanelControl {
+                id: "audioPop.importTrack".into(),
+                rect: RectF {
+                    x: apx + 6.0,
+                    y: apy + 42.0,
+                    width: apw - 12.0,
+                    height: 30.0,
+                },
+                kind: PanelControlKind::PillButton,
+                label: state
+                    .tr_bi("timeline.audio.addTrack", "Add audio track", "Ajouter une piste audio")
+                    .to_string(),
+                value_label: state
+                    .shortcuts
+                    .binding_for(crate::shortcuts_store::ShortcutActionId::AddAudio)
+                    .format_keycap(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::PresetMenuRow {
+                    is_builtin: false,
+                    is_default: false,
+                },
+                action: InspectorControlAction::ImportAudioTrack,
+            },
+        ];
+        (
+            Some(RectF {
+                x: apx,
+                y: apy,
+                width: apw,
+                height: aph,
+            }),
+            actrls,
+        )
+    } else {
+        (None, Vec::new())
+    };
+
+    // ── Auto-Enhance Toolbar Popover (`CHK-6`: Automatic zooms + Smart cuts) ─
+    let (auto_enhance_popover_panel, auto_enhance_popover_controls) = if state.auto_enhance_popover_open
+        && state.mode == EditorWorkspaceMode::Edit
+        && state.dialog == ActiveDialog::None
+    {
+        let anchor_r = timeline_tools
+            .iter()
+            .find(|(k, _)| *k == TimelineToolKind::AutoEnhance)
+            .map(|(_, r)| *r)
+            .unwrap_or(RectF { x: 16.0, y: timeline_dock.y + 8.0, width: 32.0, height: 32.0 });
+        let apw = 236.0_f32;
+        let aph = 82.0_f32;
+        let apx = safe_clamp_pos(anchor_r.x, 8.0, w - apw - 8.0);
+        let apy = (anchor_r.y - aph - 8.0).max(tokens.topbar_h + 8.0);
+        let has_transcript = !state.doc.transcripts.is_empty()
+            || state.doc.transcript.is_some();
+        let has_ai = state.settings_api_key_status != "Not set";
+        let smart_badge = if !has_transcript {
+            "No transcript"
+        } else if !has_ai {
+            "AI needed"
+        } else {
+            "AI"
+        };
+        let aectrls = vec![
+            PanelControl {
+                id: "autoEnhance.zooms".into(),
+                rect: RectF { x: apx + 6.0, y: apy + 6.0, width: apw - 12.0, height: 30.0 },
+                kind: PanelControlKind::PillButton,
+                label: "Automatic zooms".into(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::PresetMenuRow {
+                    is_builtin: false,
+                    is_default: false,
+                },
+                action: InspectorControlAction::AutoEnhanceZooms,
+            },
+            PanelControl {
+                id: "autoEnhance.smartCuts".into(),
+                rect: RectF { x: apx + 6.0, y: apy + 42.0, width: apw - 12.0, height: 30.0 },
+                kind: PanelControlKind::PillButton,
+                label: "Smart cuts".into(),
+                value_label: smart_badge.into(),
+                active: has_transcript && has_ai,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::PresetMenuRow {
+                    is_builtin: false,
+                    is_default: false,
+                },
+                action: InspectorControlAction::AutoEnhanceSmartCuts,
+            },
+        ];
+        (
+            Some(RectF { x: apx, y: apy, width: apw, height: aph }),
+            aectrls,
+        )
+    } else {
+        (None, Vec::new())
+    };
+
+    // ── Change Layout Popover (`LayoutChangeMenu`, 290px wide anchored above `PanelsTopLeft`) ─
+    let (
+        layout_popover_panel,
+        layout_popover_header,
+        layout_popover_no_camera,
+        layout_popover_controls,
+    ) = if state.layout_change_popover_open
+        && state.mode == EditorWorkspaceMode::Edit
+        && state.dialog == ActiveDialog::None
+    {
+        let anchor_r = timeline_tools
+            .iter()
+            .find(|(k, _)| *k == TimelineToolKind::ChangeLayout)
+            .map(|(_, r)| *r)
+            .unwrap_or(RectF {
+                x: 296.0,
+                y: timeline_dock.y + 8.0,
+                width: 32.0,
+                height: 32.0,
+            });
+        let runs = openscreen_core::layout_regions::layout_runs(&state.doc);
+        let t_now = state.timeline_sec;
+        let active_run = runs
+            .iter()
+            .find(|r| t_now >= r.start && t_now < r.end)
+            .or_else(|| runs.last().filter(|r| (t_now - r.end).abs() <= 0.05));
+        let active_preset = active_run
+            .map(|r| core_to_cam_preset(r.member.preset))
+            .unwrap_or(state.cam_layout_preset);
+        let seg_end = active_run.map(|r| r.end).unwrap_or(total_dur);
+        let header = format_layout_from_until(state, t_now, seg_end);
+        let has_cam = openscreen_core::layout_regions::clip_has_camera_at(&state.doc, t_now);
+
+        let lpw = 290.0_f32;
+        let tile_gap = 6.0_f32;
+        let pad = 12.0_f32;
+        let tile_w = (lpw - pad * 2.0 - tile_gap * 2.0) / 3.0;
+        let tile_h = 56.0_f32;
+        let note_h = if has_cam { 0.0 } else { 22.0 };
+        let lph = pad + 24.0 + tile_h * 2.0 + tile_gap + note_h + pad;
+        let lpx = safe_clamp_pos(
+            anchor_r.x + anchor_r.width * 0.5 - lpw * 0.5,
+            8.0,
+            w - lpw - 8.0,
+        );
+        let lpy = (anchor_r.y - lph - 8.0).max(tokens.topbar_h + 8.0);
+
+        let presets = [
+            CamLayoutPreset::PictureInPicture,
+            CamLayoutPreset::DualFrame,
+            CamLayoutPreset::VerticalStack,
+            CamLayoutPreset::CameraOnly,
+            CamLayoutPreset::NoWebcam,
+        ];
+        let mut lctrls = Vec::with_capacity(5);
+        for (idx, preset) in presets.iter().enumerate() {
+            let col = (idx % 3) as f32;
+            let row = (idx / 3) as f32;
+            let unavailable = !has_cam && *preset != CamLayoutPreset::NoWebcam;
+            let name = layout_preset_display_name(state, *preset);
+            lctrls.push(PanelControl {
+                id: format!("layoutPopover.preset.{idx}"),
+                rect: RectF {
+                    x: lpx + pad + col * (tile_w + tile_gap),
+                    y: lpy + pad + 24.0 + row * (tile_h + tile_gap),
+                    width: tile_w,
+                    height: tile_h,
+                },
+                kind: PanelControlKind::LayoutPresetTile,
+                label: name,
+                value_label: String::new(),
+                active: active_preset == *preset,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: if unavailable {
+                    ControlVisual::CamPresetDisabled(*preset)
+                } else {
+                    ControlVisual::CamPreset(*preset)
+                },
+                action: if unavailable {
+                    InspectorControlAction::None
+                } else {
+                    InspectorControlAction::AddLayoutChange(*preset)
+                },
+            });
+        }
+        (
+            Some(RectF {
+                x: lpx,
+                y: lpy,
+                width: lpw,
+                height: lph,
+            }),
+            header,
+            !has_cam,
+            lctrls,
+        )
+    } else {
+        (None, String::new(), false, Vec::new())
+    };
+    let (voiceover_bar_rect, voiceover_bar_controls) = if state.voiceover_bar_open
+        && state.mode == EditorWorkspaceMode::Edit
+        && state.dialog == ActiveDialog::None
+    {
+        let vw = 492.0_f32.min((w - 32.0).max(320.0));
+        let vh = 48.0_f32;
+        let vx = ((w - vw) * 0.5).round();
+        let vy = (timeline_dock.y - vh - 12.0).max(tokens.topbar_h + 12.0);
+        let btn_y = vy + 9.0;
+        let btn_h = 30.0_f32;
+        let vctrls = if state.voiceover_recording {
+            let cancel_w = 72.0_f32;
+            let stop_w = 72.0_f32;
+            let pause_w = 78.0_f32;
+            let cx = vx + vw - 10.0 - cancel_w;
+            let sx = cx - 8.0 - stop_w;
+            let px = sx - 8.0 - pause_w;
+            vec![
+                PanelControl {
+                    id: "vo.pauseResume".into(),
+                    rect: RectF { x: px, y: btn_y, width: pause_w, height: btn_h },
+                    kind: PanelControlKind::PillButton,
+                    label: if state.voiceover_paused {
+                        state.tr_bi("common.actions.resume", "Resume", "Reprendre").to_string()
+                    } else {
+                        state.tr_bi("common.actions.pause", "Pause", "Pause").to_string()
+                    },
+                    value_label: String::new(),
+                    active: state.voiceover_paused,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::VoiceoverBarPauseResume,
+                },
+                PanelControl {
+                    id: "vo.stop".into(),
+                    rect: RectF { x: sx, y: btn_y, width: stop_w, height: btn_h },
+                    kind: PanelControlKind::ActionButton,
+                    label: state.tr_bi("common.actions.stop", "Stop", "Arrêter").to_string(),
+                    value_label: String::new(),
+                    active: true,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::DangerOutline,
+                    action: InspectorControlAction::VoiceoverBarStop,
+                },
+                PanelControl {
+                    id: "vo.cancel".into(),
+                    rect: RectF { x: cx, y: btn_y, width: cancel_w, height: btn_h },
+                    kind: PanelControlKind::PillButton,
+                    label: state.tr_bi("common.actions.cancel", "Cancel", "Annuler").to_string(),
+                    value_label: String::new(),
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::VoiceoverBarCancel,
+                },
+            ]
+        } else {
+            let close_w = 30.0_f32;
+            let imp_w = 96.0_f32;
+            let rec_w = 88.0_f32;
+            let clx = vx + vw - 10.0 - close_w;
+            let ix = clx - 8.0 - imp_w;
+            let rx = ix - 8.0 - rec_w;
+            vec![
+                PanelControl {
+                    id: "vo.start".into(),
+                    rect: RectF { x: rx, y: btn_y, width: rec_w, height: btn_h },
+                    kind: PanelControlKind::ActionButton,
+                    label: state.tr_bi("editor.rec.record", "Record", "Enregistrer").to_string(),
+                    value_label: String::new(),
+                    active: true,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::VoiceoverBarStart,
+                },
+                PanelControl {
+                    id: "vo.import".into(),
+                    rect: RectF { x: ix, y: btn_y, width: imp_w, height: btn_h },
+                    kind: PanelControlKind::PillButton,
+                    label: state.tr_bi("timeline.audio.importFile", "Import file", "Importer").to_string(),
+                    value_label: String::new(),
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::VoiceoverBarImportFile,
+                },
+                PanelControl {
+                    id: "vo.close".into(),
+                    rect: RectF { x: clx, y: btn_y, width: close_w, height: btn_h },
+                    kind: PanelControlKind::PillButton,
+                    label: "×".into(),
+                    value_label: String::new(),
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::VoiceoverBarClose,
+                },
+            ]
+        };
+        (
+            Some(RectF {
+                x: vx,
+                y: vy,
+                width: vw,
+                height: vh,
+            }),
+            vctrls,
+        )
+    } else {
+        (None, Vec::new())
+    };
+
+    // ── Export, Settings, EditClip, Shortcuts, ChatHistory & About Modals ────
+    let crate::dialogs_layout::DialogLayoutResult {
+        panel: dialog_panel,
+        body_rect: dialog_body_rect,
+        content_height: dialog_content_height,
+        controls: dialog_controls,
+        preview_rect: edit_clip_preview_rect,
+        crop_rect: edit_clip_crop_rect,
+        trim_track_rect: edit_clip_trim_track_rect,
+        avatar_studio_track_rect,
+        avatar_studio_scale_dur_sec,
+        avatar_studio_cue_rects,
+    } = crate::dialogs_layout::build_dialog_layout(state, w, h);
+
+    // Combine Rec toggles into inspector_controls when in Rec mode so drawing/hit-testing stay unified
+    let mut all_controls = inspector_controls;
+    if state.mode == EditorWorkspaceMode::Rec {
+        all_controls.extend(crate::inspector_layout::build_rec_controls(state, rec_settings_card));
+    }
+
+    let mut transcript_prose_rects: Vec<RectF> = Vec::new();
+    if state.mode == EditorWorkspaceMode::Edit
+        && state.facet == InspectorFacet::Transcript
+        && state.transcript_subtab == TranscriptSubtab::Transcript
+    {
+        let mut by_block: std::collections::BTreeMap<String, (f32, f32, f32, f32)> =
+            std::collections::BTreeMap::new();
+        for c in &all_controls {
+            if matches!(c.visual, ControlVisual::ProseWord { .. }) {
+                let block_key = c
+                    .id
+                    .strip_prefix("tr.word.")
+                    .and_then(|s| s.split('.').next())
+                    .unwrap_or("0")
+                    .to_string();
+                let x0 = c.rect.x;
+                let y0 = c.rect.y;
+                let x1 = c.rect.x + c.rect.width;
+                let y1 = c.rect.y + c.rect.height;
+                by_block
+                    .entry(block_key)
+                    .and_modify(|b| {
+                        b.0 = b.0.min(x0);
+                        b.1 = b.1.min(y0);
+                        b.2 = b.2.max(x1);
+                        b.3 = b.3.max(y1);
+                    })
+                    .or_insert((x0, y0, x1, y1));
+            }
+        }
+        for (_, (x0, y0, x1, y1)) in by_block {
+            let full_x = inspector_body_rect.x + 12.0;
+            let full_w = (inspector_body_rect.width - 24.0).max(x1 - x0);
+            transcript_prose_rects.push(RectF {
+                x: x0.min(full_x),
+                y: y0 - 2.0,
+                width: full_w.max(x1 - x0 + 8.0),
+                height: (y1 - y0) + 4.0,
+            });
+        }
+    }
+
+    let (webcam_framing_box_rect, webcam_framing_crop_rect) = if state.mode == EditorWorkspaceMode::Edit
+        && state.dialog == ActiveDialog::None
+        && state.inspector_open
+        && state.facet == InspectorFacet::Layout
+        && state.selected_id.is_none()
+    {
+        if let Some(box_ctrl) = all_controls
+            .iter()
+            .find(|c| c.kind == PanelControlKind::WebcamFramingBox)
+        {
+            let r = box_ctrl.rect;
+            let [cx, cy, cw, ch] = webcam_crop_region_from_framing(
+                state.cam_crop_size,
+                state.cam_crop_pan_x,
+                state.cam_crop_pan_y,
+            );
+            let crop_r = RectF {
+                x: r.x + cx * r.width,
+                y: r.y + cy * r.height,
+                width: (cw * r.width).max(16.0),
+                height: (ch * r.height).max(10.0),
+            };
+            (Some(r), Some(crop_r))
+        } else {
+            (None, None)
+        }
+    } else {
+        (None, None)
+    };
+
+    let zoom_focus_box_rect = if state.mode == EditorWorkspaceMode::Edit && state.dialog == ActiveDialog::None {
+        state.selected_id.as_deref().and_then(|sel_id| {
+            state.doc.zoom_ranges.iter().find(|z| z.id == sel_id).map(|z| {
+                let scale = openscreen_core::scene::effective_zoom_scale(z.depth, z.custom_scale)
+                    .max(1.1) as f32;
+                let bw = safe_clamp_size(viewport.width / scale, 48.0, viewport.width * 0.92);
+                let bh = safe_clamp_size(viewport.height / scale, 32.0, viewport.height * 0.92);
+                let fx = viewport.x + (z.focus.cx as f32).clamp(0.05, 0.95) * viewport.width;
+                let fy = viewport.y + (z.focus.cy as f32).clamp(0.05, 0.95) * viewport.height;
+                RectF {
+                    x: safe_clamp_pos(
+                        fx - bw * 0.5,
+                        viewport.x + 2.0,
+                        viewport.x + viewport.width - bw - 2.0,
+                    ),
+                    y: safe_clamp_pos(
+                        fy - bh * 0.5,
+                        viewport.y + 2.0,
+                        viewport.y + viewport.height - bh - 2.0,
+                    ),
+                    width: bw,
+                    height: bh,
+                }
+            })
+        })
+    } else {
+        None
+    };
+
+    EditorLayout {
+        width: w,
+        height: h,
+        rtl,
+        topbar,
+        chat_toggle_btn,
+        brand_menu_btn,
+        project_badge_rect,
+        mode_switch_bg,
+        mode_media_btn,
+        mode_edit_btn,
+        mode_rec_btn,
+        undo_btn,
+        redo_btn,
+        presets_btn,
+        theme_btn,
+        locale_btn,
+        settings_btn,
+        export_btn,
+        win_min_btn,
+        win_max_btn,
+        win_close_btn,
+        chat_panel,
+        chat_close_btn,
+        chat_messages_rect,
+        chat_input_rect,
+        chat_send_btn,
+        rail,
+        rail_edit_clip_btn,
+        stage,
+        viewport,
+        inspector,
+        inspector_body_rect,
+        inspector_content_height,
+        inspector_help_btn,
+        inspector_settings_btn,
+        inspector_collapse_btn,
+        inspector_header_action_btn,
+        inspector_facet_btns,
+        inspector_controls: all_controls,
+        media_search_rect,
+        media_stt_lang_btn,
+        media_regen_btn,
+        media_vocab_rect,
+        media_import_btn,
+        media_cards,
+        rec_preview_rect,
+        rec_source_pill,
+        rec_settings_card,
+        rec_add_to_project_btn,
+        rec_new_recording_btn,
+        rec_cancel_btn,
+        timeline_dock,
+        timeline_toolbar_rect,
+        timeline_tools,
+        transport_play_btn,
+        transport_timecode_rect,
+        scrub_track,
+        lane_clip_rect,
+        lane_zoom_rect,
+        lane_layout_rect,
+        lane_ann_rect,
+        lane_speed_rect,
+        lane_trim_rect,
+        lane_audio_rect,
+        playhead_x,
+        pills,
+        layout_segments,
+        zoom_trails,
+        overlays,
+        app_menu_panel,
+        app_menu_items,
+        presets_menu_panel,
+        presets_menu_items,
+        presets_controls,
+        chat_controls,
+        dialog_panel,
+        dialog_body_rect,
+        dialog_content_height,
+        dialog_controls,
+        clip_picker_panel,
+        clip_picker_controls,
+        chat_resize_handle_rect,
+        edit_clip_preview_rect,
+        edit_clip_crop_rect,
+        edit_clip_trim_track_rect,
+        avatar_studio_track_rect,
+        avatar_studio_scale_dur_sec,
+        avatar_studio_cue_rects,
+        webcam_framing_box_rect,
+        webcam_framing_crop_rect,
+        zoom_focus_box_rect,
+        chat_summarize_btn,
+        chat_settings_btn,
+        chat_history_btn,
+        chat_new_btn,
+        chat_onboarding_btn,
+        audio_popover_panel,
+        audio_popover_controls,
+        voiceover_bar_rect,
+        voiceover_bar_controls,
+        topbar_update_btn,
+        chat_model_pill_rect,
+        chat_content_height,
+        auto_enhance_popover_panel,
+        auto_enhance_popover_controls,
+        layout_popover_panel,
+        layout_popover_header,
+        layout_popover_no_camera,
+        layout_popover_controls,
+        nav_thumb_rect,
+        nav_left_grip,
+        nav_right_grip,
+        media_detail_panel,
+        media_detail_controls,
+        transcript_prose_rects,
+    }
+}
+
+/// Visual thumb radius (in logical DIP) used by slider drawing and hit-testing so dragging
+/// or clicking to the visual left/right stop reliably hits exact `0.0%` and `100.0%` (`#197`).
+pub const SLIDER_THUMB_RADIUS: f32 = 7.5;
+
+pub fn slider_frac_from_x(rect: RectF, px: f32) -> f32 {
+    let inset = SLIDER_THUMB_RADIUS.min(rect.width * 0.45);
+    let usable = (rect.width - inset * 2.0).max(1.0);
+    ((px - (rect.x + inset)) / usable).clamp(0.0, 1.0)
+}
+
+pub fn slider_value_from_x(rect: RectF, px: f32, action: &InspectorControlAction) -> Option<InspectorControlAction> {
+    let frac = slider_frac_from_x(rect, px);
+    match action {
+        InspectorControlAction::SetBgBlur(_) => Some(InspectorControlAction::SetBgBlur(frac * 100.0)),
+        InspectorControlAction::SetPadding(_) => Some(InspectorControlAction::SetPadding(frac * 100.0)),
+        InspectorControlAction::SetRoundness(_) => Some(InspectorControlAction::SetRoundness(frac * 48.0)),
+        InspectorControlAction::SetMotionBlur(_) => Some(InspectorControlAction::SetMotionBlur(frac * 100.0)),
+        InspectorControlAction::SetCamSize(_) => Some(InspectorControlAction::SetCamSize(12.0 + frac * 38.0)),
+        InspectorControlAction::SetCamRoundness(_) => Some(InspectorControlAction::SetCamRoundness(frac * 100.0)),
+        InspectorControlAction::SetCamBlurIntensity(_) => {
+            Some(InspectorControlAction::SetCamBlurIntensity(frac * 100.0))
+        }
+        InspectorControlAction::SetOutputGain(_) => Some(InspectorControlAction::SetOutputGain(frac * 200.0)),
+        InspectorControlAction::SetAudioTrackGainDb(_) => {
+            Some(InspectorControlAction::SetAudioTrackGainDb(-36.0 + frac * 48.0))
+        }
+        InspectorControlAction::SetAudioTrackFadeInMs(_) => {
+            Some(InspectorControlAction::SetAudioTrackFadeInMs((frac * 5000.0).round() as u32))
+        }
+        InspectorControlAction::SetAudioTrackFadeOutMs(_) => {
+            Some(InspectorControlAction::SetAudioTrackFadeOutMs((frac * 5000.0).round() as u32))
+        }
+        InspectorControlAction::SetCursorSize(_) => Some(InspectorControlAction::SetCursorSize(75.0 + frac * 225.0)),
+        InspectorControlAction::SetCursorMotionBlur(_) => {
+            Some(InspectorControlAction::SetCursorMotionBlur(frac * 100.0))
+        }
+        InspectorControlAction::SetCursorClickVolumeDb(_) => {
+            Some(InspectorControlAction::SetCursorClickVolumeDb(-24.0 + frac * 24.0))
+        }
+        InspectorControlAction::SetCaptionFontSize(_) => {
+            let min = openscreen_core::captions::CAPTION_FONT_SIZE_MIN;
+            let max = openscreen_core::captions::CAPTION_FONT_SIZE_MAX;
+            Some(InspectorControlAction::SetCaptionFontSize(min + frac * (max - min)))
+        }
+        InspectorControlAction::SetCaptionPlateOpacity(_) => {
+            let min = openscreen_core::captions::CAPTION_PLATE_OPACITY_MIN;
+            let max = openscreen_core::captions::CAPTION_PLATE_OPACITY_MAX;
+            Some(InspectorControlAction::SetCaptionPlateOpacity(min + frac * (max - min)))
+        }
+        InspectorControlAction::SetCaptionInsetY(_) => Some(InspectorControlAction::SetCaptionInsetY(
+            frac * openscreen_core::captions::CAPTION_INSET_Y_MAX,
+        )),
+        InspectorControlAction::SetCaptionInsetX(_) => Some(InspectorControlAction::SetCaptionInsetX(
+            frac * openscreen_core::captions::CAPTION_INSET_X_MAX,
+        )),
+        InspectorControlAction::SetCaptionMinWords(_) => {
+            let n = (1.0 + frac * 11.0).round() as usize;
+            Some(InspectorControlAction::SetCaptionMinWords(n.clamp(1, 12)))
+        }
+        InspectorControlAction::SetCaptionMaxWords(_) => {
+            let n = (1.0 + frac * 11.0).round() as usize;
+            Some(InspectorControlAction::SetCaptionMaxWords(n.clamp(1, 12)))
+        }
+        InspectorControlAction::EditClipSetCropX(_) => Some(InspectorControlAction::EditClipSetCropX(frac * 0.9)),
+        InspectorControlAction::EditClipSetCropY(_) => Some(InspectorControlAction::EditClipSetCropY(frac * 0.9)),
+        InspectorControlAction::EditClipSetCropW(_) => Some(InspectorControlAction::EditClipSetCropW(0.1 + frac * 0.9)),
+        InspectorControlAction::EditClipSetCropH(_) => Some(InspectorControlAction::EditClipSetCropH(0.1 + frac * 0.9)),
+        _ => None,
+    }
+}
+
+pub fn slider_action_for_state(
+    state: &EditorPilotState,
+    rect: RectF,
+    px: f32,
+    action: &InspectorControlAction,
+) -> Option<InspectorControlAction> {
+    let frac = slider_frac_from_x(rect, px) as f64;
+    let orig = state.edit_clip_orig_dur_sec.max(0.5);
+    match action {
+        InspectorControlAction::EditClipSetStart(_) => {
+            Some(InspectorControlAction::EditClipSetStart(frac * orig))
+        }
+        InspectorControlAction::EditClipSetEnd(_) => {
+            Some(InspectorControlAction::EditClipSetEnd(frac * orig))
+        }
+        _ => slider_value_from_x(rect, px, action),
+    }
+}
+
+/// Compute the live playhead horizontal coordinate (`playhead_x`) in `O(1)` from
+/// `state.timeline_sec`, zoom, scroll, and `scrub_track` without rebuilding `EditorLayout`.
+pub fn compute_playhead_x(state: &EditorPilotState, scrub_track: RectF, rtl: bool) -> f32 {
+    let total_dur = raw_timeline_duration_sec(&state.doc).max(1.0);
+    let vis_span = (total_dur / (state.timeline_zoom.max(1.0) as f64)).max(0.25);
+    let max_scroll_s = (total_dur - vis_span).max(0.0);
+    let scroll_s = (state.timeline_scroll_x as f64).clamp(0.0, max_scroll_s);
+    let frac = ((state.timeline_sec - scroll_s) / vis_span).clamp(0.0, 1.0) as f32;
+    if rtl {
+        scrub_track.x + (1.0 - frac) * scrub_track.width
+    } else {
+        scrub_track.x + frac * scrub_track.width
+    }
+}
+
+pub fn scrub_sec_from_x(state: &EditorPilotState, layout: &EditorLayout, px: f32) -> f64 {
+    let raw_frac = ((px - layout.scrub_track.x) / layout.scrub_track.width.max(1.0)).clamp(0.0, 1.0);
+    let frac = if layout.rtl { 1.0 - raw_frac } else { raw_frac } as f64;
+    let total_dur = raw_timeline_duration_sec(&state.doc).max(1.0);
+    let vis_span = (total_dur / (state.timeline_zoom.max(1.0) as f64)).max(0.25);
+    let max_scroll_s = (total_dur - vis_span).max(0.0);
+    let scroll_s = (state.timeline_scroll_x as f64).clamp(0.0, max_scroll_s);
+    (scroll_s + frac * vis_span).clamp(0.0, total_dur)
+}
+
+/// Gap-tolerant nearest transcript prose word lookup (`#230` Fix 3.5).
+/// Returns `(word_id, timeline_start_sec, clicked_on_left_half)`.
+pub fn nearest_transcript_word(layout: &EditorLayout, x: f32, y: f32) -> Option<(String, f64, bool)> {
+    let mut exact: Option<(String, f64, bool)> = None;
+    let mut best_same_row: Option<(f32, String, f64, bool)> = None;
+    let mut best_any: Option<(f32, String, f64, bool)> = None;
+    for c in &layout.inspector_controls {
+        if !matches!(c.visual, ControlVisual::ProseWord { .. }) {
+            continue;
+        }
+        let InspectorControlAction::SelectTranscriptWord(ref wid, sec) = c.action else {
+            continue;
+        };
+        let on_left = x < c.rect.x + c.rect.width * 0.5;
+        if c.rect.contains(x, y) {
+            exact = Some((wid.clone(), sec, on_left));
+            break;
+        }
+        let dx = if x < c.rect.x {
+            c.rect.x - x
+        } else if x > c.rect.x + c.rect.width {
+            x - (c.rect.x + c.rect.width)
+        } else {
+            0.0
+        };
+        if y >= c.rect.y - 4.0
+            && y <= c.rect.y + c.rect.height + 6.0
+            && best_same_row.as_ref().is_none_or(|b| dx < b.0)
+        {
+            best_same_row = Some((dx, wid.clone(), sec, on_left));
+        }
+        let cy = c.rect.y + c.rect.height * 0.5;
+        let dy = (y - cy).abs();
+        let score = dy * 4.0 + dx;
+        if best_any.as_ref().is_none_or(|b| score < b.0) {
+            best_any = Some((score, wid.clone(), sec, on_left));
+        }
+    }
+    exact
+        .or_else(|| best_same_row.map(|(_, id, s, l)| (id, s, l)))
+        .or_else(|| best_any.map(|(_, id, s, l)| (id, s, l)))
+}
+
+pub fn ordered_transcript_word_ids(layout: &EditorLayout) -> Vec<String> {
+    layout
+        .inspector_controls
+        .iter()
+        .filter_map(|c| match &c.action {
+            InspectorControlAction::SelectTranscriptWord(wid, _) => Some(wid.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+pub fn inspector_help_popover_rect(inspector: RectF) -> RectF {
+    RectF {
+        x: inspector.x + 14.0,
+        y: inspector.y + 44.0,
+        width: (inspector.width - 28.0).max(120.0),
+        height: 68.0,
+    }
+}
+
+pub fn is_dialog_control_clipped(ctrl_id: &str, body_rect: Option<RectF>, px: f32, py: f32) -> bool {
+    let is_fixed = ctrl_id == "dlg.closeX"
+        || ctrl_id == "dlg.set.back"
+        || ctrl_id.starts_with("dlg.set.tab.")
+        || ctrl_id.starts_with("dlg.sc.")
+        || ctrl_id.starts_with("dlg.ch.")
+        || ctrl_id.starts_with("dlg.unsaved.")
+        || ctrl_id.starts_with("dlg.op.search")
+        || ctrl_id.starts_with("dlg.op.browse")
+        || ctrl_id.starts_with("dlg.op.cancel")
+        || ctrl_id.starts_with("dlg.np.")
+        || ctrl_id.starts_with("dlg.mr.sel")
+        || ctrl_id.starts_with("dlg.mr.del")
+        || ctrl_id.starts_with("dlg.mr.confirm")
+        || ctrl_id.starts_with("dlg.mr.cancel")
+        || ctrl_id.starts_with("dlg.mr.refresh")
+        || ctrl_id.starts_with("dlg.about.")
+        || ctrl_id.starts_with("src.tab.")
+        || ctrl_id == "src.cancel"
+        || ctrl_id == "src.refresh"
+        || ctrl_id == "dlg.elg.back"
+        || ctrl_id == "dlg.elg.close";
+    if is_fixed {
+        return false;
+    }
+    body_rect.is_some_and(|body_r| !body_r.contains(px, py))
+}
+
+pub fn is_chat_control_clipped(ctrl_id: &str, chat_messages_rect: RectF, px: f32, py: f32) -> bool {
+    let is_scrolled_msg_btn =
+        ctrl_id.starts_with("chat.copy.") || ctrl_id.starts_with("chat.revert.");
+    is_scrolled_msg_btn && !chat_messages_rect.contains(px, py)
+}
+
+pub fn hit_test_editor_ui(
+    state: &EditorPilotState,
+    layout: &EditorLayout,
+    px: f32,
+    py: f32,
+) -> Option<UiControlHit> {
+    // 0. Open native dropdown / right-click context menu has highest priority above panels & dialogs (`B-1..B-12`, `D-12`).
+    if let Some(ref dd) = state.open_dropdown {
+        if let Some(idx) = dd.hit_test(layout.width, layout.height, px, py) {
+            return Some(UiControlHit::DropdownOption(idx));
+        }
+        if dd
+            .panel_rect(layout.width, layout.height)
+            .contains(px, py)
+        {
+            return None;
+        }
+        return Some(UiControlHit::DismissDropdown);
+    }
+
+    // 0b. Floating 216px ColorField / Custom Gradient popover (`#229`).
+    if let Some(ref cp) = state.color_picker {
+        let g = cp.geometry(layout.width, layout.height, layout.rtl);
+        if let Some(r) = g.mode_toggle_rect {
+            if r.contains(px, py) {
+                return Some(UiControlHit::ColorPickerHit(ColorPickerHitKind::ToggleTwoStop));
+            }
+        }
+        if let Some(r) = g.stop1_btn_rect {
+            if r.contains(px, py) {
+                return Some(UiControlHit::ColorPickerHit(ColorPickerHitKind::SelectStop(0)));
+            }
+        }
+        if let Some(r) = g.stop2_btn_rect {
+            if r.contains(px, py) {
+                return Some(UiControlHit::ColorPickerHit(ColorPickerHitKind::SelectStop(1)));
+            }
+        }
+        if let Some(r) = g.angle_btn_rect {
+            if r.contains(px, py) {
+                return Some(UiControlHit::ColorPickerHit(ColorPickerHitKind::CycleAngle));
+            }
+        }
+        if g.hex_input_rect.contains(px, py) {
+            return Some(UiControlHit::ColorPickerHit(ColorPickerHitKind::HexInput));
+        }
+        for (idx, (r, _, _)) in g.preset_rects.iter().enumerate() {
+            if r.contains(px, py) {
+                return Some(UiControlHit::ColorPickerHit(ColorPickerHitKind::Preset(idx)));
+            }
+        }
+        if g.panel.contains(px, py) {
+            return None;
+        }
+        return Some(UiControlHit::ColorPickerHit(ColorPickerHitKind::Dismiss));
+    }
+
+    // 1. Modals block background hits when open
+    if let Some(dialog_rect) = layout.dialog_panel {
+        for ctrl in &layout.dialog_controls {
+            if ctrl.rect.contains(px, py) && ctrl.action != InspectorControlAction::None {
+                if is_dialog_control_clipped(&ctrl.id, layout.dialog_body_rect, px, py) {
+                    continue;
+                }
+                if ctrl.kind == PanelControlKind::Slider {
+                    if let Some(updated) = slider_action_for_state(state, ctrl.rect, px, &ctrl.action) {
+                        return Some(UiControlHit::PanelControl(updated));
+                    }
+                }
+                return Some(UiControlHit::PanelControl(ctrl.action.clone()));
+            }
+        }
+        if !dialog_rect.contains(px, py) {
+            if (state.dialog == ActiveDialog::Export && state.export_is_busy())
+                || (state.dialog == ActiveDialog::EditClip && state.edit_clip_is_dirty())
+                || state.dialog == ActiveDialog::UnsavedChanges
+            {
+                return None;
+            }
+            if state.dialog == ActiveDialog::Shortcuts {
+                return Some(UiControlHit::PanelControl(
+                    InspectorControlAction::ShortcutsCancelDraft,
+                ));
+            }
+            return Some(UiControlHit::OpenDialog(ActiveDialog::None));
+        }
+        return None;
+    }
+
+    // 1a-0. Timeline Auto-Enhance Popover (`CHK-6`)
+    if let Some(ae_rect) = layout.auto_enhance_popover_panel {
+        for ctrl in &layout.auto_enhance_popover_controls {
+            if ctrl.rect.contains(px, py) && ctrl.action != InspectorControlAction::None {
+                return Some(UiControlHit::PanelControl(ctrl.action.clone()));
+            }
+        }
+        let on_ae_tool = layout
+            .timeline_tools
+            .iter()
+            .find(|(k, _)| *k == TimelineToolKind::AutoEnhance)
+            .is_some_and(|(_, r)| r.contains(px, py));
+        if !ae_rect.contains(px, py) && !on_ae_tool {
+            return Some(UiControlHit::DismissAutoEnhancePopover);
+        }
+        if ae_rect.contains(px, py) {
+            return None;
+        }
+    }
+
+    // 1a-1. Timeline Change Layout Popover (`LayoutChangeMenu`, `#198.3`, `#199`)
+    if let Some(lp_rect) = layout.layout_popover_panel {
+        for ctrl in &layout.layout_popover_controls {
+            if ctrl.rect.contains(px, py) && ctrl.action != InspectorControlAction::None {
+                return Some(UiControlHit::PanelControl(ctrl.action.clone()));
+            }
+        }
+        let on_layout_tool = layout
+            .timeline_tools
+            .iter()
+            .find(|(k, _)| *k == TimelineToolKind::ChangeLayout)
+            .is_some_and(|(_, r)| r.contains(px, py));
+        if !lp_rect.contains(px, py) && !on_layout_tool {
+            return Some(UiControlHit::DismissLayoutPopover);
+        }
+        if lp_rect.contains(px, py) {
+            return None;
+        }
+    }
+
+    // 1a. Timeline Audio Add Popover (`AUD-3`)
+    if let Some(ap_rect) = layout.audio_popover_panel {
+        for ctrl in &layout.audio_popover_controls {
+            if ctrl.rect.contains(px, py) && ctrl.action != InspectorControlAction::None {
+                return Some(UiControlHit::PanelControl(ctrl.action.clone()));
+            }
+        }
+        let on_add_audio_tool = layout
+            .timeline_tools
+            .iter()
+            .find(|(k, _)| *k == TimelineToolKind::AddAudio)
+            .is_some_and(|(_, r)| r.contains(px, py));
+        if !ap_rect.contains(px, py) && !on_add_audio_tool {
+            return Some(UiControlHit::DismissAudioPopover);
+        }
+        if ap_rect.contains(px, py) {
+            return None;
+        }
+    }
+
+    // 1aa. Non-modal floating Voiceover Recorder Bar (`AUD-3`): hits inside the bar act on it,
+    // clicks outside fall through so timeline/stage stay interactive.
+    if let Some(vo_rect) = layout.voiceover_bar_rect {
+        if vo_rect.contains(px, py) {
+            for ctrl in &layout.voiceover_bar_controls {
+                if ctrl.rect.contains(px, py) && ctrl.action != InspectorControlAction::None {
+                    return Some(UiControlHit::PanelControl(ctrl.action.clone()));
+                }
+            }
+            return None;
+        }
+    }
+
+    // 1b. Portalled "Choose a clip to edit" popover blocks background hits when open
+    if let Some(cp_rect) = layout.clip_picker_panel {
+        for ctrl in &layout.clip_picker_controls {
+            if ctrl.rect.contains(px, py) && ctrl.action != InspectorControlAction::None {
+                return Some(UiControlHit::PanelControl(ctrl.action.clone()));
+            }
+        }
+        if !cp_rect.contains(px, py) && !layout.rail_edit_clip_btn.contains(px, py) {
+            return Some(UiControlHit::OpenEditClip(None));
+        }
+    }
+
+    // 2. AppMenu & Style Presets Popovers block background hits when open
+    if let Some(menu_rect) = layout.app_menu_panel {
+        for (act, _, rect, _) in &layout.app_menu_items {
+            if rect.contains(px, py) {
+                return Some(UiControlHit::AppMenuItem(*act));
+            }
+        }
+        if !menu_rect.contains(px, py) && !layout.brand_menu_btn.contains(px, py) {
+            return Some(UiControlHit::AppMenuItem(AppMenuAction::CloseMenu));
+        }
+    }
+    if let Some(pm_rect) = layout.presets_menu_panel {
+        for ctrl in &layout.presets_controls {
+            if ctrl.rect.contains(px, py) && ctrl.action != InspectorControlAction::None {
+                return Some(UiControlHit::PanelControl(ctrl.action.clone()));
+            }
+        }
+        for (idx, _, rect) in &layout.presets_menu_items {
+            if rect.contains(px, py) {
+                return Some(UiControlHit::ApplyPreset(*idx));
+            }
+        }
+        if !pm_rect.contains(px, py) && !layout.presets_btn.contains(px, py) {
+            return Some(UiControlHit::TogglePresetsMenu);
+        }
+    }
+
+    // 3. TopBar
+    if layout.chat_toggle_btn.width > 0.0 && layout.chat_toggle_btn.contains(px, py) {
+        return Some(UiControlHit::ToggleChatPanel);
+    }
+    if layout.brand_menu_btn.contains(px, py) {
+        return Some(UiControlHit::ToggleAppMenu);
+    }
+    if layout.mode_media_btn.contains(px, py) {
+        return Some(UiControlHit::SetMode(EditorWorkspaceMode::Media));
+    }
+    if layout.mode_edit_btn.contains(px, py) {
+        return Some(UiControlHit::SetMode(EditorWorkspaceMode::Edit));
+    }
+    if layout.mode_rec_btn.contains(px, py) {
+        return Some(UiControlHit::SetMode(EditorWorkspaceMode::Rec));
+    }
+    if layout.topbar_update_btn.width > 0.0 && layout.topbar_update_btn.contains(px, py) {
+        return Some(UiControlHit::UpdateAvailableClick);
+    }
+    if layout.undo_btn.contains(px, py) {
+        return Some(UiControlHit::Undo);
+    }
+    if layout.redo_btn.contains(px, py) {
+        return Some(UiControlHit::Redo);
+    }
+    if layout.presets_btn.contains(px, py) {
+        return Some(UiControlHit::TogglePresetsMenu);
+    }
+    if layout.locale_btn.width > 0.0 && layout.locale_btn.contains(px, py) {
+        return Some(UiControlHit::OpenLocaleDropdown);
+    }
+    if layout.win_min_btn.contains(px, py) {
+        return Some(UiControlHit::WindowCaption(WindowCaptionAction::Minimize));
+    }
+    if layout.win_max_btn.contains(px, py) {
+        return Some(UiControlHit::WindowCaption(WindowCaptionAction::MaximizeToggle));
+    }
+    if layout.win_close_btn.contains(px, py) {
+        return Some(UiControlHit::WindowCaption(WindowCaptionAction::Close));
+    }
+    if layout.export_btn.contains(px, py) {
+        let next = if state.dialog == ActiveDialog::Export {
+            ActiveDialog::None
+        } else {
+            ActiveDialog::Export
+        };
+        return Some(UiControlHit::OpenDialog(next));
+    }
+
+    // 4. Left ChatStripPanel & TopBar Editable Inputs
+    if layout.project_badge_rect.contains(px, py) {
+        return Some(UiControlHit::FocusInput(InputFocusTarget::ProjectTitle));
+    }
+    if layout.chat_panel.is_some() {
+        if layout.chat_close_btn.width > 0.0 && layout.chat_close_btn.contains(px, py) {
+            return Some(UiControlHit::CloseChatPanel);
+        }
+        if layout.chat_settings_btn.contains(px, py) {
+            return Some(UiControlHit::OpenDialog(ActiveDialog::Settings));
+        }
+        if layout.chat_history_btn.contains(px, py) {
+            return Some(UiControlHit::PanelControl(InspectorControlAction::OpenChatHistory));
+        }
+        if layout.chat_new_btn.contains(px, py) {
+            return Some(UiControlHit::PanelControl(InspectorControlAction::ChatNewConversation));
+        }
+        if layout.chat_summarize_btn.contains(px, py) {
+            return Some(UiControlHit::PanelControl(InspectorControlAction::ChatSummarize));
+        }
+        if state.settings_api_key_status == "Not set"
+            && state.chat_history.is_empty()
+            && layout.chat_onboarding_btn.contains(px, py)
+        {
+            return Some(UiControlHit::OpenDialog(ActiveDialog::Settings));
+        }
+        for ctrl in &layout.chat_controls {
+            if ctrl.rect.contains(px, py)
+                && ctrl.action != InspectorControlAction::None
+                && !is_chat_control_clipped(&ctrl.id, layout.chat_messages_rect, px, py)
+            {
+                return Some(UiControlHit::PanelControl(ctrl.action.clone()));
+            }
+        }
+        if layout.chat_send_btn.contains(px, py) {
+            return Some(UiControlHit::SendChat);
+        }
+        if layout.chat_model_pill_rect.width > 0.0 && layout.chat_model_pill_rect.contains(px, py) {
+            return Some(UiControlHit::ChatModelPill);
+        }
+        if layout.chat_input_rect.contains(px, py) {
+            return Some(UiControlHit::FocusInput(InputFocusTarget::ChatInput));
+        }
+    }
+
+    // 5. Right FloatingInspector Rail + Header + Clipped Scrollable Controls
+    for &(facet, rect) in &layout.inspector_facet_btns {
+        if rect.contains(px, py) {
+            return Some(UiControlHit::SelectFacet(facet));
+        }
+    }
+    if state.mode == EditorWorkspaceMode::Edit && layout.inspector.width > 0.0 {
+        if let Some(act_btn) = layout.inspector_header_action_btn {
+            if act_btn.contains(px, py) {
+                if state.selected_id.is_some() {
+                    return Some(UiControlHit::PanelControl(InspectorControlAction::ClearSelection));
+                }
+                let target_tab = if state.transcript_subtab == TranscriptSubtab::Captions {
+                    TranscriptSubtab::Transcript
+                } else {
+                    TranscriptSubtab::Captions
+                };
+                return Some(UiControlHit::PanelControl(
+                    InspectorControlAction::SetTranscriptSubtab(target_tab),
+                ));
+            }
+        }
+        if let Some(set_btn) = layout.inspector_settings_btn {
+            if set_btn.contains(px, py) {
+                return Some(UiControlHit::PanelControl(
+                    InspectorControlAction::OpenVoiceSettings,
+                ));
+            }
+        }
+        if layout.inspector_help_btn.width > 0.0 && layout.inspector_help_btn.contains(px, py) {
+            return Some(UiControlHit::ToggleInspectorHelp);
+        }
+        if layout.inspector_collapse_btn.width > 0.0 && layout.inspector_collapse_btn.contains(px, py) {
+            return Some(UiControlHit::ToggleInspectorOpen);
+        }
+    }
+    if state.mode == EditorWorkspaceMode::Edit && layout.rail_edit_clip_btn.contains(px, py) {
+        return Some(UiControlHit::OpenEditClip(None));
+    }
+    let in_scroll_area =
+        state.mode == EditorWorkspaceMode::Rec || layout.inspector_body_rect.contains(px, py);
+    if in_scroll_area {
+        for ctrl in layout.inspector_controls.iter().rev() {
+            if ctrl.rect.contains(px, py) && ctrl.action != InspectorControlAction::None {
+                if ctrl.kind == PanelControlKind::Slider {
+                    if let Some(updated) = slider_value_from_x(ctrl.rect, px, &ctrl.action) {
+                        return Some(UiControlHit::PanelControl(updated));
+                    }
+                }
+                return Some(UiControlHit::PanelControl(ctrl.action.clone()));
+            }
+        }
+    }
+
+    // 6. Media & Rec stage hits
+    if state.mode == EditorWorkspaceMode::Media {
+        if let Some(dp) = layout.media_detail_panel {
+            if dp.contains(px, py) {
+                for ctrl in &layout.media_detail_controls {
+                    if ctrl.rect.contains(px, py) && ctrl.action != InspectorControlAction::None {
+                        return Some(UiControlHit::PanelControl(ctrl.action.clone()));
+                    }
+                }
+                return None;
+            }
+        }
+        if layout.media_stt_lang_btn.width > 0.0 && layout.media_stt_lang_btn.contains(px, py) {
+            return Some(UiControlHit::MediaTranscriptLangDropdown);
+        }
+        if layout.media_regen_btn.width > 0.0 && layout.media_regen_btn.contains(px, py) {
+            return Some(UiControlHit::MediaRegenerateTranscript);
+        }
+        if layout.media_search_rect.contains(px, py) {
+            return Some(UiControlHit::FocusInput(InputFocusTarget::MediaSearch));
+        }
+        if layout.media_vocab_rect.width > 0.0 && layout.media_vocab_rect.contains(px, py) {
+            return Some(UiControlHit::FocusInput(InputFocusTarget::SttVocabulary));
+        }
+        if layout.media_import_btn.contains(px, py) {
+            return Some(UiControlHit::MediaImport);
+        }
+        for (id, _, rect) in &layout.media_cards {
+            if rect.contains(px, py) {
+                return Some(UiControlHit::MediaSelectAsset(id.clone()));
+            }
+        }
+    } else if state.mode == EditorWorkspaceMode::Rec {
+        if layout.rec_source_pill.contains(px, py) {
+            return Some(UiControlHit::PanelControl(
+                InspectorControlAction::OpenRecordSourcePicker,
+            ));
+        }
+        if layout.rec_add_to_project_btn.contains(px, py) {
+            return Some(UiControlHit::RecAddToCurrentProject);
+        }
+        if layout.rec_new_recording_btn.contains(px, py) {
+            return Some(UiControlHit::RecNewRecording);
+        }
+        if layout.rec_cancel_btn.contains(px, py) {
+            return Some(UiControlHit::RecCancel);
+        }
+    }
+
+    // 7. Timeline Toolbar, Transport, Ruler & Pills
+    for &(kind, rect) in &layout.timeline_tools {
+        if rect.contains(px, py) {
+            return Some(UiControlHit::TimelineTool(kind));
+        }
+    }
+    if layout.transport_play_btn.contains(px, py) {
+        return Some(UiControlHit::PlayPause);
+    }
+    if layout.scrub_track.contains(px, py) {
+        return Some(UiControlHit::ScrubToSec(scrub_sec_from_x(state, layout, px)));
+    }
+    // Check LayoutLane boundary handles first (so dragging adjacent transition wins over segment click)
+    for seg in &layout.layout_segments {
+        if let Some(bh) = seg.boundary_handle {
+            if bh.contains(px, py) {
+                return Some(UiControlHit::LayoutBoundaryHandle {
+                    segment_id: seg.id.clone(),
+                    start_sec: seg.start_sec,
+                });
+            }
+        }
+    }
+    for seg in &layout.layout_segments {
+        if seg.rect.contains(px, py) {
+            return Some(UiControlHit::TimelinePill {
+                id: seg.id.clone(),
+                kind: TimelinePillKind::Layout,
+            });
+        }
+    }
+    for pill in layout.pills.iter().rev() {
+        if pill.kind == TimelinePillKind::Clip {
+            if clip_delete_badge_rect(pill.rect, pill.selected || pill.is_synth_speech)
+                .is_some_and(|b| b.contains(px, py))
+            {
+                return Some(UiControlHit::DeleteClip(pill.id.clone()));
+            }
+            if clip_edit_badge_rect(pill.rect).is_some_and(|b| b.contains(px, py)) {
+                return Some(UiControlHit::OpenEditClip(Some(pill.id.clone())));
+            }
+        }
+        if pill_expanded_hit(pill.rect, pill.kind, px, py) {
+            return Some(UiControlHit::TimelinePill {
+                id: pill.id.clone(),
+                kind: pill.kind,
+            });
+        }
+    }
+    if let Some(overlay) = hit_test_overlays(&layout.overlays, px, py) {
+        return Some(UiControlHit::Overlay(overlay.id.clone()));
+    }
+    None
+}
+
+fn cursor_for_crop_handle(handle: CropHandleKind) -> NativeCursorKind {
+    match handle {
+        CropHandleKind::Nw | CropHandleKind::Se => NativeCursorKind::ResizeNwse,
+        CropHandleKind::Ne | CropHandleKind::Sw => NativeCursorKind::ResizeNesw,
+        CropHandleKind::N | CropHandleKind::S => NativeCursorKind::ResizeNs,
+        CropHandleKind::W | CropHandleKind::E => NativeCursorKind::ResizeEw,
+        CropHandleKind::Move => NativeCursorKind::GrabMove,
+    }
+}
+
+/// Resolve the OS native cursor shape (`Arrow`, `Hand`, `ResizeEw`, `ResizeNs`, `ResizeNwse`,
+/// `ResizeNesw`, `GrabMove`, `TextIbeam`) across TopBar, Inspector, Modals, Inputs, and Timeline.
+pub fn resolve_editor_cursor(
+    state: &EditorPilotState,
+    layout: &EditorLayout,
+    px: f32,
+    py: f32,
+) -> NativeCursorKind {
+    if let Some(ref drag) = state.active_drag {
+        return match drag {
+            ActiveDrag::TimelinePillResizeLeft { .. }
+            | ActiveDrag::TimelinePillResizeRight { .. }
+            | ActiveDrag::TimelineAudioSlip { .. }
+            | ActiveDrag::LayoutBoundary { .. }
+            | ActiveDrag::TimelineScrub
+            | ActiveDrag::TimelineNav {
+                mode: TimelineNavDragMode::ResizeLeft | TimelineNavDragMode::ResizeRight,
+                ..
+            }
+            | ActiveDrag::Slider { .. }
+            | ActiveDrag::DialogSlider { .. }
+            | ActiveDrag::ChatResize
+            | ActiveDrag::ColorPickerHue => NativeCursorKind::ResizeEw,
+            ActiveDrag::ColorPickerSv => NativeCursorKind::Hand,
+            ActiveDrag::TimelinePillMove { .. }
+            | ActiveDrag::TimelineNav {
+                mode: TimelineNavDragMode::Pan,
+                ..
+            }
+            | ActiveDrag::ClipReorder { .. }
+            | ActiveDrag::ZoomFocus { .. }
+            | ActiveDrag::MediaCardDrag { .. } => NativeCursorKind::GrabMove,
+            ActiveDrag::TranscriptProseSelect { .. }
+            | ActiveDrag::InlineTextSelect { .. }
+            | ActiveDrag::TextInputSelect(_) => NativeCursorKind::TextIbeam,
+            ActiveDrag::EditClipCrop { handle, .. }
+            | ActiveDrag::WebcamFraming { handle, .. } => cursor_for_crop_handle(*handle),
+            ActiveDrag::EditClipTrim { handle, .. } => match handle {
+                EditClipTrimHandle::Start | EditClipTrimHandle::End => NativeCursorKind::ResizeEw,
+                EditClipTrimHandle::Playhead => NativeCursorKind::Hand,
+            },
+            ActiveDrag::AvatarStudioDrag { cue_idx, .. } => {
+                if cue_idx.is_some() {
+                    NativeCursorKind::GrabMove
+                } else {
+                    NativeCursorKind::Hand
+                }
+            }
+        };
+    }
+
+    if let Some(ref dd) = state.open_dropdown {
+        if dd
+            .hit_test(layout.width, layout.height, px, py)
+            .is_some()
+        {
+            return NativeCursorKind::Hand;
+        }
+        return NativeCursorKind::Arrow;
+    }
+
+    if let Some(ref cp) = state.color_picker {
+        let g = cp.geometry(layout.width, layout.height, layout.rtl);
+        if g.hex_input_rect.contains(px, py) {
+            return NativeCursorKind::TextIbeam;
+        }
+        if g.sv_rect.contains(px, py)
+            || g.hue_rect.contains(px, py)
+            || g.preset_rects.iter().any(|(r, _, _)| r.contains(px, py))
+            || g.mode_toggle_rect.is_some_and(|r| r.contains(px, py))
+            || g.stop1_btn_rect.is_some_and(|r| r.contains(px, py))
+            || g.stop2_btn_rect.is_some_and(|r| r.contains(px, py))
+            || g.angle_btn_rect.is_some_and(|r| r.contains(px, py))
+        {
+            return NativeCursorKind::Hand;
+        }
+        return NativeCursorKind::Arrow;
+    }
+
+    if let Some(dialog_rect) = layout.dialog_panel {
+        if state.dialog == ActiveDialog::EditClip {
+            if let Some(crop_r) = layout.edit_clip_crop_rect {
+                if let Some(handle) = hit_test_crop_handles(crop_r, px, py, false) {
+                    return cursor_for_crop_handle(handle);
+                }
+            }
+            if let Some(track_r) = layout.edit_clip_trim_track_rect {
+                let dur = state.edit_clip_orig_dur_sec.max(0.5);
+                if let Some(th) = hit_test_edit_clip_trim(
+                    track_r,
+                    state.edit_clip_source_start_sec,
+                    state.edit_clip_source_end_sec,
+                    dur,
+                    px,
+                    py,
+                ) {
+                    return match th {
+                        EditClipTrimHandle::Start | EditClipTrimHandle::End => NativeCursorKind::ResizeEw,
+                        EditClipTrimHandle::Playhead => NativeCursorKind::Hand,
+                    };
+                }
+            }
+        }
+        if state.dialog == ActiveDialog::AvatarScriptStudio {
+            if layout
+                .avatar_studio_cue_rects
+                .iter()
+                .any(|(_, r)| r.contains(px, py))
+            {
+                return NativeCursorKind::GrabMove;
+            }
+            if layout
+                .avatar_studio_track_rect
+                .is_some_and(|r| r.contains(px, py))
+            {
+                return NativeCursorKind::Hand;
+            }
+        }
+        for ctrl in &layout.dialog_controls {
+            if ctrl.rect.contains(px, py)
+                && ctrl.action != InspectorControlAction::None
+                && !is_dialog_control_clipped(&ctrl.id, layout.dialog_body_rect, px, py)
+            {
+                return match ctrl.kind {
+                    PanelControlKind::TextInput => NativeCursorKind::TextIbeam,
+                    PanelControlKind::Slider => NativeCursorKind::ResizeEw,
+                    _ => NativeCursorKind::Hand,
+                };
+            }
+        }
+        let _ = dialog_rect;
+        return NativeCursorKind::Arrow;
+    }
+
+    if let Some(menu_rect) = layout.app_menu_panel {
+        for (_, _, rect, _) in &layout.app_menu_items {
+            if rect.contains(px, py) {
+                return NativeCursorKind::Hand;
+            }
+        }
+        if menu_rect.contains(px, py) {
+            return NativeCursorKind::Arrow;
+        }
+    }
+
+    if let Some(pm_rect) = layout.presets_menu_panel {
+        for ctrl in &layout.presets_controls {
+            if ctrl.rect.contains(px, py) && ctrl.action != InspectorControlAction::None {
+                return match ctrl.kind {
+                    PanelControlKind::TextInput => NativeCursorKind::TextIbeam,
+                    _ => NativeCursorKind::Hand,
+                };
+            }
+        }
+        for (_, _, rect) in &layout.presets_menu_items {
+            if rect.contains(px, py) {
+                return NativeCursorKind::Hand;
+            }
+        }
+        if pm_rect.contains(px, py) {
+            return NativeCursorKind::Arrow;
+        }
+    }
+
+    if layout.chat_resize_handle_rect.width > 0.0 && layout.chat_resize_handle_rect.contains(px, py) {
+        return NativeCursorKind::ResizeEw;
+    }
+
+    if let Some(ae_rect) = layout.auto_enhance_popover_panel {
+        for ctrl in &layout.auto_enhance_popover_controls {
+            if ctrl.rect.contains(px, py) && ctrl.action != InspectorControlAction::None {
+                return NativeCursorKind::Hand;
+            }
+        }
+        if ae_rect.contains(px, py) {
+            return NativeCursorKind::Arrow;
+        }
+    }
+
+    if let Some(lp_rect) = layout.layout_popover_panel {
+        for ctrl in &layout.layout_popover_controls {
+            if ctrl.rect.contains(px, py) && ctrl.action != InspectorControlAction::None {
+                return NativeCursorKind::Hand;
+            }
+        }
+        if lp_rect.contains(px, py) {
+            return NativeCursorKind::Arrow;
+        }
+    }
+
+    if let Some(ap_rect) = layout.audio_popover_panel {
+        for ctrl in &layout.audio_popover_controls {
+            if ctrl.rect.contains(px, py) && ctrl.action != InspectorControlAction::None {
+                return NativeCursorKind::Hand;
+            }
+        }
+        if ap_rect.contains(px, py) {
+            return NativeCursorKind::Arrow;
+        }
+    }
+
+    if let Some(vo_rect) = layout.voiceover_bar_rect {
+        if vo_rect.contains(px, py) {
+            for ctrl in &layout.voiceover_bar_controls {
+                if ctrl.rect.contains(px, py) && ctrl.action != InspectorControlAction::None {
+                    return NativeCursorKind::Hand;
+                }
+            }
+            return NativeCursorKind::Arrow;
+        }
+    }
+
+    if let Some(cp_rect) = layout.clip_picker_panel {
+        for ctrl in &layout.clip_picker_controls {
+            if ctrl.rect.contains(px, py) && ctrl.action != InspectorControlAction::None {
+                return NativeCursorKind::Hand;
+            }
+        }
+        if cp_rect.contains(px, py) {
+            return NativeCursorKind::Arrow;
+        }
+    }
+
+    if (layout.topbar_update_btn.width > 0.0 && layout.topbar_update_btn.contains(px, py))
+        || (layout.chat_panel.is_some()
+            && layout.chat_model_pill_rect.width > 0.0
+            && layout.chat_model_pill_rect.contains(px, py))
+    {
+        return NativeCursorKind::Hand;
+    }
+
+    if state.mode == EditorWorkspaceMode::Media {
+        if let Some(dp) = layout.media_detail_panel {
+            if dp.contains(px, py) {
+                for ctrl in &layout.media_detail_controls {
+                    if ctrl.rect.contains(px, py) && ctrl.action != InspectorControlAction::None {
+                        return if ctrl.kind == PanelControlKind::TextInput {
+                            NativeCursorKind::TextIbeam
+                        } else {
+                            NativeCursorKind::Hand
+                        };
+                    }
+                }
+                return NativeCursorKind::Arrow;
+            }
+        }
+    }
+
+    if layout.project_badge_rect.contains(px, py)
+        || (layout.chat_panel.is_some() && layout.chat_input_rect.contains(px, py))
+        || (state.mode == EditorWorkspaceMode::Media
+            && (layout.media_search_rect.contains(px, py)
+                || (layout.media_vocab_rect.width > 0.0
+                    && layout.media_vocab_rect.contains(px, py))))
+    {
+        return NativeCursorKind::TextIbeam;
+    }
+
+    if state.mode == EditorWorkspaceMode::Edit && layout.inspector.width > 0.0 {
+        let in_scroll = layout.inspector_body_rect.contains(px, py);
+        if in_scroll {
+            if let Some(cam_crop_r) = layout.webcam_framing_crop_rect {
+                if let Some(handle) = hit_test_crop_handles(cam_crop_r, px, py, true) {
+                    return cursor_for_crop_handle(handle);
+                }
+            }
+            for ctrl in layout.inspector_controls.iter().rev() {
+                if ctrl.rect.contains(px, py) {
+                    if ctrl.kind == PanelControlKind::TextInput {
+                        return NativeCursorKind::TextIbeam;
+                    }
+                    if ctrl.kind == PanelControlKind::Slider {
+                        return NativeCursorKind::ResizeEw;
+                    }
+                    if matches!(
+                        ctrl.visual,
+                        ControlVisual::InlineActionBadge(_) | ControlVisual::SilencePill { .. }
+                    ) {
+                        return NativeCursorKind::Hand;
+                    }
+                    if matches!(
+                        ctrl.visual,
+                        ControlVisual::ProseWord { .. }
+                            | ControlVisual::InlineInsertDraft { busy: false, .. }
+                    ) {
+                        return NativeCursorKind::TextIbeam;
+                    }
+                    if ctrl.action != InspectorControlAction::None {
+                        return NativeCursorKind::Hand;
+                    }
+                }
+            }
+            if layout
+                .transcript_prose_rects
+                .iter()
+                .any(|r| r.contains(px, py))
+            {
+                return NativeCursorKind::TextIbeam;
+            }
+        }
+    }
+
+    for seg in &layout.layout_segments {
+        if seg.boundary_handle.is_some_and(|bh| bh.contains(px, py)) {
+            return NativeCursorKind::ResizeEw;
+        }
+        if seg.rect.contains(px, py) {
+            return NativeCursorKind::Hand;
+        }
+    }
+
+    for pill in layout.pills.iter().rev() {
+        if pill_resize_edge_hit(pill.rect, pill.kind, px, py).is_some() {
+            return NativeCursorKind::ResizeEw;
+        }
+        if pill.rect.contains(px, py) {
+            return if pill.kind == TimelinePillKind::Clip {
+                NativeCursorKind::Hand
+            } else {
+                NativeCursorKind::GrabMove
+            };
+        }
+    }
+
+    if layout.nav_left_grip.is_some_and(|r| r.contains(px, py))
+        || layout.nav_right_grip.is_some_and(|r| r.contains(px, py))
+    {
+        return NativeCursorKind::ResizeEw;
+    }
+    if layout.nav_thumb_rect.is_some_and(|r| r.contains(px, py)) {
+        return NativeCursorKind::GrabMove;
+    }
+
+    if layout.zoom_focus_box_rect.is_some_and(|r| r.contains(px, py)) {
+        return NativeCursorKind::GrabMove;
+    }
+
+    match hit_test_editor_ui(state, layout, px, py) {
+        Some(UiControlHit::FocusInput(_)) => NativeCursorKind::TextIbeam,
+        Some(UiControlHit::WindowCaption(_)) => NativeCursorKind::Arrow,
+        Some(_) => NativeCursorKind::Hand,
+        None => NativeCursorKind::Arrow,
+    }
+}
+
+pub fn resolve_hud_cursor(hud: &HudPilotState, lx: f32, ly: f32) -> NativeCursorKind {
+    match hud.hit_local(lx, ly) {
+        Some(HudHitAction::DragBar) => NativeCursorKind::GrabMove,
+        Some(act) if hud.is_action_locked(&act) => NativeCursorKind::Arrow,
+        Some(_) => NativeCursorKind::Hand,
+        None => NativeCursorKind::Arrow,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Invariant (2a): Windows UI Automation (UIA) Tree Contract across 18 Locales
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UiaRole {
+    Window,
+    Button,
+    Slider,
+    Pane,
+    Text,
+    ListItem,
+    Tab,
+    TextInput,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UiAutomationNode {
+    pub automation_id: String,
+    pub role: UiaRole,
+    pub name: String,
+    pub locale: String,
+    pub rtl: bool,
+    pub bounds: RectF,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    #[serde(default)]
+    pub children: Vec<UiAutomationNode>,
+}
+
+pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAutomationNode {
+    let mut topbar_children = Vec::new();
+    if layout.chat_toggle_btn.width > 0.0 {
+        topbar_children.push(UiAutomationNode {
+            automation_id: "topbar.chatToggle".into(),
+            role: UiaRole::Button,
+            name: state.tr("editor.topbar.toggleChatPanel", "Chat panel").into(),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: layout.chat_toggle_btn,
+            value: Some(state.chat_open.to_string()),
+            children: Vec::new(),
+        });
+    }
+    topbar_children.extend([
+        UiAutomationNode {
+            automation_id: "topbar.brandMenu".into(),
+            role: UiaRole::Button,
+            name: "OpenScreen".into(),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: layout.brand_menu_btn,
+            value: Some(state.app_menu_open.to_string()),
+            children: Vec::new(),
+        },
+        UiAutomationNode {
+            automation_id: "topbar.mode.media".into(),
+            role: UiaRole::Tab,
+            name: state.tr("editor.topbar.modes.media", "Media").into(),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: layout.mode_media_btn,
+            value: Some((state.mode == EditorWorkspaceMode::Media).to_string()),
+            children: Vec::new(),
+        },
+        UiAutomationNode {
+            automation_id: "topbar.mode.edit".into(),
+            role: UiaRole::Tab,
+            name: state.tr("editor.topbar.modes.edit", "Edit").into(),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: layout.mode_edit_btn,
+            value: Some((state.mode == EditorWorkspaceMode::Edit).to_string()),
+            children: Vec::new(),
+        },
+        UiAutomationNode {
+            automation_id: "topbar.mode.rec".into(),
+            role: UiaRole::Tab,
+            name: state.tr("editor.topbar.modes.rec", "Record").into(),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: layout.mode_rec_btn,
+            value: Some((state.mode == EditorWorkspaceMode::Rec).to_string()),
+            children: Vec::new(),
+        },
+        UiAutomationNode {
+            automation_id: "topbar.undo".into(),
+            role: UiaRole::Button,
+            name: state.tr("common.actions.undo", "Undo").into(),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: layout.undo_btn,
+            value: None,
+            children: Vec::new(),
+        },
+        UiAutomationNode {
+            automation_id: "topbar.redo".into(),
+            role: UiaRole::Button,
+            name: state.tr("common.actions.redo", "Redo").into(),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: layout.redo_btn,
+            value: None,
+            children: Vec::new(),
+        },
+        UiAutomationNode {
+            automation_id: "topbar.presets".into(),
+            role: UiaRole::Button,
+            name: state.tr("settings.stylePresets.button", "Presets").into(),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: layout.presets_btn,
+            value: Some(state.presets_menu_open.to_string()),
+            children: Vec::new(),
+        },
+        UiAutomationNode {
+            automation_id: "topbar.export".into(),
+            role: UiaRole::Button,
+            name: state.tr("editor.topbar.export", "Export").into(),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: layout.export_btn,
+            value: None,
+            children: Vec::new(),
+        },
+        UiAutomationNode {
+            automation_id: "topbar.minimize".into(),
+            role: UiaRole::Button,
+            name: "Minimize".into(),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: layout.win_min_btn,
+            value: None,
+            children: Vec::new(),
+        },
+        UiAutomationNode {
+            automation_id: "topbar.maximize".into(),
+            role: UiaRole::Button,
+            name: if state.window_maximized { "Restore" } else { "Maximize" }.into(),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: layout.win_max_btn,
+            value: Some(state.window_maximized.to_string()),
+            children: Vec::new(),
+        },
+        UiAutomationNode {
+            automation_id: "topbar.close".into(),
+            role: UiaRole::Button,
+            name: "Close".into(),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: layout.win_close_btn,
+            value: None,
+            children: Vec::new(),
+        },
+    ]);
+    for &(facet, rect) in &layout.inspector_facet_btns {
+        let name = match facet {
+            InspectorFacet::Effects => state.tr("settings.effects.title", "Composition"),
+            InspectorFacet::Layout => state.tr("settings.layout.title", "Camera layout"),
+            InspectorFacet::Audio => state.tr("settings.audio.title", "Audio"),
+            InspectorFacet::Cursor => state.tr("settings.cursor.title", "Cursor"),
+            InspectorFacet::Transcript => state.tr("settings.facets.transcript", "Transcript"),
+        };
+        topbar_children.push(UiAutomationNode {
+            automation_id: format!("rail.{facet:?}"),
+            role: UiaRole::Button,
+            name: name.into(),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: rect,
+            value: Some((state.facet == facet).to_string()),
+            children: Vec::new(),
+        });
+    }
+    if state.mode == EditorWorkspaceMode::Edit && !layout.inspector_facet_btns.is_empty() {
+        topbar_children.push(UiAutomationNode {
+            automation_id: "rail.editClip".into(),
+            role: UiaRole::Button,
+            name: state.tr("editor.editClipDialog.title", "Edit clip").into(),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: layout.rail_edit_clip_btn,
+            value: None,
+            children: Vec::new(),
+        });
+    }
+
+    let mut inspector_children = Vec::new();
+    if state.mode == EditorWorkspaceMode::Edit && layout.inspector.width > 0.0 {
+        if let Some(act_btn) = layout.inspector_header_action_btn {
+            let (aid, name) = if state.transcript_subtab == TranscriptSubtab::Captions {
+                ("inspector.captionsClose", "Back to transcript")
+            } else {
+                ("inspector.captionsBtn", "Captions")
+            };
+            inspector_children.push(UiAutomationNode {
+                automation_id: aid.into(),
+                role: UiaRole::Button,
+                name: name.into(),
+                locale: state.locale.clone(),
+                rtl: layout.rtl,
+                bounds: act_btn,
+                value: None,
+                children: Vec::new(),
+            });
+        }
+        if let Some(set_btn) = layout.inspector_settings_btn {
+            inspector_children.push(UiAutomationNode {
+                automation_id: "inspector.aiSettings".into(),
+                role: UiaRole::Button,
+                name: state
+                    .tr_bi(
+                        "settings.transcript.aiSettingsTip",
+                        "AI Settings",
+                        "Paramètres IA",
+                    )
+                    .into(),
+                locale: state.locale.clone(),
+                rtl: layout.rtl,
+                bounds: set_btn,
+                value: None,
+                children: Vec::new(),
+            });
+        }
+        if layout.inspector_help_btn.width > 0.0 {
+            inspector_children.push(UiAutomationNode {
+                automation_id: "inspector.help".into(),
+                role: UiaRole::Button,
+                name: state.tr("settings.panes.help", "Help").into(),
+                locale: state.locale.clone(),
+                rtl: layout.rtl,
+                bounds: layout.inspector_help_btn,
+                value: Some(state.help_popover_open.to_string()),
+                children: Vec::new(),
+            });
+        }
+        inspector_children.push(UiAutomationNode {
+            automation_id: "inspector.collapse".into(),
+            role: UiaRole::Button,
+            name: state.tr("common.actions.close", "Close").into(),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: layout.inspector_collapse_btn,
+            value: None,
+            children: Vec::new(),
+        });
+    }
+    for ctrl in &layout.inspector_controls {
+        let role = match ctrl.kind {
+            PanelControlKind::Slider => UiaRole::Slider,
+            PanelControlKind::SectionHeader => UiaRole::Text,
+            PanelControlKind::SegmentedTab => UiaRole::Tab,
+            PanelControlKind::TextInput => UiaRole::TextInput,
+            _ => UiaRole::Button,
+        };
+        inspector_children.push(UiAutomationNode {
+            automation_id: format!("ctrl.{}", ctrl.id),
+            role,
+            name: ctrl.label.clone(),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: ctrl.rect,
+            value: if ctrl.kind == PanelControlKind::ToggleRow {
+                Some(ctrl.active.to_string())
+            } else if !ctrl.value_label.is_empty() {
+                Some(ctrl.value_label.clone())
+            } else {
+                None
+            },
+            children: Vec::new(),
+        });
+    }
+
+    let uia_node_from_ctrl = |ctrl: &PanelControl| {
+        let role = match ctrl.kind {
+            PanelControlKind::Slider => UiaRole::Slider,
+            PanelControlKind::SectionHeader => UiaRole::Text,
+            PanelControlKind::SegmentedTab => UiaRole::Tab,
+            PanelControlKind::TextInput => UiaRole::TextInput,
+            _ => UiaRole::Button,
+        };
+        UiAutomationNode {
+            automation_id: format!("ctrl.{}", ctrl.id),
+            role,
+            name: ctrl.label.clone(),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: ctrl.rect,
+            value: if ctrl.kind == PanelControlKind::ToggleRow {
+                Some(ctrl.active.to_string())
+            } else if !ctrl.value_label.is_empty() {
+                Some(ctrl.value_label.clone())
+            } else {
+                None
+            },
+            children: Vec::new(),
+        }
+    };
+
+    let mut timeline_children = vec![
+        UiAutomationNode {
+            automation_id: "transport.playPause".into(),
+            role: UiaRole::Button,
+            name: if state.playing {
+                state.tr("editor.transport.pause", "Pause")
+            } else {
+                state.tr("editor.transport.play", "Play")
+            }
+            .into(),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: layout.transport_play_btn,
+            value: Some(if state.playing { "playing" } else { "paused" }.into()),
+            children: Vec::new(),
+        },
+        UiAutomationNode {
+            automation_id: "timeline.scrub".into(),
+            role: UiaRole::Slider,
+            name: "Playhead".into(),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: layout.scrub_track,
+            value: Some(if state.playing {
+                format!("{}s", state.timeline_sec as u64)
+            } else {
+                format!("{:.2}s", state.timeline_sec)
+            }),
+            children: Vec::new(),
+        },
+    ];
+
+    for &(kind, rect) in &layout.timeline_tools {
+        let (tid, tname) = match kind {
+            TimelineToolKind::AutoEnhance => ("autoEnhance", "Auto-enhance"),
+            TimelineToolKind::AddZoom => ("addZoom", "Add zoom"),
+            TimelineToolKind::AddTrim => ("addTrim", "Add trim"),
+            TimelineToolKind::AddAnnotation => ("addAnnotation", "Add annotation"),
+            TimelineToolKind::AddSpeed => ("addSpeed", "Add speed"),
+            TimelineToolKind::AddAudio => ("addAudio", "Add audio"),
+            TimelineToolKind::AutoFocusAll => ("autoFocusAll", "Auto-focus zooms"),
+            TimelineToolKind::ChangeLayout => ("changeLayout", "Change layout here"),
+            TimelineToolKind::ClearTimeline => ("clearTimeline", "Clear timeline"),
+        };
+        timeline_children.push(UiAutomationNode {
+            automation_id: format!("timeline.tool.{tid}"),
+            role: UiaRole::Button,
+            name: tname.into(),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: rect,
+            value: None,
+            children: Vec::new(),
+        });
+    }
+
+    for seg in &layout.layout_segments {
+        timeline_children.push(UiAutomationNode {
+            automation_id: format!("timeline.layout.{}", seg.id),
+            role: UiaRole::Button,
+            name: format!(
+                "{} · {} – {}",
+                layout_preset_display_name(state, seg.preset),
+                format_timecode(seg.start_sec),
+                format_timecode(seg.end_sec),
+            ),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: seg.rect,
+            value: None,
+            children: Vec::new(),
+        });
+    }
+
+    for pill in &layout.pills {
+        timeline_children.push(UiAutomationNode {
+            automation_id: format!("timeline.pill.{}", pill.id),
+            role: UiaRole::ListItem,
+            name: pill.label.clone(),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: pill.rect,
+            value: None,
+            children: Vec::new(),
+        });
+    }
+
+    let mut stage_children = Vec::new();
+    if state.mode == EditorWorkspaceMode::Rec {
+        let src_name = if state.rec_source_chosen {
+            state
+                .rec_sources
+                .get(state.rec_source_idx)
+                .map(|s| s.label.clone())
+                .unwrap_or_else(|| "Display 1".into())
+        } else {
+            state
+                .tr("editor.rec.selectSource", "Choose what to record")
+                .to_string()
+        };
+        stage_children.extend([
+            UiAutomationNode {
+                automation_id: "rec.sourcePill".into(),
+                role: UiaRole::Button,
+                name: src_name,
+                locale: state.locale.clone(),
+                rtl: layout.rtl,
+                bounds: layout.rec_source_pill,
+                value: None,
+                children: Vec::new(),
+            },
+            UiAutomationNode {
+                automation_id: "rec.cancel".into(),
+                role: UiaRole::Button,
+                name: state.tr("editor.rec.cancel", "Cancel").into(),
+                locale: state.locale.clone(),
+                rtl: layout.rtl,
+                bounds: layout.rec_cancel_btn,
+                value: None,
+                children: Vec::new(),
+            },
+            UiAutomationNode {
+                automation_id: "rec.startRecording".into(),
+                role: UiaRole::Button,
+                name: state
+                    .tr("editor.rec.startRecording", "Start recording")
+                    .into(),
+                locale: state.locale.clone(),
+                rtl: layout.rtl,
+                bounds: layout.rec_new_recording_btn,
+                value: None,
+                children: Vec::new(),
+            },
+            UiAutomationNode {
+                automation_id: "rec.addToProject".into(),
+                role: UiaRole::Button,
+                name: state
+                    .tr_bi(
+                        "editor.rec.addToProject",
+                        "Add to current project",
+                        "Ajouter à ce projet",
+                    )
+                    .into(),
+                locale: state.locale.clone(),
+                rtl: layout.rtl,
+                bounds: layout.rec_add_to_project_btn,
+                value: None,
+                children: Vec::new(),
+            },
+        ]);
+    } else if state.mode == EditorWorkspaceMode::Media {
+        stage_children.push(UiAutomationNode {
+            automation_id: "media.search".into(),
+            role: UiaRole::TextInput,
+            name: state
+                .tr("editor.mediaStage.searchPlaceholder", "Search media...")
+                .into(),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: layout.media_search_rect,
+            value: Some(state.media_search_query.clone()),
+            children: Vec::new(),
+        });
+        stage_children.push(UiAutomationNode {
+            automation_id: "media.import".into(),
+            role: UiaRole::Button,
+            name: state.tr("editor.mediaStage.importMedia", "Import media").into(),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: layout.media_import_btn,
+            value: None,
+            children: Vec::new(),
+        });
+        if layout.media_stt_lang_btn.width > 0.0 {
+            stage_children.push(UiAutomationNode {
+                automation_id: "media.sttLang".into(),
+                role: UiaRole::Button,
+                name: state
+                    .tr("editor.mediaStage.transcriptLanguage", "Transcript language")
+                    .into(),
+                locale: state.locale.clone(),
+                rtl: layout.rtl,
+                bounds: layout.media_stt_lang_btn,
+                value: Some(state.media_transcript_lang.clone()),
+                children: Vec::new(),
+            });
+        }
+        if layout.media_vocab_rect.width > 0.0 {
+            stage_children.push(UiAutomationNode {
+                automation_id: "media.sttVocabulary".into(),
+                role: UiaRole::TextInput,
+                name: state
+                    .tr("editor.mediaStage.namesAndTerms", "Names and terms")
+                    .into(),
+                locale: state.locale.clone(),
+                rtl: layout.rtl,
+                bounds: layout.media_vocab_rect,
+                value: Some(state.stt_vocabulary.clone()),
+                children: Vec::new(),
+            });
+        }
+        if layout.media_regen_btn.width > 0.0 {
+            stage_children.push(UiAutomationNode {
+                automation_id: "media.regenTranscript".into(),
+                role: UiaRole::Button,
+                name: state
+                    .tr("editor.mediaStage.regenerateTranscript", "Regenerate transcript")
+                    .into(),
+                locale: state.locale.clone(),
+                rtl: layout.rtl,
+                bounds: layout.media_regen_btn,
+                value: None,
+                children: Vec::new(),
+            });
+        }
+        for (idx, (aid, label, rect)) in layout.media_cards.iter().enumerate() {
+            let selected = state.media_selected_asset_id.as_deref() == Some(aid.as_str());
+            stage_children.push(UiAutomationNode {
+                automation_id: format!("media.card.{idx}"),
+                role: UiaRole::Button,
+                name: label.clone(),
+                locale: state.locale.clone(),
+                rtl: layout.rtl,
+                bounds: *rect,
+                value: Some(if selected { "selected".into() } else { aid.clone() }),
+                children: Vec::new(),
+            });
+        }
+        if let Some(dp) = layout.media_detail_panel {
+            let detail_children: Vec<UiAutomationNode> = layout
+                .media_detail_controls
+                .iter()
+                .map(&uia_node_from_ctrl)
+                .collect();
+            stage_children.push(UiAutomationNode {
+                automation_id: "openscreen.mediaDetail".into(),
+                role: UiaRole::Pane,
+                name: "Media Details".into(),
+                locale: state.locale.clone(),
+                rtl: layout.rtl,
+                bounds: dp,
+                value: state.media_selected_asset_id.clone(),
+                children: detail_children,
+            });
+        }
+    }
+
+    let mut root_children = vec![
+            UiAutomationNode {
+                automation_id: "openscreen.topbar".into(),
+                role: UiaRole::Pane,
+                name: "TopBar".into(),
+                locale: state.locale.clone(),
+                rtl: layout.rtl,
+                bounds: layout.topbar,
+                value: None,
+                children: topbar_children,
+            },
+            UiAutomationNode {
+                automation_id: "openscreen.stage".into(),
+                role: UiaRole::Pane,
+                name: state.tr("editor.shell.previewStage", "Preview stage").into(),
+                locale: state.locale.clone(),
+                rtl: layout.rtl,
+                bounds: layout.stage,
+                value: None,
+                children: stage_children,
+            },
+            UiAutomationNode {
+                automation_id: "openscreen.inspector".into(),
+                role: UiaRole::Pane,
+                name: state.tr("settings.effects.title", "Inspector").into(),
+                locale: state.locale.clone(),
+                rtl: layout.rtl,
+                bounds: if state.mode == EditorWorkspaceMode::Rec {
+                    layout.rec_settings_card
+                } else {
+                    layout.inspector
+                },
+                value: Some(state.ime.display_text()),
+                children: inspector_children,
+            },
+            UiAutomationNode {
+                automation_id: "openscreen.timeline".into(),
+                role: UiaRole::Pane,
+                name: state.tr("timeline.toolbar.timelineTools", "Timeline").into(),
+                locale: state.locale.clone(),
+                rtl: layout.rtl,
+                bounds: layout.timeline_dock,
+                value: None,
+                children: timeline_children,
+            },
+        ];
+
+    if let Some(menu_bounds) = layout.app_menu_panel {
+        let mut menu_children = Vec::new();
+        for (i, (_, lbl, rect, _)) in layout.app_menu_items.iter().enumerate() {
+            menu_children.push(UiAutomationNode {
+                automation_id: format!("appmenu.{i}"),
+                role: UiaRole::Button,
+                name: lbl.clone(),
+                locale: state.locale.clone(),
+                rtl: layout.rtl,
+                bounds: *rect,
+                value: None,
+                children: Vec::new(),
+            });
+        }
+        root_children.push(UiAutomationNode {
+            automation_id: "openscreen.appMenu".into(),
+            role: UiaRole::Pane,
+            name: "OpenScreen Menu".into(),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: menu_bounds,
+            value: None,
+            children: menu_children,
+        });
+    }
+
+    if let Some(pm_bounds) = layout.presets_menu_panel {
+        let mut pm_children: Vec<UiAutomationNode> = layout
+            .presets_menu_items
+            .iter()
+            .map(|(i, lbl, rect)| UiAutomationNode {
+                automation_id: format!("preset.{i}"),
+                role: UiaRole::Button,
+                name: lbl.clone(),
+                locale: state.locale.clone(),
+                rtl: layout.rtl,
+                bounds: *rect,
+                value: None,
+                children: Vec::new(),
+            })
+            .collect();
+        for ctrl in &layout.presets_controls {
+            pm_children.push(uia_node_from_ctrl(ctrl));
+        }
+        root_children.push(UiAutomationNode {
+            automation_id: "openscreen.presetsMenu".into(),
+            role: UiaRole::Pane,
+            name: "Style Presets".into(),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: pm_bounds,
+            value: None,
+            children: pm_children,
+        });
+    }
+
+    if let Some(ae_bounds) = layout.auto_enhance_popover_panel {
+        let ae_children: Vec<UiAutomationNode> = layout
+            .auto_enhance_popover_controls
+            .iter()
+            .map(&uia_node_from_ctrl)
+            .collect();
+        root_children.push(UiAutomationNode {
+            automation_id: "openscreen.autoEnhancePopover".into(),
+            role: UiaRole::Pane,
+            name: "Auto-enhance".into(),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: ae_bounds,
+            value: None,
+            children: ae_children,
+        });
+    }
+
+    if let Some(lp_bounds) = layout.layout_popover_panel {
+        let lp_children: Vec<UiAutomationNode> = layout
+            .layout_popover_controls
+            .iter()
+            .map(&uia_node_from_ctrl)
+            .collect();
+        root_children.push(UiAutomationNode {
+            automation_id: "openscreen.layoutChangePopover".into(),
+            role: UiaRole::Pane,
+            name: "Change layout here".into(),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: lp_bounds,
+            value: None,
+            children: lp_children,
+        });
+    }
+
+    if let Some(ap_bounds) = layout.audio_popover_panel {
+        let ap_children: Vec<UiAutomationNode> = layout
+            .audio_popover_controls
+            .iter()
+            .map(uia_node_from_ctrl)
+            .collect();
+        root_children.push(UiAutomationNode {
+            automation_id: "openscreen.audioPopover".into(),
+            role: UiaRole::Pane,
+            name: "Add audio".into(),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: ap_bounds,
+            value: None,
+            children: ap_children,
+        });
+    }
+
+    if let Some(vo_bounds) = layout.voiceover_bar_rect {
+        let vo_children: Vec<UiAutomationNode> = layout
+            .voiceover_bar_controls
+            .iter()
+            .map(uia_node_from_ctrl)
+            .collect();
+        root_children.push(UiAutomationNode {
+            automation_id: "openscreen.voiceoverBar".into(),
+            role: UiaRole::Pane,
+            name: "Voiceover recorder".into(),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: vo_bounds,
+            value: Some(if state.voiceover_recording {
+                format!("Recording {:.1}s", state.voiceover_elapsed_sec)
+            } else {
+                "Ready".into()
+            }),
+            children: vo_children,
+        });
+    }
+
+    if let Some(cp_bounds) = layout.clip_picker_panel {
+        let cp_children: Vec<UiAutomationNode> = layout
+            .clip_picker_controls
+            .iter()
+            .map(uia_node_from_ctrl)
+            .collect();
+        root_children.push(UiAutomationNode {
+            automation_id: "openscreen.clipPicker".into(),
+            role: UiaRole::Pane,
+            name: "Choose a clip to edit".into(),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: cp_bounds,
+            value: None,
+            children: cp_children,
+        });
+    }
+
+    if let Some(chat_bounds) = layout.chat_panel {
+        let mut chat_children: Vec<UiAutomationNode> =
+            layout.chat_controls.iter().map(uia_node_from_ctrl).collect();
+        for (aid, name, rect) in [
+            ("chat.compact", "Compact context", layout.chat_summarize_btn),
+            ("chat.settings", "AI settings", layout.chat_settings_btn),
+            ("chat.history", "Chat history", layout.chat_history_btn),
+            ("chat.new", "New chat", layout.chat_new_btn),
+            ("chat.send", "Send", layout.chat_send_btn),
+        ] {
+            if rect.width > 0.0 {
+                chat_children.push(UiAutomationNode {
+                    automation_id: aid.into(),
+                    role: UiaRole::Button,
+                    name: name.into(),
+                    locale: state.locale.clone(),
+                    rtl: layout.rtl,
+                    bounds: rect,
+                    value: None,
+                    children: Vec::new(),
+                });
+            }
+        }
+        if state.settings_api_key_status == "Not set" && state.chat_history.is_empty() {
+            chat_children.push(UiAutomationNode {
+                automation_id: "chat.setupProvider".into(),
+                role: UiaRole::Button,
+                name: "Set up a provider".into(),
+                locale: state.locale.clone(),
+                rtl: layout.rtl,
+                bounds: layout.chat_onboarding_btn,
+                value: None,
+                children: Vec::new(),
+            });
+        }
+        chat_children.push(UiAutomationNode {
+            automation_id: "chat.input".into(),
+            role: UiaRole::TextInput,
+            name: "Chat prompt".into(),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: layout.chat_input_rect,
+            value: None,
+            children: Vec::new(),
+        });
+        root_children.push(UiAutomationNode {
+            automation_id: "openscreen.chat".into(),
+            role: UiaRole::Pane,
+            name: "AI Editor".into(),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: chat_bounds,
+            value: Some(state.chat_sessions.active_budget_label()),
+            children: chat_children,
+        });
+    }
+
+    if let Some(dialog_bounds) = layout.dialog_panel {
+        let mut dlg_children = Vec::new();
+        for ctrl in &layout.dialog_controls {
+            let role = match ctrl.kind {
+                PanelControlKind::SectionHeader => UiaRole::Text,
+                PanelControlKind::SegmentedTab => UiaRole::Tab,
+                PanelControlKind::Slider => UiaRole::Slider,
+                PanelControlKind::TextInput => UiaRole::TextInput,
+                _ => UiaRole::Button,
+            };
+            dlg_children.push(UiAutomationNode {
+                automation_id: format!("ctrl.{}", ctrl.id),
+                role,
+                name: ctrl.label.clone(),
+                locale: state.locale.clone(),
+                rtl: layout.rtl,
+                bounds: ctrl.rect,
+                value: if !ctrl.value_label.is_empty() {
+                    Some(ctrl.value_label.clone())
+                } else if ctrl.active {
+                    Some("active".into())
+                } else {
+                    None
+                },
+                children: Vec::new(),
+            });
+        }
+        root_children.push(UiAutomationNode {
+            automation_id: "openscreen.dialog".into(),
+            role: UiaRole::Pane,
+            name: match state.dialog {
+                ActiveDialog::Export => state.tr("editor.topbar.export", "Export").into(),
+                ActiveDialog::Settings => state.tr("editor.providerSettings.title", "Settings").into(),
+                ActiveDialog::EditClip => state.tr("editor.editClipDialog.title", "Edit clip").into(),
+                ActiveDialog::ManageRecordings => state.tr("editor.recordingsDialog.title", "Manage recordings").into(),
+                ActiveDialog::Shortcuts => state.tr("common.actions.shortcuts", "Keyboard Shortcuts").into(),
+                ActiveDialog::About => state.tr("common.actions.about", "About OpenScreen").into(),
+                ActiveDialog::RecordSourcePicker => {
+                    state.tr("editor.rec.selectSource", "Choose what to record").into()
+                }
+                ActiveDialog::ChatHistory => "Chat history".into(),
+                ActiveDialog::UnsavedChanges => "Unsaved changes".into(),
+                ActiveDialog::OpenProject => "Open project".into(),
+                ActiveDialog::NewProject => "New project".into(),
+                ActiveDialog::ElevenLabsSetupGuide => "ElevenLabs API Key Setup".into(),
+                ActiveDialog::AvatarScriptStudio => "Avatar Script Timeline".into(),
+                ActiveDialog::None => "Dialog".into(),
+            },
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: dialog_bounds,
+            value: state.export_status_text.clone(),
+            children: dlg_children,
+        });
+    }
+
+    if let Some(ref dd) = state.open_dropdown {
+        let panel = dd.panel_rect(layout.width, layout.height);
+        let body_top = panel.y + OpenDropdownState::PAD_Y;
+        let body_bot = panel.y + panel.height - OpenDropdownState::PAD_Y;
+        let mut dd_children = Vec::new();
+        for (i, item) in dd.items.iter().enumerate() {
+            let r = dd.row_rect(panel, i);
+            if r.y + r.height < body_top || r.y > body_bot {
+                continue;
+            }
+            dd_children.push(UiAutomationNode {
+                automation_id: format!("dropdown.{i}"),
+                role: UiaRole::Button,
+                name: item.label.clone(),
+                locale: state.locale.clone(),
+                rtl: layout.rtl,
+                bounds: r,
+                value: if item.checked {
+                    Some("checked".into())
+                } else {
+                    item.badge.clone()
+                },
+                children: Vec::new(),
+            });
+        }
+        root_children.push(UiAutomationNode {
+            automation_id: "openscreen.dropdown".into(),
+            role: UiaRole::Pane,
+            name: "Dropdown".into(),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: panel,
+            value: None,
+            children: dd_children,
+        });
+    }
+
+    UiAutomationNode {
+        automation_id: "openscreen.editor.root".into(),
+        role: UiaRole::Window,
+        name: state.doc.project.title.clone(),
+        locale: state.locale.clone(),
+        rtl: layout.rtl,
+        bounds: RectF {
+            x: 0.0,
+            y: 0.0,
+            width: layout.width,
+            height: layout.height,
+        },
+        value: None,
+        children: root_children,
+    }
+}
+
+/// Build the full Windows UI Automation (UIA) child tree for the floating click-through HUD window
+/// using HUD window-client coordinates (`0..width, 0..height`), so AccessKit exposes every control.
+pub fn build_hud_uia_tree(hud: &HudPilotState) -> UiAutomationNode {
+    let ox = hud.bounds.x;
+    let oy = hud.bounds.y;
+    let local = |r: RectF| RectF {
+        x: r.x - ox,
+        y: r.y - oy,
+        width: r.width,
+        height: r.height,
+    };
+    let btn = |id: &str, name: &str, rect: RectF, val: Option<String>| UiAutomationNode {
+        automation_id: id.into(),
+        role: UiaRole::Button,
+        name: name.into(),
+        locale: "en".into(),
+        rtl: false,
+        bounds: local(rect),
+        value: val,
+        children: Vec::new(),
+    };
+    let mut children = vec![
+        btn("hud.drag", "Drag recording bar", hud.drag_btn, None),
+        btn(
+            "hud.orientation",
+            "Switch bar orientation",
+            hud.layout_toggle_btn,
+            Some(hud.vertical_layout.to_string()),
+        ),
+        btn(
+            "hud.source",
+            &format!("Source: {}", hud.source_label),
+            hud.source_btn,
+            Some(hud.source_label.clone()),
+        ),
+        btn(
+            "hud.sysAudio",
+            "System audio",
+            hud.sys_audio_btn,
+            Some(hud.system_audio_enabled.to_string()),
+        ),
+        btn(
+            "hud.mic",
+            "Microphone",
+            hud.mic_btn,
+            Some(hud.mic_enabled.to_string()),
+        ),
+        btn(
+            "hud.camera",
+            "Camera",
+            hud.camera_btn,
+            Some(hud.camera_enabled.to_string()),
+        ),
+    ];
+    if hud.camera_preview_btn.width > 0.0 {
+        children.push(btn(
+            "hud.cameraPreview",
+            if hud.camera_preview_visible {
+                "Hide camera preview"
+            } else {
+                "Show camera preview"
+            },
+            hud.camera_preview_btn,
+            Some(hud.camera_preview_visible.to_string()),
+        ));
+    }
+    children.extend([
+        btn(
+            "hud.deviceSettings",
+            "Device settings",
+            hud.device_settings_btn,
+            Some(matches!(hud.open_popover, HudPopoverKind::DeviceSettings).to_string()),
+        ),
+        btn(
+            "hud.cursor",
+            "Editable cursor",
+            hud.cursor_btn,
+            Some(hud.editable_cursor.to_string()),
+        ),
+        btn(
+            "hud.record",
+            if hud.saving {
+                "Saving recording"
+            } else if hud.recording {
+                "Stop recording"
+            } else {
+                "Start recording"
+            },
+            hud.record_btn,
+            Some(hud.recording.to_string()),
+        ),
+    ]);
+    if hud.recording {
+        children.push(btn(
+            "hud.pause",
+            if hud.paused {
+                "Resume recording"
+            } else {
+                "Pause recording"
+            },
+            hud.pause_btn,
+            Some(hud.paused.to_string()),
+        ));
+        children.push(btn("hud.restart", "Restart recording", hud.restart_btn, None));
+        children.push(btn("hud.cancel", "Cancel recording", hud.cancel_btn, None));
+    } else {
+        children.push(btn("hud.openStudio", "Open Studio", hud.studio_btn, None));
+    }
+    children.push(btn(
+        "hud.notes",
+        "Speaker notes",
+        hud.notes_btn,
+        Some(hud.notes_open.to_string()),
+    ));
+    children.push(btn(
+        "hud.language",
+        &format!("Language: {}", hud.locale_label),
+        hud.locale_btn,
+        Some(hud.locale_label.clone()),
+    ));
+    children.push(btn("hud.hide", "Hide recording bar", hud.hide_btn, None));
+    children.push(btn("hud.quit", "Quit OpenScreen", hud.close_btn, None));
+    for item in &hud.popover_items {
+        children.push(btn(
+            &item.id,
+            &item.label,
+            item.rect,
+            Some(item.active.to_string()),
+        ));
+    }
+
+    UiAutomationNode {
+        automation_id: "openscreen.hud.root".into(),
+        role: UiaRole::Window,
+        name: "OpenScreen HUD".into(),
+        locale: "en".into(),
+        rtl: false,
+        bounds: RectF {
+            x: 0.0,
+            y: 0.0,
+            width: hud.bounds.width,
+            height: hud.bounds.height,
+        },
+        value: None,
+        children,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Invariant (2b): Win32 IME Composition State (CJK & RTL input)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImeCompositionState {
+    pub committed: String,
+    pub composing: String,
+    pub cursor_utf16: usize,
+    pub active: bool,
+}
+
+impl ImeCompositionState {
+    pub fn start_composition(&mut self) {
+        self.active = true;
+        self.composing.clear();
+    }
+
+    pub fn update_composition(&mut self, comp_str: &str, cursor_utf16: usize) {
+        self.active = true;
+        self.composing = comp_str.to_string();
+        self.cursor_utf16 = cursor_utf16;
+    }
+
+    pub fn commit_result(&mut self, result_str: &str) {
+        self.committed.push_str(result_str);
+        self.composing.clear();
+        self.cursor_utf16 = self.committed.encode_utf16().count();
+    }
+
+    pub fn end_composition(&mut self) {
+        self.active = false;
+        self.composing.clear();
+    }
+
+    pub fn push_char(&mut self, ch: char) {
+        if ch == '\x08' {
+            self.committed.pop();
+        } else if !ch.is_control() {
+            self.committed.push(ch);
+        }
+        self.cursor_utf16 = self.committed.encode_utf16().count();
+    }
+
+    pub fn display_text(&self) -> String {
+        if self.composing.is_empty() {
+            self.committed.clone()
+        } else {
+            format!("{}{}", self.committed, self.composing)
+        }
+    }
+}
+
+/// Complete verbatim Editor hover tooltip resolver (`technical-documentation/engineering/tooltips.md`
+/// & `round_14_cutout_perf_audit.md §5.2`).
+///
+/// Rules enforced here:
+/// - Text-labelled mode tabs (`Edit`, `Media`, `Rec`), `Style`, and `Export` pills carry NO tooltip.
+/// - Disabled Undo/Redo buttons STILL resolve tooltips (`tooltips.md §6`).
+/// - Shortcut keys are NEVER baked into `text`; they are passed separately in `shortcut` for `<kbd>` pill rendering.
+/// - Suppresses tooltips automatically whenever any drag, menu, popover, dropdown, or dialog is active.
+pub fn resolve_editor_tooltip(
+    state: &EditorPilotState,
+    layout: &EditorLayout,
+    px: f32,
+    py: f32,
+) -> Option<EditorTooltipSpec> {
+    if state.has_blocking_tooltip_overlay() {
+        return None;
+    }
+
+    let kbd = |act: crate::shortcuts_store::ShortcutActionId| -> Option<String> {
+        Some(state.shortcuts.binding_for(act).format_keycap())
+    };
+    let tip = |id: &str,
+               text: String,
+               shortcut: Option<String>,
+               anchor: RectF,
+               preferred_side: TooltipSide|
+     -> EditorTooltipSpec {
+        EditorTooltipSpec {
+            id: id.to_owned(),
+            text,
+            shortcut,
+            anchor,
+            preferred_side,
+        }
+    };
+
+    // ── 0. AI Settings Modal Tooltips (never leak background editor controls) ──
+    if state.dialog == ActiveDialog::Settings {
+        if let Some(body) = layout.dialog_body_rect {
+            if body.contains(px, py) {
+                for ctrl in layout.dialog_controls.iter().rev() {
+                    if !ctrl.rect.contains(px, py) {
+                        continue;
+                    }
+                    match &ctrl.action {
+                        InspectorControlAction::SelectFalLipsyncMode(m) => {
+                            let txt = match m.as_str() {
+                                "bounce" => state.tr_bi(
+                                    "settings.tts.syncBounceTip",
+                                    "Bounce (Recommended): plays your webcam clip forward and backward smoothly when the inserted speech is longer than the webcam segment.",
+                                    "Bounce (Recommandé) : lit la webcam en aller-retour fluide lorsque la phrase insérée est plus longue que le segment vidéo.",
+                                ),
+                                "loop" => state.tr_bi(
+                                    "settings.tts.syncLoopTip",
+                                    "Loop: repeats the webcam segment from the start when the inserted speech is longer than the source clip.",
+                                    "Loop : répète le segment webcam depuis le début lorsque la phrase insérée est plus longue.",
+                                ),
+                                _ => state.tr_bi(
+                                    "settings.tts.syncCutoffTip",
+                                    "Cut off: trims the output to the shorter duration between audio and webcam without looping video.",
+                                    "Cut off : coupe la sortie à la durée la plus courte entre l'audio et la webcam sans boucler la vidéo.",
+                                ),
+                            };
+                            return Some(tip(
+                                &format!("dlg.sync.{m}"),
+                                txt.to_string(),
+                                None,
+                                ctrl.rect,
+                                TooltipSide::Top,
+                            ));
+                        }
+                        InspectorControlAction::SelectFalVideoResolution(r)
+                        | InspectorControlAction::SelectAvatarResolution(r) => {
+                            let txt = match r.as_str() {
+                                "480p" => state.tr_bi(
+                                    "settings.tts.res480Tip",
+                                    "480p: fastest and lowest cost — ideal for small PiP webcam overlays.",
+                                    "480p : plus rapide et économique — idéal en petite vignette PiP.",
+                                ),
+                                "1080p" => state.tr_bi(
+                                    "settings.tts.res1080Tip",
+                                    "1080p: Full HD — best for fullscreen presenters and large camera layouts.",
+                                    "1080p : Full HD — idéal en plein écran ou grande caméra.",
+                                ),
+                                _ => state.tr_bi(
+                                    "settings.tts.res720Tip",
+                                    "720p: balanced sharpness and speed (supports longer clips up to 60s on OmniHuman).",
+                                    "720p : bon équilibre netteté / vitesse (supporte des clips jusqu'à 60 s sur OmniHuman).",
+                                ),
+                            };
+                            return Some(tip(
+                                &format!("dlg.res.{}.{r}", ctrl.id),
+                                txt.to_string(),
+                                None,
+                                ctrl.rect,
+                                TooltipSide::Top,
+                            ));
+                        }
+                        InspectorControlAction::AvatarStartGuidedCapture => {
+                            let txt = if state.avatar_profile.has_portrait() {
+                                state.tr_bi(
+                                    "settings.avatar.rerecordTip",
+                                    "Record a fresh 15s webcam + mic take to replace your current avatar (Cancel keeps your existing one).",
+                                    "Enregistre une nouvelle prise webcam + micro de 15 s pour remplacer votre avatar actuel (Annuler conserve l'existant).",
+                                )
+                            } else {
+                                state.tr_bi(
+                                    "settings.avatar.recordTip",
+                                    "Records 15s of your webcam and microphone in one take to save your portrait and voice clone sample locally.",
+                                    "Enregistre 15 s de votre webcam et micro en une prise pour sauvegarder votre portrait et échantillon vocal localement.",
+                                )
+                            };
+                            return Some(tip(
+                                "dlg.av.rec",
+                                txt.to_string(),
+                                None,
+                                ctrl.rect,
+                                TooltipSide::Top,
+                            ));
+                        }
+                        InspectorControlAction::AvatarClearProfile => {
+                            let txt = state.tr_bi(
+                                "settings.avatar.deleteTip",
+                                "Deletes your saved portrait, voice sample, and cached clones so you can start over.",
+                                "Supprime votre portrait, votre échantillon vocal et les clones en cache pour repartir de zéro.",
+                            );
+                            return Some(tip(
+                                "dlg.av.clear",
+                                txt.to_string(),
+                                None,
+                                ctrl.rect,
+                                TooltipSide::Top,
+                            ));
+                        }
+                        _ if ctrl.id == "dlg.set.tts.syncLbl" => {
+                            let txt = state.tr_bi(
+                                "settings.tts.syncModeOverview",
+                                "Controls how the webcam clip adapts when the inserted speech is longer than the source webcam segment.",
+                                "Définit comment la webcam s'adapte quand la parole insérée est plus longue que le segment webcam.",
+                            );
+                            return Some(tip(
+                                "dlg.sync.lbl",
+                                txt.to_string(),
+                                None,
+                                ctrl.rect,
+                                TooltipSide::Top,
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        return None;
+    }
+
+    // ── 1. TopBar (`preferred_side = Bottom`) ────────────────────────────────
+    if layout.chat_toggle_btn.width > 0.0 && layout.chat_toggle_btn.contains(px, py) {
+        return Some(tip(
+            "topbar.chatToggle",
+            state
+                .tr_bi(
+                    "editor.topbar.toggleChatPanel",
+                    "Toggle AI chat panel",
+                    "Afficher/masquer le panneau de discussion IA",
+                )
+                .to_string(),
+            None,
+            layout.chat_toggle_btn,
+            TooltipSide::Bottom,
+        ));
+    }
+    if layout.project_badge_rect.width > 0.0 && layout.project_badge_rect.contains(px, py) {
+        let dot_r = RectF {
+            x: if layout.rtl {
+                layout.project_badge_rect.x + layout.project_badge_rect.width - 24.0
+            } else {
+                layout.project_badge_rect.x
+            },
+            y: layout.project_badge_rect.y,
+            width: 24.0,
+            height: layout.project_badge_rect.height,
+        };
+        if dot_r.contains(px, py) {
+            let txt = if state.dirty {
+                state
+                    .tr_bi(
+                        "editor.topbar.unsavedChanges",
+                        "Unsaved changes",
+                        "Modifications non enregistrées",
+                    )
+                    .to_string()
+            } else {
+                state
+                    .tr_bi(
+                        "editor.topbar.allSaved",
+                        "All changes saved",
+                        "Toutes les modifications sont enregistrées",
+                    )
+                    .to_string()
+            };
+            return Some(tip("topbar.saveDot", txt, None, dot_r, TooltipSide::Bottom));
+        }
+    }
+    if layout.undo_btn.width > 0.0 && layout.undo_btn.contains(px, py) {
+        return Some(tip(
+            "topbar.undo",
+            state.tr_bi("common.actions.undo", "Undo", "Annuler").to_string(),
+            Some("Ctrl + Z".to_string()),
+            layout.undo_btn,
+            TooltipSide::Bottom,
+        ));
+    }
+    if layout.redo_btn.width > 0.0 && layout.redo_btn.contains(px, py) {
+        return Some(tip(
+            "topbar.redo",
+            state.tr_bi("common.actions.redo", "Redo", "Rétablir").to_string(),
+            Some("Ctrl + Shift + Z".to_string()),
+            layout.redo_btn,
+            TooltipSide::Bottom,
+        ));
+    }
+    if layout.topbar_update_btn.width > 0.0 && layout.topbar_update_btn.contains(px, py) {
+        if let Some(ref ver) = state.available_update_version {
+            let txt = state
+                .tr_bi(
+                    "editor.topbar.updateTo",
+                    "Update to {{version}}",
+                    "Mettre à jour vers {{version}}",
+                )
+                .replace("{{version}}", ver);
+            return Some(tip(
+                "topbar.update",
+                txt,
+                None,
+                layout.topbar_update_btn,
+                TooltipSide::Bottom,
+            ));
+        }
+    }
+
+    // ── 2. Timeline Toolbar, Transport, Clips, Trails, LayoutLane & Nav Bar ─
+    if state.mode == EditorWorkspaceMode::Edit {
+        for &(kind, rect) in &layout.timeline_tools {
+            if rect.contains(px, py) {
+                let (id, text, sc) = match kind {
+                    TimelineToolKind::AutoEnhance => (
+                        "tl.autoEnhance",
+                        state
+                            .tr_bi("timeline.toolbar.autoEnhance", "Auto-enhance", "Amélioration auto")
+                            .to_string(),
+                        None,
+                    ),
+                    TimelineToolKind::AddTrim => (
+                        "tl.addTrim",
+                        state
+                            .tr_bi(
+                                "timeline.buttons.addTrim",
+                                "Add a trim: removes a section of the video at the current time",
+                                "Ajouter une coupe : supprime une section de la vidéo à l'instant actuel",
+                            )
+                            .to_string(),
+                        kbd(crate::shortcuts_store::ShortcutActionId::AddTrim),
+                    ),
+                    TimelineToolKind::AddAnnotation => (
+                        "tl.addAnnotation",
+                        state
+                            .tr_bi(
+                                "timeline.buttons.addAnnotation",
+                                "Add text, an arrow, an image or a blur at the current time",
+                                "Ajouter du texte, une flèche, une image ou un flou à l'instant actuel",
+                            )
+                            .to_string(),
+                        kbd(crate::shortcuts_store::ShortcutActionId::AddAnnotation),
+                    ),
+                    TimelineToolKind::AddAudio => (
+                        "tl.addAudio",
+                        state
+                            .tr_bi("timeline.toolbar.addAudioTooltip", "Add audio", "Ajouter de l'audio")
+                            .to_string(),
+                        kbd(crate::shortcuts_store::ShortcutActionId::AddAudio),
+                    ),
+                    TimelineToolKind::AddSpeed => (
+                        "tl.addSpeed",
+                        state
+                            .tr_bi(
+                                "timeline.buttons.addSpeed",
+                                "Add a speed change at the current time",
+                                "Ajouter un changement de vitesse à l'instant actuel",
+                            )
+                            .to_string(),
+                        kbd(crate::shortcuts_store::ShortcutActionId::AddSpeed),
+                    ),
+                    TimelineToolKind::AddZoom => (
+                        "tl.addZoom",
+                        state
+                            .tr_bi(
+                                "timeline.buttons.addZoom",
+                                "Add a zoom at the current time",
+                                "Ajouter un zoom à l'instant actuel",
+                            )
+                            .to_string(),
+                        kbd(crate::shortcuts_store::ShortcutActionId::AddZoom),
+                    ),
+                    TimelineToolKind::AutoFocusAll => (
+                        "tl.autoFocusAll",
+                        state
+                            .tr_bi(
+                                "timeline.buttons.autoFocusAllTip",
+                                "All zooms follow the cursor. Off: you choose the focus of each zoom.",
+                                "Tous les zooms suivent le curseur. Désactivé : vous choisissez le focus de chaque zoom.",
+                            )
+                            .to_string(),
+                        None,
+                    ),
+                    TimelineToolKind::ChangeLayout => (
+                        "tl.changeLayout",
+                        state
+                            .tr_bi(
+                                "timeline.layouts.changeHere",
+                                "Change layout here",
+                                "Changer la disposition ici",
+                            )
+                            .to_string(),
+                        kbd(crate::shortcuts_store::ShortcutActionId::ChangeLayout),
+                    ),
+                    TimelineToolKind::ClearTimeline => (
+                        "tl.clearTimeline",
+                        state
+                            .tr_bi(
+                                "timeline.buttons.clearTimeline",
+                                "Remove all zooms, trims, speeds, annotations and Full Camera. Clips, audio and captions stay.",
+                                "Supprimer tous les zooms, coupes, vitesses, annotations et Plein écran caméra. Les clips, l'audio et les sous-titres restent.",
+                            )
+                            .to_string(),
+                        None,
+                    ),
+                };
+                return Some(tip(id, text, sc, rect, TooltipSide::Top));
+            }
+        }
+        if layout.transport_play_btn.contains(px, py) {
+            let txt = if state.playing {
+                state.tr_bi("common.actions.pause", "Pause", "Pause").to_string()
+            } else {
+                state.tr_bi("common.actions.play", "Play", "Lecture").to_string()
+            };
+            return Some(tip(
+                "tl.playPause",
+                txt,
+                kbd(crate::shortcuts_store::ShortcutActionId::PlayPause),
+                layout.transport_play_btn,
+                TooltipSide::Top,
+            ));
+        }
+
+        // Clip card pencil/sparkles & trash badges
+        for pill in layout.pills.iter().rev() {
+            if pill.kind == TimelinePillKind::Clip {
+                if let Some(del_r) =
+                    clip_delete_badge_rect(pill.rect, pill.selected || pill.is_synth_speech)
+                {
+                    if del_r.contains(px, py) {
+                        return Some(tip(
+                            &format!("clip.del.{}", pill.id),
+                            if pill.is_synth_speech {
+                                "Delete inserted speech & rejoin clip".to_string()
+                            } else {
+                                state
+                                    .tr_bi(
+                                        "timeline.toolbar.deleteClip",
+                                        "Delete clip",
+                                        "Supprimer le clip",
+                                    )
+                                    .to_string()
+                            },
+                            None,
+                            del_r,
+                            TooltipSide::Top,
+                        ));
+                    }
+                }
+                if let Some(edit_r) = clip_edit_badge_rect(pill.rect) {
+                    if edit_r.contains(px, py) {
+                        return Some(tip(
+                            &format!("clip.edit.{}", pill.id),
+                            state
+                                .tr_bi(
+                                    "timeline.toolbar.editInOutPoints",
+                                    "Edit start and end",
+                                    "Modifier le début et la fin",
+                                )
+                                .to_string(),
+                            None,
+                            edit_r,
+                            TooltipSide::Top,
+                        ));
+                    }
+                }
+            }
+        }
+
+        // LayoutLane boundary handles & segments
+        for seg in &layout.layout_segments {
+            if let Some(bh) = seg.boundary_handle {
+                if bh.contains(px, py) {
+                    let txt = state
+                        .tr_bi(
+                            "timeline.layouts.moveBoundary",
+                            "Move the change at {{time}}",
+                            "Déplacer le changement à {{time}}",
+                        )
+                        .replace("{{time}}", &format_timecode(seg.start_sec));
+                    return Some(tip(
+                        &format!("layout.bound.{}", seg.id),
+                        txt,
+                        None,
+                        bh,
+                        TooltipSide::Top,
+                    ));
+                }
+            }
+            if seg.rect.contains(px, py) {
+                let txt = format!(
+                    "{} · {} – {}",
+                    layout_preset_display_name(state, seg.preset),
+                    format_timecode(seg.start_sec),
+                    format_timecode(seg.end_sec),
+                );
+                return Some(tip(
+                    &format!("layout.seg.{}", seg.id),
+                    txt,
+                    None,
+                    seg.rect,
+                    TooltipSide::Top,
+                ));
+            }
+        }
+
+        // Zoom transition trails (zoom-in / zoom-out / pan + cut warnings)
+        for (idx, trail) in layout.zoom_trails.iter().enumerate() {
+            if trail.rect.contains(px, py) {
+                let txt = match trail.kind {
+                    ZoomTrailKind::ZoomIn => {
+                        if trail.cut_rect.is_some() {
+                            state
+                                .tr_bi(
+                                    "timeline.trails.zoomInCut",
+                                    "A trim removes part of the zoom-in. The export jumps at the cut.",
+                                    "Une coupe supprime une partie du zoom avant. L'export saute à la coupe.",
+                                )
+                                .replace("{{seconds}} s", "part")
+                        } else {
+                            state
+                                .tr_bi(
+                                    "timeline.trails.zoomIn",
+                                    "Zoom-in: the view moves in until the zoom starts",
+                                    "Zoom avant : la vue se rapproche jusqu'au début du zoom",
+                                )
+                                .to_string()
+                        }
+                    }
+                    ZoomTrailKind::ZoomOut => {
+                        if trail.cut_rect.is_some() {
+                            state
+                                .tr_bi(
+                                    "timeline.trails.zoomOutCut",
+                                    "A trim removes part of the zoom-out. The export jumps at the cut.",
+                                    "Une coupe supprime une partie du zoom arrière. L'export saute à la coupe.",
+                                )
+                                .replace("{{seconds}} s", "part")
+                        } else {
+                            state
+                                .tr_bi(
+                                    "timeline.trails.zoomOut",
+                                    "Zoom-out: the view moves back out after the zoom ends",
+                                    "Zoom arrière : la vue s'éloigne après la fin du zoom",
+                                )
+                                .to_string()
+                        }
+                    }
+                    ZoomTrailKind::Pan => state
+                        .tr_bi(
+                            "timeline.trails.pan",
+                            "Pan: the view moves straight to the next zoom",
+                            "Panoramique : la vue se déplace directement vers le zoom suivant",
+                        )
+                        .to_string(),
+                };
+                return Some(tip(
+                    &format!("tl.trail.{idx}"),
+                    txt,
+                    None,
+                    trail.rect,
+                    TooltipSide::Top,
+                ));
+            }
+        }
+
+        // Bottom pan/zoom navigator bar grips & thumb
+        if let Some(lg) = layout.nav_left_grip {
+            if lg.contains(px, py) {
+                return Some(tip(
+                    "tl.nav.leftGrip",
+                    state
+                        .tr_bi("timeline.labels.zoomTip", "Zoom the timeline", "Zoomer la timeline")
+                        .to_string(),
+                    None,
+                    lg,
+                    TooltipSide::Top,
+                ));
+            }
+        }
+        if let Some(rg) = layout.nav_right_grip {
+            if rg.contains(px, py) {
+                return Some(tip(
+                    "tl.nav.rightGrip",
+                    state
+                        .tr_bi("timeline.labels.zoomTip", "Zoom the timeline", "Zoomer la timeline")
+                        .to_string(),
+                    None,
+                    rg,
+                    TooltipSide::Top,
+                ));
+            }
+        }
+        if let Some(thumb) = layout.nav_thumb_rect {
+            if thumb.contains(px, py) {
+                return Some(tip(
+                    "tl.nav.thumb",
+                    state
+                        .tr_bi("timeline.labels.panTip", "Scroll the timeline", "Faire défiler la timeline")
+                        .to_string(),
+                    None,
+                    thumb,
+                    TooltipSide::Top,
+                ));
+            }
+        }
+
+        // ── 3. Right Facet Rail (`preferred_side = Left`) ────────────────────
+        for &(facet, rect) in &layout.inspector_facet_btns {
+            if rect.contains(px, py) {
+                let (id, txt) = match facet {
+                    InspectorFacet::Effects => (
+                        "rail.effects",
+                        state.tr_bi(
+                            "settings.facets.tips.effects",
+                            "Background, frame, padding, roundness and shadow",
+                            "Arrière-plan, cadre, marge, arrondi et ombre",
+                        ),
+                    ),
+                    InspectorFacet::Layout => (
+                        "rail.layout",
+                        state.tr_bi(
+                            "settings.facets.tips.layout",
+                            "Camera layout, shape, position and background",
+                            "Disposition caméra, forme, position et arrière-plan",
+                        ),
+                    ),
+                    InspectorFacet::Audio => (
+                        "rail.audio",
+                        state.tr_bi(
+                            "settings.facets.tips.audio",
+                            "Recording volume, voice enhancement and voiceover",
+                            "Volume d'enregistrement, amélioration vocale et voix off",
+                        ),
+                    ),
+                    InspectorFacet::Cursor => (
+                        "rail.cursor",
+                        state.tr_bi(
+                            "settings.facets.tips.cursor",
+                            "Cursor theme, size, smoothing and click effects",
+                            "Thème du curseur, taille, lissage et effets de clic",
+                        ),
+                    ),
+                    InspectorFacet::Transcript => (
+                        "rail.transcript",
+                        state.tr_bi(
+                            "settings.facets.tips.transcript",
+                            "Transcript, word editing and captions",
+                            "Transcription, édition de mots et sous-titres",
+                        ),
+                    ),
+                };
+                return Some(tip(id, txt.to_string(), None, rect, TooltipSide::Left));
+            }
+        }
+        if layout.rail_edit_clip_btn.width > 0.0 && layout.rail_edit_clip_btn.contains(px, py) {
+            return Some(tip(
+                "rail.editClip",
+                state
+                    .tr_bi(
+                        "editor.inspector.editClipTip",
+                        "Trim, crop and rotate a clip",
+                        "Couper, recadrer et pivoter un clip",
+                    )
+                    .to_string(),
+                None,
+                layout.rail_edit_clip_btn,
+                TooltipSide::Left,
+            ));
+        }
+
+        // ── 4. Inspector Header & Icon-Only Controls ─────────────────────────
+        if layout.inspector.width > 0.0 {
+            if let Some(set_btn) = layout.inspector_settings_btn {
+                if set_btn.contains(px, py) {
+                    return Some(tip(
+                        "insp.aiSettings",
+                        state
+                            .tr_bi(
+                                "editor.inspector.aiSettingsTip",
+                                "AI Settings (Voice & Avatar)",
+                                "Paramètres IA (Voix & Avatar)",
+                            )
+                            .to_string(),
+                        None,
+                        set_btn,
+                        TooltipSide::Bottom,
+                    ));
+                }
+            }
+            if layout.inspector_help_btn.width > 0.0 && layout.inspector_help_btn.contains(px, py) {
+                return Some(tip(
+                    "insp.help",
+                    state
+                        .tr_bi("editor.inspector.aboutPane", "About this pane", "À propos de ce panneau")
+                        .to_string(),
+                    None,
+                    layout.inspector_help_btn,
+                    TooltipSide::Bottom,
+                ));
+            }
+            if layout.inspector_collapse_btn.width > 0.0
+                && layout.inspector_collapse_btn.contains(px, py)
+            {
+                let txt = if state.selected_id.is_some() {
+                    state.tr_bi("common.actions.close", "Close", "Fermer").to_string()
+                } else {
+                    state
+                        .tr_bi(
+                            "editor.inspector.collapse",
+                            "Collapse inspector",
+                            "Replier l'inspecteur",
+                        )
+                        .to_string()
+                };
+                return Some(tip(
+                    "insp.collapse",
+                    txt,
+                    None,
+                    layout.inspector_collapse_btn,
+                    TooltipSide::Bottom,
+                ));
+            }
+
+            if layout.inspector_body_rect.contains(px, py) {
+                for ctrl in layout.inspector_controls.iter().rev() {
+                    if !ctrl.rect.contains(px, py) {
+                        continue;
+                    }
+                    if matches!(ctrl.visual, ControlVisual::ResetIconButton) {
+                        return Some(tip(
+                            &format!("insp.reset.{}", ctrl.id),
+                            state
+                                .tr_bi(
+                                    "common.actions.resetToDefault",
+                                    "Reset to default",
+                                    "Réinitialiser par défaut",
+                                )
+                                .to_string(),
+                            None,
+                            ctrl.rect,
+                            TooltipSide::Top,
+                        ));
+                    }
+                    match &ctrl.action {
+                        InspectorControlAction::UploadCustomWallpaper => {
+                            return Some(tip(
+                                "insp.wp.upload",
+                                state
+                                    .tr_bi(
+                                        "settings.effects.uploadCustomImage",
+                                        "Upload custom image",
+                                        "Importer une image personnalisée",
+                                    )
+                                    .to_string(),
+                                None,
+                                ctrl.rect,
+                                TooltipSide::Top,
+                            ));
+                        }
+                        InspectorControlAction::SelectWallpaperNum(n) => {
+                            return Some(tip(
+                                &format!("insp.wp.{n}"),
+                                format!("Wallpaper {n}"),
+                                None,
+                                ctrl.rect,
+                                TooltipSide::Top,
+                            ));
+                        }
+                        InspectorControlAction::SelectCustomWallpaper(_) => {
+                            let name = if ctrl.label.trim().is_empty() {
+                                "Custom wallpaper".to_string()
+                            } else {
+                                ctrl.label.clone()
+                            };
+                            return Some(tip(
+                                &format!("insp.cwp.{}", ctrl.id),
+                                name,
+                                None,
+                                ctrl.rect,
+                                TooltipSide::Top,
+                            ));
+                        }
+                        InspectorControlAction::SelectGradientPreset(_)
+                        | InspectorControlAction::SelectSolidColor(_)
+                        | InspectorControlAction::SelectCamGradientPreset(_)
+                        | InspectorControlAction::SelectCamSolidColor(_)
+                        | InspectorControlAction::OpenColorPicker(_)
+                        | InspectorControlAction::SetCaptionColor(_)
+                        | InspectorControlAction::SetCaptionPlate(_)
+                        | InspectorControlAction::SetCamCustomBg(_)
+                            if ctrl.kind == PanelControlKind::Swatch
+                                && !ctrl.label.trim().is_empty() =>
+                        {
+                            return Some(tip(
+                                &format!("insp.swatch.{}", ctrl.id),
+                                ctrl.label.clone(),
+                                None,
+                                ctrl.rect,
+                                TooltipSide::Top,
+                            ));
+                        }
+                        InspectorControlAction::SelectCursorTheme(_)
+                            if !ctrl.label.trim().is_empty() =>
+                        {
+                            return Some(tip(
+                                &format!("insp.cur.{}", ctrl.id),
+                                ctrl.label.clone(),
+                                None,
+                                ctrl.rect,
+                                TooltipSide::Top,
+                            ));
+                        }
+                        InspectorControlAction::SubmitTranscriptInsert => {
+                            return Some(tip(
+                                "insp.inline.commit",
+                                state
+                                    .tr_bi(
+                                        "settings.transcript.commitInsertTip",
+                                        "Generate voice & lip-sync",
+                                        "Générer la voix et le lip-sync",
+                                    )
+                                    .to_string(),
+                                Some("Enter".into()),
+                                ctrl.rect,
+                                TooltipSide::Top,
+                            ));
+                        }
+                        InspectorControlAction::RegenerateInsertedSpeechClip(_) => {
+                            return Some(tip(
+                                "insp.inline.regen",
+                                state
+                                    .tr_bi(
+                                        "settings.transcript.regenInsertTip",
+                                        "Regenerate voice & lip-sync",
+                                        "Régénérer la voix et le lip-sync",
+                                    )
+                                    .to_string(),
+                                Some("Enter".into()),
+                                ctrl.rect,
+                                TooltipSide::Top,
+                            ));
+                        }
+                        InspectorControlAction::DeleteInsertedSpeechClip(_)
+                            if ctrl.id == "tr.inline.delete" || ctrl.id.starts_with("tr.delSynth.") =>
+                        {
+                            return Some(tip(
+                                &format!("insp.delSynth.{}", ctrl.id),
+                                state
+                                    .tr_bi(
+                                        "settings.transcript.deleteInsertedTip",
+                                        "Delete inserted speech",
+                                        "Supprimer l'insertion vocale",
+                                    )
+                                    .to_string(),
+                                None,
+                                ctrl.rect,
+                                TooltipSide::Top,
+                            ));
+                        }
+                        _ => {}
+                    }
+                    if ctrl.kind == PanelControlKind::LayoutPresetTile && ctrl.rect.height < 48.0 {
+                        match ctrl.visual {
+                            ControlVisual::CamPreset(p) => {
+                                return Some(tip(
+                                    &format!("insp.layout.{}", ctrl.id),
+                                    layout_preset_display_name(state, p),
+                                    None,
+                                    ctrl.rect,
+                                    TooltipSide::Top,
+                                ));
+                            }
+                            ControlVisual::CamPresetDisabled(_) => {
+                                return Some(tip(
+                                    &format!("insp.layout.dis.{}", ctrl.id),
+                                    state
+                                        .tr_bi(
+                                            "timeline.layouts.noCamera",
+                                            "No webcam on this footage; screen only is shown.",
+                                            "Pas de webcam sur cette vidéo ; l'écran seul est affiché.",
+                                        )
+                                        .to_string(),
+                                    None,
+                                    ctrl.rect,
+                                    TooltipSide::Top,
+                                ));
+                            }
+                            _ => {}
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+
+        // ── 5. Left AI Chat Panel ────────────────────────────────────────────
+        if layout.chat_panel.is_some() {
+            if layout.chat_summarize_btn.width > 0.0 && layout.chat_summarize_btn.contains(px, py) {
+                return Some(tip(
+                    "chat.compact",
+                    state
+                        .tr_bi(
+                            "ai.chat.compactTip",
+                            "Summarize earlier messages to use less context",
+                            "Résumer les messages précédents pour utiliser moins de contexte",
+                        )
+                        .to_string(),
+                    None,
+                    layout.chat_summarize_btn,
+                    TooltipSide::Bottom,
+                ));
+            }
+            if layout.chat_settings_btn.width > 0.0 && layout.chat_settings_btn.contains(px, py) {
+                return Some(tip(
+                    "chat.settings",
+                    state
+                        .tr_bi("ai.chat.settingsTip", "AI settings", "Paramètres IA")
+                        .to_string(),
+                    None,
+                    layout.chat_settings_btn,
+                    TooltipSide::Bottom,
+                ));
+            }
+            if layout.chat_history_btn.width > 0.0 && layout.chat_history_btn.contains(px, py) {
+                return Some(tip(
+                    "chat.history",
+                    state
+                        .tr_bi(
+                            "ai.chat.historyTip",
+                            "Conversation history",
+                            "Historique des conversations",
+                        )
+                        .to_string(),
+                    None,
+                    layout.chat_history_btn,
+                    TooltipSide::Bottom,
+                ));
+            }
+            if layout.chat_new_btn.width > 0.0 && layout.chat_new_btn.contains(px, py) {
+                return Some(tip(
+                    "chat.new",
+                    state
+                        .tr_bi("ai.chat.newTip", "New conversation", "Nouvelle conversation")
+                        .to_string(),
+                    None,
+                    layout.chat_new_btn,
+                    TooltipSide::Bottom,
+                ));
+            }
+            if layout.chat_send_btn.width > 0.0 && layout.chat_send_btn.contains(px, py) {
+                let (txt, sc) = if state.chat_running {
+                    (
+                        state.tr_bi("common.actions.stop", "Stop", "Arrêter").to_string(),
+                        None,
+                    )
+                } else {
+                    (
+                        state.tr_bi("common.actions.send", "Send", "Envoyer").to_string(),
+                        Some("Enter".to_string()),
+                    )
+                };
+                return Some(tip("chat.send", txt, sc, layout.chat_send_btn, TooltipSide::Top));
+            }
+            for ctrl in layout.chat_controls.iter().rev() {
+                if !ctrl.rect.contains(px, py) {
+                    continue;
+                }
+                match ctrl.action {
+                    InspectorControlAction::ChatCopyMessage(_) => {
+                        return Some(tip(
+                            &format!("chat.copy.{}", ctrl.id),
+                            state
+                                .tr_bi("ai.chat.copyMessage", "Copy message", "Copier le message")
+                                .to_string(),
+                            None,
+                            ctrl.rect,
+                            TooltipSide::Top,
+                        ));
+                    }
+                    InspectorControlAction::ChatRevertCheckpoint(_) => {
+                        return Some(tip(
+                            &format!("chat.revert.{}", ctrl.id),
+                            state
+                                .tr_bi(
+                                    "ai.chat.rewindTip",
+                                    "Rewind to before this message",
+                                    "Revenir avant ce message",
+                                )
+                                .to_string(),
+                            None,
+                            ctrl.rect,
+                            TooltipSide::Top,
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    // ── 6. Media Mode ────────────────────────────────────────────────────────
+    if state.mode == EditorWorkspaceMode::Media
+        && layout.media_regen_btn.width > 0.0
+        && layout.media_regen_btn.contains(px, py)
+    {
+        return Some(tip(
+            "media.regen",
+            state
+                .tr_bi(
+                    "media.regenerateTranscript",
+                    "Regenerate transcript",
+                    "Régénérer la transcription",
+                )
+                .to_string(),
+            None,
+            layout.media_regen_btn,
+            TooltipSide::Bottom,
+        ));
+    }
+
+    // ── 7. Record Mode ───────────────────────────────────────────────────────
+    if state.mode == EditorWorkspaceMode::Rec {
+        for ctrl in layout.inspector_controls.iter().rev() {
+            if !ctrl.rect.contains(px, py) {
+                continue;
+            }
+            match ctrl.action {
+                InspectorControlAction::RecToggleSystemAudio => {
+                    return Some(tip(
+                        "rec.sysAudio",
+                        state
+                            .tr_bi(
+                                "rec.systemAudioTip",
+                                "Capture desktop and app sound during recording",
+                                "Capturer le son du bureau et des applications pendant l'enregistrement",
+                            )
+                            .to_string(),
+                        None,
+                        ctrl.rect,
+                        TooltipSide::Top,
+                    ));
+                }
+                InspectorControlAction::RecToggleEditableCursor => {
+                    return Some(tip(
+                        "rec.editCursor",
+                        state
+                            .tr_bi(
+                                "rec.editableCursorTip",
+                                "Record cursor separately so you can resize, restyle, or hide it later",
+                                "Enregistrer le curseur séparément pour le redimensionner, changer son style ou le masquer plus tard",
+                            )
+                            .to_string(),
+                        None,
+                        ctrl.rect,
+                        TooltipSide::Top,
+                    ));
+                }
+                InspectorControlAction::RecToggleHideIcons => {
+                    return Some(tip(
+                        "rec.hideIcons",
+                        state
+                            .tr_bi(
+                                "rec.hideIconsTip",
+                                "Hide desktop icons cleanly while recording",
+                                "Masquer les icônes du bureau pendant l'enregistrement",
+                            )
+                            .to_string(),
+                        None,
+                        ctrl.rect,
+                        TooltipSide::Top,
+                    ));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    None
+}
+
+/// Panic-proof UTF-8 char index -> byte offset conversion.
+pub(crate) fn char_to_byte_idx(s: &str, char_idx: usize) -> usize {
+    s.char_indices()
+        .nth(char_idx)
+        .map(|(b, _)| b)
+        .unwrap_or(s.len())
+}
+
+fn is_inline_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '\'' || c == '’'
+}
+
+fn inline_char_class(c: char) -> u8 {
+    if c.is_whitespace() {
+        0
+    } else if is_inline_word_char(c) {
+        1
+    } else {
+        2
+    }
+}
+
+/// Proportional glyph width estimator for 13 px UI prose typography (`#230`, Round 19).
+pub(crate) fn prose_char_advance(ch: char) -> f32 {
+    match ch {
+        'i' | 'l' | 'I' | '!' | '.' | ',' | ';' | ':' | '\'' | '’' | '|' | '`' => 3.6,
+        't' | 'f' | 'r' | 'j' | '(' | ')' | '[' | ']' | '-' | '/' => 4.8,
+        'm' | 'w' | 'M' | 'W' | '@' => 10.2,
+        'A'..='Z' => 8.2,
+        '0'..='9' => 7.2,
+        ' ' => 4.0,
+        c if (c as u32) >= 0x2E80 => 13.0,
+        _ => 6.9,
+    }
+}
+
+/// Proportional character hit-test inside a rendered inline draft segment or prose word rect.
+/// Accounts for narrow glyphs (`i/l/t/f/ /'`) vs wide glyphs (`m/w/M/W`) so clicking anywhere
+/// in a word lands directly on the clicked letter.
+pub fn hit_test_inline_char_in_segment(
+    seg_text: &str,
+    seg_rect: RectF,
+    char_start: usize,
+    click_x: f32,
+) -> usize {
+    let chars: Vec<char> = seg_text.chars().collect();
+    if chars.is_empty() {
+        return char_start;
+    }
+    let pad = 4.0_f32.min(seg_rect.width * 0.12);
+    let inner_x = seg_rect.x + pad;
+    let inner_w = (seg_rect.width - pad * 2.0).max(1.0);
+    if click_x <= inner_x {
+        return char_start;
+    }
+    if click_x >= inner_x + inner_w {
+        return char_start + chars.len();
+    }
+    let advs: Vec<f32> = chars.iter().copied().map(prose_char_advance).collect();
+    let total_adv: f32 = advs.iter().sum::<f32>().max(1.0);
+    let scale = inner_w / total_adv;
+    let rel = click_x - inner_x;
+    let mut acc = 0.0_f32;
+    for (i, adv) in advs.into_iter().enumerate() {
+        let w = adv * scale;
+        if rel < acc + w * 0.5 {
+            return char_start + i;
+        }
+        acc += w;
+    }
+    char_start + chars.len()
+}
+
+/// Locate the starting UTF-8 character offset of the `word_ordinal`-th whitespace-separated word
+/// in `full_text` (matching `build_synth_transcript`'s `split_whitespace()` tokenization).
+pub fn synth_word_char_offset_in_clip(full_text: &str, word_ordinal: usize) -> usize {
+    let mut in_word = false;
+    let mut cur_word = 0usize;
+    for (ci, ch) in full_text.chars().enumerate() {
+        if ch.is_whitespace() {
+            in_word = false;
+        } else if !in_word {
+            if cur_word == word_ordinal {
+                return ci;
+            }
+            cur_word += 1;
+            in_word = true;
+        }
+    }
+    full_text.chars().count()
+}

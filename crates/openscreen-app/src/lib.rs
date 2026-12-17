@@ -1,0 +1,31 @@
+//! Cross-platform OpenScreen application services shared by native Windows, macOS, and Linux UIs.
+//!
+//! Strictly platform-portable (zero `windows` crate dependency):
+//! - [`style_types`]: Studio style preset enums and built-in curated presets
+//! - [`theme`]: Exact `v4.css` Dark/Light design tokens & 18-locale bundle loader
+//! - [`lucide_data`]: Canonical Lucide v0.545.0 SVG icon vector geometry
+//! - [`presets_store`]: Disk-persisted Style Presets CRUD
+//! - [`shortcuts_store`]: Rebindable keyboard shortcuts with OS-aware keycap formatting
+//! - [`settings_store`]: Persisted AI/STT/TTS/MCP/Recording settings & binary/model discovery
+//! - [`chat_store`]: Multi-session AI chat history, compaction, and model listing
+//! - [`transcript_ops`]: Transcript word stream, inline edit/trim, filler/silence cuts, translation
+//! - [`mcp_runtime`]: Loopback HTTP/JSON-RPC MCP server lifecycle & CSPRNG bearer tokens
+//! - [`recordings_store`]: Recordings folder scanner, pure-Rust diagnostics ZIP, portable trash
+//! - [`scene_assets`]: Portable scene wallpaper/clip/cursor/ONNX asset path resolution
+//! - [`auto_zoom`]: Deterministic click-clustered auto-zoom planner (`zoom-suggestions.ts` parity)
+//! - [`ffi`]: Pure C-ABI (`openscreen_app.h`) for macOS SwiftUI and external native consumers
+
+pub mod auto_zoom;
+pub mod avatar_store;
+pub mod chat_store;
+pub mod ffi;
+pub mod lucide_data;
+pub mod mcp_runtime;
+pub mod presets_store;
+pub mod recordings_store;
+pub mod scene_assets;
+pub mod settings_store;
+pub mod shortcuts_store;
+pub mod style_types;
+pub mod theme;
+pub mod transcript_ops;

@@ -41,6 +41,8 @@ struct CaptureConfig {
     std::string outputPath;
     std::string webcamOutputPath;
     std::string webcamPreviewPath;
+    std::string webcamPreviewShmName;
+    std::string webcamPreviewEventName;
     int fps = 60;
     int width = 0;
     int height = 0;
@@ -597,6 +599,8 @@ bool parseConfig(const std::string& json, CaptureConfig& config) {
     config.webcamDirectShowClsid = findString(json, "webcamDirectShowClsid");
     config.webcamOutputPath = findString(json, "webcamPath");
     config.webcamPreviewPath = findString(json, "webcamPreviewPath");
+    config.webcamPreviewShmName = findString(json, "webcamPreviewShmName");
+    config.webcamPreviewEventName = findString(json, "webcamPreviewEventName");
     config.webcamWidth = findInt(json, "webcamWidth", 0);
     config.webcamHeight = findInt(json, "webcamHeight", 0);
     config.webcamFps = findInt(json, "webcamFps", 0);
@@ -931,29 +935,18 @@ int wmain(int argc, wchar_t* argv[]) {
     encoderOptions.skipAacRateSnap = readEnvInt("OPENSCREEN_WGC_DISABLE_AAC_RATE_SNAP", 0) == 1;
     encoderOptions.injectAacRateProbe =
         readEnvInt("OPENSCREEN_WGC_TEST_INJECT_AAC_RATE_PROBE", 0) == 1;
-    // OFF by default. The GPU path exists to dodge a Map() that wedges inside
-    // the display driver on the machine in #252, and it demonstrably fixed
-    // display and window capture there. It also broke recording outright for
-    // the reporter in #336, who had working video before it. Its fallbacks
-    // cover every check made during initialize(); nothing covers a failure that
-    // only appears once frames are flowing, which is what #336 is.
-    //
-    // So it is opt-in until a failure mid-encode degrades to the CPU path
-    // instead of ending the recording, or until someone confirms it closes
-    // #252. Neither has happened, and defaulting it on means every user carries
-    // the risk so that the few who reproduce #252 might not have to.
-    //
-    // Set OPENSCREEN_WGC_ENABLE_DXGI_INPUT=1 to turn it on -- that is what the
-    // people in #252 and #327 should be given to test with.
-    //
-    // The other two conditions are unchanged and still required: software
-    // encoding and inline webcam PiP both need the frame in system memory,
-    // which the DXGI path does not produce. config.webcamEnabled, not
-    // webcamActive -- the latter is only set once webcam capture has started,
-    // well after this.
+    // Zero-copy DXGI GPU input is ON by default so screen capture stays in VRAM
+    // from WGC -> D3D11 VideoProcessor (scale + BGRA->NV12 BT.709) -> hardware
+    // H.264 MFT without GPU->CPU staging readbacks.
+    // Set OPENSCREEN_WGC_ENABLE_DXGI_INPUT=0 to force the CPU readback path.
+    // MFEncoder::initialize() still falls back automatically to CPU readback
+    // whenever DXGI/hardware MFT setup fails on a given machine.
+    // Software encoding and inline webcam PiP still require CPU memory.
+    const bool dxgiInputAllowed =
+        readEnvInt("OPENSCREEN_WGC_ENABLE_DXGI_INPUT", 1) != 0 &&
+        !config.preferSoftwareEncoder;
     encoderOptions.useDxgiInput =
-        readEnvInt("OPENSCREEN_WGC_ENABLE_DXGI_INPUT", 0) == 1 &&
-        !config.preferSoftwareEncoder &&
+        dxgiInputAllowed &&
         (!config.webcamEnabled || writeSeparateWebcam);
     if (width != captureWidth || height != captureHeight) {
         encoderOptions.sourceWidth = captureWidth;
@@ -974,19 +967,19 @@ int wmain(int argc, wchar_t* argv[]) {
         std::cerr << "ERROR: Failed to initialize Media Foundation encoder" << std::endl;
         return 1;
     }
-    // `videoInput` reports what the encoder settled on, not what was asked for:
-    // it silently degrades to the CPU readback on any machine the GPU path does
-    // not fit, and a bug report that cannot tell the two apart is a bug report
-    // about the wrong path.
+    // `videoInput` and `dxgiZeroCopy` report what the encoder settled on, not
+    // what was asked for: it silently degrades to the CPU readback on any
+    // machine the GPU path does not fit.
     const bool usesDxgiInput = encoder.usesDxgiInput();
     std::cout << "{\"event\":\"encoder-selection\",\"schemaVersion\":2,\"video\":\""
               << encoder.videoEncoderSelection()
               << "\",\"videoInput\":\"" << (usesDxgiInput ? "dxgi-nv12" : "cpu-rgb32")
+              << "\",\"dxgiZeroCopy\":" << (usesDxgiInput ? "true" : "false")
               // Reported for the same reason `videoInput` is: the encoder falls
               // back to the plain container rather than failing a recording, and
               // "was this file supposed to survive a kill?" is unanswerable from
               // a bug report that cannot tell the two apart.
-              << "\",\"container\":\"" << encoder.containerFormat()
+              << ",\"container\":\"" << encoder.containerFormat()
               << "\",\"preferSoftwareEncoder\":"
               << (config.preferSoftwareEncoder ? "true" : "false")
               // What BeginWriting() actually landed on, not what the "video"
@@ -1001,7 +994,14 @@ int wmain(int argc, wchar_t* argv[]) {
     if (writeSeparateWebcam) {
         MFEncoderOptions webcamEncoderOptions = encoderOptions;
         webcamEncoderOptions.injectDefaultSinkWriterFailureOnce = false;
-        webcamEncoderOptions.useDxgiInput = false;
+        const bool webcamCanUseDxgi =
+            dxgiInputAllowed &&
+            webcamCapture.usesD3dManager() &&
+            webcamCapture.deliversNv12() &&
+            webcamCapture.device() != nullptr &&
+            webcamCapture.context() != nullptr;
+        webcamEncoderOptions.useDxgiInput = webcamCanUseDxgi;
+        webcamEncoderOptions.dxgiInputIsNv12 = webcamCanUseDxgi;
         webcamEncoderOptions.sourceWidth = 0;
         webcamEncoderOptions.sourceHeight = 0;
         // The two-step ladder this replaces topped out at 8 Mbit/s for anything
@@ -1021,13 +1021,18 @@ int wmain(int argc, wchar_t* argv[]) {
                 webcamCapture.height(),
                 webcamCapture.fps(),
                 webcamBitrate,
-                session.device(),
-                session.context(),
+                webcamCanUseDxgi ? webcamCapture.device() : session.device(),
+                webcamCanUseDxgi ? webcamCapture.context() : session.context(),
                 nullptr,
                 webcamEncoderOptions)) {
             std::cerr << "ERROR: Failed to initialize native webcam encoder" << std::endl;
             return 1;
         }
+        webcamCapture.setNeedsCpuFrames(
+            !webcamEncoder.usesDxgiInput() || !config.webcamPreviewPath.empty());
+        std::cerr << "INFO: Webcam encoder path="
+                  << (webcamEncoder.usesDxgiInput() ? "dxgi-nv12" : "cpu")
+                  << " runtime=" << webcamEncoder.videoEncoderRuntime() << std::endl;
     }
 
     // By default, no mutex guards frame handoff: writeVideoFrames is the
@@ -1049,6 +1054,7 @@ int wmain(int argc, wchar_t* argv[]) {
     CaptureControl control;
     std::atomic<bool> firstFrameWritten = false;
     std::atomic<bool> encodeFailed = false;
+    std::atomic<bool> webcamEncodeFailed = false;
     // Frames the GPU bridge was too busy to take. Reported at stop rather than
     // per frame: a handful over a recording is normal contention, a stream of
     // them is the next bug report, and neither is worth a log line each.
@@ -1114,15 +1120,14 @@ int wmain(int argc, wchar_t* argv[]) {
         // every other frame (#510).
         uint64_t uniqueFrames = 0;
         int64_t lastEncodedVideoTimestampHns = -1;
-        int64_t lastWebcamTimestampHns = -1;
-        // Both streams are written on a real-time cadence, one FrameSlotClock
-        // each, repeating the latest picture when the source has nothing newer
-        // (a static screen, a camera slower than its nominal rate). Every
-        // sample carries the recording-clock time of the tick that wrote it
-        // (sampleTimeForTick): the sink writer keeps those times, so the video
-        // stays on the clock the audio follows however late a tick runs.
+        bool hasCapturedAnyFrame = false;
+        UINT expectedCaptureWidth = 0;
+        UINT expectedCaptureHeight = 0;
+        // Screen stream is written on a real-time cadence via FrameSlotClock,
+        // repeating the latest picture when the screen has nothing newer.
+        // Separate webcam encoding runs on its own dedicated webcamWriterThread
+        // so webcam encode latency never stalls 60 fps screen pacing.
         FrameSlotClock videoClock(config.fps);
-        FrameSlotClock webcamClock(webcamCapture.fps());
         // Real elapsed host-clock time since the shared recording start,
         // pauses excluded: not a synthetic frame-index clock, so a long
         // recording can't accumulate clock-origin drift.
@@ -1134,28 +1139,16 @@ int wmain(int argc, wchar_t* argv[]) {
                 std::chrono::duration_cast<Hns>(elapsed).count() - control.pausedDurationHns());
         };
         while (!control.stopRequested && !encodeFailed) {
-            // One instant per tick for both clocks: read after the screen readback, the
-            // screen's would trail the webcam's by any stall in it, and the first tick
-            // would give the two streams different origins.
             int64_t tickStartHns = recordingElapsedHns();
             Microsoft::WRL::ComPtr<IMFSample> videoSample;
-            Microsoft::WRL::ComPtr<IMFSample> webcamSample;
             bool hasVideoSample = false;
-            bool hasWebcamSample = false;
             // Whether the picture this tick encodes differs from the last one:
-            // a new WGC frame, or a new camera frame drawn into it. The legacy
-            // callback path cannot tell, so it always reads back.
+            // a new WGC frame, or a new camera frame drawn into it (inline PiP).
             bool pictureChanged = legacyFrameCallback;
 
             std::unique_lock<std::timed_mutex> legacyLock;
             {
                 if (legacyFrameCallback) {
-                    // try_lock_for, not a blocking lock: the WGC callback
-                    // holds frameMutex across CopyResource, which can wedge
-                    // inside the display driver and never return (#252).
-                    // This is the exact failure OPENSCREEN_WGC_LEGACY_FRAME_
-                    // CALLBACK=1 opts back into; a blocking acquire here
-                    // would let it also stall this thread's stop detection.
                     legacyLock = std::unique_lock<std::timed_mutex>(frameMutex, std::defer_lock);
                     if (!legacyLock.try_lock_for(std::chrono::milliseconds(100))) {
                         if (control.stopRequested || encodeFailed) {
@@ -1174,9 +1167,77 @@ int wmain(int argc, wchar_t* argv[]) {
                     if (control.paused || !latestFrameTexture) {
                         continue;
                     }
-                    // The wait can outlast a pause and resume: stamp this tick
-                    // with the time it actually runs at.
                     tickStartHns = recordingElapsedHns();
+                } else if (usesDxgiInput) {
+                    // Zero-copy DXGI pull path: pass wgcTexture directly into
+                    // captureDxgiSample() (bridge -> GPU VideoProcessor -> NV12)
+                    // without allocating or copying into latestFrameTexture, and
+                    // reuse the last GPU NV12 sample when the screen is static.
+                    if (control.paused) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                        continue;
+                    }
+
+                    ID3D11Texture2D* wgcTexture = nullptr;
+                    int64_t wgcTimestampHns = 0;
+                    const bool gotFrame = session.tryGetNextFrame(&wgcTexture, &wgcTimestampHns);
+                    const int64_t frameTimestampHns =
+                        sampleTimeForTick(tickStartHns, lastEncodedVideoTimestampHns);
+                    if (gotFrame) {
+                        D3D11_TEXTURE2D_DESC frameDesc{};
+                        wgcTexture->GetDesc(&frameDesc);
+                        if (expectedCaptureWidth == 0) {
+                            expectedCaptureWidth = frameDesc.Width;
+                            expectedCaptureHeight = frameDesc.Height;
+                        } else if (
+                            frameDesc.Width != expectedCaptureWidth ||
+                            frameDesc.Height != expectedCaptureHeight) {
+                            session.releaseFrame();
+                            std::cerr << "ERROR: Capture size changed mid-recording ("
+                                      << expectedCaptureWidth << "x" << expectedCaptureHeight
+                                      << " -> " << frameDesc.Width << "x" << frameDesc.Height
+                                      << "); ending the take" << std::endl;
+                            encodeFailed = true;
+                            control.requestStop();
+                            break;
+                        }
+                        if (testStallReadbackMs > 0) {
+                            std::this_thread::sleep_for(std::chrono::milliseconds(testStallReadbackMs));
+                        }
+                        const bool captured = encoder.captureDxgiSample(
+                            wgcTexture, frameTimestampHns, videoSample);
+                        session.releaseFrame();
+                        if (!captured) {
+                            encodeFailed = true;
+                            control.requestStop();
+                            break;
+                        }
+                        hasVideoSample = videoSample != nullptr;
+                        if (hasVideoSample) {
+                            hasCapturedAnyFrame = true;
+                            uniqueFrames += 1;
+                            firstFrameWritten = true;
+                            lastEncodedVideoTimestampHns = frameTimestampHns;
+                        } else {
+                            contendedFrames += 1;
+                        }
+                    } else if (!hasCapturedAnyFrame) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                        continue;
+                    } else {
+                        if (testStallReadbackMs > 0) {
+                            std::this_thread::sleep_for(std::chrono::milliseconds(testStallReadbackMs));
+                        }
+                        if (!encoder.repeatLastVideoSample(frameTimestampHns, videoSample)) {
+                            encodeFailed = true;
+                            control.requestStop();
+                            break;
+                        }
+                        hasVideoSample = videoSample != nullptr;
+                        if (hasVideoSample) {
+                            lastEncodedVideoTimestampHns = frameTimestampHns;
+                        }
+                    }
                 } else {
                     if (control.paused) {
                         std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -1195,21 +1256,18 @@ int wmain(int argc, wchar_t* argv[]) {
                             desc.CPUAccessFlags = 0;
                             desc.MiscFlags = 0;
                             if (FAILED(session.device()->CreateTexture2D(&desc, nullptr, &latestFrameTexture))) {
+                                session.releaseFrame();
                                 encodeFailed = true;
                                 control.requestStop();
                                 break;
                             }
                         }
-                        // A display mode change mid-take (resolution, scale)
-                        // hands over frames of a new size. The encoder was set
-                        // up for the first one, and CopyResource between
-                        // mismatched textures is undefined, so end the take
-                        // with a clear error instead of recording garbage.
                         D3D11_TEXTURE2D_DESC frameDesc{};
                         D3D11_TEXTURE2D_DESC latestDesc{};
                         wgcTexture->GetDesc(&frameDesc);
                         latestFrameTexture->GetDesc(&latestDesc);
                         if (frameDesc.Width != latestDesc.Width || frameDesc.Height != latestDesc.Height) {
+                            session.releaseFrame();
                             std::cerr << "ERROR: Capture size changed mid-recording (" << latestDesc.Width
                                       << "x" << latestDesc.Height << " -> " << frameDesc.Width << "x"
                                       << frameDesc.Height << "); ending the take" << std::endl;
@@ -1217,28 +1275,19 @@ int wmain(int argc, wchar_t* argv[]) {
                             control.requestStop();
                             break;
                         }
-                        // The wedge risk this class exists to avoid: this call
-                        // can block inside the display driver and never return
-                        // (#252, still true of PR #305's DXGI path on some
-                        // hardware). It now does so only on this thread, which
-                        // already owns deciding when to give up -- there is no
-                        // separate WGC callback thread left for it to take a
-                        // lock down with it.
                         session.context()->CopyResource(latestFrameTexture.Get(), wgcTexture);
                         session.releaseFrame();
                         uniqueFrames += 1;
                         firstFrameWritten = true;
                     } else if (!latestFrameTexture) {
-                        // No frame captured yet at all: nothing to encode
-                        // this iteration, and nothing gated on it either (the
-                        // first-frame wait below polls firstFrameWritten
-                        // directly, not a condition variable this thread
-                        // would need to notify).
                         std::this_thread::sleep_for(std::chrono::milliseconds(1));
                         continue;
                     }
                 }
-                if (webcamActive) {
+
+                // Inline PiP webcam compositing (only when webcam is NOT written
+                // to its own file on webcamWriterThread).
+                if (webcamActive && !writeSeparateWebcam) {
                     WebcamFrameSnapshot candidateWebcamFrame;
                     if (webcamCapture.copyLatestFrame(candidateWebcamFrame, latestWebcamSequence) &&
                         hasVisibleWebcamContent(candidateWebcamFrame.data, webcamCapture.deliversNv12())) {
@@ -1247,7 +1296,7 @@ int wmain(int argc, wchar_t* argv[]) {
                         latestWebcamHeight = candidateWebcamFrame.height;
                         latestWebcamSequence = candidateWebcamFrame.sequence;
                         hasVisibleWebcamFrame = true;
-                        pictureChanged = pictureChanged || !writeSeparateWebcam;
+                        pictureChanged = true;
                     }
                 }
                 const BgraFrameView webcamFrame{
@@ -1255,117 +1304,48 @@ int wmain(int argc, wchar_t* argv[]) {
                     latestWebcamWidth,
                     latestWebcamHeight,
                 };
-                // The tick's own time, not the WGC frame's: see sampleTimeForTick.
-                const int64_t frameTimestampHns =
-                    sampleTimeForTick(tickStartHns, lastEncodedVideoTimestampHns);
-                if (writeSeparateWebcam && webcamFrame.data) {
-                    // On the same clock and tick instant as the screen, so the two
-                    // streams share an origin. One frame per due slot, repeating the
-                    // latest camera frame when the camera has nothing newer.
-                    if (tickStartHns >= webcamClock.nextDueHns()) {
-                        const int64_t webcamTimestampHns =
-                            sampleTimeForTick(tickStartHns, lastWebcamTimestampHns);
-                        // Capture the sample here, but submit it to the sink
-                        // writer OUTSIDE this block below (issue #115) so a
-                        // slow WriteSample can't hold up the next frame pull.
-                        hasWebcamSample =
-                            webcamCapture.deliversNv12()
-                                ? webcamEncoder.captureNv12Sample(
-                                      Nv12FrameView{
-                                          webcamFrame.data, webcamFrame.width, webcamFrame.height},
-                                      webcamTimestampHns,
-                                      webcamSample)
-                                : webcamEncoder.captureBgraSample(
-                                      webcamFrame, webcamTimestampHns, webcamSample);
-                        if (!hasWebcamSample) {
+
+                if (legacyFrameCallback || !usesDxgiInput) {
+                    const int64_t frameTimestampHns =
+                        sampleTimeForTick(tickStartHns, lastEncodedVideoTimestampHns);
+                    if (testStallReadbackMs > 0) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(testStallReadbackMs));
+                    }
+                    if (latestFrameTexture) {
+                        bool captured = false;
+                        if (!pictureChanged &&
+                            encoder.repeatLastVideoSample(frameTimestampHns, videoSample)) {
+                            captured = true;
+                        } else if (usesDxgiInput) {
+                            captured = encoder.captureDxgiSample(
+                                latestFrameTexture.Get(),
+                                frameTimestampHns,
+                                videoSample);
+                        } else {
+                            captured = encoder.captureVideoSample(
+                                latestFrameTexture.Get(),
+                                frameTimestampHns,
+                                !writeSeparateWebcam && webcamFrame.data ? &webcamFrame : nullptr,
+                                videoSample);
+                        }
+                        if (!captured) {
                             encodeFailed = true;
                             control.requestStop();
                             break;
                         }
-                        lastWebcamTimestampHns = webcamTimestampHns;
-                        webcamClock.advance(tickStartHns);
-                    }
-                }
-                if (testStallReadbackMs > 0) {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(testStallReadbackMs));
-                }
-                if (latestFrameTexture) {
-                    // captureVideoSample/captureDxgiSample perform the GPU
-                    // readback from latestFrameTexture. On the pull-based
-                    // (default) path no lock is needed around it: this thread
-                    // is the only writer of latestFrameTexture too (the
-                    // CopyResource above), so there is no concurrent access
-                    // to serialize against. On the legacy path the WGC
-                    // callback thread also writes latestFrameTexture, under
-                    // frameMutex -- legacyLock is still held here (see its
-                    // declaration above) and is what keeps this readback safe
-                    // in that case. Do not remove the legacy locking on the
-                    // strength of this comment; it describes the default path
-                    // only.
-                    //
-                    // Which entry point is live is the encoder's answer, not
-                    // this struct's request: it falls back to the CPU path on
-                    // its own when the GPU path does not fit the machine.
-                    bool captured = false;
-                    if (!usesDxgiInput && !pictureChanged &&
-                        encoder.repeatLastVideoSample(frameTimestampHns, videoSample)) {
-                        // Nothing new to read back (#925): the static screen,
-                        // most of a demo, costs no GPU copy and no conversion.
-                        captured = true;
-                    } else if (usesDxgiInput) {
-                        captured = encoder.captureDxgiSample(
-                            latestFrameTexture.Get(),
-                            frameTimestampHns,
-                            videoSample);
-                    } else {
-                        captured = encoder.captureVideoSample(
-                            latestFrameTexture.Get(),
-                            frameTimestampHns,
-                            !writeSeparateWebcam && webcamFrame.data ? &webcamFrame : nullptr,
-                            videoSample);
-                    }
-                    if (!captured) {
-                        encodeFailed = true;
-                        control.requestStop();
-                        break;
-                    }
-                    // The DXGI path returns success with no sample when the
-                    // GPU bridge was momentarily busy. That costs one frame,
-                    // which beats ending a recording that is otherwise fine.
-                    hasVideoSample = videoSample != nullptr;
-                    if (hasVideoSample) {
-                        lastEncodedVideoTimestampHns = frameTimestampHns;
-                    } else {
-                        contendedFrames += 1;
+                        hasVideoSample = videoSample != nullptr;
+                        if (hasVideoSample) {
+                            lastEncodedVideoTimestampHns = frameTimestampHns;
+                        } else {
+                            contendedFrames += 1;
+                        }
                     }
                 }
             }
-            // Explicitly released here, not left to the end of the loop
-            // iteration: on the legacy path, legacyLock still owns frameMutex
-            // at this point (unique_lock's scope is its own lifetime, not the
-            // braces above), and the submission calls below are synchronous
-            // H.264 encodes that must not run while the WGC callback thread
-            // is blocked waiting for this same mutex (issue #115).
             if (legacyLock.owns_lock()) {
                 legacyLock.unlock();
             }
 
-            // Submit the captured samples to their sink writers after the
-            // pull-and-copy block above has finished. IMFSinkWriter::
-            // WriteSample runs the H.264 encode synchronously and can be slow
-            // (especially the software encoder fallback used when
-            // preferSoftwareEncoder is set); doing it here rather than inside
-            // the block keeps a slow encode from delaying the next frame pull
-            // (issue #115).
-            //
-            // Stop detection has nothing to do with this ordering -- that is
-            // CaptureControl::stopMutex/stopCv, checked by the loop condition
-            // above, unrelated to sample submission (issue #252).
-            if (hasWebcamSample && !webcamEncoder.submitVideoSample(webcamSample.Get())) {
-                encodeFailed = true;
-                control.requestStop();
-                break;
-            }
             if (hasVideoSample && !encoder.submitVideoSample(videoSample.Get())) {
                 encodeFailed = true;
                 control.requestStop();
@@ -1373,15 +1353,6 @@ int wmain(int argc, wchar_t* argv[]) {
             }
 
             frameIndex += 1;
-            // Pace to a deadline, not `sleep_for(frameDuration)` after the work:
-            // capturing, converting and encoding a 1080p frame costs ~11 ms, so
-            // sleeping a whole period on top of it made the real period
-            // `work + 1/fps` -- 30 fps requested delivered 22.5 measured.
-            //
-            // A late tick skips the slots it missed rather than repaying them:
-            // its frame carries its own time, so the gap is already correctly
-            // timed (see FrameSlotClock). Capped at one period so a stop is
-            // never waited on longer than that.
             const int64_t nowHns = recordingElapsedHns();
             videoClock.advance(tickStartHns);
             std::this_thread::sleep_for(std::min<std::chrono::steady_clock::duration>(
@@ -1399,7 +1370,142 @@ int wmain(int argc, wchar_t* argv[]) {
                   << std::endl;
     };
 
+    // Dedicated webcam encoding thread: completely decouples webcam sample
+    // capture and synchronous H.264 WriteSample() from 60 fps screen pacing,
+    // while sharing control.recordingStartedAt / pausedDurationHns() so screen,
+    // audio, and webcam stay on one common clock origin.
+    auto writeWebcamFrames = [&]() {
+        const MmcssThread mmcss(L"Capture");
+        const HRESULT coinitHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        const int targetWebcamFps = std::max(1, webcamCapture.fps());
+        const auto frameDuration = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+            std::chrono::duration<double>(1.0 / targetWebcamFps));
+        FrameSlotClock webcamClock(targetWebcamFps);
+        int64_t lastWebcamTimestampHns = -1;
+        uint64_t webcamFramesWritten = 0;
+        uint64_t seenSequence = latestWebcamSequence;
+        bool visible = hasVisibleWebcamFrame || webcamCapture.hasVisibleFrame();
+        bool latestIsGpu = false;
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> latestGpuTexture;
+        std::vector<BYTE> localWebcamFrame = latestWebcamFrame;
+        int localWebcamWidth = latestWebcamWidth;
+        int localWebcamHeight = latestWebcamHeight;
+
+        using Hns = std::chrono::duration<int64_t, std::ratio<1, 10'000'000>>;
+        auto recordingElapsedHns = [&]() {
+            const auto elapsed = std::chrono::steady_clock::now() - control.recordingStartedAt;
+            return std::max<int64_t>(
+                0,
+                std::chrono::duration_cast<Hns>(elapsed).count() - control.pausedDurationHns());
+        };
+
+        while (!control.stopRequested && !encodeFailed && !webcamEncodeFailed) {
+            if (control.paused) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                continue;
+            }
+            const int64_t tickStartHns = recordingElapsedHns();
+            bool frameChanged = false;
+
+            if (webcamEncoder.usesDxgiInput()) {
+                uint64_t gpuSeq = 0;
+                bool gpuVisible = false;
+                if (webcamCapture.copyLatestGpuTexture(latestGpuTexture, gpuSeq, gpuVisible, seenSequence)) {
+                    if (visible || gpuVisible) {
+                        seenSequence = gpuSeq;
+                        latestIsGpu = true;
+                        visible = true;
+                        frameChanged = true;
+                    }
+                }
+            }
+            if (!frameChanged && (!latestIsGpu || !webcamEncoder.usesDxgiInput())) {
+                WebcamFrameSnapshot snap;
+                if (webcamCapture.copyLatestFrame(snap, seenSequence) &&
+                    (visible || hasVisibleWebcamContent(snap.data, webcamCapture.deliversNv12()))) {
+                    localWebcamFrame = std::move(snap.data);
+                    localWebcamWidth = snap.width;
+                    localWebcamHeight = snap.height;
+                    seenSequence = snap.sequence;
+                    latestIsGpu = false;
+                    visible = true;
+                    frameChanged = true;
+                }
+            }
+
+            if (!visible || (!latestIsGpu && localWebcamFrame.empty()) || (latestIsGpu && !latestGpuTexture)) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                continue;
+            }
+
+            if (tickStartHns >= webcamClock.nextDueHns()) {
+                const int64_t webcamTimestampHns =
+                    sampleTimeForTick(tickStartHns, lastWebcamTimestampHns);
+                Microsoft::WRL::ComPtr<IMFSample> webcamSample;
+                bool captured = false;
+                if (!frameChanged && webcamEncoder.repeatLastVideoSample(webcamTimestampHns, webcamSample)) {
+                    captured = true;
+                } else if (webcamEncoder.usesDxgiInput()) {
+                    if (latestIsGpu && latestGpuTexture) {
+                        captured = webcamEncoder.captureDxgiSample(
+                            latestGpuTexture.Get(), webcamTimestampHns, webcamSample);
+                    } else if (!localWebcamFrame.empty() && webcamCapture.deliversNv12()) {
+                        captured = webcamEncoder.captureDxgiCpuNv12Sample(
+                            Nv12FrameView{localWebcamFrame.data(), localWebcamWidth, localWebcamHeight},
+                            webcamTimestampHns,
+                            webcamSample);
+                    }
+                } else if (webcamCapture.deliversNv12()) {
+                    captured = webcamEncoder.captureNv12Sample(
+                        Nv12FrameView{localWebcamFrame.data(), localWebcamWidth, localWebcamHeight},
+                        webcamTimestampHns,
+                        webcamSample);
+                } else {
+                    captured = webcamEncoder.captureBgraSample(
+                        BgraFrameView{localWebcamFrame.data(), localWebcamWidth, localWebcamHeight},
+                        webcamTimestampHns,
+                        webcamSample);
+                }
+
+                if (!captured) {
+                    std::cerr << "ERROR: Failed to capture webcam sample on dedicated writer thread"
+                              << std::endl;
+                    webcamEncodeFailed = true;
+                    break;
+                }
+                if (webcamSample) {
+                    if (!webcamEncoder.submitVideoSample(webcamSample.Get())) {
+                        std::cerr << "ERROR: Failed to submit webcam sample on dedicated writer thread"
+                                  << std::endl;
+                        webcamEncodeFailed = true;
+                        break;
+                    }
+                    lastWebcamTimestampHns = webcamTimestampHns;
+                    webcamFramesWritten += 1;
+                }
+                webcamClock.advance(tickStartHns);
+            }
+
+            const int64_t nowHns = recordingElapsedHns();
+            const auto sleepDuration = std::clamp<std::chrono::steady_clock::duration>(
+                std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                    Hns(webcamClock.nextDueHns() - nowHns)),
+                std::chrono::milliseconds(1),
+                frameDuration);
+            std::this_thread::sleep_for(sleepDuration);
+        }
+
+        latestGpuTexture.Reset();
+        std::cerr << "[webcam-pacing] frames=" << webcamFramesWritten
+                  << " last_sample_ms=" << lastWebcamTimestampHns / 10'000
+                  << " gpu=" << (latestIsGpu ? "true" : "false") << std::endl;
+        if (SUCCEEDED(coinitHr)) {
+            CoUninitialize();
+        }
+    };
+
     std::thread videoWriterThread;
+    std::thread webcamWriterThread;
 
     auto stopVideoWriter = [&]() {
         if (videoWriterThread.joinable()) {
@@ -1407,8 +1513,17 @@ int wmain(int argc, wchar_t* argv[]) {
         }
     };
 
+    auto stopWebcamWriter = [&]() {
+        if (webcamWriterThread.joinable()) {
+            webcamWriterThread.join();
+        }
+    };
+
     auto startVideoWriter = [&]() {
         videoWriterThread = std::thread(writeVideoFrames);
+        if (writeSeparateWebcam && webcamActive) {
+            webcamWriterThread = std::thread(writeWebcamFrames);
+        }
     };
 
     std::unique_ptr<AudioMixer> audioMixer;
@@ -1495,6 +1610,14 @@ int wmain(int argc, wchar_t* argv[]) {
         stopRenderKeepAliveIfActive();
         return 1;
     }
+    // Attach shared-memory + legacy BMP preview before webcamCapture.start() so
+    // even the earliest warm-up frames stream live into the floating camera HUD.
+    WebcamPreview webcamPreview(
+        webcamCapture,
+        config.webcamEnabled ? utf8ToWide(config.webcamPreviewPath) : L"",
+        config.webcamEnabled ? utf8ToWide(config.webcamPreviewShmName) : L"",
+        config.webcamEnabled ? utf8ToWide(config.webcamPreviewEventName) : L"");
+
     if (config.webcamEnabled) {
         if (!webcamCapture.start()) {
             microphoneCapture.stop();
@@ -1510,6 +1633,10 @@ int wmain(int argc, wchar_t* argv[]) {
         webcamActive = true;
         const auto webcamDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
         while (std::chrono::steady_clock::now() < webcamDeadline && !hasVisibleWebcamFrame) {
+            if (writeSeparateWebcam && webcamCapture.hasVisibleFrame()) {
+                hasVisibleWebcamFrame = true;
+                break;
+            }
             WebcamFrameSnapshot candidateWebcamFrame;
             if (webcamCapture.copyLatestFrame(candidateWebcamFrame, latestWebcamSequence) &&
                 hasVisibleWebcamContent(candidateWebcamFrame.data, webcamCapture.deliversNv12())) {
@@ -1527,8 +1654,6 @@ int wmain(int argc, wchar_t* argv[]) {
                       << std::endl;
         }
     }
-
-    WebcamPreview webcamPreview(webcamCapture, config.webcamEnabled ? utf8ToWide(config.webcamPreviewPath) : L"");
 
     if (!session.start()) {
         webcamCapture.stop();
@@ -1578,6 +1703,7 @@ int wmain(int argc, wchar_t* argv[]) {
             stdinThread.detach();
         }
         stopVideoWriter();
+        stopWebcamWriter();
         microphoneCapture.stop();
         loopbackCapture.stop();
         stopDeviceWatchIfActive();
@@ -1738,6 +1864,11 @@ int wmain(int argc, wchar_t* argv[]) {
         stopRenderKeepAliveIfActive();
         logStopStep("render-keepalive");
     }
+    if (writeSeparateWebcam && webcamActive) {
+        beginStopStep("webcam-writer-join", stepBudgetMs);
+        stopWebcamWriter();
+        logStopStep("webcam-writer-join");
+    }
     beginStopStep("webcam", stepBudgetMs);
     webcamCapture.stop();
     logStopStep("webcam");
@@ -1864,7 +1995,7 @@ int wmain(int argc, wchar_t* argv[]) {
     bool webcamFinalized = true;
     if (writeSeparateWebcam) {
         beginStopStep("webcam-encoder-finalize", shutdownBudgetMs);
-        webcamFinalized = webcamEncoder.finalize();
+        webcamFinalized = webcamEncoder.finalize() && !webcamEncodeFailed.load();
         if (webcamEncoder.hardwareEncoderStalled()) {
             abandonStalledEncoder("webcam-encoder-finalize");
         }

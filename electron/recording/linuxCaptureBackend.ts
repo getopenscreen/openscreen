@@ -105,6 +105,21 @@ function displayForX11DisplayId(
 }
 
 /**
+ * Resolve `picked` against what is live when the take starts. The caller passes one
+ * snapshot of its selection: a pick committed while the screens are being listed must
+ * not retarget a take that already began. Screens are listed only for a screen pick,
+ * and the displays are read after that listing, so both describe the same moment.
+ */
+export async function resolveLiveX11CaptureSource(
+	picked: { id?: string; display_id?: string } | null,
+	listScreens: () => Promise<readonly LiveScreenSource[]>,
+	listDisplays: () => readonly Display[],
+): Promise<NativeLinuxCaptureSource> {
+	const liveScreens = picked?.id?.startsWith("screen:") ? await listScreens() : [];
+	return resolveX11CaptureSource(picked, listDisplays(), liveScreens);
+}
+
+/**
  * Resolve only the explicitly selected source; never substitute the whole desktop.
  * `liveScreens` is the screen list enumerated when the take starts: a screen selection
  * must still be listed with the same `display_id`, so a monitor that was unplugged or

@@ -5,6 +5,7 @@ import {
 	linuxCaptureBackend,
 	linuxPortalOwnsSources,
 	resetLinuxCaptureBackendProbe,
+	resolveLiveX11CaptureSource,
 	resolveX11CaptureSource,
 } from "./linuxCaptureBackend";
 
@@ -180,5 +181,64 @@ describe("X11 source resolution", () => {
 			kind: "window",
 			windowId: 12345,
 		});
+	});
+});
+
+describe("X11 source resolution at the start of a take", () => {
+	const displays = [
+		{ id: 7, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, scaleFactor: 1 },
+		{ id: 9, bounds: { x: 1920, y: 0, width: 1920, height: 1080 }, scaleFactor: 1 },
+	];
+	const liveScreens = [
+		{ id: "screen:411:0", display_id: "7" },
+		{ id: "screen:412:0", display_id: "9" },
+	];
+
+	it("keeps the pick it started with when another is selected while screens are listed", async () => {
+		let selected: { id: string; display_id?: string } = { id: "screen:412:0", display_id: "9" };
+		const picked = selected;
+		const resolved = resolveLiveX11CaptureSource(
+			picked,
+			async () => {
+				selected = { id: "window:12345:0" };
+				return liveScreens;
+			},
+			() => displays,
+		);
+		await expect(resolved).resolves.toMatchObject({ kind: "display", x: 1920, y: 0 });
+		expect(selected.id).toBe("window:12345:0");
+	});
+	it("lists screens only for a screen pick", async () => {
+		const listScreens = vi.fn(async () => liveScreens);
+		await expect(
+			resolveLiveX11CaptureSource({ id: "window:12345:0" }, listScreens, () => displays),
+		).resolves.toEqual({ kind: "window", windowId: 12345 });
+		expect(listScreens).not.toHaveBeenCalled();
+	});
+	it("reads the displays after the screens are listed", async () => {
+		const order: string[] = [];
+		await resolveLiveX11CaptureSource(
+			{ id: "screen:411:0", display_id: "7" },
+			async () => {
+				order.push("screens");
+				return liveScreens;
+			},
+			() => {
+				order.push("displays");
+				return displays;
+			},
+		);
+		expect(order).toEqual(["screens", "displays"]);
+	});
+	it("fails the take when listing the screens fails", async () => {
+		await expect(
+			resolveLiveX11CaptureSource(
+				{ id: "screen:411:0", display_id: "7" },
+				async () => {
+					throw new Error("Desktop source enumeration did not return within 30000ms.");
+				},
+				() => displays,
+			),
+		).rejects.toThrow("did not return");
 	});
 });

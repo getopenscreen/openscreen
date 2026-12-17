@@ -146,7 +146,7 @@ import {
 	linuxCaptureBackend,
 	linuxPortalOwnsSources,
 	resetLinuxCaptureBackendProbe,
-	resolveX11CaptureSource,
+	resolveLiveX11CaptureSource,
 } from "../recording/linuxCaptureBackend";
 import {
 	describeSalvagedTake,
@@ -2545,23 +2545,26 @@ export function registerIpcHandlers(
 	async function linuxX11Source(): Promise<{ source?: NativeLinuxCaptureSource }> {
 		const helperPath = findLinuxCaptureHelperPath();
 		if (!helperPath || (await linuxCaptureBackend(helperPath, process.env)) !== "x11") return {};
-		// A screen pick is re-checked against the screens listed now, so a monitor that
-		// changed since the pick fails the take instead of recording another one.
-		const liveScreens = selectedSource?.id?.startsWith("screen:")
-			? (
-					await withDeadline(
-						desktopCapturer.getSources({
-							types: ["screen"],
-							thumbnailSize: { width: 0, height: 0 },
-							fetchWindowIcons: false,
-						}),
-						GET_SOURCES_TIMEOUT_MS,
-						`Desktop source enumeration did not return within ${GET_SOURCES_TIMEOUT_MS}ms.`,
-					)
-				).map((live) => ({ id: live.id, display_id: live.display_id }))
-			: [];
+		// One snapshot of the pick for the whole resolution: the picker stays open while
+		// the screens are listed, and a later pick must not retarget this take.
+		const picked = selectedSource;
 		return {
-			source: resolveX11CaptureSource(selectedSource, screen.getAllDisplays(), liveScreens),
+			source: await resolveLiveX11CaptureSource(
+				picked,
+				async () =>
+					(
+						await withDeadline(
+							desktopCapturer.getSources({
+								types: ["screen"],
+								thumbnailSize: { width: 0, height: 0 },
+								fetchWindowIcons: false,
+							}),
+							GET_SOURCES_TIMEOUT_MS,
+							`Desktop source enumeration did not return within ${GET_SOURCES_TIMEOUT_MS}ms.`,
+						)
+					).map((live) => ({ id: live.id, display_id: live.display_id })),
+				() => screen.getAllDisplays(),
+			),
 		};
 	}
 
@@ -2917,6 +2920,9 @@ export function registerIpcHandlers(
 		"start-native-linux-recording",
 		async (_, request: NativeLinuxRecordingRequest) => {
 			let outputPath: string | null = null;
+			// Set once this attempt owns the shared session, so a failure can tell its own
+			// state from that of a start which overlapped it and is already recording.
+			let ownSession: LinuxNativeCaptureSession | null = null;
 			try {
 				if (process.platform !== "linux") {
 					return { success: false, error: "Native Linux capture requires Linux." };
@@ -2990,6 +2996,7 @@ export function registerIpcHandlers(
 				await session.waitUntilCapturing();
 
 				linuxNativeCaptureSession = session;
+				ownSession = session;
 				linuxNativeCaptureRecordingId = recordingId;
 				// A helper that dies mid-take drives the renderer's own stop, as on macOS:
 				// the HUD stops counting and the editor opens on what was recorded.
@@ -3015,10 +3022,14 @@ export function registerIpcHandlers(
 			} catch (error) {
 				console.error("Failed to start native Linux recording:", error);
 				resetLinuxCaptureBackendProbe();
-				cameraPreview.setCaptureAllowed(true);
-				linuxNativeCaptureSession = null;
-				linuxNativeCaptureRecordingId = null;
-				linuxNativeCaptureCursorMode = "editable-overlay";
+				// A start that overlapped this one may be recording by now; its session,
+				// id and camera gate are not this failure's to reset.
+				if (linuxNativeCaptureSession === ownSession) {
+					cameraPreview.setCaptureAllowed(true);
+					linuxNativeCaptureSession = null;
+					linuxNativeCaptureRecordingId = null;
+					linuxNativeCaptureCursorMode = "editable-overlay";
+				}
 				// The helper opens its mp4 on the first frame, before it reports capture
 				// started, so an encoder that failed there leaves it empty.
 				if (outputPath) {

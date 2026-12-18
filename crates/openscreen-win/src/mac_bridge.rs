@@ -170,12 +170,13 @@ fn preview_plan(doc: &openscreen_core::document::AxcutDocument) -> Value {
                         .find(|a| a.id == m.parent_source_asset_id)
                         .map(|a| (m, a))
                 });
-            let path = hold
-                .map(|(_, a)| a.original_path.as_str())
-                .or_else(|| asset.map(|a| a.original_path.as_str()));
+            let source = hold.map(|(_, a)| a).or(asset);
+            let path = source.map(|a| a.original_path.as_str());
             json!({"startSec":span.start_sec,"endSec":span.end_sec,
             "sourceSec":clip.source_start_sec,"path":path,
-            "rotation":clip.rotation,"heldFrame":hold.map(|(m,_)|m.split_source_sec),
+            "rotation":clip.rotation,"cropRegion":clip.crop_region,
+            "sourceVideo": source.and_then(|a| a.video.as_ref()),
+            "heldFrame":hold.map(|(m,_)|m.split_source_sec),
             "camera":camera.map(|c|c.path),"offset":camera.map_or(0.,|c|c.offset_ms as f64/1000.)})
         })
         .collect();
@@ -808,6 +809,33 @@ mod tests {
             });
         }
         doc
+    }
+
+    #[test]
+    fn mac_preview_projects_crop_and_turn_per_occurrence() {
+        let mut doc = fixture();
+        doc.assets[0].video = Some(AxcutAssetVideo {
+            width: 640,
+            height: 360,
+            codec: "h264".into(),
+            fps: 24.,
+        });
+        let crop = AxcutClipCropRegion {
+            x: 0.1,
+            y: 0.2,
+            width: 0.5,
+            height: 0.3,
+        };
+        doc.timeline.clips[1].crop_region = Some(crop);
+        doc.timeline.clips[1].rotation = Some(180);
+        let plan = preview_plan(&doc);
+        let clips = plan["clips"].as_array().unwrap();
+        assert_eq!(clips.len(), 2);
+        assert!(clips[0]["cropRegion"].is_null());
+        assert!(clips[0]["rotation"].is_null());
+        assert_eq!(clips[1]["cropRegion"], json!(crop));
+        assert_eq!(clips[1]["rotation"], 180);
+        assert_eq!(clips[1]["sourceVideo"]["width"], 640);
     }
 
     #[test]

@@ -115,6 +115,34 @@ public struct MetalSceneRenderParams: Equatable, Sendable {
     public var zoomScale: Float = 1.0
     public var focusCenter: SIMD2<Float> = SIMD2<Float>(0.5, 0.5)
     public var rotate180: Bool = false
+    public var screenCrop = SIMD4<Float>(0, 0, 1, 1) // x, y, width, height in the source
+
+    /// Opposite texture corners in display order. Zoom focus is relative
+    /// to the displayed crop. Turning a clip keeps the same source pixels.
+    public var screenUV: SIMD4<Float> {
+        func interval(_ origin: Float, _ length: Float, _ focus: Float) -> (Float, Float) {
+            let lo = max(0, origin)
+            let hi = min(1, origin + length)
+            guard hi > lo else { return rotate180 ? (1, 0) : (0, 1) }
+            let span = (hi - lo) / max(1, zoomScale)
+            let center = lo + (rotate180 ? 1 - focus : focus) * (hi - lo)
+            let start = max(lo, min(hi - span, center - span / 2))
+            return rotate180 ? (start + span, start) : (start, start + span)
+        }
+        let x = interval(screenCrop.x, screenCrop.z, focusCenter.x)
+        let y = interval(screenCrop.y, screenCrop.w, focusCenter.y)
+        return SIMD4(x.0, y.0, x.1, y.1)
+    }
+
+    /// Recorded cursor samples are normalized against the original frame.
+    public func screenPoint(_ sample: SIMD2<Float>) -> SIMD2<Float>? {
+        let uv = screenUV
+        let x = (sample.x - uv.x) / (uv.z - uv.x)
+        let y = (sample.y - uv.y) / (uv.w - uv.y)
+        guard (0...1).contains(x), (0...1).contains(y) else { return nil }
+        return SIMD2(x, y)
+    }
+
     public var webcamRectNorm: SIMD4<Float> = .zero // x, y, w, h relative to viewport; w=0 hidden
     public var webcamShape: UInt32 = 1 // 0=circle, 1=rounded, 2=square
     public var webcamMirror: Bool = true
@@ -146,16 +174,14 @@ public final class MetalZeroCopyPipelines {
         float4 bgColorBottom;
         float4 webcamNorm;
         float4 cursorState;
+        float4 screenUV;
         float2 canvasSize;
-        float2 focusCenter;
-        float zoomScale;
         float cornerRadiusPx;
         float shadowIntensity;
         float timeSec;
         uint bgMotionKind;
         uint webcamShape;
         uint webcamMirror;
-        uint rotate180;
     };
 
     struct AnnotationUniform {
@@ -216,12 +242,9 @@ public final class MetalZeroCopyPipelines {
         float2 c = corners[vid];
         float2 pos01 = u.viewportNorm.xy + c * u.viewportNorm.zw;
         float2 ndc = float2(pos01.x * 2.0 - 1.0, 1.0 - pos01.y * 2.0);
-        float invZoom = 1.0 / max(u.zoomScale, 1.0);
-        float2 oriented = u.rotate180 != 0u ? (1.0 - c) : c;
-        float2 zoomedUv = (oriented - 0.5) * invZoom + u.focusCenter;
         QuadOut out;
         out.position = float4(ndc, 0.0, 1.0);
-        out.uv = clamp(zoomedUv, float2(0.0), float2(1.0));
+        out.uv = mix(u.screenUV.xy, u.screenUV.zw, c);
         return out;
     }
 
@@ -615,16 +638,14 @@ public final class MetalZeroCopyHostView: NSView {
             var bgColorBottom: SIMD4<Float>
             var webcamNorm: SIMD4<Float>
             var cursorState: SIMD4<Float>
+            var screenUV: SIMD4<Float>
             var canvasSize: SIMD2<Float>
-            var focusCenter: SIMD2<Float>
-            var zoomScale: Float
             var cornerRadiusPx: Float
             var shadowIntensity: Float
             var timeSec: Float
             var bgMotionKind: UInt32
             var webcamShape: UInt32
             var webcamMirror: UInt32
-            var rotate180: UInt32
         }
 
         let vpNorm = SIMD4<Float>(vp.x / logicalW, vp.y / logicalH, vp.width / logicalW, vp.height / logicalH)
@@ -634,16 +655,14 @@ public final class MetalZeroCopyHostView: NSView {
             bgColorBottom: params.bgColorBottom,
             webcamNorm: params.webcamRectNorm,
             cursorState: SIMD4<Float>(params.cursorNorm.x, params.cursorNorm.y, params.cursorScale, params.cursorClickPulse),
+            screenUV: params.screenUV,
             canvasSize: SIMD2<Float>(canvasW, canvasH),
-            focusCenter: params.focusCenter,
-            zoomScale: max(1.0, params.zoomScale),
             cornerRadiusPx: params.cornerRadiusPx * scaleFactor,
             shadowIntensity: params.shadowIntensity,
             timeSec: Float(CACurrentMediaTime() - startTimestamp),
             bgMotionKind: params.bgMotionKind,
             webcamShape: params.webcamShape,
-            webcamMirror: params.webcamMirror ? 1 : 0,
-            rotate180: params.rotate180 ? 1 : 0
+            webcamMirror: params.webcamMirror ? 1 : 0
         )
 
         // 1. Background + Gradient + Motion + Drop Shadow pass

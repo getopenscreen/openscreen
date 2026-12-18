@@ -387,7 +387,7 @@ struct PreviewStageLayout {
     let border: CGFloat
     let camera: CGRect
 
-    init(size: CGSize, composition comp: EditorCompositionSettings) {
+    init(size: CGSize, composition comp: EditorCompositionSettings, clip: TimelinePreview.Clip? = nil) {
         let videoAspect: CGFloat = {
             switch comp.aspectRatio {
             case "16:10": return 16.0 / 10.0
@@ -404,9 +404,15 @@ struct PreviewStageLayout {
         let availH = max(1, size.height)
         let canvasW = min(availW, availH * canvasAspect)
         let canvasH = canvasW / canvasAspect
-        let videoW = canvasW / (1.0 + 2.0 * borderRatio)
-        let videoH = videoW / videoAspect
+        var videoW = canvasW / (1.0 + 2.0 * borderRatio)
+        var videoH = videoW / videoAspect
         let borderPx = (canvasW - videoW) * 0.5
+        // Fit the source or its crop inside the original slot without
+        // stretching it or changing the background and camera frames.
+        if let aspect = clip?.croppedAspect {
+            videoW = min(videoW, videoH * aspect)
+            videoH = videoW / aspect
+        }
         canvas = CGSize(width: canvasW, height: canvasH)
         screen = CGRect(x: (availW - videoW) * 0.5, y: (availH - videoH) * 0.5, width: videoW, height: videoH)
         border = borderPx
@@ -434,18 +440,63 @@ struct PreviewStageLayout {
                        width: Float(screen.width), height: Float(screen.height), scale: 1)
     }
 
+    var screenOrigin: CGPoint {
+        CGPoint(x: (canvas.width - screen.width) / 2, y: (canvas.height - screen.height) / 2)
+    }
+
     var normalizedCamera: SIMD4<Float> {
-        SIMD4(Float((camera.minX - border) / screen.width),
-              Float((camera.minY - border) / screen.height),
+        SIMD4(Float((camera.minX - screenOrigin.x) / screen.width),
+              Float((camera.minY - screenOrigin.y) / screen.height),
               Float(camera.width / screen.width), Float(camera.height / screen.height))
+    }
+}
+
+/// The same ordered texture coordinates drive SwiftUI stills and the
+/// Metal vertex shader. Negative scales reverse only the screen layer.
+struct PausedScreenTransform {
+    let scale: CGSize
+    let offset: CGSize
+
+    init(uv: SIMD4<Float>, size: CGSize) {
+        let w = CGFloat(uv.z - uv.x)
+        let h = CGFloat(uv.w - uv.y)
+        scale = CGSize(width: 1 / w, height: 1 / h)
+        offset = CGSize(width: size.width * CGFloat(1 - uv.x - uv.z) / (2 * w),
+                        height: size.height * CGFloat(1 - uv.y - uv.w) / (2 * h))
     }
 }
 
 /// Builds GPU `MetalSceneRenderParams` from `AppDocumentController` state without CPU readback.
 @MainActor
 public enum MetalSceneParamsBuilder {
-    public static func build(from controller: AppDocumentController, stageSize: CGSize = CGSize(width: 1280, height: 720)) -> MetalSceneRenderParams {
+    static func screen(from controller: AppDocumentController) -> MetalSceneRenderParams {
         var params = MetalSceneRenderParams()
+        let comp = controller.composition
+        let activeZoom = controller.activeZoom(at: controller.timelineSec)
+        params.zoomScale = Float(activeZoom?.effectiveScale ?? 1.0)
+        params.focusCenter = SIMD2<Float>(
+            Float(activeZoom?.focus.cx ?? 0.5),
+            Float(activeZoom?.focus.cy ?? 0.5)
+        )
+
+        params.rotate180 = controller.previewClip?.rotation == 180
+        if let crop = controller.previewClip?.cropRegion {
+            params.screenCrop = SIMD4(Float(crop.x), Float(crop.y), Float(crop.width), Float(crop.height))
+        }
+        if comp.editableCursorEnabled && controller.hasRecordedCursor {
+            let sample = controller.cursorSample(at: controller.timelineSec)
+            let point = SIMD2<Float>(Float(sample.x), Float(sample.y))
+            if let visible = params.screenPoint(point) {
+                params.cursorNorm = visible
+                params.cursorScale = Float(comp.cursorScale)
+                params.cursorClickPulse = sample.clickPulse
+            }
+        }
+        return params
+    }
+
+    public static func build(from controller: AppDocumentController, stageSize: CGSize = CGSize(width: 1280, height: 720)) -> MetalSceneRenderParams {
+        var params = screen(from: controller)
         let comp = controller.composition
 
         let (top, bottom) = backdropColors(comp: comp)
@@ -462,16 +513,8 @@ public enum MetalSceneParamsBuilder {
         params.cornerRadiusPx = Float(comp.cornerRadius)
         params.shadowIntensity = Float(comp.shadowIntensity)
 
-        let activeZoom = controller.activeZoom(at: controller.timelineSec)
-        params.zoomScale = Float(activeZoom?.effectiveScale ?? 1.0)
-        params.focusCenter = SIMD2<Float>(
-            Float(activeZoom?.focus.cx ?? 0.5),
-            Float(activeZoom?.focus.cy ?? 0.5)
-        )
-
-        params.rotate180 = controller.previewClip?.rotation == 180
         if controller.previewClip?.camera != nil && (comp.layoutPreset == .pictureInPicture || comp.layoutPreset == .cameraOnly) {
-            params.webcamRectNorm = PreviewStageLayout(size: stageSize, composition: comp).normalizedCamera
+            params.webcamRectNorm = PreviewStageLayout(size: stageSize, composition: comp, clip: controller.previewClip).normalizedCamera
         } else {
             params.webcamRectNorm = .zero
         }
@@ -483,15 +526,6 @@ public enum MetalSceneParamsBuilder {
             }
         }()
         params.webcamMirror = comp.webcamMirror
-
-        if comp.editableCursorEnabled && controller.hasRecordedCursor {
-            let sample = controller.cursorSample(at: controller.timelineSec)
-            params.cursorNorm = SIMD2<Float>(Float(sample.x), Float(sample.y))
-            params.cursorScale = Float(comp.cursorScale)
-            params.cursorClickPulse = sample.clickPulse
-        } else {
-            params.cursorNorm = SIMD2<Float>(-1, -1)
-        }
 
         params.annotations = controller.activeAnnotations(at: controller.timelineSec).map { ann in
             let kind: UInt32
@@ -589,7 +623,7 @@ public struct MetalZeroCopyCanvasRepresentable: NSViewRepresentable {
         let host = MetalZeroCopyHostView(frame: .zero)
         previewPlayer.perfTelemetry = controller.perfTelemetry
         host.stageViewport = { size in
-            PreviewStageLayout(size: size, composition: controller.composition).viewport
+            PreviewStageLayout(size: size, composition: controller.composition, clip: controller.previewClip).viewport
         }
         host.onViewportChanged = { rect in
             DispatchQueue.main.async {
@@ -739,14 +773,13 @@ public struct MetalPreviewContainerView: View {
     /// bottom-right webcam PiP circle, editable arrow cursor, and selection zoom rectangle (`17_selection_zoom`).
     private func composedStaticStageView(in size: CGSize) -> some View {
         let comp = controller.composition
-        let layout = PreviewStageLayout(size: size, composition: comp)
+        let layout = PreviewStageLayout(size: size, composition: comp, clip: controller.previewClip)
         let canvasW = layout.canvas.width
         let canvasH = layout.canvas.height
         let videoW = layout.screen.width
         let videoH = layout.screen.height
-        let borderPx = layout.border
-        let activeZoom = controller.activeZoom(at: controller.timelineSec)
-        let zoomScale = CGFloat(activeZoom?.effectiveScale ?? 1.0)
+        let screen = MetalSceneParamsBuilder.screen(from: controller)
+        let transform = PausedScreenTransform(uv: screen.screenUV, size: layout.screen.size)
         let radius = CGFloat(max(0, min(28, comp.cornerRadius)))
         let isZoomSelected: Bool = {
             if case .zoom = controller.selection { return true }
@@ -786,9 +819,10 @@ public struct MetalPreviewContainerView: View {
                     if let frameImg = previewPlayer.pausedImage(path: controller.previewClip?.path) {
                         Image(nsImage: frameImg)
                             .resizable()
-                            .scaledToFill()
-                            .scaleEffect(zoomScale)
+                            .aspectRatio(controller.previewClip?.cropRegion == nil ? nil : videoW / videoH, contentMode: .fill)
                             .frame(width: videoW, height: videoH)
+                            .scaleEffect(transform.scale)
+                            .offset(transform.offset)
                             .clipShape(RoundedRectangle(cornerRadius: radius))
                             .shadow(
                                 color: Color.black.opacity(min(0.65, max(0.0, comp.shadowIntensity * 0.85))),
@@ -802,8 +836,8 @@ public struct MetalPreviewContainerView: View {
                     }
 
                     // 3. Editable macOS arrow cursor at current cursor sample
-                    if comp.editableCursorEnabled && controller.hasRecordedCursor {
-                        let sample = controller.cursorSample(at: controller.timelineSec)
+                    if screen.cursorNorm.x >= 0 {
+                        let sample = screen.cursorNorm
                         StageCursorArrowShape()
                             .fill(Color.black)
                             .overlay(StageCursorArrowShape().stroke(Color.white, lineWidth: 1.25))
@@ -843,7 +877,7 @@ public struct MetalPreviewContainerView: View {
                             )
                     }
                 }
-                .offset(x: borderPx, y: borderPx)
+                .offset(x: layout.screenOrigin.x, y: layout.screenOrigin.y)
 
                 // 5. Webcam PiP overlay (`webcam.mp4` circular/rounded frame at bottom-right)
                 if comp.layoutPreset == .pictureInPicture || comp.layoutPreset == .cameraOnly,

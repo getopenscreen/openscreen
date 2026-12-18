@@ -601,6 +601,31 @@ public struct ManageRecordingsModalView: View {
     }
 }
 
+extension AxcutClipCropRegionModel {
+    static let fullFrame = Self(x: 0, y: 0, width: 1, height: 1)
+
+    /// A half-turn is its own inverse. The project always stores the source box.
+    func oriented(_ turned: Bool) -> Self {
+        guard turned else { return self }
+        return Self(x: max(0, 1 - width - x), y: max(0, 1 - height - y), width: width, height: height)
+    }
+
+    func moved(by delta: CGSize, in size: CGSize) -> Self {
+        let nx = x + Double(delta.width / max(1, size.width))
+        let ny = y + Double(delta.height / max(1, size.height))
+        return Self(x: max(0, min(1 - width, nx)), y: max(0, min(1 - height, ny)),
+                    width: width, height: height)
+    }
+
+    func fitted(to ratio: Double, source: CGSize) -> Self {
+        let aspect = ratio * Double(source.height / max(1, source.width))
+        let w = min(1, aspect)
+        let h = min(1, 1 / aspect)
+        return Self(x: max(0, min(1 - w, x + (width - w) / 2)),
+                    y: max(0, min(1 - h, y + (height - h) / 2)), width: w, height: h)
+    }
+}
+
 // MARK: - Edit Clip Crop / Trim / Rotate Modal (`18_edit_clip_open.png`)
 
 public struct EditClipModalView: View {
@@ -614,11 +639,8 @@ public struct EditClipModalView: View {
     @State private var sourceStartSec: Double = 0
     @State private var sourceEndSec: Double = 6
     @State private var maxDurationSec: Double = 12
-    @State private var cropX: Double = 0
-    @State private var cropY: Double = 0
-    @State private var cropW: Double = 1
-    @State private var cropH: Double = 1
-    @State private var selectedRatio: String = "16:9"
+    @State private var crop = AxcutClipCropRegionModel.fullFrame
+    @GestureState private var cropDrag: CGSize = .zero
     @State private var rotated180: Bool = false
     @State private var previewImage: NSImage?
 
@@ -638,16 +660,47 @@ public struct EditClipModalView: View {
         self.onClose = onClose
     }
 
-    private var assetFilename: String {
-        if let clip = controller.document.timeline.clips.first(where: { $0.id == clipId }),
-           let asset = controller.document.assets.first(where: { $0.id == clip.assetId }) {
-            return asset.label
+    private var clip: AxcutClipModel? {
+        controller.document.timeline.clips.first { $0.id == clipId }
+    }
+
+    private var asset: AxcutAssetModel? {
+        controller.document.assets.first { $0.id == clip?.assetId }
+    }
+
+    private var sourceSize: CGSize {
+        if let video = asset?.video, video.width > 0, video.height > 0 {
+            return CGSize(width: Int(video.width), height: Int(video.height))
         }
-        return "screen.mp4"
+        return previewImage?.size ?? CGSize(width: 1920, height: 1080)
     }
 
     private var isDirty: Bool {
-        cropX > 0.001 || cropY > 0.001 || cropW < 0.999 || cropH < 0.999 || sourceStartSec > 0.01 || rotated180
+        guard let clip else { return false }
+        let original = clip.cropRegion ?? .fullFrame
+        return abs(original.x - crop.x) > 1e-9 || abs(original.y - crop.y) > 1e-9 ||
+            abs(original.width - crop.width) > 1e-9 || abs(original.height - crop.height) > 1e-9 ||
+            abs(clip.sourceStartSec - sourceStartSec) > 1e-9 ||
+            abs((clip.sourceEndSec ?? clip.timelineEndSec) - sourceEndSec) > 1e-9 ||
+            rotated180 != (clip.rotation == 180)
+    }
+
+    private func reset() {
+        guard let clip else { return }
+        sourceStartSec = clip.sourceStartSec
+        sourceEndSec = clip.sourceEndSec ?? clip.timelineEndSec
+        crop = clip.cropRegion ?? .fullFrame
+        rotated180 = (clip.rotation == 180)
+    }
+
+    private func ratioValue(_ label: String) -> Double? {
+        let parts = label.split(separator: ":").compactMap { Double($0) }
+        return parts.count == 2 ? parts[0] / parts[1] : nil
+    }
+
+    private var selectedRatio: String {
+        let value = crop.width * sourceSize.width / (crop.height * sourceSize.height)
+        return ratios.first { abs((ratioValue($0) ?? 0) - value) < 0.001 } ?? "Free"
     }
 
     public var body: some View {
@@ -659,7 +712,7 @@ public struct EditClipModalView: View {
                     Text("Edit clip")
                         .font(.system(size: 20, weight: .semibold))
                         .foregroundStyle(p.fgEmphasis)
-                    Text(assetFilename)
+                    Text(asset?.label ?? "screen.mp4")
                         .font(.system(size: 13))
                         .foregroundStyle(p.muted)
                 }
@@ -672,22 +725,22 @@ public struct EditClipModalView: View {
                 .buttonStyle(.plain)
             }
 
-            // 16:9 Interactive Video Crop Preview (`640x360` with white 4-corner + 4-edge handles)
             GeometryReader { geo in
-                let w = geo.size.width
-                let h = geo.size.height
-                let rx = cropX * w
-                let ry = cropY * h
-                let rw = max(32, cropW * w)
-                let rh = max(24, cropH * h)
+                let size = AVMakeRect(aspectRatio: sourceSize, insideRect: CGRect(origin: .zero, size: geo.size)).size
+                let w = size.width
+                let h = size.height
+                let displayed = crop.oriented(rotated180).moved(by: cropDrag, in: size)
+                let rx = displayed.x * w
+                let ry = displayed.y * h
+                let rw = displayed.width * w
+                let rh = displayed.height * h
 
                 ZStack(alignment: .topLeading) {
                     if let previewImage {
                         Image(nsImage: previewImage)
                             .resizable()
-                            .scaledToFill()
                             .frame(width: w, height: h)
-                            .clipped()
+                            .rotationEffect(.degrees(rotated180 ? 180 : 0))
                     } else {
                         Color.black.frame(width: w, height: h)
                     }
@@ -714,16 +767,18 @@ public struct EditClipModalView: View {
                     .offset(x: rx, y: ry)
                     .contentShape(Rectangle())
                     .gesture(
-                        DragGesture()
-                            .onChanged { val in
-                                let nx = max(0, min(1.0 - cropW, Double(val.location.x / max(1, w)) - cropW * 0.5))
-                                let ny = max(0, min(1.0 - cropH, Double(val.location.y / max(1, h)) - cropH * 0.5))
-                                cropX = nx
-                                cropY = ny
+                        DragGesture(coordinateSpace: .global)
+                            .updating($cropDrag) { value, state, _ in state = value.translation }
+                            .onEnded { value in
+                                crop = crop.oriented(rotated180)
+                                    .moved(by: value.translation, in: size)
+                                    .oriented(rotated180)
                             }
                     )
                 }
+                .frame(width: w, height: h)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
+                .position(x: geo.size.width / 2, y: geo.size.height / 2)
             }
             .frame(height: 360)
 
@@ -786,7 +841,11 @@ public struct EditClipModalView: View {
                 ForEach(ratios, id: \.self) { r in
                     let active = selectedRatio == r
                     Button(r) {
-                        selectedRatio = r
+                        if let ratio = ratioValue(r) {
+                            crop = crop.fitted(to: ratio, source: sourceSize)
+                        } else {
+                            crop = .fullFrame
+                        }
                     }
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(active ? p.fgEmphasis : p.fg2)
@@ -813,21 +872,17 @@ public struct EditClipModalView: View {
                 }
             }
 
-            // Pixel numeric inputs row (`X (px) Y (px) Width (px) Height (px)`)
+            let displayed = crop.oriented(rotated180)
             HStack(spacing: 12) {
-                pxField("X (px)", value: Int((cropX * 1920).rounded()), palette: p)
-                pxField("Y (px)", value: Int((cropY * 1080).rounded()), palette: p)
-                pxField("Width (px)", value: Int((cropW * 1920).rounded()), palette: p)
-                pxField("Height (px)", value: Int((cropH * 1080).rounded()), palette: p)
+                pxField("X (px)", value: Int((displayed.x * sourceSize.width).rounded()), palette: p)
+                pxField("Y (px)", value: Int((displayed.y * sourceSize.height).rounded()), palette: p)
+                pxField("Width (px)", value: Int((displayed.width * sourceSize.width).rounded()), palette: p)
+                pxField("Height (px)", value: Int((displayed.height * sourceSize.height).rounded()), palette: p)
             }
 
-            // Footer: Reset left, Cancel + Apply right
             HStack(spacing: 10) {
-                Button("Reset") {
-                    cropX = 0; cropY = 0; cropW = 1; cropH = 1
-                    sourceStartSec = 0; sourceEndSec = min(6, maxDurationSec)
-                    rotated180 = false
-                }
+                Button("Reset", action: reset)
+                .disabled(!isDirty)
                 .buttonStyle(.plain)
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(p.muted)
@@ -846,13 +901,11 @@ public struct EditClipModalView: View {
                     .background(p.surface2, in: RoundedRectangle(cornerRadius: 9))
 
                 Button {
-                    let isFull = cropX < 0.005 && cropY < 0.005 && cropW > 0.995 && cropH > 0.995
-                    let crop = isFull ? nil : AxcutClipCropRegionModel(x: cropX, y: cropY, width: cropW, height: cropH)
                     controller.updateClipEdit(
                         clipId: clipId,
                         sourceStartSec: sourceStartSec,
                         sourceEndSec: sourceEndSec,
-                        cropRegion: crop,
+                        cropRegion: crop == .fullFrame ? nil : crop,
                         rotation: rotated180 ? 180 : nil
                     )
                     closeEditorModal(onClose, fallback: dismiss)
@@ -869,6 +922,7 @@ public struct EditClipModalView: View {
                     .overlay(RoundedRectangle(cornerRadius: 9).stroke(isDirty ? Color.clear : p.border, lineWidth: 1))
                 }
                 .buttonStyle(.plain)
+                .disabled(!isDirty)
             }
         }
         .padding(.horizontal, 24)
@@ -877,22 +931,14 @@ public struct EditClipModalView: View {
         .frame(width: 706, height: 774)
         .background(p.surface)
         .onAppear {
-            if let clip = controller.document.timeline.clips.first(where: { $0.id == clipId }) {
-                let asset = controller.document.assets.first(where: { $0.id == clip.assetId })
+            if let clip {
                 maxDurationSec = max(1.0, asset?.durationSec ?? clip.timelineEndSec)
-                sourceStartSec = clip.sourceStartSec
-                sourceEndSec = clip.sourceEndSec ?? clip.timelineEndSec
-                if let c = clip.cropRegion {
-                    cropX = c.x; cropY = c.y; cropW = c.width; cropH = c.height
-                }
-                rotated180 = (clip.rotation == 180)
+                reset()
                 if initialDraggedDemo {
                     sourceStartSec = 1.0
                     sourceEndSec = 6.0
-                    cropX = 267.0 / 1920.0
-                    cropY = 150.0 / 1080.0
-                    cropW = 1653.0 / 1920.0
-                    cropH = 930.0 / 1080.0
+                    crop = AxcutClipCropRegionModel(x: 267.0 / 1920.0, y: 150.0 / 1080.0,
+                                                     width: 1653.0 / 1920.0, height: 930.0 / 1080.0)
                 }
                 if let videoPath = asset?.originalPath, FileManager.default.fileExists(atPath: videoPath) {
                     let avAsset = AVURLAsset(url: URL(fileURLWithPath: videoPath))

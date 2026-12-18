@@ -47,6 +47,15 @@ struct TimelinePreview: Decodable {
         let offset: Double
         let heldFrame: Double?
         let rotation: Int?
+        let cropRegion: AxcutClipCropRegionModel?
+        let sourceVideo: AxcutAssetVideoModel?
+
+        var croppedAspect: CGFloat? {
+            guard let sourceVideo, sourceVideo.width > 0, sourceVideo.height > 0 else { return nil }
+            let source = CGFloat(sourceVideo.width) / CGFloat(sourceVideo.height)
+            guard let cropRegion, cropRegion.width > 0.0001, cropRegion.height > 0.0001 else { return source }
+            return source * CGFloat(cropRegion.width / cropRegion.height)
+        }
 
         func sourceTime(_ rawSec: Double) -> Double {
             sourceSec + min(max(0, rawSec - startSec), max(0, endSec - startSec - 0.01))

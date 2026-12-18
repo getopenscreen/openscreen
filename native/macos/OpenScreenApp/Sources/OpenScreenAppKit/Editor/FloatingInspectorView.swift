@@ -343,7 +343,7 @@ public struct FloatingInspectorView: View {
             case .audioTrack: return ("music", "Audio Track")
             case .clip: return ("film", "Clip")
             case .trim: return ("scissors", "Trim")
-            case .speed: return ("clock", "Speed")
+            case .speed: return ("clock", i18n.currentLocale.hasPrefix("fr") ? "Vitesse" : "Speed")
             default: return ("sliders-horizontal", "Selection")
             }
         }()
@@ -998,6 +998,17 @@ public struct FloatingInspectorView: View {
                 }
             }
 
+        case let .speed(index):
+            if controller.document.timeline.speedRanges.indices.contains(index) {
+                SpeedInspector(
+                    speed: controller.document.timeline.speedRanges[index].playbackSpeed,
+                    french: i18n.currentLocale.hasPrefix("fr")
+                ) { speed in
+                    controller.setSpeed(at: index, speed: speed)
+                }
+                .id(index)
+            }
+
         case let .audioTrack(id):
             if let idx = controller.document.audioTracks.firstIndex(where: { $0.id == id }) {
                 let track = controller.document.audioTracks[idx]
@@ -1078,6 +1089,55 @@ public struct FloatingInspectorView: View {
                 }
             }
             V4SliderView(value: value, range: range, palette: p)
+        }
+    }
+}
+
+private struct SpeedInspector: View {
+    let speed: Double
+    let french: Bool
+    let onCommit: (Double) -> Void
+    @State private var draft = ""
+    @FocusState private var editing: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(french ? "Vitesse de lecture" : "Playback speed")
+                .font(.subheadline.weight(.semibold))
+            HStack(spacing: 4) {
+                ForEach([0.5, 1, 1.5, 2, 4], id: \.self) { value in
+                    Button {
+                        draft = ""
+                        editing = false
+                        onCommit(value)
+                    } label: {
+                        Text(AxcutRangeModel.speedLabel(value))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(speed == value ? Color.accentColor : Color.secondary)
+                    .controlSize(.small)
+                }
+            }
+            HStack {
+                Text(french ? "Personnalisée" : "Custom speed")
+                Spacer()
+                TextField(AxcutRangeModel.speedLabel(speed), text: $draft)
+                    .multilineTextAlignment(.trailing)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 86)
+                    .focused($editing)
+                    .onSubmit { editing = false }
+                    .onChange(of: editing) { focused in
+                        guard !focused else { return }
+                        if let value = AxcutRangeModel.parseCustomSpeed(draft) { onCommit(value) }
+                        draft = ""
+                    }
+            }
+            Text(french ? "De 0,25× à 8×" : "From 0.25× to 8×")
+                .font(.caption)
+                .foregroundStyle(!draft.isEmpty && AxcutRangeModel.parseCustomSpeed(draft) == nil
+                    ? Color.orange : Color.secondary)
         }
     }
 }

@@ -2,6 +2,34 @@ import Foundation
 import OpenScreenCoreBridge
 import SwiftUI
 
+extension AxcutRangeModel {
+    // Match the native renderer's accepted range in audio_live::parse_speed_multiplier.
+    static let playbackSpeedRange = 0.25...8.0
+
+    static func parseCustomSpeed(_ input: String) -> Double? {
+        let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "xX×"))
+            .trimmingCharacters(in: .whitespaces)
+            .replacingOccurrences(of: ",", with: ".")
+        guard let speed = Double(value), playbackSpeedRange.contains(speed) else { return nil }
+        return speed
+    }
+
+    var playbackSpeed: Double {
+        for token in reason.split(whereSeparator: { $0.isWhitespace }) {
+            let digits = token.trimmingCharacters(in: CharacterSet(charactersIn: "0123456789.").inverted)
+            if let speed = Double(digits), speed.isFinite, speed > 0 {
+                return min(Self.playbackSpeedRange.upperBound, max(Self.playbackSpeedRange.lowerBound, speed))
+            }
+        }
+        return 1.5
+    }
+
+    static func speedLabel(_ value: Double) -> String {
+        String(format: "%.12g", value) + "×"
+    }
+}
+
 struct TimelinePreview: Decodable {
     struct Clip: Decodable {
         let startSec: Double
@@ -1336,12 +1364,22 @@ public final class AppDocumentController: ObservableObject {
     }
 
     public func addSpeedRange(at startSec: Double? = nil, durationSec: Double = 2.0, speed: Double = 1.5) {
+        guard AxcutRangeModel.playbackSpeedRange.contains(speed) else { return }
         let s = max(0, startSec ?? timelineSec)
         let e = s + max(0.5, durationSec)
         mutate { doc in
-            doc.timeline.speedRanges.append(AxcutRangeModel(startSec: s, endSec: e, reason: String(format: "%.2gx", speed)))
+            doc.timeline.speedRanges.append(AxcutRangeModel(
+                startSec: s, endSec: e, reason: AxcutRangeModel.speedLabel(speed)
+            ))
         }
         selection = .speed(index: max(0, document.timeline.speedRanges.count - 1))
+    }
+
+    func setSpeed(at index: Int, speed: Double) {
+        guard document.timeline.speedRanges.indices.contains(index),
+              AxcutRangeModel.playbackSpeedRange.contains(speed),
+              document.timeline.speedRanges[index].playbackSpeed != speed else { return }
+        mutate { $0.timeline.speedRanges[index].reason = AxcutRangeModel.speedLabel(speed) }
     }
 
     public func updateClipEdit(

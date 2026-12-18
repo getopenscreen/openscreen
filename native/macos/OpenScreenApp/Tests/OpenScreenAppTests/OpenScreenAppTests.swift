@@ -94,6 +94,29 @@ final class OpenScreenAppTests: XCTestCase {
     }
 
     @MainActor
+    func testSpeedInspectorAffectsOnlyTheSelectedRangeAndProgrammeTime() throws {
+        let controller = AppDocumentController(document: AppDocumentController.makeSampleDemoDocument())
+        controller.addSpeedRange(at: 0, durationSec: 2, speed: 1.75)
+        controller.addSpeedRange(at: 4, durationSec: 4, speed: 2)
+        XCTAssertEqual(controller.document.timeline.speedRanges.first?.playbackSpeed, 1.75)
+        let initial = controller.programmeTime(10)
+        XCTAssertEqual(initial, 4 + 2 / 1.75 + 4 / 2.0, accuracy: 0.001)
+        XCTAssertNil(AxcutRangeModel.parseCustomSpeed("0.24"))
+        XCTAssertNil(AxcutRangeModel.parseCustomSpeed("NaN"))
+        XCTAssertNil(AxcutRangeModel.parseCustomSpeed("9"))
+        XCTAssertEqual(AxcutRangeModel.parseCustomSpeed("1,75×"), 1.75)
+        controller.setSpeed(at: 1, speed: try XCTUnwrap(AxcutRangeModel.parseCustomSpeed("0,5x")))
+        XCTAssertEqual(controller.programmeTime(10), initial + 6, accuracy: 0.001)
+        XCTAssertEqual(controller.document.timeline.speedRanges.first?.playbackSpeed, 1.75)
+        controller.setSpeed(at: 1, speed: 9)
+        controller.setSpeed(at: 2, speed: 1)
+        controller.undo()
+        XCTAssertEqual(controller.programmeTime(10), initial, accuracy: 0.001)
+        controller.redo()
+        XCTAssertEqual(controller.programmeTime(10), initial + 6, accuracy: 0.001)
+    }
+
+    @MainActor
     func testModeTabsFitEveryLocalizedLabelAndMediaSearchFiltersByName() {
         let font = NSFont.systemFont(ofSize: 13, weight: .semibold)
         for locale in LocalizationManager.supportedLocales {

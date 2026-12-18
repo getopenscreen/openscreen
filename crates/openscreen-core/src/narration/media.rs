@@ -197,17 +197,46 @@ pub fn restore_erased_audio(doc: &mut AxcutDocument, clip: &AxcutClip, erased: E
         let (Some(from), Some(to)) = (t.source_start_sec, t.source_end_sec) else {
             continue;
         };
-        let start = a.max(from);
-        let end = b.min(to);
+        let mut start = a.max(from);
+        let mut end = b.min(to);
         if end <= start + EPS || !is_narration(&t) || !doc.assets.iter().any(|x| x.id == t.asset_id)
         {
             continue;
         }
+        // Rejoin adjacent slices of this saved take. Leaving a separate WAV
+        // seek per restored word introduces an audible discontinuity when
+        // the word boundary falls between two integer milliseconds.
+        let offset_at = |at: f64| t.offset_ms.saturating_add(((at - from) * 1000.).round() as u64);
+        doc.audio_tracks.retain(|part| {
+            let (Some(x), Some(y)) = (part.source_start_sec, part.source_end_sec) else {
+                return true;
+            };
+            let adjacent = (y - start).abs() <= EPS || (x - end).abs() <= EPS;
+            if !adjacent || x < from - EPS || y > to + EPS || !on_clip(part, &clip.id) {
+                return true;
+            }
+            // Compare all playback settings, including edits made after the
+            // erase. A fade is tied to a fragment's own edge.
+            let expected = AxcutAudioTrack {
+                id: part.id.clone(),
+                clip_id: part.clip_id.clone(),
+                start_ms: part.start_ms,
+                end_ms: part.end_ms,
+                source_start_sec: Some(x),
+                source_end_sec: Some(y),
+                offset_ms: offset_at(x),
+                ..t.clone()
+            };
+            if part != &expected || part.fade_in_ms != 0 || part.fade_out_ms != 0 {
+                return true;
+            }
+            start = start.min(x);
+            end = end.max(y);
+            false
+        });
         t.id = next_unique_id("voice");
         t.clip_id = Some(clip.id.clone());
-        t.offset_ms = t
-            .offset_ms
-            .saturating_add(((start - from) * 1000.).round() as u64);
+        t.offset_ms = offset_at(start);
         t.source_start_sec = Some(start);
         t.source_end_sec = Some(end);
         t.start_ms = (base + start) * 1000.;

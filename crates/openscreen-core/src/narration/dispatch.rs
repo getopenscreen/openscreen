@@ -181,3 +181,111 @@ pub fn edit(doc: &mut AxcutDocument, command: NarrationEdit) -> Result<Value> {
     *doc = candidate;
     Ok(result)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restoring_words_rejoins_the_take_at_its_original_sample_offset() -> Result<()> {
+        let mut initial = migrate_v2_project_to_axcut_document(
+            r#"{"version":2,"videoPath":"screen.mp4"}"#,
+            "test",
+            "Take",
+            "2026-01-01T00:00:00Z",
+        )?;
+        let clip_id = initial.timeline.clips[0].id.clone();
+        initial.timeline.clips[0].timeline_end_sec = 10.;
+        initial.timeline.clips[0].source_end_sec = Some(10.);
+        initial.assets[0].duration_sec = Some(10.);
+        edit(
+            &mut initial,
+            NarrationEdit::Take {
+                at_sec: 1.75,
+                mode: NarrationMode::Overtype,
+                duration_sec: 3.329251700680272,
+                text: "1, 2, 3.".into(),
+                voice_path: Some("voice.wav".into()),
+            },
+        )?;
+        edit(
+            &mut initial,
+            NarrationEdit::Duplicate {
+                clip_id: clip_id.clone(),
+            },
+        )?;
+        let take = &initial.audio_tracks[0];
+        let copy = &initial.audio_tracks[1];
+        let sheet = Sheet::new(&initial);
+        let words: Vec<_> = sheet
+            .pieces
+            .iter()
+            .filter(|p| p.clip == 0 && !p.gap())
+            .collect();
+        assert_eq!(words.len(), 3);
+        for (start, end, reverse) in [(0, 2, false), (0, 2, true), (1, 1, false)] {
+            let mut doc = initial.clone();
+            let target = NarrationTarget {
+                start: words[start].range.start,
+                end: words[end].range.end,
+            };
+            edit(&mut doc, NarrationEdit::Erase { target })?;
+            for _ in 0..3 {
+                let current = Sheet::new(&doc);
+                let mut gaps = current
+                    .pieces
+                    .iter()
+                    .filter(|p| p.clip == 0 && p.erased.is_some());
+                let gap = if reverse { gaps.next_back() } else { gaps.next() };
+                let Some(gap) = gap else { break };
+                let source_sec = (gap.time.start + gap.time.end) / 2.;
+                edit(
+                    &mut doc,
+                    NarrationEdit::Restore {
+                        clip_id: clip_id.clone(),
+                        source_sec,
+                        layer: NarrationLayer::Voice,
+                    },
+                )?;
+            }
+            assert_eq!(Sheet::new(&doc).text, sheet.text);
+            assert!(doc.audio_tracks.contains(copy));
+            assert_eq!(doc.audio_tracks.len(), 2);
+            let restored = doc
+                .audio_tracks
+                .iter()
+                .find(|t| t.clip_id == take.clip_id)
+                .unwrap();
+            assert_eq!(restored.offset_ms, take.offset_ms);
+            assert_eq!(restored.source_start_sec, take.source_start_sec);
+            assert_eq!(restored.source_end_sec, take.source_end_sec);
+        }
+
+        // A later edit to an adjacent fragment must survive the restore.
+        let mut doc = initial.clone();
+        let target = NarrationTarget {
+            start: words[1].range.start,
+            end: words[1].range.end,
+        };
+        edit(&mut doc, NarrationEdit::Erase { target })?;
+        let tail = doc
+            .audio_tracks
+            .iter_mut()
+            .find(|t| t.clip_id == take.clip_id && t.source_end_sec == take.source_end_sec)
+            .unwrap();
+        tail.gain_db = -6.;
+        let tail = tail.clone();
+        edit(
+            &mut doc,
+            NarrationEdit::Restore {
+                clip_id,
+                source_sec: words[1].time.start,
+                layer: NarrationLayer::Voice,
+            },
+        )?;
+        assert!(doc.audio_tracks.contains(&tail));
+        assert!(doc.audio_tracks.contains(copy));
+        assert_eq!(doc.audio_tracks.len(), 3);
+        Ok(())
+    }
+}

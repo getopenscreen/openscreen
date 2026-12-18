@@ -983,7 +983,15 @@ impl<G> Session<'_, G> {
                         .map_or(before.end_sec, |next| source(c, next.time.start).max(before.end_sec))
                         .min(c.resolved_source_end_sec());
                     media::remember_audio_span(&mut doc, c, &group, before, b);
-                    silence(&mut doc, &c.id, a, b);
+                    // Snapshot every original word before splitting its take.
+                    // A long erasure must not round the WAV offset at every word.
+                    if let Some((_, span)) = ranges.last_mut().filter(|(ci, span)| {
+                        *ci == p.clip && (span.end - a).abs() <= EPS
+                    }) {
+                        span.end = b;
+                    } else {
+                        ranges.push((p.clip, a..b));
+                    }
                     caret_time = caret_time.min(p.time.start);
                 } else {
                     let w = &mut tr.words[idx];
@@ -1001,6 +1009,10 @@ impl<G> Session<'_, G> {
         }
         for (i, span) in ranges {
             let c = &self.doc.timeline.clips[i];
+            if !cut {
+                silence(&mut doc, &c.id, span.start, span.end);
+                continue;
+            }
             // Partition a word at the exact selection before marking it. The
             // middle and both surviving sides then share native caption timing.
             for x in [span.start, span.end] {

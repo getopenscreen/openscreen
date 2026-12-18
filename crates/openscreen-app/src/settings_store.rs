@@ -2432,6 +2432,18 @@ pub fn fal_queue_run_with_progress(
     )
 }
 
+/// Queue paths can omit a model variant. Only send credentials to the same
+/// queue origin and cancel the request that was just accepted.
+fn fal_cancel_url<'a>(base: &str, ticket: &'a serde_json::Value) -> Option<&'a str> {
+    let url = ticket["cancel_url"].as_str()?.trim();
+    let path = url.strip_prefix(base)?.strip_prefix('/')?;
+    let id = ticket["request_id"].as_str()?;
+    if id.is_empty() || !id.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')) {
+        return None;
+    }
+    path.ends_with(&format!("/requests/{id}/cancel")).then_some(url)
+}
+
 fn fal_queue_run_with_base(
     queue_base_url: &str,
     api_key: &str,
@@ -2513,6 +2525,17 @@ fn fal_queue_run_with_base(
     let deadline = std::time::Instant::now() + Duration::from_secs(900);
     loop {
         if cancel.load(Ordering::Relaxed) {
+            // Best effort. A running model may still finish. Never resume
+            // polling or apply its result if the cancel endpoint rejects us.
+            if let Some(url) = fal_cancel_url(clean_base, &val) {
+                let _ = http_request_bytes(
+                    "PUT",
+                    url,
+                    &[("Authorization", auth_hdr.as_str())],
+                    None,
+                    Duration::from_secs(3),
+                );
+            }
             anyhow::bail!("fal.ai request cancelled");
         }
         if std::time::Instant::now() > deadline {
@@ -2548,9 +2571,7 @@ fn fal_queue_run_with_base(
             anyhow::bail!("fal.ai `{clean_path}` failed: {detail}");
         }
         on_progress(FalProgress::from_status(&sv));
-        if sleep_cancellable(cancel, Duration::from_millis(1500)) {
-            anyhow::bail!("fal.ai request cancelled");
-        }
+        sleep_cancellable(cancel, Duration::from_millis(1500));
     }
 
     on_progress(FalProgress::Downloading);
@@ -6259,9 +6280,44 @@ mod tests {
         }
     }
 
+    // Bound the wait so a missing status or cancellation request fails the test.
+    fn reply_to_fal_client(server: &std::net::TcpListener, status: &str, body: &str) -> String {
+        use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+        use std::time::{Duration, Instant};
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        server.set_nonblocking(true).unwrap();
+        let mut client = loop {
+            match server.accept() {
+                Ok((client, _)) => break client,
+                Err(e) if e.kind() == ErrorKind::WouldBlock && Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(e) => panic!("missing queue request for {status}: {e}"),
+            }
+        };
+        client.set_nonblocking(false).unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut reader = BufReader::new(&client);
+        let mut request = String::new();
+        reader.read_line(&mut request).unwrap();
+        let mut len = 0;
+        for line in reader.by_ref().lines() {
+            let line = line.unwrap();
+            if line.is_empty() {
+                break;
+            }
+            if let Some(size) = line.to_lowercase().strip_prefix("content-length:") {
+                len = size.trim().parse::<usize>().unwrap();
+            }
+        }
+        reader.read_exact(&mut vec![0; len]).unwrap();
+        write!(client, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        request.trim().to_owned()
+    }
+
     #[test]
     fn fal_progress_follows_queue_then_processing_then_download() {
-        use std::io::{BufRead, BufReader, Read, Write};
         use std::net::TcpListener;
         use std::sync::atomic::AtomicBool;
 
@@ -6274,20 +6330,7 @@ mod tests {
                 r#"{"status":"COMPLETED"}"#,
                 r#"{"ok":true}"#,
             ] {
-                let (mut client, _) = server.accept().unwrap();
-                let mut reader = BufReader::new(&client);
-                let mut len = 0;
-                for line in reader.by_ref().lines() {
-                    let line = line.unwrap();
-                    if line.is_empty() {
-                        break;
-                    }
-                    if let Some(size) = line.to_lowercase().strip_prefix("content-length:") {
-                        len = size.trim().parse::<usize>().unwrap();
-                    }
-                }
-                reader.read_exact(&mut vec![0; len]).unwrap();
-                write!(client, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                reply_to_fal_client(&server, "200 OK", body);
             }
         });
         let mut states = vec![];
@@ -6303,6 +6346,61 @@ mod tests {
         ]);
         assert_eq!(FalProgress::from_status(&serde_json::json!({"status":"IN_QUEUE"})),
             FalProgress::Queued(None));
+    }
+
+    #[test]
+    fn fal_cancel_requires_the_same_queue_and_request() {
+        let base = "https://queue.example";
+        let ticket = |url: &str| serde_json::json!({"cancel_url": url, "request_id": "job-1"});
+        let url = "https://queue.example/app/requests/job-1/cancel";
+        assert_eq!(fal_cancel_url(base, &ticket(url)), Some(url));
+        for other in [
+            "https://queue.example.other/app/requests/job-1/cancel",
+            "https://queue.example/app/requests/job-2/cancel",
+            "https://queue.example/app/requests/job-1/status",
+            "",
+        ] {
+            assert!(fal_cancel_url(base, &ticket(other)).is_none());
+        }
+    }
+
+    #[test]
+    fn fal_cancel_reaches_the_submitted_job_and_stops_local_processing() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        for (stage, status) in [
+            (FalProgress::Queued(None), "200 OK"),
+            (FalProgress::Processing, "202 Accepted"),
+            (FalProgress::Processing, "400 Bad Request"),
+        ] {
+            let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let base = format!("http://{}", server.local_addr().unwrap());
+            // The queue's app path can differ from the submitted model path.
+            let initial = serde_json::json!({
+                "request_id": "test",
+                "status": "IN_QUEUE",
+                "cancel_url": format!("{base}/example/requests/test/cancel")
+            });
+            let worker = std::thread::spawn(move || {
+                let post = reply_to_fal_client(&server, "200 OK", &initial.to_string());
+                assert_eq!(post, "POST /example/variant HTTP/1.1");
+                if stage == FalProgress::Processing {
+                    let poll = reply_to_fal_client(&server, "200 OK", r#"{"status":"IN_PROGRESS"}"#);
+                    assert!(poll.starts_with("GET "));
+                }
+                reply_to_fal_client(&server, status, "{}")
+            });
+            let cancelled = AtomicBool::new(false);
+            let error = fal_queue_run_with_base(
+                &base, "local-test", "example/variant", &serde_json::json!({}),
+                &cancelled, &mut |event| {
+                    if event == stage {
+                        cancelled.store(true, Ordering::Relaxed);
+                    }
+                },
+            ).unwrap_err();
+            assert!(error.to_string().contains("cancelled"));
+            assert_eq!(worker.join().unwrap(), "PUT /example/requests/test/cancel HTTP/1.1");
+        }
     }
 
     #[test]

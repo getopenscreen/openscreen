@@ -268,6 +268,7 @@ in the command above.
 | MCP-10 | Redirect the cache directory in a disposable profile with a Unix symlink or an NTFS junction. The Windows test invokes Windows PowerShell locally to create the junction. A new insert must fail before rendering. The linked target remains empty and the timeline stays unchanged. |
 | MCP-11 | Use a temporary MP4 and WAV on a clip with sound and no webcam. Review camera only. Change one byte of each sample without changing its size or timestamp. Both stale approvals must fail. Restore the files, render from cache and remove only the camera. Review an automatic cloning model and verify it selects the supplied WAV. A cached voice must leave the saved profile and speaker ID unchanged. |
 | MCP-12 | Insert at the very end of a variable-rate recording with a trailing audio-only interval. The last real picture is green after a red sequence. Decode all 12 still frames and check that all are green. With the optional VM fixture, also compare all 12 frames against the last decoded source frame and check the full export duration after the existing cut. |
+| MCP-13 | Launch both stdio entry points without edits in a fresh profile and remove provider keys from the environment. Check all four direct provider tools for an explicit cost warning in `tools/list`. Each must return `consent_required` before checking avatar setup or credentials. Verify the same refusal for paid V3 generation, a review with external samples, voice scheduling, profile updates and camera switching. Check the original project after both runs. |
 
 For MCP-03, MCP-05 and MCP-09 check the center of the test pattern on every decoded frame
 and verify motion after the insertion. File duration, a correct audio track and a visible
@@ -337,6 +338,52 @@ On the Windows host, the disposable project exported 219 frames at 30 fps, or 7.
 including the original 0.745 s cut and the new 0.4 s hold. Over all 12 hold frames the
 largest mean absolute RGB error against the last real picture was 0.699 on a 0–255 scale
 at 32 × 24. The test read the original project again to verify it was unchanged.
+
+#### Pinned source build `c790f2d96c4e70b4d9fc63f3c8e58e19f15e8e53`
+
+The Windows host passed MCP-01 through MCP-12 in 28.76 s. This run included a real NTFS
+junction, both temporary avatar samples, local Whisper, the synthetic VFR case and the
+Windows VM recording. SHA-256 for `openscreen-mcp.exe` was
+`8ef49949dd248d41d3254f376903988f8fb92320fabd2d7b8f1b325643d89357`.
+The CLI hash was `481b61b779a396cf56ee93e7d488a5aad19991453774c7b2520117328aea35b3`.
+The MP4 hash was `72018ff401b230859190b8e2ea81c9260d04a53d0fb66928a529430a42279dfb`.
+
+The same 12 checks were then run against the optimized binaries with
+`OPENSCREEN_MCP_BIN_DIR`. The MP4 contained 110 frames over 4.4 s at 25 fps on each
+platform. Only the Windows host ran the optional VM recording comparison. Linux and
+macOS used the synthetic VFR source for MCP-12.
+
+| Binaries | Result | `openscreen-mcp` SHA-256 | MP4 SHA-256 |
+|---|---|---|---|
+| Windows host, extracted release package | 12 passed in 14.43 s | `4d025bd3fb0cfcb9f73338445c16b1c2df2b4d53181451ff45c76d77b477310a` | `72018ff401b230859190b8e2ea81c9260d04a53d0fb66928a529430a42279dfb` |
+| Linux Vivo, extracted `usr/bin` | 12 passed in 18.42 s | `07528e2ca881502f59df9578c00a9aab476a059143e088914005f845a9e99688` | `6561af81e350d0bb1e99e61411f241307f0a2214cc3cc96d38d2e67efdda59aa` |
+| Apple M1, extracted `Contents/MacOS` with an additional local audio mix fix | 12 passed | `8519404e29c93a0a549cc13a0388adf4cc43bfa9d93cad95a79e3738c041f2cd` | `4e8de9d4c21541038d8731d14c3f709dfc9cddc863fb8811967337b150e69d9f` |
+
+The Windows ZIP SHA-256 was
+`50baf8500d173e47ec30092287450fb67f6aeb7ede2f86e7bcb5c4b911aa2aeb`.
+The same tests passed before packaging in 13.24 s. The CLI and MCP checksums matched
+the extracted copies and the packaged run used its own FFmpeg and Whisper executables.
+
+The Mac image included additional edits to `compositor/src/audio.rs` and
+`compositor/src/pipeline_macos.rs`. Its DMG SHA-256 was
+`6e8d9ca552413fe0a396d31deee12d052f36061d90aae5bd284dc77951a10796`.
+A clean build still needs a retest after integration.
+
+The previous Windows package, SHA-256
+`25716a78556c1bd284eab1329befe4c9528c7b4e7e0161d9d3ce7afafce7a96c`,
+passed MCP-01 through MCP-10 in 9.12 s. It failed the new synthetic MCP-12 check with
+`Stream map '' matches no streams` on the final insertion. The test used the extracted
+binaries, the shipped FFmpeg and an isolated PATH. MCP-11 had not been implemented.
+
+The later MCP-13 check exposed a missing read-only guard in `ensureAvatarIdleLoop`.
+In a clean profile the legacy tool reached the setup check and returned
+`avatar_not_configured`. A read-only session must refuse before checking for a portrait
+or provider key. The test requires no network access or live provider account.
+
+After adding an early permission check for the four legacy provider tools, the Windows host
+passed all 13 cases in 27.24 s on the working build. Both executables returned
+`consent_required` for nine calls each. No live synthesis or physical capture was tested.
+This is a source retest pending a packaged build containing the fix.
 
 ## Record the outcome
 

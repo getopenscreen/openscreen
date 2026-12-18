@@ -731,7 +731,7 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
         },
         McpToolDefinition {
             name: "insertTranscriptSpeech",
-            description: "Splice one atomic inserted-speech clip (voice via fal.ai or subtitle-only) directly into the Main Clip Track with automatic forced NoWebcam or opt-in PictureInPicture webcam continuity (zero LayoutLane pollution).",
+            description: "Legacy direct insertion. Voice is the default and webcam animation is optional. This can charge fal.ai immediately without a review. Obtain explicit user approval first. For V3 use editNarration, reviewNarration and generateNarration.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -768,7 +768,7 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
         },
         McpToolDefinition {
             name: "configureAvatar",
-            description: "Import a consented local MP4 reference (videoSamplePath), voiceSamplePath and optional voiceTranscript for lip-sync. In the interactive app openStudio can instead invite the user to record 10s. Never capture camera or microphone silently.",
+            description: "Update the global avatar profile across projects. For one V3 request pass avatarReference to reviewNarration and generateNarration instead. Import a consented local MP4, WAV and optional transcript. In the interactive app openStudio can invite the user to record 10s. Never capture camera or microphone silently.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -791,7 +791,7 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
         },
         McpToolDefinition {
             name: "generateAvatarClip",
-            description: "Generate a talking-presenter video clip (Pipeline B: OmniHuman v1.5 / Kling Avatar v2 Pro / Creatify Aurora on fal.ai) using the user's configured personal Avatar. Either synthesize narration from `script` (append_clip, prepend_clip, or camera_overlay) OR set `fromClipAudio: true` to animate the user's avatar directly from an existing clip's real recorded microphone audio as a camera_overlay PiP.",
+            description: "Legacy photo-avatar generation from a script or recorded clip audio. This can charge fal.ai immediately without a review. Obtain explicit user approval first. For V3 camera lip-sync use editNarration, reviewNarration and generateNarration.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -815,7 +815,7 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
         },
         McpToolDefinition {
             name: "ensureAvatarIdleLoop",
-            description: "Ensure the user's personal Avatar has a reusable silent breathing/blinking Idle Loop video (`avatar/idle_loop.mp4`). Generates it once on fal.ai if missing and caches it across all future projects ($0 thereafter).",
+            description: "Legacy shared avatar loop. Creating a missing loop can charge fal.ai immediately without a review. Obtain explicit user approval first. For V3 use editNarration, reviewNarration and generateNarration with an existing video reference.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -831,7 +831,7 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
         },
         McpToolDefinition {
             name: "generateAvatarTimeline",
-            description: "Generate a full per-clip AI Avatar camera + voice track from timed speech cues (`segments: [{ startSec, text }]`), automatically inserting the reusable silent Idle Loop before, between, and after spoken cues, chunking long segments at natural silence boundaries, and syncing the clip's transcript & captions to exact cue timestamps.",
+            description: "Legacy photo-avatar generation from timed speech cues. This can charge fal.ai immediately without a review. Obtain explicit user approval first. For V3 use editNarration, reviewNarration and generateNarration.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -865,7 +865,7 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
         },
         McpToolDefinition {
             name: "switchClipCameraSource",
-            description: "Switch a clip's active SSOT camera source between its filmed webcam (`recorded`) and its generated AI Avatar (`avatar`), atomically switching video, microphone/avatar audio, and transcript/captions.",
+            description: "Legacy whole-clip switch between filmed webcam and generated avatar, including linked audio and captions. For a single V3 camera passage use editNarration with setMedia or restore and layer camera.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -978,6 +978,19 @@ where
 }
 
 fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCallToolResult> {
+    // These legacy tools can call a provider directly. Check consent before
+    // touching the profile or credentials, including the project-free idle loop.
+    if !ctx.edits_enabled()
+        && matches!(
+            name,
+            "insertTranscriptSpeech"
+                | "generateAvatarClip"
+                | "generateAvatarTimeline"
+                | "ensureAvatarIdleLoop"
+        )
+    {
+        return consent_refusal(name);
+    }
     match name {
         "getNarration" | "editNarration" | "reviewNarration" | "generateNarration" => {
             narration::call(ctx, name, args)

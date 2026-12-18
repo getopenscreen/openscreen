@@ -236,9 +236,16 @@ Local paths stay on the host.
 | `exportVideo` | Send `projectId` and an absolute unused `outputPath` ending in `.mp4` or `.gif`. Optional settings include `width`, `height`, `fps`, `quality`, `gifLoop` and `muteRecording`. Export renders the saved project with local media and never initiates synthesis. `fps` is the output frame rate. `throughputFps` is rendered frames divided by wall time. |
 
 A tool error leaves project edits unsaved. Cached media can survive a failed generation.
-Legacy `generateTranscriptVoice` schedules speech. For a new V3 session use `editNarration`,
-`reviewNarration` and `generateNarration` throughout. The older photo-avatar and direct
-speech-insertion tools follow separate generation paths. They are unnecessary for this workflow.
+Legacy `generateTranscriptVoice` schedules speech locally. For V3, use `editNarration`,
+`reviewNarration` and `generateNarration` throughout.
+
+**Legacy tools can incur charges immediately.** In an edit-enabled session,
+`insertTranscriptSpeech` defaults to voice generation. `generateAvatarClip`,
+`generateAvatarTimeline` and `ensureAvatarIdleLoop` can also submit requests directly to
+fal.ai. These older tools have no review step. Obtain explicit user approval before invoking
+them. A read-only session refuses all four before accessing the media backend. For a single
+V3 camera passage use `editNarration` and restore the camera layer independently. The older
+`switchClipCameraSource` affects the entire clip and its linked audio and captions.
 
 The native CLI also accepts
 `openscreen-cli export /path/to/project.openscreen --out /path/to/new.mp4 --fps 30`.

@@ -247,6 +247,24 @@ fn step(
     if let Some(request) = input.get("ruler") {
         return ruler(doc, request);
     }
+    if let Some(bounds) = input.get("takeBounds") {
+        let start = bounds["start"].as_u64().context("Missing start")? as usize;
+        let end = bounds["end"].as_u64().context("Missing end")? as usize;
+        let insert = bounds["insert"].as_bool().context("Missing input mode")?;
+        let sheet = Sheet::new(doc);
+        ensure!(
+            start <= end && end <= sheet.text.len(),
+            "Invalid recording selection"
+        );
+        // A read-only probe must not end an in-progress typing run.
+        let mut target: Editor = Editor::default();
+        target.place(&sheet, start, false);
+        target.caret = end;
+        target.switch(if insert { Mode::Insert } else { Mode::Overtype });
+        let (at, room, insert) = target.target(&sheet, 0.0);
+        let limit = narration::recording_limit(&doc.timeline, at, room, insert);
+        return Ok(json!({"start":at, "limit":limit, "insert":insert}));
+    }
     if let Some(take) = input.get("take") {
         let start = take["start"].as_f64().context("Missing start")?;
         let duration = take["duration"].as_f64().context("Missing duration")?;

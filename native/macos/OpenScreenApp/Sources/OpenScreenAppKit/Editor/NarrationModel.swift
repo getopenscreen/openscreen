@@ -97,6 +97,22 @@ struct NarrationIndices {
     }
 }
 
+struct NarrationTakeBounds: Decodable {
+    let start: Double
+    let limit: Double
+    let insert: Bool
+
+    @MainActor
+    static func resolve(_ controller: AppDocumentController, selection: Range<Int>, insert: Bool) throws -> Self {
+        let document = try OpenScreenDocument(json: controller.makeSnapshot())
+        let target: [String: Any] = [
+            "start": selection.lowerBound, "end": selection.upperBound, "insert": insert
+        ]
+        let raw = try NarrationCursor().step(document: document, request: ["takeBounds": target])
+        return try JSONDecoder().decode(Self.self, from: Data(raw.utf8))
+    }
+}
+
 struct NarrationReview: Decodable {
     let ready: Bool
     let setup: String?
@@ -128,11 +144,9 @@ final class NarrationModel: ObservableObject {
     private var recorder: AVAudioRecorder?
     private var player: AVAudioPlayer?
     private var meter: Timer?
-    private var takeStart: Double = 0
+    private var take = NarrationTakeBounds(start: 0, limit: 0, insert: false)
     private var takeDuration: Double = 0
-    private var takeInserts = false
     private var takeURL: URL?
-    private var preTakeMute = false
     weak var controller: AppDocumentController?
 
     var busy: Bool { operation != nil || recording }
@@ -290,8 +304,8 @@ final class NarrationModel: ObservableObject {
                     } else {
                         let response = try JSONDecoder().decode(SttTranscribeResponseDTO.self, from: Data(result.utf8))
                         let text = response.segments.map(\.text).joined(separator: " ")
-                        if perform(["take": ["start": takeStart, "duration": takeDuration,
-                                            "insert": takeInserts, "text": text]]) != nil {
+                        if perform(["take": ["start": take.start, "duration": takeDuration,
+                                            "insert": take.insert, "text": text]]) != nil {
                             reviewAudio = true
                         }
                     }
@@ -302,6 +316,27 @@ final class NarrationModel: ObservableObject {
         } catch { notice = error.localizedDescription }
     }
 
+    // During a take the recorder is the only clock. Seeking the paused transport
+    // avoids playing the source, music or effects into the microphone and cannot
+    // cross the core's selected range, clip edge or next cut.
+    func beginTakePreview(_ bounds: NarrationTakeBounds) {
+        controller?.stopPlayback()
+        take = bounds
+        elapsed = 0
+        recording = true
+        controller?.seek(to: bounds.start)
+    }
+
+    func advanceTakePreview(_ time: Double) {
+        guard recording else { return }
+        elapsed = min(take.limit, max(0, time))
+        let position = take.start + (take.insert ? 0 : elapsed)
+        if controller?.timelineSec != position {
+            controller?.seek(to: position)
+            editor?.followPlayback(position)
+        }
+    }
+
     func microphone(language: String) {
         if recording {
             finishRecording(language: language)
@@ -309,14 +344,25 @@ final class NarrationModel: ObservableObject {
         }
         guard !busy, let controller, let sheet else { return }
         let fr = language.hasPrefix("fr")
-        let offset = editor?.selection.lowerBound ?? sheet.offset(at: controller.timelineSec)
-        takeStart = sheet.position(offset)
-        takeInserts = editor?.insertMode ?? false
-        let limit = takeInserts ? 600 : max(0, controller.totalDurationSec - takeStart)
-        guard limit > 0 else { notice = fr ? "Choisissez Insertion pour prolonger la vidéo." : "Choose Insert to extend the video."; return }
+        let offset = sheet.offset(at: controller.timelineSec)
+        let range = editor?.selection ?? (offset..<offset)
+        let bounds: NarrationTakeBounds
+        do {
+            bounds = try .resolve(controller, selection: range, insert: editor?.insertMode ?? false)
+        } catch { notice = error.localizedDescription; return }
+        guard bounds.limit >= 0.06 else {
+            notice = fr ? "Sélectionnez un passage ou choisissez Insertion." :
+                "Select a passage or choose Insert."
+            return
+        }
+        let project = controller.currentProjectURL
+        let before = controller.document
+        operation = fr ? "Accès au micro…" : "Accessing microphone…"
         Task {
             let allowed = await AVCaptureDevice.requestAccess(for: .audio)
+            operation = nil
             guard allowed else { notice = fr ? "Autorisez le micro dans Réglages Système." : "Allow microphone access in System Settings."; return }
+            guard controller.currentProjectURL == project, controller.document == before else { return }
             do {
                 let folder = AppServicesStore.shared.recordingsDirectory
                 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -326,24 +372,24 @@ final class NarrationModel: ObservableObject {
                     AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 16
                 ])
                 mic.isMeteringEnabled = true
-                guard mic.record() else { notice = fr ? "Micro indisponible." : "Microphone unavailable."; return }
+                controller.stopPlayback()
+                guard mic.record(forDuration: bounds.limit) else {
+                    notice = fr ? "Micro indisponible." : "Microphone unavailable."
+                    return
+                }
                 takeURL = file
                 recorder = mic
-                elapsed = 0
-                recording = true
                 notice = nil
-                preTakeMute = controller.muteRecording
-                controller.stopPlayback()
-                controller.seek(to: takeStart)
-                controller.muteRecording = true
-                if !takeInserts { controller.togglePlay() }
-                meter = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
+                beginTakePreview(bounds)
+                meter = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
                     Task { @MainActor in
                         guard let self, let mic = self.recorder else { return }
                         mic.updateMeters()
                         self.level = min(1, max(0, (mic.averagePower(forChannel: 0) + 60) / 60))
-                        self.elapsed = mic.currentTime
-                        if self.elapsed >= limit { self.finishRecording(language: language) }
+                        self.advanceTakePreview(mic.currentTime)
+                        if !mic.isRecording || self.elapsed >= bounds.limit {
+                            self.finishRecording(language: language)
+                        }
                     }
                 }
             } catch { notice = error.localizedDescription }
@@ -351,15 +397,17 @@ final class NarrationModel: ObservableObject {
     }
 
     func finishRecording(language: String) {
-        guard let recorder, let url = takeURL, let controller else { return }
+        guard let recorder, let url = takeURL else { return }
         meter?.invalidate()
         meter = nil
-        takeDuration = recorder.currentTime
+        let recorded = recorder.currentTime
         recorder.stop()
         self.recorder = nil
-        controller.stopPlayback()
-        controller.muteRecording = preTakeMute
-        controller.refreshAudioMix()
+        // AVAudioRecorder.currentTime can return zero after an automatic stop.
+        let audio = try? AVAudioFile(forReading: url)
+        let duration = audio.map { Double($0.length) / $0.fileFormat.sampleRate } ?? recorded
+        takeDuration = min(take.limit, duration)
+        advanceTakePreview(takeDuration)
         recording = false
         guard takeDuration >= 0.25 else {
             notice = language.hasPrefix("fr") ? "Prise trop courte. Réessayez." : "Recording too short. Try again."
@@ -385,9 +433,6 @@ final class NarrationModel: ObservableObject {
             meter = nil
             recorder?.stop()
             recorder = nil
-            controller?.stopPlayback()
-            controller?.muteRecording = preTakeMute
-            controller?.refreshAudioMix()
             recording = false
         }
         if let url = takeURL { try? FileManager.default.removeItem(at: url) }
@@ -407,7 +452,7 @@ final class NarrationModel: ObservableObject {
         player = nil
         if let file = takeURL {
             if voice {
-                perform(["take": ["start": takeStart, "duration": takeDuration, "keep": file.path]])
+                perform(["take": ["start": take.start, "duration": takeDuration, "keep": file.path]])
             } else {
                 try? FileManager.default.removeItem(at: file)
             }

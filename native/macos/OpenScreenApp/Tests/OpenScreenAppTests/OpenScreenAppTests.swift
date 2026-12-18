@@ -42,6 +42,46 @@ final class OpenScreenAppTests: XCTestCase {
     }
 
     @MainActor
+    func testMicrophoneUsesCoreBoundsWithoutStartingTheAudioTransport() throws {
+        let controller = AppDocumentController(document: AppDocumentController.makeSampleDemoDocument())
+        controller.loopEnabled = true
+        controller.outputGain = 0.6
+        let editor = controller.narration
+        editor.reload(controller)
+        let sheet = try XCTUnwrap(editor.sheet)
+        let first = try XCTUnwrap(sheet.pieces.first { !$0.silence })
+        let selected = first.start..<(first.start + 3)
+        let over = try NarrationTakeBounds.resolve(controller, selection: selected, insert: false)
+        XCTAssertEqual(over.start, first.startSec, accuracy: 0.001)
+        XCTAssertEqual(over.limit, sheet.position(selected.upperBound) - first.startSec, accuracy: 0.001)
+        editor.beginTakePreview(over)
+        controller.togglePlay()
+        editor.advanceTakePreview(over.limit / 2)
+        XCTAssertEqual(controller.timelineSec, over.start + over.limit / 2, accuracy: 0.001)
+        XCTAssertFalse(controller.playing)
+        editor.advanceTakePreview(over.limit + 0.5)
+        XCTAssertEqual(controller.timelineSec, over.start + over.limit, accuracy: 0.001)
+        editor.cancel()
+        XCTAssertFalse(editor.recording)
+        XCTAssertFalse(controller.playing)
+        XCTAssertEqual(controller.outputGain, 0.6)
+        XCTAssertFalse(controller.muteRecording)
+        let inserted = try NarrationTakeBounds.resolve(controller, selection: selected, insert: true)
+        XCTAssertTrue(inserted.insert)
+        editor.beginTakePreview(inserted)
+        editor.advanceTakePreview(1.5)
+        XCTAssertEqual(controller.timelineSec, inserted.start, accuracy: 0.001)
+        editor.cancel()
+        controller.addTrimRange(startSec: 8, endSec: 9)
+        editor.reload(controller)
+        let cutSheet = try XCTUnwrap(editor.sheet)
+        let silence = try XCTUnwrap(cutSheet.pieces.first { $0.silence && $0.startSec >= 4 })
+        let caret = silence.start..<silence.start
+        let gap = try NarrationTakeBounds.resolve(controller, selection: caret, insert: false)
+        XCTAssertEqual(gap.start + gap.limit, 8, accuracy: 0.001)
+    }
+
+    @MainActor
     func testNarrationRoundTripErasesThenRestoresOnlyTheDuplicate() throws {
         var seed = AppDocumentController.makeSampleDemoDocument()
         var copy = seed.timeline.clips[0]

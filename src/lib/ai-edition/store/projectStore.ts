@@ -3,7 +3,6 @@ import { create } from "zustand";
 import { toFileUrl } from "@/components/video-editor/projectPersistence";
 import { toastText } from "@/i18n/toastText";
 import { nativeBridgeClient } from "@/native/client";
-import { repairArabicTextBoxes } from "../annotations/placement";
 import { placeAudioTrackInDocument } from "../document/audioTracks";
 import { createId } from "../document/ids";
 import { type Interval, replaceTimeline as replaceTimelineOp } from "../document/timeline";
@@ -299,7 +298,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 			if (!result.success || !result.document) {
 				throw new Error(result.error ?? "Failed to load project");
 			}
-			const document = await repairArabicTextBoxes(parseDocument(result.document));
+			const document = parseDocument(result.document);
 			set({
 				projectId,
 				document,

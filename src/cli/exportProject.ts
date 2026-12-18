@@ -6,7 +6,6 @@ import {
 	normalizeProjectEditor,
 	type ProjectEditorState,
 } from "@/components/video-editor/projectPersistence";
-import { repairArabicTextBoxes } from "@/lib/ai-edition/annotations/placement";
 import type { Dims } from "@/lib/ai-edition/document/outputFormat";
 import { type AxcutDocument, parseDocumentFile } from "@/lib/ai-edition/schema";
 
@@ -78,7 +77,7 @@ export async function loadDocumentProject(raw: unknown, probe: VideoProbe): Prom
 		}
 	}
 	return {
-		document: await repairArabicTextBoxes(document),
+		document,
 		editor: normalizeProjectEditor((document.legacyEditor ?? {}) as Partial<ProjectEditorState>),
 		screenVideoPath: primary.originalPath,
 		durationMs: probed ? probed.durationMs : (durationSec ?? 0) * 1000,

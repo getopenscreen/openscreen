@@ -54,6 +54,11 @@ describe("canvas annotation measurement", () => {
 		expect((box.size.height * 1080) / 100).toBeCloseTo(548.5);
 	});
 
+	it("measures Arabic auto-captions with their selected family", () => {
+		expect(measureTextBlock("?????", style, "auto-caption")).toEqual({ width: 550, height: 121 });
+		expect(context.font).toBe('bold 100px "Inter"');
+	});
+
 	it("keeps the previous English font, advance and font line height", () => {
 		expect(measureTextBlock("Hello world", style)).toEqual({ width: 550, height: 121 });
 		expect(context.font).toBe('bold 100px "Inter"');

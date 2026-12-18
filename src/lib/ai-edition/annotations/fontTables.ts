@@ -10,7 +10,6 @@
 // `fontBoundingBoxAscent + fontBoundingBoxDescent`. Le crénage (GPOS) est ignoré : il resserre
 // presque toujours, la somme des chasses majore donc la largeur rendue.
 
-import type { AxcutAnnotationRegion } from "@/lib/ai-edition/schema";
 import { resolveAnnotationTextFontFamily, type TextFontFamily } from "@/lib/textFonts";
 import { type MeasureText, measureTextBlock } from "./placement";
 
@@ -138,12 +137,12 @@ const MISSING_ADVANCE_EM = 1;
 export function measureWithFontTables(
 	fontFor: (family: TextFontFamily, weight: "normal" | "bold") => FontMetrics | null,
 ): MeasureText {
-	return (content: string, style: AxcutAnnotationRegion["style"]) => {
+	return (content, style, source) => {
 		const font = fontFor(
-			resolveAnnotationTextFontFamily(style.fontFamily, content),
+			resolveAnnotationTextFontFamily(style.fontFamily, source === "auto-caption" ? "" : content),
 			style.fontWeight === "bold" ? "bold" : "normal",
 		);
-		if (!font) return measureTextBlock(content, style);
+		if (!font) return measureTextBlock(content, style, source);
 		const scale = style.fontSize / font.unitsPerEm;
 		const lineWidth = (line: string) => {
 			let units = 0;
@@ -162,7 +161,7 @@ export function measureWithFontTables(
 		} catch {
 			// Une table tronquée que `readFontMetrics` n'a pas lue (`hmtx` n'est lue qu'à la mesure) :
 			// l'estimation, plutôt qu'une erreur qui ferait échouer l'outil de l'agent.
-			return measureTextBlock(content, style);
+			return measureTextBlock(content, style, source);
 		}
 	};
 }

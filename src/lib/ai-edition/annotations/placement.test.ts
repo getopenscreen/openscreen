@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { AxcutAnnotationRegion, AxcutDocument } from "@/lib/ai-edition/schema";
+import type { AxcutAnnotationRegion } from "@/lib/ai-edition/schema";
 import {
 	convertAnnotationKind,
 	fitTextBox,
@@ -7,7 +7,6 @@ import {
 	type MeasureText,
 	measureTextBlock,
 	refitFrameAnnotations,
-	repairArabicTextBoxes,
 	toFrameSpace,
 } from "./placement";
 
@@ -126,33 +125,6 @@ describe("measureTextBlock without a canvas", () => {
 		const two = measureTextBlock("ab\nabcd", region().style);
 		expect(two.width).toBe(one.width);
 		expect(two.height).toBe(one.height * 2);
-	});
-});
-
-describe("repairArabicTextBoxes", () => {
-	it("grows a saved undersized Arabic box without moving its centre or changing English or captions", async () => {
-		const old = region({
-			space: "frame",
-			content: "السلام عليكم",
-			size: { width: 4, height: 2 },
-		});
-		const english = region({ space: "frame", size: old.size });
-		const caption = { ...old, annotationSource: "auto-caption" as const };
-		const doc = {
-			annotations: [old, english, caption],
-			timeline: { clips: [] },
-			assets: [],
-			legacyEditor: { aspectRatio: "16:9" },
-		} as unknown as AxcutDocument;
-		const repaired = await repairArabicTextBoxes(doc);
-		expect(repaired.annotations[0].size.width).toBeGreaterThan(old.size.width);
-		expect(repaired.annotations[0].size.height).toBeGreaterThan(old.size.height);
-		expect(center(repaired.annotations[0]).x).toBeCloseTo(center(old).x);
-		expect(center(repaired.annotations[0]).y).toBeCloseTo(center(old).y);
-		expect(repaired.annotations[0].style).toBe(old.style);
-		expect(repaired.annotations[1]).toBe(english);
-		expect(repaired.annotations[2]).toBe(caption);
-		expect(await repairArabicTextBoxes(repaired)).toBe(repaired);
 	});
 });
 

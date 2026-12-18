@@ -1653,7 +1653,10 @@ export function buildSceneDescription(
 							backgroundColor: style.backgroundColor,
 							fontSizeRel: annotationFontSizeFraction(style.fontSize),
 							// The measurement and native renderer must use the same shipped face.
-							fontFamily: resolveAnnotationTextFontFamily(style.fontFamily, content),
+							fontFamily: resolveAnnotationTextFontFamily(
+								style.fontFamily,
+								region.annotationSource === "auto-caption" ? "" : content,
+							),
 							fontWeight: style.fontWeight,
 							fontStyle: style.fontStyle,
 							textDecoration: style.textDecoration,

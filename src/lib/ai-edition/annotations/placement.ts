@@ -11,13 +11,10 @@
 // footage, comme avant. L'éditeur la passe dans le cadre la première fois qu'on touche à sa
 // géométrie (`toFrameSpace`) : c'est le seul moment où la conversion ne peut surprendre personne.
 
-import type { AxcutAnnotationRegion, AxcutDocument } from "@/lib/ai-edition/schema";
-import { calculateEffectiveSourceDimensions } from "@/lib/exporter/mp4ExportSettings";
+import type { AxcutAnnotationRegion } from "@/lib/ai-edition/schema";
 import { clampToBound } from "@/lib/projectDefaults";
 import { containsArabicText, resolveAnnotationTextFontFamily } from "@/lib/textFonts";
 import { ANNOTATION_REFERENCE_HEIGHT } from "../annotationScale";
-import { resolveAspectRatioValue } from "../document/outputFormat";
-import { getEditorSettings } from "../store/editorSettings";
 
 type Region = AxcutAnnotationRegion;
 type Geometry = Pick<Region, "position" | "size">;
@@ -122,7 +119,11 @@ export interface TextBlock {
 	height: number;
 }
 
-export type MeasureText = (content: string, style: Region["style"]) => TextBlock;
+export type MeasureText = (
+	content: string,
+	style: Region["style"],
+	source?: Region["annotationSource"],
+) => TextBlock;
 
 // Sans canvas (les tests), une estimation : chasse moyenne d'une police proportionnelle,
 // interligne des familles livrées.
@@ -154,10 +155,11 @@ export function textCssFont(style: Region["style"], content = ""): string {
  * (`registerTextFontFaces`). Une ligne par retour à la ligne saisi : une annotation ne revient
  * jamais à la ligne d'elle-même, sa boîte est taillée sur sa ligne la plus longue.
  */
-export const measureTextBlock: MeasureText = (content, style) => {
+export const measureTextBlock: MeasureText = (content, style, source) => {
 	const size = style.fontSize;
 	const lines = content.split(/\r\n|\r|\n/);
-	const arabic = containsArabicText(content);
+	const annotationText = source === "auto-caption" ? "" : content;
+	const arabic = containsArabicText(annotationText);
 	const ctx = measuringCanvas();
 	if (!ctx) {
 		const longest = Math.max(0, ...lines.map((line) => [...line].length));
@@ -166,7 +168,7 @@ export const measureTextBlock: MeasureText = (content, style) => {
 			height: lines.length * (arabic ? ARABIC_LINE_EM : FALLBACK_LINE_EM) * size,
 		};
 	}
-	ctx.font = textCssFont(style, content);
+	ctx.font = textCssFont(style, annotationText);
 	const font = ctx.measureText("");
 	const line = font.fontBoundingBoxAscent + font.fontBoundingBoxDescent;
 	const lineHeight = Number.isFinite(line) && line > 0 ? line : FALLBACK_LINE_EM * size;
@@ -227,7 +229,11 @@ export function fitTextBox(
 ): Geometry {
 	const size = region.style.fontSize;
 	// Le même texte que celui que la scène envoie au compositeur (`sceneDescription.ts`).
-	const block = measure(region.content || region.textContent || "", region.style);
+	const block = measure(
+		region.content || region.textContent || "",
+		region.style,
+		region.annotationSource,
+	);
 	const widthPx =
 		Math.max(block.width, MIN_TEXT_WIDTH_EM * size) +
 		(2 * PLATE_PAD_X_EM + MEASURE_SLACK_EM) * size;
@@ -238,48 +244,6 @@ export function fitTextBox(
 		(widthPx / (ANNOTATION_REFERENCE_HEIGHT * aspect)) * 100,
 		(heightPx / ANNOTATION_REFERENCE_HEIGHT) * 100,
 	);
-}
-
-/** Older projects may contain Arabic annotations fitted with a different fallback face.
- * Grow only undersized boxes around their original centre, in their original reference space.
- * Captions have their own fixed-width wrapping and anchoring model.
- */
-export async function repairArabicTextBoxes(doc: AxcutDocument): Promise<AxcutDocument> {
-	const needsRepair = (region: Region) =>
-		region.type === "text" &&
-		region.annotationSource !== "auto-caption" &&
-		containsArabicText(region.content || region.textContent || "");
-	if (!doc.annotations.some(needsRepair)) return doc;
-	await globalThis.document?.fonts?.ready;
-	const frameAspect = resolveAspectRatioValue(doc, getEditorSettings(doc).aspectRatio);
-	const footageAspect = resolveAspectRatioValue(doc, "native");
-	let changed = false;
-	const annotations = doc.annotations.map((region) => {
-		if (!needsRepair(region)) return region;
-		let aspect = frameAspect;
-		if (region.space !== "frame") {
-			const clip = region.clipId
-				? doc.timeline.clips.find((clip) => clip.id === region.clipId)
-				: doc.timeline.clips.find(
-						(clip) =>
-							region.startMs >= clip.timelineStartSec * 1000 &&
-							region.startMs < clip.timelineEndSec * 1000,
-					);
-			const video = doc.assets.find((asset) => asset.id === clip?.assetId)?.video;
-			const dims =
-				video && clip
-					? calculateEffectiveSourceDimensions(video.width, video.height, clip.cropRegion)
-					: null;
-			aspect = dims && dims.height > 0 ? dims.width / dims.height : footageAspect;
-		}
-		const fitted = fitTextBox(region, aspect);
-		const width = Math.max(region.size.width, fitted.size.width);
-		const height = Math.max(region.size.height, fitted.size.height);
-		if (width === region.size.width && height === region.size.height) return region;
-		changed = true;
-		return { ...region, ...around(centerOf(rectOf(region)), width, height) };
-	});
-	return changed ? { ...doc, annotations } : doc;
 }
 
 /**

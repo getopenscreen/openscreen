@@ -2146,7 +2146,10 @@ describe("buildSceneDescription.annotations", () => {
 		expect(family("new")).toBe("Lora");
 	});
 
-	it("uses the same Arabic-capable font for mixed text in native preview and export", () => {
+	it.each([
+		[undefined, "Vazirmatn"],
+		["auto-caption", "Inter"],
+	] as const)("resolves the mixed-script font for %s", (annotationSource, family) => {
 		const scene = buildSceneDescription(
 			docWithAnnotations([
 				{
@@ -2154,6 +2157,7 @@ describe("buildSceneDescription.annotations", () => {
 					startMs: 0,
 					endMs: 1000,
 					type: "text",
+					annotationSource,
 					content: "OpenScreen مرحبا!",
 					position: { x: 10, y: 10 },
 					size: { width: 40, height: 10 },
@@ -2162,7 +2166,7 @@ describe("buildSceneDescription.annotations", () => {
 				},
 			]),
 		);
-		expect(scene.annotations[0].text?.fontFamily).toBe("Vazirmatn");
+		expect(scene.annotations[0].text?.fontFamily).toBe(family);
 	});
 
 	it("carries the text payload, reading the field the inspector actually writes", () => {

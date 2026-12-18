@@ -8,7 +8,6 @@ import {
 	toFileUrl,
 	validateProjectData,
 } from "@/components/video-editor/projectPersistence";
-import { repairArabicTextBoxes } from "@/lib/ai-edition/annotations/placement";
 import { migrateProjectDataToAxcutDocument } from "@/lib/ai-edition/document/migrate";
 import { applyProbedDuration } from "@/lib/ai-edition/document/timeline";
 import { isAxcutDocumentFile } from "@/lib/ai-edition/schema";
@@ -142,7 +141,7 @@ async function loadLegacyProject(project: EditorProjectData): Promise<ExportProj
 		}
 	}
 	return {
-		document: await repairArabicTextBoxes(axcutDocument),
+		document: axcutDocument,
 		editor,
 		screenVideoPath: media.screenVideoPath,
 		durationMs: probed.durationMs,

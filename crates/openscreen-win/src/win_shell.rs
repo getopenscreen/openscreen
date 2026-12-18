@@ -12027,8 +12027,7 @@ fn finish_wgc_recording(editor_hwnd: HWND, ctx: &mut EditorWindowCtx) {
         return;
     };
     let elapsed = cap.process.active_elapsed_sec().max(0.5);
-    let pause_ranges = cap.process.pause_ranges_ms();
-    let capture_started_epoch_ms = cap.process.recording_started_epoch_ms();
+    let timing = cap.process.capture_timing();
 
     ctx.hud.saving = true;
     ctx.hud.recompute_layout();
@@ -12048,8 +12047,7 @@ fn finish_wgc_recording(editor_hwnd: HWND, ctx: &mut EditorWindowCtx) {
         .spawn(move || {
             let stop_res = cap.process.stop(None).map_err(|e| format!("{e:#}"));
             let cursor_path = if let Some(cs) = cap.cursor_sampler {
-                let offset_ms = capture_started_epoch_ms.saturating_sub(cs.start_epoch_ms()) as f64;
-                match cs.stop_and_write(&cap.screen_path, offset_ms, &pause_ranges) {
+                match cs.stop_and_write(&cap.screen_path, &timing) {
                     Ok(p) => Some(p),
                     Err(err) => {
                         eprintln!("[win_shell] cursor-sampler write failed: {err:#}");

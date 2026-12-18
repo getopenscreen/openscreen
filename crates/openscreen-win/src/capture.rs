@@ -260,11 +260,9 @@ pub struct WgcCaptureProcess {
     stdout_thread: Option<JoinHandle<()>>,
     stderr_thread: Option<JoinHandle<()>>,
     recording_started_at: Instant,
-    recording_started_epoch_ms: u64,
     paused_started_at: Option<Instant>,
-    paused_started_epoch_ms: Option<u64>,
     total_paused: Duration,
-    pause_ranges_ms: Vec<(u64, u64)>,
+    pause_ranges: Vec<(Instant, Instant)>,
 }
 
 impl WgcCaptureProcess {
@@ -432,11 +430,9 @@ impl WgcCaptureProcess {
             stdout_thread,
             stderr_thread,
             recording_started_at: Instant::now(),
-            recording_started_epoch_ms: unix_millis_now(),
             paused_started_at: None,
-            paused_started_epoch_ms: None,
             total_paused: Duration::ZERO,
-            pause_ranges_ms: Vec::new(),
+            pause_ranges: Vec::new(),
         })
     }
 
@@ -444,22 +440,17 @@ impl WgcCaptureProcess {
         &self.config
     }
 
-    pub fn recording_started_epoch_ms(&self) -> u64 {
-        self.recording_started_epoch_ms
-    }
-
-    pub fn pause_ranges_ms(&self) -> Vec<(u64, u64)> {
-        let mut ranges = self.pause_ranges_ms.clone();
-        if let Some(ps) = self.paused_started_epoch_ms {
-            let now_ms = unix_millis_now();
-            if now_ms > ps {
-                ranges.push((
-                    ps.saturating_sub(self.recording_started_epoch_ms),
-                    now_ms.saturating_sub(self.recording_started_epoch_ms),
-                ));
-            }
+    pub fn capture_timing(&self) -> CaptureTiming {
+        let end = Instant::now();
+        let mut pauses = self.pause_ranges.clone();
+        if let Some(start) = self.paused_started_at {
+            pauses.push((start, end));
         }
-        ranges
+        CaptureTiming {
+            start: self.recording_started_at,
+            end,
+            pauses,
+        }
     }
 
     /// Active recorded seconds, frozen while paused (matching `main.cpp:98-118`).
@@ -515,24 +506,17 @@ impl WgcCaptureProcess {
         if self.paused_started_at.is_none() {
             self.send_command("pause")?;
             self.paused_started_at = Some(Instant::now());
-            self.paused_started_epoch_ms = Some(unix_millis_now());
         }
         Ok(())
     }
 
     pub fn resume(&mut self) -> Result<()> {
-        if let Some(p_start) = self.paused_started_at.take() {
+        if let Some(start) = self.paused_started_at {
             self.send_command("resume")?;
-            self.total_paused += p_start.elapsed();
-            if let Some(p_epoch) = self.paused_started_epoch_ms.take() {
-                let end_epoch = unix_millis_now();
-                if end_epoch > p_epoch {
-                    self.pause_ranges_ms.push((
-                        p_epoch.saturating_sub(self.recording_started_epoch_ms),
-                        end_epoch.saturating_sub(self.recording_started_epoch_ms),
-                    ));
-                }
-            }
+            let end = Instant::now();
+            self.paused_started_at = None;
+            self.total_paused += end.duration_since(start);
+            self.pause_ranges.push((start, end));
         }
         Ok(())
     }
@@ -708,15 +692,13 @@ struct RawCursorEvent {
     #[serde(rename = "type")]
     ev_type: String,
     #[serde(default)]
-    timestamp_ms: u64,
-    #[serde(default)]
     x: f64,
     #[serde(default)]
     y: f64,
     #[serde(default)]
     visible: bool,
     #[serde(default)]
-    handle: String,
+    handle: Option<String>,
     #[serde(default)]
     cursor_type: Option<String>,
     #[serde(default)]
@@ -751,7 +733,7 @@ struct SavedCursorSample {
     time_ms: f64,
     cx: f64,
     cy: f64,
-    asset_id: String,
+    asset_id: Option<String>,
     visible: bool,
     cursor_type: Option<String>,
     interaction_type: String,
@@ -766,15 +748,73 @@ struct SavedCursorRecordingFile {
     assets: Vec<SavedCursorAsset>,
 }
 
+/// Cursor input, video start/stop and pauses share the same monotonic clock.
+/// The helper's wall clock can jump or slew while a guest OS synchronizes time.
+pub struct CaptureTiming {
+    start: Instant,
+    end: Instant,
+    pauses: Vec<(Instant, Instant)>,
+}
+
+impl CaptureTiming {
+    fn playback_ms(&self, at: Instant) -> Option<f64> {
+        if at < self.start || at >= self.end {
+            return None;
+        }
+        let mut elapsed = at.duration_since(self.start);
+        for &(start, end) in &self.pauses {
+            if at < start {
+                break;
+            }
+            if at < end {
+                return None;
+            }
+            elapsed = elapsed.saturating_sub(end.duration_since(start));
+        }
+        Some(elapsed.as_secs_f64() * 1000.0)
+    }
+}
+
 #[derive(Default)]
 struct CursorAccumulator {
-    samples: Vec<SavedCursorSample>,
+    samples: Vec<(Instant, SavedCursorSample)>,
     assets: BTreeMap<String, SavedCursorAsset>,
+}
+
+impl CursorAccumulator {
+    fn into_recording(self, timing: &CaptureTiming) -> SavedCursorRecordingFile {
+        // The compositor defaults to a visible arrow before the first sample.
+        // Carry the actual state at frame zero without replaying the Record click.
+        let mut samples = Vec::with_capacity(self.samples.len());
+        let mut initial = None;
+        for (at, mut sample) in self.samples {
+            if at < timing.start {
+                initial = Some(sample);
+                continue;
+            }
+            if let Some(time_ms) = timing.playback_ms(at) {
+                if let Some(mut state) = initial.take() {
+                    if time_ms > 0.0 {
+                        state.time_ms = 0.0;
+                        state.interaction_type = "move".into();
+                        samples.push(state);
+                    }
+                }
+                sample.time_ms = time_ms;
+                samples.push(sample);
+            }
+        }
+        SavedCursorRecordingFile {
+            version: 2,
+            provider: if self.assets.is_empty() { "none" } else { "native" }.into(),
+            samples,
+            assets: self.assets.into_values().collect(),
+        }
+    }
 }
 
 pub struct CursorSamplerSession {
     child: Child,
-    start_epoch_ms: u64,
     acc: Arc<Mutex<CursorAccumulator>>,
     reader_thread: Option<JoinHandle<()>>,
 }
@@ -802,7 +842,6 @@ impl CursorSamplerSession {
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
 
-        let start_epoch_ms = unix_millis_now();
         let mut child = cmd
             .spawn()
             .with_context(|| format!("failed to launch {}", exe_path.display()))?;
@@ -816,12 +855,12 @@ impl CursorSamplerSession {
                 let reader = BufReader::new(stdout);
                 let mut prev_down = false;
                 let mut ready_sent = false;
-                let mut first_ts_ms: Option<u64> = None;
                 for line in reader.lines().map_while(Result::ok) {
                     let trimmed = line.trim();
                     if !trimmed.starts_with('{') {
                         continue;
                     }
+                    let received_at = Instant::now();
                     let Ok(ev) = serde_json::from_str::<RawCursorEvent>(trimmed) else {
                         continue;
                     };
@@ -839,8 +878,6 @@ impl CursorSamplerSession {
                         ready_sent = true;
                         let _ = ready_tx.send(true);
                     }
-                    let t0 = *first_ts_ms.get_or_insert(ev.timestamp_ms);
-                    let time_ms = ev.timestamp_ms.saturating_sub(t0) as f64;
                     let (bx, by, bw, bh) = if let Some(b) = ev.bounds {
                         (b.x, b.y, b.width.max(1.0), b.height.max(1.0))
                     } else {
@@ -885,15 +922,16 @@ impl CursorSamplerSession {
                             }
                         }
                         if guard.samples.len() < 120_000 {
-                            guard.samples.push(SavedCursorSample {
-                                time_ms,
+                            let sample = SavedCursorSample {
+                                time_ms: 0.0,
                                 cx,
                                 cy,
                                 asset_id: ev.handle,
                                 visible: ev.visible && within,
                                 cursor_type: ev.cursor_type,
                                 interaction_type: interaction.into(),
-                            });
+                            };
+                            guard.samples.push((received_at, sample));
                         }
                     }
                 }
@@ -903,14 +941,9 @@ impl CursorSamplerSession {
         let _ = ready_rx.recv_timeout(Duration::from_secs(5));
         Ok(Self {
             child,
-            start_epoch_ms,
             acc,
             reader_thread,
         })
-    }
-
-    pub fn start_epoch_ms(&self) -> u64 {
-        self.start_epoch_ms
     }
 
     pub fn cancel(mut self) {
@@ -921,13 +954,11 @@ impl CursorSamplerSession {
         }
     }
 
-    /// Stop `cursor-sampler.exe`, adjust sample timestamps against `cursor_offset_ms` and any
-    /// pause ranges, and write `<screen_path>.cursor.json` for `CursorTrack::load`.
+    /// Discard samples outside the take, including encoder shutdown and pauses.
     pub fn stop_and_write(
         mut self,
         screen_path: &Path,
-        cursor_offset_ms: f64,
-        pause_ranges_ms: &[(u64, u64)],
+        timing: &CaptureTiming,
     ) -> Result<PathBuf> {
         let _ = self.child.kill();
         let _ = self.child.wait();
@@ -936,45 +967,8 @@ impl CursorSamplerSession {
         }
 
         let sidecar_path = PathBuf::from(format!("{}.cursor.json", screen_path.display()));
-        let guard = self.acc.lock().map_err(|_| anyhow::anyhow!("cursor lock poisoned"))?;
-
-        let mut adjusted_samples = Vec::with_capacity(guard.samples.len());
-        for s in &guard.samples {
-            let raw_t = s.time_ms - cursor_offset_ms;
-            if raw_t < 0.0 {
-                continue;
-            }
-            let mut in_pause = false;
-            let mut pause_shift = 0.0_f64;
-            for &(ps, pe) in pause_ranges_ms {
-                let ps_f = ps as f64;
-                let pe_f = pe as f64;
-                if raw_t >= ps_f && raw_t < pe_f {
-                    in_pause = true;
-                    break;
-                }
-                if raw_t >= pe_f {
-                    pause_shift += pe_f - ps_f;
-                }
-            }
-            if in_pause {
-                continue;
-            }
-            let mut sample = s.clone();
-            sample.time_ms = (raw_t - pause_shift).max(0.0);
-            adjusted_samples.push(sample);
-        }
-
-        let file_obj = SavedCursorRecordingFile {
-            version: 2,
-            provider: if guard.assets.is_empty() {
-                "none".into()
-            } else {
-                "native".into()
-            },
-            samples: adjusted_samples,
-            assets: guard.assets.values().cloned().collect(),
-        };
+        let mut guard = self.acc.lock().map_err(|_| anyhow::anyhow!("cursor lock poisoned"))?;
+        let file_obj = std::mem::take(&mut *guard).into_recording(timing);
         let bytes = serde_json::to_vec(&file_obj)?;
         std::fs::write(&sidecar_path, bytes)?;
         Ok(sidecar_path)
@@ -2029,6 +2023,71 @@ pub use openscreen_app::auto_zoom::{
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hidden_cursor_stays_hidden_on_the_first_frame_without_replaying_preroll_clicks() {
+        let start = Instant::now();
+        let timing = CaptureTiming {
+            start,
+            end: start + Duration::from_secs(2),
+            pauses: vec![],
+        };
+        let sample = SavedCursorSample {
+            time_ms: 0.0,
+            cx: 0.5,
+            cy: 0.5,
+            asset_id: None,
+            visible: false,
+            cursor_type: None,
+            interaction_type: "click".into(),
+        };
+        let mut acc = CursorAccumulator::default();
+        acc.samples.push((start - Duration::from_millis(4), sample.clone()));
+        acc.samples.push((start + Duration::from_millis(12), sample));
+        let track = acc.into_recording(&timing);
+        assert_eq!(track.samples.len(), 2);
+        assert_eq!(track.samples[0].time_ms, 0.0);
+        assert!(!track.samples[0].visible);
+        assert_eq!(track.samples[0].interaction_type, "move");
+        assert_eq!(track.samples[1].interaction_type, "click");
+        assert_eq!(track.samples[1].time_ms, 12.0);
+    }
+
+    #[test]
+    fn cursor_timing_excludes_startup_pauses_and_encoder_shutdown() {
+        let base = Instant::now();
+        let at = |ms| base + Duration::from_millis(ms);
+        let timing = CaptureTiming {
+            start: at(250),
+            end: at(6000),
+            pauses: vec![(at(1000), at(2000)), (at(3500), at(4250))],
+        };
+        assert_eq!(timing.playback_ms(at(249)), None);
+        assert_eq!(timing.playback_ms(at(250)), Some(0.0));
+        assert_eq!(timing.playback_ms(at(1000)), None);
+        assert_eq!(timing.playback_ms(at(2000)), Some(750.0));
+        assert_eq!(timing.playback_ms(at(3750)), None);
+        assert_eq!(timing.playback_ms(at(5750)), Some(3750.0));
+        assert_eq!(timing.playback_ms(at(6000)), None);
+    }
+
+    #[test]
+    fn cursor_samples_keep_hidden_clicks_and_visible_handles() {
+        // cursor-sampler.exe emits a JSON null while Windows hides the cursor.
+        let hidden: RawCursorEvent = serde_json::from_str(
+            r#"{"type":"sample","timestampMs":1797562582385,"x":270,"y":331,"visible":false,"handle":null,"cursorType":null,"leftButtonPressed":true,"bounds":null,"asset":null}"#,
+        )
+        .unwrap();
+        assert!(!hidden.visible);
+        assert!(hidden.left_button_pressed);
+        assert_eq!((hidden.x, hidden.y), (270.0, 331.0));
+        assert!(hidden.handle.is_none());
+        let visible: RawCursorEvent = serde_json::from_str(
+            r#"{"type":"sample","timestampMs":1797562582398,"visible":true,"handle":"0x100"}"#,
+        )
+        .unwrap();
+        assert_eq!(visible.handle.as_deref(), Some("0x100"));
+    }
 
     #[test]
     fn parses_wgc_stdout_events_and_imports_capture_into_store() {

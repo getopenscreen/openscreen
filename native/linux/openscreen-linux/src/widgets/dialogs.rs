@@ -476,7 +476,7 @@ pub fn build_edit_clip_dialog(
 
     // Video preview canvas with white L-shaped crop handles + dim exterior mask
     let crop_canvas = gtk4::DrawingArea::new();
-    crop_canvas.set_content_height(360);
+    crop_canvas.set_content_height(300);
     crop_canvas.set_hexpand(true);
     {
         let frame_rc = Rc::new(preview_frame);

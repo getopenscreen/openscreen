@@ -1163,10 +1163,15 @@ impl OpenScreenAppWindow {
                     let css_ref = css_provider.clone();
                     let stg_ref = Rc::clone(&stage);
                     let tl_ref = Rc::clone(&timeline);
+                    let aud_ref = Rc::clone(&audio_worker);
                     Rc::new(move |mode| {
                         let next = ThemeTokens::for_mode(mode);
                         *tok_ref.borrow_mut() = next;
                         css_ref.load_from_string(&next.to_gtk_css());
+                        tl_ref.set_play_button_icon(
+                            aud_ref.read_heard_state().1,
+                            mode == ThemeMode::Dark,
+                        );
                         stg_ref.overlay_canvas.queue_draw();
                         tl_ref.drawing_area.queue_draw();
                     })

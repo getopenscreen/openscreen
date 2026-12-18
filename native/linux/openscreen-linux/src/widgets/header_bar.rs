@@ -381,7 +381,7 @@ impl HeaderBarWidget {
         pres_inner.append(&lucide_image(
             VectorIcon::SwatchBook,
             15,
-            "#e6e9ef",
+            "#8b95a3",
             "applications-graphics-symbolic",
         ));
         pres_inner.append(&gtk4::Label::new(Some("Presets")));

@@ -607,40 +607,112 @@ impl InteractivePreviewStage {
                     let _ = cr.fill();
                 }
 
-                // Live cursor overlay from `.cursor.json` honoring `cursorShow` / `cursorSize`
+                // Live cursor overlay from `.cursor.json` honoring `cursorShow`, `cursorAutoHide`, `cursorTheme`, `cursorSize`
                 let cursor_show = le
                     .and_then(|v| v.get("cursorShow"))
                     .and_then(|v| v.as_bool())
                     .unwrap_or(true);
+                let cursor_auto_hide = le
+                    .and_then(|v| v.get("cursorAutoHide"))
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let cursor_theme = le
+                    .and_then(|v| v.get("cursorTheme"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("default");
                 let cursor_size = le
                     .and_then(|v| v.get("cursorSize"))
                     .and_then(|v| v.as_f64())
-                    .unwrap_or(1.8)
-                    .clamp(0.5, 3.5);
+                    .unwrap_or(3.6)
+                    .clamp(0.5, 6.0);
                 if cursor_show {
+                    let cur_samples = cur_ref.borrow();
                     if let Some((cx, cy, visible, clicked)) =
-                        sample_cursor_at(&cur_ref.borrow(), m.timeline_sec)
+                        sample_cursor_at(&cur_samples, m.timeline_sec)
                     {
-                        if visible {
+                        let auto_hidden = cursor_auto_hide && m.timeline_sec >= 2.0 && {
+                            let window_start_ms = (m.timeline_sec - 2.0) * 1000.0;
+                            let now_ms = m.timeline_sec * 1000.0;
+                            !cur_samples.iter().any(|pt| {
+                                pt.time_ms >= window_start_ms
+                                    && pt.time_ms <= now_ms
+                                    && (pt.interaction_type.as_deref() == Some("click")
+                                        || (pt.cx - cx).abs() > 0.005
+                                        || (pt.cy - cy).abs() > 0.005)
+                            })
+                        };
+                        if visible && !auto_hidden {
                             let (cx, cy) = if turned { (1.0 - cx, 1.0 - cy) } else { (cx, cy) };
                             let px = fx + (cx - crop.x) / crop.width * fw;
                             let py = fy + (cy - crop.y) / crop.height * fh;
-                            let s = (cursor_size / 1.8).clamp(0.6, 1.8);
+                            let base_unit = fw.min(fh);
+                            let sprite_h = ((34.0 / 1080.0) * base_unit * cursor_size).max(10.0);
                             if clicked {
                                 cr.set_source_rgba(0.06, 0.72, 0.50, 0.35);
-                                cr.arc(px, py, 14.0 * s, 0.0, std::f64::consts::TAU);
+                                cr.arc(px, py, sprite_h * 0.45, 0.0, std::f64::consts::TAU);
                                 let _ = cr.fill();
                             }
-                            cr.set_source_rgb(0.05, 0.06, 0.08);
-                            cr.move_to(px, py);
-                            cr.line_to(px, py + 17.5 * s);
-                            cr.line_to(px + 4.8 * s, py + 13.0 * s);
-                            cr.line_to(px + 11.2 * s, py + 12.0 * s);
-                            cr.close_path();
-                            let _ = cr.fill_preserve();
-                            cr.set_source_rgb(1.0, 1.0, 1.0);
-                            cr.set_line_width(1.3);
-                            let _ = cr.stroke();
+                            let mut drew_sprite = false;
+                            type CursorSpriteCacheEntry = Option<(f32, f32, gtk4::cairo::ImageSurface)>;
+                            thread_local! {
+                                static CURSOR_SURF_CACHE: RefCell<HashMap<String, CursorSpriteCacheEntry>> =
+                                    RefCell::new(HashMap::new());
+                            }
+                            CURSOR_SURF_CACHE.with(|cache| {
+                                let mut map = cache.borrow_mut();
+                                let cached = map.entry(cursor_theme.to_string()).or_insert_with(|| {
+                                    let entry = openscreen_app::settings_store::resolve_cursor_sprite_entries(cursor_theme)
+                                        .into_iter()
+                                        .find(|e| e.state == "arrow")?;
+                                    let tex = gdk::Texture::from_filename(&entry.path).ok()?;
+                                    let w = tex.width();
+                                    let h = tex.height();
+                                    if w <= 0 || h <= 0 {
+                                        return None;
+                                    }
+                                    let stride = (w as usize) * 4;
+                                    let mut bgra = vec![0u8; stride * (h as usize)];
+                                    tex.download(&mut bgra, stride);
+                                    let surf = gtk4::cairo::ImageSurface::create_for_data(
+                                        bgra,
+                                        gtk4::cairo::Format::ARgb32,
+                                        w,
+                                        h,
+                                        stride as i32,
+                                    )
+                                    .ok()?;
+                                    Some((entry.hotspot_x, entry.hotspot_y, surf))
+                                });
+                                if let Some((hx, hy, surf)) = cached.as_ref() {
+                                    let sw = surf.width().max(1) as f64;
+                                    let sh = surf.height().max(1) as f64;
+                                    let scale = sprite_h / sh;
+                                    let draw_w = sw * scale;
+                                    let draw_h = sprite_h;
+                                    let ox = px - *hx as f64 * draw_w;
+                                    let oy = py - *hy as f64 * draw_h;
+                                    let _ = cr.save();
+                                    cr.translate(ox, oy);
+                                    cr.scale(scale, scale);
+                                    let _ = cr.set_source_surface(surf, 0.0, 0.0);
+                                    let _ = cr.paint();
+                                    let _ = cr.restore();
+                                    drew_sprite = true;
+                                }
+                            });
+                            if !drew_sprite {
+                                let s = (cursor_size / 1.8).clamp(0.6, 2.2);
+                                cr.set_source_rgb(0.05, 0.06, 0.08);
+                                cr.move_to(px, py);
+                                cr.line_to(px, py + 17.5 * s);
+                                cr.line_to(px + 4.8 * s, py + 13.0 * s);
+                                cr.line_to(px + 11.2 * s, py + 12.0 * s);
+                                cr.close_path();
+                                let _ = cr.fill_preserve();
+                                cr.set_source_rgb(1.0, 1.0, 1.0);
+                                cr.set_line_width(1.3);
+                                let _ = cr.stroke();
+                            }
                         }
                     }
                 }

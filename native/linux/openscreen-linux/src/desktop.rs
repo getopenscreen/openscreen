@@ -4,13 +4,84 @@
 //! - `org.freedesktop.portal.GlobalShortcuts` portal via `ashpd`
 
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::Result;
 use ashpd::desktop::global_shortcuts::{GlobalShortcuts, NewShortcut};
 use ashpd::WindowIdentifier;
 use futures_util::StreamExt;
+use gtk4::gdk::prelude::*;
 use zbus::interface;
+
+const OFFICIAL_TRAY_PNG: &[u8] = include_bytes!("../../../../public/openscreen.png");
+const OFFICIAL_REC_TRAY_PNG: &[u8] = include_bytes!("../../../../public/rec-button.png");
+
+/// Decode an embedded PNG into a compact 32x32 `org.kde.StatusNotifierItem` `IconPixmap` entry
+/// `(width, height, big-endian ARGB32 bytes)` so D-Bus payloads stay small (~4 KiB) and crisp.
+pub fn decode_sni_pixmap(png_bytes: &'static [u8]) -> Option<(i32, i32, Vec<u8>)> {
+    let tex = gtk4::gdk::Texture::from_bytes(&gtk4::glib::Bytes::from_static(png_bytes)).ok()?;
+    let src_w = tex.width();
+    let src_h = tex.height();
+    if src_w <= 0 || src_h <= 0 {
+        return None;
+    }
+    let stride = (src_w as usize) * 4;
+    let mut bgra = vec![0u8; stride * (src_h as usize)];
+    tex.download(&mut bgra, stride);
+
+    let dst_size: usize = 32;
+    let mut argb = Vec::with_capacity(dst_size * dst_size * 4);
+    let sw = src_w as usize;
+    let sh = src_h as usize;
+    for dy in 0..dst_size {
+        let y0 = (dy * sh) / dst_size;
+        let y1 = (((dy + 1) * sh) / dst_size).max(y0 + 1).min(sh);
+        for dx in 0..dst_size {
+            let x0 = (dx * sw) / dst_size;
+            let x1 = (((dx + 1) * sw) / dst_size).max(x0 + 1).min(sw);
+            let mut sum_a: u64 = 0;
+            let mut sum_r: u64 = 0;
+            let mut sum_g: u64 = 0;
+            let mut sum_b: u64 = 0;
+            let mut count: u64 = 0;
+            for sy in y0..y1 {
+                let row = sy * stride;
+                for sx in x0..x1 {
+                    let off = row + sx * 4;
+                    let (b, g, r, a) = if cfg!(target_endian = "little") {
+                        (bgra[off], bgra[off + 1], bgra[off + 2], bgra[off + 3])
+                    } else {
+                        (bgra[off + 3], bgra[off + 2], bgra[off + 1], bgra[off])
+                    };
+                    sum_a += u64::from(a);
+                    sum_r += u64::from(r);
+                    sum_g += u64::from(g);
+                    sum_b += u64::from(b);
+                    count += 1;
+                }
+            }
+            let c = count.max(1);
+            argb.extend_from_slice(&[
+                (sum_a / c) as u8,
+                (sum_r / c) as u8,
+                (sum_g / c) as u8,
+                (sum_b / c) as u8,
+            ]);
+        }
+    }
+    Some((dst_size as i32, dst_size as i32, argb))
+}
+
+fn cached_tray_pixmaps(recording: bool) -> Vec<(i32, i32, Vec<u8>)> {
+    static IDLE: OnceLock<Option<(i32, i32, Vec<u8>)>> = OnceLock::new();
+    static REC: OnceLock<Option<(i32, i32, Vec<u8>)>> = OnceLock::new();
+    let cell = if recording {
+        REC.get_or_init(|| decode_sni_pixmap(OFFICIAL_REC_TRAY_PNG))
+    } else {
+        IDLE.get_or_init(|| decode_sni_pixmap(OFFICIAL_TRAY_PNG))
+    };
+    cell.clone().into_iter().collect()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DesktopSessionKind {
@@ -157,11 +228,20 @@ impl StatusNotifierItemService {
     #[zbus(property)]
     async fn icon_name(&self) -> String {
         let s = self.state.lock().expect("tray state");
+        if !cached_tray_pixmaps(s.recording).is_empty() {
+            return String::new();
+        }
         if s.recording {
             "media-record-symbolic".to_string()
         } else {
             s.icon_name.clone()
         }
+    }
+
+    #[zbus(property)]
+    async fn icon_pixmap(&self) -> Vec<(i32, i32, Vec<u8>)> {
+        let recording = self.state.lock().expect("tray state").recording;
+        cached_tray_pixmaps(recording)
     }
 
     #[zbus(property)]
@@ -325,5 +405,13 @@ mod tests {
         assert_eq!(policy.camera_preview_dimensions(), (240, 180));
 
         assert_eq!(default_openscreen_shortcuts().len(), 2);
+
+        let idle = decode_sni_pixmap(OFFICIAL_TRAY_PNG).expect("idle tray PNG decodes");
+        assert_eq!((idle.0, idle.1), (32, 32));
+        assert_eq!(idle.2.len(), 32 * 32 * 4);
+
+        let rec = decode_sni_pixmap(OFFICIAL_REC_TRAY_PNG).expect("recording tray PNG decodes");
+        assert_eq!((rec.0, rec.1), (32, 32));
+        assert_eq!(rec.2.len(), 32 * 32 * 4);
     }
 }

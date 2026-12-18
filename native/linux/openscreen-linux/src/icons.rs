@@ -9,6 +9,9 @@ use gtk4::gdk;
 use gtk4::glib;
 use gtk4::prelude::*;
 use openscreen_app::lucide_data::{icon_shapes, SvgShape, VectorIcon};
+use openscreen_app::settings_store::resolve_cursor_sprite_entries;
+
+const OFFICIAL_BRAND_MARK_PNG: &[u8] = include_bytes!("../../../../src/assets/openscreen-mark.png");
 
 /// Build a standalone 24×24 Lucide SVG document for `icon` with stroke color `color_hex`
 /// (e.g. `"#828c99"`, `"#10b981"`, `"#ffffff"`) and pixel size `size_px`.
@@ -115,8 +118,15 @@ pub fn lucide_image(
     img
 }
 
-/// Construct a `gtk4::Image` for the OpenScreen brand emblem.
+/// Construct a `gtk4::Image` for the official OpenScreen brand emblem (`openscreen-mark.png`).
 pub fn brand_logo_image(size_px: i32) -> gtk4::Image {
+    let bytes = glib::Bytes::from_static(OFFICIAL_BRAND_MARK_PNG);
+    if let Ok(tex) = gdk::Texture::from_bytes(&bytes) {
+        let img = gtk4::Image::from_paintable(Some(&tex));
+        img.set_pixel_size(size_px);
+        img.set_size_request(size_px, size_px);
+        return img;
+    }
     let svg = openscreen_brand_svg(size_px.max(16) as u32);
     if let Some(tex) = svg_to_texture(&svg) {
         let img = gtk4::Image::from_paintable(Some(&tex));
@@ -127,6 +137,22 @@ pub fn brand_logo_image(size_px: i32) -> gtk4::Image {
         img.set_pixel_size(size_px);
         img
     }
+}
+
+/// Construct a `gtk4::Image` showing a bundled cursor PNG sprite for `(theme_id, state)`.
+pub fn cursor_sprite_image(theme_id: &str, state: &str, size_px: i32) -> Option<gtk4::Image> {
+    let entries = resolve_cursor_sprite_entries(theme_id);
+    let entry = entries
+        .iter()
+        .find(|e| e.state == state)
+        .or_else(|| entries.iter().find(|e| e.state == "arrow"))?;
+    let tex = gdk::Texture::from_filename(&entry.path).ok()?;
+    let img = gtk4::Image::from_paintable(Some(&tex));
+    img.set_pixel_size(size_px);
+    img.set_size_request(size_px, size_px);
+    img.set_halign(gtk4::Align::Center);
+    img.set_valign(gtk4::Align::Center);
+    Some(img)
 }
 
 #[cfg(test)]

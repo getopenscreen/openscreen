@@ -505,9 +505,8 @@ impl V4TimelineWidget {
         }
     }
 
-    pub fn refresh(&self, sec: f64, playing: bool) {
-        self.timecode_label
-            .set_text(&playback_label(&self.doc.borrow(), sec));
+    pub fn set_play_button_icon(&self, playing: bool, dark: bool) {
+        let fg = if dark { "#0a0d12" } else { "#ffffff" };
         self.play_btn.set_child(Some(&lucide_image(
             if playing {
                 VectorIcon::Pause
@@ -515,13 +514,20 @@ impl V4TimelineWidget {
                 VectorIcon::Play
             },
             15,
-            "#0a0d12",
+            fg,
             if playing {
                 "media-playback-pause-symbolic"
             } else {
                 "media-playback-start-symbolic"
             },
         )));
+    }
+
+    pub fn refresh(&self, sec: f64, playing: bool) {
+        self.timecode_label
+            .set_text(&playback_label(&self.doc.borrow(), sec));
+        let dark = libadwaita::StyleManager::default().is_dark();
+        self.set_play_button_icon(playing, dark);
         self.drawing_area.queue_draw();
     }
 

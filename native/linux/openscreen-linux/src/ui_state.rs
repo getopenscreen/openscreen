@@ -544,7 +544,7 @@ pub fn extract_style_preset_from_doc(doc: &AxcutDocument) -> StylePresetAppearan
             cam_size_pct: 22.0,
             cam_bg_mode: openscreen_app::style_types::CamBackgroundMode::None,
             cam_shadow: openscreen_app::style_types::ShadowLevelKind::Medium,
-            cursor_theme: "macos".to_string(),
+            cursor_theme: "default".to_string(),
             cursor_size: 3.6,
             cursor_smooth: true,
             cursor_3d: false,

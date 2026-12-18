@@ -18,12 +18,24 @@ use openscreen_core::document::{AxcutClipCropRegion, AxcutDocument};
 use crate::widgets::timeline::{Tool, ToolCallback};
 use crate::gpu_surface::resolve_wallpaper_path;
 use crate::i18n::LocaleCatalog;
-use crate::icons::lucide_image;
+use crate::icons::{cursor_sprite_image, lucide_image};
 use crate::ui_state::{
     display_crop, is_recording_muted, set_clip_crop_region, set_legacy_editor_field, InspectorFacet,
     TimelineSelection, FULL_FRAME,
 };
 use crate::widgets::transcript::TranscriptPaneWidget;
+
+struct CursorControls {
+    show_sw: gtk4::Switch,
+    auto_hide_sw: gtk4::Switch,
+    model3d_sw: gtk4::Switch,
+    impact_sw: gtk4::Switch,
+    theme_buttons: Vec<(&'static str, gtk4::ToggleButton)>,
+    bounce_buttons: Vec<(f64, gtk4::ToggleButton)>,
+    size_scale: gtk4::Scale,
+    smooth_scale: gtk4::Scale,
+    blur_scale: gtk4::Scale,
+}
 
 pub struct FloatingInspectorWidget {
     pub root: gtk4::Box,
@@ -36,6 +48,7 @@ pub struct FloatingInspectorWidget {
     pub selection_body: gtk4::Box,
     pub transcript_pane: TranscriptPaneWidget,
     recording_mute: gtk4::Switch,
+    cursor_controls: CursorControls,
     pub facet_buttons: Vec<(InspectorFacet, gtk4::ToggleButton)>,
     pub active_facet: Rc<RefCell<InspectorFacet>>,
     doc: Rc<RefCell<AxcutDocument>>,
@@ -107,7 +120,8 @@ impl FloatingInspectorWidget {
         stack.add_named(&wrap_scroll(&audio_page), Some(InspectorFacet::Audio.id()));
 
         // Facet 4: Cursor + Auto-zoom
-        let cursor_page = build_cursor_page(catalog, Rc::clone(&doc), Rc::clone(&on_doc_changed), on_tool);
+        let (cursor_page, cursor_controls) =
+            build_cursor_page(catalog, Rc::clone(&doc), Rc::clone(&on_doc_changed), on_tool);
         stack.add_named(&wrap_scroll(&cursor_page), Some(InspectorFacet::Cursor.id()));
 
         // The transcript owns its scroller so that its toolbar stays visible.
@@ -221,6 +235,7 @@ impl FloatingInspectorWidget {
             selection_body,
             transcript_pane,
             recording_mute,
+            cursor_controls,
             facet_buttons,
             active_facet,
             locale: Rc::clone(&locale),
@@ -237,6 +252,71 @@ impl FloatingInspectorWidget {
 
     pub fn sync_recording_mute(&self, doc: &AxcutDocument) {
         self.recording_mute.set_active(is_recording_muted(doc));
+        self.sync_cursor_controls(doc);
+    }
+
+    pub fn sync_cursor_controls(&self, doc: &AxcutDocument) {
+        let le = doc.legacy_editor.as_ref().and_then(|v| v.as_object());
+        let show = le.and_then(|m| m.get("cursorShow")).and_then(|v| v.as_bool()).unwrap_or(true);
+        let auto_hide = le.and_then(|m| m.get("cursorAutoHide")).and_then(|v| v.as_bool()).unwrap_or(false);
+        let model3d = le
+            .and_then(|m| m.get("cursorModel3d").or_else(|| m.get("cursor3d")))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let impact = le.and_then(|m| m.get("cursorClickImpact")).and_then(|v| v.as_bool()).unwrap_or(false);
+        let theme = le.and_then(|m| m.get("cursorTheme")).and_then(|v| v.as_str()).unwrap_or("default");
+        let size = le.and_then(|m| m.get("cursorSize")).and_then(|v| v.as_f64()).unwrap_or(3.6).clamp(1.5, 6.0);
+        let smooth = le
+            .and_then(|m| m.get("cursorSmoothing"))
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.3)
+            .clamp(0.0, 1.0);
+        let blur = le
+            .and_then(|m| m.get("cursorMotionBlur"))
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.35)
+            .clamp(0.0, 1.0);
+        let bounce = le
+            .and_then(|m| m.get("cursorClickBounce"))
+            .and_then(|v| v.as_f64().or_else(|| v.as_bool().map(|b| if b { 1.0 } else { 0.0 })))
+            .unwrap_or(1.0);
+
+        if self.cursor_controls.show_sw.is_active() != show {
+            self.cursor_controls.show_sw.set_active(show);
+        }
+        if self.cursor_controls.auto_hide_sw.is_active() != auto_hide {
+            self.cursor_controls.auto_hide_sw.set_active(auto_hide);
+        }
+        if self.cursor_controls.model3d_sw.is_active() != model3d {
+            self.cursor_controls.model3d_sw.set_active(model3d);
+        }
+        if self.cursor_controls.impact_sw.is_active() != impact {
+            self.cursor_controls.impact_sw.set_active(impact);
+        }
+        let norm_theme = CURSOR_THEME_IDS
+            .iter()
+            .find(|(id, _)| *id == theme)
+            .map(|(id, _)| *id)
+            .unwrap_or("default");
+        for &(id, ref btn) in &self.cursor_controls.theme_buttons {
+            if id == norm_theme && !btn.is_active() {
+                btn.set_active(true);
+            }
+        }
+        for &(lvl, ref btn) in &self.cursor_controls.bounce_buttons {
+            if (bounce - lvl).abs() < 0.05 && !btn.is_active() {
+                btn.set_active(true);
+            }
+        }
+        if (self.cursor_controls.size_scale.value() - size).abs() > 0.01 {
+            self.cursor_controls.size_scale.set_value(size);
+        }
+        if (self.cursor_controls.smooth_scale.value() - smooth * 100.0).abs() > 0.5 {
+            self.cursor_controls.smooth_scale.set_value(smooth * 100.0);
+        }
+        if (self.cursor_controls.blur_scale.value() - blur * 100.0).abs() > 0.5 {
+            self.cursor_controls.blur_scale.set_value(blur * 100.0);
+        }
     }
 
     pub fn scroll_layout_to(&self, fraction: f64) {
@@ -406,7 +486,7 @@ impl FloatingInspectorWidget {
 
         let depth_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
         let mut first_d: Option<gtk4::ToggleButton> = None;
-        for (idx, (lbl, depth_val)) in [("1.5×", 2u8), ("1.8×", 3), ("2.2×", 4), (" ", 5)]
+        for (idx, (lbl, depth_val)) in [("1.5×", 2u8), ("1.8×", 3), ("2.2×", 4), ("3.5×", 5)]
             .into_iter()
             .enumerate()
         {
@@ -611,6 +691,39 @@ fn make_facet_header(icon: VectorIcon, title: &str) -> gtk4::Box {
 
 fn make_labeled_scale(label: &str, min: f64, max: f64, initial: f64) -> (gtk4::Box, gtk4::Scale) {
     make_labeled_scale_unit(label, min, max, initial, "")
+}
+
+fn make_labeled_scale_decimal(
+    label: &str,
+    min: f64,
+    max: f64,
+    initial: f64,
+    step: f64,
+    unit: &'static str,
+) -> (gtk4::Box, gtk4::Scale) {
+    let row = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+    let hdr = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+    let lbl = gtk4::Label::new(Some(label));
+    lbl.add_css_class("heading");
+    lbl.set_xalign(0.0);
+    lbl.set_hexpand(true);
+    let val_lbl = gtk4::Label::new(Some(&format!("{initial:.2}{unit}")));
+    val_lbl.add_css_class("caption");
+    val_lbl.add_css_class("openscreen-muted");
+    hdr.append(&lbl);
+    hdr.append(&val_lbl);
+
+    let scale = gtk4::Scale::with_range(gtk4::Orientation::Horizontal, min, max, step);
+    scale.set_value(initial);
+    {
+        let vl = val_lbl.clone();
+        scale.connect_value_changed(move |s| {
+            vl.set_text(&format!("{:.2}{unit}", s.value()));
+        });
+    }
+    row.append(&hdr);
+    row.append(&scale);
+    (row, scale)
 }
 
 fn make_labeled_scale_unit(
@@ -1259,10 +1372,33 @@ fn build_cursor_page(
     doc: Rc<RefCell<AxcutDocument>>,
     on_doc_changed: Rc<dyn Fn()>,
     on_tool: ToolCallback,
-) -> gtk4::Box {
+) -> (gtk4::Box, CursorControls) {
     let page = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
     page.append(&make_facet_header(VectorIcon::MousePointerClick, "Cursor"));
     page.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+
+    let (init_show, init_ah, init_theme, init_3d, init_size, init_smooth, init_blur, init_bounce, init_impact) = {
+        let d = doc.borrow();
+        let le = d.legacy_editor.as_ref().and_then(|v| v.as_object());
+        (
+            le.and_then(|m| m.get("cursorShow")).and_then(|v| v.as_bool()).unwrap_or(true),
+            le.and_then(|m| m.get("cursorAutoHide")).and_then(|v| v.as_bool()).unwrap_or(false),
+            le.and_then(|m| m.get("cursorTheme")).and_then(|v| v.as_str()).unwrap_or("default").to_string(),
+            le.and_then(|m| m.get("cursorModel3d").or_else(|| m.get("cursor3d"))).and_then(|v| v.as_bool()).unwrap_or(false),
+            le.and_then(|m| m.get("cursorSize")).and_then(|v| v.as_f64()).unwrap_or(3.6).clamp(1.5, 6.0),
+            le.and_then(|m| m.get("cursorSmoothing")).and_then(|v| v.as_f64()).unwrap_or(0.3).clamp(0.0, 1.0),
+            le.and_then(|m| m.get("cursorMotionBlur")).and_then(|v| v.as_f64()).unwrap_or(0.35).clamp(0.0, 1.0),
+            le.and_then(|m| m.get("cursorClickBounce"))
+                .and_then(|v| v.as_f64().or_else(|| v.as_bool().map(|b| if b { 1.0 } else { 0.0 })))
+                .unwrap_or(1.0),
+            le.and_then(|m| m.get("cursorClickImpact")).and_then(|v| v.as_bool()).unwrap_or(false),
+        )
+    };
+    let active_theme = CURSOR_THEME_IDS
+        .iter()
+        .find(|(id, _)| *id == init_theme.as_str())
+        .map(|(id, _)| *id)
+        .unwrap_or("default");
 
     let show_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     let show_lbl = gtk4::Label::new(Some("Show cursor"));
@@ -1270,17 +1406,27 @@ fn build_cursor_page(
     show_lbl.set_hexpand(true);
     show_lbl.set_xalign(0.0);
     let show_sw = gtk4::Switch::new();
-    show_sw.set_active(true);
+    show_sw.set_active(init_show);
     {
         let d_ref = Rc::clone(&doc);
         let ch = Rc::clone(&on_doc_changed);
-        show_sw.connect_active_notify(move |sw| {
-            set_legacy_editor_field(
-                &mut d_ref.borrow_mut(),
-                "cursorShow",
-                serde_json::json!(sw.is_active()),
-            );
-            ch();
+        show_sw.connect_state_set(move |_sw, active| {
+            let cur = d_ref
+                .borrow()
+                .legacy_editor
+                .as_ref()
+                .and_then(|v| v.get("cursorShow"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            if active != cur {
+                set_legacy_editor_field(
+                    &mut d_ref.borrow_mut(),
+                    "cursorShow",
+                    serde_json::json!(active),
+                );
+                ch();
+            }
+            gtk4::glib::Propagation::Proceed
         });
     }
     show_row.append(&show_lbl);
@@ -1293,7 +1439,29 @@ fn build_cursor_page(
     ah_lbl.set_hexpand(true);
     ah_lbl.set_xalign(0.0);
     let ah_sw = gtk4::Switch::new();
-    ah_sw.set_active(false);
+    ah_sw.set_active(init_ah);
+    {
+        let d_ref = Rc::clone(&doc);
+        let ch = Rc::clone(&on_doc_changed);
+        ah_sw.connect_state_set(move |_sw, active| {
+            let cur = d_ref
+                .borrow()
+                .legacy_editor
+                .as_ref()
+                .and_then(|v| v.get("cursorAutoHide"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if active != cur {
+                set_legacy_editor_field(
+                    &mut d_ref.borrow_mut(),
+                    "cursorAutoHide",
+                    serde_json::json!(active),
+                );
+                ch();
+            }
+            gtk4::glib::Propagation::Proceed
+        });
+    }
     ah_row.append(&ah_lbl);
     ah_row.append(&ah_sw);
     page.append(&ah_row);
@@ -1307,47 +1475,54 @@ fn build_cursor_page(
     theme_grid.set_row_spacing(6);
     theme_grid.set_column_spacing(6);
     let mut first_ct: Option<gtk4::ToggleButton> = None;
-    for (idx, &(id, lbl)) in CURSOR_THEME_IDS.iter().take(7).enumerate() {
+    let mut theme_buttons = Vec::new();
+    for (idx, &(id, lbl)) in CURSOR_THEME_IDS.iter().enumerate() {
         let b = gtk4::ToggleButton::new();
         b.add_css_class("openscreen-seg-btn");
         b.set_size_request(46, 38);
-        let tint = match idx {
-            0 => "#ffffff",
-            1 => "#94a3b8",
-            2 => "#38bdf8",
-            3 => "#fb923c",
-            4 => "#f472b6",
-            5 => "#34d399",
-            _ => "#cbd5e1",
-        };
-        b.set_child(Some(&lucide_image(
-            VectorIcon::MousePointer2,
-            18,
-            tint,
-            "input-mouse-symbolic",
-        )));
+        if let Some(sprite_img) = cursor_sprite_image(id, "arrow", 22) {
+            b.set_child(Some(&sprite_img));
+        } else {
+            b.set_child(Some(&lucide_image(
+                VectorIcon::MousePointer2,
+                18,
+                "#ffffff",
+                "input-mouse-symbolic",
+            )));
+        }
         b.set_tooltip_text(Some(lbl));
         if let Some(f) = &first_ct {
             b.set_group(Some(f));
         } else {
             first_ct = Some(b.clone());
         }
-        if idx == 0 {
+        if id == active_theme {
             b.set_active(true);
         }
         let d_ref = Rc::clone(&doc);
         let ch = Rc::clone(&on_doc_changed);
         b.connect_toggled(move |btn| {
             if btn.is_active() {
-                set_legacy_editor_field(
-                    &mut d_ref.borrow_mut(),
-                    "cursorTheme",
-                    serde_json::json!(id),
-                );
-                ch();
+                let cur = d_ref
+                    .borrow()
+                    .legacy_editor
+                    .as_ref()
+                    .and_then(|v| v.get("cursorTheme"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("default")
+                    .to_string();
+                if cur != id {
+                    set_legacy_editor_field(
+                        &mut d_ref.borrow_mut(),
+                        "cursorTheme",
+                        serde_json::json!(id),
+                    );
+                    ch();
+                }
             }
         });
         theme_grid.attach(&b, (idx % 5) as i32, (idx / 5) as i32, 1, 1);
+        theme_buttons.push((id, b));
     }
     page.append(&theme_grid);
 
@@ -1357,23 +1532,30 @@ fn build_cursor_page(
     c3_lbl.set_hexpand(true);
     c3_lbl.set_xalign(0.0);
     let c3_sw = gtk4::Switch::new();
-    c3_sw.set_active(doc.borrow().legacy_editor.as_ref()
-        .and_then(|m| m.get("cursorModel3d").or_else(|| m.get("cursor3d")))
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false));
+    c3_sw.set_active(init_3d);
     {
         let d_ref = Rc::clone(&doc);
         let ch = Rc::clone(&on_doc_changed);
-        c3_sw.connect_active_notify(move |sw| {
-            set_legacy_editor_field(&mut d_ref.borrow_mut(), "cursorModel3d", serde_json::json!(sw.is_active()));
-            ch();
+        c3_sw.connect_state_set(move |_sw, active| {
+            let cur = d_ref
+                .borrow()
+                .legacy_editor
+                .as_ref()
+                .and_then(|v| v.get("cursorModel3d").or_else(|| v.get("cursor3d")))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if active != cur {
+                set_legacy_editor_field(&mut d_ref.borrow_mut(), "cursorModel3d", serde_json::json!(active));
+                ch();
+            }
+            gtk4::glib::Propagation::Proceed
         });
     }
     c3_row.append(&c3_lbl);
     c3_row.append(&c3_sw);
     page.append(&c3_row);
 
-    let (size_row, size_scale) = make_labeled_scale("Size", 1.0, 5.0, 1.8);
+    let (size_row, size_scale) = make_labeled_scale_decimal("Size", 1.5, 6.0, init_size, 0.1, "x");
     {
         let d_ref = Rc::clone(&doc);
         let ch = Rc::clone(&on_doc_changed);
@@ -1388,12 +1570,124 @@ fn build_cursor_page(
     }
     page.append(&size_row);
 
+    let (smooth_row, smooth_scale) = make_labeled_scale("Smoothing", 0.0, 100.0, init_smooth * 100.0);
+    {
+        let d_ref = Rc::clone(&doc);
+        let ch = Rc::clone(&on_doc_changed);
+        smooth_scale.connect_value_changed(move |s| {
+            set_legacy_editor_field(
+                &mut d_ref.borrow_mut(),
+                "cursorSmoothing",
+                serde_json::json!((s.value() / 100.0).clamp(0.0, 1.0)),
+            );
+            ch();
+        });
+    }
+    page.append(&smooth_row);
+
+    let (blur_row, blur_scale) = make_labeled_scale("Motion blur", 0.0, 100.0, init_blur * 100.0);
+    {
+        let d_ref = Rc::clone(&doc);
+        let ch = Rc::clone(&on_doc_changed);
+        blur_scale.connect_value_changed(move |s| {
+            set_legacy_editor_field(
+                &mut d_ref.borrow_mut(),
+                "cursorMotionBlur",
+                serde_json::json!((s.value() / 100.0).clamp(0.0, 1.0)),
+            );
+            ch();
+        });
+    }
+    page.append(&blur_row);
+
+    let bounce_lbl = gtk4::Label::new(Some("Click bounce"));
+    bounce_lbl.add_css_class("heading");
+    bounce_lbl.set_xalign(0.0);
+    page.append(&bounce_lbl);
+    let bounce_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    bounce_row.set_homogeneous(true);
+    let mut first_bounce: Option<gtk4::ToggleButton> = None;
+    let mut bounce_buttons = Vec::new();
+    for (lvl, label) in [(0.0, "None"), (1.0, "Light"), (2.0, "Strong")] {
+        let b = gtk4::ToggleButton::with_label(label);
+        b.add_css_class("openscreen-seg-btn");
+        if let Some(f) = &first_bounce {
+            b.set_group(Some(f));
+        } else {
+            first_bounce = Some(b.clone());
+        }
+        if (init_bounce - lvl).abs() < 0.05 {
+            b.set_active(true);
+        }
+        let d_ref = Rc::clone(&doc);
+        let ch = Rc::clone(&on_doc_changed);
+        b.connect_toggled(move |btn| {
+            if btn.is_active() {
+                set_legacy_editor_field(
+                    &mut d_ref.borrow_mut(),
+                    "cursorClickBounce",
+                    serde_json::json!(lvl),
+                );
+                ch();
+            }
+        });
+        bounce_row.append(&b);
+        bounce_buttons.push((lvl, b));
+    }
+    page.append(&bounce_row);
+
+    let impact_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let impact_lbl = gtk4::Label::new(Some("Click impact"));
+    impact_lbl.add_css_class("heading");
+    impact_lbl.set_hexpand(true);
+    impact_lbl.set_xalign(0.0);
+    let impact_sw = gtk4::Switch::new();
+    impact_sw.set_active(init_impact);
+    {
+        let d_ref = Rc::clone(&doc);
+        let ch = Rc::clone(&on_doc_changed);
+        impact_sw.connect_state_set(move |_sw, active| {
+            let cur = d_ref
+                .borrow()
+                .legacy_editor
+                .as_ref()
+                .and_then(|v| v.get("cursorClickImpact"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if active != cur {
+                set_legacy_editor_field(
+                    &mut d_ref.borrow_mut(),
+                    "cursorClickImpact",
+                    serde_json::json!(active),
+                );
+                ch();
+            }
+            gtk4::glib::Propagation::Proceed
+        });
+    }
+    impact_row.append(&impact_lbl);
+    impact_row.append(&impact_sw);
+    page.append(&impact_row);
+
     let auto_zoom_btn = gtk4::Button::with_label("Generate Auto-Zoom from Cursor");
     auto_zoom_btn.add_css_class("openscreen-seg-btn");
     auto_zoom_btn.connect_clicked(move |_| on_tool(Tool::AutoZoom, 0.));
     page.append(&auto_zoom_btn);
 
-    page
+    (
+        page,
+        CursorControls {
+            show_sw,
+            auto_hide_sw: ah_sw,
+            model3d_sw: c3_sw,
+            impact_sw,
+            theme_buttons,
+            bounce_buttons,
+            size_scale,
+            smooth_scale,
+            blur_scale,
+        },
+    )
 }
 
 fn build_captions_page(

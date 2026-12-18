@@ -79,6 +79,7 @@ public struct EditorTopBar: View {
                             .foregroundStyle(active ? p.fgEmphasis : p.muted)
                             .lineLimit(1)
                             .frame(width: tabWidth, height: 30)
+                            .contentShape(Rectangle())
                             .background(
                                 active ? p.surfaceHi : Color.clear,
                                 in: RoundedRectangle(cornerRadius: 8)
@@ -102,6 +103,7 @@ public struct EditorTopBar: View {
                         LucideIconView("panel-left", size: 17, strokeWidth: 2.0, fallback: "sidebar.left")
                             .foregroundStyle(controller.chatOpen ? p.brand : p.muted)
                             .frame(width: 32, height: 32)
+                            .contentShape(Rectangle())
                             .background(
                                 controller.chatOpen ? p.accentSoft : Color.clear,
                                 in: RoundedRectangle(cornerRadius: 8)
@@ -132,6 +134,7 @@ public struct EditorTopBar: View {
                     }
                     .padding(.horizontal, 8)
                     .frame(height: 34)
+                    .contentShape(Rectangle())
                     .background(openMenu == .wordmark ? p.fg.opacity(0.07) : Color.clear, in: RoundedRectangle(cornerRadius: 9))
                 }
                 .buttonStyle(.plain)
@@ -182,6 +185,7 @@ public struct EditorTopBar: View {
                         LucideIconView("undo-2", size: 16, strokeWidth: 2.0, fallback: "arrow.uturn.backward")
                             .foregroundStyle(controller.canUndo ? p.fg2 : p.muted.opacity(0.55))
                             .frame(width: 32, height: 32)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .keyboardShortcut("z", modifiers: .command)
@@ -194,6 +198,7 @@ public struct EditorTopBar: View {
                         LucideIconView("redo-2", size: 16, strokeWidth: 2.0, fallback: "arrow.uturn.forward")
                             .foregroundStyle(controller.canRedo ? p.fg2 : p.muted.opacity(0.55))
                             .frame(width: 32, height: 32)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .keyboardShortcut("z", modifiers: [.command, .shift])
@@ -212,6 +217,7 @@ public struct EditorTopBar: View {
                         .foregroundStyle(p.fg2)
                         .padding(.horizontal, 10)
                         .frame(height: 32)
+                        .contentShape(Rectangle())
                         .background(openMenu == .presets ? p.fg.opacity(0.08) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
                     }
                     .buttonStyle(.plain)
@@ -228,6 +234,7 @@ public struct EditorTopBar: View {
                         }
                         .foregroundStyle(p.accentOn)
                         .frame(width: 93, height: 32)
+                        .contentShape(Rectangle())
                         .background(p.brand, in: RoundedRectangle(cornerRadius: 9))
                     }
                     .buttonStyle(.plain)

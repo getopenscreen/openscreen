@@ -20,9 +20,8 @@ use ashpd::enumflags2::BitFlags;
 use ashpd::WindowIdentifier;
 use openscreen_app::auto_zoom::plan_auto_zooms_from_cursor_json;
 use openscreen_app::settings_store::resolve_ffmpeg_executable;
-use openscreen_core::audio_live::edited_timeline_duration_sec;
 use openscreen_core::document::{
-    create_empty_document, AssetKind, AxcutAsset, AxcutAssetVideo, AxcutCameraTrack, AxcutClip,
+    create_empty_document, AssetKind, AxcutAsset, AxcutAssetVideo, AxcutCameraTrack,
     AxcutDocument, RegionOrigin,
 };
 use openscreen_core::store::{next_unique_id, now_iso8601, ProjectStore};
@@ -824,9 +823,11 @@ pub fn probe_video_metadata(path: &Path) -> Option<ProbedVideoMeta> {
 /// onto the end of an existing `AxcutDocument`'s timeline without clobbering existing clips.
 pub fn append_recording_to_document(doc: &mut AxcutDocument, rec: &FinishedRecording) -> String {
     let asset_id = next_unique_id("asset");
-    let clip_id = next_unique_id("clip");
-    let start_sec = edited_timeline_duration_sec(doc);
-    let dur = rec.duration_sec.max(0.5);
+    let dur = if rec.duration_sec.is_finite() {
+        rec.duration_sec.max(0.5)
+    } else {
+        0.5
+    };
     let label = rec
         .screen_path
         .file_name()
@@ -860,29 +861,20 @@ pub fn append_recording_to_document(doc: &mut AxcutDocument, rec: &FinishedRecor
             height: rec.height,
             fps: rec.fps,
         }),
-        audio: None,
+        // The media planner needs to distinguish an actual soundtrack from
+        // silent footage, including after a save/reopen.
+        audio: openscreen_app::media_probe::probe_media_metadata(&rec.screen_path)
+            .and_then(|meta| meta.audio),
         transcription_failure: None,
         camera_track,
     });
 
-    if doc.project.primary_asset_id.is_none() {
-        doc.project.primary_asset_id = Some(asset_id.clone());
-    }
-
-    doc.timeline.clips.push(AxcutClip {
-        id: clip_id.clone(),
-        asset_id,
-        source_start_sec: 0.0,
-        source_end_sec: Some(dur),
-        timeline_start_sec: start_sec,
-        timeline_end_sec: start_sec + dur,
-        word_refs: Vec::new(),
-        origin: RegionOrigin::System,
-        reason: format!("Recording ({})", rec.source_label),
-        crop_region: None,
-        rotation: None,
-        inserted_speech: None,
-    });
+    let clip_id = openscreen_core::timeline::append_video_asset(doc, &asset_id)
+        .expect("the recording was just added as a video asset");
+    let clip = doc.timeline.clips.last_mut().expect("recording clip");
+    clip.origin = RegionOrigin::System;
+    clip.reason = format!("Recording ({})", rec.source_label);
+    let start_sec = clip.timeline_start_sec;
 
     if rec.auto_zoom {
         if let Some(cursor_path) = &rec.cursor_sidecar_path {
@@ -1140,6 +1132,48 @@ fn now_epoch_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use openscreen_core::document::AxcutClip;
+
+    #[test]
+    fn captured_soundtrack_is_preserved_and_silent_footage_stays_silent() {
+        let ffmpeg = resolve_ffmpeg_executable()
+            .or_else(openscreen_app::settings_store::find_ffmpeg_binary)
+            .expect("FFmpeg for Linux recording tests");
+        for with_sound in [true, false] {
+            let path = std::env::temp_dir().join(format!("{}.mp4", next_unique_id("capture")));
+            let mut cmd = std::process::Command::new(&ffmpeg);
+            cmd.args(["-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=s=64x64:r=10"]);
+            if with_sound {
+                cmd.args(["-f", "lavfi", "-i", "sine=r=48000", "-c:a", "aac"]);
+            }
+            assert!(cmd
+                .args(["-t", "0.5", "-c:v", "mpeg4"])
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success());
+            let rec = FinishedRecording {
+                screen_path: path.clone(),
+                webcam_path: None,
+                cursor_sidecar_path: None,
+                duration_sec: 0.5,
+                width: 64,
+                height: 64,
+                fps: 10.,
+                source_label: "monitor".into(),
+                auto_zoom: false,
+            };
+            let mut doc = create_empty_document("qa", "QA", "2026-01-01T00:00:00Z");
+            let id = append_recording_to_document(&mut doc, &rec);
+            std::fs::remove_file(path).unwrap();
+            assert_eq!(doc.timeline.clips[0].id, id);
+            assert_eq!(doc.timeline.clips[0].origin, RegionOrigin::System);
+            assert_eq!(doc.assets[0].audio.is_some(), with_sound);
+            if let Some(audio) = &doc.assets[0].audio {
+                assert_eq!(audio.sample_rate, 48000);
+            }
+        }
+    }
 
     #[test]
     fn ndjson_events_cursor_mode_and_t001_append_to_document() {

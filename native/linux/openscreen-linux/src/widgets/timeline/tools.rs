@@ -147,6 +147,12 @@ fn end_at(doc: &AxcutDocument, sec: f64, duration: f64) -> Result<f64> {
 }
 
 pub(super) fn import_audio(doc: &mut AxcutDocument, sec: f64, asset: AxcutAsset) -> Result<()> {
+    attach_audio(doc, sec, &asset)?;
+    doc.assets.push(asset);
+    Ok(())
+}
+
+pub(crate) fn attach_audio(doc: &mut AxcutDocument, sec: f64, asset: &AxcutAsset) -> Result<()> {
     let duration = asset
         .duration_sec
         .filter(|d| d.is_finite() && *d > 0.)
@@ -165,7 +171,6 @@ pub(super) fn import_audio(doc: &mut AxcutDocument, sec: f64, asset: AxcutAsset)
             label: Some(asset.label.clone()),
         },
     )?;
-    doc.assets.push(asset);
     Ok(())
 }
 

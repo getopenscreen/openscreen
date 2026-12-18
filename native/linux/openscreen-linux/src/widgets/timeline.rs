@@ -21,6 +21,7 @@ mod edit;
 mod tools;
 pub use edit::TimelineEdit;
 pub use tools::{tool_callback, Tool, ToolCallback};
+pub(super) use tools::attach_audio;
 
 pub struct TimelineCallbacks {
     pub on_tool: ToolCallback,

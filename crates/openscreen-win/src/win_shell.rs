@@ -89,7 +89,7 @@ use openscreen_core::audio_live::{
 use openscreen_core::commands::DocumentCommand;
 use openscreen_core::document::{
     create_empty_document, AnnotationType, AssetKind, AxcutAsset,
-    AxcutAudioTrack, AxcutClip, AxcutDocument, AxcutRange, AxcutTranscript,
+    AxcutAudioTrack, AxcutDocument, AxcutRange, AxcutTranscript,
     AxcutTranscriptSegment, RegionOrigin, TranscriptSegmentKind,
 };
 use openscreen_core::secrets::{
@@ -3716,33 +3716,7 @@ fn finish_active_drag(ctx: &mut EditorWindowCtx, hwnd: HWND, release_capture: bo
         {
             let layout = current_layout(ctx, hwnd);
             if layout.timeline_dock.contains(cur_x, cur_y) {
-                if let Some(asset) =
-                    ctx.state.doc.assets.iter().find(|a| a.id == asset_id).cloned()
-                {
-                    let prev = ctx.state.doc.clone();
-                    let dur = asset.duration_sec.unwrap_or(6.0).max(0.5);
-                    let start_sec = raw_timeline_duration_sec(&ctx.state.doc);
-                    let new_id = next_unique_id("clip");
-                    ctx.state.doc.timeline.clips.push(AxcutClip {
-                        id: new_id,
-                        asset_id: asset.id,
-                        source_start_sec: 0.0,
-                        source_end_sec: Some(dur),
-                        timeline_start_sec: start_sec,
-                        timeline_end_sec: start_sec + dur,
-                        word_refs: Vec::new(),
-                        origin: RegionOrigin::User,
-                        reason: asset.label,
-                        crop_region: None,
-                        rotation: None,
-                        inserted_speech: None,
-                    });
-                    ctx.state.history.push_snapshot("Add clip to timeline", prev);
-                    ctx.state.dirty = true;
-                    ctx.state.scene_dirty = true;
-                    spawn_decode_audio_for_doc_opts(&ctx.state.doc, &ctx.audio, false);
-                    sync_audio_settings_to_mixer(&ctx.state, &ctx.audio);
-                }
+                add_library_clip(ctx, &asset_id);
             }
         } else if let ActiveDrag::ClipReorder(mut reorder) = drag {
             // Capture loss, cancellation and Escape discard the visual preview.
@@ -10511,39 +10485,8 @@ fn execute_dropdown_action(
             }
         }
         DropdownOptionAction::ContextAddMediaToTimeline(asset_id) => {
-            if let Some(asset) = ctx
-                .state
-                .doc
-                .assets
-                .iter()
-                .find(|a| a.id == asset_id)
-                .cloned()
-            {
-                let prev = ctx.state.doc.clone();
-                let dur = asset.duration_sec.unwrap_or(6.0).max(0.5);
-                let start_sec = raw_timeline_duration_sec(&ctx.state.doc);
-                let new_id = next_unique_id("clip");
-                ctx.state.doc.timeline.clips.push(AxcutClip {
-                    id: new_id,
-                    asset_id: asset.id,
-                    source_start_sec: 0.0,
-                    source_end_sec: Some(dur),
-                    timeline_start_sec: start_sec,
-                    timeline_end_sec: start_sec + dur,
-                    word_refs: Vec::new(),
-                    origin: RegionOrigin::User,
-                    reason: asset.label,
-                    crop_region: None,
-                    rotation: None,
-                    inserted_speech: None,
-                });
-                ctx.state.history.push_snapshot("Add clip to timeline", prev);
-                ctx.state.dirty = true;
-                ctx.state.scene_dirty = true;
+            if add_library_clip(ctx, &asset_id) {
                 ctx.state.mode = EditorWorkspaceMode::Edit;
-                ctx.gpu.reset_compositor_session();
-                spawn_decode_audio_for_doc_opts(&ctx.state.doc, &ctx.audio, false);
-                sync_audio_settings_to_mixer(&ctx.state, &ctx.audio);
                 ctx.state.status_banner = Some("Added media clip to timeline".into());
             }
         }
@@ -13319,23 +13262,8 @@ fn import_media_file_path(ctx: &mut EditorWindowCtx, path: PathBuf) {
         ctx.state.selected_id = Some(track_id);
         ctx.state.inspector_open = true;
     } else {
-        let clip_id = next_unique_id("clip");
-        let start_sec = raw_timeline_duration_sec(&ctx.state.doc);
-        ctx.state.doc.timeline.clips.push(AxcutClip {
-            id: clip_id.clone(),
-            asset_id: asset_id.clone(),
-            source_start_sec: 0.0,
-            source_end_sec: Some(dur),
-            timeline_start_sec: start_sec,
-            timeline_end_sec: start_sec + dur,
-            word_refs: Vec::new(),
-            origin: RegionOrigin::User,
-            reason: label.clone(),
-            crop_region: None,
-            rotation: None,
-            inserted_speech: None,
-        });
-        ctx.state.selected_id = Some(clip_id);
+        ctx.state.selected_id =
+            openscreen_core::timeline::append_video_asset(&mut ctx.state.doc, &asset_id);
     }
     ctx.state.history.push_snapshot(format!("Import {label}"), prev);
     ctx.state.dialog = ActiveDialog::None;
@@ -13350,6 +13278,21 @@ fn import_media_file_path(ctx: &mut EditorWindowCtx, path: PathBuf) {
     }
     ctx.layout_dirty = true;
     ctx.needs_render = true;
+}
+
+/// A drop and "Add to timeline" create the same independent occurrence.
+fn add_library_clip(ctx: &mut EditorWindowCtx, asset_id: &str) -> bool {
+    let before = ctx.state.doc.clone();
+    if openscreen_core::timeline::append_video_asset(&mut ctx.state.doc, asset_id).is_none() {
+        return false;
+    }
+    ctx.state.history.push_snapshot("Add clip to timeline", before);
+    ctx.state.dirty = true;
+    ctx.state.scene_dirty = true;
+    ctx.gpu.reset_compositor_session();
+    spawn_decode_audio_for_doc_opts(&ctx.state.doc, &ctx.audio, false);
+    sync_audio_settings_to_mixer(&ctx.state, &ctx.audio);
+    true
 }
 
 fn import_audio_track_dialog(ctx: &mut EditorWindowCtx) {

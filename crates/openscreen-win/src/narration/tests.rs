@@ -49,6 +49,41 @@ fn roundtrip(st: &mut EditorPilotState) {
 }
 
 #[test]
+fn library_append_preserves_source_words_and_leaves_prior_cuts_on_the_original() {
+    use openscreen_core::timeline::append_video_asset;
+    let mut st = state();
+    let first = st.doc.timeline.clips[0].clone();
+    let id = first.asset_id.clone();
+    st.doc.timeline.trim_ranges.push(AxcutTrimRange {
+        id: "tail".into(),
+        asset_id: id.clone(),
+        clip_id: None,
+        start_sec: 10.,
+        end_sec: 12.4,
+        reason: "legacy".into(),
+        origin: RegionOrigin::User,
+    });
+    let second = append_video_asset(&mut st.doc, &id).unwrap();
+    assert_ne!(second, first.id);
+    assert_eq!(st.doc.timeline.trim_ranges[0].clip_id.as_ref(), Some(&first.id));
+    let added = &st.doc.timeline.clips[1];
+    assert_eq!(added.timeline_start_sec, 12.4);
+    assert_eq!(added.timeline_end_sec, 24.8);
+    assert_eq!(added.word_refs.len(), st.doc.transcripts[0].words.len());
+    assert!(!added.word_refs.is_empty());
+    roundtrip(&mut st);
+    let r = word(&st, 1, "Welcome");
+    select(&mut st, r);
+    st.narration_type("Bonjour").unwrap();
+    assert_eq!(word(&st, 0, "Welcome").len(), 7);
+    assert_eq!(word(&st, 1, "Bonjour").len(), 7);
+    assert_ne!(st.doc.timeline.clips[1].asset_id, id);
+    let before = st.doc.clone();
+    assert_eq!(append_video_asset(&mut st.doc, "missing"), None);
+    assert_eq!(st.doc, before);
+}
+
+#[test]
 fn silent_insert_survives_erase_save_cut_restore_and_timeline_delete() {
     let mut st = state();
     st.narration_accept_take(2.4, true, 3., "Voici une pause", None)

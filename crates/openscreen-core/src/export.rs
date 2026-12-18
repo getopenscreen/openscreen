@@ -11,10 +11,7 @@ use std::time::Instant;
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::audio_live::{
-    edited_timeline_duration_sec, resolve_audio_mix, total_programme_duration_sec_for_doc,
-    AudioMixerPlan,
-};
+use crate::audio_live::{resolve_audio_mix, total_programme_duration_sec_for_doc, AudioMixerPlan};
 use crate::document::AxcutDocument;
 use crate::scene::{build_scene_description, SceneDescription, SceneOutput};
 
@@ -94,7 +91,10 @@ pub fn speed_adjusted_output_duration_sec(doc: &AxcutDocument) -> f64 {
 
 /// Exact output frame count `ceil((P - 0.001) * fps)` matching v2.5.0 `outputFrameCount` (`EXP-2`).
 pub fn speed_adjusted_output_frame_count(doc: &AxcutDocument, fps: f64) -> u64 {
-    let dur = speed_adjusted_output_duration_sec(doc);
+    output_frame_count(speed_adjusted_output_duration_sec(doc), fps)
+}
+
+fn output_frame_count(dur: f64, fps: f64) -> u64 {
     if dur <= 0.0 || !fps.is_finite() || fps <= 0.0 {
         return 0;
     }
@@ -274,8 +274,8 @@ pub fn build_export_plan(doc: &AxcutDocument, config: &ExportConfig) -> Result<E
             fps: Some(config.fps),
         },
     );
-    let total_duration_sec = edited_timeline_duration_sec(doc);
-    let total_frames = ((total_duration_sec * config.fps).ceil() as u64).max(1);
+    let total_duration_sec = speed_adjusted_output_duration_sec(doc);
+    let total_frames = output_frame_count(total_duration_sec, config.fps).max(1);
     let initial_audio_mix = resolve_audio_mix(doc, 0.0, config.mute_recording);
 
     let primary = doc
@@ -563,6 +563,29 @@ mod tests {
         let adj_dur = speed_adjusted_output_duration_sec(&doc);
         assert!((adj_dur - 8.0).abs() < 0.01, "expected 8.0s got {adj_dur}");
         assert_eq!(speed_adjusted_output_frame_count(&doc, 30.0), 240);
+        let config = ExportConfig {
+            width: 1280,
+            height: 720,
+            fps: 30.0,
+            format: ExportFormat::Mp4,
+            quality: ExportQuality::High,
+            output_path: PathBuf::from("speed.mp4"),
+            mute_recording: false,
+            ffmpeg_binary: None,
+        };
+        let plan = build_export_plan(&doc, &config).unwrap();
+        assert_eq!(plan.total_frames, 240);
+        assert_eq!(plan.total_duration_sec, 8.0);
+
+        // A 10 s recording with the middle 8 s at 16× renders 75 frames at 30 fps.
+        doc.timeline.speed_ranges[0] = crate::document::AxcutRange {
+            start_sec: 1.0,
+            end_sec: 9.0,
+            reason: "16x".into(),
+        };
+        let plan = build_export_plan(&doc, &config).unwrap();
+        assert_eq!(plan.total_frames, 75);
+        assert_eq!(plan.total_duration_sec, 2.5);
 
         // 3. Filename sanitization, silence detection, bitrate tiers, upscale detection (`EXP-9`, `EXP-10`, `EXP-11`)
         let fname = sanitize_export_filename("My: Demo / Video*", "mp4");

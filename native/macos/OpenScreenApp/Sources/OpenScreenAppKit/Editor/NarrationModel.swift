@@ -35,6 +35,7 @@ struct NarrationSheet: Decodable, Equatable {
     let shortageSec: Double?
     let caret: Int?
     let positionSec: Double?
+    var mediaStatus: String?
 
     func at(_ index: Int) -> Piece? {
         pieces.last { $0.start <= index } ?? pieces.first
@@ -183,6 +184,11 @@ final class NarrationModel: ObservableObject {
             notice = error.localizedDescription
             return nil
         }
+    }
+
+    func fill(voice: Bool, locale: String) {
+        let edit: [String: Any] = ["op": "fill", "voice": voice, "camera": !voice]
+        perform(["edit": edit, "locale": locale])
     }
 
     private func stageHolds() {

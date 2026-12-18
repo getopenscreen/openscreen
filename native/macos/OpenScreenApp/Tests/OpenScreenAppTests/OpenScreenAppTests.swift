@@ -163,6 +163,34 @@ final class OpenScreenAppTests: XCTestCase {
     }
 
     @MainActor
+    func testRepeatedFillReportsExclusionsInTheActiveLocaleWithoutChangingTheProject() throws {
+        let controller = AppDocumentController(document: AppDocumentController.makeSampleDemoDocument())
+        let editor = controller.narration
+        editor.reload(controller)
+        let write: [String: Any] = ["op": "write", "mode": "insert", "text": "Test",
+                                    "target": ["start": 0, "end": 0]]
+        let added = try XCTUnwrap(editor.perform(["edit": write]))
+        let word = try XCTUnwrap(added.pieces.first { !$0.silence })
+        let edit: [String: Any] = ["op": "setMedia", "voice": false, "camera": false,
+                                   "target": ["start": word.start, "end": word.end]]
+        _ = try XCTUnwrap(editor.perform(["edit": edit]))
+        // Cover remaining words in the sample before repeating each global action.
+        editor.fill(voice: true, locale: "en")
+        editor.fill(voice: false, locale: "en")
+        let before = controller.document
+        for (locale, term) in [("en", "Excluded"), ("fr", "exclus")] {
+            for voice in [true, false] {
+                editor.fill(voice: voice, locale: locale)
+                let sheet = try XCTUnwrap(editor.sheet)
+                XCTAssertTrue(try XCTUnwrap(sheet.mediaStatus).contains(term))
+                XCTAssertNil(editor.notice)
+                XCTAssertEqual(controller.document, before)
+            }
+        }
+        XCTAssertNil(editor.perform([:])?.mediaStatus)
+    }
+
+    @MainActor
     func testNarrationRoundTripErasesThenRestoresOnlyTheDuplicate() throws {
         var seed = AppDocumentController.makeSampleDemoDocument()
         var copy = seed.timeline.clips[0]

@@ -144,6 +144,7 @@ public struct TranscriptEditorView: View {
 
     @Binding var showCaptionsSubpane: Bool
     @ObservedObject private var narration: NarrationModel
+    @State private var fillNoticeID: UUID?
     private var openSettings: () -> Void
 
     public init(
@@ -193,6 +194,11 @@ public struct TranscriptEditorView: View {
         return missing.first
     }
 
+    private func fill(voice: Bool) {
+        narration.fill(voice: voice, locale: i18n.currentLocale)
+        fillNoticeID = UUID()
+    }
+
     private func transcriptSubpane(palette p: ResolvedThemePalette) -> some View {
         VStack(spacing: 7) {
             if let target = missingTranscript, !narration.busy {
@@ -210,6 +216,22 @@ public struct TranscriptEditorView: View {
             NarrationCanvas(model: narration, locale: i18n.currentLocale, palette: p)
                 .frame(minHeight: 140, maxHeight: .infinity)
                 .layoutPriority(1)
+                .overlay(alignment: .bottom) {
+                    if let id = fillNoticeID, let status = narration.sheet?.mediaStatus,
+                       narration.notice == nil, !narration.busy {
+                        Label(status, systemImage: "info.circle")
+                            .font(.caption)
+                            .foregroundStyle(p.fg)
+                            .padding(8)
+                            .background(p.surface2, in: RoundedRectangle(cornerRadius: 8))
+                            .padding(.horizontal, 10)
+                            .allowsHitTesting(false)
+                            .task(id: id) {
+                                do { try await Task.sleep(nanoseconds: 4_000_000_000) } catch { return }
+                                fillNoticeID = nil
+                            }
+                    }
+                }
             if let error = narration.notice {
                 Text(error).font(.caption).foregroundStyle(p.danger).lineLimit(3).help(error)
             }
@@ -235,12 +257,12 @@ public struct TranscriptEditorView: View {
                     Text(String(format: "%.1fs", narration.elapsed)).monospacedDigit()
                     ProgressView(value: Double(narration.level)).tint(p.brand)
                 } else {
-                    Button { narration.perform(["edit": ["op":"fill","voice":true,"camera":false] as [String:Any]]) } label: {
+                    Button { fill(voice: true) } label: {
                         Label(fr ? "Voix" : "Voice", systemImage: "plus")
                     }
                     .help(fr ? "Ajouter la voix aux passages muets" : "Add voice to silent passages")
                     .disabled(narration.busy)
-                    Button { narration.perform(["edit": ["op":"fill","voice":false,"camera":true] as [String:Any]]) } label: {
+                    Button { fill(voice: false) } label: {
                         Label(fr ? "Caméra" : "Camera", systemImage: "plus")
                     }
                     .help(fr ? "Ajouter la caméra aux passages sans image" : "Add missing camera")

@@ -333,6 +333,25 @@ fn step(
     let sheet = Sheet::new(doc);
     let mut s = Session::new(doc, cursor, "en");
     match &command {
+        // Each toolbar button requests one layer. Keep the localized status from
+        // the same action that applies the edit, including when nothing changed.
+        NarrationEdit::Fill { voice, camera } if voice != camera => {
+            s.narration.blur();
+            let action = if *voice {
+                narration::Action::CompleteVoice
+            } else {
+                narration::Action::CompleteCamera
+            };
+            let locale = input["locale"].as_str().unwrap_or("en");
+            let mut candidate = s.doc.clone();
+            let mut fill = Session::new(&mut candidate, s.narration, locale);
+            fill.apply(&sheet, action)?;
+            openscreen_core::document::validate_document(fill.doc)?;
+            let mut view = narration::inspect(fill.doc)?;
+            view["mediaStatus"] = json!(fill.narration.media_status);
+            *s.doc = candidate;
+            Ok(view)
+        }
         NarrationEdit::Write { target, .. }
         | NarrationEdit::Erase { target }
         | NarrationEdit::Cut { target } => {

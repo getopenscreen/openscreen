@@ -1415,3 +1415,21 @@ built the packaged tarball from `e25d7b5b7af320a96bd79e5c2b63e332538f99af`.
 - **Skipped (`Partial / Hold RC`):** interactive Wayland GNOME/KDE portal consent on `tty2` and
   live desktop tray rendering, AppImage/deb/Nix packaging + updater, and paid cloud generation
   (`allowPaid=false`).
+
+## Integration packages at 96cf3e87f & b9b2fe305 (Autonomous Updates, Diagnostics, Export Cancel & Deep Parity)
+
+- **Live GUI Update Check, Diagnostics & Export Cancel (`vivobook` X11 1280×720, real OS input via Rusuban on `96cf3e87f`, CI [50319129500](https://github.com/getopenscreen/openscreen/actions/runs/50319129500), `openscreen-linux` `eb1b82d7…`): 3/3 PASS:**
+  - **Local-feed `Check for Updates` (`OPENSCREEN_UPDATE_URL=http://127.0.0.1:8767/latest` -> `v9.9.9`):** **PASS.** Adwaita dark modal displayed `Update available: v9.9.9 (current v3.0.0-rc.1)` + `Open Release Page`, loopback logged `GET /latest UA=OpenScreen-Native/3.0.0-rc.1`, `Esc` dismissed cleanly.
+  - **Live `Save Diagnostics` ZIP:** **PASS.** Wrote `1,428 B` archive (`0o600`, `zipfile.testzip() == None`, 3 entries: `diagnostics.json`, `settings-redacted.json`, `project-summary.json`), **0 secret leaks**.
+  - **Live Export Cancel mid-render (`manual-e2e-checklist.md:861`):** **PASS.** Started 1080p60 MP4 export, observed live `.openscreen-mp4-3291466-1.partial.mp4` at ~10% progress, clicked `Cancel`: `0` `.openscreen-*.partial.*` files remained and `cancel_target.mp4` was not published.
+- **Autonomous E2E + Deep Parity on `b9b2fe305` ([Linux CI 50322117466](https://github.com/getopenscreen/openscreen/actions/runs/50322117466), Vivobook AMD Radeon 610M `h264_vaapi` dmabuf): 5/5 PASS:**
+
+| Artifact (`b9b2fe305`) | SHA-256 |
+| --- | --- |
+| CI Linux tarball (`b9b2fe305`) | `63ad6fdb451bda30f8cc97d0b72aa4de7e84272c84da8e9ef57baf88e7149c48` |
+| `openscreen-linux` | `454b44b21c19e92ceefba1ade018e4ab1050a78a30e007420943e9a8058c138e` |
+| `openscreen-cli` | `795e9e09f56babad00d1452e3d30e52e15e1191148996de1f2231e5569aca32a` |
+
+  - **Speed + Trim + GIF + HTTP MCP (`e25d7b5b7`):** `h264_vaapi` `200.26 fps`, `210/210` packets (`0.0 ms` A/V delta, `0` `atempo` silence holes, `-15.9 LUFS` / `-12.6 dBFS`), 7 s colour-rich GIF (`0.974 s`, 105 frames, decode exit 0), HTTP MCP unauth `401` / auth `35` tools.
+  - **Deep Parity (`b9b2fe305`, 5/5 `allPass: true`):** MCP-15 2× speed + trim SRT/WebVTT (`0.25–0.75 s`, `3.00–4.50 s`, `180/180` packets, embedded captions MAD `0.285/0.332` vs `0.000` gap); `16×` max speed (`68/68` packets, `0` silence holes); Glass Lens + Mouse Clicks with speed-region timing fix (`0.50 s: -29.81 dBFS`, old raw `1.1 s: -120.0 dBFS`, post-trim+speed `2.00 s: -29.71 dBFS`, `cursorShow:false: -120.0 dBFS`); imported audio bed (`-55.90 → -39.09 dBFS` fade-in, muted `-120.0 dBFS`); AI Camera Background ONNX Cutout (`60/60` frames, `h264_vaapi`, 0 errors).
+- **Still open (`Partial / Hold RC`):** interactive Wayland GNOME portal consent on `tty2`, AppImage/deb/Nix packaging + in-place updater, and paid cloud generation (`allowPaid=false`).

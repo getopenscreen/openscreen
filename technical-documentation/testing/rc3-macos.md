@@ -1399,3 +1399,23 @@ separate from the frozen `rc.1` (`79b926b6`) image.
   one-time human TCC grant on M1; zero TCC bypasses attempted), physical USB webcam (M1 host has
   `OBS Virtual Camera` + `BlackHole 2ch`), Developer ID notarization + in-place updater, and paid
   cloud generation (`allowPaid=false`).
+
+## Integration packages at 96cf3e87f & b9b2fe305 (Autonomous Updates, Diagnostics, Export Cancel, ONNX & Deep Parity)
+
+- **Live GUI Update Check, Diagnostics & Export Cancel (Apple M1 `1920×1080`, real OS input via Rusuban on `96cf3e87f`, CI [50319129496](https://github.com/getopenscreen/openscreen/actions/runs/50319129496), `OpenScreenApp` `60516ae0…`): 3/3 PASS:**
+  - **Local-feed `Check for Updates` (`OPENSCREEN_UPDATE_URL=http://127.0.0.1:8768/latest` -> `v9.9.9`):** **PASS.** Native `NSAlert` rendered `Update available: v9.9.9` / `You are currently running v3.0.0-rc.1.` with `Open Release Page` + `Later`, loopback logged `GET /latest UA=OpenScreen-Native/3.0.0-rc.1`, dismissed cleanly.
+  - **Live `Save Diagnostics` ZIP:** **PASS.** Native `NSSavePanel` wrote valid `1,258 B` archive (`zipfile.testzip() == None`, 3 entries: `diagnostics.json`, `settings-redacted.json`, `project-summary.json`), **0 secret leaks**.
+  - **Live Export Cancel mid-render (`manual-e2e-checklist.md:861`):** **PASS.** Tested both modal `X` and explicit `Cancel Export` mid-encode (`Rendering 120 / 720` at 1080p60 MP4): observed live `.openscreen-mp4-64148-1.partial.mp4`, confirmed `0` `.partial.*` files after cancel and seeded sentinel `existing_target.mp4` (`9d0cbc0f…`) byte-identical.
+- **Autonomous E2E + ONNX Bundling + Deep Parity on `b9b2fe305` ([macOS CI 50322117667](https://github.com/getopenscreen/openscreen/actions/runs/50322117667), job `155247949802`, Apple M1 `h264_videotoolbox`): 5/5 PASS:**
+
+| File (`b9b2fe305`) | SHA-256 |
+| --- | --- |
+| CI DMG (`b9b2fe305`) | `97a942649f9b316578ef1cb77498b323deecf345bb04baf8176f5ea2bd551198` |
+| `OpenScreenApp` | `634d6b6db290c3a6ec887bec23bd0ee92d4e156bd4dd58468a4b7bdb0aeee408` |
+| `openscreen-cli` | `e2f00a18af940b0b0a91c9f7b5aebe9e723d949726b9a8547cb2534cb38e5a61` |
+| `Contents/Frameworks/libonnxruntime.dylib` (22 MB) | `75e18d9309888e0364a6c33b7fc172172ac3a823322d9be499aa0469edb70e3a` |
+
+  - `codesign --verify --deep --strict` passed on `OpenScreen.app` with bundled `Contents/Frameworks/libonnxruntime.dylib` (22 MB) and `Contents/Resources/mediapipe/selfie_segmentation/selfie_segmentation_landscape.onnx` (447 KB).
+  - **Speed + Trim + GIF + HTTP MCP (`e25d7b5b7`):** `h264_videotoolbox` `249.75 fps`, `210/210` packets (`0.0 ms` A/V delta, `0` `atempo` silence holes, `-15.9 LUFS` / `-12.9 dBFS`), 7 s colour-rich GIF (`0.512 s`, 105 frames, decode exit 0), HTTP MCP unauth `401` / auth `35` tools; `BlackHole 2ch` AVFoundation audio capture probe passed (`48 kHz` stereo AAC).
+  - **Deep Parity (`b9b2fe305`, 5/5 `allPass: true`):** MCP-15 2× speed + trim SRT/WebVTT (`0.25–0.75 s`, `3.00–4.50 s`, `180/180` packets, embedded captions MAD `0.380/0.387` vs `0.000` gap); `16×` max speed (`68/68` packets, `0` silence holes); Glass Lens + Mouse Clicks with speed-region timing fix (`0.50 s: -29.81 dBFS`, old raw `1.1 s: -120.0 dBFS`, post-trim+speed `2.00 s: -29.71 dBFS`, `cursorShow:false: -120.0 dBFS`); imported audio bed (`-55.90 → -39.09 dBFS` fade-in, muted `-120.0 dBFS`); AI Camera Background ONNX Cutout (`60/60` frames, 0 errors — note: live Metal SwiftUI preview segmentation remains a separate follow-up; ONNX export parity is complete).
+- **Still open (`Partial / Hold RC`):** one-time human Screen Recording + Microphone TCC grant on M1, Developer ID signing/notarization + in-place updater, live SwiftUI preview camera cutout, and paid cloud generation (`allowPaid=false`).

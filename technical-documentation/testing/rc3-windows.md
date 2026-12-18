@@ -1087,3 +1087,21 @@ packaged ZIP.
     **`1.17 s` wall (`3.94× RT`)** including cold model load, word-level timestamps verified.
 - **Skipped (`Partial / Hold RC`):** NSIS installer and in-place updater checks, interactive
   desktop UI camera take, and paid cloud generation (`allowPaid=false`).
+
+## Integration packages at e25d7b5b7 & b9b2fe305 (Autonomous Updates, Diagnostics, Export Cancel & Deep Parity)
+
+- **Live GUI Update Check, Diagnostics & Export Cancel (`windows-qa` 1024×768, real OS input via Rusuban on `e25d7b5b7` `c723c208…`):**
+  - **Local-feed `Check for Updates` (`OPENSCREEN_UPDATE_URL=http://127.0.0.1:8766/latest` -> `v9.9.9`):** **PASS.** Green toast banner `Update available: v9.9.9 (current v3.0.0-rc.1)`, blue header update button, `Update to v9.9.9` row in Wordmark menu, graceful quit triggered zero auto-install and preserved `openscreen-win.exe` SHA-256.
+  - **Live `Save Diagnostics` ZIP:** **PASS.** Native Save As wrote valid `1,440 B` archive (`zipfile.testzip() == None`, 3 entries: `diagnostics.json` with `onnxReady: true`, `settings-redacted.json` with `mcpTokenRedacted: "<redacted>"`, `project-summary.json`), **0 secret leaks**. Toast basename shortened in `b9b2fe305` so long paths fit cleanly inside the 1024×768 banner pill.
+  - **Live Export Cancel mid-render (`manual-e2e-checklist.md:861`):** **PASS.** Started 1080p60 MP4 export targeting seeded sentinel `existing_target.mp4` (`67a97ea6…`), clicked `Cancel` at `6%` (`Frame 43 of 720`): sentinel SHA-256 preserved byte-for-byte, `0` `.openscreen-*.partial.*` files left, modal reset to idle `MP4/1080p/60`, and in-dialog 720p30 retry saved valid 12.00 s `4.6 MB` MP4 (`668c9ff3…`, FFmpeg decode exit 0).
+- **Autonomous E2E + Deep Parity on `b9b2fe305` ([Windows CI 50322117509](https://github.com/getopenscreen/openscreen/actions/runs/50322117509), RTX 4070 Ti `h264_nvenc` D3D11 zero-copy): 5/5 PASS:**
+
+| File (`b9b2fe305`) | SHA-256 |
+| --- | --- |
+| Windows ZIP (`b9b2fe305`) | `c9056e9fd8a52b67b1def90be1a8e4e5776648b1f64a11c71eefb8a7f92df0e7` |
+| `openscreen-win.exe` | `454f023d6a37dfb1c8b2f83bdbdbaf55fe76d4e212559d9bab423caf9c00a813` |
+| `openscreen-cli.exe` | `9b3f860aca4d22c86ca42b397e0b5c99dc5cee2c208c5ec5fc071578ce5d0dd4` |
+
+  - **Speed + Trim + GIF + HTTP MCP (`e25d7b5b7`):** `h264_nvenc` `307.93 fps`, `210/210` packets (`0.0 ms` A/V delta, `0` `atempo` silence holes, `-15.9 LUFS` / `-12.6 dBFS`), 7 s colour-rich GIF (`0.741 s`, 105 frames, decode exit 0), HTTP MCP unauth `401` / auth `35` tools.
+  - **Deep Parity (`b9b2fe305`, 5/5 `allPass: true`):** MCP-15 2× speed + trim SRT/WebVTT (`0.25–0.75 s`, `3.00–4.50 s`, `180/180` packets, embedded captions MAD `0.284/0.324` vs `0.003` gap); `16×` max speed (`68/68` packets, `0` silence holes); Glass Lens + Mouse Clicks with speed-region timing fix (`0.50 s: -29.81 dBFS`, old raw `1.1 s: -120.0 dBFS`, post-trim+speed `2.00 s: -29.71 dBFS`, `cursorShow:false: -120.0 dBFS`); imported audio bed (`-55.90 → -39.09 dBFS` fade-in, muted `-120.0 dBFS`); AI Camera Background ONNX Cutout (`60/60` frames, 0 errors).
+- **Still open (`Partial / Hold RC`):** NSIS installer + in-place updater architecture (`build.yml` still excludes `v3.0.0-rc.*`), interactive GUI physical camera take, and paid cloud generation (`allowPaid=false`).

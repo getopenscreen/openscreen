@@ -33,7 +33,7 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteFactory5, IDWriteFontCollection1,
-    IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL,
+    IDWriteTextFormat, IDWriteTextLayout, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL,
     DWRITE_FONT_STYLE_ITALIC, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_BOLD,
     DWRITE_FONT_WEIGHT_NORMAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_FAR,
     DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_READING_DIRECTION_LEFT_TO_RIGHT,
@@ -71,6 +71,16 @@ pub struct TextSpec {
 }
 
 impl TextSpec {
+    fn should_fit_arabic(&self) -> bool {
+        // Captions pin an edge and retain their configured font size.
+        self.valign.is_empty()
+            && self.font_family == "Vazirmatn"
+            && self
+                .content
+                .chars()
+                .any(|c| unicode_bidi::bidi_class(c) == unicode_bidi::BidiClass::AL)
+    }
+
     /// FNV-1a sur les champs. Utilisé pour décider s'il faut re-rastériser ; volontairement
     /// insensible à tout ce qui n'affecte pas les pixels (position, opacité d'animation…).
     pub fn cache_key(&self) -> u64 {
@@ -97,6 +107,66 @@ impl TextSpec {
         mix(&self.box_px[1].to_le_bytes());
         h
     }
+}
+
+fn layout_bounds(w: f32, h: f32, font_px: f32, has_plate: bool) -> (f32, f32, f32, f32) {
+    let (pad_x, pad_y) = crate::text_plate::padding(font_px);
+    let inset_y = if has_plate { pad_y } else { 0.0 };
+    (
+        crate::text_plate::layout_width(w, font_px),
+        (h - 2.0 * inset_y).max(1.0),
+        pad_x,
+        inset_y,
+    )
+}
+
+unsafe fn fits_box(
+    layout: &IDWriteTextLayout,
+    bounds: (f32, f32, f32, f32),
+) -> windows::core::Result<bool> {
+    let (width, height, inset_x, inset_y) = bounds;
+    let mut metrics = DWRITE_TEXT_METRICS::default();
+    layout.GetMetrics(&mut metrics)?;
+    let ink = layout.GetOverhangMetrics()?;
+    Ok(metrics.width <= width
+        && metrics.height <= height
+        && ink.left <= inset_x
+        && ink.right <= inset_x
+        && ink.top <= inset_y
+        && ink.bottom <= inset_y)
+}
+
+/// Keep DirectWrite's normal wrapping and alignment. Reduce only the drawn font
+/// size if the authored size cannot fit the saved texture.
+unsafe fn fit_arabic_layout(
+    layout: &IDWriteTextLayout,
+    text_len: u32,
+    w: f32,
+    h: f32,
+    font_px: f32,
+    has_plate: bool,
+) -> windows::core::Result<f32> {
+    if fits_box(layout, layout_bounds(w, h, font_px, has_plate))? {
+        return Ok(font_px);
+    }
+    let resize = |size| {
+        let bounds = layout_bounds(w, h, size, has_plate);
+        layout.SetFontSize(size, DWRITE_TEXT_RANGE { startPosition: 0, length: text_len })?;
+        layout.SetMaxWidth(bounds.0)?;
+        layout.SetMaxHeight(bounds.1)?;
+        Ok::<_, windows::core::Error>(bounds)
+    };
+    let (mut low, mut high) = (1.0, font_px);
+    for _ in 0..10 {
+        let size = (low + high) / 2.0;
+        if fits_box(layout, resize(size)?)? {
+            low = size;
+        } else {
+            high = size;
+        }
+    }
+    resize(low)?;
+    Ok(low)
 }
 
 /// Chaîne UTF-16 terminée par un zéro, pour les API Win32 qui prennent un `PCWSTR`.
@@ -291,8 +361,6 @@ impl TextRasterizer {
         // droite colle au bord de la boîte et sa plaque se fait rogner du côté où elle
         // devrait respirer.
         let font_px = spec.font_size_px.max(1.0);
-        let (pad_x, pad_y) = crate::text_plate::padding(font_px);
-        let layout_w = crate::text_plate::layout_width(w as f32, font_px);
         // La boîte de mise en page est aussi rentrée VERTICALEMENT de la marge de plaque,
         // et le texte se dessine à `anchor_pad`. Sans ça, un ancrage bas colle les glyphes
         // au bord de la boîte : la plaque pose alors toute sa marge du côté opposé et zéro
@@ -304,8 +372,9 @@ impl TextRasterizer {
         // le texte de `pad_y` par rapport à Linux et macOS. Le centrage est rigoureusement
         // inchangé dans les deux cas (l'inset et le décalage s'annulent), donc les
         // annotations ne bougent pas d'un pixel.
-        let anchor_pad = if spec.background[3] > 0.0 { pad_y } else { 0.0 };
-        let layout_h = ((h as f32) - anchor_pad * 2.0).max(1.0);
+        let has_plate = spec.background[3] > 0.0;
+        let (layout_w, layout_h, pad_x, anchor_pad) =
+            layout_bounds(w as f32, h as f32, font_px, has_plate);
         let layout = self
             .dwrite
             .CreateTextLayout(&text, &format, layout_w, layout_h)?;
@@ -315,6 +384,15 @@ impl TextRasterizer {
                 DWRITE_TEXT_RANGE { startPosition: 0, length: text.len() as u32 },
             )?;
         }
+        let (font_px, pad_x, anchor_pad) = if spec.should_fit_arabic() {
+            let fitted =
+                fit_arabic_layout(&layout, text.len() as u32, w as f32, h as f32, font_px, has_plate)?;
+            let (_, _, pad_x, anchor_pad) = layout_bounds(w as f32, h as f32, fitted, has_plate);
+            (fitted, pad_x, anchor_pad)
+        } else {
+            (font_px, pad_x, anchor_pad)
+        };
+        let (_, pad_y) = crate::text_plate::padding(font_px);
 
         let color = D2D1_COLOR_F {
             r: spec.color[0],
@@ -571,6 +649,48 @@ mod tests {
             assert_eq!(spec(text).cache_key(), spec(text).cache_key());
         }
         assert_ne!(spec("مرحبا").cache_key(), spec("こんにちは").cache_key());
+    }
+
+    #[test]
+    fn saved_mixed_script_fits_the_original_texture() {
+        unsafe {
+            let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).unwrap();
+            let files = crate::text_fonts::font_files_in(&crate::text_fonts::repo_fonts_dir());
+            let fonts = private_font_collection(&dwrite, &files).unwrap().unwrap();
+            let (family, locale) = (wide("Vazirmatn"), wide(""));
+            let format = dwrite
+                .CreateTextFormat(
+                    windows::core::PCWSTR(family.as_ptr()),
+                    Some(&*fonts),
+                    DWRITE_FONT_WEIGHT_NORMAL,
+                    DWRITE_FONT_STYLE_NORMAL,
+                    DWRITE_FONT_STRETCH_NORMAL,
+                    48.0,
+                    windows::core::PCWSTR(locale.as_ptr()),
+                )
+                .unwrap();
+            let content = "OpenScreen مَرْحَبًا!";
+            let mut annotation = spec(content);
+            annotation.font_family = "Vazirmatn".into();
+            annotation.valign.clear();
+            assert!(annotation.should_fit_arabic());
+            annotation.valign = "bottom".into();
+            assert!(!annotation.should_fit_arabic());
+
+            configure_horizontal_layout(&format, content, "center").unwrap();
+            format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER).unwrap();
+            let text: Vec<u16> = content.encode_utf16().collect();
+
+            for (w, h) in [(140.0, 60.0), (600.0, 160.0)] {
+                let bounds = layout_bounds(w, h, 48.0, true);
+                let layout = dwrite.CreateTextLayout(&text, &format, bounds.0, bounds.1).unwrap();
+                let originally_fits = w > 140.0;
+                assert_eq!(fits_box(&layout, bounds).unwrap(), originally_fits);
+                let size = fit_arabic_layout(&layout, text.len() as u32, w, h, 48.0, true).unwrap();
+                assert_eq!(size == 48.0, originally_fits);
+                assert!(fits_box(&layout, layout_bounds(w, h, size, true)).unwrap());
+            }
+        }
     }
 
     #[test]

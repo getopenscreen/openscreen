@@ -1043,6 +1043,7 @@ function SelectionPane({ tl, onClose }: { tl: TimelineApi; onClose: () => void }
 								{ts("annotation.textContent")}
 							</span>
 							<textarea
+								dir="auto"
 								value={region.content ?? ""}
 								placeholder={ts("annotation.textPlaceholder")}
 								onChange={(e) =>

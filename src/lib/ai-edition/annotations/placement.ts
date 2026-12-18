@@ -13,7 +13,7 @@
 
 import type { AxcutAnnotationRegion } from "@/lib/ai-edition/schema";
 import { clampToBound } from "@/lib/projectDefaults";
-import { resolveTextFontFamily } from "@/lib/textFonts";
+import { containsArabicText, resolveAnnotationTextFontFamily } from "@/lib/textFonts";
 import { ANNOTATION_REFERENCE_HEIGHT } from "../annotationScale";
 
 type Region = AxcutAnnotationRegion;
@@ -119,12 +119,18 @@ export interface TextBlock {
 	height: number;
 }
 
-export type MeasureText = (content: string, style: Region["style"]) => TextBlock;
+export type MeasureText = (
+	content: string,
+	style: Region["style"],
+	source?: Region["annotationSource"],
+) => TextBlock;
 
 // Sans canvas (les tests), une estimation : chasse moyenne d'une police proportionnelle,
 // interligne des familles livrées.
 const FALLBACK_ADVANCE_EM = 0.56;
 const FALLBACK_LINE_EM = 1.25;
+// Vazirmatn has a 1.5625 em line box; round up to cover pixel rounding.
+const ARABIC_LINE_EM = 1.6;
 
 let measuringContext: OffscreenCanvasRenderingContext2D | null | undefined;
 
@@ -138,10 +144,10 @@ function measuringCanvas(): OffscreenCanvasRenderingContext2D | null {
 }
 
 /** La police CSS d'un style, dans la famille que le compositeur dessinera vraiment. */
-export function textCssFont(style: Region["style"]): string {
+export function textCssFont(style: Region["style"], content = ""): string {
 	const italic = style.fontStyle === "italic" ? "italic " : "";
 	const bold = style.fontWeight === "bold" ? "bold " : "";
-	return `${italic}${bold}${style.fontSize}px "${resolveTextFontFamily(style.fontFamily)}"`;
+	return `${italic}${bold}${style.fontSize}px "${resolveAnnotationTextFontFamily(style.fontFamily, content)}"`;
 }
 
 /**
@@ -149,23 +155,53 @@ export function textCssFont(style: Region["style"]): string {
  * (`registerTextFontFaces`). Une ligne par retour à la ligne saisi : une annotation ne revient
  * jamais à la ligne d'elle-même, sa boîte est taillée sur sa ligne la plus longue.
  */
-export const measureTextBlock: MeasureText = (content, style) => {
+export const measureTextBlock: MeasureText = (content, style, source) => {
 	const size = style.fontSize;
-	const lines = content.split("\n");
+	const lines = content.split(/\r\n|\r|\n/);
+	const annotationText = source === "auto-caption" ? "" : content;
+	const arabic = containsArabicText(annotationText);
 	const ctx = measuringCanvas();
 	if (!ctx) {
 		const longest = Math.max(0, ...lines.map((line) => [...line].length));
 		return {
-			width: longest * FALLBACK_ADVANCE_EM * size,
-			height: lines.length * FALLBACK_LINE_EM * size,
+			width: longest * (arabic ? 1 : FALLBACK_ADVANCE_EM) * size,
+			height: lines.length * (arabic ? ARABIC_LINE_EM : FALLBACK_LINE_EM) * size,
 		};
 	}
-	ctx.font = textCssFont(style);
+	ctx.font = textCssFont(style, annotationText);
 	const font = ctx.measureText("");
 	const line = font.fontBoundingBoxAscent + font.fontBoundingBoxDescent;
+	const lineHeight = Number.isFinite(line) && line > 0 ? line : FALLBACK_LINE_EM * size;
+	if (arabic) {
+		// Measure shaped lines, including ink overhang and diacritics. Vazirmatn's
+		// vertical metrics are about 1.56 em even when the ink is shorter.
+		ctx.textAlign = "left";
+		const metrics = lines.map((text) => ctx.measureText(text));
+		return {
+			width: Math.max(
+				0,
+				...metrics.map(
+					(m) =>
+						Math.max(0, m.actualBoundingBoxLeft || 0) +
+						Math.max(m.width, m.actualBoundingBoxRight || 0),
+				),
+			),
+			height: metrics.reduce(
+				(height, m) =>
+					height +
+					Math.max(
+						lineHeight,
+						ARABIC_LINE_EM * size,
+						Math.max(font.fontBoundingBoxAscent || 0, m.actualBoundingBoxAscent || 0) +
+							Math.max(font.fontBoundingBoxDescent || 0, m.actualBoundingBoxDescent || 0),
+					),
+				0,
+			),
+		};
+	}
 	return {
 		width: Math.max(0, ...lines.map((text) => ctx.measureText(text).width)),
-		height: lines.length * (Number.isFinite(line) && line > 0 ? line : FALLBACK_LINE_EM * size),
+		height: lines.length * lineHeight,
 	};
 };
 
@@ -193,7 +229,11 @@ export function fitTextBox(
 ): Geometry {
 	const size = region.style.fontSize;
 	// Le même texte que celui que la scène envoie au compositeur (`sceneDescription.ts`).
-	const block = measure(region.content || region.textContent || "", region.style);
+	const block = measure(
+		region.content || region.textContent || "",
+		region.style,
+		region.annotationSource,
+	);
 	const widthPx =
 		Math.max(block.width, MIN_TEXT_WIDTH_EM * size) +
 		(2 * PLATE_PAD_X_EM + MEASURE_SLACK_EM) * size;

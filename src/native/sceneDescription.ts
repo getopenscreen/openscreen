@@ -73,7 +73,7 @@ import type { CursorKind } from "@/lib/cursor/cursorThemes";
 import { parseCssGradient, resolveLinearGradientAngle } from "@/lib/exporter/gradientParser";
 import { LAYOUT_TRANSITION_SECONDS, type LayoutPreset } from "@/lib/layoutTypes";
 import type { FrameTheme, RecordingFrame, WebcamAnchor } from "@/lib/projectDefaults";
-import { resolveTextFontFamily } from "@/lib/textFonts";
+import { resolveAnnotationTextFontFamily } from "@/lib/textFonts";
 import { classifyWallpaper } from "@/lib/wallpaper";
 import type { CompositorClipInput } from "./contracts";
 import { ROUNDNESS_REFERENCE_PX } from "./paramUnits";
@@ -1638,6 +1638,7 @@ export function buildSceneDescription(
 					zIndex: region.zIndex,
 				} as const;
 				if (region.type === "text") {
+					const content = region.content || region.textContent || "";
 					return {
 						...base,
 						text: {
@@ -1647,14 +1648,15 @@ export function buildSceneDescription(
 							// `textContent ?? content` returned that empty string for every annotation
 							// created since — so the compositor was handed nothing to draw and text
 							// vanished from the preview the moment the DOM overlay stopped painting it.
-							content: region.content || region.textContent || "",
+							content,
 							color: style.color,
 							backgroundColor: style.backgroundColor,
 							fontSizeRel: annotationFontSizeFraction(style.fontSize),
-							// The one place every drawn text passes: a family that does not ship
-							// (a project saved with any other name) draws in the default rather
-							// than in whatever the machine falls back to.
-							fontFamily: resolveTextFontFamily(style.fontFamily),
+							// The measurement and native renderer must use the same shipped face.
+							fontFamily: resolveAnnotationTextFontFamily(
+								style.fontFamily,
+								region.annotationSource === "auto-caption" ? "" : content,
+							),
 							fontWeight: style.fontWeight,
 							fontStyle: style.fontStyle,
 							textDecoration: style.textDecoration,

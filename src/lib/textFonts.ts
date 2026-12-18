@@ -34,6 +34,18 @@ export function resolveTextFontFamily(value: unknown): TextFontFamily {
 		: DEFAULT_TEXT_FONT_FAMILY;
 }
 
+export function containsArabicText(content: string): boolean {
+	return /\p{Script_Extensions=Arabic}/u.test(content);
+}
+
+/** The only shipped family covering Arabic script. Keep the
+ * chosen family for other text. Resolve before measuring AND drawing so the native and
+ * browser font fallback algorithms cannot select different faces for the same annotation.
+ */
+export function resolveAnnotationTextFontFamily(value: unknown, content: string): TextFontFamily {
+	return containsArabicText(content) ? "Vazirmatn" : resolveTextFontFamily(value);
+}
+
 /** Where a family's weight ships, relative to the asset base (`public/` in dev). */
 export function textFontFile(family: TextFontFamily, weight: "normal" | "bold"): string {
 	return `fonts/${family.replace(/ /g, "")}-${weight === "bold" ? "Bold" : "Regular"}.ttf`;

@@ -147,6 +147,25 @@ describe("loadDocumentProject", () => {
 		expect(project.document.assets[0]?.originalPath).toBe(SCREEN);
 	});
 
+	it("preserves the saved geometry of an undersized Arabic annotation", async () => {
+		const annotation = {
+			id: "arabic",
+			startMs: 0,
+			endMs: 1000,
+			type: "text",
+			content: "????????? OpenScreen!",
+			space: "frame",
+			position: { x: 40, y: 30 },
+			size: { width: 4, height: 2 },
+			style: { fontSize: 64 },
+			zIndex: 0,
+		};
+		const raw = savedDocument();
+		raw.annotations = [annotation];
+		const project = await loadDocumentProject(raw, noProbe);
+		expect(project.document.annotations[0]).toMatchObject(annotation);
+	});
+
 	it("keeps what the editor saved, the frame included", async () => {
 		const project = await loadDocumentProject(
 			savedDocument({ frame: "phone", padding: 30, exportFormat: "gif", exportQuality: "source" }),

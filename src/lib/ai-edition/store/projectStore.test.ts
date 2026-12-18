@@ -114,6 +114,27 @@ describe("useProjectStore", () => {
 		expect(state.status).toBe("ready");
 	});
 
+	it("preserves the saved geometry of an undersized Arabic annotation", async () => {
+		const annotation = {
+			id: "arabic",
+			startMs: 0,
+			endMs: 1000,
+			type: "text",
+			content: "????????? OpenScreen!",
+			space: "frame",
+			position: { x: 40, y: 30 },
+			size: { width: 4, height: 2 },
+			style: { fontSize: 64 },
+			zIndex: 0,
+		};
+		bridgeMocks.get.mockResolvedValue({
+			success: true,
+			document: { ...sampleDoc, annotations: [annotation] },
+		});
+		await useProjectStore.getState().loadProject(sampleDoc.project.id);
+		expect(useProjectStore.getState().document?.annotations[0]).toMatchObject(annotation);
+	});
+
 	it("loadProject handles a failed bridge response by setting error status", async () => {
 		bridgeMocks.get.mockResolvedValue({ success: false, error: "not found" });
 

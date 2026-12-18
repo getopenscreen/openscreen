@@ -988,3 +988,18 @@ The six-crate Windows run passed 343 tests, including cases already counted
 above. Three optional compositor and FFmpeg tests passed separately.
 The 15-case stdio run included the local Whisper test. Clippy passed for
 all six crates. The hardware camera test was excluded.
+
+## Integration package db855c31 across all three platforms
+
+Commit `db855c31e2b378cf02a50a62af91f0b00e990e10` was verified directly from its three GitHub
+Actions artifacts with zero local rebuilds, `allowPaid=false`, and unchanged source
+`.openscreen` SHA-256 digests.
+
+| Platform | CI Run / Artifact | Package SHA-256 | MCP16 stdio + Whisper | Legacy `[120,180)` & `LegacyCut [45,105)` @ 30 fps |
+| --- | --- | --- | --- | --- |
+| Linux Vivo | `50241432611` / `17201574111` | `a64cea4cb08766326256878ba09615219dcc324be5a4810597583529b2fd1648` | **16/16 PASS** (13.20 s) | PASS (997 Hz `-15.40/-15.39 dBFS`, screen `-138.32/-141.27 dBFS`, exact SRT/VTT) |
+| Windows 11 VM | `50241432575` / `17202424126` | `0f8e8be68b7a72dcff01efd5d0d11ec2c92d59b09a0f1a1e0ad8f1f1dcee09b2` | **16/16 PASS** (39.25 s) | PASS (997 Hz `-15.40/-15.39 dBFS`, screen `-140.37/-152.03 dBFS`, SRT/VTT identical to Linux) |
+| Apple M1 | `50241432745` / `17202513947` | `a0aef62e3673682242607fe29e48294a7a1566b6c14c0d696598de6b8b2d88e7` | **16/16 PASS** (18.16 s) | PASS (Vision OCR 6/6 `"Ancienne"`, 997 Hz `-15.40/-15.39 dBFS`, screen `-136.71/-143.61 dBFS`) |
+
+Paid cloud generation, live remote cancellation, and physical device capture remain outside
+this offline packaged suite.

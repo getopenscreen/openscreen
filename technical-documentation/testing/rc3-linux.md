@@ -1280,3 +1280,55 @@ The evidence archive (`mcp-evidence/mcp-evidence-e013.tgz`) contains the stdio l
 standalone MCP results (`mcp-evidence/evidence/fixed/results.json`),
 CLI results (`mcp-evidence/evidence/extra/results.json`), scripts, project snapshots and media.
 After transfer, we checked the archive and all 87 file digests.
+
+## Integration package at db855c31
+
+[Actions run 50241432611](https://github.com/getopenscreen/openscreen/actions/runs/50241432611)
+built artifact `17201574111` from `db855c31e2b378cf02a50a62af91f0b00e990e10`. It is separate
+from the frozen `rc.1` archive and from the local GTK parity build below.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| CI Linux tarball (`db855c31`) | `a64cea4cb08766326256878ba09615219dcc324be5a4810597583529b2fd1648` |
+
+- Headless MCP16 stdio + local Whisper passed **16/16 in 13.20 s** (22 words, 4 cues, 9.408 s
+  WAV) with zero source mutations.
+- `Legacy [120,180)` and `LegacyCut [45,105)` at 30 fps passed with 997 Hz voiceover at
+  `-15.40 / -15.39 dBFS`, muted 440 Hz screen track at `-138.32 / -141.27 dBFS`, exact
+  SRT/WebVTT timestamps, and identical ON/OFF PCM. `replay.py new` vs `2928` negative control
+  passed (997.01 Hz audible across `[750, 1750]` ms).
+
+## Local Wave 2 GTK4 parity build at cd8ecd8fa
+
+A separate local build on Vivobook (Ubuntu 24.04.4 LTS, isolated X11 1280 × 720 session)
+verified commits `a3871cadf` (recording mute without erasing local mute ranges) and
+`cd8ecd8fa` (brand logo, compact 32×32 SNI tray icon, cursor PNG sprites, light-theme
+contrast, zoom preset label, 720p Edit Clip fit).
+
+| Binary | SHA-256 |
+| --- | --- |
+| Local `openscreen-linux` (`cd8ecd8fa`, dev `debuginfo=0`) | `e26b1126817c261a9f96b616114605589912c31be90e7d31bbad3ef4059375ff` |
+
+- **Automated checks:** `cargo clippy --lib -- -D warnings` passed with 0 warnings in
+  `openscreen-linux`, and `cargo test --lib` passed **37/37** (including compact 32×32
+  `decode_sni_pixmap` verification for idle and recording tray PNGs and
+  `recording_mute_follows_the_document_without_erasing_local_ranges`).
+- **Visual 22-screen & real-input X11 verification (Rusuban Vivobook desktop):**
+  - Captured and inspected all 22 screens (`01_hud.png` through `22_dialog_shortcuts.png`):
+    official emerald `openscreen-mark.png` logo in HeaderBar, real wallpaper grid + backdrop,
+    crisp white Play triangle and visible Presets icon in Light theme (`05_editor_light.png`),
+    all 7 real bundled cursor PNG sprites with `Size 3.60x` (`14_inspector_cursor.png`),
+    restored `3.5×` 4th zoom level preset (`17_selection_zoom.png`, replacing blank button),
+    and unclipped `Edit clip` modal at 720p (`18_edit_clip_open.png`, zero `AdwFloatingSheet`
+    overflow warnings).
+  - Live D-Bus `org.kde.StatusNotifierItem` inspection confirmed `Title = "OpenScreen"` and
+    compact `IconPixmap` `32 × 32` (`4,096` bytes — down from an initial 1004×1000 4 MB
+    payload caught on the first probe).
+  - Real X11 clicks on Cursor rail → `prism-glow` → `Auto-hide when inactive` updated the live
+    Cairo preview stage from `default` to the real `prism-glow` PNG sprite; saving persisted
+    `legacyEditor.cursorTheme = "prism-glow"` and `cursorAutoHide = true` while preserving
+    `audioMuteRegions`; relaunching hydrated `prism-glow` + `Auto-hide` and painted the
+    `prism-glow` sprite immediately on the Cairo stage.
+- **Skipped:** interactive Wayland GNOME/KDE portal consent, physical webcam/microphone
+  capture, paid cloud generation (`allowPaid=false`), and fresh CI tarball qualification for
+  `cd8ecd8fa`.

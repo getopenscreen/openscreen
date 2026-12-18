@@ -980,3 +980,37 @@ The 14 stdio tests passed on the host in 13.58 s and on the VM in 63.39 s.
 The additional [MCP-15 check](rc3-mcp.md#speed-cuts-and-subtitle-timing)
 subsequently exposed a subtitle timing regression on this ZIP.
 This run did not repeat capture or paid synthesis.
+
+## Integration package at db855c31
+
+The [Windows workflow](https://github.com/getopenscreen/openscreen/actions/runs/50241432575)
+built artifact `17202424126` from `db855c31e2b378cf02a50a62af91f0b00e990e10`.
+It is separate from the frozen `rc.1` package and from the later local parity commits.
+
+| File | SHA-256 |
+| --- | --- |
+| Windows ZIP (`passCI_DB85`) | `0f8e8be68b7a72dcff01efd5d0d11ec2c92d59b09a0f1a1e0ad8f1f1dcee09b2` |
+
+- **Headless MCP16 and legacy voiceover replay (VM):** 16/16 stdio checks passed in 39.25 s
+  with local Whisper and zero source mutations. `Legacy [120,180)` and `LegacyCut [45,105)`
+  at 30 fps passed with 997 Hz voiceover at `-15.40 / -15.39 dBFS`, screen 440 Hz muted at
+  `-140.37 / -152.03 dBFS`, and SRT/WebVTT SHA-256 digests identical to Linux.
+- **Desktop visual and real-input parity sweep (Windows 11 LTSC 24H2 VM, 1024 × 768):**
+  Verified floating HUD (`01_win_hud`), Dark and Light Studio (`02_win_editor_dark`,
+  `03_win_editor_light`: official logo, `wallpaper11.jpg`, 18 wallpaper thumbnails, real
+  cursor sprite on D3D11 stage, clip waveform, responsive compact top-bar buttons), V3
+  continuous Transcript (`04_win_transcript_v3`), French Editor and Record mode
+  (`05_win_editor_fr`, `06_win_record_fr`: `"Démarrer l'enregistrement"` unclipped, equal
+  mode tabs — closes `etienne-12`), and 16-card Media grid vertical scroll
+  (`07_win_media16_top`, `08_win_media16_scrolled`: clean scroll clipping with no timeline
+  overlap — closes `etienne-11`).
+- **Defect caught on `db855c31` and fixed locally:** `01_win_hud` showed a console window
+  behind the floating HUD because `crates/openscreen-win/src/main.rs` omitted
+  `#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]`. Added
+  the release GUI subsystem attribute with `AttachConsole(ATTACH_PARENT_PROCESS)` on
+  `--smoke-offscreen`, and verified `cargo clippy --all-targets -- -D warnings`, `openscreen-app`
+  FFI tests, `openscreen-core` `audio_live` (5/5), `openscreen-win`
+  `muted_recording_stays_silent`, and RTL `--smoke-offscreen --locale ar`.
+- **Skipped:** physical webcam/microphone capture (VM lacks hardware devices), live paid
+  cloud generation (`allowPaid=false`), and full release-candidate re-qualification on a fresh
+  CI build containing the post-`db855c31` fixes.

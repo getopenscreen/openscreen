@@ -1270,3 +1270,54 @@ The evidence folder `mac-integration-e013` holds the image, metadata,
 screenshots, project copies, logs and outputs. From that folder run
 `python compare-frames.py cie013-checks/screenshots cie013-checks/matrix32.png M874-ci32 -`
 with NumPy and Pillow to repeat the framing check.
+
+## Integration package at db855c31
+
+[Actions run 50241432745](https://github.com/getopenscreen/openscreen/actions/runs/50241432745)
+built artifact `17202513947` from `db855c31e2b378cf02a50a62af91f0b00e990e10`. It is separate
+from the frozen `rc.1` image and from the local Wave 1 parity build below.
+
+| File | SHA-256 |
+| --- | --- |
+| CI DMG (`db855c31`) | `a0aef62e3673682242607fe29e48294a7a1566b6c14c0d696598de6b8b2d88e7` |
+
+- `codesign --verify --deep --strict` passed on the extracted `OpenScreen.app`.
+- Headless MCP16 stdio + local Whisper passed **16/16 in 18.16 s** (`h264_videotoolbox`).
+- `Legacy [120,180)` and `LegacyCut [45,105)` at 30 fps passed with Vision OCR 6/6 exact
+  `"Ancienne"`, 997 Hz voiceover at `-15.40 / -15.39 dBFS`, muted 440 Hz screen track at
+  `-136.71 / -143.61 dBFS`, and exact SRT/WebVTT timestamps.
+
+## Local Wave 1 parity build at cd0951701
+
+A separate local build on Apple M1 (`macOS 27.0.1`) tested commit `cd0951701` (shared Rust
+FFI cursor catalog + macOS visual/functional parity).
+
+| File | SHA-256 |
+| --- | --- |
+| Local `OpenScreenApp` (`cd0951701`) | `75570f8f38172ee2c8d13b91932692b287c5fbec066dc7c8d16738f342db3416` |
+
+- **Automated checks:** `swift test --package-path native/macos/OpenScreenApp` passed **45/45**
+  in 6.00 s (including `testOfficialBrandAssetsCanonicalCursorCatalogAndPersistenceRoundTrip`
+  and `testNativeExportRendersDuplicatedFootageWithSoundAndGIF`), `OpenScreenCoreBridge` tests
+  passed, and `codesign --verify --deep --strict` passed on the rebuilt `OpenScreen.app`.
+- **Visual & real-input desktop verification (Rusuban M1 console, 17+ screens):**
+  - Top bar, brand mark & menu bar tray: verified official emerald `openscreen-mark.png` logo,
+    Retina `trayTemplate.png` / `@2x` menu bar icon, Dock icon, leading padding clearing macOS
+    traffic lights, removal of legacy Windows right padding so `Export` aligns over the right
+    rail, inline save dot beside project title, and anchored Wordmark & Presets popovers.
+  - Canonical cursors, Metal shader & export parity: verified all 7 canonical Rust cursor
+    themes rendered with real PNG sprites in both Dark and Light themes (`Size 3.60x`, `Cursor
+    types`, `Auto-hide when inactive`, `Motion blur`, segmented `Click bounce`). Real OS clicks
+    selected `prism-glow` and toggled `Auto-hide when inactive`; `Space` started live Metal
+    playback showing the real `prism-glow` PNG sprite rendered by `os_cursor_sprite_fragment`;
+    `Cmd+S` saved `legacyEditor.cursorTheme = "prism-glow"` and `cursorAutoHide = true`;
+    relaunching hydrated both cleanly; packaged `openscreen-cli export` (`h264_videotoolbox`,
+    175.45 fps, 300 frames in 1.71 s) rendered the matching `prism-glow` sprite in the MP4.
+  - Audio persistence & multi-track engine: real click on `Mute recording` + `Cmd+S` persisted
+    `legacyEditor.recordingMuted = true` and hydrated ON after reopen; `LiveAudioEngine` now
+    schedules multi-clip `primaryAssetId` and `plan.tracks` voiceover/narration/music tracks.
+  - Audited remaining desktop screens: Media, Record, HUD, Chat panel, Composition, Camera
+    layout, Audio, Transcript V3, Captions, Export sheet, AI settings, Shortcuts, Edit clip.
+- **Skipped:** live ScreenCaptureKit screen recording and microphone capture (OS TCC denied;
+  zero TCC bypasses attempted), physical webcam capture, paid cloud generation
+  (`allowPaid=false`), and fresh CI artifact qualification for `cd0951701`.

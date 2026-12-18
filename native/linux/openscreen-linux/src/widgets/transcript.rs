@@ -94,6 +94,21 @@ fn changed_span(old: &[char], new: &[char]) -> (usize, usize, usize) {
     (prefix, old.len() - suffix, new.len() - suffix)
 }
 
+// GTK maps clicks to the right of a line's last glyph to its end. The
+// painted pause extends past the one blank that separates its start from
+// EOF. Only a pointer click should snap back to the pause. Ctrl+End and
+// selections must still reach the end of the document.
+fn clicked_trailing_pause(sheet: &Sheet, caret: usize, selected: bool) -> Option<usize> {
+    if selected || caret != sheet.text.len() {
+        return None;
+    }
+    sheet
+        .pieces
+        .last()
+        .filter(|p| p.gap())
+        .map(|p| p.range.start)
+}
+
 fn button(label: &str) -> gtk4::Button {
     let b = gtk4::Button::with_label(label);
     b.add_css_class("flat");
@@ -896,6 +911,13 @@ impl Pane {
         gesture.connect_released(move |g, _, x, y| {
             if let Some(p) = weak.upgrade() {
                 if p.marker(x, y).is_none() && g.current_button() == 1 {
+                    let b = p.view.buffer();
+                    let caret = b.iter_at_mark(&b.get_insert()).offset() as usize;
+                    if let Some(at) =
+                        clicked_trailing_pause(&p.snapshot(), caret, b.selection_bounds().is_some())
+                    {
+                        b.place_cursor(&b.iter_at_offset(at as i32));
+                    }
                     p.queue_place();
                 }
             }
@@ -991,7 +1013,39 @@ impl Pane {
 
 #[cfg(test)]
 mod tests {
-    use super::changed_span;
+    use super::{changed_span, clicked_trailing_pause, Editor, Mode, Sheet};
+    use openscreen_core::document::{create_empty_document, AxcutClip, RegionOrigin};
+
+    #[test]
+    fn click_on_last_dotted_line_enters_overtype_but_end_keeps_insert() {
+        let mut doc = create_empty_document("p", "Silent", "");
+        doc.timeline.clips.push(AxcutClip {
+            id: "c".into(),
+            asset_id: "a".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(4.0),
+            timeline_start_sec: 0.0,
+            timeline_end_sec: 4.0,
+            word_refs: Vec::new(),
+            origin: RegionOrigin::System,
+            reason: "Main".into(),
+            crop_region: None,
+            rotation: None,
+            inserted_speech: None,
+        });
+        let mut sheet = Sheet::new(&doc);
+        let end = sheet.text.len();
+        let start = clicked_trailing_pause(&sheet, end, false).unwrap();
+        let mut editor: Editor = Editor::default();
+        assert_eq!(editor.place(&sheet, start, false), 3.0);
+        assert_eq!(editor.mode, Mode::Overtype);
+        assert_eq!(editor.place(&sheet, end, false), 4.0);
+        assert_eq!(editor.mode, Mode::Insert);
+        assert_eq!(clicked_trailing_pause(&sheet, end, true), None);
+        assert_eq!(clicked_trailing_pause(&sheet, start, false), None);
+        sheet.pieces.last_mut().unwrap().word = Some("end".into());
+        assert_eq!(clicked_trailing_pause(&sheet, end, false), None);
+    }
 
     #[test]
     fn edits_preserve_surrounding_timed_paragraphs_and_unicode_offsets() {

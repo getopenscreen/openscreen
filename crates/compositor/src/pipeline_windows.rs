@@ -938,6 +938,11 @@ impl Decoder {
     /// `next`, donc les deux doivent rendre la même chose. Le temps (`cur_time_sec`), lui,
     /// continue de se lire sur la vraie frame décodée.
     pub fn cur_frame(&self) -> *mut AVFrame {
+        // The CPU upload texture outlives the source frame. Its pixels stop
+        // being current as soon as the decoded frame is released.
+        if self.frame.is_null() || unsafe { (*self.frame).data[0].is_null() } {
+            return ptr::null_mut();
+        }
         let hw = unsafe { (*self.frame).format } == AVPixelFormat::AV_PIX_FMT_D3D11 as i32;
         let frame = match &self.cpu {
             Some(cpu) if !hw => cpu.current(),
@@ -1012,13 +1017,12 @@ impl Decoder {
                     .unwrap_or_else(|| (cur - frame_dur).max(0.0));
                 // 1) Same-frame bucket hit: `decode_seek_forward` rounds UP (`cur >= target`), so
                 //    any slow forward scrub inside `(prev_sec, cur]` is ALREADY on the exact frame!
-                //    Also accept half-frame forward tolerance and clamped EOF tail hold.
+                //    Only seek_to_or_last and sequential playback may hold across EOF.
                 let in_prev_bucket = seconds <= cur
                     && seconds > prev_sec + tb_sec * 0.25
                     && (cur - seconds) <= frame_dur * 1.5;
                 let in_fwd_half = cur <= seconds && (seconds - cur) < frame_dur * 0.5;
-                let at_eof_tail = self.sent_eof && seconds >= cur;
-                if (in_prev_bucket || in_fwd_half || at_eof_tail) && !self.cur_frame().is_null() {
+                if (in_prev_bucket || in_fwd_half) && !self.cur_frame().is_null() {
                     return Ok(self.cur_frame());
                 }
                 // 2) La cible est DEVANT et à portée : dérouler depuis ici. Au-delà du seuil,
@@ -1033,7 +1037,14 @@ impl Decoder {
             }
         }
 
-        crate::timeline_walk::seek_indexed(self, seconds, tb_sec)
+        let frame = crate::timeline_walk::seek_indexed(self, seconds, tb_sec)?;
+        if frame.is_null() {
+            // Lookahead drains peek_frame, leaving the previous picture in frame.
+            // A failed plain seek must invalidate it. Keep cur_pts so the explicit
+            // hold path can recover the last frame at its actual timestamp.
+            av_frame_unref(self.frame);
+        }
+        Ok(frame)
     }
 
     /// Sequential forward playback advancement with hold semantics (`cur <= seconds < next`):
@@ -3305,6 +3316,12 @@ mod tests {
             unsafe { dec.seek_to(10.0) }.expect("plain seek past the end").is_null(),
             "seek_to itself still reports no frame past the end"
         );
+        let held = unsafe { dec.seek_to_or_last(10.0) }.expect("restore the held tail");
+        assert!(!held.is_null());
+        assert!(matches!(unsafe { dec.peek_next_time_sec() }.unwrap(), NextFrameTime::Eof));
+        assert_eq!(dec.cur_frame(), held, "a playback peek keeps the held frame");
+        assert!(unsafe { dec.seek_to(10.0) }.unwrap().is_null());
+        assert!(dec.cur_frame().is_null(), "a plain seek invalidates the held frame");
         println!("CORE_ASSERTIONS_COMPLETED:a_seek_past_the_last_frame_can_land_on_it");
     }
 

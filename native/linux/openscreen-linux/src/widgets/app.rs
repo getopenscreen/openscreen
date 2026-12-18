@@ -2127,6 +2127,7 @@ mod tests {
         assert!(!hud.window.is_visible());
 
         assert_record_tab_auto_start_and_hud_handoff(&app);
+        crate::ui_parity::assert_linux_ui_spec_parity(&win, &hud);
 
         let _ = std::fs::remove_dir_all(&projects_root);
     }

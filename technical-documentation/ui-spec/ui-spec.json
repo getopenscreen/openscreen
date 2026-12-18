@@ -1,0 +1,2215 @@
+{
+  "schema": 1,
+  "version": "3.0.0-rc.1",
+  "surfaces": [
+    {
+      "id": "hud",
+      "title": "Floating Recording HUD",
+      "description": "Always-on-top recording pill, device settings popover, floating camera bubble, and speaker notes / teleprompter window.",
+      "controls": [
+        {
+          "id": "hud.drag_handle",
+          "group": "Bar",
+          "label": "Drag handle",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "hud.orient_toggle",
+          "group": "Bar",
+          "label": "Horizontal / Vertical toggle",
+          "kind": "toggle",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ],
+          "options": [
+            "Horizontal",
+            "Vertical"
+          ]
+        },
+        {
+          "id": "hud.source_picker",
+          "group": "Bar",
+          "label": "Screen / Window source",
+          "i18nKey": "hud.screen",
+          "kind": "button",
+          "scope": "win_and_macos",
+          "visibility": [
+            "always"
+          ],
+          "notes": "Linux delegates selection to XDG ScreenCast portal"
+        },
+        {
+          "id": "hud.sys_audio_toggle",
+          "group": "Bar",
+          "label": "System audio",
+          "i18nKey": "hud.systemAudio",
+          "kind": "toggle",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "hud.mic_toggle",
+          "group": "Bar",
+          "label": "Microphone",
+          "i18nKey": "hud.microphone",
+          "kind": "toggle",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "hud.cam_toggle",
+          "group": "Bar",
+          "label": "Camera",
+          "i18nKey": "hud.camera",
+          "kind": "toggle",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "hud.cam_preview_eye",
+          "group": "Bar",
+          "label": "Camera preview eye",
+          "i18nKey": "hud.toggleCameraPreview",
+          "kind": "toggle",
+          "scope": "all",
+          "visibility": [
+            "when_has_camera"
+          ],
+          "notes": "Must use eye / eye-off icon, never video-off"
+        },
+        {
+          "id": "hud.device_settings_btn",
+          "group": "Bar",
+          "label": "Device settings",
+          "i18nKey": "hud.deviceSettings",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "hud.cursor_mode_toggle",
+          "group": "Bar",
+          "label": "Editable / System cursor",
+          "i18nKey": "hud.editableCursor",
+          "kind": "toggle",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ],
+          "options": [
+            "Editable",
+            "System"
+          ]
+        },
+        {
+          "id": "hud.record_btn",
+          "group": "Bar",
+          "label": "Record",
+          "i18nKey": "hud.record",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "when_idle"
+          ]
+        },
+        {
+          "id": "hud.stop_btn",
+          "group": "Bar",
+          "label": "Stop recording",
+          "i18nKey": "hud.stop",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "when_recording"
+          ]
+        },
+        {
+          "id": "hud.pause_btn",
+          "group": "Bar",
+          "label": "Pause / Resume",
+          "i18nKey": "hud.pause",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "when_recording"
+          ]
+        },
+        {
+          "id": "hud.restart_btn",
+          "group": "Bar",
+          "label": "Restart take",
+          "i18nKey": "hud.restart",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "when_recording"
+          ]
+        },
+        {
+          "id": "hud.cancel_btn",
+          "group": "Bar",
+          "label": "Cancel take",
+          "i18nKey": "hud.cancel",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "when_recording"
+          ]
+        },
+        {
+          "id": "hud.studio_btn",
+          "group": "Bar",
+          "label": "Open Studio",
+          "i18nKey": "hud.openStudio",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "when_idle"
+          ]
+        },
+        {
+          "id": "hud.notes_btn",
+          "group": "Bar",
+          "label": "Speaker notes",
+          "i18nKey": "hud.notes",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "hud.update_btn",
+          "group": "Bar",
+          "label": "Update available pill",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "when_idle",
+            "when_update_ready",
+            "not_managed_channel"
+          ],
+          "notes": "Inline before Language; never installs on quit"
+        },
+        {
+          "id": "hud.lang_menu",
+          "group": "Bar",
+          "label": "Language selector",
+          "kind": "menu",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ],
+          "options": [
+            "18 locales"
+          ]
+        },
+        {
+          "id": "hud.hide_btn",
+          "group": "Bar",
+          "label": "Hide recording bar",
+          "i18nKey": "hud.hide",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "hud.quit_btn",
+          "group": "Bar",
+          "label": "Quit OpenScreen",
+          "i18nKey": "hud.quit",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "hud.dev.mic_select",
+          "group": "Device Settings",
+          "label": "Microphone device",
+          "kind": "dropdown",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "hud.dev.mic_vu_meter",
+          "group": "Device Settings",
+          "label": "12-segment mic VU meter",
+          "kind": "meter",
+          "scope": "all",
+          "visibility": [
+            "when_mic_enabled"
+          ]
+        },
+        {
+          "id": "hud.dev.mic_unmute_warn",
+          "group": "Device Settings",
+          "label": "OS-muted mic warning & Unmute",
+          "kind": "button",
+          "scope": "linux_only",
+          "visibility": [
+            "when_mic_enabled"
+          ]
+        },
+        {
+          "id": "hud.dev.cam_select",
+          "group": "Device Settings",
+          "label": "Camera device",
+          "kind": "dropdown",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "hud.dev.cam_quality",
+          "group": "Device Settings",
+          "label": "Camera quality",
+          "kind": "dropdown",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ],
+          "options": [
+            "1080p",
+            "1440p",
+            "4K"
+          ]
+        },
+        {
+          "id": "hud.dev.countdown_toggle",
+          "group": "Device Settings",
+          "label": "3s Countdown",
+          "i18nKey": "editor.rec.countdown",
+          "kind": "toggle",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "hud.dev.auto_zoom_toggle",
+          "group": "Device Settings",
+          "label": "Auto-zoom on clicks",
+          "kind": "toggle",
+          "scope": "all",
+          "visibility": [
+            "when_editable_cursor_enabled"
+          ]
+        },
+        {
+          "id": "hud.dev.check_updates_btn",
+          "group": "Device Settings",
+          "label": "Check for updates",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "when_idle",
+            "not_managed_channel"
+          ]
+        },
+        {
+          "id": "hud.cam_bubble.controls",
+          "group": "Camera Bubble",
+          "label": "Floating camera hover controls (resize/close/drag)",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "when_has_camera"
+          ]
+        },
+        {
+          "id": "notes.toolbar",
+          "group": "Speaker Notes",
+          "label": "Rich-text formatting & teleprompter toolbar",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ],
+          "options": [
+            "Bold",
+            "Italic",
+            "Play/Pause",
+            "Speed",
+            "Font",
+            "Mirror"
+          ]
+        },
+        {
+          "id": "notes.teleprompter_scroll",
+          "group": "Speaker Notes",
+          "label": "Auto-scrolling teleprompter viewport",
+          "kind": "canvas",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "topbar",
+      "title": "Editor Top Bar & Menus",
+      "description": "Primary studio header, wordmark application menu, mode switcher, history, style presets popover, update button, and export trigger.",
+      "controls": [
+        {
+          "id": "topbar.chat_toggle",
+          "group": "Left",
+          "label": "Toggle AI Chat sidebar",
+          "kind": "toggle",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode"
+          ],
+          "notes": "Hidden outside Edit mode"
+        },
+        {
+          "id": "topbar.brand_menu",
+          "group": "Left",
+          "label": "OpenScreen wordmark menu",
+          "kind": "menu",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "menu.new_project",
+          "group": "Wordmark Menu",
+          "label": "New project",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "menu.open_project",
+          "group": "Wordmark Menu",
+          "label": "Open project",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "menu.save_project",
+          "group": "Wordmark Menu",
+          "label": "Save project",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "menu.manage_recordings",
+          "group": "Wordmark Menu",
+          "label": "Manage recordings",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "menu.shortcuts",
+          "group": "Wordmark Menu",
+          "label": "Keyboard shortcuts",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "menu.ai_settings",
+          "group": "Wordmark Menu",
+          "label": "AI Settings",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "menu.theme_toggle",
+          "group": "Wordmark Menu",
+          "label": "Dark / Light theme",
+          "kind": "toggle",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ],
+          "options": [
+            "Dark",
+            "Light"
+          ]
+        },
+        {
+          "id": "menu.lang_submenu",
+          "group": "Wordmark Menu",
+          "label": "Language submenu",
+          "kind": "menu",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ],
+          "options": [
+            "18 locales"
+          ]
+        },
+        {
+          "id": "menu.permissions",
+          "group": "Wordmark Menu",
+          "label": "Permissions…",
+          "kind": "button",
+          "scope": "macos_only",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "menu.check_updates",
+          "group": "Wordmark Menu",
+          "label": "Check for Updates",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "when_idle",
+            "not_managed_channel"
+          ],
+          "notes": "Must be hidden on Store/Flatpak/Snap/Nix and while recording"
+        },
+        {
+          "id": "menu.about",
+          "group": "Wordmark Menu",
+          "label": "About OpenScreen",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "menu.save_diagnostics",
+          "group": "Wordmark Menu",
+          "label": "Save Diagnostics",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "menu.quit",
+          "group": "Wordmark Menu",
+          "label": "Quit",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "topbar.project_title",
+          "group": "Center",
+          "label": "Editable project title",
+          "kind": "text_input",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "topbar.mode_switcher",
+          "group": "Center",
+          "label": "Mode tabs",
+          "kind": "tab",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ],
+          "options": [
+            "Media",
+            "Edit",
+            "Record"
+          ]
+        },
+        {
+          "id": "topbar.undo",
+          "group": "Right",
+          "label": "Undo",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode"
+          ]
+        },
+        {
+          "id": "topbar.redo",
+          "group": "Right",
+          "label": "Redo",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode"
+          ]
+        },
+        {
+          "id": "topbar.presets_menu",
+          "group": "Right",
+          "label": "Style Presets popover",
+          "kind": "menu",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode"
+          ]
+        },
+        {
+          "id": "presets.crud_full",
+          "group": "Presets Popover",
+          "label": "Create, Apply, Update current, Rename, Set/Clear default, Delete confirm",
+          "kind": "menu",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode"
+          ]
+        },
+        {
+          "id": "topbar.update_btn",
+          "group": "Right",
+          "label": "Update to vX.Y.Z pill",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "when_idle",
+            "when_update_ready",
+            "not_managed_channel"
+          ],
+          "notes": "Placed between Presets and Export; never installs on quit"
+        },
+        {
+          "id": "topbar.export_btn",
+          "group": "Right",
+          "label": "Export video",
+          "i18nKey": "editor.export",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ],
+          "notes": "Disabled when timeline has 0 clips"
+        }
+      ]
+    },
+    {
+      "id": "media",
+      "title": "Media Library Tab",
+      "description": "Project & library recordings browser with search, import, drag/add to timeline, and source transcript detail drawer.",
+      "controls": [
+        {
+          "id": "media.search_input",
+          "group": "Toolbar",
+          "label": "Search media",
+          "kind": "text_input",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "media.import_btn",
+          "group": "Toolbar",
+          "label": "Import media",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "media.record_cta",
+          "group": "Toolbar",
+          "label": "New recording CTA",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "media.card_grid",
+          "group": "Library",
+          "label": "Video media cards (filter audio-only)",
+          "kind": "list",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "media.card_add",
+          "group": "Library",
+          "label": "Click/Add card to timeline",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "media.empty_state",
+          "group": "Library",
+          "label": "Empty state",
+          "kind": "badge",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "media.drawer.detail",
+          "group": "Detail Drawer",
+          "label": "Source detail drawer (Reveal, Delete, Add)",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "media.drawer.vocab_and_regen",
+          "group": "Detail Drawer",
+          "label": "Names & terms vocabulary + Regenerate transcript",
+          "kind": "text_input",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "media.drawer.transcript_preview",
+          "group": "Detail Drawer",
+          "label": "Read-only source transcript preview",
+          "kind": "canvas",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "record",
+      "title": "Record Workspace Tab",
+      "description": "Unified in-studio recording setup: 16:9 live camera preview, source picker / portal handoff, audio/mic VU equalizer, camera, cursor, folder, and append mode.",
+      "controls": [
+        {
+          "id": "rec.preview_canvas",
+          "group": "Preview",
+          "label": "16:9 live camera / screen preview",
+          "kind": "canvas",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "rec.preview_mic_vu_pill",
+          "group": "Preview",
+          "label": "Frosted mic VU overlay pill on preview",
+          "kind": "meter",
+          "scope": "all",
+          "visibility": [
+            "when_mic_enabled"
+          ]
+        },
+        {
+          "id": "rec.source_select",
+          "group": "Settings",
+          "label": "Screen / Window source picker",
+          "kind": "dropdown",
+          "scope": "win_and_macos",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "rec.source_portal_hint",
+          "group": "Settings",
+          "label": "Wayland ScreenCast portal hint",
+          "i18nKey": "editor.rec.systemPicker",
+          "kind": "badge",
+          "scope": "linux_only",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "rec.sys_audio_toggle",
+          "group": "Settings",
+          "label": "System audio",
+          "kind": "toggle",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "rec.mic_toggle",
+          "group": "Settings",
+          "label": "Microphone toggle",
+          "kind": "toggle",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "rec.mic_device_select",
+          "group": "Settings",
+          "label": "Microphone device selector",
+          "kind": "dropdown",
+          "scope": "all",
+          "visibility": [
+            "when_mic_enabled"
+          ]
+        },
+        {
+          "id": "rec.mic_vu_meter",
+          "group": "Settings",
+          "label": "Live 12-segment microphone equalizer",
+          "kind": "meter",
+          "scope": "all",
+          "visibility": [
+            "when_mic_enabled"
+          ]
+        },
+        {
+          "id": "rec.mic_unmute_warn",
+          "group": "Settings",
+          "label": "OS-muted mic warning & Unmute",
+          "kind": "button",
+          "scope": "linux_only",
+          "visibility": [
+            "when_mic_enabled"
+          ]
+        },
+        {
+          "id": "rec.cam_toggle",
+          "group": "Settings",
+          "label": "Camera toggle",
+          "kind": "toggle",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "rec.cam_device_select",
+          "group": "Settings",
+          "label": "Camera device selector",
+          "kind": "dropdown",
+          "scope": "all",
+          "visibility": [
+            "when_has_camera"
+          ]
+        },
+        {
+          "id": "rec.editable_cursor_toggle",
+          "group": "Settings",
+          "label": "Editable cursor",
+          "kind": "toggle",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "rec.auto_zoom_toggle",
+          "group": "Settings",
+          "label": "Auto-zoom on clicks (wired to capture)",
+          "kind": "toggle",
+          "scope": "all",
+          "visibility": [
+            "when_editable_cursor_enabled"
+          ]
+        },
+        {
+          "id": "rec.hide_desktop_icons_toggle",
+          "group": "Settings",
+          "label": "Hide desktop icons (wired to capture)",
+          "kind": "toggle",
+          "scope": "win_and_macos",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "rec.countdown_toggle",
+          "group": "Settings",
+          "label": "3s Countdown",
+          "i18nKey": "editor.rec.countdown",
+          "kind": "toggle",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "rec.folder_picker",
+          "group": "Settings",
+          "label": "Recordings folder picker",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "rec.folder_reset",
+          "group": "Settings",
+          "label": "Reset recordings folder",
+          "i18nKey": "editor.rec.resetRecordingsFolder",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "rec.add_to_project_toggle",
+          "group": "Settings",
+          "label": "Add to current project (T-001)",
+          "kind": "toggle",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "rec.start_btn",
+          "group": "Footer",
+          "label": "Start recording (immediate capture / portal)",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "rec.cancel_btn",
+          "group": "Footer",
+          "label": "Cancel back to Edit",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "timeline",
+      "title": "Editor Stage & Timeline",
+      "description": "GPU preview canvas, playback transport, multi-lane timeline (clips, layout, zoom, trim, speed, annotations, audio), and zoomable navigator bar.",
+      "controls": [
+        {
+          "id": "stage.canvas",
+          "group": "Stage",
+          "label": "Live GPU composited preview canvas",
+          "kind": "canvas",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode"
+          ]
+        },
+        {
+          "id": "stage.empty_state",
+          "group": "Stage",
+          "label": "Empty project CTA (New recording / Import / Open)",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode"
+          ]
+        },
+        {
+          "id": "stage.play_pause",
+          "group": "Transport",
+          "label": "Play / Pause & timecode",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode",
+            "when_has_clips"
+          ]
+        },
+        {
+          "id": "tl.auto_enhance_menu",
+          "group": "Toolbar",
+          "label": "Auto-enhance popover (Auto-zooms + Smart cuts)",
+          "kind": "menu",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode"
+          ]
+        },
+        {
+          "id": "tl.add_trim",
+          "group": "Toolbar",
+          "label": "Add trim range (scissors)",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode"
+          ]
+        },
+        {
+          "id": "tl.add_annotation",
+          "group": "Toolbar",
+          "label": "Add annotation",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode"
+          ]
+        },
+        {
+          "id": "tl.add_audio_menu",
+          "group": "Toolbar",
+          "label": "Add audio menu (Music/SFX + Voiceover)",
+          "kind": "menu",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode"
+          ]
+        },
+        {
+          "id": "tl.add_speed",
+          "group": "Toolbar",
+          "label": "Add speed range",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode"
+          ]
+        },
+        {
+          "id": "tl.add_zoom",
+          "group": "Toolbar",
+          "label": "Add zoom range",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode"
+          ]
+        },
+        {
+          "id": "tl.auto_focus_all",
+          "group": "Toolbar",
+          "label": "Auto-focus all zoom regions",
+          "kind": "toggle",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode"
+          ]
+        },
+        {
+          "id": "tl.change_layout_menu",
+          "group": "Toolbar",
+          "label": "Change layout popover",
+          "kind": "menu",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode"
+          ]
+        },
+        {
+          "id": "tl.split_clip",
+          "group": "Toolbar",
+          "label": "Split clip at playhead",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode"
+          ]
+        },
+        {
+          "id": "tl.clear_timeline",
+          "group": "Toolbar",
+          "label": "Clear timeline (eraser)",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode",
+            "when_has_clips"
+          ]
+        },
+        {
+          "id": "tl.lane.clips",
+          "group": "Tracks",
+          "label": "Clips & waveform lane",
+          "kind": "canvas",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode"
+          ]
+        },
+        {
+          "id": "tl.lane.layout",
+          "group": "Tracks",
+          "label": "Camera layout lane",
+          "kind": "canvas",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode"
+          ]
+        },
+        {
+          "id": "tl.lane.zoom",
+          "group": "Tracks",
+          "label": "Zoom lane (resizable edges + trails)",
+          "kind": "canvas",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode"
+          ]
+        },
+        {
+          "id": "tl.lane.trim",
+          "group": "Tracks",
+          "label": "Trim / Cut lane",
+          "kind": "canvas",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode"
+          ]
+        },
+        {
+          "id": "tl.lane.speed",
+          "group": "Tracks",
+          "label": "Speed lane",
+          "kind": "canvas",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode"
+          ]
+        },
+        {
+          "id": "tl.lane.annotations",
+          "group": "Tracks",
+          "label": "Annotations lane",
+          "kind": "canvas",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode"
+          ]
+        },
+        {
+          "id": "tl.lane.audio",
+          "group": "Tracks",
+          "label": "Audio / Voiceover lane",
+          "kind": "canvas",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode"
+          ]
+        },
+        {
+          "id": "tl.zoom_and_navigator",
+          "group": "Navigation",
+          "label": "Interactive timeline zoom & navigator bar",
+          "kind": "slider",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "inspector",
+      "title": "Inspector, Transcript/Captions & AI Chat",
+      "description": "5-tab right rail + Edit Clip action, Effects, Camera/ONNX/Crop, Audio, Cursor, Continuous Transcript + Captions subpane, Selection panes, and AI Chat sidebar.",
+      "controls": [
+        {
+          "id": "rail.tabs_canonical",
+          "group": "Right Rail",
+          "label": "5 inspector tabs (Effects, Layout, Audio, Cursor, Transcript) + Edit Clip",
+          "kind": "tab",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode"
+          ],
+          "options": [
+            "Effects",
+            "Layout",
+            "Audio",
+            "Cursor",
+            "Transcript",
+            "Edit Clip"
+          ]
+        },
+        {
+          "id": "fx.background",
+          "group": "Effects",
+          "label": "Background tabs (Image / Gradient / Color) + Motion + Blur",
+          "kind": "tab",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode"
+          ],
+          "options": [
+            "Image",
+            "Gradient",
+            "Color"
+          ]
+        },
+        {
+          "id": "fx.format_and_fill",
+          "group": "Effects",
+          "label": "Aspect ratio (Original/16:9/9:16/1:1/4:3) + Recording fill (Fit/Fill)",
+          "kind": "dropdown",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode"
+          ],
+          "options": [
+            "Original",
+            "16:9",
+            "9:16",
+            "1:1",
+            "4:3"
+          ]
+        },
+        {
+          "id": "fx.frame_and_polish",
+          "group": "Effects",
+          "label": "Frame style/theme + Shadow + Padding + Roundness + Motion blur",
+          "kind": "slider",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode"
+          ]
+        },
+        {
+          "id": "lay.presets_and_transform",
+          "group": "Camera / Layout",
+          "label": "5 layout presets, Mirror, Shrink on zoom, Shadow, Shape (Square/Original) + Roundness, 9-grid, Size",
+          "kind": "slider",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode"
+          ]
+        },
+        {
+          "id": "lay.onnx_bg_mode",
+          "group": "Camera / Layout",
+          "label": "Webcam AI background mode (Original / Cutout / Blur / Custom)",
+          "kind": "tab",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode",
+            "when_onnx_available"
+          ],
+          "options": [
+            "Original",
+            "Cutout",
+            "Blur",
+            "Custom"
+          ]
+        },
+        {
+          "id": "lay.framing_crop_interactive",
+          "group": "Camera / Layout",
+          "label": "Interactive webcam crop framing box + Reset",
+          "kind": "canvas",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode"
+          ]
+        },
+        {
+          "id": "aud.controls",
+          "group": "Audio",
+          "label": "Output gain, Mute recording, Reset",
+          "kind": "slider",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode"
+          ]
+        },
+        {
+          "id": "cur.controls",
+          "group": "Cursor",
+          "label": "Show, Auto-hide, Style grid, Size, Smoothing, Motion blur, Click bounce, Impact",
+          "kind": "slider",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode",
+            "when_has_cursor"
+          ]
+        },
+        {
+          "id": "cur.click_sound",
+          "group": "Cursor",
+          "label": "Click sound toggle + volume gain",
+          "kind": "toggle",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode",
+            "when_has_cursor"
+          ]
+        },
+        {
+          "id": "cur.types_override",
+          "group": "Cursor",
+          "label": "Per-cursor-type override grid",
+          "kind": "list",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode",
+            "when_has_cursor"
+          ]
+        },
+        {
+          "id": "sel.zoom_full",
+          "group": "Selection",
+          "label": "Zoom selection: depth presets, custom scale, focus mode, interactive 3D tilt, per-zoom hide cursor, delete",
+          "kind": "slider",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode"
+          ]
+        },
+        {
+          "id": "sel.audio_full",
+          "group": "Selection",
+          "label": "Audio selection: gain, fade in/out, mute, loop, reset, delete",
+          "kind": "slider",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode"
+          ]
+        },
+        {
+          "id": "tr.continuous_editor",
+          "group": "Transcript",
+          "label": "Unified continuous prose transcript + inline generative insert/cut/restore",
+          "kind": "canvas",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode"
+          ]
+        },
+        {
+          "id": "cap.style_and_position",
+          "group": "Captions",
+          "label": "Enable, style presets, 6-anchor position, V/H insets, font/size/bold/color/plate, min/max words",
+          "kind": "slider",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode"
+          ]
+        },
+        {
+          "id": "cap.translate_and_export",
+          "group": "Captions",
+          "label": "Real caption translation + Export SRT / VTT",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode"
+          ],
+          "options": [
+            "SRT",
+            "VTT"
+          ]
+        },
+        {
+          "id": "chat.composer_and_controls",
+          "group": "AI Chat",
+          "label": "Multiline composer, Stop streaming, Copy, Rewind, Undo AI, History delete, Reasoning effort",
+          "kind": "text_input",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "modals",
+      "title": "Modals & Secondary Windows",
+      "description": "Export dialog, AI Settings (4 tabs), Avatar Script Studio, Edit Clip, Manage Recordings, Shortcuts, Project dialogs, Permissions (macOS), About & Update.",
+      "controls": [
+        {
+          "id": "dlg.export.mp4_options",
+          "group": "Export",
+          "label": "MP4 quality (720p/1080p/Source) + FPS (24/30/60)",
+          "kind": "dropdown",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ],
+          "options": [
+            "720p",
+            "1080p",
+            "Source"
+          ]
+        },
+        {
+          "id": "dlg.export.gif_options",
+          "group": "Export",
+          "label": "GIF size + canonical FPS (15/20/25/30) + Loop",
+          "kind": "dropdown",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ],
+          "options": [
+            "15",
+            "20",
+            "25",
+            "30"
+          ],
+          "notes": "Must use identical 15/20/25/30 FPS on all 3 OSes"
+        },
+        {
+          "id": "dlg.export.post_actions",
+          "group": "Export",
+          "label": "Post-export Reveal in folder + Open file",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "dlg.settings.mcp",
+          "group": "AI Settings",
+          "label": "MCP tab: Enable, Allow edits, Port+Apply, Reveal/Copy/Regen token, Copy Claude/Codex",
+          "kind": "text_input",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "dlg.settings.chat_ai",
+          "group": "AI Settings",
+          "label": "Chat AI tab: Provider, Key, Base URL, Model picker/refresh, Reasoning effort, Test, Clear",
+          "kind": "text_input",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "dlg.settings.stt",
+          "group": "AI Settings",
+          "label": "Transcription tab: Auto-transcribe, Whisper model list (Download/Activate/Delete), Language, Vocabulary",
+          "kind": "list",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "dlg.settings.voice",
+          "group": "AI Settings",
+          "label": "Voice & Lip-Sync tab: fal.ai key (Save/Clear), Voice model, Video model, Resolution (480p/720p/1080p), Sync mode, Reset clone, Reference capture",
+          "kind": "dropdown",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ],
+          "options": [
+            "480p",
+            "720p",
+            "1080p"
+          ]
+        },
+        {
+          "id": "dlg.avatar_studio",
+          "group": "Avatar Studio",
+          "label": "Avatar Script Studio modal (timeline cues + idle loops + generate)",
+          "kind": "canvas",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "dlg.edit_clip.full",
+          "group": "Edit Clip",
+          "label": "Edit Clip: preview + Play/Pause, dual In/Out trim, aspect ratios, rotation, editable X/Y/W/H, multi-clip switcher",
+          "kind": "canvas",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "dlg.recordings.full",
+          "group": "Manage Recordings",
+          "label": "Folder change/open/refresh, Select unused/all, delete confirm",
+          "kind": "list",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "dlg.shortcuts.full",
+          "group": "Shortcuts",
+          "label": "Draft Cancel/Save, conflict Swap banner, per-row Reset, Fixed shortcuts list",
+          "kind": "list",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "dlg.projects.full",
+          "group": "Project Dialogs",
+          "label": "Open Project (search/delete), New Project, Unsaved Changes confirmation",
+          "kind": "list",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "dlg.permissions",
+          "group": "Permissions",
+          "label": "macOS TCC permissions (Screen/System Audio, Accessibility, Microphone, Camera)",
+          "kind": "list",
+          "scope": "macos_only",
+          "visibility": [
+            "always"
+          ]
+        },
+        {
+          "id": "dlg.about_and_update",
+          "group": "About & Update",
+          "label": "About dialog + click-only Update confirmation modal",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "tray",
+      "title": "System Tray / Menu Bar",
+      "description": "OS notification tray / status bar menu when idle and while recording.",
+      "controls": [
+        {
+          "id": "tray.stop_recording",
+          "group": "Recording Menu",
+          "label": "Stop Recording",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "when_recording"
+          ]
+        },
+        {
+          "id": "tray.open",
+          "group": "Idle Menu",
+          "label": "Open OpenScreen",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "when_idle"
+          ]
+        },
+        {
+          "id": "tray.update_now",
+          "group": "Idle Menu",
+          "label": "Update to vX.Y.Z",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "when_idle",
+            "when_update_ready",
+            "not_managed_channel"
+          ]
+        },
+        {
+          "id": "tray.check_updates",
+          "group": "Idle Menu",
+          "label": "Check for Updates",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "when_idle",
+            "not_managed_channel"
+          ]
+        },
+        {
+          "id": "tray.permissions",
+          "group": "Idle Menu",
+          "label": "Permissions…",
+          "kind": "button",
+          "scope": "macos_only",
+          "visibility": [
+            "when_idle"
+          ]
+        },
+        {
+          "id": "tray.about",
+          "group": "Idle Menu",
+          "label": "About OpenScreen",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "when_idle"
+          ]
+        },
+        {
+          "id": "tray.save_diagnostics",
+          "group": "Idle Menu",
+          "label": "Save Diagnostics",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "when_idle"
+          ]
+        },
+        {
+          "id": "tray.quit",
+          "group": "Idle Menu",
+          "label": "Quit",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "when_idle"
+          ]
+        }
+      ]
+    }
+  ],
+  "knownGaps": [
+    {
+      "controlId": "hud.update_btn",
+      "platform": "windows",
+      "priority": "P1",
+      "sourceRef": "crates/openscreen-win/src/hud_gpu.rs:95",
+      "reason": "Update pill floats detached above bar instead of inline before Language"
+    },
+    {
+      "controlId": "hud.cam_preview_eye",
+      "platform": "macos",
+      "priority": "P1",
+      "sourceRef": "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/HUD/FloatingHUDController.swift:674",
+      "reason": "Uses video-off icon instead of eye / eye-off"
+    },
+    {
+      "controlId": "hud.dev.cam_quality",
+      "platform": "linux",
+      "priority": "P1",
+      "sourceRef": "native/linux/openscreen-linux/src/widgets/hud.rs:438",
+      "reason": "Camera quality selector (1080p/1440p/4K) missing in HUD Device Settings"
+    },
+    {
+      "controlId": "hud.dev.mic_vu_meter",
+      "platform": "linux",
+      "priority": "P1",
+      "sourceRef": "native/linux/openscreen-linux/src/widgets/hud.rs:428",
+      "reason": "Uses flat ProgressBar instead of 12-segment VU meter"
+    },
+    {
+      "controlId": "hud.dev.auto_zoom_toggle",
+      "platform": "windows",
+      "priority": "P1",
+      "sourceRef": "crates/openscreen-win/src/ui_model.rs:2126",
+      "reason": "Auto-zoom toggle missing in HUD Device Settings"
+    },
+    {
+      "controlId": "hud.dev.check_updates_btn",
+      "platform": "windows",
+      "priority": "P1",
+      "sourceRef": "crates/openscreen-win/src/hud_gpu.rs:907",
+      "reason": "Check for updates button missing in HUD Device Settings"
+    },
+    {
+      "controlId": "hud.dev.check_updates_btn",
+      "platform": "macos",
+      "priority": "P1",
+      "sourceRef": "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/HUD/FloatingHUDController.swift:1142",
+      "reason": "Check for updates button missing in HUD Device Settings"
+    },
+    {
+      "controlId": "hud.dev.check_updates_btn",
+      "platform": "linux",
+      "priority": "P1",
+      "sourceRef": "native/linux/openscreen-linux/src/widgets/hud.rs:523",
+      "reason": "Check for updates button missing in HUD Device Settings"
+    },
+    {
+      "controlId": "hud.cam_bubble.controls",
+      "platform": "linux",
+      "priority": "P1",
+      "sourceRef": "native/linux/openscreen-linux/src/widgets/hud.rs:788",
+      "reason": "Floating camera preview has zero hover controls (resize/close/drag)"
+    },
+    {
+      "controlId": "notes.toolbar",
+      "platform": "windows",
+      "priority": "P0",
+      "sourceRef": "crates/openscreen-win/src/win_shell.rs:14239",
+      "reason": "Notes window is plain text without formatting or teleprompter toolbar"
+    },
+    {
+      "controlId": "notes.toolbar",
+      "platform": "linux",
+      "priority": "P0",
+      "sourceRef": "native/linux/openscreen-linux/src/widgets/hud.rs:667",
+      "reason": "Notes window is plain text without formatting or teleprompter toolbar"
+    },
+    {
+      "controlId": "notes.toolbar",
+      "platform": "macos",
+      "priority": "P0",
+      "sourceRef": "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/HUD/SourceSelectorAndOverlays.swift:504",
+      "reason": "Notes toolbar lacks rich-text controls and Mirror toggle"
+    },
+    {
+      "controlId": "notes.teleprompter_scroll",
+      "platform": "windows",
+      "priority": "P0",
+      "sourceRef": "crates/openscreen-win/src/win_shell.rs:14239",
+      "reason": "No teleprompter auto-scroll in Notes window"
+    },
+    {
+      "controlId": "notes.teleprompter_scroll",
+      "platform": "linux",
+      "priority": "P0",
+      "sourceRef": "native/linux/openscreen-linux/src/widgets/hud.rs:667",
+      "reason": "No teleprompter auto-scroll in Notes window"
+    },
+    {
+      "controlId": "notes.teleprompter_scroll",
+      "platform": "macos",
+      "priority": "P0",
+      "sourceRef": "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/HUD/SourceSelectorAndOverlays.swift:542",
+      "reason": "scrollOffset state never scrolls TextEditor"
+    },
+    {
+      "controlId": "topbar.chat_toggle",
+      "platform": "linux",
+      "priority": "P1",
+      "sourceRef": "native/linux/openscreen-linux/src/widgets/header_bar.rs:87",
+      "reason": "AI Chat toggle remains visible outside Edit mode"
+    },
+    {
+      "controlId": "topbar.update_btn",
+      "platform": "windows",
+      "priority": "P1",
+      "sourceRef": "crates/openscreen-win/src/ui_model.rs:11828",
+      "reason": "Update pill placed left of Undo instead of between Presets and Export"
+    },
+    {
+      "controlId": "menu.quit",
+      "platform": "windows",
+      "priority": "P1",
+      "sourceRef": "crates/openscreen-win/src/ui_model.rs:639",
+      "reason": "Wordmark menu lacks explicit Quit item (present on macOS/Linux/Electron)"
+    },
+    {
+      "controlId": "menu.check_updates",
+      "platform": "macos",
+      "priority": "P1",
+      "sourceRef": "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/EditorTopBar.swift:501",
+      "reason": "Not gated on managed install channel or active recording"
+    },
+    {
+      "controlId": "presets.crud_full",
+      "platform": "linux",
+      "priority": "P1",
+      "sourceRef": "native/linux/openscreen-linux/src/widgets/header_bar.rs:716",
+      "reason": "Missing Update Current, Rename, Clear Default, and Delete confirmation"
+    },
+    {
+      "controlId": "media.card_add",
+      "platform": "linux",
+      "priority": "P0",
+      "sourceRef": "native/linux/openscreen-linux/src/widgets/app.rs:1103",
+      "reason": "SelectionMode::None; cards lack click selection and + add button"
+    },
+    {
+      "controlId": "media.empty_state",
+      "platform": "linux",
+      "priority": "P1",
+      "sourceRef": "native/linux/openscreen-linux/src/widgets/app.rs:1074",
+      "reason": "Missing empty state and filters audio-only assets incorrectly"
+    },
+    {
+      "controlId": "media.drawer.detail",
+      "platform": "macos",
+      "priority": "P0",
+      "sourceRef": "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/EditorShellView.swift:612",
+      "reason": "Source detail drawer (Reveal, Delete, Add) missing"
+    },
+    {
+      "controlId": "media.drawer.detail",
+      "platform": "linux",
+      "priority": "P0",
+      "sourceRef": "native/linux/openscreen-linux/src/widgets/app.rs:1074",
+      "reason": "Source detail drawer (Reveal, Delete, Add) missing"
+    },
+    {
+      "controlId": "media.drawer.vocab_and_regen",
+      "platform": "macos",
+      "priority": "P0",
+      "sourceRef": "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/EditorShellView.swift:612",
+      "reason": "Source Names & terms + Regenerate transcript missing"
+    },
+    {
+      "controlId": "media.drawer.vocab_and_regen",
+      "platform": "linux",
+      "priority": "P0",
+      "sourceRef": "native/linux/openscreen-linux/src/widgets/app.rs:1074",
+      "reason": "Source Names & terms + Regenerate transcript missing"
+    },
+    {
+      "controlId": "media.drawer.transcript_preview",
+      "platform": "windows",
+      "priority": "P1",
+      "sourceRef": "crates/openscreen-win/src/ui_model.rs:12478",
+      "reason": "Detail drawer lacks read-only source transcript preview & interactive regen language dropdown"
+    },
+    {
+      "controlId": "media.drawer.transcript_preview",
+      "platform": "macos",
+      "priority": "P0",
+      "sourceRef": "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/EditorShellView.swift:612",
+      "reason": "Source transcript preview missing"
+    },
+    {
+      "controlId": "media.drawer.transcript_preview",
+      "platform": "linux",
+      "priority": "P0",
+      "sourceRef": "native/linux/openscreen-linux/src/widgets/app.rs:1074",
+      "reason": "Source transcript preview missing"
+    },
+    {
+      "controlId": "rec.preview_mic_vu_pill",
+      "platform": "macos",
+      "priority": "P1",
+      "sourceRef": "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/EditorShellView.swift:798",
+      "reason": "Mic VU meter rendered inline only, missing preview card overlay pill"
+    },
+    {
+      "controlId": "rec.auto_zoom_toggle",
+      "platform": "macos",
+      "priority": "P0",
+      "sourceRef": "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/EditorShellView.swift:153",
+      "reason": "Local @State recAutoZoom is never passed to capture"
+    },
+    {
+      "controlId": "rec.hide_desktop_icons_toggle",
+      "platform": "macos",
+      "priority": "P0",
+      "sourceRef": "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/EditorShellView.swift:154",
+      "reason": "Local @State recHideDesktopIcons is never wired"
+    },
+    {
+      "controlId": "rec.folder_reset",
+      "platform": "macos",
+      "priority": "P1",
+      "sourceRef": "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/EditorShellView.swift:879",
+      "reason": "Recordings folder Reset button missing"
+    },
+    {
+      "controlId": "tl.auto_enhance_menu",
+      "platform": "linux",
+      "priority": "P1",
+      "sourceRef": "native/linux/openscreen-linux/src/widgets/timeline.rs:95",
+      "reason": "Single-click AutoZoom only; missing Auto-enhance popover with Smart cuts"
+    },
+    {
+      "controlId": "tl.add_trim",
+      "platform": "linux",
+      "priority": "P0",
+      "sourceRef": "native/linux/openscreen-linux/src/widgets/timeline.rs:96",
+      "reason": "Scissors icon triggers Split instead of Add Trim"
+    },
+    {
+      "controlId": "tl.add_audio_menu",
+      "platform": "windows",
+      "priority": "P1",
+      "sourceRef": "crates/openscreen-win/src/ui_model.rs:12720",
+      "reason": "Opens music file picker directly; missing Add Voiceover menu item"
+    },
+    {
+      "controlId": "tl.add_audio_menu",
+      "platform": "macos",
+      "priority": "P1",
+      "sourceRef": "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Timeline/V4TimelineView.swift:248",
+      "reason": "Imports music only; missing Add Voiceover option"
+    },
+    {
+      "controlId": "tl.add_audio_menu",
+      "platform": "linux",
+      "priority": "P1",
+      "sourceRef": "native/linux/openscreen-linux/src/widgets/timeline/tools.rs:42",
+      "reason": "Opens file picker directly; missing Add Voiceover option"
+    },
+    {
+      "controlId": "tl.auto_focus_all",
+      "platform": "macos",
+      "priority": "P0",
+      "sourceRef": "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Timeline/V4TimelineView.swift:284",
+      "reason": "Toggles dead local @State without mutating zoom regions"
+    },
+    {
+      "controlId": "tl.change_layout_menu",
+      "platform": "macos",
+      "priority": "P0",
+      "sourceRef": "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Timeline/V4TimelineView.swift:296",
+      "reason": "Button toggles showLayoutPopover with no popover attached"
+    },
+    {
+      "controlId": "tl.clear_timeline",
+      "platform": "linux",
+      "priority": "P0",
+      "sourceRef": "native/linux/openscreen-linux/src/widgets/timeline.rs:166",
+      "reason": "Eraser triggers Add Trim; no Clear Timeline button exists"
+    },
+    {
+      "controlId": "tl.lane.layout",
+      "platform": "macos",
+      "priority": "P0",
+      "sourceRef": "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Timeline/V4TimelineView.swift:89",
+      "reason": "Camera layout lane missing from timeline"
+    },
+    {
+      "controlId": "tl.zoom_and_navigator",
+      "platform": "macos",
+      "priority": "P0",
+      "sourceRef": "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Timeline/V4TimelineView.swift:747",
+      "reason": "zoomMultiplier never changes and navigator bar is non-interactive"
+    },
+    {
+      "controlId": "tl.zoom_and_navigator",
+      "platform": "linux",
+      "priority": "P0",
+      "sourceRef": "native/linux/openscreen-linux/src/widgets/timeline.rs:266",
+      "reason": "Zoom hardcoded to 1.0; no interactive zoom or navigator bar"
+    },
+    {
+      "controlId": "rail.tabs_canonical",
+      "platform": "linux",
+      "priority": "P0",
+      "sourceRef": "native/linux/openscreen-linux/src/widgets/inspector.rs:413",
+      "reason": "Splits Captions into 6th rail tab and omits Edit Clip button"
+    },
+    {
+      "controlId": "fx.format_and_fill",
+      "platform": "macos",
+      "priority": "P1",
+      "sourceRef": "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/FloatingInspectorView.swift:567",
+      "reason": "Missing Original aspect ratio and Recording fill (Fit/Fill)"
+    },
+    {
+      "controlId": "lay.onnx_bg_mode",
+      "platform": "linux",
+      "priority": "P0",
+      "sourceRef": "native/linux/openscreen-linux/src/widgets/inspector.rs:3783",
+      "reason": "Webcam ONNX background mode (Cutout/Blur/Custom) omitted from inspector"
+    },
+    {
+      "controlId": "lay.framing_crop_interactive",
+      "platform": "macos",
+      "priority": "P0",
+      "sourceRef": "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/FloatingInspectorView.swift:881",
+      "reason": "Webcam crop preview box is static with no drag/zoom gesture"
+    },
+    {
+      "controlId": "lay.framing_crop_interactive",
+      "platform": "linux",
+      "priority": "P0",
+      "sourceRef": "native/linux/openscreen-linux/src/widgets/inspector.rs:3796",
+      "reason": "Webcam crop preview box is static with no drag/zoom gesture"
+    },
+    {
+      "controlId": "cur.click_sound",
+      "platform": "linux",
+      "priority": "P0",
+      "sourceRef": "native/linux/openscreen-linux/src/widgets/inspector.rs:4012",
+      "reason": "Click sound toggle and volume slider missing"
+    },
+    {
+      "controlId": "cur.types_override",
+      "platform": "linux",
+      "priority": "P1",
+      "sourceRef": "native/linux/openscreen-linux/src/widgets/inspector.rs:4080",
+      "reason": "Only single Always-arrow switch instead of per-type override grid"
+    },
+    {
+      "controlId": "sel.zoom_full",
+      "platform": "macos",
+      "priority": "P0",
+      "sourceRef": "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/FloatingInspectorView.swift:1373",
+      "reason": "3D tilt is inert, custom scale missing, and hideCursor mutates global cursor toggle"
+    },
+    {
+      "controlId": "sel.audio_full",
+      "platform": "macos",
+      "priority": "P1",
+      "sourceRef": "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/FloatingInspectorView.swift:1473",
+      "reason": "Missing Fade In, Fade Out, Loop, Reset, and Delete"
+    },
+    {
+      "controlId": "cap.style_and_position",
+      "platform": "macos",
+      "priority": "P0",
+      "sourceRef": "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Transcript/TranscriptEditorView.swift:352",
+      "reason": "Missing 6-anchor grid, insets, font/size/bold/color/plate, and min/max words"
+    },
+    {
+      "controlId": "cap.translate_and_export",
+      "platform": "macos",
+      "priority": "P0",
+      "sourceRef": "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Transcript/TranscriptEditorView.swift:417",
+      "reason": "Translate button/language picker are static non-interactive HStacks; SRT/VTT missing"
+    },
+    {
+      "controlId": "cap.translate_and_export",
+      "platform": "linux",
+      "priority": "P0",
+      "sourceRef": "native/linux/openscreen-linux/src/widgets/inspector.rs:4644",
+      "reason": "Translate button only changes label without translating; SRT/VTT export missing"
+    },
+    {
+      "controlId": "chat.composer_and_controls",
+      "platform": "macos",
+      "priority": "P1",
+      "sourceRef": "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Chat/ChatStripView.swift:586",
+      "reason": "Missing Reasoning effort UI, Stop streaming, Copy, Undo AI"
+    },
+    {
+      "controlId": "chat.composer_and_controls",
+      "platform": "linux",
+      "priority": "P1",
+      "sourceRef": "native/linux/openscreen-linux/src/widgets/chat_panel.rs:89",
+      "reason": "Single-line entry; missing Rewind, Copy, Reasoning effort, Stop streaming, Steps, Undo AI"
+    },
+    {
+      "controlId": "dlg.export.gif_options",
+      "platform": "windows",
+      "priority": "P1",
+      "sourceRef": "crates/openscreen-win/src/dialogs_layout.rs:276",
+      "reason": "GIF FPS uses 10/15/20/30 instead of canonical 15/20/25/30"
+    },
+    {
+      "controlId": "dlg.export.gif_options",
+      "platform": "macos",
+      "priority": "P1",
+      "sourceRef": "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Export/ExportSheet.swift:260",
+      "reason": "GIF FPS uses 15/24/30 instead of canonical 15/20/25/30"
+    },
+    {
+      "controlId": "dlg.export.post_actions",
+      "platform": "linux",
+      "priority": "P1",
+      "sourceRef": "native/linux/openscreen-linux/src/widgets/dialogs.rs:644",
+      "reason": "Missing post-export Reveal in folder and Open file buttons"
+    },
+    {
+      "controlId": "dlg.settings.mcp",
+      "platform": "linux",
+      "priority": "P1",
+      "sourceRef": "native/linux/openscreen-linux/src/widgets/dialogs.rs:1612",
+      "reason": "Missing Port input/Apply, Reveal/Copy token, and Copy Claude/Codex buttons"
+    },
+    {
+      "controlId": "dlg.settings.chat_ai",
+      "platform": "linux",
+      "priority": "P1",
+      "sourceRef": "native/linux/openscreen-linux/src/widgets/dialogs.rs:1778",
+      "reason": "Missing curated model picker/refresh, Test Connection, Clear Key, Reasoning effort"
+    },
+    {
+      "controlId": "dlg.settings.stt",
+      "platform": "linux",
+      "priority": "P0",
+      "sourceRef": "native/linux/openscreen-linux/src/widgets/dialogs.rs:2055",
+      "reason": "Whisper model manager (list/download/activate/delete) and Vocabulary missing"
+    },
+    {
+      "controlId": "dlg.settings.voice",
+      "platform": "macos",
+      "priority": "P1",
+      "sourceRef": "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/SettingsView.swift:1159",
+      "reason": "Missing Resolution (480p/720p/1080p), Reset Clone, Import Voice; still shows legacy HeyGen section"
+    },
+    {
+      "controlId": "dlg.settings.voice",
+      "platform": "linux",
+      "priority": "P1",
+      "sourceRef": "native/linux/openscreen-linux/src/widgets/dialogs.rs:2167",
+      "reason": "Missing Clear fal.ai key and Reset Clone"
+    },
+    {
+      "controlId": "dlg.avatar_studio",
+      "platform": "macos",
+      "priority": "P1",
+      "sourceRef": "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/SettingsView.swift",
+      "reason": "Avatar Script Studio modal not yet ported from Windows"
+    },
+    {
+      "controlId": "dlg.avatar_studio",
+      "platform": "linux",
+      "priority": "P1",
+      "sourceRef": "native/linux/openscreen-linux/src/widgets/dialogs.rs",
+      "reason": "Avatar Script Studio modal not yet ported from Windows"
+    },
+    {
+      "controlId": "dlg.edit_clip.full",
+      "platform": "macos",
+      "priority": "P0",
+      "sourceRef": "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/EditorModalsView.swift:848",
+      "reason": "Trim drag only edits start (cannot drag End), X/Y/W/H read-only, missing Play/Pause & clip switcher"
+    },
+    {
+      "controlId": "dlg.edit_clip.full",
+      "platform": "linux",
+      "priority": "P1",
+      "sourceRef": "native/linux/openscreen-linux/src/widgets/dialogs.rs:701",
+      "reason": "Missing Play/Pause toggle inside Edit Clip dialog"
+    },
+    {
+      "controlId": "dlg.edit_clip.full",
+      "platform": "windows",
+      "priority": "P1",
+      "sourceRef": "crates/openscreen-win/src/dialogs_layout.rs:2224",
+      "reason": "Missing multi-clip switcher inside Edit Clip dialog"
+    },
+    {
+      "controlId": "dlg.recordings.full",
+      "platform": "macos",
+      "priority": "P1",
+      "sourceRef": "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/EditorModalsView.swift:482",
+      "reason": "Missing Change folder, Select unused/all, and Delete confirmation"
+    },
+    {
+      "controlId": "dlg.recordings.full",
+      "platform": "linux",
+      "priority": "P1",
+      "sourceRef": "native/linux/openscreen-linux/src/widgets/dialogs.rs:2607",
+      "reason": "Missing Change/Open folder, Refresh, Select unused/all, and Delete confirmation"
+    },
+    {
+      "controlId": "dlg.shortcuts.full",
+      "platform": "macos",
+      "priority": "P1",
+      "sourceRef": "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/EditorModalsView.swift:265",
+      "reason": "Commits immediately (Cancel does not revert); missing Swap conflict & per-row Reset"
+    },
+    {
+      "controlId": "dlg.shortcuts.full",
+      "platform": "linux",
+      "priority": "P1",
+      "sourceRef": "native/linux/openscreen-linux/src/widgets/dialogs.rs:2405",
+      "reason": "Missing conflict Swap banner, per-row Reset, and full fixed shortcuts list"
+    },
+    {
+      "controlId": "dlg.projects.full",
+      "platform": "macos",
+      "priority": "P1",
+      "sourceRef": "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/EditorModalsView.swift:1006",
+      "reason": "Open Project lacks search/delete; New Project modal missing"
+    },
+    {
+      "controlId": "dlg.projects.full",
+      "platform": "linux",
+      "priority": "P1",
+      "sourceRef": "native/linux/openscreen-linux/src/widgets/app.rs:596",
+      "reason": "Uses raw FileDialog; Open/New Project and Unsaved Changes modals missing"
+    },
+    {
+      "controlId": "tray.stop_recording",
+      "platform": "linux",
+      "priority": "P0",
+      "sourceRef": "native/linux/openscreen-linux/src/desktop.rs:202",
+      "reason": "SNI exports no com.canonical.dbusmenu context menu"
+    },
+    {
+      "controlId": "tray.open",
+      "platform": "linux",
+      "priority": "P0",
+      "sourceRef": "native/linux/openscreen-linux/src/desktop.rs:202",
+      "reason": "SNI exports no com.canonical.dbusmenu context menu"
+    },
+    {
+      "controlId": "tray.update_now",
+      "platform": "linux",
+      "priority": "P0",
+      "sourceRef": "native/linux/openscreen-linux/src/desktop.rs:202",
+      "reason": "SNI exports no com.canonical.dbusmenu context menu"
+    },
+    {
+      "controlId": "tray.check_updates",
+      "platform": "linux",
+      "priority": "P0",
+      "sourceRef": "native/linux/openscreen-linux/src/desktop.rs:202",
+      "reason": "SNI exports no com.canonical.dbusmenu context menu"
+    },
+    {
+      "controlId": "tray.check_updates",
+      "platform": "macos",
+      "priority": "P1",
+      "sourceRef": "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/HUD/MenuBarStatusController.swift:100",
+      "reason": "Not gated on managed install channel"
+    },
+    {
+      "controlId": "tray.about",
+      "platform": "linux",
+      "priority": "P0",
+      "sourceRef": "native/linux/openscreen-linux/src/desktop.rs:202",
+      "reason": "SNI exports no com.canonical.dbusmenu context menu"
+    },
+    {
+      "controlId": "tray.save_diagnostics",
+      "platform": "linux",
+      "priority": "P0",
+      "sourceRef": "native/linux/openscreen-linux/src/desktop.rs:202",
+      "reason": "SNI exports no com.canonical.dbusmenu context menu"
+    },
+    {
+      "controlId": "tray.quit",
+      "platform": "linux",
+      "priority": "P0",
+      "sourceRef": "native/linux/openscreen-linux/src/desktop.rs:202",
+      "reason": "SNI exports no com.canonical.dbusmenu context menu"
+    }
+  ]
+}

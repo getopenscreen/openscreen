@@ -9,6 +9,8 @@ on:
       - "scripts/fetch-ffmpeg.mjs"
       - "scripts/package-windows-preview*"
       - "scripts/package-windows-nsis.mjs"
+      - "scripts/generate-ui-spec.mjs"
+      - "technical-documentation/ui-spec/**"
       - "scripts/windows-preview/**"
       - "src/i18n/locales/**"
       - ".github/workflows/native-windows.yml"
@@ -24,6 +26,8 @@ on:
       - "scripts/fetch-ffmpeg.mjs"
       - "scripts/package-windows-preview*"
       - "scripts/package-windows-nsis.mjs"
+      - "scripts/generate-ui-spec.mjs"
+      - "technical-documentation/ui-spec/**"
       - "scripts/windows-preview/**"
       - "src/i18n/locales/**"
       - ".github/workflows/native-windows.yml"
@@ -73,6 +77,10 @@ jobs:
       - name: Run headless AI eval harness
         shell: pwsh
         run: cargo run --manifest-path crates/Cargo.toml -p openscreen-cli -- eval
+
+      - name: Verify UI spec SSOT JSON & HTML are in sync
+        shell: pwsh
+        run: node scripts/generate-ui-spec.mjs --check
 
       - name: Run Windows DirectComposition/DirectWrite offscreen smoke (RTL)
         shell: pwsh

@@ -13,6 +13,7 @@ pub mod icons;
 pub mod secrets_linux;
 pub mod stt_client;
 pub mod theme;
+pub mod ui_parity;
 pub mod ui_state;
 pub mod video_player;
 pub mod webcam;

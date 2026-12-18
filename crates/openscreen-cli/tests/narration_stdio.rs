@@ -1496,7 +1496,9 @@ fn linked_hold_cache_cannot_redirect_a_new_render_to_another_directory() -> Resu
         let path = target.to_string_lossy();
         PathBuf::from(path.strip_prefix(r"\\?\").unwrap_or(&path))
     };
-    assert_eq!(target, foreign);
+    // A Windows runner can give TEMP as RUNNER~1 while the junction stores
+    // the long name. Resolve the two real folders, never the junction.
+    assert_eq!(target.canonicalize()?, foreign.canonicalize()?);
     f.checkpoint()?;
     let err = f.call_as(
         true,

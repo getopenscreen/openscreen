@@ -1,21 +1,25 @@
 //! v2.5.0 Top HeaderBar (`adw::HeaderBar`) featuring:
 //! - Left: AI Chat sidebar toggle, OpenScreen brand emblem + Wordmark dropdown menu
 //!   (New/Open Project, Recordings Manager, Save, Keyboard Shortcuts, AI Settings, Theme,
-//!   18 Locales, Save Diagnostics ZIP, About), Project title + Saved/Unsaved indicator dot
+//!   18 Locales, Save Diagnostics ZIP, About), Click-to-rename Project title + Saved/Unsaved dot
 //! - Center: Segmented `[Media | Edit | Record]` pill
 //! - Right: Undo, Redo, Style Presets CRUD popover (`StylePresetStore`), Mint `Export` button.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use gtk4::gdk;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::AdwDialogExt;
 use openscreen_app::lucide_data::VectorIcon;
 use openscreen_app::presets_store::{StylePresetAppearance, StylePresetStore};
 
-use crate::i18n::{apply_gtk_locale_direction, locale_display_name, LocaleCatalog, SUPPORTED_LOCALES};
+use crate::i18n::{
+    apply_gtk_locale_direction, locale_display_name, LocaleCatalog, LocaleRegistry,
+    SUPPORTED_LOCALES,
+};
 use crate::icons::{brand_logo_image, lucide_image};
 use crate::theme::{apply_adwaita_theme, ThemeMode};
 use crate::ui_state::EditorMode;
@@ -25,6 +29,7 @@ pub struct HeaderBarCallbacks {
     pub on_theme_toggle: Rc<dyn Fn(ThemeMode)>,
     pub on_locale_change: Rc<dyn Fn(String)>,
     pub on_toggle_chat: Rc<dyn Fn(bool)>,
+    pub on_rename_project: Rc<dyn Fn(String)>,
     pub on_new_project: Rc<dyn Fn()>,
     pub on_open_project: Rc<dyn Fn()>,
     pub on_open_recordings: Rc<dyn Fn()>,
@@ -56,6 +61,11 @@ pub struct HeaderBarWidget {
     pub export_btn: gtk4::Button,
     pub prefs_btn: gtk4::Button,
     pub preset_store: Rc<RefCell<StylePresetStore>>,
+    locale_reg: LocaleRegistry,
+    theme_state: Rc<RefCell<ThemeMode>>,
+    theme_label: gtk4::Label,
+    theme_icon_box: gtk4::Box,
+    current_catalog: Rc<RefCell<LocaleCatalog>>,
 }
 
 impl HeaderBarWidget {
@@ -66,6 +76,9 @@ impl HeaderBarWidget {
         config_dir: PathBuf,
         callbacks: HeaderBarCallbacks,
     ) -> Self {
+        let locale_reg = LocaleRegistry::new();
+        let current_catalog = Rc::new(RefCell::new(initial_locale.clone()));
+
         let bar = adw::HeaderBar::new();
         bar.add_css_class("openscreen-header");
         bar.set_decoration_layout(Some(":minimize,maximize,close"));
@@ -81,6 +94,11 @@ impl HeaderBarWidget {
         )));
         chat_toggle_btn.set_active(false);
         chat_toggle_btn.set_tooltip_text(Some(&initial_locale.t("editor.topbar.toggleChatPanel")));
+        locale_reg.bind_tooltip(
+            &chat_toggle_btn,
+            "editor.topbar.toggleChatPanel",
+            "Chat panel",
+        );
         {
             let cb = Rc::clone(&callbacks.on_toggle_chat);
             chat_toggle_btn.connect_toggled(move |btn| cb(btn.is_active()));
@@ -92,7 +110,7 @@ impl HeaderBarWidget {
         sep_l1.set_valign(gtk4::Align::Center);
         bar.pack_start(&sep_l1);
 
-        // OpenScreen Logo + Wordmark Dropdown Menu (03_wordmark_menu.png parity)
+        // OpenScreen Logo + Wordmark Dropdown Menu
         let wordmark_btn = gtk4::MenuButton::new();
         wordmark_btn.add_css_class("flat");
         let wm_inner = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
@@ -114,53 +132,82 @@ impl HeaderBarWidget {
         wm_menu.set_margin_bottom(6);
         wm_menu.set_margin_start(6);
         wm_menu.set_margin_end(6);
-        wm_menu.set_width_request(230);
+        wm_menu.set_width_request(248);
 
-        let add_menu_item =
-            |menu: &gtk4::Box, pop: &gtk4::Popover, icon: VectorIcon, label: &str, cb: Rc<dyn Fn()>| {
-                let btn = gtk4::Button::new();
-                btn.add_css_class("flat");
-                let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-                row.append(&lucide_image(icon, 15, "#8b95a3", "document-open-symbolic"));
-                let l = gtk4::Label::new(Some(label));
-                l.set_xalign(0.0);
-                l.set_hexpand(true);
-                row.append(&l);
-                btn.set_child(Some(&row));
-                let p = pop.clone();
-                btn.connect_clicked(move |_| {
-                    p.popdown();
-                    cb();
-                });
-                menu.append(&btn);
+        let add_menu_item = |menu: &gtk4::Box,
+                             pop: &gtk4::Popover,
+                             icon: VectorIcon,
+                             key: &'static str,
+                             fallback: &'static str,
+                             suffix: Option<&'static str>,
+                             cb: Rc<dyn Fn()>| {
+            let btn = gtk4::Button::new();
+            btn.add_css_class("flat");
+            let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+            row.append(&lucide_image(icon, 15, "#8b95a3", "document-open-symbolic"));
+            let init_txt = initial_locale.t_or(key, fallback);
+            let full_init = if let Some(s) = suffix {
+                format!("{init_txt}   {s}")
+            } else {
+                init_txt
             };
+            let l = gtk4::Label::new(Some(&full_init));
+            l.set_xalign(0.0);
+            l.set_hexpand(true);
+            if let Some(s) = suffix {
+                let lw = l.downgrade();
+                locale_reg.bind_custom(move |cat| {
+                    if let Some(lbl) = lw.upgrade() {
+                        lbl.set_text(&format!("{}   {s}", cat.t_or(key, fallback)));
+                    }
+                });
+            } else {
+                locale_reg.bind_label(&l, key, fallback);
+            }
+            row.append(&l);
+            btn.set_child(Some(&row));
+            let p = pop.clone();
+            btn.connect_clicked(move |_| {
+                p.popdown();
+                cb();
+            });
+            menu.append(&btn);
+        };
 
         add_menu_item(
             &wm_menu,
             &wordmark_popover,
             VectorIcon::FolderPlus,
+            "editor.topbar.newProject",
             "New project",
+            None,
             Rc::clone(&callbacks.on_new_project),
         );
         add_menu_item(
             &wm_menu,
             &wordmark_popover,
             VectorIcon::FolderOpen,
+            "editor.topbar.openProject",
             "Open project",
+            None,
             Rc::clone(&callbacks.on_open_project),
         );
         add_menu_item(
             &wm_menu,
             &wordmark_popover,
             VectorIcon::HardDrive,
+            "editor.recordingsDialog.title",
             "Manage recordings",
+            None,
             Rc::clone(&callbacks.on_open_recordings),
         );
         add_menu_item(
             &wm_menu,
             &wordmark_popover,
             VectorIcon::Save,
+            "editor.topbar.saveProject",
             "Save project",
+            None,
             Rc::clone(&callbacks.on_save),
         );
         wm_menu.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
@@ -168,29 +215,57 @@ impl HeaderBarWidget {
             &wm_menu,
             &wordmark_popover,
             VectorIcon::Keyboard,
+            "shortcuts.title",
             "Keyboard Shortcuts",
+            None,
             Rc::clone(&callbacks.on_open_shortcuts),
         );
         add_menu_item(
             &wm_menu,
             &wordmark_popover,
             VectorIcon::Sparkles,
+            "editor.providerSettings.title",
             "AI settings",
+            None,
             Rc::clone(&callbacks.on_open_preferences),
         );
 
-        // Theme toggle & 18-locale selector inside Wordmark menu
+        // Theme toggle row (left-aligned with icon matching all other Wordmark items!)
         let theme_state = Rc::new(RefCell::new(initial_theme));
-        let theme_btn = gtk4::Button::with_label(match initial_theme {
-            ThemeMode::Dark => "Switch to Light Theme",
-            ThemeMode::Light => "Switch to Dark Theme",
-        });
+        let theme_btn = gtk4::Button::new();
         theme_btn.add_css_class("flat");
+        let theme_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        let theme_icon_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+        theme_icon_box.append(&lucide_image(
+            match initial_theme {
+                ThemeMode::Dark => VectorIcon::Sun,
+                ThemeMode::Light => VectorIcon::Moon,
+            },
+            15,
+            "#8b95a3",
+            "weather-clear-symbolic",
+        ));
+        let theme_label = gtk4::Label::new(Some(&match initial_theme {
+            ThemeMode::Dark => {
+                initial_locale.t_or("editor.topbar.switchToLightTheme", "Switch to Light Theme")
+            }
+            ThemeMode::Light => {
+                initial_locale.t_or("editor.topbar.switchToDarkTheme", "Switch to Dark Theme")
+            }
+        }));
+        theme_label.set_xalign(0.0);
+        theme_label.set_hexpand(true);
+        theme_row.append(&theme_icon_box);
+        theme_row.append(&theme_label);
+        theme_btn.set_child(Some(&theme_row));
         {
             let st = Rc::clone(&theme_state);
             let cb = Rc::clone(&callbacks.on_theme_toggle);
             let pop = wordmark_popover.clone();
-            theme_btn.connect_clicked(move |btn| {
+            let tl = theme_label.clone();
+            let tib = theme_icon_box.clone();
+            let cat_ref = Rc::clone(&current_catalog);
+            theme_btn.connect_clicked(move |_| {
                 let next = {
                     let mut cur = st.borrow_mut();
                     *cur = match *cur {
@@ -199,10 +274,27 @@ impl HeaderBarWidget {
                     };
                     *cur
                 };
-                btn.set_label(match next {
-                    ThemeMode::Dark => "Switch to Light Theme",
-                    ThemeMode::Light => "Switch to Dark Theme",
+                let cat = cat_ref.borrow();
+                tl.set_text(&match next {
+                    ThemeMode::Dark => {
+                        cat.t_or("editor.topbar.switchToLightTheme", "Switch to Light Theme")
+                    }
+                    ThemeMode::Light => {
+                        cat.t_or("editor.topbar.switchToDarkTheme", "Switch to Dark Theme")
+                    }
                 });
+                while let Some(ch) = tib.first_child() {
+                    tib.remove(&ch);
+                }
+                tib.append(&lucide_image(
+                    match next {
+                        ThemeMode::Dark => VectorIcon::Sun,
+                        ThemeMode::Light => VectorIcon::Moon,
+                    },
+                    15,
+                    "#8b95a3",
+                    "weather-clear-symbolic",
+                ));
                 let _ = apply_adwaita_theme(next);
                 cb(next);
                 pop.popdown();
@@ -245,29 +337,29 @@ impl HeaderBarWidget {
         loc_row.append(&locale_dropdown);
         wm_menu.append(&loc_row);
         wm_menu.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+
         add_menu_item(
             &wm_menu,
             &wordmark_popover,
             VectorIcon::RefreshCw,
+            "common.actions.checkForUpdates",
             "Check for Updates",
+            None,
             Rc::new(|| {}),
         );
         add_menu_item(
             &wm_menu,
             &wordmark_popover,
             VectorIcon::Info,
-            concat!("About OpenScreen   ", env!("CARGO_PKG_VERSION")),
+            "common.actions.about",
+            "About OpenScreen",
+            Some(env!("CARGO_PKG_VERSION")),
             {
                 let anchor = wordmark_btn.downgrade();
+                let cat_ref = Rc::clone(&current_catalog);
                 Rc::new(move || {
                     if let Some(widget) = anchor.upgrade() {
-                        adw::AboutDialog::builder()
-                            .application_name("OpenScreen")
-                            .version(env!("CARGO_PKG_VERSION"))
-                            .website("https://getopenscreen.com/")
-                            .license_type(gtk4::License::MitX11)
-                            .build()
-                            .present(Some(&widget));
+                        present_about_dialog(&widget, &cat_ref.borrow());
                     }
                 })
             },
@@ -276,14 +368,18 @@ impl HeaderBarWidget {
             &wm_menu,
             &wordmark_popover,
             VectorIcon::LifeBuoy,
+            "common.actions.saveDiagnostics",
             "Save Diagnostics",
+            None,
             Rc::clone(&callbacks.on_save_diagnostics),
         );
         add_menu_item(
             &wm_menu,
             &wordmark_popover,
             VectorIcon::Star,
+            "common.actions.starOnGithub",
             "Star on GitHub",
+            None,
             Rc::new(|| {}),
         );
 
@@ -296,16 +392,96 @@ impl HeaderBarWidget {
         sep_l2.set_valign(gtk4::Align::Center);
         bar.pack_start(&sep_l2);
 
-        // Project title + crisp 7x7 Saved dot matching 02_editor_dark.png
+        // Clickable inline-renamable Project title (`P1-8`) + crisp 7x7 Saved dot
+        let title_stack = gtk4::Stack::new();
+        title_stack.set_vhomogeneous(false);
+        title_stack.set_hhomogeneous(false);
+        title_stack.set_valign(gtk4::Align::Center);
+
         let title_label = gtk4::Label::new(Some(title));
-        title_label.set_margin_start(4);
+        title_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        title_label.set_max_width_chars(28);
+        let title_btn = gtk4::Button::new();
+        title_btn.add_css_class("flat");
+        title_btn.add_css_class("openscreen-title-btn");
+        title_btn.set_child(Some(&title_label));
+        title_btn.set_tooltip_text(Some(
+            &initial_locale.t_or("editor.topbar.renameProject", "Rename project"),
+        ));
+        locale_reg.bind_tooltip(&title_btn, "editor.topbar.renameProject", "Rename project");
+
+        let title_entry = gtk4::Entry::new();
+        title_entry.set_width_chars(18);
+        title_entry.set_max_width_chars(30);
+
+        title_stack.add_named(&title_btn, Some("view"));
+        title_stack.add_named(&title_entry, Some("edit"));
+        title_stack.set_visible_child_name("view");
+
+        let editing_title = Rc::new(Cell::new(false));
+        let commit_rename: Rc<dyn Fn()> = {
+            let ed_flag = Rc::clone(&editing_title);
+            let ts = title_stack.clone();
+            let te = title_entry.clone();
+            let tl = title_label.clone();
+            let cb = Rc::clone(&callbacks.on_rename_project);
+            Rc::new(move || {
+                if !ed_flag.replace(false) {
+                    return;
+                }
+                let next = te.text().trim().to_string();
+                ts.set_visible_child_name("view");
+                if !next.is_empty() && next != tl.text().as_str() {
+                    tl.set_text(&next);
+                    cb(next);
+                }
+            })
+        };
+        {
+            let ed_flag = Rc::clone(&editing_title);
+            let ts = title_stack.clone();
+            let te = title_entry.clone();
+            let tl = title_label.clone();
+            title_btn.connect_clicked(move |_| {
+                ed_flag.set(true);
+                te.set_text(tl.text().as_str());
+                ts.set_visible_child_name("edit");
+                te.grab_focus();
+                te.select_region(0, -1);
+            });
+        }
+        {
+            let commit = Rc::clone(&commit_rename);
+            title_entry.connect_activate(move |_| commit());
+        }
+        {
+            let ed_flag = Rc::clone(&editing_title);
+            let ts = title_stack.clone();
+            let key_c = gtk4::EventControllerKey::new();
+            key_c.connect_key_pressed(move |_, keyval, _, _| {
+                if keyval == gdk::Key::Escape {
+                    ed_flag.set(false);
+                    ts.set_visible_child_name("view");
+                    return gtk4::glib::Propagation::Stop;
+                }
+                gtk4::glib::Propagation::Proceed
+            });
+            title_entry.add_controller(key_c);
+        }
+        {
+            let commit = Rc::clone(&commit_rename);
+            let focus_c = gtk4::EventControllerFocus::new();
+            focus_c.connect_leave(move |_| commit());
+            title_entry.add_controller(focus_c);
+        }
+
         let dirty_badge = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
         dirty_badge.add_css_class("openscreen-saved-dot");
         dirty_badge.set_size_request(7, 7);
         dirty_badge.set_valign(gtk4::Align::Center);
         dirty_badge.set_halign(gtk4::Align::Center);
         dirty_badge.set_tooltip_text(Some(&initial_locale.t("editor.topbar.saved")));
-        bar.pack_start(&title_label);
+        bar.pack_start(&title_stack);
         bar.pack_start(&dirty_badge);
 
         // Center: Segmented [Media | Edit | Record] pill
@@ -364,7 +540,8 @@ impl HeaderBarWidget {
             "#0a0d12",
             "document-save-symbolic",
         ));
-        let exp_lbl = gtk4::Label::new(Some(&initial_locale.t("editor.topbar.export")));
+        let exp_lbl = gtk4::Label::new(Some(&initial_locale.t_or("editor.topbar.export", "Export")));
+        locale_reg.bind_label(&exp_lbl, "editor.topbar.export", "Export");
         exp_inner.append(&exp_lbl);
         export_btn.set_child(Some(&exp_inner));
         {
@@ -373,7 +550,7 @@ impl HeaderBarWidget {
         }
         bar.pack_end(&export_btn);
 
-        // Style Presets Popover (04_presets_menu.png — direct openscreen_app::presets_store::StylePresetStore CRUD)
+        // Style Presets Popover (localized!)
         let preset_store = Rc::new(RefCell::new(StylePresetStore::new(&config_dir)));
         let presets_btn = gtk4::MenuButton::new();
         presets_btn.add_css_class("flat");
@@ -384,7 +561,10 @@ impl HeaderBarWidget {
             "#8b95a3",
             "applications-graphics-symbolic",
         ));
-        pres_inner.append(&gtk4::Label::new(Some("Presets")));
+        let pres_btn_lbl =
+            gtk4::Label::new(Some(&initial_locale.t_or("settings.stylePresets.button", "Presets")));
+        locale_reg.bind_label(&pres_btn_lbl, "settings.stylePresets.button", "Presets");
+        pres_inner.append(&pres_btn_lbl);
         presets_btn.set_child(Some(&pres_inner));
 
         let presets_popover = gtk4::Popover::new();
@@ -398,16 +578,36 @@ impl HeaderBarWidget {
         let presets_list = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
         let new_preset_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
         let new_preset_entry = gtk4::Entry::new();
-        new_preset_entry.set_placeholder_text(Some("New preset name…"));
+        new_preset_entry.set_placeholder_text(Some(
+            &initial_locale.t_or("settings.stylePresets.namePlaceholder", "New preset name…"),
+        ));
+        {
+            let ew = new_preset_entry.downgrade();
+            locale_reg.bind_custom(move |cat| {
+                if let Some(e) = ew.upgrade() {
+                    e.set_placeholder_text(Some(&cat.t_or(
+                        "settings.stylePresets.namePlaceholder",
+                        "New preset name…",
+                    )));
+                }
+            });
+        }
         new_preset_entry.set_hexpand(true);
-        let save_preset_btn = gtk4::Button::with_label("Save");
+        let save_preset_btn = gtk4::Button::with_label(
+            &initial_locale.t_or("settings.stylePresets.save", "Save"),
+        );
+        locale_reg.bind_button(&save_preset_btn, "settings.stylePresets.save", "Save");
         save_preset_btn.add_css_class("suggested-action");
         new_preset_row.append(&new_preset_entry);
         new_preset_row.append(&save_preset_btn);
 
-        let pres_hdr = gtk4::Label::new(Some("Style Presets"));
+        let pres_hdr = gtk4::Label::new(Some(&initial_locale.t_or(
+            "settings.stylePresets.menuLabel",
+            "Style Presets",
+        )));
         pres_hdr.add_css_class("heading");
         pres_hdr.set_xalign(0.0);
+        locale_reg.bind_label(&pres_hdr, "settings.stylePresets.menuLabel", "Style Presets");
         presets_root.append(&pres_hdr);
         presets_root.append(&presets_list);
         presets_root.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
@@ -510,6 +710,7 @@ impl HeaderBarWidget {
             "preferences-system-symbolic",
         )));
         prefs_btn.set_tooltip_text(Some(&initial_locale.t("editor.providerSettings.title")));
+        locale_reg.bind_tooltip(&prefs_btn, "editor.providerSettings.title", "AI settings");
         {
             let cb = Rc::clone(&callbacks.on_open_preferences);
             prefs_btn.connect_clicked(move |_| cb());
@@ -524,7 +725,21 @@ impl HeaderBarWidget {
             "#8b95a3",
             "edit-redo-symbolic",
         )));
-        redo_btn.set_tooltip_text(Some("Redo (Ctrl+Shift+Z)"));
+        redo_btn.set_tooltip_text(Some(&format!(
+            "{} (Ctrl+Shift+Z)",
+            initial_locale.t_or("common.actions.redo", "Redo")
+        )));
+        {
+            let rw = redo_btn.downgrade();
+            locale_reg.bind_custom(move |cat| {
+                if let Some(b) = rw.upgrade() {
+                    b.set_tooltip_text(Some(&format!(
+                        "{} (Ctrl+Shift+Z)",
+                        cat.t_or("common.actions.redo", "Redo")
+                    )));
+                }
+            });
+        }
         redo_btn.set_sensitive(false);
         {
             let cb = Rc::clone(&callbacks.on_redo);
@@ -540,7 +755,21 @@ impl HeaderBarWidget {
             "#8b95a3",
             "edit-undo-symbolic",
         )));
-        undo_btn.set_tooltip_text(Some("Undo (Ctrl+Z)"));
+        undo_btn.set_tooltip_text(Some(&format!(
+            "{} (Ctrl+Z)",
+            initial_locale.t_or("common.actions.undo", "Undo")
+        )));
+        {
+            let uw = undo_btn.downgrade();
+            locale_reg.bind_custom(move |cat| {
+                if let Some(b) = uw.upgrade() {
+                    b.set_tooltip_text(Some(&format!(
+                        "{} (Ctrl+Z)",
+                        cat.t_or("common.actions.undo", "Undo")
+                    )));
+                }
+            });
+        }
         undo_btn.set_sensitive(false);
         {
             let cb = Rc::clone(&callbacks.on_undo);
@@ -565,6 +794,11 @@ impl HeaderBarWidget {
             export_btn,
             prefs_btn,
             preset_store,
+            locale_reg,
+            theme_state,
+            theme_label,
+            theme_icon_box,
+            current_catalog,
         }
     }
 
@@ -574,6 +808,30 @@ impl HeaderBarWidget {
     }
 
     pub fn apply_locale(&self, catalog: &LocaleCatalog, dirty: bool) {
+        *self.current_catalog.borrow_mut() = catalog.clone();
+        self.locale_reg.apply(catalog);
+        let cur_theme = *self.theme_state.borrow();
+        self.theme_label.set_text(&match cur_theme {
+            ThemeMode::Dark => {
+                catalog.t_or("editor.topbar.switchToLightTheme", "Switch to Light Theme")
+            }
+            ThemeMode::Light => {
+                catalog.t_or("editor.topbar.switchToDarkTheme", "Switch to Dark Theme")
+            }
+        });
+        while let Some(ch) = self.theme_icon_box.first_child() {
+            self.theme_icon_box.remove(&ch);
+        }
+        self.theme_icon_box.append(&lucide_image(
+            match cur_theme {
+                ThemeMode::Dark => VectorIcon::Sun,
+                ThemeMode::Light => VectorIcon::Moon,
+            },
+            15,
+            "#8b95a3",
+            "weather-clear-symbolic",
+        ));
+
         self.mode_media_btn
             .set_label(&catalog.t("editor.topbar.modes.media"));
         self.mode_edit_btn
@@ -581,7 +839,8 @@ impl HeaderBarWidget {
         self.mode_rec_btn
             .set_label(&catalog.t("editor.topbar.modes.rec"));
         self.dirty_badge.remove_css_class("openscreen-saved-dot");
-        self.dirty_badge.remove_css_class("openscreen-saved-dot-warn");
+        self.dirty_badge
+            .remove_css_class("openscreen-saved-dot-warn");
         if dirty {
             self.dirty_badge.add_css_class("openscreen-saved-dot-warn");
             self.dirty_badge
@@ -592,4 +851,78 @@ impl HeaderBarWidget {
                 .set_tooltip_text(Some(&catalog.t("editor.topbar.saved")));
         }
     }
+}
+
+fn present_about_dialog(anchor: &impl IsA<gtk4::Widget>, catalog: &LocaleCatalog) {
+    let dialog = adw::Dialog::new();
+    dialog.set_title(&catalog.t_or("common.actions.about", "About OpenScreen"));
+    dialog.set_content_width(360);
+
+    let card = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+    card.add_css_class("openscreen-modal-card");
+    card.set_margin_top(24);
+    card.set_margin_bottom(22);
+    card.set_margin_start(24);
+    card.set_margin_end(24);
+    card.set_halign(gtk4::Align::Fill);
+
+    let logo = brand_logo_image(56);
+    logo.set_halign(gtk4::Align::Center);
+    card.append(&logo);
+
+    let name = gtk4::Label::new(Some("OpenScreen"));
+    name.add_css_class("title-2");
+    name.set_halign(gtk4::Align::Center);
+    card.append(&name);
+
+    let ver = gtk4::Label::new(Some(&format!("v{}", env!("CARGO_PKG_VERSION"))));
+    ver.add_css_class("openscreen-badge-accent");
+    ver.set_halign(gtk4::Align::Center);
+    card.append(&ver);
+
+    let desc = gtk4::Label::new(Some("Free, open-source screen recorder and video editor."));
+    desc.add_css_class("caption");
+    desc.add_css_class("openscreen-muted");
+    desc.set_justify(gtk4::Justification::Center);
+    desc.set_wrap(true);
+    card.append(&desc);
+
+    let link = gtk4::LinkButton::with_label("https://getopenscreen.com/", "getopenscreen.com");
+    link.set_halign(gtk4::Align::Center);
+    card.append(&link);
+
+    let lic = gtk4::Label::new(Some("MIT License"));
+    lic.add_css_class("caption");
+    lic.add_css_class("openscreen-muted");
+    lic.set_halign(gtk4::Align::Center);
+    card.append(&lic);
+
+    let close_btn = gtk4::Button::with_label(&catalog.t_or("common.actions.close", "Close"));
+    close_btn.add_css_class("openscreen-seg-btn");
+    close_btn.set_halign(gtk4::Align::Center);
+    {
+        let d_ref = dialog.clone();
+        close_btn.connect_clicked(move |_| {
+            d_ref.close();
+        });
+    }
+    card.append(&close_btn);
+
+    let key_c = gtk4::EventControllerKey::new();
+    {
+        let d_weak = dialog.downgrade();
+        key_c.connect_key_pressed(move |_, keyval, _, _| {
+            if keyval == gdk::Key::Escape {
+                if let Some(d) = d_weak.upgrade() {
+                    d.close();
+                }
+                return gtk4::glib::Propagation::Stop;
+            }
+            gtk4::glib::Propagation::Proceed
+        });
+    }
+    card.add_controller(key_c);
+
+    dialog.set_child(Some(&card));
+    dialog.present(Some(anchor));
 }

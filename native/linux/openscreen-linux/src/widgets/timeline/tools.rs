@@ -2,7 +2,9 @@
 use std::{path::Path, rc::Rc};
 
 use anyhow::{ensure, Context, Result};
-use gtk4::{gio, glib, prelude::*};
+use gtk4::{gdk, gio, glib, prelude::*};
+use libadwaita as adw;
+use libadwaita::prelude::AdwDialogExt;
 use openscreen_app::{
     auto_zoom::plan_auto_zooms_from_cursor_json, media_probe::probe_media_metadata,
 };
@@ -76,30 +78,68 @@ pub fn tool_callback(
         }
         Tool::Layout => {
             let edit = Rc::clone(&edit);
+            let dialog = adw::Dialog::new();
+            dialog.set_title("Change layout here");
+            dialog.set_content_width(340);
+
+            let card = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+            card.add_css_class("openscreen-modal-card");
+            card.set_margin_top(18);
+            card.set_margin_bottom(18);
+            card.set_margin_start(20);
+            card.set_margin_end(20);
+
+            let title = gtk4::Label::new(Some("Change layout here"));
+            title.add_css_class("title-4");
+            title.set_xalign(0.0);
+            card.append(&title);
+
             let presets = [
-                LayoutPreset::PictureInPicture,
-                LayoutPreset::DualFrame,
-                LayoutPreset::VerticalStack,
-                LayoutPreset::CameraOnly,
-                LayoutPreset::NoWebcam,
+                (LayoutPreset::PictureInPicture, "Picture in picture"),
+                (LayoutPreset::DualFrame, "Dual frame"),
+                (LayoutPreset::VerticalStack, "Vertical stack"),
+                (LayoutPreset::CameraOnly, "Camera only"),
+                (LayoutPreset::NoWebcam, "No webcam"),
             ];
-            gtk4::AlertDialog::builder()
-                .message("Change layout here")
-                .buttons([
-                    "Picture in picture",
-                    "Side by side",
-                    "Stacked",
-                    "Camera only",
-                    "Screen only",
-                    "Cancel",
-                ])
-                .cancel_button(5)
-                .build()
-                .choose(Some(&parent), gio::Cancellable::NONE, move |result| {
-                    if let Some(&preset) = result.ok().and_then(|i| presets.get(i as usize)) {
-                        edit(TimelineEdit::Layout(sec, preset));
-                    }
+            for (preset, label) in presets {
+                let b = gtk4::Button::with_label(label);
+                b.add_css_class("openscreen-seg-btn");
+                let edit_c = Rc::clone(&edit);
+                let dlg = dialog.clone();
+                b.connect_clicked(move |_| {
+                    dlg.close();
+                    edit_c(TimelineEdit::Layout(sec, preset));
                 });
+                card.append(&b);
+            }
+
+            let cancel = gtk4::Button::with_label("Cancel");
+            cancel.add_css_class("flat");
+            {
+                let dlg = dialog.clone();
+                cancel.connect_clicked(move |_| {
+                    dlg.close();
+                });
+            }
+            card.append(&cancel);
+
+            let esc = gtk4::EventControllerKey::new();
+            {
+                let dlg = dialog.downgrade();
+                esc.connect_key_pressed(move |_, keyval, _, _| {
+                    if keyval == gdk::Key::Escape {
+                        if let Some(d) = dlg.upgrade() {
+                            d.close();
+                        }
+                        return glib::Propagation::Stop;
+                    }
+                    glib::Propagation::Proceed
+                });
+            }
+            card.add_controller(esc);
+
+            dialog.set_child(Some(&card));
+            dialog.present(Some(&parent));
         }
         Tool::Speed => edit(TimelineEdit::Speed(sec)),
         Tool::AutoZoom => edit(TimelineEdit::AutoZoom),
@@ -108,10 +148,31 @@ pub fn tool_callback(
 }
 
 fn show_error(parent: &gtk4::Window, message: &str) {
-    gtk4::AlertDialog::builder()
-        .message(message)
-        .build()
-        .show(Some(parent));
+    let dlg = adw::Dialog::new();
+    dlg.set_title("OpenScreen");
+    dlg.set_content_width(360);
+    let card = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+    card.add_css_class("openscreen-modal-card");
+    card.set_margin_top(18);
+    card.set_margin_bottom(18);
+    card.set_margin_start(20);
+    card.set_margin_end(20);
+    let lbl = gtk4::Label::new(Some(message));
+    lbl.set_wrap(true);
+    lbl.set_xalign(0.0);
+    let ok = gtk4::Button::with_label("OK");
+    ok.add_css_class("openscreen-seg-btn");
+    ok.set_halign(gtk4::Align::End);
+    {
+        let d = dlg.clone();
+        ok.connect_clicked(move |_| {
+            d.close();
+        });
+    }
+    card.append(&lbl);
+    card.append(&ok);
+    dlg.set_child(Some(&card));
+    dlg.present(Some(parent));
 }
 
 fn probe_audio(path: &Path) -> Result<AxcutAsset> {

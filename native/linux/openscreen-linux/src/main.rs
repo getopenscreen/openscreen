@@ -272,14 +272,15 @@ fn main() -> glib::ExitCode {
         }
 
         // Helper to show or build Studio window
-        let open_studio: Rc<dyn Fn(Option<AxcutDocument>)> = {
+        let open_studio: Rc<dyn Fn(Option<AxcutDocument>, Option<PathBuf>)> = {
             let app_ref = app.clone();
             let ed_slot = Rc::clone(&editor_slot);
             let h_slot = Rc::clone(&hud_slot);
             let root_ref = projects_root.clone();
-            Rc::new(move |override_doc: Option<AxcutDocument>| {
+            Rc::new(move |override_doc: Option<AxcutDocument>, project_path: Option<PathBuf>| {
                 if let Some(existing) = ed_slot.borrow().as_ref() {
                     if let Some(new_doc) = override_doc {
+                        *existing.opened_project_path.borrow_mut() = project_path;
                         *existing.doc.borrow_mut() = new_doc;
                         (existing.on_doc_changed)();
                     }
@@ -288,9 +289,10 @@ fn main() -> glib::ExitCode {
                 }
                 let doc_to_use = override_doc.or_else(|| load_most_recent_real_project(&root_ref));
                 let h_slot_for_rec = Rc::clone(&h_slot);
-                let win = OpenScreenAppWindow::build_with_hud_launcher(
+                let win = OpenScreenAppWindow::build_with_project_path(
                     &app_ref,
                     doc_to_use,
+                    project_path,
                     root_ref.clone(),
                     Rc::new(move |options| {
                         if let Some(hud) = h_slot_for_rec.borrow().as_ref() {
@@ -319,7 +321,8 @@ fn main() -> glib::ExitCode {
                 on_open_studio: {
                     let open_fn = Rc::clone(&open_studio);
                     let init = initial_doc.clone();
-                    Rc::new(move || open_fn(init.clone()))
+                    let init_path = launch.project_path.clone();
+                    Rc::new(move || open_fn(init.clone(), init_path.clone()))
                 },
                 on_toggle_record: {
                     let ts = Arc::clone(&tray_state);
@@ -345,10 +348,10 @@ fn main() -> glib::ExitCode {
                             }
                         }
                         let store = ProjectStore::new(root_ref.clone());
-                        if let Ok((saved_doc, _path)) =
+                        if let Ok((saved_doc, saved_path)) =
                             create_and_save_project_from_recording(&store, &rec)
                         {
-                            open_fn(Some(saved_doc));
+                            open_fn(Some(saved_doc), Some(saved_path));
                         }
                     })
                 },
@@ -414,7 +417,7 @@ fn main() -> glib::ExitCode {
         if start_hud {
             hud.window.present();
         } else {
-            open_studio(initial_doc.clone());
+            open_studio(initial_doc.clone(), launch.project_path.clone());
             if let Some(out_dir) = launch.capture_screens_dir.clone() {
                 // Disable GTK/Adwaita modal fade-in animations so 18..22 capture at 100% opacity
                 if let Some(gtk_settings) = gtk4::Settings::default() {

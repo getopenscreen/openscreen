@@ -227,7 +227,9 @@ impl HudWindowWidget {
         source_inner.append(&source_lbl);
         source_btn.set_child(Some(&source_inner));
         let x11 = detect_session_kind() == DesktopSessionKind::X11;
-        source_btn.set_visible(x11);
+        // On Linux, the HUD omits the inert Source button (Wayland uses the ScreenCast portal on record;
+        // X11 captures the monitor containing the HUD without a pre-record picker).
+        source_btn.set_visible(false);
         source_btn.set_tooltip_text(Some("Record the screen containing this toolbar"));
 
         // 4. System audio toggle
@@ -313,10 +315,28 @@ impl HudWindowWidget {
         pop_box.add_css_class("openscreen-popover-surface");
         pop_box.set_width_request(340);
 
-        let pop_title = gtk4::Label::new(Some(&catalog.t_or("launch.deviceSettings.title", "Device settings")));
+        let pop_hdr = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        let pop_title =
+            gtk4::Label::new(Some(&catalog.t_or("launch.deviceSettings.title", "Device settings")));
         pop_title.add_css_class("title-4");
         pop_title.set_xalign(0.0);
-        pop_box.append(&pop_title);
+        pop_title.set_hexpand(true);
+        let pop_close = gtk4::Button::new();
+        pop_close.add_css_class("flat");
+        pop_close.set_tooltip_text(Some(&catalog.t_or("common.actions.close", "Close")));
+        pop_close.set_child(Some(&lucide_image(
+            VectorIcon::Close,
+            15,
+            "#8b95a3",
+            "window-close-symbolic",
+        )));
+        {
+            let pop_ref = settings_popover.clone();
+            pop_close.connect_clicked(move |_| pop_ref.popdown());
+        }
+        pop_hdr.append(&pop_title);
+        pop_hdr.append(&pop_close);
+        pop_box.append(&pop_hdr);
 
         // Microphone section
         let mic_hdr = gtk4::Label::new(Some(&catalog.t_or("editor.rec.microphone", "Microphone")));
@@ -645,8 +665,11 @@ impl HudWindowWidget {
         let lang_popover = gtk4::Popover::new();
         lang_popover.set_position(gtk4::PositionType::Top);
         let lang_scroll = gtk4::ScrolledWindow::new();
-        lang_scroll.set_min_content_width(200);
-        lang_scroll.set_max_content_height(300);
+        lang_scroll.set_min_content_width(210);
+        lang_scroll.set_min_content_height(260);
+        lang_scroll.set_max_content_height(320);
+        lang_scroll.set_propagate_natural_height(true);
+        lang_scroll.set_hscrollbar_policy(gtk4::PolicyType::Never);
         let lang_list = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
         for &code in SUPPORTED_LOCALES {
             let item = gtk4::Button::with_label(locale_display_name(code));
@@ -774,14 +797,34 @@ impl HudWindowWidget {
         outer_vbox.append(&bar_box);
         window.set_child(Some(&outer_vbox));
 
-        // Wire orientation H <-> V toggle
+        // Wire orientation H <-> V toggle (centering all controls cleanly in vertical mode)
         {
             let rt_ref = Rc::clone(&runtime);
             let bar_ref = bar_box.clone();
             let cap_ref = capsule.clone();
             let src_lbl_ref = source_lbl.clone();
             let lng_lbl_ref = lang_code_lbl.clone();
+            let lng_inner_ref = lang_inner.clone();
+            let drag_ref = drag_handle.clone();
             let divs = [div1, div2, div3, div4, div5];
+            let center_widgets: Vec<gtk4::Widget> = vec![
+                orient_btn.clone().upcast(),
+                sys_audio_btn.clone().upcast(),
+                mic_btn.clone().upcast(),
+                camera_toggle_btn.clone().upcast(),
+                cam_eye_btn.clone().upcast(),
+                settings_btn.clone().upcast(),
+                cursor_btn.clone().upcast(),
+                record_btn.clone().upcast(),
+                pause_btn.clone().upcast(),
+                restart_btn.clone().upcast(),
+                cancel_btn.clone().upcast(),
+                studio_btn.clone().upcast(),
+                notes_btn.clone().upcast(),
+                lang_btn.clone().upcast(),
+                hide_btn.clone().upcast(),
+                quit_btn.clone().upcast(),
+            ];
             orient_btn.connect_clicked(move |_| {
                 let vert = {
                     let mut st = rt_ref.borrow_mut();
@@ -797,13 +840,32 @@ impl HudWindowWidget {
                 cap_ref.set_orientation(orient);
                 src_lbl_ref.set_visible(!vert);
                 lng_lbl_ref.set_visible(!vert);
+                let align = if vert {
+                    gtk4::Align::Center
+                } else {
+                    gtk4::Align::Fill
+                };
+                drag_ref.set_halign(gtk4::Align::Center);
+                drag_ref.set_margin_start(if vert { 0 } else { 4 });
+                drag_ref.set_margin_end(if vert { 0 } else { 2 });
+                cap_ref.set_halign(align);
+                lng_inner_ref.set_halign(gtk4::Align::Center);
+                for w in &center_widgets {
+                    w.set_halign(if vert {
+                        gtk4::Align::Center
+                    } else {
+                        gtk4::Align::Fill
+                    });
+                }
                 for d in &divs {
                     if vert {
                         d.remove_css_class("openscreen-hud-divider");
                         d.add_css_class("openscreen-hud-divider-h");
+                        d.set_halign(gtk4::Align::Center);
                     } else {
                         d.remove_css_class("openscreen-hud-divider-h");
                         d.add_css_class("openscreen-hud-divider");
+                        d.set_halign(gtk4::Align::Fill);
                     }
                 }
             });

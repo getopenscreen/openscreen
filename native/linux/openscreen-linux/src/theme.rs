@@ -123,6 +123,40 @@ window.openscreen-root {{
 .openscreen-header button.openscreen-export-btn:hover {{
     background-color: {brand_lo};
 }}
+.openscreen-header button.openscreen-export-btn:disabled,
+.openscreen-export-btn:disabled {{
+    opacity: 0.42;
+}}
+.openscreen-title-btn {{
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    padding: 3px 8px;
+    min-height: 28px;
+    color: {fg};
+}}
+.openscreen-title-btn:hover {{
+    background-color: {surface_2};
+    border-color: {border};
+}}
+.openscreen-danger-btn {{
+    background-color: {danger_soft};
+    background-image: none;
+    box-shadow: none;
+    border: 1px solid {danger};
+    border-radius: 8px;
+    color: {danger};
+    font-size: 12px;
+    font-weight: 600;
+    padding: 6px 12px;
+    min-height: 32px;
+}}
+.openscreen-danger-btn:hover {{
+    background-color: {danger};
+    color: #ffffff;
+}}
 .openscreen-header-sep {{
     background-color: {border};
     min-width: 1px;
@@ -256,7 +290,7 @@ headerbar .openscreen-mode-pill button.toggle:checked,
     border-color: {brand};
 }}
 .openscreen-rec-badge {{
-    background-color: rgba(14, 18, 24, 0.86);
+    background-color: {surface_2};
     border: 1px solid {border};
     border-radius: 9999px;
     padding: 4px 12px;

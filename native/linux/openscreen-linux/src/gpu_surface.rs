@@ -14,8 +14,12 @@ use anyhow::{bail, Result};
 use gtk4::gdk;
 use gtk4::glib;
 use gtk4::prelude::*;
-use openscreen_core::document::{AxcutClipCropRegion, AxcutDocument};
+use openscreen_core::document::{
+    AnnotationType, ArrowDirection, AxcutClipCropRegion, AxcutDocument, BlurShape, BlurType,
+    LayoutPreset,
+};
 use openscreen_core::ffi_abi::{OsGpuBackend, OsGpuSurfaceDesc};
+use openscreen_core::scene::effective_zoom_scale;
 use openscreen_core::surface::{
     compute_preview_viewport, hit_test_overlays, project_overlays_at_time,
     validate_zero_copy_surface, OverlayHitBox, OverlayKind, ViewportRect,
@@ -23,7 +27,7 @@ use openscreen_core::surface::{
 
 use crate::theme::{RgbaColorGtkExt, ThemeTokens};
 use crate::ui_state::{display_crop, move_annotation_pct, move_zoom_focus, FULL_FRAME};
-use crate::video_player::{sample_cursor_at, CursorPreviewSample, DecodedFrame};
+use crate::video_player::{sample_cursor_detailed_at, CursorPreviewSample, DecodedFrame};
 
 /// The decoder fits every source into a padded preview texture. Unpad it before
 /// applying the clip's display-space crop so portrait and wide clips agree.
@@ -401,6 +405,9 @@ impl InteractivePreviewStage {
             Rc::new(RefCell::new(Arc::new(Vec::new())));
         let wallpaper_cache: Rc<RefCell<HashMap<String, Option<gtk4::cairo::ImageSurface>>>> =
             Rc::new(RefCell::new(HashMap::new()));
+        type BlurSurfaceCache =
+            Rc<RefCell<HashMap<(String, u32), Option<gtk4::cairo::ImageSurface>>>>;
+        let blur_cache: BlurSurfaceCache = Rc::new(RefCell::new(HashMap::new()));
 
         {
             let model_ref = Rc::clone(&model);
@@ -410,6 +417,7 @@ impl InteractivePreviewStage {
             let cam_ref = Rc::clone(&latest_webcam);
             let cur_ref = Rc::clone(&cursor_samples);
             let wp_cache_ref = Rc::clone(&wallpaper_cache);
+            let blur_cache_ref = Rc::clone(&blur_cache);
             overlay_canvas.set_draw_func(move |_area, cr, width, height| {
                 let mut m = model_ref.borrow_mut();
                 m.container_w = width as f32;
@@ -441,23 +449,39 @@ impl InteractivePreviewStage {
                     .and_then(|v| v.as_f64())
                     .unwrap_or(0.5)
                     .clamp(0.0, 1.0);
+                let bg_blur_pct = le
+                    .and_then(|v| v.get("backgroundBlur"))
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0)
+                    .clamp(0.0, 100.0);
+                let frame_style = le
+                    .and_then(|v| v.get("frame").or_else(|| v.get("frameStyle")))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("none");
+                let frame_dark = le
+                    .and_then(|v| v.get("frameTheme"))
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.eq_ignore_ascii_case("dark"))
+                    .unwrap_or(true);
+                let aspect_ratio_spec = le
+                    .and_then(|v| v.get("aspectRatio"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("auto");
+                let format_follow_cursor = le
+                    .and_then(|v| v.get("formatFollowCursor"))
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
                 let wallpaper_spec = le
                     .and_then(|v| v.get("wallpaper"))
                     .and_then(|v| v.as_str())
                     .unwrap_or(openscreen_core::scene::DEFAULT_WALLPAPER)
                     .to_string();
 
-                // Exact v2.5.0 stage composition geometry:
-                // Video is 16:9 with uniform pixel padding on all 4 sides:
-                // `pad_px = canvas_h * (pad_pct / 100.0) * 0.20`
-                // At 1036x448 stage and pad_pct=45: canvas = 683x417 at (177, 15.5), video = 607x342 at (215, 53).
                 let video_aspect = frame_ref
                     .borrow()
                     .as_ref()
                     .map(|f| (f.width.max(1) as f64) / (f.height.max(1) as f64))
                     .unwrap_or(16.0 / 9.0);
-                // Use the occurrence at the raw playhead, even when two clips
-                // reference the same decoded frame with different crops.
                 let clip = doc_borrow.timeline.clips.iter().rev()
                     .find(|c| c.timeline_start_sec <= m.timeline_sec);
                 let crop = clip.map(display_crop).unwrap_or(FULL_FRAME);
@@ -469,8 +493,18 @@ impl InteractivePreviewStage {
                     .map(|v| v.width as f64 / v.height as f64)
                     .unwrap_or(video_aspect);
                 let pad_ratio = (pad_pct / 100.0) * 0.193;
-                // canvas_w / canvas_h = (1 - 2*pad_ratio) * video_aspect + 2*pad_ratio
-                let canvas_aspect = if doc_borrow.timeline.clips.iter().any(|c| c.crop_region.is_some()) {
+                let fixed_format_aspect = match aspect_ratio_spec {
+                    "16:9" => Some(16.0 / 9.0),
+                    "9:16" => Some(9.0 / 16.0),
+                    "1:1" => Some(1.0),
+                    "4:3" => Some(4.0 / 3.0),
+                    "4:5" => Some(4.0 / 5.0),
+                    "native" => Some(source_aspect),
+                    _ => None,
+                };
+                let canvas_aspect = if let Some(ar) = fixed_format_aspect {
+                    ar
+                } else if doc_borrow.timeline.clips.iter().any(|c| c.crop_region.is_some()) {
                     m.scene_w as f64 / m.scene_h.max(1.0) as f64
                 } else {
                     (1.0 - 2.0 * pad_ratio).max(0.2) * video_aspect + 2.0 * pad_ratio
@@ -492,83 +526,188 @@ impl InteractivePreviewStage {
                 rounded_rect(cr, vx, vy + 6.0, vw, vh, 16.0);
                 let _ = cr.fill();
 
-                // Composited Wallpaper Backdrop (real bundled wallpaper JPEG cover-cropped inside rounded viewport)
+                // Composited Wallpaper / Gradient / Solid Color Backdrop (with optional live blur)
                 let _ = cr.save();
                 rounded_rect(cr, vx, vy, vw, vh, 16.0);
                 cr.clip();
 
                 let mut wp_drawn = false;
-                if let Some(hex) = wallpaper_spec.strip_prefix('#') {
-                    if hex.len() >= 6 {
-                        if let (Ok(r), Ok(g), Ok(b)) = (
-                            u8::from_str_radix(&hex[0..2], 16),
-                            u8::from_str_radix(&hex[2..4], 16),
-                            u8::from_str_radix(&hex[4..6], 16),
-                        ) {
-                            cr.set_source_rgb(r as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0);
-                            cr.rectangle(vx, vy, vw, vh);
-                            let _ = cr.fill();
+                if let Some((r, g, b)) = parse_hex_rgb(&wallpaper_spec) {
+                    cr.set_source_rgb(r, g, b);
+                    cr.rectangle(vx, vy, vw, vh);
+                    let _ = cr.fill();
+                    wp_drawn = true;
+                } else if let Some((angle_deg, stops)) = parse_linear_gradient_spec(
+                    &wallpaper_spec,
+                    le.and_then(|v| v.get("wallpaperGradient")).and_then(|v| v.as_object()),
+                ) {
+                    let blur_bucket = (bg_blur_pct / 5.0).round() as u32;
+                    if blur_bucket > 0 {
+                        let mut bcache = blur_cache_ref.borrow_mut();
+                        if bcache.len() > 24 {
+                            bcache.clear();
+                        }
+                        let entry = bcache
+                            .entry((wallpaper_spec.clone(), blur_bucket))
+                            .or_insert_with(|| {
+                                make_gradient_surface(220, 140, angle_deg, &stops)
+                                    .and_then(|s| blur_cairo_surface(&s, (blur_bucket as usize).clamp(1, 20)))
+                            });
+                        if let Some(surf) = entry.as_ref() {
+                            draw_surface_cover(cr, surf, vx, vy, vw, vh);
                             wp_drawn = true;
                         }
                     }
-                } else if !wallpaper_spec.starts_with("linear-gradient") {
-                    let mut cache = wp_cache_ref.borrow_mut();
-                    let entry = cache
-                        .entry(wallpaper_spec.clone())
-                        .or_insert_with(|| load_wallpaper_surface(&wallpaper_spec));
-                    if let Some(surf) = entry.as_ref() {
-                        let sw = surf.width().max(1) as f64;
-                        let sh = surf.height().max(1) as f64;
-                        let scale = (vw / sw).max(vh / sh);
-                        let draw_w = sw * scale;
-                        let draw_h = sh * scale;
-                        let dx = vx + (vw - draw_w) * 0.5;
-                        let dy = vy + (vh - draw_h) * 0.5;
-                        let _ = cr.save();
-                        cr.translate(dx, dy);
-                        cr.scale(scale, scale);
-                        let _ = cr.set_source_surface(surf, 0.0, 0.0);
-                        let _ = cr.paint();
-                        let _ = cr.restore();
+                    if !wp_drawn {
+                        paint_linear_gradient(cr, vx, vy, vw, vh, angle_deg, &stops);
                         wp_drawn = true;
+                    }
+                } else {
+                    let blur_bucket = (bg_blur_pct / 5.0).round() as u32;
+                    let base_surf_opt = {
+                        let mut cache = wp_cache_ref.borrow_mut();
+                        cache
+                            .entry(wallpaper_spec.clone())
+                            .or_insert_with(|| load_wallpaper_surface(&wallpaper_spec))
+                            .clone()
+                    };
+                    if let Some(base_surf) = base_surf_opt.as_ref() {
+                        if blur_bucket > 0 {
+                            let mut bcache = blur_cache_ref.borrow_mut();
+                            if bcache.len() > 24 {
+                                bcache.clear();
+                            }
+                            let entry = bcache
+                                .entry((wallpaper_spec.clone(), blur_bucket))
+                                .or_insert_with(|| {
+                                    blur_cairo_surface(base_surf, (blur_bucket as usize).clamp(1, 20))
+                                });
+                            if let Some(blurred) = entry.as_ref() {
+                                draw_surface_cover(cr, blurred, vx, vy, vw, vh);
+                                wp_drawn = true;
+                            }
+                        }
+                        if !wp_drawn {
+                            draw_surface_cover(cr, base_surf, vx, vy, vw, vh);
+                            wp_drawn = true;
+                        }
                     }
                 }
                 if !wp_drawn {
-                    let grad = gtk4::cairo::LinearGradient::new(vx, vy, vx + vw, vy + vh);
-                    grad.add_color_stop_rgb(0.0, 0.85, 0.42, 0.36);
-                    grad.add_color_stop_rgb(0.48, 0.38, 0.46, 0.78);
-                    grad.add_color_stop_rgb(1.0, 0.52, 0.72, 0.28);
-                    let _ = cr.set_source(&grad);
-                    cr.rectangle(vx, vy, vw, vh);
-                    let _ = cr.fill();
+                    paint_linear_gradient(
+                        cr,
+                        vx,
+                        vy,
+                        vw,
+                        vh,
+                        135.0,
+                        &[(0.85, 0.42, 0.36), (0.38, 0.46, 0.78), (0.52, 0.72, 0.28)],
+                    );
                 }
 
-                // Video frame inside equal-padded rounded frame
+                // Resolve active Camera Layout preset (checking timeline layout_regions first, then document default)
+                let active_layout_preset = resolve_active_camera_preset(&doc_borrow, m.timeline_sec);
+                let webcam_mirrored = le
+                    .and_then(|v| v.get("webcamMirrored").or_else(|| v.get("webcamMirror")))
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let webcam_reactive_zoom = le
+                    .and_then(|v| v.get("webcamReactiveZoom"))
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                let webcam_shape = le
+                    .and_then(|v| v.get("webcamMaskShape"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("square");
+                let webcam_roundness = le
+                    .and_then(|v| v.get("webcamRoundness"))
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(1.0)
+                    .clamp(0.0, 1.0);
+                let webcam_anchor = le
+                    .and_then(|v| v.get("webcamAnchor"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("bottom-right");
+                let webcam_shadow = le
+                    .and_then(|v| v.get("webcamShadowIntensity"))
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.5)
+                    .clamp(0.0, 1.0);
+                let webcam_size_preset = le
+                    .and_then(|v| v.get("webcamSizePreset"))
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(24.0)
+                    .clamp(10.0, 50.0);
+                let webcam_crop = parse_webcam_crop_from_le(le);
+
+                // Video frame inside equal-padded rounded frame (leaving space for device frame bezels when enabled)
                 let pad_px = (vh * pad_ratio).round();
-                let available_w = (vw - 2.0 * pad_px).max(16.0);
-                let available_h = (vh - 2.0 * pad_px).max(16.0);
-                let aspect = source_aspect * crop.width / crop.height;
-                let fw = available_w.min(available_h * aspect);
-                let fh = available_h.min(available_w / aspect);
-                let fx = vx + (vw - fw) * 0.5;
-                let fy = vy + (vh - fh) * 0.5;
-                let rad = (border_rad_src * (fh / 1080.0) * 1.15).clamp(0.0, 24.0);
+                let (frame_pad_top, frame_pad_bottom, frame_pad_x) = match frame_style {
+                    "window" => (22.0, 4.0, 4.0),
+                    "laptop" => (10.0, 22.0, 12.0),
+                    "phone" => (16.0, 16.0, 10.0),
+                    "monitor" => (8.0, 28.0, 8.0),
+                    _ => (0.0, 0.0, 0.0),
+                };
+                let content_x = vx + pad_px + frame_pad_x;
+                let content_y = vy + pad_px + frame_pad_top;
+                let content_w = (vw - 2.0 * pad_px - 2.0 * frame_pad_x).max(24.0);
+                let content_h = (vh - 2.0 * pad_px - frame_pad_top - frame_pad_bottom).max(24.0);
 
-                // Layered soft drop shadow under video frame
-                if shadow_intensity > 0.01 {
-                    for (spread, dy, alpha_mul) in [(8.0, 6.0, 0.14), (4.0, 4.0, 0.22), (1.0, 2.0, 0.28)] {
-                        cr.set_source_rgba(0.0, 0.0, 0.0, alpha_mul * shadow_intensity);
-                        rounded_rect(
-                            cr,
-                            fx - spread * 0.3,
-                            fy + dy,
-                            fw + spread * 0.6,
-                            fh + spread * 0.3,
-                            rad + 2.0,
-                        );
-                        let _ = cr.fill();
-                    }
-                }
+                let has_cam_frame = cam_ref.borrow().is_some();
+                let use_dual = active_layout_preset == "dual-frame" && has_cam_frame;
+                let use_vertical = active_layout_preset == "vertical-stack" && has_cam_frame;
+                let use_cam_only = active_layout_preset == "camera-only" && has_cam_frame;
+                let use_pip = active_layout_preset == "picture-in-picture" && has_cam_frame;
+
+                let (avail_screen_x, avail_screen_y, avail_screen_w, avail_screen_h, block_cam_rect) =
+                    if use_dual {
+                        let gap = 10.0;
+                        let cam_frac = ((webcam_size_preset / 100.0) * 1.25).clamp(0.25, 0.50);
+                        let cam_w = (content_w - gap) * cam_frac;
+                        let scr_w = (content_w - gap - cam_w).max(20.0);
+                        (
+                            content_x,
+                            content_y,
+                            scr_w,
+                            content_h,
+                            Some((content_x + scr_w + gap, content_y, cam_w, content_h)),
+                        )
+                    } else if use_vertical {
+                        let gap = 10.0;
+                        let cam_frac = ((webcam_size_preset / 100.0) * 1.4).clamp(0.28, 0.52);
+                        let cam_h = (content_h - gap) * cam_frac;
+                        let scr_h = (content_h - gap - cam_h).max(20.0);
+                        (
+                            content_x,
+                            content_y,
+                            content_w,
+                            scr_h,
+                            Some((content_x, content_y + scr_h + gap, content_w, cam_h)),
+                        )
+                    } else {
+                        (content_x, content_y, content_w, content_h, None)
+                    };
+
+                let aspect = source_aspect * crop.width / crop.height;
+                let follow_fill = format_follow_cursor
+                    && fixed_format_aspect.is_some()
+                    && aspect_ratio_spec != "native"
+                    && frame_style == "none"
+                    && !use_dual
+                    && !use_vertical
+                    && !use_cam_only;
+                let (fw, fh) = if follow_fill || use_cam_only {
+                    (avail_screen_w, avail_screen_h)
+                } else {
+                    (
+                        avail_screen_w.min(avail_screen_h * aspect),
+                        avail_screen_h.min(avail_screen_w / aspect),
+                    )
+                };
+                let fx = avail_screen_x + (avail_screen_w - fw) * 0.5;
+                let fy = avail_screen_y + (avail_screen_h - fh) * 0.5;
+                let rad = (border_rad_src * (fh / 1080.0) * 1.15).clamp(0.0, 24.0);
 
                 // Active zoom transform at current timeline_sec
                 let t_ms = m.timeline_sec * 1000.0;
@@ -577,222 +716,310 @@ impl InteractivePreviewStage {
                     .iter()
                     .find(|z| t_ms >= z.start_ms && t_ms <= z.end_ms);
                 let (zoom_scale, zcx, zcy) = if let Some(z) = active_zoom {
-                    let s = match z.depth {
-                        1 => 1.25,
-                        2 => 1.5,
-                        3 => 1.8,
-                        4 => 2.2,
-                        _ => 3.0,
-                    };
+                    let s = effective_zoom_scale(z.depth, z.custom_scale);
                     (s, z.focus.cx.clamp(0.0, 1.0), z.focus.cy.clamp(0.0, 1.0))
                 } else {
                     (1.0, 0.5, 0.5)
                 };
 
-                // Paint decoded real video frame (BGRA -> Cairo ImageSurface)
-                let _ = cr.save();
-                rounded_rect(cr, fx, fy, fw, fh, rad);
-                cr.clip();
-                if let Some(frame) = frame_ref.borrow().as_ref() {
-                    let pivot_x = fx + zcx * fw;
-                    let pivot_y = fy + zcy * fh;
-                    cr.translate(pivot_x, pivot_y);
-                    cr.scale(zoom_scale, zoom_scale);
-                    cr.translate(-pivot_x, -pivot_y);
-                    paint_clip_frame(cr, frame, (fx, fy, fw, fh), source_aspect, crop, turned);
-                } else {
-                    let (sr, sg, sb, sa) = tok.surface_1.to_cairo_tuple();
-                    cr.set_source_rgba(sr, sg, sb, sa);
-                    cr.rectangle(fx, fy, fw, fh);
-                    let _ = cr.fill();
-                }
-
-                // Live cursor overlay from `.cursor.json` honoring `cursorShow`, `cursorAutoHide`, `cursorTheme`, `cursorSize`
-                let cursor_show = le
-                    .and_then(|v| v.get("cursorShow"))
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(true);
-                let cursor_auto_hide = le
-                    .and_then(|v| v.get("cursorAutoHide"))
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-                let cursor_theme = le
-                    .and_then(|v| v.get("cursorTheme"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("default");
-                let cursor_size = le
-                    .and_then(|v| v.get("cursorSize"))
-                    .and_then(|v| v.as_f64())
-                    .unwrap_or(3.6)
-                    .clamp(0.5, 6.0);
-                if cursor_show {
-                    let cur_samples = cur_ref.borrow();
-                    if let Some((cx, cy, visible, clicked)) =
-                        sample_cursor_at(&cur_samples, m.timeline_sec)
-                    {
-                        let auto_hidden = cursor_auto_hide && m.timeline_sec >= 2.0 && {
-                            let window_start_ms = (m.timeline_sec - 2.0) * 1000.0;
-                            let now_ms = m.timeline_sec * 1000.0;
-                            !cur_samples.iter().any(|pt| {
-                                pt.time_ms >= window_start_ms
-                                    && pt.time_ms <= now_ms
-                                    && (pt.interaction_type.as_deref() == Some("click")
-                                        || (pt.cx - cx).abs() > 0.005
-                                        || (pt.cy - cy).abs() > 0.005)
-                            })
-                        };
-                        if visible && !auto_hidden {
-                            let (cx, cy) = if turned { (1.0 - cx, 1.0 - cy) } else { (cx, cy) };
-                            let px = fx + (cx - crop.x) / crop.width * fw;
-                            let py = fy + (cy - crop.y) / crop.height * fh;
-                            let base_unit = fw.min(fh);
-                            let sprite_h = ((34.0 / 1080.0) * base_unit * cursor_size).max(10.0);
-                            if clicked {
-                                cr.set_source_rgba(0.06, 0.72, 0.50, 0.35);
-                                cr.arc(px, py, sprite_h * 0.45, 0.0, std::f64::consts::TAU);
-                                let _ = cr.fill();
-                            }
-                            let mut drew_sprite = false;
-                            type CursorSpriteCacheEntry = Option<(f32, f32, gtk4::cairo::ImageSurface)>;
-                            thread_local! {
-                                static CURSOR_SURF_CACHE: RefCell<HashMap<String, CursorSpriteCacheEntry>> =
-                                    RefCell::new(HashMap::new());
-                            }
-                            CURSOR_SURF_CACHE.with(|cache| {
-                                let mut map = cache.borrow_mut();
-                                let cached = map.entry(cursor_theme.to_string()).or_insert_with(|| {
-                                    let entry = openscreen_app::settings_store::resolve_cursor_sprite_entries(cursor_theme)
-                                        .into_iter()
-                                        .find(|e| e.state == "arrow")?;
-                                    let tex = gdk::Texture::from_filename(&entry.path).ok()?;
-                                    let w = tex.width();
-                                    let h = tex.height();
-                                    if w <= 0 || h <= 0 {
-                                        return None;
-                                    }
-                                    let stride = (w as usize) * 4;
-                                    let mut bgra = vec![0u8; stride * (h as usize)];
-                                    tex.download(&mut bgra, stride);
-                                    let surf = gtk4::cairo::ImageSurface::create_for_data(
-                                        bgra,
-                                        gtk4::cairo::Format::ARgb32,
-                                        w,
-                                        h,
-                                        stride as i32,
-                                    )
-                                    .ok()?;
-                                    Some((entry.hotspot_x, entry.hotspot_y, surf))
-                                });
-                                if let Some((hx, hy, surf)) = cached.as_ref() {
-                                    let sw = surf.width().max(1) as f64;
-                                    let sh = surf.height().max(1) as f64;
-                                    let scale = sprite_h / sh;
-                                    let draw_w = sw * scale;
-                                    let draw_h = sprite_h;
-                                    let ox = px - *hx as f64 * draw_w;
-                                    let oy = py - *hy as f64 * draw_h;
-                                    let _ = cr.save();
-                                    cr.translate(ox, oy);
-                                    cr.scale(scale, scale);
-                                    let _ = cr.set_source_surface(surf, 0.0, 0.0);
-                                    let _ = cr.paint();
-                                    let _ = cr.restore();
-                                    drew_sprite = true;
-                                }
-                            });
-                            if !drew_sprite {
-                                let s = (cursor_size / 1.8).clamp(0.6, 2.2);
-                                cr.set_source_rgb(0.05, 0.06, 0.08);
-                                cr.move_to(px, py);
-                                cr.line_to(px, py + 17.5 * s);
-                                cr.line_to(px + 4.8 * s, py + 13.0 * s);
-                                cr.line_to(px + 11.2 * s, py + 12.0 * s);
-                                cr.close_path();
-                                let _ = cr.fill_preserve();
-                                cr.set_source_rgb(1.0, 1.0, 1.0);
-                                cr.set_line_width(1.3);
-                                let _ = cr.stroke();
-                            }
-                        }
-                    }
-                }
-
-                // Selected Zoom Region crop reticle overlay (`17_selection_zoom.png`)
-                if let Some(sel_id) = m.selected_overlay_id.as_deref() {
-                    if let Some(z) = doc_borrow.zoom_ranges.iter().find(|z| z.id == sel_id) {
-                        let zs = match z.depth {
-                            1 => 1.25,
-                            2 => 1.5,
-                            3 => 1.8,
-                            4 => 2.2,
-                            _ => 3.0,
-                        };
-                        let rw = fw / zs;
-                        let rh = fh / zs;
-                        let rx = (fx + z.focus.cx * fw - rw * 0.5).clamp(fx, fx + fw - rw);
-                        let ry = (fy + z.focus.cy * fh - rh * 0.5).clamp(fy, fy + fh - rh);
-                        cr.set_source_rgba(0.06, 0.72, 0.50, 0.55);
-                        cr.set_line_width(1.2);
-                        rounded_rect(cr, rx, ry, rw, rh, 6.0);
-                        let _ = cr.stroke();
-                    }
-                }
-                let _ = cr.restore();
-
-                // Live circular/rounded Webcam PiP overlay (bottom-right matching 02_editor_dark.png)
-                if m.pip_rect_norm.is_some() {
+                if use_cam_only {
                     if let Some(cf) = cam_ref.borrow().as_ref() {
-                        let size_preset = le
-                            .and_then(|v| v.get("webcamSizePreset"))
-                            .and_then(|v| v.as_f64())
-                            .unwrap_or(24.0)
-                            .clamp(10.0, 50.0);
-                        let pip_d = (vh * (size_preset / 100.0) * 0.60).clamp(44.0, 128.0);
-                        let margin_r = 10.0;
-                        let margin_b = 8.0;
-                        let rx = vx + vw - pip_d - margin_r;
-                        let ry = vy + vh - pip_d - margin_b;
-                        let cx = rx + pip_d * 0.5;
-                        let cy = ry + pip_d * 0.5;
-
-                        // Subtle drop shadow under PiP
-                        cr.set_source_rgba(0.0, 0.0, 0.0, 0.35);
-                        cr.arc(cx, cy + 3.0, pip_d * 0.5, 0.0, std::f64::consts::TAU);
-                        let _ = cr.fill();
-
-                        let _ = cr.save();
-                        cr.arc(cx, cy, pip_d * 0.5, 0.0, std::f64::consts::TAU);
-                        cr.clip();
+                        paint_webcam_box(
+                            cr,
+                            cf,
+                            (fx, fy, fw, fh),
+                            rad,
+                            webcam_mirrored,
+                            webcam_crop,
+                            shadow_intensity,
+                        );
+                    }
+                } else {
+                    // Layered soft drop shadow under video frame / device frame
+                    if shadow_intensity > 0.01 {
+                        let (sx, sy, sw, sh) = (
+                            fx - frame_pad_x,
+                            fy - frame_pad_top,
+                            fw + frame_pad_x * 2.0,
+                            fh + frame_pad_top + frame_pad_bottom * 0.5,
+                        );
+                        for (spread, dy, alpha_mul) in
+                            [(8.0, 6.0, 0.14), (4.0, 4.0, 0.22), (1.0, 2.0, 0.28)]
                         {
-                            let cw_i = cf.width as i32;
-                            let ch_i = cf.height as i32;
-                            let cbytes = (*cf.bgra).clone();
-                            if let Ok(csurf) = gtk4::cairo::ImageSurface::create_for_data(
-                                cbytes,
-                                gtk4::cairo::Format::ARgb32,
-                                cw_i,
-                                ch_i,
-                                cw_i * 4,
-                            ) {
-                                // Cover-crop square center of webcam frame
-                                let s = (pip_d / cw_i.max(1) as f64).max(pip_d / ch_i.max(1) as f64);
-                                let dw = cw_i as f64 * s;
-                                let dh = ch_i as f64 * s;
-                                cr.translate(rx + (pip_d - dw) * 0.5, ry + (pip_d - dh) * 0.5);
-                                cr.scale(s, s);
-                                let _ = cr.set_source_surface(&csurf, 0.0, 0.0);
-                                let _ = cr.paint();
+                            cr.set_source_rgba(0.0, 0.0, 0.0, alpha_mul * shadow_intensity);
+                            rounded_rect(
+                                cr,
+                                sx - spread * 0.3,
+                                sy + dy,
+                                sw + spread * 0.6,
+                                sh + spread * 0.3,
+                                rad + 4.0,
+                            );
+                            let _ = cr.fill();
+                        }
+                    }
+
+                    // Device frame back-plate / bezel around `(fx, fy, fw, fh)`
+                    if frame_style != "none" {
+                        draw_device_frame_backdrop(
+                            cr,
+                            (fx, fy, fw, fh),
+                            rad,
+                            frame_style,
+                            frame_dark,
+                        );
+                    }
+
+                    // Paint decoded real video frame (BGRA -> Cairo ImageSurface)
+                    let inner_rad = match frame_style {
+                        "window" => 0.0,
+                        "laptop" | "monitor" => 4.0,
+                        "phone" => 14.0,
+                        _ => rad,
+                    };
+                    let _ = cr.save();
+                    if frame_style == "window" {
+                        // Top flush with titlebar, rounded bottom corners
+                        rounded_rect(cr, fx, fy, fw, fh, inner_rad);
+                    } else {
+                        rounded_rect(cr, fx, fy, fw, fh, inner_rad);
+                    }
+                    cr.clip();
+                    if let Some(frame) = frame_ref.borrow().as_ref() {
+                        let pivot_x = fx + zcx * fw;
+                        let pivot_y = fy + zcy * fh;
+                        cr.translate(pivot_x, pivot_y);
+                        cr.scale(zoom_scale, zoom_scale);
+                        cr.translate(-pivot_x, -pivot_y);
+                        let effective_crop = if follow_fill {
+                            let cur_samples = cur_ref.borrow();
+                            let (ccx, ccy) = sample_cursor_detailed_at(&cur_samples, m.timeline_sec)
+                                .map(|(x, y, _, _, _)| (x, y))
+                                .unwrap_or((0.5, 0.5));
+                            compute_follow_cursor_crop(crop, source_aspect, fw / fh.max(1.0), ccx, ccy)
+                        } else {
+                            crop
+                        };
+                        paint_clip_frame(cr, frame, (fx, fy, fw, fh), source_aspect, effective_crop, turned);
+                    } else {
+                        let (sr, sg, sb, sa) = tok.surface_1.to_cairo_tuple();
+                        cr.set_source_rgba(sr, sg, sb, sa);
+                        cr.rectangle(fx, fy, fw, fh);
+                        let _ = cr.fill();
+                    }
+
+                    // Live cursor overlay from `.cursor.json` honoring `cursorShow`, `cursorAutoHide`, `cursorTheme`, `cursorSize`, `cursorAlwaysArrow`
+                    let cursor_show = le
+                        .and_then(|v| v.get("cursorShow"))
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(true);
+                    let cursor_auto_hide = le
+                        .and_then(|v| v.get("cursorAutoHide"))
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    let cursor_always_arrow = le
+                        .and_then(|v| v.get("cursorAlwaysArrow"))
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    let cursor_theme = le
+                        .and_then(|v| v.get("cursorTheme"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("default");
+                    let cursor_size = le
+                        .and_then(|v| v.get("cursorSize"))
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(3.6)
+                        .clamp(0.5, 6.0);
+                    let zoom_hides_cursor = active_zoom.and_then(|z| z.hide_cursor).unwrap_or(false);
+                    if cursor_show && !zoom_hides_cursor {
+                        let cur_samples = cur_ref.borrow();
+                        if let Some((cx, cy, visible, clicked, raw_state)) =
+                            sample_cursor_detailed_at(&cur_samples, m.timeline_sec)
+                        {
+                            let auto_hidden = cursor_auto_hide && m.timeline_sec >= 2.0 && {
+                                let window_start_ms = (m.timeline_sec - 2.0) * 1000.0;
+                                let now_ms = m.timeline_sec * 1000.0;
+                                !cur_samples.iter().any(|pt| {
+                                    pt.time_ms >= window_start_ms
+                                        && pt.time_ms <= now_ms
+                                        && (pt.interaction_type.as_deref() == Some("click")
+                                            || (pt.cx - cx).abs() > 0.005
+                                            || (pt.cy - cy).abs() > 0.005)
+                                })
+                            };
+                            if visible && !auto_hidden {
+                                let (cx, cy) = if turned { (1.0 - cx, 1.0 - cy) } else { (cx, cy) };
+                                let px = fx + (cx - crop.x) / crop.width * fw;
+                                let py = fy + (cy - crop.y) / crop.height * fh;
+                                let base_unit = fw.min(fh);
+                                let sprite_h = ((34.0 / 1080.0) * base_unit * cursor_size).max(10.0);
+                                if clicked {
+                                    cr.set_source_rgba(0.06, 0.72, 0.50, 0.35);
+                                    cr.arc(px, py, sprite_h * 0.45, 0.0, std::f64::consts::TAU);
+                                    let _ = cr.fill();
+                                }
+                                let state_key = if cursor_always_arrow {
+                                    "arrow".to_string()
+                                } else {
+                                    raw_state
+                                };
+                                let mut drew_sprite = false;
+                                type CursorSpriteCacheEntry =
+                                    Option<(f32, f32, gtk4::cairo::ImageSurface)>;
+                                thread_local! {
+                                    static CURSOR_SURF_CACHE: RefCell<HashMap<(String, String), CursorSpriteCacheEntry>> =
+                                        RefCell::new(HashMap::new());
+                                }
+                                CURSOR_SURF_CACHE.with(|cache| {
+                                    let mut map = cache.borrow_mut();
+                                    let cached = map
+                                        .entry((cursor_theme.to_string(), state_key.clone()))
+                                        .or_insert_with(|| {
+                                            let entries = openscreen_app::settings_store::resolve_cursor_sprite_entries(cursor_theme);
+                                            let entry = entries
+                                                .iter()
+                                                .find(|e| e.state == state_key)
+                                                .or_else(|| entries.iter().find(|e| e.state == "arrow"))?;
+                                            let tex = gdk::Texture::from_filename(&entry.path).ok()?;
+                                            let w = tex.width();
+                                            let h = tex.height();
+                                            if w <= 0 || h <= 0 {
+                                                return None;
+                                            }
+                                            let stride = (w as usize) * 4;
+                                            let mut bgra = vec![0u8; stride * (h as usize)];
+                                            tex.download(&mut bgra, stride);
+                                            let surf = gtk4::cairo::ImageSurface::create_for_data(
+                                                bgra,
+                                                gtk4::cairo::Format::ARgb32,
+                                                w,
+                                                h,
+                                                stride as i32,
+                                            )
+                                            .ok()?;
+                                            Some((entry.hotspot_x, entry.hotspot_y, surf))
+                                        });
+                                    if let Some((hx, hy, surf)) = cached.as_ref() {
+                                        let sw = surf.width().max(1) as f64;
+                                        let sh = surf.height().max(1) as f64;
+                                        let scale = sprite_h / sh;
+                                        let draw_w = sw * scale;
+                                        let draw_h = sprite_h;
+                                        let ox = px - *hx as f64 * draw_w;
+                                        let oy = py - *hy as f64 * draw_h;
+                                        let _ = cr.save();
+                                        cr.translate(ox, oy);
+                                        cr.scale(scale, scale);
+                                        let _ = cr.set_source_surface(surf, 0.0, 0.0);
+                                        let _ = cr.paint();
+                                        let _ = cr.restore();
+                                        drew_sprite = true;
+                                    }
+                                });
+                                if !drew_sprite {
+                                    let s = (cursor_size / 1.8).clamp(0.6, 2.2);
+                                    cr.set_source_rgb(0.05, 0.06, 0.08);
+                                    cr.move_to(px, py);
+                                    cr.line_to(px, py + 17.5 * s);
+                                    cr.line_to(px + 4.8 * s, py + 13.0 * s);
+                                    cr.line_to(px + 11.2 * s, py + 12.0 * s);
+                                    cr.close_path();
+                                    let _ = cr.fill_preserve();
+                                    cr.set_source_rgb(1.0, 1.0, 1.0);
+                                    cr.set_line_width(1.3);
+                                    let _ = cr.stroke();
+                                }
                             }
                         }
-                        let _ = cr.restore();
                     }
+
+                    // Selected Zoom Region crop reticle overlay (`17_selection_zoom.png`)
+                    if let Some(sel_id) = m.selected_overlay_id.as_deref() {
+                        if let Some(z) = doc_borrow.zoom_ranges.iter().find(|z| z.id == sel_id) {
+                            let zs = effective_zoom_scale(z.depth, z.custom_scale);
+                            let rw = fw / zs;
+                            let rh = fh / zs;
+                            let rx = (fx + z.focus.cx * fw - rw * 0.5).clamp(fx, fx + fw - rw);
+                            let ry = (fy + z.focus.cy * fh - rh * 0.5).clamp(fy, fy + fh - rh);
+                            cr.set_source_rgba(0.06, 0.72, 0.50, 0.55);
+                            cr.set_line_width(1.2);
+                            rounded_rect(cr, rx, ry, rw, rh, 6.0);
+                            let _ = cr.stroke();
+                        }
+                    }
+                    let _ = cr.restore();
+
+                    // Device frame foreground details (phone Dynamic Island / home bar)
+                    if frame_style == "phone" {
+                        draw_phone_foreground_details(cr, fx, fy, fw, fh, frame_dark);
+                    }
+                }
+
+                // Render webcam in Dual Frame / Vertical Stack / Picture-in-Picture (honoring No Webcam!)
+                if let Some((bx, by, bw, bh)) = block_cam_rect {
+                    if let Some(cf) = cam_ref.borrow().as_ref() {
+                        paint_webcam_box(
+                            cr,
+                            cf,
+                            (bx, by, bw, bh),
+                            rad.max(8.0),
+                            webcam_mirrored,
+                            webcam_crop,
+                            webcam_shadow,
+                        );
+                    }
+                } else if use_pip && m.pip_rect_norm.is_some() {
+                    if let Some(cf) = cam_ref.borrow().as_ref() {
+                        let reactive_mul = if webcam_reactive_zoom && active_zoom.is_some() {
+                            0.76
+                        } else {
+                            1.0
+                        };
+                        let base_h = (vh * (webcam_size_preset / 100.0) * 0.62 * reactive_mul)
+                            .clamp(42.0, vh * 0.48);
+                        let (pip_w, pip_h) = if webcam_shape == "original" {
+                            let cam_ar = (cf.width.max(1) as f64) / (cf.height.max(1) as f64);
+                            ((base_h * cam_ar).min(vw * 0.48), base_h)
+                        } else {
+                            (base_h, base_h)
+                        };
+                        let margin = 10.0;
+                        let (rx, ry) = anchor_rect_in_bounds(
+                            webcam_anchor,
+                            (vx + margin, vy + margin, (vw - margin * 2.0).max(1.0), (vh - margin * 2.0).max(1.0)),
+                            (pip_w, pip_h),
+                        );
+                        let pip_rad = pip_w.min(pip_h) * 0.5 * webcam_roundness;
+                        paint_webcam_box(
+                            cr,
+                            cf,
+                            (rx, ry, pip_w, pip_h),
+                            pip_rad,
+                            webcam_mirrored,
+                            webcam_crop,
+                            webcam_shadow,
+                        );
+                    }
+                }
+
+                // Live rich annotations inside the composition viewport (Text / Arrow / Blur / Image)
+                for ann in &doc_borrow.annotations {
+                    if t_ms < ann.start_ms || t_ms > ann.end_ms {
+                        continue;
+                    }
+                    let ax = vx + (ann.position.x / 100.0) * vw;
+                    let ay = vy + (ann.position.y / 100.0) * vh;
+                    let aw = ((ann.size.width / 100.0) * vw).max(24.0);
+                    let ah = ((ann.size.height / 100.0) * vh).max(18.0);
+                    let selected = m.selected_overlay_id.as_deref() == Some(ann.id.as_str());
+                    draw_rich_annotation(cr, ann, (ax, ay, aw, ah), vh, selected, &tok);
                 }
                 let _ = cr.restore();
 
-                // Interactive Annotations & Zoom focus badges (only drawn when selected/active)
+                // Interactive selection hit outlines (skipping already-rendered annotations unless selected)
                 for ob in overlays {
                     let selected = m.selected_overlay_id.as_deref() == Some(ob.id.as_str());
-                    if matches!(ob.kind, OverlayKind::ZoomFocusBadge) {
+                    if matches!(ob.kind, OverlayKind::ZoomFocusBadge) || !selected {
                         continue;
                     }
                     let color = match ob.kind {
@@ -801,18 +1028,10 @@ impl InteractivePreviewStage {
                         _ => tok.annotation,
                     };
                     let (r, g, b, a) = color.to_cairo_tuple();
-                    cr.set_source_rgba(r, g, b, if selected { 0.32 } else { 0.16 });
-                    rounded_rect(cr, ob.x as f64, ob.y as f64, ob.width as f64, ob.height as f64, 6.0);
-                    let _ = cr.fill_preserve();
                     cr.set_source_rgba(r, g, b, a);
-                    cr.set_line_width(if selected { 2.2 } else { 1.2 });
+                    cr.set_line_width(2.0);
+                    rounded_rect(cr, ob.x as f64, ob.y as f64, ob.width as f64, ob.height as f64, 6.0);
                     let _ = cr.stroke();
-                    if let Some(txt) = &ob.text {
-                        cr.set_source_rgba(1.0, 1.0, 1.0, 0.95);
-                        cr.set_font_size(13.0);
-                        cr.move_to(ob.x as f64 + 8.0, ob.y as f64 + ob.height as f64 * 0.62);
-                        let _ = cr.show_text(txt);
-                    }
                 }
             });
         }
@@ -956,28 +1175,72 @@ impl InteractivePreviewStage {
         };
         let settings = read_caption_settings(&self.doc.borrow());
         let h = self.root.height().max(120) as f32;
-        let inset = (h * settings.inset_y / 100.).round() as i32;
+        let w = self.root.width().max(200) as f32;
+        let inset_y = ((h * settings.inset_y / 100.).round() as i32).max(18);
+        let inset_x = ((w * settings.inset_x / 100.).round() as i32).max(16);
         let top = settings.anchor_v == "top";
-        self.captions.set_margin_top(if top {inset} else {0});
-        self.captions.set_margin_bottom(if top {0} else {inset});
-        self.captions.set_valign(if top {gtk4::Align::Start} else {gtk4::Align::End});
+        self.captions.set_margin_top(if top { inset_y } else { 0 });
+        self.captions.set_margin_bottom(if top { 0 } else { inset_y });
+        self.captions.set_valign(if top { gtk4::Align::Start } else { gtk4::Align::End });
+        match settings.anchor_h.as_str() {
+            "left" => {
+                self.captions.set_halign(gtk4::Align::Start);
+                self.captions.set_margin_start(inset_x);
+                self.captions.set_margin_end(16);
+            }
+            "right" => {
+                self.captions.set_halign(gtk4::Align::End);
+                self.captions.set_margin_start(16);
+                self.captions.set_margin_end(inset_x);
+            }
+            _ => {
+                self.captions.set_halign(gtk4::Align::Center);
+                self.captions.set_margin_start(16);
+                self.captions.set_margin_end(16);
+            }
+        }
         let font = (settings.font_size * h / 1080.).clamp(10., 64.);
         let background = if settings.background_enabled {
-            format!(" background=\"{}\" background_alpha=\"{}%\"",
+            format!(
+                " background=\"{}\" background_alpha=\"{}%\"",
                 glib::markup_escape_text(&settings.background_color),
-                (settings.background_opacity * 100.).round() as i32)
-        } else { String::new() };
+                (settings.background_opacity * 100.).round() as i32
+            )
+        } else {
+            String::new()
+        };
         let markup = format!(
-            "<span font_family=\"{}\" size=\"{}\" weight=\"{}\" foreground=\"{}\"{}>{}</span>",
-            glib::markup_escape_text(&settings.font_family), (font * 768.) as i32,
+            "<span font_family=\"{}\" size=\"{}\" weight=\"{}\" foreground=\"{}\"{}> {} </span>",
+            glib::markup_escape_text(&settings.font_family),
+            (font * 768.) as i32,
             if settings.font_weight == "bold" { "bold" } else { "normal" },
-            glib::markup_escape_text(&settings.color), background,
+            glib::markup_escape_text(&settings.color),
+            background,
             glib::markup_escape_text(&cue.text),
         );
         if self.captions.label() != markup {
             self.captions.set_markup(&markup);
         }
         self.captions.set_visible(true);
+    }
+
+    /// Clear all decoded frames, webcam frame, cursor samples, selection, and captions
+    /// (called on New Project or whenever the timeline becomes empty).
+    pub fn clear_frames(&self) {
+        *self.last_uploaded_seq.borrow_mut() = 0;
+        *self.latest_frame.borrow_mut() = None;
+        *self.latest_webcam.borrow_mut() = None;
+        *self.cursor_samples.borrow_mut() = Arc::new(Vec::new());
+        self.dmabuf_picture.set_paintable(gdk::Paintable::NONE);
+        {
+            let mut m = self.model.borrow_mut();
+            m.timeline_sec = 0.0;
+            m.selected_overlay_id = None;
+        }
+        self.cues.borrow_mut().clear();
+        self.captions.set_text("");
+        self.captions.set_visible(false);
+        self.overlay_canvas.queue_draw();
     }
 
     /// Update the stage with the latest asynchronously decoded video frame, webcam frame, and cursor
@@ -1006,6 +1269,11 @@ impl InteractivePreviewStage {
                 *self.latest_frame.borrow_mut() = Some(f);
                 changed = true;
             }
+        } else if self.latest_frame.borrow().is_some() {
+            *self.last_uploaded_seq.borrow_mut() = 0;
+            *self.latest_frame.borrow_mut() = None;
+            self.dmabuf_picture.set_paintable(gdk::Paintable::NONE);
+            changed = true;
         }
         let webcam_changed = self.latest_webcam.borrow().as_ref().map(|f| f.seq)
             != webcam.as_ref().map(|f| f.seq);
@@ -1106,6 +1374,653 @@ fn rounded_rect(cr: &gtk4::cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f6
     cr.arc(x + rad, y + h - rad, rad, 90.0 * deg, 180.0 * deg);
     cr.arc(x + rad, y + rad, rad, 180.0 * deg, 270.0 * deg);
     cr.close_path();
+}
+
+pub(crate) fn parse_hex_rgb(spec: &str) -> Option<(f64, f64, f64)> {
+    let hex = spec.trim().strip_prefix('#')?;
+    if hex.len() == 3 {
+        let r = u8::from_str_radix(&hex[0..1], 16).ok()? * 17;
+        let g = u8::from_str_radix(&hex[1..2], 16).ok()? * 17;
+        let b = u8::from_str_radix(&hex[2..3], 16).ok()? * 17;
+        return Some((r as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0));
+    }
+    if hex.len() >= 6 {
+        let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+        let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+        let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+        return Some((r as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0));
+    }
+    None
+}
+
+pub(crate) type LinearGradientSpec = (f64, Vec<(f64, f64, f64)>);
+
+pub(crate) fn parse_linear_gradient_spec(
+    spec: &str,
+    grad_obj: Option<&serde_json::Map<String, serde_json::Value>>,
+) -> Option<LinearGradientSpec> {
+    if let Some(obj) = grad_obj {
+        let angle = obj.get("angleDeg").and_then(|v| v.as_f64()).unwrap_or(135.0);
+        let stops: Vec<(f64, f64, f64)> = obj
+            .get("stops")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().and_then(parse_hex_rgb))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if stops.len() >= 2 {
+            return Some((angle, stops));
+        }
+    }
+    let trimmed = spec.trim();
+    let inner = trimmed
+        .strip_prefix("linear-gradient(")
+        .and_then(|s| s.strip_suffix(')'))?;
+    let mut angle = 135.0;
+    let mut stops = Vec::new();
+    for (idx, part) in inner.split(',').enumerate() {
+        let p = part.trim();
+        if idx == 0 && !p.starts_with('#') {
+            let lower = p.to_ascii_lowercase();
+            if let Some(deg_s) = lower.strip_suffix("deg") {
+                if let Ok(d) = deg_s.trim().parse::<f64>() {
+                    angle = d;
+                    continue;
+                }
+            }
+        }
+        if let Some(tok) = p.split_whitespace().next() {
+            if let Some(rgb) = parse_hex_rgb(tok) {
+                stops.push(rgb);
+            }
+        }
+    }
+    (stops.len() >= 2).then_some((angle, stops))
+}
+
+pub(crate) fn paint_linear_gradient(
+    cr: &gtk4::cairo::Context,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    angle_deg: f64,
+    stops: &[(f64, f64, f64)],
+) {
+    let rad = (angle_deg - 90.0).to_radians();
+    let dx = rad.cos();
+    let dy = rad.sin();
+    let cx = x + w * 0.5;
+    let cy = y + h * 0.5;
+    let half = ((w * dx.abs()) + (h * dy.abs())) * 0.5;
+    let grad = gtk4::cairo::LinearGradient::new(
+        cx - dx * half,
+        cy - dy * half,
+        cx + dx * half,
+        cy + dy * half,
+    );
+    let last = (stops.len().saturating_sub(1)).max(1) as f64;
+    for (i, &(r, g, b)) in stops.iter().enumerate() {
+        grad.add_color_stop_rgb(i as f64 / last, r, g, b);
+    }
+    let _ = cr.set_source(&grad);
+    cr.rectangle(x, y, w, h);
+    let _ = cr.fill();
+}
+
+fn make_gradient_surface(
+    w: i32,
+    h: i32,
+    angle_deg: f64,
+    stops: &[(f64, f64, f64)],
+) -> Option<gtk4::cairo::ImageSurface> {
+    let surf = gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, w, h).ok()?;
+    if let Ok(cr) = gtk4::cairo::Context::new(&surf) {
+        paint_linear_gradient(&cr, 0.0, 0.0, w as f64, h as f64, angle_deg, stops);
+    }
+    Some(surf)
+}
+
+fn draw_surface_cover(
+    cr: &gtk4::cairo::Context,
+    surf: &gtk4::cairo::ImageSurface,
+    vx: f64,
+    vy: f64,
+    vw: f64,
+    vh: f64,
+) {
+    let sw = surf.width().max(1) as f64;
+    let sh = surf.height().max(1) as f64;
+    let scale = (vw / sw).max(vh / sh);
+    let draw_w = sw * scale;
+    let draw_h = sh * scale;
+    let dx = vx + (vw - draw_w) * 0.5;
+    let dy = vy + (vh - draw_h) * 0.5;
+    let _ = cr.save();
+    cr.translate(dx, dy);
+    cr.scale(scale, scale);
+    let _ = cr.set_source_surface(surf, 0.0, 0.0);
+    let _ = cr.paint();
+    let _ = cr.restore();
+}
+
+/// Fast separable 2-pass box blur on a downscaled copy of `src` for crisp real-time `Blur background`.
+fn blur_cairo_surface(
+    src: &gtk4::cairo::ImageSurface,
+    radius: usize,
+) -> Option<gtk4::cairo::ImageSurface> {
+    let sw = src.width().max(1) as f64;
+    let sh = src.height().max(1) as f64;
+    let target_w = 200.0_f64.min(sw);
+    let scale = target_w / sw;
+    let dw = (sw * scale).round().max(4.0) as i32;
+    let dh = (sh * scale).round().max(4.0) as i32;
+
+    let mut small = gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, dw, dh).ok()?;
+    if let Ok(cr) = gtk4::cairo::Context::new(&small) {
+        cr.scale(dw as f64 / sw, dh as f64 / sh);
+        let _ = cr.set_source_surface(src, 0.0, 0.0);
+        let _ = cr.paint();
+    }
+    small.flush();
+    let w = dw as usize;
+    let h = dh as usize;
+    let stride = small.stride() as usize;
+    let raw = small.data().ok()?;
+    let mut buf = vec![0u8; w * h * 4];
+    for y in 0..h {
+        let row_src = &raw[y * stride..y * stride + w * 4];
+        buf[y * w * 4..(y + 1) * w * 4].copy_from_slice(row_src);
+    }
+    drop(raw);
+
+    let r = radius.clamp(1, (w.min(h) / 3).max(1));
+    let mut tmp = vec![0u8; buf.len()];
+    for _pass in 0..2 {
+        // Horizontal pass
+        for y in 0..h {
+            let row = y * w * 4;
+            for c in 0..4 {
+                let mut sum: usize = 0;
+                for dx in 0..=r {
+                    sum += buf[row + dx.min(w - 1) * 4 + c] as usize;
+                }
+                sum += (buf[row + c] as usize) * r;
+                let denom = 2 * r + 1;
+                for x in 0..w {
+                    tmp[row + x * 4 + c] = (sum / denom) as u8;
+                    let add_x = (x + r + 1).min(w - 1);
+                    let rem_x = x.saturating_sub(r);
+                    sum = sum + buf[row + add_x * 4 + c] as usize
+                        - buf[row + rem_x * 4 + c] as usize;
+                }
+            }
+        }
+        // Vertical pass
+        for x in 0..w {
+            for c in 0..4 {
+                let mut sum: usize = 0;
+                for dy in 0..=r {
+                    sum += tmp[dy.min(h - 1) * w * 4 + x * 4 + c] as usize;
+                }
+                sum += (tmp[x * 4 + c] as usize) * r;
+                let denom = 2 * r + 1;
+                for y in 0..h {
+                    buf[y * w * 4 + x * 4 + c] = (sum / denom) as u8;
+                    let add_y = (y + r + 1).min(h - 1);
+                    let rem_y = y.saturating_sub(r);
+                    sum = sum + tmp[add_y * w * 4 + x * 4 + c] as usize
+                        - tmp[rem_y * w * 4 + x * 4 + c] as usize;
+                }
+            }
+        }
+    }
+
+    gtk4::cairo::ImageSurface::create_for_data(
+        buf,
+        gtk4::cairo::Format::ARgb32,
+        dw,
+        dh,
+        (w * 4) as i32,
+    )
+    .ok()
+}
+
+pub(crate) fn resolve_active_camera_preset(doc: &AxcutDocument, timeline_sec: f64) -> String {
+    let t_ms = timeline_sec * 1000.0;
+    if let Some(regions) = &doc.layout_regions {
+        if let Some(r) = regions.iter().find(|r| t_ms >= r.start_ms && t_ms <= r.end_ms) {
+            return r.preset.as_str().to_string();
+        }
+    }
+    let le = doc.legacy_editor.as_ref();
+    if let Some(preset) = le
+        .and_then(|v| v.get("webcamLayoutPreset"))
+        .and_then(|v| v.as_str())
+    {
+        return preset.to_string();
+    }
+    let show = le
+        .and_then(|v| v.get("showWebcam"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    if show {
+        LayoutPreset::PictureInPicture.as_str().to_string()
+    } else {
+        LayoutPreset::NoWebcam.as_str().to_string()
+    }
+}
+
+fn parse_webcam_crop_from_le(le: Option<&serde_json::Value>) -> Option<AxcutClipCropRegion> {
+    let obj = le?.get("webcamCropRegion")?.as_object()?;
+    let x = obj.get("x")?.as_f64()?;
+    let y = obj.get("y")?.as_f64()?;
+    let width = obj.get("width")?.as_f64()?;
+    let height = obj.get("height")?.as_f64()?;
+    if width > 0.05 && height > 0.05 {
+        Some(AxcutClipCropRegion {
+            x: x.clamp(0.0, 0.95),
+            y: y.clamp(0.0, 0.95),
+            width: width.clamp(0.05, 1.0 - x.clamp(0.0, 0.95)),
+            height: height.clamp(0.05, 1.0 - y.clamp(0.0, 0.95)),
+        })
+    } else {
+        None
+    }
+}
+
+fn anchor_rect_in_bounds(
+    anchor: &str,
+    bounds: (f64, f64, f64, f64),
+    size: (f64, f64),
+) -> (f64, f64) {
+    let (bx, by, bw, bh) = bounds;
+    let (w, h) = size;
+    let x = match anchor {
+        "top-left" | "left" | "bottom-left" => bx,
+        "top" | "center" | "bottom" => bx + (bw - w) * 0.5,
+        _ => bx + (bw - w),
+    };
+    let y = match anchor {
+        "top-left" | "top" | "top-right" => by,
+        "left" | "center" | "right" => by + (bh - h) * 0.5,
+        _ => by + (bh - h),
+    };
+    (x, y)
+}
+
+fn compute_follow_cursor_crop(
+    base: AxcutClipCropRegion,
+    source_aspect: f64,
+    target_aspect: f64,
+    cx: f64,
+    cy: f64,
+) -> AxcutClipCropRegion {
+    let cur_aspect = source_aspect * base.width / base.height.max(1e-4);
+    if (cur_aspect - target_aspect).abs() < 0.02 {
+        return base;
+    }
+    if cur_aspect > target_aspect {
+        let new_w = (base.width * (target_aspect / cur_aspect)).clamp(0.1, base.width);
+        let x = (cx - new_w * 0.5).clamp(base.x, base.x + base.width - new_w);
+        AxcutClipCropRegion { x, y: base.y, width: new_w, height: base.height }
+    } else {
+        let new_h = (base.height * (cur_aspect / target_aspect)).clamp(0.1, base.height);
+        let y = (cy - new_h * 0.5).clamp(base.y, base.y + base.height - new_h);
+        AxcutClipCropRegion { x: base.x, y, width: base.width, height: new_h }
+    }
+}
+
+fn paint_webcam_box(
+    cr: &gtk4::cairo::Context,
+    cf: &DecodedFrame,
+    rect: (f64, f64, f64, f64),
+    radius: f64,
+    mirrored: bool,
+    crop: Option<AxcutClipCropRegion>,
+    shadow_intensity: f64,
+) {
+    let (rx, ry, rw, rh) = rect;
+    if shadow_intensity > 0.01 {
+        cr.set_source_rgba(0.0, 0.0, 0.0, 0.36 * shadow_intensity);
+        rounded_rect(cr, rx, ry + 3.0, rw, rh, radius);
+        let _ = cr.fill();
+    }
+    let _ = cr.save();
+    rounded_rect(cr, rx, ry, rw, rh, radius);
+    cr.clip();
+    let cw_i = cf.width as i32;
+    let ch_i = cf.height as i32;
+    if let Ok(csurf) = gtk4::cairo::ImageSurface::create_for_data(
+        (*cf.bgra).clone(),
+        gtk4::cairo::Format::ARgb32,
+        cw_i,
+        ch_i,
+        cw_i * 4,
+    ) {
+        let cw = cw_i.max(1) as f64;
+        let ch = ch_i.max(1) as f64;
+        let crop_r = crop.unwrap_or(FULL_FRAME);
+        let crop_px_w = (cw * crop_r.width).max(1.0);
+        let crop_px_h = (ch * crop_r.height).max(1.0);
+        let s = (rw / crop_px_w).max(rh / crop_px_h);
+        let draw_w = crop_px_w * s;
+        let draw_h = crop_px_h * s;
+        if mirrored {
+            cr.translate(rx + rw, ry);
+            cr.scale(-1.0, 1.0);
+            cr.translate((rw - draw_w) * 0.5, (rh - draw_h) * 0.5);
+        } else {
+            cr.translate(rx + (rw - draw_w) * 0.5, ry + (rh - draw_h) * 0.5);
+        }
+        cr.scale(s, s);
+        cr.translate(-cw * crop_r.x, -ch * crop_r.y);
+        let _ = cr.set_source_surface(&csurf, 0.0, 0.0);
+        let _ = cr.paint();
+    }
+    let _ = cr.restore();
+}
+
+fn draw_device_frame_backdrop(
+    cr: &gtk4::cairo::Context,
+    rect: (f64, f64, f64, f64),
+    rad: f64,
+    frame_style: &str,
+    dark: bool,
+) {
+    let (fx, fy, fw, fh) = rect;
+    match frame_style {
+        "window" => {
+            let bar_h = 22.0;
+            let bx = fx - 1.0;
+            let by = fy - bar_h;
+            let bw = fw + 2.0;
+            let bh = fh + bar_h + 1.0;
+            let r = rad.max(10.0);
+            if dark {
+                cr.set_source_rgb(0.13, 0.15, 0.19);
+            } else {
+                cr.set_source_rgb(0.93, 0.94, 0.96);
+            }
+            rounded_rect(cr, bx, by, bw, bh, r);
+            let _ = cr.fill_preserve();
+            cr.set_source_rgba(if dark { 1.0 } else { 0.0 }, if dark { 1.0 } else { 0.0 }, if dark { 1.0 } else { 0.0 }, 0.14);
+            cr.set_line_width(1.0);
+            let _ = cr.stroke();
+            // Traffic light window controls
+            for (idx, (r_c, g_c, b_c)) in [
+                (1.0, 0.37, 0.34),
+                (0.99, 0.74, 0.18),
+                (0.16, 0.78, 0.25),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                cr.set_source_rgb(r_c, g_c, b_c);
+                cr.arc(bx + 14.0 + idx as f64 * 14.0, by + bar_h * 0.5, 4.2, 0.0, std::f64::consts::TAU);
+                let _ = cr.fill();
+            }
+        }
+        "laptop" => {
+            let bezel = 10.0;
+            let bx = fx - bezel;
+            let by = fy - bezel;
+            let bw = fw + bezel * 2.0;
+            let bh = fh + bezel * 2.0;
+            let (body_r, body_g, body_b) = if dark { (0.09, 0.10, 0.13) } else { (0.86, 0.88, 0.91) };
+            let (base_r, base_g, base_b) = if dark { (0.22, 0.25, 0.30) } else { (0.78, 0.81, 0.85) };
+            cr.set_source_rgb(body_r, body_g, body_b);
+            rounded_rect(cr, bx, by, bw, bh, 12.0);
+            let _ = cr.fill_preserve();
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.14);
+            cr.set_line_width(1.2);
+            let _ = cr.stroke();
+            // Top webcam dot
+            cr.set_source_rgba(0.35, 0.42, 0.52, 0.9);
+            cr.arc(fx + fw * 0.5, by + bezel * 0.5, 2.2, 0.0, std::f64::consts::TAU);
+            let _ = cr.fill();
+            // Laptop aluminum base deck
+            let deck_extra = (bw * 0.09).clamp(14.0, 42.0);
+            let deck_y = by + bh;
+            let deck_h = 12.0;
+            cr.set_source_rgb(base_r, base_g, base_b);
+            rounded_rect(cr, bx - deck_extra, deck_y, bw + deck_extra * 2.0, deck_h, 5.0);
+            let _ = cr.fill();
+            // Thumb notch
+            cr.set_source_rgba(0.0, 0.0, 0.0, 0.22);
+            rounded_rect(cr, fx + fw * 0.5 - 24.0, deck_y, 48.0, 4.0, 2.0);
+            let _ = cr.fill();
+        }
+        "phone" => {
+            let bx = fx - 8.0;
+            let by = fy - 14.0;
+            let bw = fw + 16.0;
+            let bh = fh + 28.0;
+            if dark {
+                cr.set_source_rgb(0.09, 0.10, 0.13);
+            } else {
+                cr.set_source_rgb(0.88, 0.90, 0.93);
+            }
+            rounded_rect(cr, bx, by, bw, bh, 22.0);
+            let _ = cr.fill_preserve();
+            cr.set_source_rgba(0.55, 0.62, 0.72, 0.55);
+            cr.set_line_width(2.0);
+            let _ = cr.stroke();
+        }
+        "monitor" => {
+            let bezel = 7.0;
+            let chin = 14.0;
+            let bx = fx - bezel;
+            let by = fy - bezel;
+            let bw = fw + bezel * 2.0;
+            let bh = fh + bezel + chin;
+            if dark {
+                cr.set_source_rgb(0.11, 0.13, 0.17);
+            } else {
+                cr.set_source_rgb(0.86, 0.89, 0.92);
+            }
+            rounded_rect(cr, bx, by, bw, bh, 9.0);
+            let _ = cr.fill_preserve();
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.12);
+            cr.set_line_width(1.0);
+            let _ = cr.stroke();
+            // Stand neck + foot
+            let stand_w = (bw * 0.14).clamp(24.0, 64.0);
+            let foot_w = (bw * 0.34).clamp(64.0, 150.0);
+            let stand_col = if dark { (0.20, 0.23, 0.28) } else { (0.74, 0.78, 0.83) };
+            cr.set_source_rgb(stand_col.0, stand_col.1, stand_col.2);
+            cr.rectangle(fx + (fw - stand_w) * 0.5, by + bh, stand_w, 16.0);
+            let _ = cr.fill();
+            rounded_rect(cr, fx + (fw - foot_w) * 0.5, by + bh + 14.0, foot_w, 6.0, 3.0);
+            let _ = cr.fill();
+        }
+        _ => {}
+    }
+}
+
+fn draw_phone_foreground_details(
+    cr: &gtk4::cairo::Context,
+    fx: f64,
+    fy: f64,
+    fw: f64,
+    fh: f64,
+    dark: bool,
+) {
+    // Dynamic Island pill at top center
+    let pill_w = (fw * 0.22).clamp(32.0, 72.0);
+    cr.set_source_rgb(0.05, 0.06, 0.08);
+    rounded_rect(cr, fx + (fw - pill_w) * 0.5, fy + 6.0, pill_w, 10.0, 5.0);
+    let _ = cr.fill();
+    // Home bar at bottom
+    let bar_w = (fw * 0.34).clamp(44.0, 110.0);
+    if dark {
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.72);
+    } else {
+        cr.set_source_rgba(0.15, 0.18, 0.24, 0.65);
+    }
+    rounded_rect(cr, fx + (fw - bar_w) * 0.5, fy + fh - 8.0, bar_w, 3.5, 2.0);
+    let _ = cr.fill();
+}
+
+fn draw_rich_annotation(
+    cr: &gtk4::cairo::Context,
+    ann: &openscreen_core::document::AxcutAnnotationRegion,
+    rect: (f64, f64, f64, f64),
+    vh: f64,
+    selected: bool,
+    tok: &ThemeTokens,
+) {
+    let (ax, ay, aw, ah) = rect;
+    match ann.kind {
+        AnnotationType::Text => {
+            if ann.style.background_color != "transparent" && !ann.style.background_color.is_empty() {
+                if let Some((r, g, b)) = parse_hex_rgb(&ann.style.background_color) {
+                    cr.set_source_rgba(r, g, b, 0.86);
+                } else if ann.style.background_color.contains("255") {
+                    cr.set_source_rgba(1.0, 1.0, 1.0, 0.90);
+                } else {
+                    cr.set_source_rgba(0.06, 0.08, 0.12, 0.78);
+                }
+                rounded_rect(cr, ax, ay, aw, ah, 8.0);
+                let _ = cr.fill();
+            }
+            let (tr, tg, tb) = parse_hex_rgb(&ann.style.color).unwrap_or((1.0, 1.0, 1.0));
+            cr.set_source_rgba(tr, tg, tb, 0.98);
+            let fs = (ann.style.font_size * (vh / 1080.0)).clamp(11.0, 48.0);
+            cr.set_font_size(fs);
+            let txt = ann.text_content.as_deref().unwrap_or(&ann.content);
+            if let Ok(ext) = cr.text_extents(txt) {
+                cr.move_to(
+                    ax + (aw - ext.width()).max(8.0) * 0.5,
+                    ay + (ah + ext.height()) * 0.5,
+                );
+            } else {
+                cr.move_to(ax + 8.0, ay + ah * 0.65);
+            }
+            let _ = cr.show_text(txt);
+        }
+        AnnotationType::Figure => {
+            let (dir, color_hex, stroke) = ann
+                .figure_data
+                .as_ref()
+                .map(|f| (f.arrow_direction, f.color.as_str(), f.stroke_width))
+                .unwrap_or((ArrowDirection::Right, "#10b981", 4.0));
+            let (r, g, b) = parse_hex_rgb(color_hex).unwrap_or((0.06, 0.73, 0.51));
+            cr.set_source_rgb(r, g, b);
+            cr.set_line_width(stroke.clamp(2.0, 16.0));
+            cr.set_line_cap(gtk4::cairo::LineCap::Round);
+            let (x0, y0, x1, y1) = match dir {
+                ArrowDirection::Up => (ax + aw * 0.5, ay + ah * 0.85, ax + aw * 0.5, ay + ah * 0.15),
+                ArrowDirection::Down => (ax + aw * 0.5, ay + ah * 0.15, ax + aw * 0.5, ay + ah * 0.85),
+                ArrowDirection::Left => (ax + aw * 0.85, ay + ah * 0.5, ax + aw * 0.15, ay + ah * 0.5),
+                ArrowDirection::Right => (ax + aw * 0.15, ay + ah * 0.5, ax + aw * 0.85, ay + ah * 0.5),
+                ArrowDirection::UpRight => (ax + aw * 0.15, ay + ah * 0.85, ax + aw * 0.85, ay + ah * 0.15),
+                ArrowDirection::UpLeft => (ax + aw * 0.85, ay + ah * 0.85, ax + aw * 0.15, ay + ah * 0.15),
+                ArrowDirection::DownRight => (ax + aw * 0.15, ay + ah * 0.15, ax + aw * 0.85, ay + ah * 0.85),
+                ArrowDirection::DownLeft => (ax + aw * 0.85, ay + ah * 0.15, ax + aw * 0.15, ay + ah * 0.85),
+            };
+            cr.move_to(x0, y0);
+            cr.line_to(x1, y1);
+            let _ = cr.stroke();
+            let ang = (y1 - y0).atan2(x1 - x0);
+            let head = (stroke * 2.8).clamp(10.0, 24.0);
+            cr.move_to(x1, y1);
+            cr.line_to(x1 - head * (ang - 0.5).cos(), y1 - head * (ang - 0.5).sin());
+            cr.move_to(x1, y1);
+            cr.line_to(x1 - head * (ang + 0.5).cos(), y1 - head * (ang + 0.5).sin());
+            let _ = cr.stroke();
+        }
+        AnnotationType::Blur => {
+            let (kind, shape, block_size) = ann
+                .blur_data
+                .as_ref()
+                .map(|b| (b.kind, b.shape, b.block_size))
+                .unwrap_or((BlurType::Blur, BlurShape::Rectangle, 14.0));
+            let _ = cr.save();
+            if shape == BlurShape::Oval {
+                let _ = cr.save();
+                cr.new_path();
+                cr.translate(ax + aw * 0.5, ay + ah * 0.5);
+                cr.scale((aw * 0.5).max(1.0), (ah * 0.5).max(1.0));
+                cr.arc(0.0, 0.0, 1.0, 0.0, std::f64::consts::TAU);
+                let _ = cr.restore();
+                cr.clip();
+            } else {
+                rounded_rect(cr, ax, ay, aw, ah, 6.0);
+                cr.clip();
+            }
+            if kind == BlurType::Mosaic {
+                let cell = block_size.clamp(6.0, 32.0);
+                let mut row = 0usize;
+                let mut y = ay;
+                while y < ay + ah {
+                    let mut col = 0usize;
+                    let mut x = ax;
+                    while x < ax + aw {
+                        let shade = if (row + col).is_multiple_of(2) { 0.24 } else { 0.42 };
+                        cr.set_source_rgba(shade, shade + 0.04, shade + 0.08, 0.88);
+                        cr.rectangle(x, y, cell, cell);
+                        let _ = cr.fill();
+                        x += cell;
+                        col += 1;
+                    }
+                    y += cell;
+                    row += 1;
+                }
+            } else {
+                cr.set_source_rgba(0.18, 0.22, 0.28, 0.82);
+                cr.rectangle(ax, ay, aw, ah);
+                let _ = cr.fill();
+            }
+            let _ = cr.restore();
+        }
+        AnnotationType::Image => {
+            let mut drew = false;
+            if let Some(path) = ann.image_content.as_deref().filter(|p| !p.trim().is_empty()) {
+                if let Ok(tex) = gdk::Texture::from_filename(path) {
+                    let w = tex.width();
+                    let h = tex.height();
+                    if w > 0 && h > 0 {
+                        let stride = (w as usize) * 4;
+                        let mut bgra = vec![0u8; stride * (h as usize)];
+                        tex.download(&mut bgra, stride);
+                        if let Ok(surf) = gtk4::cairo::ImageSurface::create_for_data(
+                            bgra,
+                            gtk4::cairo::Format::ARgb32,
+                            w,
+                            h,
+                            stride as i32,
+                        ) {
+                            let _ = cr.save();
+                            rounded_rect(cr, ax, ay, aw, ah, 6.0);
+                            cr.clip();
+                            draw_surface_cover(cr, &surf, ax, ay, aw, ah);
+                            let _ = cr.restore();
+                            drew = true;
+                        }
+                    }
+                }
+            }
+            if !drew {
+                cr.set_source_rgba(0.16, 0.20, 0.26, 0.85);
+                rounded_rect(cr, ax, ay, aw, ah, 6.0);
+                let _ = cr.fill();
+                cr.set_source_rgba(0.8, 0.85, 0.92, 0.85);
+                cr.set_font_size(12.0);
+                cr.move_to(ax + 8.0, ay + ah * 0.55);
+                let _ = cr.show_text("Image");
+            }
+        }
+    }
+    if selected {
+        let (r, g, b, a) = tok.brand.to_cairo_tuple();
+        cr.set_source_rgba(r, g, b, a);
+        cr.set_line_width(2.0);
+        rounded_rect(cr, ax, ay, aw, ah, 6.0);
+        let _ = cr.stroke();
+    }
 }
 
 #[cfg(test)]

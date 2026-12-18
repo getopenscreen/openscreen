@@ -257,13 +257,7 @@ impl V4TimelineModel {
             let s = pill.start;
             let e = pill.end;
             let (x, w) = make_span_x(s, e);
-            let factor = match z.depth {
-                1 => 1.25,
-                2 => 1.50,
-                3 => 1.80,
-                4 => 2.20,
-                _ => 3.00,
-            };
+            let factor = openscreen_core::scene::effective_zoom_scale(z.depth, z.custom_scale);
             pills.push(TimelinePill {
                 id: z.id.clone(),
                 lane: TimelineTrackLane::Zoom,
@@ -483,10 +477,15 @@ pub fn apply_style_preset_to_doc(doc: &mut AxcutDocument, style: &StylePresetApp
         );
         obj.insert("aspectRatio".into(), serde_json::json!(style.aspect_ratio));
         obj.insert("wallpaper".into(), serde_json::json!(style.wallpaper_value));
-        obj.insert(
-            "frameStyle".into(),
-            serde_json::json!(format!("{:?}", style.frame_style).to_lowercase()),
-        );
+        let frame_val = match style.frame_style {
+            openscreen_app::style_types::FrameStyleKind::Window => "window",
+            openscreen_app::style_types::FrameStyleKind::Laptop => "laptop",
+            openscreen_app::style_types::FrameStyleKind::Phone => "phone",
+            openscreen_app::style_types::FrameStyleKind::Browser => "monitor",
+            _ => "none",
+        };
+        obj.insert("frame".into(), serde_json::json!(frame_val));
+        obj.insert("frameStyle".into(), serde_json::json!(frame_val));
         obj.insert(
             "frameTheme".into(),
             serde_json::json!(format!("{:?}", style.frame_theme).to_lowercase()),
@@ -500,14 +499,30 @@ pub fn apply_style_preset_to_doc(doc: &mut AxcutDocument, style: &StylePresetApp
             serde_json::json!(style.bg_blur_pct),
         );
         obj.insert("motionBlur".into(), serde_json::json!(style.motion_blur_pct));
+        obj.insert("motionBlurAmount".into(), serde_json::json!(style.motion_blur_pct));
+        let cam_preset_val = match style.cam_preset {
+            openscreen_app::style_types::CamLayoutPreset::DualFrame => "dual-frame",
+            openscreen_app::style_types::CamLayoutPreset::VerticalStack => "vertical-stack",
+            openscreen_app::style_types::CamLayoutPreset::CameraOnly => "camera-only",
+            openscreen_app::style_types::CamLayoutPreset::NoWebcam => "no-webcam",
+            _ => "picture-in-picture",
+        };
+        obj.insert("webcamLayoutPreset".into(), serde_json::json!(cam_preset_val));
+        obj.insert("showWebcam".into(), serde_json::json!(cam_preset_val != "no-webcam"));
         obj.insert(
             "cameraPreset".into(),
             serde_json::json!(format!("{:?}", style.cam_preset).to_lowercase()),
         );
+        let cam_shape_val = match style.cam_shape {
+            openscreen_app::style_types::CamMaskShape::Rectangle => "original",
+            _ => "square",
+        };
+        obj.insert("webcamMaskShape".into(), serde_json::json!(cam_shape_val));
         obj.insert(
             "cameraShape".into(),
             serde_json::json!(format!("{:?}", style.cam_shape).to_lowercase()),
         );
+        obj.insert("webcamSizePreset".into(), serde_json::json!(style.cam_size_pct));
         obj.insert("cameraSize".into(), serde_json::json!(style.cam_size_pct));
         obj.insert(
             "cameraBackgroundMode".into(),
@@ -594,6 +609,66 @@ pub fn set_legacy_editor_field(doc: &mut AxcutDocument, key: &str, value: serde_
     if let Some(obj) = editor.as_object_mut() {
         obj.insert(key.to_string(), value);
     }
+}
+
+/// Remove a key from `doc.legacy_editor` if present.
+pub fn remove_legacy_editor_field(doc: &mut AxcutDocument, key: &str) {
+    if let Some(obj) = doc.legacy_editor.as_mut().and_then(|v| v.as_object_mut()) {
+        obj.remove(key);
+    }
+}
+
+/// Rename `doc.project.title` with Undo history support.
+pub fn rename_project_with_history(
+    history: &mut CommandHistory,
+    doc: &mut AxcutDocument,
+    new_title: &str,
+) -> bool {
+    let trimmed = new_title.trim();
+    if trimmed.is_empty() || doc.project.title == trimmed {
+        return false;
+    }
+    let before = doc.clone();
+    doc.project.title = trimmed.to_string();
+    doc.project.updated_at = now_iso8601();
+    history.push_snapshot("Rename project", before);
+    true
+}
+
+/// Save `doc` atomically to a specific `.openscreen` file path.
+pub fn save_document_to_path(doc: &mut AxcutDocument, path: &std::path::Path) -> Result<()> {
+    doc.project.updated_at = now_iso8601();
+    let bytes = serde_json::to_vec_pretty(doc)?;
+    openscreen_core::store::write_file_atomic(path, &bytes)
+}
+
+/// Atomically apply crop, rotation, and optional source trim in/out to a clip with Undo history.
+pub fn apply_clip_edit_with_history(
+    history: &mut CommandHistory,
+    doc: &mut AxcutDocument,
+    clip_id: &str,
+    display: AxcutClipCropRegion,
+    turned: bool,
+    trim_range: Option<(f64, f64)>,
+) -> bool {
+    let before = doc.clone();
+    if !set_clip_crop_region(doc, clip_id, display, turned) {
+        return false;
+    }
+    if let Some((start_sec, end_sec)) = trim_range {
+        if let Some(clip) = doc.timeline.clips.iter_mut().find(|c| c.id == clip_id) {
+            let s = start_sec.max(0.0);
+            let e = end_sec.max(s + 0.1);
+            clip.source_start_sec = s;
+            clip.source_end_sec = Some(e);
+        }
+        doc.timeline.clips = openscreen_core::timeline::resequence_clips(&doc.timeline.clips);
+    }
+    if *doc == before {
+        return false;
+    }
+    history.push_snapshot("Edit clip", before);
+    true
 }
 
 pub(crate) const FULL_FRAME: AxcutClipCropRegion =
@@ -862,15 +937,39 @@ pub enum UiExportQuality {
     Source,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UiGifSize {
+    Small,
+    #[default]
+    Medium,
+    Large,
+    Original,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportDialogState {
     pub format: ExportFormat,
     pub quality: UiExportQuality,
     pub fps: u32,
+    #[serde(default = "default_gif_fps")]
+    pub gif_fps: u32,
+    #[serde(default)]
+    pub gif_size: UiGifSize,
+    #[serde(default = "default_gif_loop")]
+    pub gif_loop: bool,
     pub output_path: String,
     pub progress_pct: u8,
     pub exporting: bool,
+}
+
+fn default_gif_fps() -> u32 {
+    20
+}
+
+fn default_gif_loop() -> bool {
+    true
 }
 
 impl Default for ExportDialogState {
@@ -879,6 +978,9 @@ impl Default for ExportDialogState {
             format: ExportFormat::Mp4,
             quality: UiExportQuality::P1080,
             fps: 60,
+            gif_fps: 20,
+            gif_size: UiGifSize::Medium,
+            gif_loop: true,
             output_path: "export.mp4".to_string(),
             progress_pct: 0,
             exporting: false,

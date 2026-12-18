@@ -51,6 +51,8 @@ pub struct CursorPreviewSample {
     pub visible: bool,
     #[serde(default)]
     pub interaction_type: Option<String>,
+    #[serde(default, alias = "shape", alias = "cursorShape")]
+    pub cursor_type: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -79,6 +81,15 @@ pub fn sample_cursor_at(
     samples: &[CursorPreviewSample],
     source_sec: f64,
 ) -> Option<(f64, f64, bool, bool)> {
+    let (cx, cy, visible, clicked, _) = sample_cursor_detailed_at(samples, source_sec)?;
+    Some((cx, cy, visible, clicked))
+}
+
+/// Interpolate normalized cursor `(cx, cy, visible, clicked, cursor_type)` at `source_sec`.
+pub fn sample_cursor_detailed_at(
+    samples: &[CursorPreviewSample],
+    source_sec: f64,
+) -> Option<(f64, f64, bool, bool, String)> {
     if samples.is_empty() {
         return None;
     }
@@ -97,10 +108,17 @@ pub fn sample_cursor_at(
         let cy = prev.cy + (next.cy - prev.cy) * frac;
         let clicked = prev.interaction_type.as_deref() == Some("click")
             || next.interaction_type.as_deref() == Some("click");
-        return Some((cx, cy, prev.visible || next.visible, clicked));
+        let ctype = prev
+            .cursor_type
+            .as_deref()
+            .or(next.cursor_type.as_deref())
+            .unwrap_or("arrow")
+            .to_string();
+        return Some((cx, cy, prev.visible || next.visible, clicked, ctype));
     };
     let clicked = s.interaction_type.as_deref() == Some("click");
-    Some((s.cx, s.cy, s.visible, clicked))
+    let ctype = s.cursor_type.as_deref().unwrap_or("arrow").to_string();
+    Some((s.cx, s.cy, s.visible, clicked, ctype))
 }
 
 #[derive(Debug, Clone)]
@@ -425,6 +443,8 @@ impl AsyncVideoDecodeWorker {
                     let Some(path) = media_path else {
                         stream = None;
                         cam_stream = None;
+                        cache.clear();
+                        cache_source = None;
                         continue;
                     };
 
@@ -595,6 +615,25 @@ impl AsyncVideoDecodeWorker {
         }
     }
 
+    /// Clear active media, decoded frames, webcam, and cursor telemetry (e.g., on New Project).
+    pub fn clear(&self) {
+        {
+            let mut st = self.state.lock().expect("video clear mutex");
+            st.media_path = None;
+            st.webcam_path = None;
+            st.webcam_offset_sec = 0.0;
+            st.latest_frame = None;
+            st.latest_webcam = None;
+            st.cursor_samples = Arc::new(Vec::new());
+        }
+        let gen = self.req_gen.fetch_add(1, Ordering::Release) + 1;
+        let (lock, cvar) = &*self.wake_pair;
+        if let Ok(mut g) = lock.try_lock() {
+            *g = gen;
+            cvar.notify_one();
+        }
+    }
+
     /// Configure active media source from `doc` (reloads cursor sidecar only when media path changes).
     pub fn sync_document(&self, doc: &AxcutDocument, timeline_sec: f64) {
         self.request_timeline_time(doc, timeline_sec, false);
@@ -602,11 +641,7 @@ impl AsyncVideoDecodeWorker {
 
     pub fn request_timeline_time(&self, doc: &AxcutDocument, timeline_sec: f64, scrubbing: bool) {
         let Some((src, source_sec)) = resolve_media_source_at(doc, timeline_sec) else {
-            let mut st = self.state.lock().expect("video sync mutex");
-            st.media_path = None;
-            st.webcam_path = None;
-            st.latest_webcam = None;
-            st.latest_frame = None;
+            self.clear();
             return;
         };
         {

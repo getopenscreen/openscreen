@@ -1,6 +1,7 @@
 //! 18-locale localization loader backed directly by `openscreen_app::theme::LocaleBundle`
 //! with GTK4 / Pango RTL & CJK layout helpers.
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
 use gtk4::pango;
@@ -243,6 +244,77 @@ pub fn apply_gtk_locale_direction(catalog: &LocaleCatalog) {
     gtk4::Widget::set_default_direction(catalog.gtk_direction());
 }
 
+type LocaleBinding = Box<dyn Fn(&LocaleCatalog)>;
+
+/// Dynamic localization registry allowing GTK4 widgets to re-apply translations live
+/// whenever the active locale changes (e.g., EN <-> FR).
+#[derive(Default)]
+pub struct LocaleRegistry {
+    bindings: RefCell<Vec<LocaleBinding>>,
+}
+
+impl LocaleRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn bind_custom(&self, f: impl Fn(&LocaleCatalog) + 'static) {
+        self.bindings.borrow_mut().push(Box::new(f));
+    }
+
+    pub fn bind_label(&self, label: &gtk4::Label, key: &'static str, fallback: &'static str) {
+        let weak = label.downgrade();
+        self.bind_custom(move |cat| {
+            if let Some(lbl) = weak.upgrade() {
+                lbl.set_text(&cat.t_or(key, fallback));
+            }
+        });
+    }
+
+    pub fn bind_button(&self, button: &gtk4::Button, key: &'static str, fallback: &'static str) {
+        let weak = button.downgrade();
+        self.bind_custom(move |cat| {
+            if let Some(btn) = weak.upgrade() {
+                btn.set_label(&cat.t_or(key, fallback));
+            }
+        });
+    }
+
+    pub fn bind_toggle(
+        &self,
+        button: &gtk4::ToggleButton,
+        key: &'static str,
+        fallback: &'static str,
+    ) {
+        let weak = button.downgrade();
+        self.bind_custom(move |cat| {
+            if let Some(btn) = weak.upgrade() {
+                btn.set_label(&cat.t_or(key, fallback));
+            }
+        });
+    }
+
+    pub fn bind_tooltip(
+        &self,
+        widget: &impl IsA<gtk4::Widget>,
+        key: &'static str,
+        fallback: &'static str,
+    ) {
+        let weak = widget.as_ref().downgrade();
+        self.bind_custom(move |cat| {
+            if let Some(w) = weak.upgrade() {
+                w.set_tooltip_text(Some(&cat.t_or(key, fallback)));
+            }
+        });
+    }
+
+    pub fn apply(&self, catalog: &LocaleCatalog) {
+        for f in self.bindings.borrow().iter() {
+            f(catalog);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -273,5 +345,26 @@ mod tests {
         let cat_en = LocaleCatalog::load("en", dir.as_deref());
         let interpolated = cat_en.t_with("hello {{name}}", &[("name", "Linux")]);
         assert_eq!(interpolated, "hello Linux");
+    }
+
+    #[test]
+    fn french_locale_resolves_record_topbar_composition_export_and_ai_strings() {
+        let dir = LocaleCatalog::discover_locales_dir();
+        if dir.is_none() {
+            return;
+        }
+        let fr = LocaleCatalog::load("fr", dir.as_deref());
+        assert_eq!(fr.t_or("editor.rec.startRecording", "Start recording"), "Démarrer l'enregistrement");
+        assert_eq!(fr.t_or("editor.rec.cancel", "Cancel"), "Annuler");
+        assert_eq!(fr.t_or("editor.rec.systemAudio", "System audio"), "Audio système");
+        assert_eq!(fr.t_or("editor.rec.editableCursor", "Editable cursor"), "Curseur éditable");
+        assert_eq!(fr.t_or("editor.rec.systemPicker", "Your system will ask what to share"), "Le système vous demandera quoi partager");
+        assert_eq!(fr.t_or("settings.stylePresets.button", "Presets"), "Préréglages");
+        assert_eq!(fr.t_or("editor.topbar.export", "Export"), "Exporter");
+        assert_eq!(fr.t_or("settings.background.gradient", "Gradient"), "Dégradé");
+        assert_eq!(fr.t_or("settings.background.color", "Color"), "Couleur");
+        assert_eq!(fr.t_or("settings.effects.blurBg", "Blur background"), "Flou arrière-plan");
+        assert_eq!(fr.t_or("editor.exportDialog.title", "Export"), "Exporter");
+        assert_eq!(fr.t_or("editor.providerSettings.title", "AI settings"), "Paramètres IA");
     }
 }

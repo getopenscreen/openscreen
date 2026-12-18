@@ -26,6 +26,7 @@ pub(super) use tools::attach_audio;
 pub struct TimelineCallbacks {
     pub on_tool: ToolCallback,
     pub on_edit: Rc<dyn Fn(TimelineEdit)>,
+    pub on_edit_clip: Rc<dyn Fn(String)>,
     pub on_seek: Rc<dyn Fn(f64)>,
     pub on_scrub_state: Rc<dyn Fn(bool)>,
     pub on_select: Rc<dyn Fn(Option<TimelineSelection>)>,
@@ -58,6 +59,7 @@ impl V4TimelineWidget {
         tokens: Rc<RefCell<ThemeTokens>>,
         callbacks: TimelineCallbacks,
     ) -> Self {
+        let on_edit_clip = callbacks.on_edit_clip;
         let on_seek = callbacks.on_seek;
         let on_scrub_state = callbacks.on_scrub_state;
         let on_select = callbacks.on_select;
@@ -279,8 +281,9 @@ impl V4TimelineWidget {
             let area_ref = drawing_area.clone();
             let tc_ref = timecode_label.clone();
             let seek_cb = Rc::clone(&on_seek);
+            let edit_clip_cb = Rc::clone(&on_edit_clip);
             let selected = Rc::clone(&clip_selection);
-            click.connect_pressed(move |_gesture, _n, x, y| {
+            click.connect_pressed(move |_gesture, n_press, x, y| {
                 area_ref.grab_focus();
                 selected.replace(None);
                 let width = area_ref.width() as f64;
@@ -294,9 +297,14 @@ impl V4TimelineWidget {
                 );
                 fit_lanes(&mut model, f64::from(area_ref.height()));
                 if let Some(pill) = model.hit_test_pill(x, y) {
+                    let mut open_clip_modal: Option<String> = None;
                     let sel = match pill.lane {
                         TimelineTrackLane::Clip => {
                             selected.replace(Some(pill.id.clone()));
+                            let hit_pencil = x >= pill.x + 8.0 && x <= pill.x + 40.0;
+                            if n_press == 2 || hit_pencil {
+                                open_clip_modal = Some(pill.id.clone());
+                            }
                             TimelineSelection::Clip(pill.id.clone())
                         }
                         TimelineTrackLane::Zoom => TimelineSelection::Zoom(pill.id.clone()),
@@ -319,6 +327,9 @@ impl V4TimelineWidget {
                     };
                     drop(doc_b);
                     on_select(Some(sel));
+                    if let Some(cid) = open_clip_modal {
+                        edit_clip_cb(cid);
+                    }
                 } else {
                     let next_sec = model.sec_from_x(x, width);
                     drop(doc_b);
@@ -359,6 +370,7 @@ impl V4TimelineWidget {
         {
             let area = drawing_area.clone();
             let edit = Rc::clone(&callbacks.on_edit);
+            let edit_clip_ctx = Rc::clone(&on_edit_clip);
             let doc = Rc::clone(&doc);
             let rtl = Rc::clone(&rtl);
             context.connect_pressed(move |_, _, x, y| {
@@ -380,6 +392,20 @@ impl V4TimelineWidget {
                 menu.set_parent(&area);
                 menu.set_pointing_to(Some(&gtk4::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
                 let buttons = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+                {
+                    let edit_btn = gtk4::Button::with_label("Edit clip…");
+                    edit_btn.add_css_class("flat");
+                    let id = p.id.clone();
+                    let cb = Rc::clone(&edit_clip_ctx);
+                    let weak = menu.downgrade();
+                    edit_btn.connect_clicked(move |_| {
+                        if let Some(menu) = weak.upgrade() {
+                            menu.popdown();
+                        }
+                        cb(id.clone());
+                    });
+                    buttons.append(&edit_btn);
+                }
                 for (title, duplicate) in [("Duplicate   Ctrl+D", true), ("Delete   Del", false)] {
                     let b = gtk4::Button::with_label(title);
                     b.add_css_class("flat");

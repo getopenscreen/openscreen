@@ -10,7 +10,7 @@ pub use openscreen_core::export::{
     ExportProgress, ExportQuality,
 };
 
-use crate::ui_state::{is_recording_muted, ExportDialogState, UiExportQuality};
+use crate::ui_state::{is_recording_muted, ExportDialogState, UiExportQuality, UiGifSize};
 
 fn quality_tier(quality: UiExportQuality) -> &'static str {
     match quality {
@@ -30,17 +30,39 @@ pub fn dimensions_for(doc: &AxcutDocument, quality: UiExportQuality) -> (u32, u3
     openscreen_core::scene::compute_export_dimensions(doc, quality_tier(quality), Some(aspect))
 }
 
+pub fn gif_dimensions_for(doc: &AxcutDocument, size: UiGifSize) -> (u32, u32) {
+    let (src_w, src_h) = dimensions_for(doc, UiExportQuality::Source);
+    let max_h: u32 = match size {
+        UiGifSize::Small => 480,
+        UiGifSize::Medium => 720,
+        UiGifSize::Large => 1080,
+        UiGifSize::Original => return (src_w, src_h),
+    };
+    if src_h <= max_h || src_h == 0 {
+        return (src_w, src_h);
+    }
+    let scale = max_h as f64 / src_h as f64;
+    let w = (((src_w as f64 * scale).round() as u32).max(2) / 2) * 2;
+    let h = ((max_h.max(2)) / 2) * 2;
+    (w.max(2), h.max(2))
+}
+
 pub fn execute_native_export(doc:&AxcutDocument,settings:&ExportDialogState,cancel:std::sync::Arc<AtomicBool>,progress:impl FnMut(u64))->Result<bool>{
     use openscreen_app::native_export::{NativeExportRequest,export_project_native_cancellable,new_export_control};
     let config=settings.to_core_export_config(doc);
     if let Some(parent)=config.output_path.parent().filter(|p|!p.as_os_str().is_empty()){
         std::fs::create_dir_all(parent)?;
     }
+    let fps = if settings.format == ExportFormat::Gif {
+        settings.gif_fps.max(1)
+    } else {
+        settings.fps.max(1)
+    };
     let req=NativeExportRequest{
         doc,format:if settings.format==ExportFormat::Gif{"gif"}else{"mp4"},
-        width:config.width,height:config.height,fps:settings.fps.max(1),
+        width:config.width,height:config.height,fps,
         quality_tier:quality_tier(settings.quality),
-        gif_loop:true,
+        gif_loop:settings.gif_loop,
         mute_recording:config.mute_recording,
         out_path:&config.output_path,
     };
@@ -49,16 +71,25 @@ pub fn execute_native_export(doc:&AxcutDocument,settings:&ExportDialogState,canc
 
 impl ExportDialogState {
     pub fn to_core_export_config(&self, doc: &AxcutDocument) -> ExportConfig {
-        let (width, height) = dimensions_for(doc,self.quality);
+        let (width, height) = if self.format == ExportFormat::Gif {
+            gif_dimensions_for(doc, self.gif_size)
+        } else {
+            dimensions_for(doc, self.quality)
+        };
         let quality = match self.quality {
             UiExportQuality::P720 => ExportQuality::Balanced,
             UiExportQuality::P1080 => ExportQuality::High,
             UiExportQuality::Source => ExportQuality::Master,
         };
+        let fps = if self.format == ExportFormat::Gif {
+            self.gif_fps.max(1) as f64
+        } else {
+            self.fps.max(1) as f64
+        };
         ExportConfig {
             width,
             height,
-            fps: self.fps.max(1) as f64,
+            fps,
             format: self.format,
             quality,
             output_path: PathBuf::from(&self.output_path),
@@ -155,6 +186,9 @@ mod tests {
             format: ExportFormat::Gif,
             quality: UiExportQuality::P720,
             fps: 24,
+            gif_fps: 20,
+            gif_size: UiGifSize::Medium,
+            gif_loop: true,
             output_path: "demo.gif".into(),
             progress_pct: 0,
             exporting: false,

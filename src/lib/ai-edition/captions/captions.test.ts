@@ -504,12 +504,12 @@ describe("deriveCaptionCues", () => {
 });
 
 describe("captionCuesToTextRegions", () => {
-	it("emits plain text regions with no annotationSource marker", () => {
+	it("marks transcript cue regions as auto-captions", () => {
 		const regions = captionCuesToTextRegions(deriveCaptionCues(doc(), ON, {}), ON, LANDSCAPE);
 		expect(regions.length).toBeGreaterThan(0);
 		for (const region of regions) {
 			expect(region.type).toBe("text");
-			expect("annotationSource" in region).toBe(false);
+			expect(region.annotationSource).toBe("auto-caption");
 			expect(region.zIndex).toBeGreaterThan(1000);
 		}
 	});

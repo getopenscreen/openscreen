@@ -2407,7 +2407,7 @@ describe("buildSceneDescription.annotations", () => {
 // --- captions --------------------------------------------------------------
 
 describe("buildSceneDescription.captions", () => {
-	function docWithCaptions(enabled: boolean) {
+	function docWithCaptions(enabled: boolean, lastWord = "friend", fontFamily = "Inter") {
 		const doc = makeDoc({
 			assets: [makeAsset({ id: "a1", originalPath: "/tmp/a1.mp4", durationSec: 30 })],
 			clips: [
@@ -2434,20 +2434,20 @@ describe("buildSceneDescription.captions", () => {
 							kind: "speech" as const,
 							startSec: 1,
 							endSec: 3,
-							text: "hello there friend",
+							text: `hello there ${lastWord}`,
 							wordIds: ["w1", "w2", "w3"],
 						},
 					],
 					words: [
 						{ id: "w1", segmentId: "seg_1", startSec: 1, endSec: 1.6, text: "hello" },
 						{ id: "w2", segmentId: "seg_1", startSec: 1.6, endSec: 2.3, text: "there" },
-						{ id: "w3", segmentId: "seg_1", startSec: 2.3, endSec: 3, text: "friend" },
+						{ id: "w3", segmentId: "seg_1", startSec: 2.3, endSec: 3, text: lastWord },
 					],
 				},
 			],
 			legacyEditor: {
 				...((doc.legacyEditor as Record<string, unknown> | null) ?? {}),
-				captions: { enabled, fontSize: 48, minWordsPerLine: 2, maxWordsPerLine: 7 },
+				captions: { enabled, fontFamily, fontSize: 48, minWordsPerLine: 2, maxWordsPerLine: 7 },
 			},
 		} as AxcutDocument;
 	}
@@ -2463,6 +2463,18 @@ describe("buildSceneDescription.captions", () => {
 
 	it("sends nothing while the caption layer is hidden", () => {
 		expect(buildSceneDescription(docWithCaptions(false)).annotations).toHaveLength(0);
+	});
+
+	it.each([
+		"Inter",
+		"Lora",
+	])("uses the configured %s font for mixed-script transcript cues", (fontFamily) => {
+		const scene = buildSceneDescription(docWithCaptions(true, "مرحبا!", fontFamily));
+		expect(scene.annotations).toHaveLength(1);
+		expect(scene.annotations[0].text).toMatchObject({
+			content: "hello there مرحبا!",
+			fontFamily,
+		});
 	});
 
 	it("marks captions as frame-space so the compositor stops measuring the footage", () => {

@@ -336,8 +336,8 @@ export type CaptionTextRegion = AnnotationRegion & {
  * the exact same text path as annotations (wrapping, background plate,
  * alignment) instead of a second, subtly-different implementation.
  *
- * These regions are synthetic: they are never stored in the document and carry
- * no `annotationSource` marker, because they are not annotations.
+ * These synthetic regions are never stored in the document. The source marker
+ * lets the compositor preserve the caption style.
  */
 export function captionCuesToTextRegions(
 	cues: CaptionCue[],
@@ -355,6 +355,7 @@ export function captionCuesToTextRegions(
 		startMs: cue.startMs,
 		endMs: cue.endMs,
 		type: "text" as const,
+		annotationSource: "auto-caption",
 		content: cue.text,
 		position: { x: rect.x, y: rect.y },
 		size: { width: rect.width, height: rect.height },

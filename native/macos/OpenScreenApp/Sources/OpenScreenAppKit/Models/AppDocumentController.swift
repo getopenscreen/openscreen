@@ -863,6 +863,7 @@ public final class AppDocumentController: ObservableObject {
     }
 
     public func togglePlay() {
+        guard !narration.recording else { return }
         let spans = keptRawSpans
         let firstKept = spans.first?.start ?? 0
         let lastKept = spans.last?.end ?? totalDurationSec

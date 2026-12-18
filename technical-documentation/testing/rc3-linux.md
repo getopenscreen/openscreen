@@ -1378,3 +1378,40 @@ frozen `rc.1` (`79b926b6`) archive.
 - **Skipped (`Partial / Hold RC`):** interactive Wayland GNOME/KDE portal consent and live
   desktop tray rendering, AppImage/deb/Nix packaging + updater, physical webcam/mic capture, and
   paid cloud generation (`allowPaid=false`).
+
+## Integration package at e25d7b5b7 (P3 polish + real Vivobook hardware pass)
+
+[Linux workflow 50311356569](https://github.com/getopenscreen/openscreen/actions/runs/50311356569)
+built the packaged tarball from `e25d7b5b7af320a96bd79e5c2b63e332538f99af`.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| CI Linux tarball (`e25d7b5b7`) | `d16478a7a3a3eeef077542fb0e7e1ce51ccc1c43d9622890c963593ab0ff572d` |
+| `openscreen-linux` | `50dc0bc8a68067ea0cbaed6fc8462d1ae5dc8aaca2cf9c5d72f6273a2e50b174` |
+| `openscreen-cli` | `c97a1ed8b5bc9abed7e9141a47436a68ea6cffa8a226a1b6472bfcc99fa178af` |
+
+- **P3 visual re-verification (`vivobook`, X11 `1280×720`, zero `LD_LIBRARY_PATH`): 3/3 PASS:**
+  - `Color` tab renders a 4×4 swatch grid + compact hex input with `0 px` inspector width drift
+    (`x=876` pixel-identical to `Image`).
+  - Multi-clip `Edit clip` bottom row (`Reset` / `Cancel` / `Apply`, `y=633..676`) fits cleanly
+    inside the `1280×720` viewport.
+  - Empty `Webcam crop` placeholder in `Français` renders centered `"Sans webcam"`.
+- **Physical hardware pass (Vivobook Ubuntu 24.04.4: AMD Radeon 610M RADV Mendocino, integrated
+  V4L2 `/dev/video0`, PipeWire physical mic `alsa_input.pci-0000_03_00.6.HiFi__hw_Generic_1__source`;
+  isolated `/tmp`, all captured takes deleted immediately after probing):**
+  - V4L2 `/dev/video0`: exact `webcam.rs` `LiveCameraPreviewStream` pipeline (`hflip,scale=320:180`
+    RGBA) delivered `5,529,600 / 5,529,600 B` (24/24 frames), plus 3 s `1280×720` H.264 encode
+    decoded exit 0 and deleted immediately.
+  - `openscreen-pipewire-helper` X11 + real PipeWire mic + system monitor: selected hardware
+    `"video": "vaapi"` (`"rejected": []`), captured `1280×720@30 fps` (`3.97 s`) + `48 kHz` stereo
+    AAC (`3.93 s`), decoded exit 0, `ebur128` `I: -60.5 LUFS`, `Peak: -42.7 dBFS` (real physical
+    mic floor), deleted immediately.
+  - `openscreen-cli export` (720p30): `AMD Radeon 610M (RADV RAPHAEL_MENDOCINO)` Vulkan + dmabuf
+    + **`h264_vaapi` (hardware, dmabuf)**, `usedCpuFallback: false`, **`162.01 fps`** (`120 frames`
+    in `0.74 s`, `1,886,293 B`), decode exit 0, `I: -15.8 LUFS`, `Peak: -13.8 dBFS`.
+  - `openscreen-mcp transcribeFile` (`ggml-small-q8_0.bin`): Silero VAD rejected 440 Hz sine tone
+    (`"No speech detected"`, `0.80 s`) and transcribed `4.92 s` real speech WAV in **`3.48 s`
+    (`1.41× RT`)** with word-level timestamps.
+- **Skipped (`Partial / Hold RC`):** interactive Wayland GNOME/KDE portal consent on `tty2` and
+  live desktop tray rendering, AppImage/deb/Nix packaging + updater, and paid cloud generation
+  (`allowPaid=false`).

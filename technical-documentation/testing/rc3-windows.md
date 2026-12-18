@@ -1049,3 +1049,41 @@ packaged ZIP from `6c0d19abaad83efe5de23b84b9aa1a67aaeb944f`. It is separate fro
     scrolled).
 - **Skipped (`Partial / Hold RC`):** physical webcam/microphone/NVENC capture, NSIS installer
   and in-place updater checks, and paid cloud generation (`allowPaid=false`).
+
+## Integration package at e25d7b5b7 (P3 polish + real Windows hardware pass)
+
+Commit `e25d7b5b7af320a96bd79e5c2b63e332538f99af` closed the remaining P3 polish across all three
+platforms (`190/190` Windows lib tests + 0 clippy warnings), and [Windows workflow
+50311356541](https://github.com/getopenscreen/openscreen/actions/runs/50311356541) built the
+packaged ZIP.
+
+| File | SHA-256 |
+| --- | --- |
+| Windows ZIP (`e25d7b5b7`) | `6d94326eba0918799c247fce2a1f98e2d2bd6d06dfcb2290554128e12a0b9923` |
+| `openscreen-win.exe` | `c723c20899f265547f04f7b44234b51353ad2a9c1bc94bc25f05636545a52a52` |
+| `wgc-capture.exe` | `a2699ac357c0e0513d2ad10f0c7f6d79760d51388f5f6e8c82c7c5b3c78d38d7` |
+| `openscreen-cli.exe` | `4206235a824e89a38438f6dd95c1fb8434ff03f948eacddf2cba7c311a3d5222` |
+
+- **P3 visual re-verification (`windows-qa`, 1024 × 768 / 1024 × 720 work area):** Opening the
+  Chat sidebar at initial scroll (`002_02_chat_1024x768_p3.png`) renders the entire green
+  `"Set up a provider →"` CTA button 100% above the fold with zero clipping and zero overlap.
+- **Physical hardware pass (Windows 11 primary PC: NVIDIA GeForce RTX 4070 Ti, Logitech
+  StreamCam, Logitech PRO X Wireless; isolated `E:\` workdir, all captured takes deleted
+  immediately after probing):**
+  - `openscreen-win.exe --smoke-offscreen`: RTX 4070 Ti D3D11/D2D/DirectWrite
+    `usedWarpFallback: false`, `zeroCopyValid: true`, exit 0.
+  - `wgc-capture.exe` take #1 (RTX 4070 Ti + Logitech StreamCam 1080p30 + Logitech PRO X mic +
+    WASAPI loopback): `sameAdapter: true`, `dxgiZeroCopy: true`, `videoEncoderRuntime: "hardware"`,
+    `gpu_bridge_contended=0`, `readFailures=0`; `screen_hw.mp4` (`1920×1080@59.99 fps`, `2.46 s`,
+    H.264 High + 44.1 kHz AAC) and `cam_hw.mp4` (`1920×1080@29.98 fps`, `2.47 s`, H.264 High)
+    synced within `0.01 s` (<1 frame), both decoded exit 0 and deleted immediately.
+  - `wgc-capture.exe` take #2 (`Microphone (Logitech StreamCam)`, `48 kHz` stereo -> AAC):
+    `WGC_MIC_EXIT=0`, `ebur128` `I: -64.4 LUFS`, `Peak: -54.3 dBFS` (real physical mic acoustic
+    floor), deleted immediately.
+  - `openscreen-cli.exe export` (1080p60): `[pipeline] video encoder: h264_nvenc (D3D11 textures,
+    zero-copy)`, `usedCpuFallback: false`, **`232.66 fps`** (`240 frames` in `1.03 s`,
+    `5,672,576 B`), decode exit 0, `I: -15.8 LUFS`, `Peak: -13.8 dBFS`.
+  - `openscreen-mcp.exe transcribeFile` (`ggml-small-q8_0.bin`, `4.61 s` SAPI speech WAV):
+    **`1.17 s` wall (`3.94× RT`)** including cold model load, word-level timestamps verified.
+- **Skipped (`Partial / Hold RC`):** NSIS installer and in-place updater checks, interactive
+  desktop UI camera take, and paid cloud generation (`allowPaid=false`).

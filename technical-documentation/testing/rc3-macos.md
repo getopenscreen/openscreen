@@ -1368,3 +1368,34 @@ separate from the frozen `rc.1` (`79b926b6`) image.
 - **Skipped (`Partial / Hold RC`):** live ScreenCaptureKit screen & microphone capture (OS TCC
   denied; zero TCC bypasses attempted), physical webcam, Developer ID notarization + in-place
   updater, and paid cloud generation (`allowPaid=false`).
+
+## Integration package at e25d7b5b7 (P3 polish + M1 VideoToolbox & Metal Whisper pass)
+
+[macOS workflow 50311356586](https://github.com/getopenscreen/openscreen/actions/runs/50311356586)
+(rerun job `155199762134`) built the packaged DMG from
+`e25d7b5b7af320a96bd79e5c2b63e332538f99af`.
+
+| File | SHA-256 |
+| --- | --- |
+| CI DMG (`e25d7b5b7`) | `cc0ed74d9e225684e6e2365dc565afb397ffa5391b3846bd3d0d4fe7fb64724b` |
+| `OpenScreenApp` | `48ec8da6599c47437a547d0a6d529f097d1ee0a5723de9511673bccd58d57143` |
+| `openscreen-cli` | `93f1d7efd776cb0ff9aee4b0ce73c0834fcf6a9f45f44f5a94f2830f4524f7b6` |
+| `openscreen-mcp` | `117167cab26eacff8a9b770168517702ad5b562dc4de6d2eef6e173b71304d43` |
+
+- `codesign --verify --deep --strict` passed on `/tmp/os3-mac-ci-e25d/OpenScreen.app`
+  (`CFBundleShortVersionString = 3.0.0-rc.1`).
+- **P3 visual re-verification (Apple M1 `1920×1080`, real OS input): 2/2 PASS:**
+  - Empty-state disabled `Export` / `Exporter` button renders cleanly with muted light foreground
+    on neutral dark surface + border (`01_mac_empty_export_btn.png`, `03_mac_fr_empty_export_btn.png`).
+  - French `Réglages IA` displays all 4 tabs (`MCP | Chat IA | Transcription | Voix & Synchro
+    labiale`) completely unclipped with zero `…` ellipsis (`02_mac_fr_ai_settings_4tabs.png`).
+- **Apple M1 hardware acceleration pass:**
+  - `openscreen-cli export` (1080p60): `[pipeline] video encoder: h264_videotoolbox (zero-copy VT)`,
+    `usedCpuFallback: false`, **`74.73 fps`** (`240 frames` in `3.21 s`, `6,079,939 B`), decode
+    exit 0, `I: -15.8 LUFS`, `Peak: -13.8 dBFS`.
+  - `openscreen-mcp transcribeFile` (`ggml-small-q8_0.bin`, `5.16 s` speech WAV): `11.25 s` wall
+    (including cold model load + Silero VAD), accurate word-level timestamps verified.
+- **Skipped (`Partial / Hold RC`):** live ScreenCaptureKit screen & microphone capture (awaits
+  one-time human TCC grant on M1; zero TCC bypasses attempted), physical USB webcam (M1 host has
+  `OBS Virtual Camera` + `BlackHole 2ch`), Developer ID notarization + in-place updater, and paid
+  cloud generation (`allowPaid=false`).

@@ -100,7 +100,7 @@ jobs:
         run: cargo clippy --locked --manifest-path native/linux/openscreen-linux/Cargo.toml --all-targets -- -D warnings
 
       - name: Run unit & GTK4/Libadwaita Xvfb tests
-        run: xvfb-run -a dbus-run-session -- cargo test --locked --manifest-path native/linux/openscreen-linux/Cargo.toml -- --nocapture
+        run: xvfb-run -a dbus-run-session -- cargo test --locked --manifest-path native/linux/openscreen-linux/Cargo.toml -- --test-threads=1 --nocapture
 
       - name: Verify native speech recognition and webcam runtime
         env:

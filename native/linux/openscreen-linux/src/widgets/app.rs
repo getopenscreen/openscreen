@@ -2126,6 +2126,8 @@ mod tests {
         assert_eq!(hud.policy.borrow().camera_preview_dimensions(), (1, 1));
         assert!(!hud.window.is_visible());
 
+        assert_record_tab_auto_start_and_hud_handoff(&app);
+
         let _ = std::fs::remove_dir_all(&projects_root);
     }
 
@@ -2170,23 +2172,16 @@ mod tests {
         );
     }
 
-    #[test]
-    fn record_tab_start_propagates_auto_start_and_applies_to_hud_under_xvfb() {
-        if gtk4::init().is_err() || adw::init().is_err() {
-            return;
-        }
-        let app = adw::Application::builder()
-            .application_id("com.getopenscreen.OpenScreen.RecTabTest")
-            .flags(gtk4::gio::ApplicationFlags::NON_UNIQUE)
-            .build();
-        let _ = app.register(gtk4::gio::Cancellable::NONE);
+    // Called from `gtk4_libadwaita_widgets_construct_and_render_under_xvfb` so all GTK4/Libadwaita
+    // widget creation runs strictly on one OS thread (GTK4 is not thread-safe across cargo test workers).
+    fn assert_record_tab_auto_start_and_hud_handoff(app: &adw::Application) {
         let projects_root =
             std::env::temp_dir().join(format!("os_rec_tab_test_{}", next_unique_id("r")));
 
         let received: Rc<RefCell<Option<RecordOptions>>> = Rc::new(RefCell::new(None));
         let received_cb = Rc::clone(&received);
         let win = OpenScreenAppWindow::build_with_hud_launcher(
-            &app,
+            app,
             None,
             projects_root.clone(),
             Rc::new(move |opts| {
@@ -2226,7 +2221,7 @@ mod tests {
         assert!(!opts.append);
 
         let hud = HudWindowWidget::new(
-            &app,
+            app,
             &LocaleCatalog::load_default("en"),
             Rc::new(|| {}),
             Rc::new(|_| {}),

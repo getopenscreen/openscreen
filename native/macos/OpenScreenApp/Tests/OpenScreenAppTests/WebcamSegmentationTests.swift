@@ -182,14 +182,16 @@ final class WebcamSegmentationTests: XCTestCase {
         let cutoutParams = MetalSceneParamsBuilder.build(from: controller, onnxAvailable: true)
         XCTAssertEqual(cutoutParams.webcamBgMode, WebcamBackgroundEffectMode.cutout.rawValue)
 
-        // Verify legacyEditor round-trip preserves blur intensity & custom wallpaper for Rust export parity
+        // Verify legacyEditor round-trip into a fresh controller preserves blur intensity & custom wallpaper for Rust export parity
         controller.syncCompositionToLegacyEditor()
-        controller.composition = EditorCompositionSettings()
-        controller.hydrateCompositionFromLegacyEditor()
-        XCTAssertEqual(controller.composition.webcamBackgroundMode, "Transparent")
-        XCTAssertEqual(controller.composition.webcamBlurIntensity, 0.72, accuracy: 0.001)
+        let savedLegacy = controller.document.legacyEditor
+        let reloaded = AppDocumentController(projectsDirectory: tmpDir)
+        reloaded.document.legacyEditor = savedLegacy
+        reloaded.hydrateCompositionFromLegacyEditor()
+        XCTAssertEqual(reloaded.composition.webcamBackgroundMode, "Transparent")
+        XCTAssertEqual(reloaded.composition.webcamBlurIntensity, 0.72, accuracy: 0.001)
         XCTAssertEqual(
-            controller.composition.webcamWallpaper,
+            reloaded.composition.webcamWallpaper,
             "linear-gradient(135deg, #10b981 0%, #0f172a 100%)"
         )
     }

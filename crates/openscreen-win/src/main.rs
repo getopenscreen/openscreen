@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 //! Native Windows desktop application (`openscreen-win.exe`).
 //!
 //! Usage:
@@ -241,6 +243,14 @@ fn run_windows_app() -> anyhow::Result<()> {
     }
 
     if args.smoke_offscreen {
+        // Re-attach to an interactive parent console in release GUI builds so CLI diagnostics stay visible.
+        const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+        extern "system" {
+            fn AttachConsole(dw_process_id: u32) -> i32;
+        }
+        unsafe {
+            let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+        }
         let gpu = ZeroCopyGpuPipeline::new()?;
         let summary = gpu.run_offscreen_smoke(&state)?;
         let layout = compute_editor_layout(&state, 1280.0, 720.0);

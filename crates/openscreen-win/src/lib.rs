@@ -6239,4 +6239,371 @@ mod tests {
             .render_to_bgra_pixels(1440, 900, 96.0, &state)
             .expect("Direct2D render of AvatarScriptStudio modal failed");
     }
+
+    #[test]
+    fn wave3_p0_1_annotation_inspector_all_types_and_undo() {
+        use crate::ui_model::{
+            compute_editor_layout, create_demo_project_document, EditorPilotState,
+            InputFocusTarget, InspectorControlAction,
+        };
+        use openscreen_core::document::{
+            AnnotationType, ArrowDirection, BlurShape, BlurType, TextAnimationKind,
+        };
+        use openscreen_core::scene::{build_scene_description, SceneOutput};
+
+        let mut state =
+            EditorPilotState::new(create_demo_project_document(), ThemeMode::Dark, "en-US");
+        let ann_id = state.doc.annotations[0].id.clone();
+        state.selected_id = Some(ann_id.clone());
+        state.inspector_open = true;
+
+        // Text type controls
+        let lay_text = compute_editor_layout(&state, 1280.0, 800.0);
+        for required_id in [
+            "sel.ann.type.text",
+            "sel.ann.type.figure",
+            "sel.ann.type.blur",
+            "sel.ann.type.image",
+            "sel.ann.text",
+            "sel.ann.fontSize.24",
+            "sel.ann.fontSize.32",
+            "sel.ann.fontSize.48",
+            "sel.ann.fontSize.72",
+            "sel.ann.color.0",
+            "sel.ann.plate.none",
+            "sel.ann.plate.dark",
+            "sel.ann.plate.light",
+            "sel.ann.anim.none",
+            "sel.ann.anim.fade",
+            "sel.ann.anim.pop",
+            "sel.ann.anim.slide",
+            "sel.delete",
+        ] {
+            assert!(
+                lay_text.inspector_controls.iter().any(|c| c.id == required_id),
+                "Annotation Text inspector missing `{required_id}`"
+            );
+        }
+
+        // Editable text input updates doc + scene_dirty + supports Undo
+        state.focus_text_input(InputFocusTarget::AnnotationText, None, true);
+        state.scene_dirty = false;
+        state.text_insert_str("Hello Wave 3");
+        assert_eq!(state.doc.annotations[0].content, "Hello Wave 3");
+        assert_eq!(
+            state.doc.annotations[0].text_content.as_deref(),
+            Some("Hello Wave 3")
+        );
+        assert!(state.scene_dirty);
+        assert!(state.undo().is_some());
+        assert_ne!(state.doc.annotations[0].content, "Hello Wave 3");
+
+        // Font size, color, dark/light plate, animation
+        state.apply_panel_action(InspectorControlAction::SetAnnotationFontSize(48.0));
+        state.apply_panel_action(InspectorControlAction::SetAnnotationBgPlate("light"));
+        state.apply_panel_action(InspectorControlAction::SetAnnotationTextAnimation(
+            TextAnimationKind::Pop,
+        ));
+        assert_eq!(state.doc.annotations[0].style.font_size, 48.0);
+        assert_eq!(
+            state.doc.annotations[0].style.background_color,
+            "rgba(255, 255, 255, 0.85)"
+        );
+        assert_eq!(
+            state.doc.annotations[0].style.text_animation,
+            Some(TextAnimationKind::Pop)
+        );
+
+        // Arrow (Figure) type
+        state.apply_panel_action(InspectorControlAction::SetAnnotationType(
+            AnnotationType::Figure,
+        ));
+        let lay_arrow = compute_editor_layout(&state, 1280.0, 800.0);
+        for required_id in [
+            "sel.ann.dir.up",
+            "sel.ann.dir.down",
+            "sel.ann.dir.left",
+            "sel.ann.dir.right",
+            "sel.ann.dir.nw",
+            "sel.ann.dir.ne",
+            "sel.ann.dir.sw",
+            "sel.ann.dir.se",
+            "sel.ann.arrowColor.0",
+            "sel.ann.strokeWidth",
+        ] {
+            assert!(
+                lay_arrow.inspector_controls.iter().any(|c| c.id == required_id),
+                "Annotation Arrow inspector missing `{required_id}`"
+            );
+        }
+        state.scene_dirty = false;
+        state.apply_panel_action(InspectorControlAction::SetAnnotationArrowDirection(
+            ArrowDirection::UpRight,
+        ));
+        state.apply_panel_action(InspectorControlAction::SetAnnotationArrowColor("#ef4444"));
+        state.apply_panel_action(InspectorControlAction::SetAnnotationArrowStrokeWidth(10.0));
+        assert!(state.scene_dirty);
+        let fg = state.doc.annotations[0].figure_data.as_ref().unwrap();
+        assert_eq!(fg.arrow_direction, ArrowDirection::UpRight);
+        assert_eq!(fg.color, "#ef4444");
+        assert_eq!(fg.stroke_width, 10.0);
+
+        // Blur type
+        state.apply_panel_action(InspectorControlAction::SetAnnotationType(
+            AnnotationType::Blur,
+        ));
+        let lay_blur = compute_editor_layout(&state, 1280.0, 800.0);
+        for required_id in [
+            "sel.ann.blurType.smooth",
+            "sel.ann.blurType.mosaic",
+            "sel.ann.blurShape.rectangle",
+            "sel.ann.blurShape.oval",
+        ] {
+            assert!(
+                lay_blur.inspector_controls.iter().any(|c| c.id == required_id),
+                "Annotation Blur inspector missing `{required_id}`"
+            );
+        }
+        state.apply_panel_action(InspectorControlAction::SetAnnotationBlurType(BlurType::Blur));
+        state.apply_panel_action(InspectorControlAction::SetAnnotationBlurShape(
+            BlurShape::Oval,
+        ));
+        let bd = state.doc.annotations[0].blur_data.as_ref().unwrap();
+        assert_eq!(bd.kind, BlurType::Blur);
+        assert_eq!(bd.shape, BlurShape::Oval);
+
+        // Image type + Scene projection
+        state.apply_panel_action(InspectorControlAction::SetAnnotationType(
+            AnnotationType::Image,
+        ));
+        let lay_img = compute_editor_layout(&state, 1280.0, 800.0);
+        assert!(lay_img.inspector_controls.iter().any(|c| c.id == "sel.ann.imgPick"));
+        state.apply_panel_action(InspectorControlAction::SetAnnotationImagePath(
+            r"C:\tmp\badge.png".into(),
+        ));
+        assert_eq!(
+            state.doc.annotations[0].image_content.as_deref(),
+            Some(r"C:\tmp\badge.png")
+        );
+        let scene = build_scene_description(
+            &state.doc,
+            SceneOutput {
+                width: 1280,
+                height: 720,
+                fps: Some(30.0),
+            },
+        );
+        assert!(scene
+            .annotations
+            .iter()
+            .any(|a| a.kind == "image" && a.image_path.as_deref() == Some(r"C:\tmp\badge.png")));
+    }
+
+    #[test]
+    fn wave3_p1_4_zoom_fourth_preset_never_blank() {
+        use crate::ui_model::{
+            compute_editor_layout, create_demo_project_document, EditorPilotState,
+        };
+
+        let mut state =
+            EditorPilotState::new(create_demo_project_document(), ThemeMode::Dark, "en-US");
+        state.selected_id = Some(state.doc.zoom_ranges[0].id.clone());
+        state.doc.zoom_ranges[0].depth = 2;
+        state.doc.zoom_ranges[0].custom_scale = None;
+        state.inspector_open = true;
+
+        let lay = compute_editor_layout(&state, 1280.0, 800.0);
+        let fourth = lay
+            .inspector_controls
+            .iter()
+            .find(|c| c.id == "sel.zoom.5")
+            .expect("4th zoom preset button");
+        assert_eq!(fourth.label, "3.5×");
+        assert!(!fourth.label.is_empty());
+
+        state.doc.zoom_ranges[0].custom_scale = Some(2.75);
+        let lay_custom = compute_editor_layout(&state, 1280.0, 800.0);
+        let fourth_custom = lay_custom
+            .inspector_controls
+            .iter()
+            .find(|c| c.id == "sel.zoom.5")
+            .expect("4th zoom preset button with custom scale");
+        assert_eq!(fourth_custom.label, "2.8×");
+        assert!(fourth_custom.active);
+    }
+
+    #[test]
+    fn wave3_p1_2_chat_onboarding_never_overlaps_composer_at_1024x768() {
+        use crate::ui_model::{
+            compute_chat_onboarding_layout, compute_editor_layout, create_demo_project_document,
+            EditorPilotState,
+        };
+
+        let mut state =
+            EditorPilotState::new(create_demo_project_document(), ThemeMode::Dark, "en-US");
+        state.chat_open = true;
+        state.settings_api_key_status = "Not set".into();
+        state.chat_history.clear();
+
+        let lay = compute_editor_layout(&state, 1024.0, 768.0);
+        let ob = compute_chat_onboarding_layout(lay.chat_messages_rect, state.chat_scroll_y);
+        let composer_top = (lay.chat_messages_rect.y + lay.chat_messages_rect.height)
+            .min(lay.chat_input_rect.y - 4.0);
+        assert!(
+            ob.btn_rect.y + ob.btn_rect.height <= composer_top + 0.5,
+            "Onboarding CTA ({}..{}) must sit above composer top ({composer_top})",
+            ob.btn_rect.y,
+            ob.btn_rect.y + ob.btn_rect.height
+        );
+        assert!(
+            ob.btn_rect.y + ob.btn_rect.height <= lay.chat_input_rect.y,
+            "Onboarding CTA must never collide with chat_input_rect"
+        );
+        assert!(
+            ob.title_rect.y >= lay.chat_messages_rect.y - 0.5,
+            "Onboarding title must stay inside chat feed rect"
+        );
+    }
+
+    #[test]
+    fn wave3_p1_5_hud_vertical_to_horizontal_clamps_inside_work_area() {
+        use crate::ui_model::{HudPilotState, RectF};
+
+        let work = RectF {
+            x: 0.0,
+            y: 0.0,
+            width: 1024.0,
+            height: 728.0,
+        };
+        let mut hud = HudPilotState::bottom_centered_in_work_area(
+            work.x, work.y, work.width, work.height, false,
+        );
+        hud.vertical_layout = true;
+        hud.recompute_layout();
+        // Drag vertical bar near the right edge of 1024×768
+        hud.translate_by(320.0, 0.0);
+        // Toggle back to horizontal
+        hud.vertical_layout = false;
+        hud.recompute_layout();
+        assert!(
+            hud.bar_rect.x + hud.bar_rect.width > work.width,
+            "precondition: unclamped horizontal bar overflows right edge"
+        );
+        let (dx, _dy) = hud.clamp_bar_to_work_area(work, 8.0);
+        assert!(dx < 0.0, "clamp must shift bar left");
+        assert!(hud.bar_rect.x >= 8.0);
+        assert!(hud.bar_rect.x + hud.bar_rect.width <= work.width - 8.0);
+        assert!(hud.hide_btn.x + hud.hide_btn.width <= work.width - 8.0);
+        assert!(hud.close_btn.x + hud.close_btn.width <= work.width - 8.0);
+    }
+
+    #[test]
+    fn wave3_p2_9_p2_10_p2_11_wordmark_casing_empty_export_frame_theme_and_projects_dir() {
+        use crate::ui_model::{
+            compute_editor_layout, create_demo_project_document, hit_test_editor_ui, AppMenuAction,
+            EditorPilotState, FrameStyleKind, FrameThemeKind, InspectorControlAction,
+        };
+        use openscreen_core::document::create_empty_document;
+        use openscreen_core::scene::{build_scene_description, SceneFrameTheme, SceneOutput};
+        use openscreen_core::store::next_unique_id;
+
+        // P2-10: Empty New Project disables Export button hit-testing
+        let empty_doc = create_empty_document("empty", "Untitled Project", "2026-12-18T00:00:00Z");
+        let mut empty_state = EditorPilotState::new(empty_doc, ThemeMode::Dark, "en-US");
+        let empty_lay = compute_editor_layout(&empty_state, 1024.0, 768.0);
+        assert_eq!(
+            hit_test_editor_ui(
+                &empty_state,
+                &empty_lay,
+                empty_lay.export_btn.x + empty_lay.export_btn.width * 0.5,
+                empty_lay.export_btn.y + empty_lay.export_btn.height * 0.5,
+            ),
+            None,
+            "Export button must ignore clicks when project has zero clips"
+        );
+
+        // P2-9: Wordmark Save project as… casing normalized
+        empty_state.app_menu_open = true;
+        let menu_lay = compute_editor_layout(&empty_state, 1024.0, 768.0);
+        let save_as_lbl = menu_lay
+            .app_menu_items
+            .iter()
+            .find(|(a, _, _, _)| *a == AppMenuAction::SaveProjectAs)
+            .map(|(_, l, _, _)| l.as_str())
+            .expect("SaveProjectAs menu item");
+        assert_eq!(save_as_lbl, "Save project as…");
+
+        // P2-11a: Selecting Window frame with default Dark theme persists frameTheme=dark into Scene
+        let mut state =
+            EditorPilotState::new(create_demo_project_document(), ThemeMode::Dark, "en-US");
+        assert_eq!(state.frame_theme, FrameThemeKind::Dark);
+        state.apply_panel_action(InspectorControlAction::SetFrameStyle(FrameStyleKind::Window));
+        let scene = build_scene_description(
+            &state.doc,
+            SceneOutput {
+                width: 1280,
+                height: 720,
+                fps: Some(30.0),
+            },
+        );
+        assert_eq!(scene.effects.frame_theme, SceneFrameTheme::Dark);
+
+        // P2-11b: `--projects-dir` override controls `effective_projects_dir` & Open Project scan
+        let tmp_dir = std::env::temp_dir().join(format!("os3_w3_projdir_{}", next_unique_id("p")));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let proj_file = tmp_dir.join("CustomAudit.openscreen");
+        std::fs::write(&proj_file, serde_json::to_vec(&state.doc).unwrap()).unwrap();
+        state.projects_dir_override = Some(tmp_dir.clone());
+        assert_eq!(state.effective_projects_dir(), tmp_dir);
+        let entries = crate::recordings_store::scan_open_projects(
+            &state.effective_projects_dir(),
+            &[],
+            None,
+            None,
+        );
+        assert!(
+            entries.iter().any(|e| e.path == proj_file),
+            "Open project scan must find projects in overridden --projects-dir"
+        );
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wave3_p1_3_p2_8_p2_12_hud_version_v_char_suppressor_and_tray_icon() {
+        // P1-3: HUD Device Settings footer uses live APP_VERSION, never stale 2.5.0
+        let footer = crate::hud_gpu::hud_device_settings_footer();
+        assert!(
+            footer.contains(crate::settings_store::APP_VERSION),
+            "HUD footer `{footer}` must contain APP_VERSION"
+        );
+        assert!(
+            !footer.contains("2.5.0"),
+            "HUD footer `{footer}` must not contain stale 2.5.0"
+        );
+
+        // P2-8: CharSuppressor drops the single synthesized WM_CHAR after V shortcut
+        let mut sup = crate::win_shell::CharSuppressor::default();
+        assert!(!sup.take_wm_char());
+        sup.on_keydown();
+        sup.suppress_next();
+        assert!(sup.take_wm_char(), "must suppress matching WM_CHAR for 'v'");
+        assert!(!sup.take_wm_char(), "must not suppress subsequent typing");
+        sup.suppress_next();
+        sup.on_keydown();
+        assert!(
+            !sup.take_wm_char(),
+            "next keydown clears pending suppression if no WM_CHAR arrived"
+        );
+
+        // P2-12: Native Windows tray HICON creation succeeds for both idle and recording states
+        let idle = crate::win_shell::create_tray_icon(false);
+        let rec = crate::win_shell::create_tray_icon(true);
+        assert!(!idle.0.is_null(), "idle tray HICON must be valid");
+        assert!(!rec.0.is_null(), "recording tray HICON must be valid");
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::DestroyIcon(idle);
+            let _ = windows::Win32::UI::WindowsAndMessaging::DestroyIcon(rec);
+        }
+    }
 }

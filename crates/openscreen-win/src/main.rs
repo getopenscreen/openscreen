@@ -233,6 +233,7 @@ fn run_windows_app() -> anyhow::Result<()> {
 
     let mut state = EditorPilotState::with_bundle(doc.clone(), args.theme, bundle);
     state.project_path = resolved_project_path;
+    state.projects_dir_override = args.projects_dir.clone();
     state.default_export_out = args.export_out.clone();
     if args.transcript {
         state.mode = openscreen_win::ui_model::EditorWorkspaceMode::Edit;

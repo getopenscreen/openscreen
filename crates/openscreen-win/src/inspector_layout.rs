@@ -1,6 +1,9 @@
 //! Inspector facet & Rec-mode control builders extracted from ui_model.rs.
 
-use openscreen_core::document::{Rotation3DPreset, ZoomFocusMode};
+use openscreen_core::document::{
+    AnnotationType, ArrowDirection, BlurShape, BlurType, Rotation3DPreset, TextAnimationKind,
+    ZoomFocusMode,
+};
 
 use crate::ui_model::*;
 
@@ -680,6 +683,7 @@ pub(crate) fn build_inspector_controls(
         let is_speed = sel_id.starts_with("speed_");
         let is_clip = state.doc.timeline.clips.iter().any(|c| c.id == sel_id);
         let sel_audio = state.doc.audio_tracks.iter().find(|a| a.id == sel_id);
+        let sel_annotation = state.doc.annotations.iter().find(|a| a.id == sel_id);
         y = if sel_audio.is_some() {
             body_rect.y + 10.0
         } else {
@@ -854,16 +858,19 @@ pub(crate) fn build_inspector_controls(
                     action: InspectorControlAction::SetZoomDepth(*depth),
                 });
             }
-            let custom_lbl = if let Some(cs) = cur_custom_scale {
-                format!("{cs:.1}×")
-            } else if cur_depth == 1 {
-                let s1 = openscreen_core::scene::zoom_scale_for_depth(1);
-                format!("{s1:.1}×")
+            let fourth_depth = if cur_depth == 1 || cur_depth == 6 {
+                cur_depth
             } else {
-                String::new()
+                5_u8
+            };
+            let fourth_lbl = if let Some(cs) = cur_custom_scale {
+                format!("{cs:.1}×")
+            } else {
+                let s = openscreen_core::scene::zoom_scale_for_depth(fourth_depth);
+                format!("{s:.1}×")
             };
             controls.push(PanelControl {
-                id: "sel.zoom.1".into(),
+                id: "sel.zoom.5".into(),
                 rect: RectF {
                     x: ix + 3.0 * (bw + 6.0),
                     y,
@@ -871,13 +878,16 @@ pub(crate) fn build_inspector_controls(
                     height: 32.0,
                 },
                 kind: PanelControlKind::PillButton,
-                label: custom_lbl,
+                label: fourth_lbl,
                 value_label: String::new(),
-                active: cur_custom_scale.is_some() || cur_depth == 1,
+                active: cur_custom_scale.is_some()
+                    || cur_depth == 5
+                    || cur_depth == 1
+                    || cur_depth == 6,
                 slider_frac: 0.0,
                 swatch_colors: None,
                 visual: ControlVisual::Default,
-                action: InspectorControlAction::SetZoomDepth(1),
+                action: InspectorControlAction::SetZoomDepth(5),
             });
             y += 52.0;
 
@@ -1086,6 +1096,568 @@ pub(crate) fn build_inspector_controls(
                 action: InspectorControlAction::FocusSettingsField(target),
             });
             y += 40.0;
+        } else if let Some(ann) = sel_annotation {
+            // Full Annotation Inspector (`P0-1`): Text, Arrow, Blur, Image controls.
+            controls.push(PanelControl {
+                id: "sel.ann.typeHdr".into(),
+                rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                kind: PanelControlKind::SectionHeader,
+                label: state.tr("settings.annotation.type", "Type").to_string(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::None,
+            });
+            y += 22.0;
+
+            let type_w = (iw - 12.0) / 4.0;
+            let types = [
+                (
+                    "text",
+                    state.tr("settings.annotation.typeText", "Text"),
+                    AnnotationType::Text,
+                ),
+                (
+                    "figure",
+                    state.tr("settings.annotation.typeArrow", "Arrow"),
+                    AnnotationType::Figure,
+                ),
+                (
+                    "blur",
+                    state.tr("settings.annotation.typeBlur", "Blur"),
+                    AnnotationType::Blur,
+                ),
+                (
+                    "image",
+                    state.tr("settings.annotation.typeImage", "Image"),
+                    AnnotationType::Image,
+                ),
+            ];
+            for (idx, (key, lbl, kind)) in types.into_iter().enumerate() {
+                controls.push(PanelControl {
+                    id: format!("sel.ann.type.{key}"),
+                    rect: RectF {
+                        x: ix + (idx as f32) * (type_w + 4.0),
+                        y,
+                        width: type_w,
+                        height: 30.0,
+                    },
+                    kind: PanelControlKind::SegmentedTab,
+                    label: lbl.to_string(),
+                    value_label: String::new(),
+                    active: ann.kind == kind,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::SetAnnotationType(kind),
+                });
+            }
+            y += 42.0;
+
+            match ann.kind {
+                AnnotationType::Text => {
+                    controls.push(PanelControl {
+                        id: "sel.ann.textHdr".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                        kind: PanelControlKind::SectionHeader,
+                        label: state
+                            .tr("settings.annotation.textContent", "Text")
+                            .to_string(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::None,
+                    });
+                    y += 22.0;
+
+                    let target = InputFocusTarget::AnnotationText;
+                    controls.push(PanelControl {
+                        id: "sel.ann.text".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 54.0 },
+                        kind: PanelControlKind::TextInput,
+                        label: state
+                            .tr("settings.annotation.textPlaceholder", "Enter annotation text…")
+                            .to_string(),
+                        value_label: state.text_buffer_for(target).unwrap_or_default(),
+                        active: state.focused_input == Some(target),
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::FocusSettingsField(target),
+                    });
+                    y += 66.0;
+
+                    let cur_sz = ann.style.font_size.round() as i32;
+                    controls.push(PanelControl {
+                        id: "sel.ann.sizeHdr".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                        kind: PanelControlKind::SectionHeader,
+                        label: state
+                            .tr("settings.annotation.fontSize", "Font size")
+                            .to_string(),
+                        value_label: format!("{cur_sz}px"),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::InlineSectionHeader,
+                        action: InspectorControlAction::None,
+                    });
+                    y += 22.0;
+                    let sz_w = (iw - 12.0) / 4.0;
+                    for (idx, sz) in [24_u32, 32, 48, 72].into_iter().enumerate() {
+                        controls.push(PanelControl {
+                            id: format!("sel.ann.fontSize.{sz}"),
+                            rect: RectF {
+                                x: ix + (idx as f32) * (sz_w + 4.0),
+                                y,
+                                width: sz_w,
+                                height: 30.0,
+                            },
+                            kind: PanelControlKind::PillButton,
+                            label: format!("{sz}"),
+                            value_label: String::new(),
+                            active: (ann.style.font_size - f64::from(sz)).abs() < 0.6,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::SetAnnotationFontSize(sz as f32),
+                        });
+                    }
+                    y += 42.0;
+
+                    controls.push(PanelControl {
+                        id: "sel.ann.colorHdr".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                        kind: PanelControlKind::SectionHeader,
+                        label: state.tr("settings.annotation.color", "Text color").to_string(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::None,
+                    });
+                    y += 22.0;
+                    const TEXT_COLORS: &[(&str, u32)] = &[
+                        ("#ffffff", 0xffffff),
+                        ("#0f172a", 0x0f172a),
+                        ("#34b27b", 0x34b27b),
+                        ("#f59e0b", 0xf59e0b),
+                        ("#ef4444", 0xef4444),
+                        ("#38bdf8", 0x38bdf8),
+                    ];
+                    let sw = (iw - 25.0) / 6.0;
+                    for (ci, &(chex, hex_u32)) in TEXT_COLORS.iter().enumerate() {
+                        controls.push(PanelControl {
+                            id: format!("sel.ann.color.{ci}"),
+                            rect: RectF {
+                                x: ix + (ci as f32) * (sw + 5.0),
+                                y,
+                                width: sw,
+                                height: 24.0,
+                            },
+                            kind: PanelControlKind::Swatch,
+                            label: String::new(),
+                            value_label: chex.into(),
+                            active: ann.style.color.eq_ignore_ascii_case(chex),
+                            slider_frac: 0.0,
+                            swatch_colors: Some([hex_u32, hex_u32]),
+                            visual: ControlVisual::SolidSwatch(hex_u32),
+                            action: InspectorControlAction::SetAnnotationTextColor(chex),
+                        });
+                    }
+                    y += 36.0;
+
+                    controls.push(PanelControl {
+                        id: "sel.ann.plateHdr".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                        kind: PanelControlKind::SectionHeader,
+                        label: state
+                            .tr("settings.annotation.background", "Background")
+                            .to_string(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::None,
+                    });
+                    y += 22.0;
+                    let cur_plate = crate::ui_model::annotation_text_plate_of(&ann.style);
+                    let pw = (iw - 8.0) / 3.0;
+                    for (idx, (key, lbl)) in [
+                        ("none", state.tr("settings.textPlate.none", "None")),
+                        ("dark", state.tr("settings.textPlate.dark", "Dark")),
+                        ("light", state.tr("settings.textPlate.light", "Light")),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        controls.push(PanelControl {
+                            id: format!("sel.ann.plate.{key}"),
+                            rect: RectF {
+                                x: ix + (idx as f32) * (pw + 4.0),
+                                y,
+                                width: pw,
+                                height: 30.0,
+                            },
+                            kind: PanelControlKind::SegmentedTab,
+                            label: lbl.to_string(),
+                            value_label: String::new(),
+                            active: cur_plate == key,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::SetAnnotationBgPlate(key),
+                        });
+                    }
+                    y += 42.0;
+
+                    controls.push(PanelControl {
+                        id: "sel.ann.animHdr".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                        kind: PanelControlKind::SectionHeader,
+                        label: state
+                            .tr("settings.textAnimation.title", "Animation")
+                            .to_string(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::None,
+                    });
+                    y += 22.0;
+                    let cur_anim = ann.style.text_animation.unwrap_or(TextAnimationKind::None);
+                    let aw = (iw - 12.0) / 4.0;
+                    for (idx, (key, lbl, anim)) in [
+                        (
+                            "none",
+                            state.tr("settings.textAnimation.none", "None"),
+                            TextAnimationKind::None,
+                        ),
+                        (
+                            "fade",
+                            state.tr("settings.textAnimation.fade", "Fade"),
+                            TextAnimationKind::Fade,
+                        ),
+                        (
+                            "pop",
+                            state.tr("settings.textAnimation.pop", "Pop"),
+                            TextAnimationKind::Pop,
+                        ),
+                        (
+                            "slide",
+                            state.tr("settings.textAnimation.slideLeft", "Slide"),
+                            TextAnimationKind::SlideLeft,
+                        ),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        controls.push(PanelControl {
+                            id: format!("sel.ann.anim.{key}"),
+                            rect: RectF {
+                                x: ix + (idx as f32) * (aw + 4.0),
+                                y,
+                                width: aw,
+                                height: 30.0,
+                            },
+                            kind: PanelControlKind::PillButton,
+                            label: lbl.to_string(),
+                            value_label: String::new(),
+                            active: cur_anim == anim,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::SetAnnotationTextAnimation(anim),
+                        });
+                    }
+                    y += 42.0;
+                }
+                AnnotationType::Figure => {
+                    let cur_dir = ann
+                        .figure_data
+                        .as_ref()
+                        .map_or(ArrowDirection::Right, |f| f.arrow_direction);
+                    let cur_color = ann
+                        .figure_data
+                        .as_ref()
+                        .map_or("#34b27b", |f| f.color.as_str());
+                    let cur_stroke = ann
+                        .figure_data
+                        .as_ref()
+                        .map_or(4.0_f32, |f| (f.stroke_width as f32).clamp(1.0, 20.0));
+
+                    controls.push(PanelControl {
+                        id: "sel.ann.arrowDirHdr".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                        kind: PanelControlKind::SectionHeader,
+                        label: state
+                            .tr("settings.annotation.arrowDirection", "Direction")
+                            .to_string(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::None,
+                    });
+                    y += 22.0;
+                    const DIRS: &[(&str, &str, ArrowDirection)] = &[
+                        ("up", "↑", ArrowDirection::Up),
+                        ("down", "↓", ArrowDirection::Down),
+                        ("left", "←", ArrowDirection::Left),
+                        ("right", "→", ArrowDirection::Right),
+                        ("nw", "↖", ArrowDirection::UpLeft),
+                        ("ne", "↗", ArrowDirection::UpRight),
+                        ("sw", "↙", ArrowDirection::DownLeft),
+                        ("se", "↘", ArrowDirection::DownRight),
+                    ];
+                    let dw = (iw - 12.0) / 4.0;
+                    for (idx, &(key, glyph, dir)) in DIRS.iter().enumerate() {
+                        let col = idx % 4;
+                        let row = idx / 4;
+                        controls.push(PanelControl {
+                            id: format!("sel.ann.dir.{key}"),
+                            rect: RectF {
+                                x: ix + (col as f32) * (dw + 4.0),
+                                y: y + (row as f32) * 34.0,
+                                width: dw,
+                                height: 30.0,
+                            },
+                            kind: PanelControlKind::PillButton,
+                            label: glyph.into(),
+                            value_label: String::new(),
+                            active: cur_dir == dir,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::SetAnnotationArrowDirection(dir),
+                        });
+                    }
+                    y += 78.0;
+
+                    controls.push(PanelControl {
+                        id: "sel.ann.arrowColorHdr".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                        kind: PanelControlKind::SectionHeader,
+                        label: state
+                            .tr("settings.annotation.arrowColor", "Arrow color")
+                            .to_string(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::None,
+                    });
+                    y += 22.0;
+                    const ARROW_COLORS: &[(&str, u32)] = &[
+                        ("#34b27b", 0x34b27b),
+                        ("#ffffff", 0xffffff),
+                        ("#ef4444", 0xef4444),
+                        ("#f59e0b", 0xf59e0b),
+                        ("#38bdf8", 0x38bdf8),
+                        ("#a855f7", 0xa855f7),
+                    ];
+                    let sw = (iw - 25.0) / 6.0;
+                    for (ci, &(chex, hex_u32)) in ARROW_COLORS.iter().enumerate() {
+                        controls.push(PanelControl {
+                            id: format!("sel.ann.arrowColor.{ci}"),
+                            rect: RectF {
+                                x: ix + (ci as f32) * (sw + 5.0),
+                                y,
+                                width: sw,
+                                height: 24.0,
+                            },
+                            kind: PanelControlKind::Swatch,
+                            label: String::new(),
+                            value_label: chex.into(),
+                            active: cur_color.eq_ignore_ascii_case(chex),
+                            slider_frac: 0.0,
+                            swatch_colors: Some([hex_u32, hex_u32]),
+                            visual: ControlVisual::SolidSwatch(hex_u32),
+                            action: InspectorControlAction::SetAnnotationArrowColor(chex),
+                        });
+                    }
+                    y += 36.0;
+
+                    controls.push(PanelControl {
+                        id: "sel.ann.strokeWidth".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 38.0 },
+                        kind: PanelControlKind::Slider,
+                        label: state
+                            .tr("settings.annotation.thickness", "Thickness")
+                            .to_string(),
+                        value_label: format!("{:.0}px", cur_stroke),
+                        active: false,
+                        slider_frac: ((cur_stroke - 1.0) / 19.0).clamp(0.0, 1.0),
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::SetAnnotationArrowStrokeWidth(cur_stroke),
+                    });
+                    y += 48.0;
+                }
+                AnnotationType::Blur => {
+                    let cur_blur_type = ann.blur_data.as_ref().map_or(BlurType::Mosaic, |b| b.kind);
+                    let cur_blur_shape = ann
+                        .blur_data
+                        .as_ref()
+                        .map_or(BlurShape::Rectangle, |b| b.shape);
+                    let hw = (iw - 6.0) * 0.5;
+
+                    controls.push(PanelControl {
+                        id: "sel.ann.blurTypeHdr".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                        kind: PanelControlKind::SectionHeader,
+                        label: state
+                            .tr("settings.annotation.blurType", "Blur type")
+                            .to_string(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::None,
+                    });
+                    y += 22.0;
+                    for (idx, (key, lbl, bt)) in [
+                        (
+                            "smooth",
+                            state.tr("settings.annotation.blurTypeBlur", "Smooth"),
+                            BlurType::Blur,
+                        ),
+                        (
+                            "mosaic",
+                            state.tr("settings.annotation.blurTypeMosaic", "Mosaic"),
+                            BlurType::Mosaic,
+                        ),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        controls.push(PanelControl {
+                            id: format!("sel.ann.blurType.{key}"),
+                            rect: RectF {
+                                x: ix + (idx as f32) * (hw + 6.0),
+                                y,
+                                width: hw,
+                                height: 32.0,
+                            },
+                            kind: PanelControlKind::SegmentedTab,
+                            label: lbl.to_string(),
+                            value_label: String::new(),
+                            active: cur_blur_type == bt,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::SetAnnotationBlurType(bt),
+                        });
+                    }
+                    y += 44.0;
+
+                    controls.push(PanelControl {
+                        id: "sel.ann.blurShapeHdr".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                        kind: PanelControlKind::SectionHeader,
+                        label: state
+                            .tr("settings.annotation.blurShape", "Shape")
+                            .to_string(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::None,
+                    });
+                    y += 22.0;
+                    for (idx, (key, lbl, bs)) in [
+                        (
+                            "rectangle",
+                            state.tr("settings.annotation.blurShapeRectangle", "Rectangle"),
+                            BlurShape::Rectangle,
+                        ),
+                        (
+                            "oval",
+                            state.tr("settings.annotation.blurShapeOval", "Oval"),
+                            BlurShape::Oval,
+                        ),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        controls.push(PanelControl {
+                            id: format!("sel.ann.blurShape.{key}"),
+                            rect: RectF {
+                                x: ix + (idx as f32) * (hw + 6.0),
+                                y,
+                                width: hw,
+                                height: 32.0,
+                            },
+                            kind: PanelControlKind::SegmentedTab,
+                            label: lbl.to_string(),
+                            value_label: String::new(),
+                            active: cur_blur_shape == bs,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::SetAnnotationBlurShape(bs),
+                        });
+                    }
+                    y += 44.0;
+                }
+                AnnotationType::Image => {
+                    let img_src = ann
+                        .image_content
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| (!ann.content.is_empty()).then_some(ann.content.as_str()));
+                    let file_label = match img_src {
+                        Some(p) if p.starts_with("data:") => "Embedded image".to_string(),
+                        Some(p) => std::path::Path::new(p)
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or(p)
+                            .to_string(),
+                        None => state
+                            .tr("settings.annotation.noImageSelected", "No image selected")
+                            .to_string(),
+                    };
+                    controls.push(PanelControl {
+                        id: "sel.ann.imgHdr".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                        kind: PanelControlKind::SectionHeader,
+                        label: state.tr("settings.annotation.typeImage", "Image").to_string(),
+                        value_label: file_label,
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::InlineSectionHeader,
+                        action: InspectorControlAction::None,
+                    });
+                    y += 26.0;
+                    controls.push(PanelControl {
+                        id: "sel.ann.imgPick".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 34.0 },
+                        kind: PanelControlKind::ActionButton,
+                        label: state
+                            .tr("settings.annotation.uploadImage", "Choose image…")
+                            .to_string(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::PickAnnotationImage,
+                    });
+                    y += 44.0;
+                }
+            }
         }
 
         let del_lbl = state.tr("common.actions.delete", "Delete");

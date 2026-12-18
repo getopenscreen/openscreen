@@ -28,6 +28,10 @@ use crate::ui_model::{
 };
 use crate::win_gpu::{d2d_rect, FontFamilyKind, TextAlignKind, ZeroCopyGpuPipeline};
 
+pub(crate) fn hud_device_settings_footer() -> String {
+    format!("OpenScreen Native · v{}", crate::settings_store::APP_VERSION)
+}
+
 fn format_mm_ss(sec: f64) -> String {
     let total = sec.max(0.0).floor() as u64;
     let m = total / 60;
@@ -900,9 +904,10 @@ impl ZeroCopyGpuPipeline {
                     }
                 }
                 self.d2d_context.PopAxisAlignedClip();
-                // About footer (`OpenScreen Native v2.5.0`) leaving right slot for Countdown chip
+                // About footer leaving right slot for Countdown chip (`P1-3`)
+                let footer_lbl = hud_device_settings_footer();
                 self.draw_text(
-                    "OpenScreen Native · v2.5.0",
+                    &footer_lbl,
                     RectF {
                         x: pr.x + 14.0,
                         y: pr.y + pr.height - 26.0,

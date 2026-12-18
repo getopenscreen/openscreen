@@ -25,9 +25,10 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, CreateBitmap, CreateDIBSection, CreateFontW, CreateSolidBrush, DeleteObject,
-    ScreenToClient, SetBkColor, SetTextColor, BITMAPINFO, BITMAPV5HEADER, BI_BITFIELDS,
-    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS,
-    FF_DONTCARE, FW_NORMAL, HBRUSH, HDC, OUT_DEFAULT_PRECIS,
+    GetMonitorInfoW, MonitorFromWindow, ScreenToClient, SetBkColor, SetTextColor, BITMAPINFO,
+    BITMAPV5HEADER, BI_BITFIELDS, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
+    DEFAULT_PITCH, DIB_RGB_COLORS, FF_DONTCARE, FW_NORMAL, HBRUSH, HDC, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST, OUT_DEFAULT_PRECIS,
 };
 use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -71,11 +72,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED,
     SW_SHOWNORMAL, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
     WINDOWPLACEMENT, WINDOW_STYLE, WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE,
-    WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_DROPFILES, WM_EXITSIZEMOVE,
-    WM_GETOBJECT, WM_HOTKEY, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION,
-    WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
-    WM_MOVE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_PAINT,
-    WM_QUIT, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFONT, WM_SETICON, WM_SIZE, WM_VSCROLL, WNDCLASSEXW,
+    WM_CONTEXTMENU, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_DROPFILES,
+    WM_EXITSIZEMOVE, WM_GETOBJECT, WM_HOTKEY, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
+    WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOVE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE,
+    WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NULL, WM_PAINT, WM_QUIT, WM_RBUTTONUP, WM_SETCURSOR,
+    WM_SETFONT, WM_SETICON, WM_SIZE, WM_VSCROLL, WNDCLASSEXW,
     WS_CAPTION, WS_CHILD,
     WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_EX_TRANSPARENT, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
@@ -426,15 +428,87 @@ fn apply_window_app_icons(hwnd: HWND, big: HICON, small: HICON) {
 }
 
 /// Create the official v2.5.0 system tray `HICON` (`public/openscreen.png` idle,
-/// `public/rec-button.png` while recording) at DPI-exact `SM_CXSMICON` size (`#248`).
-fn create_tray_icon(recording: bool) -> HICON {
+/// `public/rec-button.png` while recording) at DPI-exact `SM_CXSMICON` size (`#248`),
+/// falling back to the embedded resource ID `1` `.ico` (`build.rs`) if PNG decoding fails.
+pub(crate) fn create_tray_icon(recording: bool) -> HICON {
     let size = unsafe { GetSystemMetrics(SM_CXSMICON) }.clamp(16, 64) as u32;
     let bytes = if recording {
         OFFICIAL_REC_TRAY_PNG
     } else {
         OFFICIAL_APP_ICON_PNG
     };
-    create_hicon_from_png_bytes(bytes, size).unwrap_or_default()
+    create_hicon_from_png_bytes(bytes, size).unwrap_or_else(|_| unsafe {
+        let res_id = PCWSTR(std::ptr::without_provenance::<u16>(1));
+        GetModuleHandleW(None)
+            .ok()
+            .and_then(|h| LoadIconW(h, res_id).ok())
+            .unwrap_or_default()
+    })
+}
+
+/// Suppresses the single `WM_CHAR` that `TranslateMessage` synthesizes immediately after a
+/// `WM_KEYDOWN` shortcut opens/focuses an editor surface (such as `V` opening Transcript, `P2-8`).
+#[derive(Debug, Default)]
+pub(crate) struct CharSuppressor {
+    pending: bool,
+}
+
+impl CharSuppressor {
+    pub(crate) fn on_keydown(&mut self) {
+        self.pending = false;
+    }
+
+    pub(crate) fn suppress_next(&mut self) {
+        self.pending = true;
+    }
+
+    pub(crate) fn take_wm_char(&mut self) -> bool {
+        std::mem::take(&mut self.pending)
+    }
+}
+
+fn clamp_hud_window_to_monitor(hwnd: HWND, hud: &mut HudPilotState) {
+    let scale = (window_dpi(hwnd) / 96.0).max(1.0);
+    let work = unsafe {
+        let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !hmon.is_invalid() && GetMonitorInfoW(hmon, &mut mi).as_bool() {
+            let r = mi.rcWork;
+            crate::ui_model::RectF {
+                x: r.left as f32 / scale,
+                y: r.top as f32 / scale,
+                width: (r.right - r.left).max(320) as f32 / scale,
+                height: (r.bottom - r.top).max(240) as f32 / scale,
+            }
+        } else {
+            let (wx, wy, ww, wh) = primary_work_area();
+            crate::ui_model::RectF {
+                x: wx / scale,
+                y: wy / scale,
+                width: ww / scale,
+                height: wh / scale,
+            }
+        }
+    };
+    let (dx, dy) = hud.clamp_bar_to_work_area(work, 8.0);
+    if dx.abs() > 0.01 || dy.abs() > 0.01 {
+        let px_x = (hud.bounds.x * scale).round() as i32;
+        let px_y = (hud.bounds.y * scale).round() as i32;
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                px_x,
+                px_y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
 }
 
 fn register_tray_icon(hwnd: HWND, icon: HICON, tooltip: &str) {
@@ -787,7 +861,9 @@ struct EditorWindowCtx {
     last_text_dblclk: Option<(InputFocusTarget, Instant)>,
     last_caret_blink_phase: bool,
     restore_instance_msg: u32,
+    taskbar_created_msg: u32,
     settings_dir_hash: usize,
+    char_suppressor: CharSuppressor,
 }
 
 fn apply_enumerated_devices(
@@ -1158,6 +1234,7 @@ fn show_tray_context_menu(ctx: &mut EditorWindowCtx) {
             None,
         )
         .0 as u32;
+        let _ = PostMessageW(ctx.editor_hwnd, WM_NULL, WPARAM(0), LPARAM(0));
         let _ = DestroyMenu(menu);
         match cmd {
             101 => finish_wgc_recording(ctx.editor_hwnd, ctx),
@@ -1386,7 +1463,7 @@ fn refresh_managed_recordings_state(ctx: &mut EditorWindowCtx) {
 }
 
 fn refresh_open_projects_state(ctx: &mut EditorWindowCtx) {
-    let dir = ctx.state.effective_recordings_dir();
+    let dir = ctx.state.effective_projects_dir();
     ctx.state.open_project_entries = crate::recordings_store::scan_open_projects(
         &dir,
         &ctx.state.recent_project_paths,
@@ -1515,10 +1592,15 @@ impl Win32PilotSession {
         state.hydrate_settings(default_app_config_dir(), open_native_vault().as_ref());
         state.avatar_profile = crate::avatar_store::load_avatar_profile(&state.settings_dir);
         let projects_dir = state
-            .project_path
-            .as_ref()
-            .and_then(|p| p.parent())
-            .map(PathBuf::from)
+            .projects_dir_override
+            .clone()
+            .or_else(|| {
+                state
+                    .project_path
+                    .as_ref()
+                    .and_then(|p| p.parent())
+                    .map(PathBuf::from)
+            })
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| default_app_config_dir()));
         let mut mcp_runtime = crate::mcp_runtime::McpRuntimeController::new(projects_dir);
         mcp_runtime.set_speech_runtime(
@@ -1817,6 +1899,7 @@ impl Win32PilotSession {
         );
         let settings_dir_hash = settings_dir_instance_hash(&state.settings_dir);
         let restore_instance_msg = single_instance_restore_msg();
+        let taskbar_created_msg = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
         let mut ctx = Box::new(EditorWindowCtx {
             narration_mic: None,
             narration_generation: None,
@@ -1900,7 +1983,9 @@ impl Win32PilotSession {
             last_text_dblclk: None,
             last_caret_blink_phase: false,
             restore_instance_msg,
+            taskbar_created_msg,
             settings_dir_hash,
+            char_suppressor: CharSuppressor::default(),
         });
 
         unsafe {
@@ -3832,6 +3917,17 @@ unsafe extern "system" fn editor_wnd_proc(
             }
             return LRESULT(0);
         }
+        if msg != 0 && msg == ctx.taskbar_created_msg {
+            let is_rec = ctx.capture.is_some();
+            let icon = if is_rec {
+                ctx.tray_icon_rec
+            } else {
+                ctx.tray_icon_idle
+            };
+            let tip = if is_rec { "Recording..." } else { "OpenScreen" };
+            register_tray_icon(hwnd, icon, tip);
+            return LRESULT(0);
+        }
         match msg {
             WM_NCCALCSIZE if wparam.0 != 0 && lparam.0 != 0 => {
                 if unsafe { IsZoomed(hwnd) }.as_bool() {
@@ -4050,7 +4146,7 @@ unsafe extern "system" fn editor_wnd_proc(
                 let ev = (lparam.0 & 0xffff) as u32;
                 if ev == WM_LBUTTONDOWN || ev == WM_LBUTTONDBLCLK {
                     show_main_window(ctx);
-                } else if ev == WM_RBUTTONUP {
+                } else if ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU {
                     show_tray_context_menu(ctx);
                 }
                 return LRESULT(0);
@@ -4109,6 +4205,9 @@ unsafe extern "system" fn editor_wnd_proc(
             }
             WM_CHAR => {
                 ctx.layout_dirty = true;
+                if ctx.char_suppressor.take_wm_char() {
+                    return LRESULT(0);
+                }
                 if narration_input::character(ctx,wparam.0 as u16) { return LRESULT(0); }
                 if let Some(ch) = char::from_u32(wparam.0 as u32) {
                     if ctx.state.open_dropdown.is_some() && (ch == '\r' || ch == '\n') {
@@ -4127,7 +4226,8 @@ unsafe extern "system" fn editor_wnd_proc(
                         if ch == '\r' || ch == '\n' {
                             match focus {
                                 InputFocusTarget::LayoutAvatarScript
-                                | InputFocusTarget::AvatarStudioCueText => {
+                                | InputFocusTarget::AvatarStudioCueText
+                                | InputFocusTarget::AnnotationText => {
                                     // Handled in `WM_KEYDOWN` (`VK_RETURN`: newline; `Ctrl+Enter`: generate).
                                     return LRESULT(0);
                                 }
@@ -4269,7 +4369,7 @@ unsafe extern "system" fn editor_wnd_proc(
                         return LRESULT(0);
                     }
                     match ctx.state.focused_input {
-                        Some(InputFocusTarget::SpeedMultiplier) => {} // Unified text input above.
+                        Some(InputFocusTarget::SpeedMultiplier | InputFocusTarget::AnnotationText) => {} // Unified text input above.
                         Some(InputFocusTarget::ProjectTitle) => {
                             if ch == '\x08' {
                                 if ctx.input_all_selected {
@@ -4764,6 +4864,7 @@ unsafe extern "system" fn editor_wnd_proc(
             }
             WM_KEYDOWN => {
                 ctx.layout_dirty = true;
+                ctx.char_suppressor.on_keydown();
                 let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
                 let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
                 let alt = unsafe { GetKeyState(VK_MENU.0 as i32) } < 0;
@@ -4900,6 +5001,40 @@ unsafe extern "system" fn editor_wnd_proc(
                         ctx.layout_dirty = true;
                         ctx.needs_render = true;
                         return LRESULT(0);
+                    }
+                }
+                if ctx.state.app_menu_open
+                    && ctx.state.dialog == ActiveDialog::None
+                    && ctx.state.focused_input.is_none()
+                {
+                    let layout = current_layout(ctx, hwnd);
+                    let count = layout.app_menu_items.len();
+                    if vk == VK_DOWN.0 && count > 0 {
+                        ctx.state.app_menu_focus_idx = Some(match ctx.state.app_menu_focus_idx {
+                            Some(i) => (i + 1) % count,
+                            None => 0,
+                        });
+                        ctx.needs_render = true;
+                        return LRESULT(0);
+                    } else if vk == VK_UP.0 && count > 0 {
+                        ctx.state.app_menu_focus_idx = Some(match ctx.state.app_menu_focus_idx {
+                            Some(i) => (i + count - 1) % count,
+                            None => count - 1,
+                        });
+                        ctx.needs_render = true;
+                        return LRESULT(0);
+                    } else if vk == VK_RETURN.0 {
+                        if let Some(act) = ctx
+                            .state
+                            .app_menu_focus_idx
+                            .and_then(|i| layout.app_menu_items.get(i))
+                            .map(|(a, ..)| *a)
+                        {
+                            handle_ui_hit(hwnd, ctx, UiControlHit::AppMenuItem(act));
+                            ctx.layout_dirty = true;
+                            ctx.needs_render = true;
+                            return LRESULT(0);
+                        }
                     }
                 }
                 if let Some(
@@ -5182,7 +5317,10 @@ unsafe extern "system" fn editor_wnd_proc(
                         ctx.needs_render = true;
                         ctx.uia_deferred = true;
                         return LRESULT(0);
-                    } else if vk == VK_RETURN.0 && focus == InputFocusTarget::ChatInput && shift {
+                    } else if vk == VK_RETURN.0
+                        && (focus == InputFocusTarget::AnnotationText
+                            || (focus == InputFocusTarget::ChatInput && shift))
+                    {
                         ctx.state.text_insert_str("\n");
                         ctx.layout_dirty = true;
                         ctx.needs_render = true;
@@ -5203,7 +5341,10 @@ unsafe extern "system" fn editor_wnd_proc(
                             let replace_all = ctx.input_all_selected;
                             ctx.input_all_selected = false;
                             match ctx.state.focused_input {
-                                Some(InputFocusTarget::SpeedMultiplier) => {} // Unified paste above.
+                                Some(
+                                    InputFocusTarget::SpeedMultiplier
+                                    | InputFocusTarget::AnnotationText,
+                                ) => {} // Unified paste above.
                                 Some(InputFocusTarget::ProjectTitle) => {
                                     if replace_all {
                                         ctx.state.doc.project.title.clear();
@@ -5381,6 +5522,7 @@ unsafe extern "system" fn editor_wnd_proc(
                     if let Ok(mut cb) = arboard::Clipboard::new() {
                         let txt = match ctx.state.focused_input {
                             Some(InputFocusTarget::SpeedMultiplier) => ctx.state.text_buffer_for(InputFocusTarget::SpeedMultiplier).unwrap_or_default(),
+                            Some(InputFocusTarget::AnnotationText) => ctx.state.text_buffer_for(InputFocusTarget::AnnotationText).unwrap_or_default(),
                             Some(InputFocusTarget::ProjectTitle) => ctx.state.doc.project.title.clone(),
                             Some(InputFocusTarget::MediaSearch) => ctx.state.media_search_query.clone(),
                             Some(InputFocusTarget::SettingsModel) => ctx.state.model_id.clone(),
@@ -5548,6 +5690,7 @@ unsafe extern "system" fn editor_wnd_proc(
                             }
                             ShortcutActionId::RecordVoiceover => {
                                 narration_input::open_at_playhead(ctx);
+                                ctx.char_suppressor.suppress_next();
                                 return LRESULT(0);
                             }
                             ShortcutActionId::Duplicate => {
@@ -5806,6 +5949,7 @@ unsafe extern "system" fn editor_wnd_proc(
                     } else if ctx.state.app_menu_open {
                         ctx.state.app_menu_open = false;
                         ctx.state.app_menu_lang_open = false;
+                        ctx.state.app_menu_focus_idx = None;
                     } else if ctx.state.presets_menu_open {
                         ctx.state.presets_menu_open = false;
                         ctx.state.preset_confirm_delete_id = None;
@@ -7777,6 +7921,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
         UiControlHit::ToggleAppMenu => {
             ctx.state.app_menu_open = !ctx.state.app_menu_open;
             ctx.state.presets_menu_open = false;
+            ctx.state.app_menu_focus_idx = None;
             if !ctx.state.app_menu_open {
                 ctx.state.app_menu_lang_open = false;
             }
@@ -7785,6 +7930,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
             if !matches!(act, AppMenuAction::ToggleLanguageSubmenu) {
                 ctx.state.app_menu_open = false;
                 ctx.state.app_menu_lang_open = false;
+                ctx.state.app_menu_focus_idx = None;
             }
             match act {
                 AppMenuAction::NewProject => {
@@ -7873,7 +8019,9 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     }
                 }
                 AppMenuAction::OpenExport => {
-                    ctx.state.dialog = ActiveDialog::Export;
+                    if !ctx.state.doc.timeline.clips.is_empty() {
+                        ctx.state.dialog = ActiveDialog::Export;
+                    }
                 }
                 AppMenuAction::CloseMenu => {}
             }
@@ -8084,6 +8232,9 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
             spawn_stt_transcription(ctx, target_asset.as_deref(), false);
         }
         UiControlHit::OpenDialog(dlg) => {
+            if dlg == ActiveDialog::Export && ctx.state.doc.timeline.clips.is_empty() {
+                return;
+            }
             if ctx.state.dialog == ActiveDialog::Export && ctx.state.export_is_busy() && dlg == ActiveDialog::None {
                 return;
             }
@@ -8182,6 +8333,18 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         let s = path.to_string_lossy().into_owned();
                         ctx.state
                             .apply_panel_action(InspectorControlAction::SelectCustomWallpaper(s));
+                    }
+                }
+                InspectorControlAction::PickAnnotationImage => {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter("Image Files", &["png", "jpg", "jpeg", "gif", "webp"])
+                        .pick_file()
+                    {
+                        let s = path.to_string_lossy().into_owned();
+                        ctx.state
+                            .apply_panel_action(InspectorControlAction::SetAnnotationImagePath(s));
+                        ctx.layout_dirty = true;
+                        ctx.needs_render = true;
                     }
                 }
                 InspectorControlAction::DialogConfirmExport => {
@@ -10062,21 +10225,32 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                 }
                 TimelineToolKind::AddTrim => {
                     let start_sec = ctx.state.timeline_sec.max(0.0);
-                    if let Err(err) = ctx.state.apply_command(DocumentCommand::TrimClip {
+                    match ctx.state.apply_command(DocumentCommand::TrimClip {
                         asset_id: None,
                         clip_id: None,
                         start_sec,
                         end_sec: start_sec + 1.2,
                         reason: Some("Trim".into()),
                     }) {
-                        eprintln!("[win_shell] TrimClip failed: {err:#}");
-                    } else {
-                        sync_audio_settings_to_mixer(&ctx.state, &ctx.audio);
-                        ctx.gpu.reset_compositor_session();
+                        Ok(outcome) => {
+                            if let Some(new_id) = outcome.created_id {
+                                ctx.state.selected_id = Some(new_id);
+                                ctx.state.selected_inserted_clip_id = None;
+                                ctx.state.focused_input = None;
+                                ctx.state.narration.blur();
+                                ctx.state.inspector_open = true;
+                                ctx.state.inspector_scroll_y = 0.0;
+                            }
+                            sync_audio_settings_to_mixer(&ctx.state, &ctx.audio);
+                            ctx.gpu.reset_compositor_session();
+                        }
+                        Err(err) => {
+                            eprintln!("[win_shell] TrimClip failed: {err:#}");
+                        }
                     }
                 }
                 TimelineToolKind::AddAnnotation => {
-                    if let Err(err) = ctx.state.apply_command(DocumentCommand::AddAnnotation {
+                    match ctx.state.apply_command(DocumentCommand::AddAnnotation {
                         kind: AnnotationType::Text,
                         start_ms: t_ms,
                         end_ms: t_ms + 2000.0,
@@ -10086,7 +10260,21 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         width: 30.0,
                         height: 14.0,
                     }) {
-                        eprintln!("[win_shell] AddAnnotation failed: {err:#}");
+                        Ok(outcome) => {
+                            if let Some(new_id) = outcome.created_id.or_else(|| {
+                                ctx.state.doc.annotations.last().map(|a| a.id.clone())
+                            }) {
+                                ctx.state.selected_id = Some(new_id);
+                                ctx.state.selected_inserted_clip_id = None;
+                                ctx.state.focused_input = None;
+                                ctx.state.narration.blur();
+                                ctx.state.inspector_open = true;
+                                ctx.state.inspector_scroll_y = 0.0;
+                            }
+                        }
+                        Err(err) => {
+                            eprintln!("[win_shell] AddAnnotation failed: {err:#}");
+                        }
                     }
                 }
                 TimelineToolKind::AddSpeed => {
@@ -10095,12 +10283,19 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     if end_sec <= ctx.state.timeline_sec {
                         return;
                     }
+                    let new_idx = ctx.state.doc.timeline.speed_ranges.len();
                     ctx.state.doc.timeline.speed_ranges.push(AxcutRange {
                         start_sec: ctx.state.timeline_sec,
                         end_sec,
                         reason: "1.50×".into(),
                     });
                     ctx.state.sync_legacy_speed_regions();
+                    ctx.state.selected_id = Some(format!("speed_{new_idx}"));
+                    ctx.state.selected_inserted_clip_id = None;
+                    ctx.state.focused_input = None;
+                    ctx.state.narration.blur();
+                    ctx.state.inspector_open = true;
+                    ctx.state.inspector_scroll_y = 0.0;
                     ctx.state.history.push_snapshot("Add speed", prev);
                     ctx.state.dirty = true;
                     ctx.state.scene_dirty = true;
@@ -12027,6 +12222,7 @@ fn start_wgc_recording_now(
             ctx.hud.elapsed_sec = 0.0;
             ctx.hud.visible = true;
             ctx.hud.recompute_layout();
+            clamp_hud_window_to_monitor(ctx.hud_hwnd, &mut ctx.hud);
             sync_hud_popover(ctx);
             sync_floating_camera_preview(ctx);
             let tip = format!("Recording: {}", ctx.hud.source_label);
@@ -12420,6 +12616,7 @@ fn execute_hud_action(hwnd: HWND, ctx: &mut EditorWindowCtx, act: HudHitAction) 
         HudHitAction::ToggleLayout => {
             ctx.hud.vertical_layout = !ctx.hud.vertical_layout;
             ctx.hud.recompute_layout();
+            clamp_hud_window_to_monitor(hwnd, &mut ctx.hud);
             sync_hud_popover(ctx);
             ctx.hud_needs_paint = true;
         }
@@ -12458,6 +12655,7 @@ fn execute_hud_action(hwnd: HWND, ctx: &mut EditorWindowCtx, act: HudHitAction) 
                 spawn_async_device_refresh(ctx);
             }
             ctx.hud.recompute_layout();
+            clamp_hud_window_to_monitor(hwnd, &mut ctx.hud);
             sync_hud_popover(ctx);
             sync_floating_camera_preview(ctx);
             sync_live_camera_stream(ctx);

@@ -4,7 +4,9 @@ use crate::ui_model::{
     pill_resize_edge_hit, ActiveDrag, CopiedRegion, EditorPilotState, PillEdge,
     TimelinePillKind as Kind, TimelinePillRect,
 };
-use openscreen_core::document::{AxcutClip, AxcutDocument, AxcutRange, AxcutZoomRegion};
+use openscreen_core::document::{
+    AxcutAnnotationRegion, AxcutClip, AxcutDocument, AxcutRange, AxcutZoomRegion,
+};
 use openscreen_core::store::next_unique_id;
 use openscreen_core::timeline::{
     clamp_span_against_neighbours, pills, resolve_region_ids, RegionPillOptions, SpanBounds,
@@ -69,6 +71,27 @@ pub(crate) fn edit_zoom(
     for z in &mut doc.zoom_ranges {
         if ids.contains(&z.id) {
             edit(z);
+            found = true;
+        }
+    }
+    found
+}
+
+pub(crate) fn edit_annotation(
+    doc: &mut AxcutDocument,
+    id: &str,
+    mut edit: impl FnMut(&mut AxcutAnnotationRegion),
+) -> bool {
+    let ids = resolve_region_ids(
+        &doc.annotations,
+        id,
+        DEFAULT_COALESCE_EPSILON_SEC,
+        RegionPillOptions::default(),
+    );
+    let mut found = false;
+    for a in &mut doc.annotations {
+        if ids.contains(&a.id) {
+            edit(a);
             found = true;
         }
     }

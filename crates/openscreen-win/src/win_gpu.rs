@@ -82,13 +82,13 @@ use crate::perf_telemetry::PerfTelemetry;
 mod narration;
 use crate::theme::{is_rtl_locale, RgbaColor, ThemeMode};
 use crate::ui_model::{
-    chat_input_text_box_geometry, compute_editor_layout, editable_text_box_geometry_for_control,
-    format_timecode, format_timecode_pair, hit_test_crop_handles,
-    webcam_crop_region_from_framing, ActiveDialog, ActiveDrag, AppMenuAction, CamBackgroundMode,
-    CamLayoutPreset, CamMaskShape, ControlVisual, CropHandleKind, EditableTextBoxGeometry,
-    EditorLayout, EditorPilotState, EditorWorkspaceMode, FrameStyleKind, HudPilotState,
-    InputFocusTarget, InspectorControlAction, InspectorFacet, PanelControl, PanelControlKind,
-    RectF, ShadowLevelKind, TranscriptSubtab, BG_PRESETS,
+    chat_input_text_box_geometry, compute_chat_onboarding_layout, compute_editor_layout,
+    editable_text_box_geometry_for_control, format_timecode, format_timecode_pair,
+    hit_test_crop_handles, webcam_crop_region_from_framing, ActiveDialog, ActiveDrag,
+    AppMenuAction, CamBackgroundMode, CamLayoutPreset, CamMaskShape, ControlVisual, CropHandleKind,
+    EditableTextBoxGeometry, EditorLayout, EditorPilotState, EditorWorkspaceMode, FrameStyleKind,
+    FrameThemeKind, HudPilotState, InputFocusTarget, InspectorControlAction, InspectorFacet,
+    PanelControl, PanelControlKind, RectF, ShadowLevelKind, TranscriptSubtab, BG_PRESETS,
 };
 
 /// Zero-copy HLSL canvas & Studio gradient backdrop shader compiled at runtime via `D3DCompile`.
@@ -1809,9 +1809,10 @@ impl ZeroCopyGpuPipeline {
         )?;
         }
 
-        // Export CTA button (`#10b981` fill + subtle mint drop glow + `#0a0d12` ink + Download icon)
-        let export_hover = is_hov(layout.export_btn);
-        if tokens.mode == ThemeMode::Dark {
+        // Export CTA button (`#10b981` fill when project has clips; muted/disabled when empty `P2-10`)
+        let can_export = !state.doc.timeline.clips.is_empty();
+        let export_hover = can_export && is_hov(layout.export_btn);
+        if can_export && tokens.mode == ThemeMode::Dark {
             let exp_glow_b = self.make_brush(tokens.brand.with_alpha(0.12))?;
             self.fill_round(
                 RectF {
@@ -1824,12 +1825,22 @@ impl ZeroCopyGpuPipeline {
                 &exp_glow_b,
             );
         }
-        let export_fill = if export_hover {
+        let export_fill = if !can_export {
+            self.make_brush(tokens.surface_2)?
+        } else if export_hover {
             self.make_brush(tokens.brand_lo)?
         } else {
             self.make_brush(tokens.brand)?
         };
         self.fill_round(layout.export_btn, 10.0, &export_fill);
+        if !can_export {
+            self.stroke_round(layout.export_btn, 10.0, &border_b, 1.0);
+        }
+        let export_ink = if can_export {
+            tokens.accent_on
+        } else {
+            tokens.muted.with_alpha(0.55)
+        };
         self.draw_vec_icon(
             VectorIcon::Download,
             if layout.rtl {
@@ -1839,7 +1850,7 @@ impl ZeroCopyGpuPipeline {
             },
             layout.export_btn.y + layout.export_btn.height * 0.5,
             15.0,
-            tokens.accent_on,
+            export_ink,
         );
         if layout.export_btn.width > 40.0 {
         self.draw_text_ellipsized(
@@ -1858,7 +1869,7 @@ impl ZeroCopyGpuPipeline {
             DWRITE_FONT_WEIGHT_BOLD,
             FontFamilyKind::Ui,
             TextAlignKind::Center,
-            tokens.accent_on,
+            export_ink,
             &state.locale,
         )?;
         }
@@ -1975,22 +1986,24 @@ impl ZeroCopyGpuPipeline {
             self.stroke_round(menu_rect, 12.0, &border_hi_b, 1.0);
             let mut sub_top = f32::INFINITY;
             let mut sub_bot = f32::NEG_INFINITY;
-            for (act, lbl, r, sep_after) in &layout.app_menu_items {
+            let menu_focus_brd = self.make_brush(tokens.brand.with_alpha(0.45))?;
+            for (idx, (act, lbl, r, sep_after)) in layout.app_menu_items.iter().enumerate() {
+                let kbd_focused = state.app_menu_focus_idx == Some(idx);
                 if let AppMenuAction::SelectLocale(code) = act {
                     sub_top = sub_top.min(r.y);
                     sub_bot = sub_bot.max(r.y + r.height);
                     let is_cur = state.locale.split('-').next().unwrap_or("en") == *code;
-                    if is_hov(*r) {
-                        self.fill_round(
-                            RectF {
-                                x: r.x + 12.0,
-                                y: r.y,
-                                width: r.width - 24.0,
-                                height: r.height,
-                            },
-                            6.0,
-                            &surface2_b,
-                        );
+                    let sub_pill = RectF {
+                        x: r.x + 12.0,
+                        y: r.y,
+                        width: r.width - 24.0,
+                        height: r.height,
+                    };
+                    if is_hov(*r) || kbd_focused {
+                        self.fill_round(sub_pill, 6.0, &surface2_b);
+                    }
+                    if kbd_focused {
+                        self.stroke_round(sub_pill, 6.0, &menu_focus_brd, 1.0);
                     }
                     self.draw_text(
                         lbl,
@@ -2012,8 +2025,11 @@ impl ZeroCopyGpuPipeline {
                         &state.locale,
                     )?;
                 } else {
-                    if is_hov(*r) {
+                    if is_hov(*r) || kbd_focused {
                         self.fill_round(*r, 7.0, &surface2_b);
+                    }
+                    if kbd_focused {
+                        self.stroke_round(*r, 7.0, &menu_focus_brd, 1.0);
                     }
                     let item_icon = match act {
                         AppMenuAction::NewProject => VectorIcon::FolderPlus,
@@ -3170,7 +3186,16 @@ impl ZeroCopyGpuPipeline {
 
         // Application window card inside preview stage
         let app_bg = self.make_brush(RgbaColor::from_hex(0x0e131b, 0.96))?;
-        let app_chrome = self.make_brush(RgbaColor::from_hex(0x161d29, 1.0))?;
+        let dark_frame = state.frame_theme == FrameThemeKind::Dark;
+        let app_chrome = self.make_brush(RgbaColor::from_hex(
+            if dark_frame { 0x1e222a } else { 0xf3f4f6 },
+            1.0,
+        ))?;
+        let app_chrome_title_col = if dark_frame {
+            RgbaColor::from_hex(0x94a3b8, 1.0)
+        } else {
+            RgbaColor::from_hex(0x334155, 1.0)
+        };
         let app_card = self.make_brush(RgbaColor::from_hex(0x1a2230, 0.92))?;
         let app_border = self.make_brush(RgbaColor::from_hex(0xffffff, 0.12))?;
         let rad = state.roundness_px.clamp(0.0, 28.0);
@@ -3178,7 +3203,7 @@ impl ZeroCopyGpuPipeline {
         self.stroke_round(win_rect, rad, &app_border, 1.0);
 
         if state.frame_style != FrameStyleKind::None && win_rect.height > 110.0 {
-            // Subtle macOS/Win window header bar
+            // Subtle macOS/Win window header bar respecting Dark/Light frame theme (`P2-11`)
             let hdr = RectF {
                 x: win_rect.x,
                 y: win_rect.y,
@@ -3212,7 +3237,7 @@ impl ZeroCopyGpuPipeline {
                 DWRITE_FONT_WEIGHT_MEDIUM,
                 FontFamilyKind::Mono,
                 TextAlignKind::Center,
-                RgbaColor::from_hex(0x94a3b8, 1.0),
+                app_chrome_title_col,
                 &state.locale,
             )?;
         }
@@ -3503,6 +3528,212 @@ impl ZeroCopyGpuPipeline {
             );
         }
 
+        // Active annotations at the current playhead in fallback D2D preview (`P0-1`).
+        {
+            use openscreen_core::document::{AnnotationType, ArrowDirection, BlurShape, BlurType};
+            let t_ms = state.timeline_sec * 1000.0;
+            let mut active_anns: Vec<_> = state
+                .doc
+                .annotations
+                .iter()
+                .filter(|a| t_ms >= a.start_ms && t_ms <= a.end_ms)
+                .collect();
+            active_anns.sort_by_key(|a| a.z_index);
+            for ann in active_anns {
+                let ar = RectF {
+                    x: win_rect.x + (ann.position.x as f32 / 100.0).clamp(0.0, 0.98) * win_rect.width,
+                    y: win_rect.y + (ann.position.y as f32 / 100.0).clamp(0.0, 0.98) * win_rect.height,
+                    width: ((ann.size.width as f32 / 100.0).clamp(0.04, 1.0) * win_rect.width)
+                        .max(24.0),
+                    height: ((ann.size.height as f32 / 100.0).clamp(0.04, 1.0) * win_rect.height)
+                        .max(18.0),
+                };
+                match ann.kind {
+                    AnnotationType::Text => {
+                        let bg_trimmed = ann.style.background_color.trim();
+                        if !bg_trimmed.is_empty() && !bg_trimmed.eq_ignore_ascii_case("transparent") {
+                            let bg_rgba = parse_hex_color_token(bg_trimmed)
+                                .unwrap_or([0.0, 0.0, 0.0, 0.7]);
+                            let bg_b = self.make_brush(RgbaColor {
+                                r: bg_rgba[0],
+                                g: bg_rgba[1],
+                                b: bg_rgba[2],
+                                a: bg_rgba[3].clamp(0.15, 0.98),
+                            })?;
+                            self.fill_round(ar, 8.0, &bg_b);
+                        }
+                        let fg_rgba = parse_hex_color_token(&ann.style.color)
+                            .unwrap_or([1.0, 1.0, 1.0, 1.0]);
+                        let fg_col = RgbaColor {
+                            r: fg_rgba[0],
+                            g: fg_rgba[1],
+                            b: fg_rgba[2],
+                            a: 1.0,
+                        };
+                        let body = ann
+                            .text_content
+                            .as_deref()
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(ann.content.as_str());
+                        let fpx = ((ann.style.font_size as f32 / 1080.0) * win_rect.height)
+                            .clamp(10.0, 48.0);
+                        self.draw_text(
+                            body,
+                            RectF {
+                                x: ar.x + 6.0,
+                                y: ar.y + 2.0,
+                                width: (ar.width - 12.0).max(16.0),
+                                height: (ar.height - 4.0).max(14.0),
+                            },
+                            fpx,
+                            DWRITE_FONT_WEIGHT_BOLD,
+                            FontFamilyKind::Ui,
+                            TextAlignKind::Center,
+                            fg_col,
+                            &state.locale,
+                        )?;
+                    }
+                    AnnotationType::Figure => {
+                        let fg = ann.figure_data.as_ref();
+                        let col_str = fg.map_or("#34b27b", |f| f.color.as_str());
+                        let rgba = parse_hex_color_token(col_str)
+                            .unwrap_or([0.20, 0.70, 0.48, 1.0]);
+                        let ab = self.make_brush(RgbaColor {
+                            r: rgba[0],
+                            g: rgba[1],
+                            b: rgba[2],
+                            a: 1.0,
+                        })?;
+                        let stroke = fg
+                            .map_or(3.0_f32, |f| (f.stroke_width as f32 * 0.65).clamp(1.5, 10.0));
+                        let dir = fg.map_or(ArrowDirection::Right, |f| f.arrow_direction);
+                        let pad = 6.0_f32;
+                        let (x0, y0, x1, y1) = match dir {
+                            ArrowDirection::Right => (
+                                ar.x + pad,
+                                ar.y + ar.height * 0.5,
+                                ar.x + ar.width - pad,
+                                ar.y + ar.height * 0.5,
+                            ),
+                            ArrowDirection::Left => (
+                                ar.x + ar.width - pad,
+                                ar.y + ar.height * 0.5,
+                                ar.x + pad,
+                                ar.y + ar.height * 0.5,
+                            ),
+                            ArrowDirection::Up => (
+                                ar.x + ar.width * 0.5,
+                                ar.y + ar.height - pad,
+                                ar.x + ar.width * 0.5,
+                                ar.y + pad,
+                            ),
+                            ArrowDirection::Down => (
+                                ar.x + ar.width * 0.5,
+                                ar.y + pad,
+                                ar.x + ar.width * 0.5,
+                                ar.y + ar.height - pad,
+                            ),
+                            ArrowDirection::UpRight => (
+                                ar.x + pad,
+                                ar.y + ar.height - pad,
+                                ar.x + ar.width - pad,
+                                ar.y + pad,
+                            ),
+                            ArrowDirection::UpLeft => (
+                                ar.x + ar.width - pad,
+                                ar.y + ar.height - pad,
+                                ar.x + pad,
+                                ar.y + pad,
+                            ),
+                            ArrowDirection::DownRight => (
+                                ar.x + pad,
+                                ar.y + pad,
+                                ar.x + ar.width - pad,
+                                ar.y + ar.height - pad,
+                            ),
+                            ArrowDirection::DownLeft => (
+                                ar.x + ar.width - pad,
+                                ar.y + pad,
+                                ar.x + pad,
+                                ar.y + ar.height - pad,
+                            ),
+                        };
+                        self.d2d_context.DrawLine(
+                            D2D_POINT_2F { x: x0, y: y0 },
+                            D2D_POINT_2F { x: x1, y: y1 },
+                            &ab,
+                            stroke,
+                            None,
+                        );
+                        let ang = (y1 - y0).atan2(x1 - x0);
+                        let head = (stroke * 3.2).clamp(8.0, 20.0);
+                        for delta in [-0.52_f32, 0.52_f32] {
+                            let hx = x1 - head * (ang + delta).cos();
+                            let hy = y1 - head * (ang + delta).sin();
+                            self.d2d_context.DrawLine(
+                                D2D_POINT_2F { x: x1, y: y1 },
+                                D2D_POINT_2F { x: hx, y: hy },
+                                &ab,
+                                stroke,
+                                None,
+                            );
+                        }
+                    }
+                    AnnotationType::Blur => {
+                        let bd = ann.blur_data.as_ref();
+                        let is_mosaic = bd.is_none_or(|b| b.kind == BlurType::Mosaic);
+                        let is_oval = bd.is_some_and(|b| b.shape == BlurShape::Oval);
+                        let fill_b = self.make_brush(RgbaColor::from_hex(
+                            if is_mosaic { 0x94a3b8 } else { 0xcbd5e1 },
+                            0.55,
+                        ))?;
+                        let brd_b = self.make_brush(RgbaColor::from_hex(0xffffff, 0.35))?;
+                        if is_oval {
+                            let ell = D2D1_ELLIPSE {
+                                point: D2D_POINT_2F {
+                                    x: ar.x + ar.width * 0.5,
+                                    y: ar.y + ar.height * 0.5,
+                                },
+                                radiusX: ar.width * 0.5,
+                                radiusY: ar.height * 0.5,
+                            };
+                            self.d2d_context.FillEllipse(&ell, &fill_b);
+                            self.d2d_context.DrawEllipse(&ell, &brd_b, 1.0, None);
+                        } else {
+                            self.fill_round(ar, 6.0, &fill_b);
+                            self.stroke_round(ar, 6.0, &brd_b, 1.0);
+                        }
+                    }
+                    AnnotationType::Image => {
+                        let img_bg = self.make_brush(RgbaColor::from_hex(0x1e293b, 0.85))?;
+                        let img_brd = self.make_brush(tokens.brand.with_alpha(0.65))?;
+                        self.fill_round(ar, 6.0, &img_bg);
+                        self.stroke_round(ar, 6.0, &img_brd, 1.0);
+                        let src = ann
+                            .image_content
+                            .as_deref()
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(ann.content.as_str());
+                        let name = std::path::Path::new(src)
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("Image");
+                        self.draw_text_ellipsized(
+                            name,
+                            ar,
+                            11.0,
+                            DWRITE_FONT_WEIGHT_MEDIUM,
+                            FontFamilyKind::Ui,
+                            TextAlignKind::Center,
+                            tokens.fg_2,
+                            &state.locale,
+                        )?;
+                    }
+                }
+            }
+        }
+
         // Fallback preview uses the same raw playhead as the other shells.
         if state.caption_settings.enabled || state.captions_enabled {
             let mut cap_cfg = state.caption_settings.clone();
@@ -3714,15 +3945,16 @@ impl ZeroCopyGpuPipeline {
         // ── Onboarding Welcome (`06_chat_panel.png`: Bring your own AI + 3 mint bullets + CTA) ──
         let unconfigured = state.settings_api_key_status == "Not set";
         if unconfigured && state.chat_history.is_empty() {
-            let ob_btn = layout.chat_onboarding_btn;
-            let ob_w = ob_btn.width;
-            let ob_x = ob_btn.x;
-            let ob_top = (ob_btn.y - 210.0).max(layout.chat_messages_rect.y + 4.0);
-
+            let feed_r = layout.chat_messages_rect;
+            let ob = compute_chat_onboarding_layout(feed_r, state.chat_scroll_y);
+            self.d2d_context.PushAxisAlignedClip(
+                &d2d_rect(feed_r),
+                D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            );
             self.draw_text(
                 state.tr("editor.chat.byokTitle", "Bring your own AI"),
-                RectF { x: ob_x, y: ob_top, width: ob_w, height: 22.0 },
-                14.5,
+                ob.title_rect,
+                if ob.compact { 13.0 } else { 14.5 },
                 DWRITE_FONT_WEIGHT_BOLD,
                 FontFamilyKind::Ui,
                 TextAlignKind::Center,
@@ -3734,20 +3966,15 @@ impl ZeroCopyGpuPipeline {
                     "editor.chat.byokSubtitle",
                     "The chat edits your video by talking to a language model. Pick a provider you trust and connect an API key to get started.",
                 ),
-                RectF { x: ob_x + 4.0, y: ob_top + 28.0, width: ob_w - 8.0, height: 54.0 },
-                12.0,
+                ob.subtitle_rect,
+                if ob.compact { 11.0 } else { 12.0 },
                 DWRITE_FONT_WEIGHT_NORMAL,
                 tokens.muted,
                 &state.locale,
             )?;
 
             // Capabilities card with 3 mint bullets
-            let cap_card = RectF {
-                x: ob_x,
-                y: ob_top + 92.0,
-                width: ob_w,
-                height: 106.0,
-            };
+            let cap_card = ob.card_rect;
             self.fill_round(cap_card, 12.0, &card_b);
             self.stroke_round(cap_card, 12.0, &border_b, 1.0);
             let bullets = [
@@ -3755,11 +3982,15 @@ impl ZeroCopyGpuPipeline {
                 "Add captions, zoom on the camera, generate a title",
                 "Rewrite a section, rephrase, or rearrange clips on request",
             ];
+            let bullet_fs = if ob.compact { 10.5 } else { 11.5 };
             for (bi, line) in bullets.iter().enumerate() {
-                let by = cap_card.y + 12.0 + (bi as f32) * 30.0;
+                let by = cap_card.y + ob.bullet_pad_top + (bi as f32) * ob.bullet_row_h;
                 self.d2d_context.FillEllipse(
                     &D2D1_ELLIPSE {
-                        point: D2D_POINT_2F { x: cap_card.x + 16.0, y: by + 10.0 },
+                        point: D2D_POINT_2F {
+                            x: cap_card.x + 14.0,
+                            y: by + ob.bullet_row_h * 0.42,
+                        },
                         radiusX: 2.5,
                         radiusY: 2.5,
                     },
@@ -3768,12 +3999,12 @@ impl ZeroCopyGpuPipeline {
                 self.draw_text_wrapped_center(
                     line,
                     RectF {
-                        x: cap_card.x + 26.0,
-                        y: by - 5.0,
-                        width: (cap_card.width - 36.0).max(40.0),
-                        height: 30.0,
+                        x: cap_card.x + 24.0,
+                        y: by - 2.0,
+                        width: (cap_card.width - 32.0).max(40.0),
+                        height: ob.bullet_row_h + 2.0,
                     },
-                    11.5,
+                    bullet_fs,
                     DWRITE_FONT_WEIGHT_NORMAL,
                     tokens.fg_2,
                     &state.locale,
@@ -3781,17 +4012,18 @@ impl ZeroCopyGpuPipeline {
             }
 
             // Full-width mint CTA `Set up a provider →`
-            self.fill_round(ob_btn, 10.0, &brand_b);
+            self.fill_round(ob.btn_rect, 10.0, &brand_b);
             self.draw_text(
                 state.tr("editor.chat.setupProvider", "Set up a provider  →"),
-                ob_btn,
-                13.0,
+                ob.btn_rect,
+                if ob.compact { 12.5 } else { 13.0 },
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 FontFamilyKind::Ui,
                 TextAlignKind::Center,
                 tokens.accent_on,
                 &state.locale,
             )?;
+            self.d2d_context.PopAxisAlignedClip();
         } else {
             // F4-1..F4-4: Full scrollable message feed (no `.take(6)` cap) with User/Assistant bubbles,
             // live thinking/streaming + tool-call chips, Copy/Revert buttons, and scrollbar.
@@ -3955,7 +4187,8 @@ impl ZeroCopyGpuPipeline {
         }
 
         // ── Bottom Composer (`06_chat_panel.png`) ──────────────────────────
-        let comp_top = layout.chat_input_rect.y - 12.0;
+        let comp_top = (layout.chat_messages_rect.y + layout.chat_messages_rect.height)
+            .min(layout.chat_input_rect.y - 4.0);
         self.d2d_context.DrawLine(
             D2D_POINT_2F { x: box_rect.x, y: comp_top },
             D2D_POINT_2F { x: box_rect.x + box_rect.width, y: comp_top },
@@ -5583,7 +5816,18 @@ impl ZeroCopyGpuPipeline {
                         if hov {
                             self.fill_round(ctrl.rect, 7.0, &s2_b);
                         }
-                        let right_w = if ctrl.value_label.is_empty() { 0.0 } else { 62.0 };
+                        let right_w = if ctrl.value_label.is_empty() {
+                            0.0
+                        } else {
+                            let measured = self.measure_text_width(
+                                &ctrl.value_label,
+                                11.0,
+                                DWRITE_FONT_WEIGHT_NORMAL,
+                                FontFamilyKind::Ui,
+                                &state.locale,
+                            );
+                            (measured + 10.0).clamp(62.0, (ctrl.rect.width - 56.0).max(62.0))
+                        };
                         let disp_lbl = if is_default {
                             format!("{} ★", ctrl.label)
                         } else {
@@ -10675,7 +10919,44 @@ pub(crate) fn d2d_rect(r: RectF) -> D2D_RECT_F {
 }
 
 fn parse_hex_color_token(tok: &str) -> Option<[f32; 4]> {
-    let hex = tok.trim().strip_prefix('#')?;
+    let trimmed = tok.trim();
+    if let Some(inner) = trimmed
+        .strip_prefix("rgba(")
+        .or_else(|| trimmed.strip_prefix("RGBA("))
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        let parts: Vec<f32> = inner
+            .split(',')
+            .filter_map(|p| p.trim().parse::<f32>().ok())
+            .collect();
+        if parts.len() == 4 {
+            return Some([
+                (parts[0] / 255.0).clamp(0.0, 1.0),
+                (parts[1] / 255.0).clamp(0.0, 1.0),
+                (parts[2] / 255.0).clamp(0.0, 1.0),
+                parts[3].clamp(0.0, 1.0),
+            ]);
+        }
+    }
+    if let Some(inner) = trimmed
+        .strip_prefix("rgb(")
+        .or_else(|| trimmed.strip_prefix("RGB("))
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        let parts: Vec<f32> = inner
+            .split(',')
+            .filter_map(|p| p.trim().parse::<f32>().ok())
+            .collect();
+        if parts.len() == 3 {
+            return Some([
+                (parts[0] / 255.0).clamp(0.0, 1.0),
+                (parts[1] / 255.0).clamp(0.0, 1.0),
+                (parts[2] / 255.0).clamp(0.0, 1.0),
+                1.0,
+            ]);
+        }
+    }
+    let hex = trimmed.strip_prefix('#')?;
     let val = if hex.len() == 3 {
         let mut expanded = String::with_capacity(6);
         for ch in hex.chars() {

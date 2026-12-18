@@ -12,10 +12,11 @@ use openscreen_core::ai::{run_agent_loop, AgentLoopConfig, AgentTransport, ChatM
 use openscreen_core::audio_live::{resolve_audio_mix, AudioMixerPlan};
 use openscreen_core::commands::{CommandHistory, CommandOutcome, DocumentCommand};
 use openscreen_core::document::{
-    create_empty_document, AnnotationStyle, AnnotationType, AssetKind,
-    AxcutAnnotationRegion, AxcutAsset, AxcutClip, AxcutClipCropRegion,
-    AxcutDocument, AxcutRange, AxcutTranscript, AxcutWord, AxcutZoomRegion, Point2D,
-    RegionOrigin, Rotation3DPreset, Size2D, WordSource, ZoomFocus, ZoomFocusMode,
+    create_empty_document, AnnotationStyle, AnnotationType, ArrowDirection, AssetKind,
+    AxcutAnnotationRegion, AxcutAsset, AxcutClip, AxcutClipCropRegion, AxcutDocument, AxcutRange,
+    AxcutTranscript, AxcutWord, AxcutZoomRegion, BlurColor, BlurData, BlurShape, BlurType,
+    FigureData, Point2D, RegionOrigin, Rotation3DPreset, Size2D, TextAnimationKind, WordSource,
+    ZoomFocus, ZoomFocusMode,
 };
 use openscreen_core::export::{build_export_plan, ExportConfig, ExportFormat, ExportPlan, ExportQuality};
 use openscreen_core::stt::{
@@ -1088,6 +1089,18 @@ pub enum InspectorControlAction {
     SetZoomHideCursor(bool),
     ResetZoomFocus,
     SetSpeedMultiplier(f32),
+    SetAnnotationType(AnnotationType),
+    SetAnnotationFontSize(f32),
+    SetAnnotationTextColor(&'static str),
+    SetAnnotationBgPlate(&'static str),
+    SetAnnotationTextAnimation(TextAnimationKind),
+    SetAnnotationArrowDirection(ArrowDirection),
+    SetAnnotationArrowColor(&'static str),
+    SetAnnotationArrowStrokeWidth(f32),
+    SetAnnotationBlurType(BlurType),
+    SetAnnotationBlurShape(BlurShape),
+    PickAnnotationImage,
+    SetAnnotationImagePath(String),
     SplitSelectedClip,
     DeleteSelectedRegion,
     ClearSelection,
@@ -1755,6 +1768,27 @@ impl HudPilotState {
         ] {
             r.x += dx;
             r.y += dy;
+        }
+    }
+
+    /// Clamp the visible HUD pill (`bar_rect`) strictly inside `work` with `margin` DIPs,
+    /// translating the whole HUD canvas (`bounds` + all child rects) and returning `(dx, dy)`.
+    pub fn clamp_bar_to_work_area(&mut self, work: RectF, margin: f32) -> (f32, f32) {
+        let min_x = work.x + margin;
+        let max_x = (work.x + work.width - margin - self.bar_rect.width).max(min_x);
+        let target_x = self.bar_rect.x.clamp(min_x, max_x);
+
+        let min_y = work.y + margin;
+        let max_y = (work.y + work.height - margin - self.bar_rect.height).max(min_y);
+        let target_y = self.bar_rect.y.clamp(min_y, max_y);
+
+        let dx = (target_x - self.bar_rect.x).round();
+        let dy = (target_y - self.bar_rect.y).round();
+        if dx.abs() > 0.01 || dy.abs() > 0.01 {
+            self.translate_by(dx, dy);
+            (dx, dy)
+        } else {
+            (0.0, 0.0)
         }
     }
 
@@ -3474,6 +3508,7 @@ pub enum InputFocusTarget {
     SettingsTtsVoice,
     McpPortInput,
     SpeedMultiplier,
+    AnnotationText,
     PresetNameInput,
     TranscriptWordEdit,
     TranscriptInsertText,
@@ -3532,6 +3567,7 @@ pub struct EditorPilotState {
     pub format_follow_cursor: bool,
     pub app_menu_lang_open: bool,
     pub app_menu_lang_scroll: f32,
+    pub app_menu_focus_idx: Option<usize>,
     pub help_popover_open: bool,
     pub captions_customize_open: bool,
     pub transcript_prose_selected_ids: Vec<String>,
@@ -3586,6 +3622,8 @@ pub struct EditorPilotState {
     pub mcp_status: crate::mcp_runtime::McpRuntimeStatus,
     pub mcp_port_draft: String,
     speed_draft: String,
+    annotation_text_draft: String,
+    annotation_text_undo_doc: Option<AxcutDocument>,
     pub mcp_show_token: bool,
     pub style_presets: Vec<crate::presets_store::StylePresetEntry>,
     pub preset_inline_mode: crate::presets_store::PresetInlineMode,
@@ -3633,6 +3671,7 @@ pub struct EditorPilotState {
     pub shortcuts: crate::shortcuts_store::ShortcutMap,
     pub capturing_shortcut: Option<crate::shortcuts_store::ShortcutActionId>,
     pub recordings_dir_override: Option<PathBuf>,
+    pub projects_dir_override: Option<PathBuf>,
     pub recordings_entries: Vec<crate::recordings_store::RecordingFolderEntry>,
     pub export_format: String,
     pub export_fps: u32,
@@ -4186,6 +4225,7 @@ impl EditorPilotState {
             format_follow_cursor,
             app_menu_lang_open: false,
             app_menu_lang_scroll: 0.0,
+            app_menu_focus_idx: None,
             help_popover_open: false,
             captions_customize_open: false,
             transcript_prose_selected_ids: Vec::new(),
@@ -4244,6 +4284,8 @@ impl EditorPilotState {
             mcp_status: crate::mcp_runtime::McpRuntimeStatus::default(),
             mcp_port_draft: openscreen_core::secrets::DEFAULT_MCP_PORT.to_string(),
             speed_draft: String::new(),
+            annotation_text_draft: String::new(),
+            annotation_text_undo_doc: None,
             mcp_show_token: false,
             style_presets,
             preset_inline_mode: crate::presets_store::PresetInlineMode::Idle,
@@ -4291,6 +4333,7 @@ impl EditorPilotState {
             shortcuts: crate::shortcuts_store::ShortcutMap::default_bindings(),
             capturing_shortcut: None,
             recordings_dir_override: None,
+            projects_dir_override: None,
             recordings_entries: Vec::new(),
             export_format: "mp4".into(),
             export_fps: 60,
@@ -5125,7 +5168,8 @@ impl EditorPilotState {
         match target {
             InputFocusTarget::LayoutAvatarScript
             | InputFocusTarget::AvatarStudioCueText
-            | InputFocusTarget::ChatInput => TextInputSpec {
+            | InputFocusTarget::ChatInput
+            | InputFocusTarget::AnnotationText => TextInputSpec {
                 multiline: true,
                 secret_mask: false,
                 digits_only: None,
@@ -5180,6 +5224,10 @@ impl EditorPilotState {
                 self.speed_draft.clone()
             }
             InputFocusTarget::SpeedMultiplier => self.speed_value_label(),
+            InputFocusTarget::AnnotationText if self.focused_input == Some(target) => {
+                self.annotation_text_draft.clone()
+            }
+            InputFocusTarget::AnnotationText => self.selected_annotation_text(),
             InputFocusTarget::PresetNameInput => self.preset_name_draft.clone(),
             InputFocusTarget::TranscriptWordEdit => self.transcript_word_edit_draft.clone(),
             InputFocusTarget::SttVocabulary => self.stt_vocabulary.clone(),
@@ -5223,6 +5271,7 @@ impl EditorPilotState {
             InputFocusTarget::SettingsTtsVoice => Some(&mut self.tts_voice),
             InputFocusTarget::McpPortInput => Some(&mut self.mcp_port_draft),
             InputFocusTarget::SpeedMultiplier => Some(&mut self.speed_draft),
+            InputFocusTarget::AnnotationText => Some(&mut self.annotation_text_draft),
             InputFocusTarget::PresetNameInput => Some(&mut self.preset_name_draft),
             InputFocusTarget::TranscriptWordEdit => Some(&mut self.transcript_word_edit_draft),
             InputFocusTarget::SttVocabulary => Some(&mut self.stt_vocabulary),
@@ -5278,6 +5327,21 @@ impl EditorPilotState {
             InputFocusTarget::ColorPickerHex => {
                 self.apply_color_picker_hex_draft();
             }
+            InputFocusTarget::AnnotationText => {
+                if let Some(sel) = self.selected_id.clone() {
+                    if let Some(prev) = self.annotation_text_undo_doc.take() {
+                        self.history.push_snapshot("Edit annotation text", prev);
+                    }
+                    let text = self.annotation_text_draft.clone();
+                    if pill_ops::edit_annotation(&mut self.doc, &sel, |a| {
+                        a.content = text.clone();
+                        a.text_content = Some(text.clone());
+                    }) {
+                        self.dirty = true;
+                        self.scene_dirty = true;
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -5330,6 +5394,24 @@ impl EditorPilotState {
         }
     }
 
+    pub(crate) fn selected_annotation_text(&self) -> String {
+        let Some(sel) = self.selected_id.as_deref() else {
+            return String::new();
+        };
+        self.doc
+            .annotations
+            .iter()
+            .find(|a| a.id == sel)
+            .map(|a| {
+                a.text_content
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(a.content.as_str())
+                    .to_string()
+            })
+            .unwrap_or_default()
+    }
+
     pub fn focus_text_input(
         &mut self,
         target: InputFocusTarget,
@@ -5340,6 +5422,12 @@ impl EditorPilotState {
             && self.focused_input != Some(target);
         if first_speed_click {
             self.speed_draft = self.speed_value_label();
+        }
+        let first_ann_click = target == InputFocusTarget::AnnotationText
+            && self.focused_input != Some(target);
+        if first_ann_click {
+            self.annotation_text_draft = self.selected_annotation_text();
+            self.annotation_text_undo_doc = Some(self.doc.clone());
         }
         self.focused_input = Some(target);
         if Self::is_unified_text_target(target) {
@@ -6496,6 +6584,12 @@ impl EditorPilotState {
             .unwrap_or_else(|| crate::recordings_store::default_recordings_dir(&self.settings_dir))
     }
 
+    pub fn effective_projects_dir(&self) -> PathBuf {
+        self.projects_dir_override
+            .clone()
+            .unwrap_or_else(|| self.effective_recordings_dir())
+    }
+
     pub fn refresh_recordings_entries(&mut self) {
         let dir = self.effective_recordings_dir();
         self.recordings_entries = crate::recordings_store::scan_recordings_dir(&dir);
@@ -6701,6 +6795,19 @@ impl EditorPilotState {
             serde_json::json!((self.bg_blur_pct / 100.0) as f64),
         );
         set_legacy_editor_field(&mut self.doc, "aspectRatio", serde_json::json!(self.aspect_ratio));
+        let frame_str = match self.frame_style {
+            FrameStyleKind::None => "none",
+            FrameStyleKind::Window => "window",
+            FrameStyleKind::Browser => "monitor",
+            FrameStyleKind::Laptop => "laptop",
+            FrameStyleKind::Phone => "phone",
+        };
+        let frame_theme_str = match self.frame_theme {
+            FrameThemeKind::Dark => "dark",
+            FrameThemeKind::Light => "light",
+        };
+        set_legacy_editor_field(&mut self.doc, "frame", serde_json::json!(frame_str));
+        set_legacy_editor_field(&mut self.doc, "frameTheme", serde_json::json!(frame_theme_str));
         set_legacy_editor_field(&mut self.doc, "padding", serde_json::json!(self.padding_pct as f64));
         set_legacy_editor_field(&mut self.doc, "borderRadius", serde_json::json!(self.roundness_px as f64));
         set_legacy_editor_field(&mut self.doc, "cursorModel3d", serde_json::json!(self.cursor_3d));
@@ -7682,6 +7789,17 @@ fn panel_action_undo_label(action: &InspectorControlAction, dragging: bool) -> O
         InspectorControlAction::AddLayoutChange(_) => Some("Change layout"),
         InspectorControlAction::SetLayoutSegmentPreset { .. } => Some("Change layout preset"),
         InspectorControlAction::RemoveLayoutChange(_) => Some("Remove layout change"),
+        InspectorControlAction::SetAnnotationType(_)
+        | InspectorControlAction::SetAnnotationFontSize(_)
+        | InspectorControlAction::SetAnnotationTextColor(_)
+        | InspectorControlAction::SetAnnotationBgPlate(_)
+        | InspectorControlAction::SetAnnotationTextAnimation(_)
+        | InspectorControlAction::SetAnnotationArrowDirection(_)
+        | InspectorControlAction::SetAnnotationArrowColor(_)
+        | InspectorControlAction::SetAnnotationArrowStrokeWidth(_)
+        | InspectorControlAction::SetAnnotationBlurType(_)
+        | InspectorControlAction::SetAnnotationBlurShape(_)
+        | InspectorControlAction::SetAnnotationImagePath(_) => Some("Update annotation"),
         _ => None,
     }
 }
@@ -7826,7 +7944,12 @@ impl EditorPilotState {
                     FrameStyleKind::Laptop => "laptop",
                     FrameStyleKind::Phone => "phone",
                 };
+                let theme_str = match self.frame_theme {
+                    FrameThemeKind::Dark => "dark",
+                    FrameThemeKind::Light => "light",
+                };
                 set_legacy_editor_field(&mut self.doc, "frame", serde_json::json!(str_val));
+                set_legacy_editor_field(&mut self.doc, "frameTheme", serde_json::json!(theme_str));
                 self.dirty = true;
                 self.scene_dirty = true;
             }
@@ -8901,6 +9024,167 @@ impl EditorPilotState {
             InspectorControlAction::SetSpeedMultiplier(mult) => {
                 self.change_speed(f64::from(mult));
             }
+            InspectorControlAction::SetAnnotationType(kind) => {
+                if let Some(sel) = self.selected_id.clone() {
+                    if self.focused_input == Some(InputFocusTarget::AnnotationText) {
+                        self.focused_input = None;
+                    }
+                    if pill_ops::edit_annotation(&mut self.doc, &sel, |a| {
+                        a.kind = kind;
+                        match kind {
+                            AnnotationType::Text => {
+                                let txt = a
+                                    .text_content
+                                    .as_deref()
+                                    .filter(|s| !s.is_empty())
+                                    .or_else(|| {
+                                        (!a.content.is_empty() && !a.content.starts_with("data:"))
+                                            .then_some(a.content.as_str())
+                                    })
+                                    .unwrap_or("Callout")
+                                    .to_string();
+                                a.content = txt.clone();
+                                a.text_content = Some(txt);
+                            }
+                            AnnotationType::Figure => {
+                                if a.figure_data.is_none() {
+                                    a.figure_data = Some(default_annotation_figure_data());
+                                }
+                            }
+                            AnnotationType::Blur => {
+                                if a.blur_data.is_none() {
+                                    a.blur_data = Some(default_annotation_blur_data());
+                                }
+                            }
+                            AnnotationType::Image => {
+                                if let Some(ref img) = a.image_content {
+                                    a.content = img.clone();
+                                } else if a.content == "Callout" {
+                                    a.content.clear();
+                                }
+                            }
+                        }
+                    }) {
+                        self.dirty = true;
+                        self.scene_dirty = true;
+                    }
+                }
+            }
+            InspectorControlAction::SetAnnotationFontSize(sz) => {
+                if let Some(sel) = self.selected_id.clone() {
+                    let clamped = f64::from(sz.clamp(12.0, 144.0));
+                    if pill_ops::edit_annotation(&mut self.doc, &sel, |a| {
+                        a.style.font_size = clamped;
+                    }) {
+                        self.dirty = true;
+                        self.scene_dirty = true;
+                    }
+                }
+            }
+            InspectorControlAction::SetAnnotationTextColor(hex) => {
+                if let Some(sel) = self.selected_id.clone() {
+                    if pill_ops::edit_annotation(&mut self.doc, &sel, |a| {
+                        a.style.color = hex.to_owned();
+                    }) {
+                        self.dirty = true;
+                        self.scene_dirty = true;
+                    }
+                }
+            }
+            InspectorControlAction::SetAnnotationBgPlate(plate) => {
+                if let Some(sel) = self.selected_id.clone() {
+                    if pill_ops::edit_annotation(&mut self.doc, &sel, |a| {
+                        apply_annotation_text_plate(&mut a.style, plate);
+                    }) {
+                        self.dirty = true;
+                        self.scene_dirty = true;
+                    }
+                }
+            }
+            InspectorControlAction::SetAnnotationTextAnimation(anim) => {
+                if let Some(sel) = self.selected_id.clone() {
+                    if pill_ops::edit_annotation(&mut self.doc, &sel, |a| {
+                        a.style.text_animation = Some(anim);
+                    }) {
+                        self.dirty = true;
+                        self.scene_dirty = true;
+                    }
+                }
+            }
+            InspectorControlAction::SetAnnotationArrowDirection(dir) => {
+                if let Some(sel) = self.selected_id.clone() {
+                    if pill_ops::edit_annotation(&mut self.doc, &sel, |a| {
+                        a.figure_data
+                            .get_or_insert_with(default_annotation_figure_data)
+                            .arrow_direction = dir;
+                    }) {
+                        self.dirty = true;
+                        self.scene_dirty = true;
+                    }
+                }
+            }
+            InspectorControlAction::SetAnnotationArrowColor(hex) => {
+                if let Some(sel) = self.selected_id.clone() {
+                    if pill_ops::edit_annotation(&mut self.doc, &sel, |a| {
+                        a.figure_data
+                            .get_or_insert_with(default_annotation_figure_data)
+                            .color = hex.to_owned();
+                    }) {
+                        self.dirty = true;
+                        self.scene_dirty = true;
+                    }
+                }
+            }
+            InspectorControlAction::SetAnnotationArrowStrokeWidth(w) => {
+                if let Some(sel) = self.selected_id.clone() {
+                    let clamped = f64::from(w.round().clamp(1.0, 20.0));
+                    if pill_ops::edit_annotation(&mut self.doc, &sel, |a| {
+                        a.figure_data
+                            .get_or_insert_with(default_annotation_figure_data)
+                            .stroke_width = clamped;
+                    }) {
+                        self.dirty = true;
+                        self.scene_dirty = true;
+                    }
+                }
+            }
+            InspectorControlAction::SetAnnotationBlurType(bt) => {
+                if let Some(sel) = self.selected_id.clone() {
+                    if pill_ops::edit_annotation(&mut self.doc, &sel, |a| {
+                        a.blur_data
+                            .get_or_insert_with(default_annotation_blur_data)
+                            .kind = bt;
+                    }) {
+                        self.dirty = true;
+                        self.scene_dirty = true;
+                    }
+                }
+            }
+            InspectorControlAction::SetAnnotationBlurShape(bs) => {
+                if let Some(sel) = self.selected_id.clone() {
+                    if pill_ops::edit_annotation(&mut self.doc, &sel, |a| {
+                        a.blur_data
+                            .get_or_insert_with(default_annotation_blur_data)
+                            .shape = bs;
+                    }) {
+                        self.dirty = true;
+                        self.scene_dirty = true;
+                    }
+                }
+            }
+            InspectorControlAction::PickAnnotationImage => {}
+            InspectorControlAction::SetAnnotationImagePath(path) => {
+                if let Some(sel) = self.selected_id.clone() {
+                    if pill_ops::edit_annotation(&mut self.doc, &sel, |a| {
+                        a.kind = AnnotationType::Image;
+                        a.image_content = Some(path.clone());
+                        a.content = path.clone();
+                    }) {
+                        self.dirty = true;
+                        self.scene_dirty = true;
+                    }
+                }
+            }
             InspectorControlAction::SplitSelectedClip => {
                 if let Some(sel) = self.selected_id.clone() {
                     let at_sec = self.timeline_sec;
@@ -9197,7 +9481,12 @@ impl EditorPilotState {
                 set_legacy_editor_field(&mut self.doc, "padding", serde_json::json!(preset.padding_pct as f64));
                 set_legacy_editor_field(&mut self.doc, "borderRadius", serde_json::json!(preset.roundness_px as f64));
                 set_legacy_editor_field(&mut self.doc, "aspectRatio", serde_json::json!(preset.ratio));
+                let frame_theme_str = match self.frame_theme {
+                    FrameThemeKind::Dark => "dark",
+                    FrameThemeKind::Light => "light",
+                };
                 set_legacy_editor_field(&mut self.doc, "frame", serde_json::json!(frame_str));
+                set_legacy_editor_field(&mut self.doc, "frameTheme", serde_json::json!(frame_theme_str));
                 set_legacy_editor_field(&mut self.doc, "shadowIntensity", serde_json::json!(shadow_val));
                 self.presets_menu_open = false;
                 self.dirty = true;
@@ -11687,11 +11976,21 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         width: 30.0,
         height: 30.0,
     };
+    let compact_composer = chat_panel_rect.height < 380.0;
+    let composer_h = if compact_composer { 80.0 } else { 98.0 };
+    let composer_bottom_pad = if compact_composer { 10.0 } else { 16.0 };
+    let composer_top_gap = if compact_composer { 8.0 } else { 12.0 };
+    let chat_input_rect = RectF {
+        x: chat_panel_rect.x + 14.0,
+        y: chat_panel_rect.y + (chat_panel_rect.height - composer_h - composer_bottom_pad).max(0.0),
+        width: (chat_panel_rect.width - 28.0).max(0.0),
+        height: composer_h,
+    };
     let chat_messages_rect = RectF {
         x: chat_panel_rect.x + 16.0,
         y: chat_panel_rect.y + 52.0,
         width: (chat_panel_rect.width - 32.0).max(0.0),
-        height: (chat_panel_rect.height - 178.0).max(0.0),
+        height: (chat_input_rect.y - composer_top_gap - (chat_panel_rect.y + 52.0)).max(0.0),
     };
     let mut chat_controls = Vec::new();
     let mut chat_content_height = 0.0_f32;
@@ -11834,21 +12133,11 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
             });
         }
     }
-    let ob_card_w = (chat_messages_rect.width - 8.0).clamp(220.0, 326.0);
-    let ob_card_x = chat_messages_rect.x + (chat_messages_rect.width - ob_card_w) * 0.5;
-    let ob_top = chat_messages_rect.y + ((chat_messages_rect.height - 252.0) * 0.5).max(8.0);
-    let chat_onboarding_btn = RectF {
-        x: ob_card_x,
-        y: ob_top + 210.0,
-        width: ob_card_w,
-        height: 38.0,
-    };
-    let chat_input_rect = RectF {
-        x: chat_panel_rect.x + 14.0,
-        y: chat_panel_rect.y + (chat_panel_rect.height - 114.0).max(0.0),
-        width: (chat_panel_rect.width - 28.0).max(0.0),
-        height: 98.0,
-    };
+    let ob_layout = compute_chat_onboarding_layout(chat_messages_rect, state.chat_scroll_y);
+    if state.settings_api_key_status == "Not set" && state.chat_history.is_empty() {
+        chat_content_height = ob_layout.content_height;
+    }
+    let chat_onboarding_btn = ob_layout.btn_rect;
     let chat_send_btn = RectF {
         x: chat_input_rect.x + (chat_input_rect.width - 42.0).max(0.0),
         y: chat_input_rect.y + chat_input_rect.height - 40.0,
@@ -12946,7 +13235,16 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
             ),
             (
                 AppMenuAction::SaveProjectAs,
-                state.tr("dialogs.unsavedChanges.saveProjectAs", "Save project as…").to_string(),
+                {
+                    let raw = state.tr("dialogs.unsavedChanges.saveProjectAs", "Save project as…");
+                    if raw.eq_ignore_ascii_case("Save Project As…")
+                        || raw.eq_ignore_ascii_case("Save Project As...")
+                    {
+                        "Save project as…".to_string()
+                    } else {
+                        raw.to_string()
+                    }
+                },
                 true,
             ),
             (
@@ -13353,7 +13651,7 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
     // ── Portalled "Choose a clip to edit" Popover (`S06/step_01..02`) ────────
     let (clip_picker_panel, clip_picker_controls) =
         if state.clip_picker_open && state.mode == EditorWorkspaceMode::Edit && state.dialog == ActiveDialog::None {
-            let cpw = 224.0_f32;
+            let cpw = 248.0_f32;
             let cpx = if rtl {
                 (rail_edit_clip_btn.x + rail_edit_clip_btn.width + 10.0).min(w - cpw - 8.0)
             } else {
@@ -13923,6 +14221,11 @@ pub fn slider_value_from_x(rect: RectF, px: f32, action: &InspectorControlAction
             let n = (1.0 + frac * 11.0).round() as usize;
             Some(InspectorControlAction::SetCaptionMaxWords(n.clamp(1, 12)))
         }
+        InspectorControlAction::SetAnnotationArrowStrokeWidth(_) => {
+            Some(InspectorControlAction::SetAnnotationArrowStrokeWidth(
+                (1.0 + frac * 19.0).round().clamp(1.0, 20.0),
+            ))
+        }
         InspectorControlAction::EditClipSetCropX(_) => Some(InspectorControlAction::EditClipSetCropX(frac * 0.9)),
         InspectorControlAction::EditClipSetCropY(_) => Some(InspectorControlAction::EditClipSetCropY(frac * 0.9)),
         InspectorControlAction::EditClipSetCropW(_) => Some(InspectorControlAction::EditClipSetCropW(0.1 + frac * 0.9)),
@@ -14284,6 +14587,9 @@ pub fn hit_test_editor_ui(
         return Some(UiControlHit::WindowCaption(WindowCaptionAction::Close));
     }
     if layout.export_btn.contains(px, py) {
+        if state.doc.timeline.clips.is_empty() && state.dialog != ActiveDialog::Export {
+            return None;
+        }
         let next = if state.dialog == ActiveDialog::Export {
             ActiveDialog::None
         } else {
@@ -14314,6 +14620,7 @@ pub fn hit_test_editor_ui(
         }
         if state.settings_api_key_status == "Not set"
             && state.chat_history.is_empty()
+            && layout.chat_messages_rect.contains(px, py)
             && layout.chat_onboarding_btn.contains(px, py)
         {
             return Some(UiControlHit::OpenDialog(ActiveDialog::Settings));
@@ -17106,4 +17413,159 @@ pub fn synth_word_char_offset_in_clip(full_text: &str, word_ordinal: usize) -> u
         }
     }
     full_text.chars().count()
+}
+
+pub(crate) fn default_annotation_figure_data() -> FigureData {
+    FigureData {
+        arrow_direction: ArrowDirection::Right,
+        color: "#34b27b".into(),
+        stroke_width: 4.0,
+    }
+}
+
+pub(crate) fn default_annotation_blur_data() -> BlurData {
+    BlurData {
+        kind: BlurType::Mosaic,
+        shape: BlurShape::Rectangle,
+        color: BlurColor::White,
+        intensity: 16.0,
+        block_size: 16.0,
+        freehand_points: None,
+    }
+}
+
+pub(crate) fn annotation_text_plate_of(style: &AnnotationStyle) -> &'static str {
+    let compact: String = style
+        .background_color
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .flat_map(char::to_lowercase)
+        .collect();
+    if compact.is_empty() || compact == "transparent" {
+        "none"
+    } else if compact == "rgba(0,0,0,0.7)"
+        || compact == "rgba(15,23,42,0.86)"
+        || compact == "#000000"
+        || compact == "#0f172a"
+        || compact == "#111827"
+    {
+        "dark"
+    } else if compact == "rgba(255,255,255,0.85)"
+        || compact == "#ffffff"
+        || compact == "#f8fafc"
+    {
+        "light"
+    } else {
+        "custom"
+    }
+}
+
+fn apply_annotation_text_plate(style: &mut AnnotationStyle, plate: &str) {
+    match plate {
+        "dark" => {
+            style.background_color = "rgba(0, 0, 0, 0.7)".into();
+            style.last_background_color = Some(style.background_color.clone());
+            if style.color.eq_ignore_ascii_case("#0f172a")
+                || style.color.eq_ignore_ascii_case("#000000")
+                || style.color.eq_ignore_ascii_case("#111827")
+            {
+                style.color = "#ffffff".into();
+            }
+        }
+        "light" => {
+            style.background_color = "rgba(255, 255, 255, 0.85)".into();
+            style.last_background_color = Some(style.background_color.clone());
+            if style.color.eq_ignore_ascii_case("#ffffff")
+                || style.color.eq_ignore_ascii_case("#f8fafc")
+            {
+                style.color = "#0f172a".into();
+            }
+        }
+        _ => {
+            style.background_color = "transparent".into();
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ChatOnboardingLayout {
+    pub title_rect: RectF,
+    pub subtitle_rect: RectF,
+    pub card_rect: RectF,
+    pub bullet_pad_top: f32,
+    pub bullet_row_h: f32,
+    pub btn_rect: RectF,
+    pub content_height: f32,
+    pub compact: bool,
+}
+
+/// Shared layout geometry for the unconfigured Chat Sidebar onboarding state (`P1-2`).
+/// Uses compact vertical spacing on shorter windows (such as `1024×768`) so the title,
+/// subtitle, bullet card, and green CTA button stay strictly above the bottom composer.
+pub fn compute_chat_onboarding_layout(feed_rect: RectF, scroll_y: f32) -> ChatOnboardingLayout {
+    let ob_w = (feed_rect.width - 8.0)
+        .clamp(180.0, 326.0)
+        .min(feed_rect.width.max(40.0));
+    let ob_x = feed_rect.x + ((feed_rect.width - ob_w) * 0.5).max(0.0);
+    let compact = feed_rect.height < 260.0;
+    let (title_h, gap1, sub_h, gap2, card_h, bullet_pad_top, bullet_row_h, gap3, btn_h) =
+        if feed_rect.height < 192.0 {
+            (
+                18.0_f32, 3.0_f32, 28.0_f32, 5.0_f32, 66.0_f32, 5.0_f32, 19.0_f32, 8.0_f32,
+                30.0_f32,
+            )
+        } else if compact {
+            (
+                18.0_f32, 3.0_f32, 36.0_f32, 5.0_f32, 76.0_f32, 7.0_f32, 22.0_f32, 8.0_f32,
+                32.0_f32,
+            )
+        } else {
+            (
+                22.0_f32, 6.0_f32, 54.0_f32, 10.0_f32, 106.0_f32, 12.0_f32, 30.0_f32, 12.0_f32,
+                38.0_f32,
+            )
+        };
+    let inner_h = title_h + gap1 + sub_h + gap2 + card_h + gap3 + btn_h;
+    let content_height = inner_h + 8.0;
+    let max_scroll = (content_height - feed_rect.height).max(0.0);
+    let eff_scroll = scroll_y.clamp(0.0, max_scroll);
+    let ob_top = if feed_rect.height >= inner_h + 4.0 {
+        feed_rect.y + ((feed_rect.height - inner_h) * 0.5).max(2.0)
+    } else {
+        feed_rect.y + 2.0 - eff_scroll
+    };
+    let title_rect = RectF {
+        x: ob_x,
+        y: ob_top,
+        width: ob_w,
+        height: title_h,
+    };
+    let subtitle_rect = RectF {
+        x: ob_x + 4.0,
+        y: title_rect.y + title_h + gap1,
+        width: (ob_w - 8.0).max(40.0),
+        height: sub_h,
+    };
+    let card_rect = RectF {
+        x: ob_x,
+        y: subtitle_rect.y + sub_h + gap2,
+        width: ob_w,
+        height: card_h,
+    };
+    let btn_rect = RectF {
+        x: ob_x,
+        y: card_rect.y + card_h + gap3,
+        width: ob_w,
+        height: btn_h,
+    };
+    ChatOnboardingLayout {
+        title_rect,
+        subtitle_rect,
+        card_rect,
+        bullet_pad_top,
+        bullet_row_h,
+        btn_rect,
+        content_height,
+        compact,
+    }
 }

@@ -224,17 +224,38 @@ final class OpenScreenAppTests: XCTestCase {
         XCTAssertEqual(initial, 4 + 2 / 1.75 + 4 / 2.0, accuracy: 0.001)
         XCTAssertNil(AxcutRangeModel.parseCustomSpeed("0.24"))
         XCTAssertNil(AxcutRangeModel.parseCustomSpeed("NaN"))
-        XCTAssertNil(AxcutRangeModel.parseCustomSpeed("9"))
+        XCTAssertNil(AxcutRangeModel.parseCustomSpeed("16.001"))
+        XCTAssertNil(AxcutRangeModel.parseCustomSpeed("x1.25"))
+        XCTAssertEqual(AxcutRangeModel.parseCustomSpeed("0.25×"), 0.25)
+        XCTAssertEqual(AxcutRangeModel.parseCustomSpeed(" 9,876 x "), 9.88)
+        XCTAssertEqual(AxcutRangeModel.parseCustomSpeed("15.994"), 15.99)
+        XCTAssertEqual(AxcutRangeModel.parseCustomSpeed("16×"), 16)
         XCTAssertEqual(AxcutRangeModel.parseCustomSpeed("1,75×"), 1.75)
         controller.setSpeed(at: 1, speed: try XCTUnwrap(AxcutRangeModel.parseCustomSpeed("0,5x")))
         XCTAssertEqual(controller.programmeTime(10), initial + 6, accuracy: 0.001)
         XCTAssertEqual(controller.document.timeline.speedRanges.first?.playbackSpeed, 1.75)
-        controller.setSpeed(at: 1, speed: 9)
+        controller.setSpeed(at: 1, speed: 17)
         controller.setSpeed(at: 2, speed: 1)
         controller.undo()
         XCTAssertEqual(controller.programmeTime(10), initial, accuracy: 0.001)
         controller.redo()
         XCTAssertEqual(controller.programmeTime(10), initial + 6, accuracy: 0.001)
+    }
+
+    @MainActor
+    func testPlaybackSpeedKeepsTheV25DefaultAndRange() throws {
+        let controller = AppDocumentController(document: AppDocumentController.makeSampleDemoDocument())
+        controller.addSpeedRange(at: 0, durationSec: 8)
+        XCTAssertEqual(controller.document.timeline.speedRanges[0].playbackSpeed, 1.5)
+        controller.setSpeed(at: 0, speed: 12.346)
+        XCTAssertEqual(controller.document.timeline.speedRanges[0].reason, "12.35×")
+        controller.setSpeed(at: 0, speed: 16)
+        XCTAssertEqual(controller.document.timeline.speedRanges[0].reason, "16×")
+        XCTAssertEqual(controller.document.timeline.speedRanges[0].playbackSpeed, 16)
+        controller.setSpeed(at: 0, speed: 16.001)
+        XCTAssertEqual(controller.document.timeline.speedRanges[0].playbackSpeed, 16)
+        controller.undo()
+        XCTAssertEqual(controller.document.timeline.speedRanges[0].playbackSpeed, 12.35)
     }
 
     @MainActor

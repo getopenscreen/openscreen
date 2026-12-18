@@ -384,7 +384,7 @@ pub fn doc_speed_spans(doc: &AxcutDocument) -> Vec<SpeedSpan> {
                         Some(SpeedSpan {
                             start_sec: s.max(0.0),
                             end_sec: e.max(0.0),
-                            speed: spd.clamp(0.25, 8.0),
+                            speed: crate::timeline::clamp_playback_speed(spd),
                         })
                     } else {
                         None
@@ -531,14 +531,14 @@ pub fn parse_speed_multiplier(reason: &str) -> f64 {
     }
     if let Ok(v) = trimmed.trim_end_matches(['×', 'x', 'X']).trim().parse::<f64>() {
         if v.is_finite() && v > 0.0 {
-            return v.clamp(0.25, 8.0);
+            return crate::timeline::clamp_playback_speed(v);
         }
     }
     for tok in trimmed.split_whitespace() {
         let cleaned = tok.trim_matches(|c: char| !c.is_ascii_digit() && c != '.');
         if let Ok(v) = cleaned.parse::<f64>() {
             if v.is_finite() && v > 0.0 {
-                return v.clamp(0.25, 8.0);
+                return crate::timeline::clamp_playback_speed(v);
             }
         }
     }
@@ -564,7 +564,7 @@ pub fn effective_speed_at(doc: &AxcutDocument, timeline_sec: f64) -> f64 {
                 let e = r.get("endMs").and_then(|v| v.as_f64()).unwrap_or(-1.0);
                 let spd = r.get("speed").and_then(|v| v.as_f64()).unwrap_or(1.0);
                 if t_ms >= s && t_ms < e && spd.is_finite() && spd > 0.0 {
-                    return spd.clamp(0.25, 8.0);
+                    return crate::timeline::clamp_playback_speed(spd);
                 }
             }
         }
@@ -850,6 +850,25 @@ mod tests {
     };
 
     #[test]
+    fn speed_limits_match_v25_for_both_audio_and_programme_time() {
+        use crate::timeline::output_duration_of_raw_span;
+        assert_eq!(parse_speed_multiplier("16×"), 16.0);
+        assert_eq!(parse_speed_multiplier("32x"), 16.0);
+        assert_eq!(parse_speed_multiplier("0.1x"), 0.25);
+        let mut doc = create_empty_document("fast", "Fast", "2026-01-01T00:00:00Z");
+        doc.legacy_editor = Some(serde_json::json!({
+            "speedRegions": [{"startMs": 0.0, "endMs": 16000.0, "speed": 16.0}]
+        }));
+        let speeds = doc_speed_spans(&doc);
+        assert_eq!(effective_speed_at(&doc, 1.0), 16.0);
+        assert_eq!(output_duration_of_raw_span(0.0, 16.0, &speeds), 1.0);
+        assert_eq!(output_duration_of_raw_span(0.0, 20.0, &speeds), 5.0);
+        crate::timeline::pills::prepare_clip_edit(&mut doc);
+        assert_eq!(doc.timeline.speed_ranges[0].reason, "16×");
+        assert_eq!(doc_speed_spans(&doc)[0].speed, 16.0);
+    }
+
+    #[test]
     fn audio_mixer_respects_mute_ranges_trims_fades_and_clock() {
         let mut doc = create_empty_document("aud_p", "Audio Test", "2026-01-01T00:00:00Z");
         doc.assets.push(AxcutAsset {
@@ -1046,6 +1065,11 @@ mod tests {
         assert_eq!(transport_times(&doc, 11.0), (6.0, 6.0));
         assert_eq!(transport_times(&doc, 12.0), (6.0, 6.0));
         assert_eq!(project_doc_raw_to_programme_sec(&doc, 12.0), 8.0);
+        let mut fast = doc.clone();
+        fast.timeline.speed_ranges[0].reason = "16x".into();
+        let elapsed = project_doc_raw_to_programme_sec(&fast, 7.0);
+        assert_eq!(elapsed, 3.0625);
+        assert_eq!(project_doc_programme_to_raw_sec(&fast, elapsed), 7.0);
         let mut removed = doc.clone();
         removed.timeline.trim_ranges[0].start_sec = 0.0;
         removed.timeline.trim_ranges[0].end_sec = 12.0;

@@ -5800,18 +5800,23 @@ mod tests {
         assert!(state.text_insert_str("1,125"));
         assert_eq!(state.selected_speed(), Some(1.5));
         state.finish_speed_input(true);
-        assert_eq!(state.selected_speed(), Some(1.125));
+        assert_eq!(state.selected_speed(), Some(1.13));
         assert_eq!(state.doc.timeline.speed_ranges[1].reason, "2x");
-        for (text, commit) in [("0,5", false), ("0", true), ("9", true), ("NaN", true)] {
+        for (text, commit) in [("0,5", false), ("0", true), ("16,01", true), ("NaN", true)] {
             state.focus_text_input(target, Some(0), false);
             state.text_insert_str(text);
             state.finish_speed_input(commit);
-            assert_eq!(state.selected_speed(), Some(1.125));
+            assert_eq!(state.selected_speed(), Some(1.13));
         }
         state.apply_panel_action(InspectorControlAction::SetSpeedMultiplier(0.5));
         assert_eq!(state.selected_speed(), Some(0.5));
         state.undo().unwrap();
-        assert_eq!(state.selected_speed(), Some(1.125));
+        assert_eq!(state.selected_speed(), Some(1.13));
+        state.focus_text_input(target, None, false);
+        state.text_insert_str("16x");
+        state.finish_speed_input(true);
+        assert_eq!(state.selected_speed(), Some(16.0));
+        assert_eq!(state.doc.timeline.speed_ranges[1].reason, "2x");
     }
 
     #[test]

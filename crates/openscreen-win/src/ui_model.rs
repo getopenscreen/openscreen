@@ -5321,7 +5321,12 @@ impl EditorPilotState {
 
     fn change_speed(&mut self, value: f64) {
         let Some(current) = self.selected_speed() else { return };
-        if !(0.25..=8.0).contains(&value) || (value - current).abs() < 1e-8 {
+        use openscreen_core::timeline::{MAX_PLAYBACK_SPEED, MIN_PLAYBACK_SPEED};
+        if !(MIN_PLAYBACK_SPEED..=MAX_PLAYBACK_SPEED).contains(&value) {
+            return;
+        }
+        let value = (value * 100.0).round() / 100.0;
+        if (value - current).abs() < 1e-8 {
             return;
         }
         if let Some(id) = self.selected_id.as_deref() {

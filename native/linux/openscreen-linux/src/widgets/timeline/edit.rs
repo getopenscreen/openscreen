@@ -324,6 +324,21 @@ mod tests {
     }
 
     #[test]
+    fn transport_ends_at_last_kept_frame_after_a_terminal_cut() {
+        let mut doc = three_clips();
+        let mut history = CommandHistory::new(10);
+        let label = super::super::playback_label;
+        TimelineEdit::Speed(1.).apply(&mut doc, &mut history).unwrap();
+        add_trim_with_history(&mut history, &mut doc, 7., 12.).unwrap();
+        // 12 raw seconds, 5 cut at the end, 0.5 saved by a 1.5x region.
+        assert_eq!(label(&doc, 3.), "0:02.5 / 0:06.5");
+        assert_eq!(label(&doc, 9.), "0:06.5 / 0:06.5");
+        assert_eq!(label(&doc, 12.), "0:06.5 / 0:06.5");
+        history.undo(&mut doc);
+        assert_eq!(label(&doc, 12.), "0:11.5 / 0:11.5");
+    }
+
+    #[test]
     fn speed_splits_cache_at_clip_boundary_and_refuses_overlap() {
         let mut doc = three_clips();
         let mut history = CommandHistory::new(10);

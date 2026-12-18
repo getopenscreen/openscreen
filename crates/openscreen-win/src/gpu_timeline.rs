@@ -258,10 +258,9 @@ impl ZeroCopyGpuPipeline {
             // Split `<current> / <total>` in 13px Inter tabular-nums matching v2.5.0 `.timeReadout` (`x=660..789`)
             // The ruler and the Transcript retain their raw anchors so cuts
             // can be restored. Transport follows the actual playback clock.
-            let total_dur = openscreen_core::audio_live::total_programme_duration_sec_for_doc(&state.doc);
-            let cur_str = format_timecode(openscreen_core::audio_live::project_doc_raw_to_programme_sec(
-                &state.doc, state.timeline_sec,
-            ));
+            let (elapsed, total_dur) =
+                openscreen_core::audio_live::transport_times(&state.doc, state.timeline_sec);
+            let cur_str = format_timecode(elapsed);
             let tot_str = format_timecode(total_dur);
             let cur_w = self.measure_text_width(
                 &cur_str,

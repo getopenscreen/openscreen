@@ -325,9 +325,19 @@ fn export_screen_duplicate_silence_and_trimmed_hold() {
     let duration = total_programme_duration_sec_for_doc(&st.doc);
     assert!((duration - 4. - 1.5 * 4. / 7.).abs() < EPS);
     let done =
-        crate::compositor_bridge::export_project_video(&st.doc, "mp4", 480, 270, 30, &out, |_| {})
+        crate::compositor_bridge::export_project_video(&st.doc, "mp4", 320, 180, 30, &out, |_| {})
             .unwrap();
     eprintln!("{done}");
+    // A small 16:9 export must keep its declared size. Clamping just
+    // the height in the native writer used to turn it into a 4:3 video.
+    let first = Command::new(&ff)
+        .args(["-v", "error", "-i"])
+        .arg(&out)
+        .args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+        .output()
+        .unwrap();
+    assert!(first.status.success());
+    assert_eq!(first.stdout.len(), 320 * 180 * 3);
     let result = Command::new(&ff)
         .args(["-v", "error", "-i"])
         .arg(&out)

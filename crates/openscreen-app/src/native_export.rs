@@ -126,8 +126,9 @@ pub fn export_project_native_cancellable(
         Ok(g) => (g, false),
         Err(_) => (Gpu::create_backend(Backend::Cpu, false)?, true),
     };
-    let (norm_w, norm_h) =
-        Compositor::normalize_render_size(req.width.max(320), req.height.max(240));
+    // Keep the canvas chosen by the editor or MCP, including small widescreen
+    // and portrait exports. The compositor handles even-pixel alignment.
+    let (norm_w, norm_h) = Compositor::normalize_render_size(req.width, req.height);
     let comp = Compositor::new_sized(&gpu, norm_w, norm_h)?;
 
     // Export can start while typing is still being debounced, or immediately

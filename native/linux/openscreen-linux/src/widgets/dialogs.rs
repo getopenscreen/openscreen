@@ -47,6 +47,13 @@ use crate::secrets_linux::{LinuxPreferencesBundle, LinuxSecretServiceStore};
 use crate::ui_state::{set_clip_crop_region, ExportDialogState, UiExportQuality};
 use crate::video_player::DecodedFrame;
 
+/// Keep out-of-order frame callbacks from moving the bar backwards.
+/// Only the worker's successful completion can report 100%.
+fn render_progress_pct(previous: u8, frames: u64, total: u64) -> u8 {
+    let calculated = frames.saturating_mul(100) / total.max(1);
+    previous.max(calculated.min(99) as u8)
+}
+
 /// Build the Export dialog (`20_dialog_export.png`, exact `960×394` sleek card layout).
 pub fn build_export_dialog(
     doc: Rc<RefCell<AxcutDocument>>,
@@ -297,6 +304,7 @@ pub fn build_export_dialog(
                 st.build_core_export_plan(&doc_ref.borrow())
             };
             sum_ref.set_visible(true);
+            prog_ref.set_fraction(0.0);
             prog_ref.set_visible(true);
             let plan = match plan {
                 Ok(p) => p,
@@ -309,7 +317,6 @@ pub fn build_export_dialog(
 
             c_flag.store(false, Ordering::Relaxed);
             start_ref.set_sensitive(false);
-            prog_ref.set_fraction(0.05);
             sum_ref.set_text(&format!(
                 "Exporting {}x{} @ {}fps ({} clips) -> {}",
                 plan.scene.output.width,
@@ -330,9 +337,13 @@ pub fn build_export_dialog(
             let config=st_ref.borrow().clone();
             std::thread::spawn(move || {
                 let tx_prog = tx.clone();
-                let res=execute_native_export(&snapshot,&config,worker_cancel,move |frames|{
-                    let pct=(frames.saturating_mul(100)/plan.total_frames.max(1)).min(99) as u8;
-                    let _ = tx_prog.send(ExportMsg::Progress(pct));
+                let mut last_sent = 0;
+                let res = execute_native_export(&snapshot, &config, worker_cancel, move |frames| {
+                    let pct = render_progress_pct(last_sent, frames, plan.total_frames);
+                    if pct > last_sent {
+                        last_sent = pct;
+                        let _ = tx_prog.send(ExportMsg::Progress(pct));
+                    }
                 });
                 let _ = tx.send(ExportMsg::Finished(res));
             });
@@ -1625,4 +1636,26 @@ pub fn gdk_key_to_keycode(keyval: gdk::Key) -> Option<KeyCode> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::render_progress_pct;
+
+    #[test]
+    fn export_progress_starts_at_zero_and_waits_for_success_before_100() {
+        let mut pct = 0;
+        for (frame, expected) in [
+            (0, 0),
+            (2, 1),
+            (90, 50),
+            (89, 50),
+            (179, 99),
+            (180, 99),
+            (181, 99),
+        ] {
+            pct = render_progress_pct(pct, frame, 180);
+            assert_eq!(pct, expected, "frame {frame}");
+        }
+    }
 }

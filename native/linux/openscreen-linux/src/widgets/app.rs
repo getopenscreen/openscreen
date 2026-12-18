@@ -56,6 +56,8 @@ use crate::widgets::inspector::FloatingInspectorWidget;
 use crate::widgets::timeline::{tool_callback, TimelineCallbacks, TimelineEdit, Tool, V4TimelineWidget};
 use crate::widgets::transcript::TranscriptPaneWidget;
 
+mod media;
+
 #[derive(Debug, Clone, Copy)]
 pub struct RecordOptions {
     pub append: bool,
@@ -277,12 +279,15 @@ impl OpenScreenAppWindow {
                     info.append(&title);
                     info.append(&meta_row);
                     card.append(&info);
+                    media::bind_card(&card, &asset.id);
                     flow.insert(&card, -1);
                 }
             })
         };
 
+        let arrange_canvas = gtk4::DrawingArea::new();
         let on_doc_changed: Rc<dyn Fn()> = {
+            let arrange = arrange_canvas.downgrade();
             let dirty_ref = Rc::clone(&dirty_flag);
             let hdr_slot = Rc::clone(&header_slot);
             let cat_ref = Rc::clone(&catalog);
@@ -323,6 +328,9 @@ impl OpenScreenAppWindow {
                         i.transcript_pane.refresh();
                     }
                     media_rebuild();
+                    if let Some(canvas) = arrange.upgrade() {
+                        canvas.queue_draw();
+                    }
                 }
             })
         };
@@ -787,7 +795,6 @@ impl OpenScreenAppWindow {
         arrange_strip.append(&arr_title);
         arrange_strip.append(&arr_sub);
 
-        let arrange_canvas = gtk4::DrawingArea::new();
         arrange_canvas.set_hexpand(true);
         arrange_canvas.set_vexpand(false);
         arrange_canvas.set_content_height(136);
@@ -802,8 +809,8 @@ impl OpenScreenAppWindow {
 
                 let d = doc_ref.borrow();
                 let dur = timeline_span_duration_sec(&d).max(1.0);
-                let margin = 18.0;
-                let usable = (wf - margin * 2.0).max(120.0);
+                let margin = media::MARGIN;
+                let usable = media::usable_width(wf);
                 let ticks = (dur.round() as usize).clamp(4, 24);
                 cr.set_line_width(1.0);
                 cr.set_font_size(10.5);
@@ -826,8 +833,8 @@ impl OpenScreenAppWindow {
                     let x0 = margin + (c.timeline_start_sec / dur).clamp(0.0, 1.0) * usable + 3.0;
                     let x1 = margin + (c.timeline_end_sec / dur).clamp(0.0, 1.0) * usable - 3.0;
                     let cw = (x1 - x0).max(20.0);
-                    let cy = 62.0;
-                    let ch = 66.0;
+                    let cy = media::TOP;
+                    let ch = media::HEIGHT;
                     let deg = std::f64::consts::PI / 180.0;
                     let r = 10.0;
                     cr.new_sub_path();
@@ -853,6 +860,13 @@ impl OpenScreenAppWindow {
                 }
             });
         }
+        media::bind_strip(
+            &arrange_canvas,
+            &window,
+            Rc::clone(&doc),
+            Rc::clone(&history),
+            Rc::clone(&on_doc_changed),
+        );
         arrange_strip.append(&arrange_canvas);
         media_outer.append(&arrange_strip);
         mode_stack.add_named(&media_outer, Some("media"));

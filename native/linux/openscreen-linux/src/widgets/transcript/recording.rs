@@ -38,6 +38,7 @@ pub(super) struct Take {
     at: f64,
     insert: bool,
     started: Instant,
+    limit: f64,
     before: AxcutDocument,
 }
 impl Drop for Take {
@@ -62,17 +63,54 @@ fn measure(path: &Path) -> Option<(f64, f64)> {
         .iter()
         .map(|p| i16::from_le_bytes(*p).unsigned_abs())
         .max()?;
-    Some(((size - 78) as f64 / 32000., peak as f64 / 32768.))
+    Some((
+        (size - 78) as f64 / (f64::from(SAMPLE_RATE) * 2.),
+        peak as f64 / 32768.,
+    ))
+}
+
+const SAMPLE_RATE: u32 = 16_000;
+
+// Pulse timestamps may drift by a few milliseconds. Limit the PCM itself,
+// otherwise a take ending on a join can add a second track to the next clip.
+fn capture_samples(limit: f64) -> u64 {
+    (limit * f64::from(SAMPLE_RATE)).floor() as u64
+}
+
+fn preview_position(at: f64, insert: bool, captured: f64, limit: f64) -> f64 {
+    if insert {
+        at
+    } else {
+        at + captured.min(limit)
+    }
+}
+
+// Seek the paused transport instead of playing the source into the mic.
+// No global output or project gain changes need to be reverted on cancellation.
+fn silent_seek(p: &Pane, at: f64) {
+    p.audio.set_playing(false, at);
+    (p.seek)(at);
 }
 
 fn start(p: &Rc<Pane>) -> Result<()> {
-    let (at, _, insert) = p
+    let (at, room, insert) = p
         .cursor
         .borrow()
         .target(&p.snapshot(), p.audio.read_heard_state().0);
     ensure!(
         !p.snapshot().pieces.is_empty(),
         "Choose a clip before recording."
+    );
+    let limit =
+        openscreen_core::narration::recording_limit(&p.doc.borrow().timeline, at, room, insert);
+    ensure!(
+        limit >= 0.06,
+        "{}",
+        if p.fr() {
+            "Passage trop court. Sélectionnez une plage plus longue ou passez en Insertion."
+        } else {
+            "Too little time. Select a longer passage or switch to Insert."
+        }
     );
     let dir = p.settings.join("narration-takes");
     fs::create_dir_all(&dir)?;
@@ -88,28 +126,31 @@ fn start(p: &Rc<Pane>) -> Result<()> {
             "default",
             "-ac",
             "1",
-            "-ar",
-            "16000",
-            "-flush_packets",
-            "1",
-            "-c:a",
-            "pcm_s16le",
+            "-af",
         ])
+        .arg(format!(
+            "aresample={SAMPLE_RATE},atrim=end_sample={},asetpts=N/SR/TB",
+            capture_samples(limit)
+        ))
+        .args(["-flush_packets", "1", "-c:a", "pcm_s16le", "-t"])
+        .arg(format!("{limit:.6}"))
         .arg(&file.0)
         .stdin(Stdio::piped())
         .stderr(Stdio::piped())
         .stdout(Stdio::null())
         .spawn()?;
+    let started = Instant::now();
     p.recording.replace(Some(Take {
         child,
         file,
         at,
         insert,
-        started: Instant::now(),
+        started,
+        limit,
         before: p.doc.borrow().clone(),
     }));
     p.cursor.borrow_mut().recording = true;
-    p.audio.set_playing(!insert, at);
+    silent_seek(p, at);
     p.mic.set_icon_name("media-playback-stop-symbolic");
     p.message(if p.fr() {
         "Ouverture du micro…"
@@ -126,9 +167,19 @@ fn start(p: &Rc<Pane>) -> Result<()> {
         let Some(t) = guard.as_mut() else {
             return glib::ControlFlow::Break;
         };
-        let sec = t.started.elapsed().as_secs_f64();
+        if t.started != started {
+            return glib::ControlFlow::Break;
+        }
         let level = measure(&t.file.0);
-        if !matches!(t.child.try_wait(), Ok(None)) || (level.is_none() && sec > 4.0) {
+        let state = t.child.try_wait();
+        // FFmpeg stops at the sample boundary, even if the UI timer runs late.
+        if matches!(&state, Ok(Some(status)) if status.success()) && level.is_some() {
+            drop(guard);
+            toggle(&p);
+            return glib::ControlFlow::Break;
+        }
+        if !matches!(state, Ok(None)) || (level.is_none() && started.elapsed().as_secs_f64() > 4.0)
+        {
             drop(guard);
             cancel(&p);
             p.message(if p.fr() {
@@ -138,7 +189,13 @@ fn start(p: &Rc<Pane>) -> Result<()> {
             });
             return glib::ControlFlow::Break;
         }
-        let bars = (level.map_or(0., |(_, x)| x).sqrt() * 16.).round() as usize;
+        drop(guard);
+        let (sec, peak) = level.unwrap_or_default();
+        let position = preview_position(at, insert, sec, limit);
+        if !insert || p.audio.read_heard_state().1 {
+            silent_seek(&p, position);
+        }
+        let bars = (peak.sqrt() * 16.).round() as usize;
         p.message(&format!(
             "●  {sec:.1} s   {}{}",
             "▮".repeat(bars),
@@ -151,7 +208,7 @@ fn start(p: &Rc<Pane>) -> Result<()> {
 
 pub(super) fn cancel(p: &Rc<Pane>) {
     if let Some(t) = p.recording.borrow_mut().take() {
-        p.audio.set_playing(false, t.at);
+        silent_seek(p, t.at);
     }
     if let Some(c) = p.cancel.borrow_mut().take() {
         c.store(true, Ordering::Relaxed);
@@ -178,7 +235,7 @@ pub(super) fn toggle(p: &Rc<Pane>) {
     let Some(mut take) = p.recording.borrow_mut().take() else {
         return;
     };
-    p.audio.set_playing(false, take.at);
+    silent_seek(p, take.at);
     p.cursor.borrow_mut().recording = false;
     let input = take.child.stdin.take();
     if let Some(mut stdin) = input {
@@ -238,7 +295,8 @@ fn infer(
         Source::Mic(t) => {
             ensure!(t.child.wait()?.success(), "Microphone capture failed");
             let (dt, _) = measure(&t.file.0).context("No microphone signal")?;
-            ensure!(dt >= 0.25, "Recording is too short");
+            let dt = dt.min(t.limit);
+            ensure!(dt >= 0.06, "Recording is too short");
             (&t.file.0, "recording", Some(dt), &t.before)
         }
         Source::Clip {
@@ -354,7 +412,7 @@ fn accept(p: &Rc<Pane>, src: Source, mut tr: AxcutTranscript) -> Result<()> {
                 p.doc.borrow().timeline == t.before.timeline,
                 "Timeline changed while recording."
             );
-            let dt = measure(&t.file.0).context("No audio")?.0;
+            let dt = measure(&t.file.0).context("No audio")?.0.min(t.limit);
             let text = tr
                 .words
                 .iter()
@@ -408,4 +466,24 @@ fn accept(p: &Rc<Pane>, src: Source, mut tr: AxcutTranscript) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{capture_samples, preview_position};
+
+    #[test]
+    fn overtype_stops_at_the_core_passage_boundary() {
+        let room = 6.0;
+        assert_eq!(capture_samples(room), 96_000);
+        assert_eq!(preview_position(18.0, false, 1.5, room), 19.5);
+        assert_eq!(preview_position(18.0, false, 6.2, room), 24.0);
+        assert_eq!(capture_samples(6.001875), 96_030);
+        assert_eq!(capture_samples(0.06001), 960);
+    }
+
+    #[test]
+    fn insert_at_end_keeps_the_last_frame_during_recording() {
+        assert_eq!(preview_position(38.0, true, 4.0, 300.0), 38.0);
+    }
 }

@@ -108,6 +108,8 @@ public final class AppDocumentController: ObservableObject {
     private var coreDocument: OpenScreenDocument?
     private var commandHistory = OpenScreenCommandHistory()
 
+    private var isHydratingComposition = false
+
     @Published public var document: AxcutDocumentModel { didSet { previewCache = nil } }
     @Published public var projects: [ProjectSummaryDTO] = []
     @Published public var currentProjectURL: URL?
@@ -116,15 +118,36 @@ public final class AppDocumentController: ObservableObject {
     @Published public var inspectorOpen: Bool = true
     @Published public var chatOpen: Bool = false
     @Published public var selection: TimelineSelection?
-    @Published public var composition: EditorCompositionSettings = EditorCompositionSettings()
+    @Published public var composition: EditorCompositionSettings = EditorCompositionSettings() {
+        didSet {
+            guard !isHydratingComposition, composition != oldValue else { return }
+            syncCompositionToLegacyEditor()
+            dirty = true
+            syncCoreDocumentFromModel()
+        }
+    }
     @Published public var activeStylePresetId: String? = "builtin_openscreen"
 
     @Published public var timelineSec: Double = 0.0
     @Published public var playing: Bool = false
     @Published public var isScrubbing: Bool = false
     @Published public var playbackRate: Double = 1.0
-    @Published public var outputGain: Float = 1.0
-    @Published public var muteRecording: Bool = false
+    @Published public var outputGain: Float = 1.0 {
+        didSet {
+            guard !isHydratingComposition, abs(outputGain - oldValue) > 1e-4 else { return }
+            syncCompositionToLegacyEditor()
+            dirty = true
+            syncCoreDocumentFromModel()
+        }
+    }
+    @Published public var muteRecording: Bool = false {
+        didSet {
+            guard !isHydratingComposition, muteRecording != oldValue else { return }
+            syncCompositionToLegacyEditor()
+            dirty = true
+            syncCoreDocumentFromModel()
+        }
+    }
     @Published public var loopEnabled: Bool = false
     @Published public var dirty: Bool = false
     @Published public var latestAudioPlan: AudioMixerPlanDTO?
@@ -242,6 +265,7 @@ public final class AppDocumentController: ObservableObject {
             self.currentProjectURL = URL(fileURLWithPath: mostRecent.filePath)
             hydrateCompositionFromLegacyEditor()
             loadCursorSidecarForCurrentAssets()
+            syncAudioAssetsToEngine()
         } else {
             self.document = Self.makeEmptyFallbackDocument(title: "Untitled project")
             syncCoreDocumentFromModel()
@@ -263,6 +287,7 @@ public final class AppDocumentController: ObservableObject {
         hydrateCompositionFromLegacyEditor()
         syncCoreDocumentFromModel()
         loadCursorSidecarForCurrentAssets()
+        syncAudioAssetsToEngine()
         refreshAudioMix()
     }
 
@@ -417,6 +442,7 @@ public final class AppDocumentController: ObservableObject {
     }
 
     public func syncCoreDocumentFromModel() {
+        syncCompositionToLegacyEditor()
         do {
             let data = try JSONEncoder().encode(document)
             guard let json = String(data: data, encoding: .utf8) else { return }
@@ -432,9 +458,23 @@ public final class AppDocumentController: ObservableObject {
             let json = try coreDocument.toJSON()
             guard let data = json.data(using: .utf8) else { return }
             document = try JSONDecoder().decode(AxcutDocumentModel.self, from: data)
+            hydrateCompositionFromLegacyEditor()
+            syncAudioAssetsToEngine()
             syncTransportAfterEdit()
         } catch {
             lastError = error.localizedDescription
+        }
+    }
+
+    public func syncAudioAssetsToEngine() {
+        var map: [String: URL] = [:]
+        for asset in document.assets where !asset.originalPath.isEmpty {
+            map[asset.id] = URL(fileURLWithPath: asset.originalPath)
+        }
+        LiveAudioEngine.shared.registerDocumentAssets(map)
+        if let primaryId = document.project.primaryAssetId ?? document.timeline.clips.first?.assetId ?? document.assets.first(where: { $0.kind == .video })?.id,
+           let url = map[primaryId] {
+            LiveAudioEngine.shared.loadPrimaryAudioIfNeeded(url: url)
         }
     }
 
@@ -478,6 +518,7 @@ public final class AppDocumentController: ObservableObject {
                 currentProjectURL = projects.first(where: { $0.id == id }).map { URL(fileURLWithPath: $0.filePath) }
                 hydrateCompositionFromLegacyEditor()
                 loadCursorSidecarForCurrentAssets()
+                syncAudioAssetsToEngine()
                 seek(to: 0)
             }
         } catch {
@@ -525,9 +566,10 @@ public final class AppDocumentController: ObservableObject {
             self.dirty = false
             self.selection = nil
             self.lastError = nil
-            syncCoreDocumentFromModel()
             hydrateCompositionFromLegacyEditor()
+            syncCoreDocumentFromModel()
             loadCursorSidecarForCurrentAssets()
+            syncAudioAssetsToEngine()
             seek(to: 0)
             return true
         } catch {
@@ -536,10 +578,102 @@ public final class AppDocumentController: ObservableObject {
         }
     }
 
+    /// Writes the active Swift composition, camera, audio, and cursor settings into
+    /// `document.legacyEditor` (preserving unknown keys) so `saveProject()`, `buildSceneJSON()`,
+    /// and `buildExportPlan()` always reflect the exact inspector state.
+    public func syncCompositionToLegacyEditor() {
+        var legacy = document.legacyEditor ?? [:]
+        let comp = composition
+
+        let bgVal: String = {
+            switch comp.backgroundKind {
+            case .solid: return comp.backgroundColorHex
+            case .gradient:
+                if comp.wallpaperValue.contains("gradient") { return comp.wallpaperValue }
+                return "linear-gradient(135deg, #0a0d12 0%, #192030 100%)"
+            case .image: return comp.wallpaperValue
+            }
+        }()
+        legacy["wallpaper"] = .string(bgVal)
+        legacy["wallpaperMotion"] = .string(comp.backgroundMotion.rawValue)
+        legacy["backgroundBlur"] = .double(comp.backgroundBlur)
+        legacy["aspectRatio"] = .string(comp.aspectRatio)
+        legacy["frame"] = .string(comp.framePreset.rawValue)
+        legacy["frameTheme"] = .string(comp.frameTheme.lowercased() == "light" ? "light" : "dark")
+        legacy["padding"] = .double(comp.padding)
+        legacy["borderRadius"] = .double(comp.cornerRadius)
+        legacy["shadowIntensity"] = .double(comp.shadowIntensity)
+        legacy["motionBlurAmount"] = .double(comp.motionBlur)
+
+        legacy["webcamLayoutPreset"] = .string(comp.layoutPreset.rawValue)
+        legacy["showWebcam"] = .bool(comp.layoutPreset != .noWebcam)
+        legacy["webcamMirrored"] = .bool(comp.webcamMirror)
+        legacy["webcamReactiveZoom"] = .bool(comp.webcamReactiveZoom)
+        legacy["webcamSizePreset"] = .double((comp.webcamSize * 100.0).rounded())
+        let anchorKebab: String = {
+            switch comp.webcamAnchor {
+            case "TopLeft": return "top-left"
+            case "Top": return "top"
+            case "TopRight": return "top-right"
+            case "Left": return "left"
+            case "Right": return "right"
+            case "BottomLeft": return "bottom-left"
+            case "Bottom": return "bottom"
+            default: return "bottom-right"
+            }
+        }()
+        legacy["webcamAnchor"] = .string(anchorKebab)
+        legacy["webcamMaskShape"] = .string(comp.webcamShape == .square ? "square" : "circle")
+        let camBgNorm: String = {
+            switch comp.webcamBackgroundMode.lowercased() {
+            case "transparent", "cutout": return "transparent"
+            case "blur": return "blur"
+            case "custom": return "custom"
+            default: return "none"
+            }
+        }()
+        legacy["webcamBackgroundMode"] = .string(camBgNorm)
+        let camShadowVal: Double = {
+            switch comp.webcamShadow {
+            case "None": return 0.0
+            case "Light": return 0.3
+            case "Strong": return 0.9
+            default: return 0.6
+            }
+        }()
+        legacy["webcamShadowIntensity"] = .double(camShadowVal)
+
+        legacy["cursorShow"] = .bool(comp.editableCursorEnabled)
+        legacy["cursorAutoHide"] = .bool(comp.cursorAutoHide)
+        legacy["cursorTheme"] = .string(CursorAssetCatalog.shared.normalizedThemeId(comp.cursorTheme))
+        legacy["cursorSize"] = .double(comp.cursorScale)
+        legacy["cursorSmoothing"] = .double(comp.cursorSmoothing)
+        legacy["cursorMotionBlur"] = .double(comp.cursorMotionBlur)
+        legacy["cursorModel3d"] = .bool(comp.cursor3D)
+        legacy["cursorClickBounce"] = .double(comp.cursorClickBounce)
+        legacy["cursorClickImpact"] = .bool(comp.clickImpact)
+        legacy["cursorClickSound"] = .bool(comp.cursorClickSound)
+        legacy["cursorClickSoundGainDb"] = .double(comp.cursorClickSoundGainDb)
+        legacy["cursorAsArrow"] = .array(comp.cursorAsArrow.map { .string($0) })
+
+        legacy["recordingMuted"] = .bool(muteRecording)
+        let gainDb = outputGain <= 0.001 ? -60.0 : 20.0 * log10(Double(outputGain))
+        legacy["audioGainDb"] = .double(abs(gainDb) < 0.05 ? 0.0 : gainDb)
+
+        if document.legacyEditor != legacy {
+            document.legacyEditor = legacy
+        }
+    }
+
     public func hydrateCompositionFromLegacyEditor() {
+        isHydratingComposition = true
+        defer { isHydratingComposition = false }
+
         var next = EditorCompositionSettings()
         guard let legacy = document.legacyEditor else {
             composition = next
+            muteRecording = false
+            outputGain = 1.0
             return
         }
         func num(_ key: String) -> Double? {
@@ -558,22 +692,51 @@ public final class AppDocumentController: ObservableObject {
                 next.backgroundKind = .image
             }
         }
+        if case let .string(motion) = legacy["wallpaperMotion"],
+           let parsedMotion = BackgroundMotion(rawValue: motion.lowercased()) {
+            next.backgroundMotion = parsedMotion
+        }
+        if case let .string(ar) = legacy["aspectRatio"], !ar.isEmpty {
+            next.aspectRatio = ar
+        }
         if let p = num("padding") { next.padding = p }
         if let r = num("borderRadius") { next.cornerRadius = r }
-        if let s = num("shadowIntensity") { next.shadowIntensity = s }
+        if let s = num("shadowIntensity") {
+            next.shadowIntensity = s
+            next.shadowLevel = s <= 0.05 ? "None" : (s <= 0.4 ? "Light" : (s >= 0.75 ? "Strong" : "Medium"))
+        }
         if let b = num("backgroundBlur") { next.backgroundBlur = b }
         if let m = num("motionBlurAmount") { next.motionBlur = m }
         if case let .string(f) = legacy["frame"] {
             next.framePreset = FramePreset(rawValue: f) ?? .none
         }
+        if case let .string(ft) = legacy["frameTheme"] {
+            next.frameTheme = ft.lowercased() == "light" ? "Light" : "Dark"
+        }
         if case let .string(preset) = legacy["webcamLayoutPreset"],
            let parsed = LayoutPresetModel(rawValue: preset) {
             next.layoutPreset = parsed
+        } else if case let .bool(showWebcam) = legacy["showWebcam"], !showWebcam {
+            next.layoutPreset = .noWebcam
         }
         if case let .bool(mirrored) = legacy["webcamMirrored"] { next.webcamMirror = mirrored }
         if case let .bool(reactive) = legacy["webcamReactiveZoom"] { next.webcamReactiveZoom = reactive }
         if let sz = num("webcamSizePreset") {
             next.webcamSize = max(0.12, min(0.45, sz / 100.0))
+        }
+        if case let .string(shape) = legacy["webcamMaskShape"] {
+            next.webcamShape = shape.lowercased() == "square" ? .square : .rounded
+        }
+        if case let .string(camBg) = legacy["webcamBackgroundMode"] {
+            switch camBg.lowercased() {
+            case "transparent", "cutout": next.webcamBackgroundMode = "Transparent"
+            case "blur": next.webcamBackgroundMode = "Blur"
+            case "custom": next.webcamBackgroundMode = "Custom"
+            default: next.webcamBackgroundMode = "None"
+            }
+        }
+        if let ws = num("webcamShadowIntensity") {
+            next.webcamShadow = ws <= 0.05 ? "None" : (ws <= 0.4 ? "Light" : (ws >= 0.75 ? "Strong" : "Medium"))
         }
         if case let .string(anchor) = legacy["webcamAnchor"] {
             switch anchor.lowercased() {
@@ -587,11 +750,59 @@ public final class AppDocumentController: ObservableObject {
             default: next.webcamAnchor = "BottomRight"
             }
         }
-        if case let .string(theme) = legacy["cursorTheme"] { next.cursorTheme = theme }
-        if let cs = num("cursorSize") { next.cursorScale = cs }
-        if let sm = num("cursorSmoothing") { next.cursorSmoothing = sm }
         if case let .bool(show) = legacy["cursorShow"] { next.editableCursorEnabled = show }
+        if case let .bool(ah) = legacy["cursorAutoHide"] { next.cursorAutoHide = ah }
+        if case let .string(theme) = legacy["cursorTheme"] {
+            next.cursorTheme = CursorAssetCatalog.shared.normalizedThemeId(theme)
+        }
+        if let cs = num("cursorSize") { next.cursorScale = max(1.5, min(6.0, cs)) }
+        if let sm = num("cursorSmoothing") { next.cursorSmoothing = max(0.0, min(1.0, sm)) }
+        if let mb = num("cursorMotionBlur") { next.cursorMotionBlur = max(0.0, min(1.0, mb)) }
+        if case let .bool(m3d) = legacy["cursorModel3d"] { next.cursor3D = m3d }
+        if let cb = num("cursorClickBounce") {
+            next.cursorClickBounce = max(0.0, min(2.0, cb))
+        } else if case let .bool(cbBool) = legacy["cursorClickBounce"] {
+            next.cursorClickBounce = cbBool ? 1.0 : 0.0
+        }
+        if case let .bool(ci) = legacy["cursorClickImpact"] { next.clickImpact = ci }
+        if case let .bool(csnd) = legacy["cursorClickSound"] { next.cursorClickSound = csnd }
+        if let cdb = num("cursorClickSoundGainDb") { next.cursorClickSoundGainDb = max(-24.0, min(0.0, cdb)) }
+        if case let .array(arr) = legacy["cursorAsArrow"] {
+            next.cursorAsArrow = arr.compactMap {
+                if case let .string(s) = $0 { return s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                return nil
+            }
+        }
         composition = next
+
+        if case let .bool(rm) = legacy["recordingMuted"] {
+            muteRecording = rm
+        } else if case let .bool(mr) = legacy["muteRecording"] {
+            muteRecording = mr
+        } else {
+            muteRecording = false
+        }
+        if let gdb = num("audioGainDb") ?? num("outputGainDb") {
+            outputGain = gdb <= -59.5 ? 0.0 : Float(min(2.0, max(0.0, pow(10.0, gdb / 20.0))))
+        } else {
+            outputGain = 1.0
+        }
+    }
+
+    public var recordedCursorTypes: [String] {
+        var found: [String] = []
+        var seen: Set<String> = []
+        for s in cursorSamples {
+            let t = s.cursorType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !t.isEmpty && t != "arrow" && t != "default" && seen.insert(t).inserted {
+                found.append(t)
+            }
+        }
+        return found.sorted()
+    }
+
+    public var hasRecordedClicks: Bool {
+        cursorSamples.contains(where: { $0.clicked })
     }
 
     public func loadCursorSidecarForCurrentAssets() {
@@ -609,11 +820,16 @@ public final class AppDocumentController: ObservableObject {
             guard let data = try? Data(contentsOf: url) else { continue }
             if let v2 = try? JSONDecoder().decode(CursorSidecarV2File.self, from: data) {
                 cursorSamples = v2.samples.map {
-                    RecordedCursorSample(
+                    let kind = $0.interactionType.lowercased()
+                    let isClick = kind == "click" || kind == "double-click" || kind == "right-click" || kind == "middle-click"
+                    let shape = ($0.cursorType ?? "arrow").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    return RecordedCursorSample(
                         timeSec: $0.timeMs / 1000.0,
                         nx: $0.cx,
                         ny: $0.cy,
-                        clicked: $0.interactionType == "click"
+                        clicked: isClick,
+                        visible: $0.visible,
+                        cursorType: shape.isEmpty ? "arrow" : shape
                     )
                 }
                 return
@@ -753,6 +969,7 @@ public final class AppDocumentController: ObservableObject {
         document.project.updatedAt = ISO8601DateFormatter().string(from: Date())
         dirty = true
         syncCoreDocumentFromModel()
+        syncAudioAssetsToEngine()
         syncTransportAfterEdit()
     }
 
@@ -770,7 +987,9 @@ public final class AppDocumentController: ObservableObject {
             redoSources.append(.localSnapshot(document))
             document = previous
             dirty = true
+            hydrateCompositionFromLegacyEditor()
             syncCoreDocumentFromModel()
+            syncAudioAssetsToEngine()
             syncTransportAfterEdit()
         }
     }
@@ -789,7 +1008,9 @@ public final class AppDocumentController: ObservableObject {
             undoSources.append(.localSnapshot(document))
             document = next
             dirty = true
+            hydrateCompositionFromLegacyEditor()
             syncCoreDocumentFromModel()
+            syncAudioAssetsToEngine()
             syncTransportAfterEdit()
         }
     }
@@ -893,9 +1114,7 @@ public final class AppDocumentController: ObservableObject {
             }
         }
         playing.toggle()
-        if let primaryPath = document.assets.first(where: { $0.kind == .video })?.originalPath {
-            LiveAudioEngine.shared.loadPrimaryAudioIfNeeded(url: URL(fileURLWithPath: primaryPath))
-        }
+        syncAudioAssetsToEngine()
         refreshAudioMix()
         let effectiveRate = (latestAudioPlan?.playbackRate ?? 1.0) * playbackRate
         if playing {
@@ -905,7 +1124,9 @@ public final class AppDocumentController: ObservableObject {
                 durationSec: lastKept,
                 rate: effectiveRate,
                 loopEnabled: loopEnabled,
-                clock: playbackClock
+                clock: playbackClock,
+                initialPlan: latestAudioPlan,
+                masterGain: outputGain
             )
         } else {
             LiveAudioEngine.shared.pauseMasterPlayback(at: timelineSec, clock: playbackClock)
@@ -928,6 +1149,13 @@ public final class AppDocumentController: ObservableObject {
             timelineSec: timelineSec,
             muteRecording: muteRecording
         )
+        if let plan = latestAudioPlan, !isScrubbing {
+            LiveAudioEngine.shared.applyMixerPlan(
+                plan,
+                masterGain: outputGain,
+                playing: playing
+            )
+        }
     }
 
     // MARK: - Shared Timeline Commands (`openscreen-core::commands`)
@@ -1411,16 +1639,34 @@ public final class AppDocumentController: ObservableObject {
         }
     }
 
-    public func cursorSample(at timelineSec: Double) -> (x: Double, y: Double, clickPulse: Float) {
+    public func cursorSample(at timelineSec: Double) -> (x: Double, y: Double, clickPulse: Float, visible: Bool, cursorType: String) {
         guard !cursorSamples.isEmpty else {
             let t = timelineSec * 0.4
             let x = 0.5 + 0.16 * cos(t)
             let y = 0.5 + 0.10 * sin(t * 1.3)
-            return (x, y, 0.0)
+            return (x, y, 0.0, true, "arrow")
         }
-        let nearest = cursorSamples.min(by: { abs($0.timeSec - timelineSec) < abs($1.timeSec - timelineSec) })
+        guard let nearest = cursorSamples.min(by: { abs($0.timeSec - timelineSec) < abs($1.timeSec - timelineSec) }) else {
+            return (0.5, 0.5, 0.0, false, "arrow")
+        }
+        if !nearest.visible {
+            return (nearest.nx, nearest.ny, 0.0, false, nearest.cursorType)
+        }
+        if composition.cursorAutoHide {
+            let windowStart = timelineSec - 2.0
+            let recentActivity = cursorSamples.contains { s in
+                s.timeSec >= windowStart && s.timeSec <= timelineSec && (
+                    s.clicked ||
+                    abs(s.nx - nearest.nx) > 0.005 ||
+                    abs(s.ny - nearest.ny) > 0.005
+                )
+            }
+            if timelineSec >= 2.0 && !recentActivity {
+                return (nearest.nx, nearest.ny, 0.0, false, nearest.cursorType)
+            }
+        }
         let recentClick = cursorSamples.contains { $0.clicked && abs($0.timeSec - timelineSec) <= 0.25 }
-        return (nearest?.nx ?? 0.5, nearest?.ny ?? 0.5, recentClick ? 1.0 : 0.0)
+        return (nearest.nx, nearest.ny, recentClick ? 1.0 : 0.0, true, nearest.cursorType)
     }
 
     /// Splits the clip at `timelineSec` using `openscreen-core::commands::SplitClip`.

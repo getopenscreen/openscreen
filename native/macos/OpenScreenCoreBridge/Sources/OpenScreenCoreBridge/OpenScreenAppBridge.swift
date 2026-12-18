@@ -606,6 +606,22 @@ public enum OpenScreenAppServices {
         guard let data = json.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
         return try bridgeDecoder.decode([PlannedZoomRegionDTO].self, from: data)
     }
+
+    public static func cursorThemes() throws -> [CursorThemeCatalogEntryDTO] {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try checkStatus(os_app_cursor_themes_json(&owned))
+        let json = consumeOwnedString(owned)
+        guard let data = json.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
+        return try bridgeDecoder.decode([CursorThemeCatalogEntryDTO].self, from: data)
+    }
+
+    public static func resolveBundledAssetPath(_ relativePath: String) throws -> String {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try relativePath.withCString { ptr in
+            try checkStatus(os_app_resolve_bundled_asset(ptr, relativePath.utf8.count, &owned))
+        }
+        return consumeOwnedString(owned)
+    }
 }
 
 // MARK: - OpenScreenDocument Transcript Extensions (`os_app_transcript_*`)

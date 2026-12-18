@@ -60,16 +60,6 @@ public struct FloatingInspectorView: View {
         "wallpaper17.jpg", "wallpaper18.jpg",
     ]
 
-    private let cursorThemes: [(String, Color)] = [
-        ("default", .white),
-        ("macos", Color(hex: "#a3adb8")),
-        ("dark", Color(hex: "#3b82f6")),
-        ("glass", Color(hex: "#f97316")),
-        ("neon", Color(hex: "#ec4899")),
-        ("retro", Color(hex: "#38bdf8")),
-        ("minimal", Color(hex: "#94a3b8")),
-    ]
-
     private var showingNarration: Bool {
         guard controller.selectedFacet == .transcript && !showCaptionsSubpane else { return false }
         switch controller.selection {
@@ -542,7 +532,7 @@ public struct FloatingInspectorView: View {
                             let active = controller.composition.shadowLevel == lvl
                             Button(lvl) {
                                 controller.composition.shadowLevel = lvl
-                                controller.composition.shadowIntensity = lvl == "None" ? 0 : (lvl == "Light" ? 0.25 : (lvl == "Strong" ? 0.8 : 0.5))
+                                controller.composition.shadowIntensity = lvl == "None" ? 0 : (lvl == "Light" ? 0.3 : (lvl == "Strong" ? 0.9 : 0.6))
                             }
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(active ? p.fgEmphasis : p.fg2)
@@ -554,15 +544,15 @@ public struct FloatingInspectorView: View {
                     }
                 }
 
-                sliderRow("Padding", value: $controller.composition.padding, range: 0...96, suffix: "%", scale: 1, showReset: true, palette: p)
-                sliderRow("Roundness", value: $controller.composition.cornerRadius, range: 0...32, suffix: "px", scale: 1, showReset: true, palette: p)
+                sliderRow("Padding", value: $controller.composition.padding, range: 0...100, suffix: "%", scale: 1, resetValue: 50, palette: p)
+                sliderRow("Roundness", value: $controller.composition.cornerRadius, range: 0...64, suffix: "px", scale: 1, resetValue: 40, palette: p)
             }
 
             Rectangle().fill(p.borderSoft).frame(height: 1)
 
             VStack(alignment: .leading, spacing: 8) {
                 Text("Motion").font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
-                sliderRow("Motion blur", value: $controller.composition.motionBlur, range: 0...1, suffix: "%", scale: 100, showReset: true, palette: p)
+                sliderRow("Motion blur", value: $controller.composition.motionBlur, range: 0...1, suffix: "%", scale: 100, resetValue: 0.2, palette: p)
             }
         }
     }
@@ -820,7 +810,10 @@ public struct FloatingInspectorView: View {
     // MARK: - Cursor (`14_inspector_cursor.png`)
 
     private func cursorPane(palette p: ResolvedThemePalette) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
+        let catalog = CursorAssetCatalog.shared
+        let normalizedTheme = catalog.normalizedThemeId(controller.composition.cursorTheme)
+        let recordedTypes = controller.recordedCursorTypes
+        return VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Text("Show cursor").font(.system(size: 12.5, weight: .medium)).foregroundStyle(p.fg2)
                 Spacer()
@@ -831,44 +824,153 @@ public struct FloatingInspectorView: View {
             HStack {
                 Text("Auto-hide when inactive").font(.system(size: 12.5, weight: .medium)).foregroundStyle(p.fg2)
                 Spacer()
-                Toggle("", isOn: .constant(false))
+                Toggle("", isOn: $controller.composition.cursorAutoHide)
                     .labelsHidden().toggleStyle(.switch).controlSize(.small).tint(p.brand)
             }
 
             VStack(alignment: .leading, spacing: 8) {
                 Text("Cursor style").font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 5), spacing: 6) {
-                    ForEach(cursorThemes, id: \.0) { theme, tint in
-                        let active = controller.composition.cursorTheme == theme
+                    ForEach(catalog.themes) { theme in
+                        let active = normalizedTheme == theme.id
                         Button {
-                            controller.composition.cursorTheme = theme
+                            controller.composition.cursorTheme = theme.id
                         } label: {
-                            StageCursorArrowShape()
-                                .fill(theme == "default" ? Color.black : tint)
-                                .overlay(StageCursorArrowShape().stroke(Color.white, lineWidth: 1.0))
-                                .frame(width: 11, height: 17)
-                                .frame(maxWidth: .infinity, minHeight: 38)
-                                .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
-                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
+                            Group {
+                                if let sprite = catalog.sprite(theme: theme.id, state: "arrow") {
+                                    Image(nsImage: sprite.image)
+                                        .resizable()
+                                        .interpolation(.high)
+                                        .antialiased(true)
+                                        .scaledToFit()
+                                        .frame(width: 22, height: 22)
+                                } else {
+                                    StageCursorArrowShape()
+                                        .fill(Color.black)
+                                        .overlay(StageCursorArrowShape().stroke(Color.white, lineWidth: 1.0))
+                                        .frame(width: 11, height: 17)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 38)
+                            .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: active ? 1.5 : 1))
                         }
+                        .buttonStyle(.plain)
+                        .help(theme.label)
+                    }
+                }
+            }
+
+            if controller.composition.editableCursorEnabled {
+                HStack {
+                    Text("3D cursor").font(.system(size: 12.5, weight: .medium)).foregroundStyle(p.fg2)
+                    Spacer()
+                    Toggle("", isOn: $controller.composition.cursor3D)
+                        .labelsHidden().toggleStyle(.switch).controlSize(.small).tint(p.brand)
+                }
+
+                if !recordedTypes.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Cursor types").font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 5), spacing: 6) {
+                            Group {
+                                if let arrow = catalog.sprite(theme: normalizedTheme, state: "arrow") {
+                                    Image(nsImage: arrow.image)
+                                        .resizable()
+                                        .interpolation(.high)
+                                        .scaledToFit()
+                                        .frame(width: 20, height: 20)
+                                } else {
+                                    StageCursorArrowShape()
+                                        .fill(Color.black)
+                                        .overlay(StageCursorArrowShape().stroke(Color.white, lineWidth: 1.0))
+                                        .frame(width: 10, height: 16)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 34)
+                            .background(p.accentSoft, in: RoundedRectangle(cornerRadius: 8))
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.brand, lineWidth: 1))
+                            .help("Arrow")
+
+                            ForEach(recordedTypes, id: \.self) { shape in
+                                let shown = !controller.composition.cursorAsArrow.contains(shape)
+                                Button {
+                                    if shown {
+                                        if !controller.composition.cursorAsArrow.contains(shape) {
+                                            controller.composition.cursorAsArrow.append(shape)
+                                        }
+                                    } else {
+                                        controller.composition.cursorAsArrow.removeAll { $0 == shape }
+                                    }
+                                } label: {
+                                    Group {
+                                        if let sp = catalog.sprite(theme: normalizedTheme, state: shape) {
+                                            Image(nsImage: sp.image)
+                                                .resizable()
+                                                .interpolation(.high)
+                                                .scaledToFit()
+                                                .frame(width: 20, height: 20)
+                                        } else {
+                                            Text(shape.prefix(3).uppercased())
+                                                .font(.system(size: 10, weight: .semibold))
+                                                .foregroundStyle(p.fg2)
+                                        }
+                                    }
+                                    .opacity(shown ? 1.0 : 0.42)
+                                    .frame(maxWidth: .infinity, minHeight: 34)
+                                    .background(shown ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
+                                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(shown ? p.brand : p.border, lineWidth: 1))
+                                }
+                                .buttonStyle(.plain)
+                                .help(shown ? shape : "\(shape) (drawn as arrow)")
+                            }
+                        }
+                    }
+                }
+            }
+
+            sliderRow("Size", value: $controller.composition.cursorScale, range: 1.5...6.0, suffix: "×", scale: 1, resetValue: 3.6, palette: p)
+            sliderRow("Smoothing", value: $controller.composition.cursorSmoothing, range: 0...1, suffix: "%", scale: 100, resetValue: 0.3, palette: p)
+            sliderRow("Motion blur", value: $controller.composition.cursorMotionBlur, range: 0...1, suffix: "%", scale: 100, resetValue: 0.35, palette: p)
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Click bounce").font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
+                HStack(spacing: 5) {
+                    ForEach([(0.0, "None"), (1.0, "Light"), (2.0, "Strong")], id: \.0) { level, label in
+                        let active = abs(controller.composition.cursorClickBounce - level) < 0.05
+                        Button(label) {
+                            controller.composition.cursorClickBounce = level
+                        }
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(active ? p.fgEmphasis : p.fg2)
+                        .frame(maxWidth: .infinity, minHeight: 28)
+                        .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 7))
+                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(active ? p.brand : p.border, lineWidth: 1))
                         .buttonStyle(.plain)
                     }
                 }
             }
 
-            HStack {
-                Text("3D cursor").font(.system(size: 12.5, weight: .medium)).foregroundStyle(p.fg2)
-                Spacer()
-                Toggle("", isOn: $controller.composition.cursor3D)
-                    .labelsHidden().toggleStyle(.switch).controlSize(.small).tint(p.brand)
-            }
+            if controller.composition.editableCursorEnabled {
+                HStack {
+                    Text("Click impact").font(.system(size: 12.5, weight: .medium)).foregroundStyle(p.fg2)
+                    Spacer()
+                    Toggle("", isOn: $controller.composition.clickImpact)
+                        .labelsHidden().toggleStyle(.switch).controlSize(.small).tint(p.brand)
+                }
 
-            sliderRow("Size", value: $controller.composition.cursorScale, range: 0.8...3.0, suffix: "×", scale: 1, showReset: true, palette: p)
-            sliderRow("Smoothing", value: $controller.composition.cursorSmoothing, range: 0...1, suffix: "%", scale: 100, palette: p)
-            Toggle("Click bounce", isOn: $controller.composition.clickBounce)
-                .toggleStyle(.switch).controlSize(.small).tint(p.brand)
-            Toggle("Click impact", isOn: $controller.composition.clickImpact)
-                .toggleStyle(.switch).controlSize(.small).tint(p.brand)
+                if controller.hasRecordedClicks {
+                    HStack {
+                        Text("Mouse clicks").font(.system(size: 12.5, weight: .medium)).foregroundStyle(p.fg2)
+                        Spacer()
+                        Toggle("", isOn: $controller.composition.cursorClickSound)
+                            .labelsHidden().toggleStyle(.switch).controlSize(.small).tint(p.brand)
+                    }
+                    if controller.composition.cursorClickSound {
+                        sliderRow("Click volume", value: $controller.composition.cursorClickSoundGainDb, range: -24.0...0.0, suffix: " dB", scale: 1, resetValue: 0.0, palette: p)
+                    }
+                }
+            }
         }
     }
 
@@ -1073,19 +1175,35 @@ public struct FloatingInspectorView: View {
         range: ClosedRange<Double>,
         suffix: String,
         scale: Double,
-        showReset: Bool = false,
+        resetValue: Double? = nil,
         palette p: ResolvedThemePalette
     ) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let formatted: String = {
+            if scale == 1 && (suffix == "x" || suffix == "×") {
+                return String(format: "%.2f%@", value.wrappedValue, suffix)
+            }
+            if scale == 1 && suffix == " dB" {
+                return String(format: "%.1f%@", abs(value.wrappedValue) < 0.05 ? 0.0 : value.wrappedValue, suffix)
+            }
+            return String(format: "%.0f%@", value.wrappedValue * scale, suffix)
+        }()
+        return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 Text(label).font(.system(size: 12, weight: .medium)).foregroundStyle(p.fg2)
                 Spacer()
-                Text(String(format: scale == 1 && (suffix == "x" || suffix == "×") ? "%.2f%@" : "%.0f%@", value.wrappedValue * scale, suffix))
+                Text(formatted)
                     .font(.system(size: 11.5, weight: .medium, design: .monospaced))
                     .foregroundStyle(p.muted)
-                if showReset {
-                    LucideIconView("rotate-ccw", size: 11, strokeWidth: 2.0, fallback: "arrow.counterclockwise")
-                        .foregroundStyle(p.muted)
+                if let resetValue {
+                    Button {
+                        value.wrappedValue = resetValue
+                    } label: {
+                        LucideIconView("rotate-ccw", size: 11, strokeWidth: 2.0, fallback: "arrow.counterclockwise")
+                            .foregroundStyle(p.muted)
+                            .frame(width: 18, height: 18)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Reset \(label.lowercased())")
                 }
             }
             V4SliderView(value: value, range: range, palette: p)

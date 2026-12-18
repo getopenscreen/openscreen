@@ -26,8 +26,9 @@ use crate::recordings_store::{
 };
 use crate::scene_assets::resolve_scene_assets_in_place;
 use crate::settings_store::{
-    default_app_config_dir, load_persisted_settings, probe_stt_runtime, save_persisted_settings,
-    PersistedNativeSettings,
+    default_app_config_dir, load_persisted_settings, probe_stt_runtime,
+    resolve_bundled_asset_path, resolve_cursor_sprite_entries, save_persisted_settings,
+    PersistedNativeSettings, ResolvedCursorSprite, CURSOR_THEME_IDS,
 };
 use crate::shortcuts_store::{ShortcutActionId, ShortcutBinding, ShortcutMap};
 use crate::style_types::STUDIO_PRESETS;
@@ -983,6 +984,57 @@ pub unsafe extern "C" fn os_app_resolve_scene_assets_json(
     write_json_out(&scene, out_scene_json)
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CursorThemeCatalogEntry {
+    id: &'static str,
+    label: &'static str,
+    sprites: Vec<ResolvedCursorSprite>,
+}
+
+/// Return the canonical cursor theme catalog (`CURSOR_THEME_IDS`) with resolved bundled
+/// PNG sprite paths and hotspot coordinates as JSON.
+///
+/// # Safety
+/// `out_json` must be a valid non-null pointer.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_cursor_themes_json(out_json: *mut OsOwnedStr) -> OsStatus {
+    if out_json.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null out_json");
+    }
+    let catalog: Vec<CursorThemeCatalogEntry> = CURSOR_THEME_IDS
+        .iter()
+        .map(|&(id, label)| CursorThemeCatalogEntry {
+            id,
+            label,
+            sprites: resolve_cursor_sprite_entries(id),
+        })
+        .collect();
+    write_json_out(&catalog, out_json)
+}
+
+/// Resolve a bundled asset path (e.g. `"cursors/default/arrow.png"`, `"trayTemplate.png"`)
+/// against the packaged app bundle or development checkout.
+///
+/// # Safety
+/// `rel_ptr` and `out_path` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_resolve_bundled_asset(
+    rel_ptr: *const c_char,
+    rel_len: usize,
+    out_path: *mut OsOwnedStr,
+) -> OsStatus {
+    if out_path.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null out_path");
+    }
+    let Some(rel) = (unsafe { optional_utf8(rel_ptr, rel_len) }) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "missing relative asset path");
+    };
+    let resolved = resolve_bundled_asset_path(rel);
+    unsafe { *out_path = OsOwnedStr::from_string(resolved) };
+    OsStatus::ok()
+}
+
 /// Plan deterministic click-clustered auto-zoom regions from a raw `.cursor.json` payload,
 /// returning a JSON array of [`AxcutZoomRegion`].
 ///
@@ -1137,6 +1189,28 @@ mod tests {
             let slice_zip = slice::from_raw_parts(zip_bytes.ptr, zip_bytes.len);
             assert!(slice_zip.starts_with(b"PK\x03\x04"));
             os_bytes_free(zip_bytes);
+
+            // Canonical cursor theme catalog + bundled asset resolution
+            let mut ct_out = OsOwnedStr::empty();
+            assert_eq!(os_app_cursor_themes_json(&mut ct_out).code, OsStatusCode::Ok);
+            let ct_json = take_owned_str(ct_out);
+            assert!(ct_json.contains("\"id\":\"studio-ink\""));
+            assert!(ct_json.contains("\"id\":\"glass-lens\""));
+            assert!(ct_json.contains("arrow.png"));
+
+            let rel = "cursors/default/arrow.png";
+            let mut asset_out = OsOwnedStr::empty();
+            assert_eq!(
+                os_app_resolve_bundled_asset(
+                    rel.as_ptr() as *const c_char,
+                    rel.len(),
+                    &mut asset_out,
+                )
+                .code,
+                OsStatusCode::Ok
+            );
+            let resolved_asset = take_owned_str(asset_out);
+            assert!(Path::new(&resolved_asset).is_file(), "missing {resolved_asset}");
 
             // MCP runtime create / apply / stop / destroy
             let proj_dir = tmp.join("projects").to_string_lossy().to_string();

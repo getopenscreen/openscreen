@@ -673,3 +673,40 @@ public struct PlannedZoomRegionDTO: Codable, Equatable, Identifiable, Sendable {
     public let source: String?
     public let hideCursor: Bool?
 }
+
+public struct ResolvedCursorSpriteDTO: Codable, Equatable, Sendable {
+    public let state: String
+    public let path: String
+    public let hotspotX: Float
+    public let hotspotY: Float
+    public let sculpt: String?
+    public let glass: String?
+
+    public init(
+        state: String,
+        path: String,
+        hotspotX: Float,
+        hotspotY: Float,
+        sculpt: String? = nil,
+        glass: String? = nil
+    ) {
+        self.state = state
+        self.path = path
+        self.hotspotX = hotspotX
+        self.hotspotY = hotspotY
+        self.sculpt = sculpt
+        self.glass = glass
+    }
+}
+
+public struct CursorThemeCatalogEntryDTO: Codable, Equatable, Identifiable, Sendable {
+    public let id: String
+    public let label: String
+    public let sprites: [ResolvedCursorSpriteDTO]
+
+    public init(id: String, label: String, sprites: [ResolvedCursorSpriteDTO]) {
+        self.id = id
+        self.label = label
+        self.sprites = sprites
+    }
+}

@@ -65,12 +65,37 @@ public struct RecordedCursorSample: Codable, Equatable, Sendable {
     public let nx: Double
     public let ny: Double
     public let clicked: Bool
+    public let visible: Bool
+    public let cursorType: String
 
-    public init(timeSec: Double, nx: Double, ny: Double, clicked: Bool = false) {
+    public init(
+        timeSec: Double,
+        nx: Double,
+        ny: Double,
+        clicked: Bool = false,
+        visible: Bool = true,
+        cursorType: String = "arrow"
+    ) {
         self.timeSec = timeSec
         self.nx = nx
         self.ny = ny
         self.clicked = clicked
+        self.visible = visible
+        self.cursorType = cursorType
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case timeSec, nx, ny, clicked, visible, cursorType
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.timeSec = try c.decode(Double.self, forKey: .timeSec)
+        self.nx = try c.decode(Double.self, forKey: .nx)
+        self.ny = try c.decode(Double.self, forKey: .ny)
+        self.clicked = (try? c.decode(Bool.self, forKey: .clicked)) ?? false
+        self.visible = (try? c.decode(Bool.self, forKey: .visible)) ?? true
+        self.cursorType = (try? c.decode(String.self, forKey: .cursorType)) ?? "arrow"
     }
 }
 
@@ -93,13 +118,50 @@ public struct CursorSidecarV2Sample: Codable, Equatable, Sendable {
     public let cy: Double
     public let visible: Bool
     public let interactionType: String
+    public let cursorType: String?
 
-    public init(timeMs: Double, cx: Double, cy: Double, visible: Bool = true, interactionType: String = "move") {
+    public init(
+        timeMs: Double,
+        cx: Double,
+        cy: Double,
+        visible: Bool = true,
+        interactionType: String = "move",
+        cursorType: String? = nil
+    ) {
         self.timeMs = timeMs
         self.cx = cx
         self.cy = cy
         self.visible = visible
         self.interactionType = interactionType
+        self.cursorType = cursorType
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case timeMs, cx, cy, visible, interactionType, cursorType
+        case cursorTypeSnake = "cursor_type"
+        case shape
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.timeMs = try c.decode(Double.self, forKey: .timeMs)
+        self.cx = try c.decode(Double.self, forKey: .cx)
+        self.cy = try c.decode(Double.self, forKey: .cy)
+        self.visible = (try? c.decode(Bool.self, forKey: .visible)) ?? true
+        self.interactionType = (try? c.decode(String.self, forKey: .interactionType)) ?? "move"
+        self.cursorType = (try? c.decodeIfPresent(String.self, forKey: .cursorType))
+            ?? (try? c.decodeIfPresent(String.self, forKey: .cursorTypeSnake))
+            ?? (try? c.decodeIfPresent(String.self, forKey: .shape))
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(timeMs, forKey: .timeMs)
+        try c.encode(cx, forKey: .cx)
+        try c.encode(cy, forKey: .cy)
+        try c.encode(visible, forKey: .visible)
+        try c.encode(interactionType, forKey: .interactionType)
+        try c.encodeIfPresent(cursorType, forKey: .cursorType)
     }
 }
 

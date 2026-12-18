@@ -162,6 +162,7 @@ public struct EditorTopBar: View {
                             .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(p.fg2)
                             .lineLimit(1)
+                            .truncationMode(.tail)
                             .onTapGesture {
                                 draftTitle = controller.document.project.title
                                 isEditingTitle = true
@@ -173,11 +174,12 @@ public struct EditorTopBar: View {
                         .frame(width: 7, height: 7)
                         .help(controller.dirty ? i18n.string("topbar.unsaved") : i18n.string("topbar.saved"))
                 }
-                .padding(.leading, 24)
+                .frame(maxWidth: 205, alignment: .leading)
+                .padding(.leading, 16)
 
                 Spacer()
 
-                // Right cluster: Undo, Redo, Presets popover, solid mint Export CTA (`x=1190..1282`)
+                // Right cluster: Undo, Redo, Presets popover, solid mint Export CTA
                 HStack(spacing: 8) {
                     Button {
                         controller.undo()
@@ -222,7 +224,7 @@ public struct EditorTopBar: View {
                     }
                     .buttonStyle(.plain)
 
-                    // Sole solid mint CTA: Export (`w=93, h=32, r=9`)
+                    // Sole solid mint CTA: Export (grows gracefully for localized labels like "Exporter")
                     Button {
                         openMenu = .none
                         onOpenExport()
@@ -231,25 +233,27 @@ public struct EditorTopBar: View {
                             LucideIconView("download", size: 15, strokeWidth: 2.2, fallback: "square.and.arrow.up")
                             Text(i18n.string("topbar.export"))
                                 .font(.system(size: 13, weight: .semibold))
+                                .lineLimit(1)
                         }
                         .foregroundStyle(p.accentOn)
-                        .frame(width: 93, height: 32)
+                        .padding(.horizontal, 14)
+                        .frame(minWidth: 93, minHeight: 32, maxHeight: 32)
                         .contentShape(Rectangle())
                         .background(p.brand, in: RoundedRectangle(cornerRadius: 9))
                     }
                     .buttonStyle(.plain)
                 }
-                .padding(.trailing, 138)
             }
-            .padding(.leading, 18)
-            .padding(.trailing, 18)
+            .padding(.leading, 76)
+            .padding(.trailing, 20)
         }
         .frame(height: 58)
         .background(p.bg)
     }
 }
 
-/// Crisp 24x24 circular green OpenScreen shutter mark matching `02_editor_dark.png` & `03_wordmark_menu.png`.
+/// Official OpenScreen brand emblem (`src/assets/openscreen-mark.png`) matching v2.5.0
+/// (`02_editor_dark.png` & `03_wordmark_menu.png`), with vector fallback if the PNG is absent.
 public struct OpenScreenBrandMark: View {
     public let size: CGFloat
 
@@ -258,24 +262,20 @@ public struct OpenScreenBrandMark: View {
     }
 
     public var body: some View {
-        ZStack {
-            Circle()
-                .fill(Color(hex: "#0d261d"))
-            Circle()
-                .stroke(Color(hex: "#10b981"), lineWidth: size * 0.14)
-                .padding(size * 0.08)
-            Canvas { ctx, sz in
-                let c = CGPoint(x: sz.width * 0.5, y: sz.height * 0.5)
-                let r = sz.width * 0.34
-                for i in 0..<6 {
-                    let a0 = Double(i) * (.pi / 3.0) - 0.3
-                    let a1 = a0 + 0.75
-                    var path = Path()
-                    path.move(to: CGPoint(x: c.x + cos(a0) * r * 0.32, y: c.y + sin(a0) * r * 0.32))
-                    path.addLine(to: CGPoint(x: c.x + cos(a0) * r, y: c.y + sin(a0) * r))
-                    path.addLine(to: CGPoint(x: c.x + cos(a1) * r, y: c.y + sin(a1) * r))
-                    path.closeSubpath()
-                    ctx.fill(path, with: .color(Color(hex: i % 2 == 0 ? "#10b981" : "#34d399")))
+        Group {
+            if let img = BundledAssetLoader.shared.brandMarkImage() {
+                Image(nsImage: img)
+                    .resizable()
+                    .interpolation(.high)
+                    .antialiased(true)
+                    .scaledToFit()
+            } else {
+                ZStack {
+                    Circle()
+                        .fill(Color(hex: "#0d261d"))
+                    Circle()
+                        .stroke(Color(hex: "#10b981"), lineWidth: size * 0.14)
+                        .padding(size * 0.08)
                 }
             }
         }

@@ -85,6 +85,14 @@ for assets in wallpapers fonts cursors sounds; do
   cp -R "${REPO_ROOT}/public/$assets" "${RESOURCES_DIR}/$assets"
 done
 
+# Brand logo & menu-bar tray icons matching v2.5.0
+cp "${REPO_ROOT}/src/assets/openscreen-mark.png" "${RESOURCES_DIR}/openscreen-mark.png"
+for icon in trayTemplate.png trayTemplate@2x.png rec-button.png openscreen.png; do
+  if [[ -f "${REPO_ROOT}/public/${icon}" ]]; then
+    cp "${REPO_ROOT}/public/${icon}" "${RESOURCES_DIR}/${icon}"
+  fi
+done
+
 if [[ -f "${REPO_ROOT}/icons/icons/mac/icon.icns" ]]; then
   cp "${REPO_ROOT}/icons/icons/mac/icon.icns" "${RESOURCES_DIR}/AppIcon.icns"
 elif [[ -f "${REPO_ROOT}/icons/icons/png/1024x1024.png" ]] && command -v iconutil >/dev/null 2>&1; then

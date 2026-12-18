@@ -147,8 +147,11 @@ public struct MetalSceneRenderParams: Equatable, Sendable {
     public var webcamShape: UInt32 = 1 // 0=circle, 1=rounded, 2=square
     public var webcamMirror: Bool = true
     public var cursorNorm: SIMD2<Float> = SIMD2<Float>(-1, -1) // <0 hides cursor
-    public var cursorScale: Float = 1.4
+    public var cursorScale: Float = 3.6
     public var cursorClickPulse: Float = 0.0
+    public var cursorSpritePath: String? = nil
+    public var cursorHotspot: SIMD2<Float> = SIMD2<Float>(0.1205, 0.0881)
+    public var cursorSpriteAspect: Float = 1.0
     public var annotations: [MetalAnnotationVector] = []
 
     public init() {}
@@ -162,6 +165,7 @@ public final class MetalZeroCopyPipelines {
     public let webcamPipeline: MTLRenderPipelineState
     public let vectorOverlayPipeline: MTLRenderPipelineState
     public let cursorPipeline: MTLRenderPipelineState
+    public let cursorSpritePipeline: MTLRenderPipelineState
     public let samplerState: MTLSamplerState
 
     public static let mslShaderSource = """
@@ -191,6 +195,14 @@ public final class MetalZeroCopyPipelines {
         float2 canvasSize;
         uint kind;
         float cornerPx;
+    };
+
+    struct CursorSpriteUniform {
+        float4 viewportNorm;
+        float4 cursorState;   // x, y (norm in viewport), scale, clickPulse
+        float4 spriteMeta;    // hotspotX, hotspotY, aspectRatio, reserved
+        float2 canvasSize;
+        float2 reserved2;
     };
 
     struct QuadOut {
@@ -342,6 +354,33 @@ public final class MetalZeroCopyPipelines {
         float alpha = clamp(dotAlpha + ring * 0.9 + pulseRing * 0.8, 0.0, 1.0);
         return float4(col, alpha);
     }
+
+    vertex QuadOut os_cursor_sprite_vertex(uint vid [[vertex_id]], constant CursorSpriteUniform &c [[buffer(0)]]) {
+        const float2 corners[4] = { float2(0, 0), float2(1, 0), float2(0, 1), float2(1, 1) };
+        float2 uv = corners[vid];
+        float2 vpPx = max(float2(1.0), c.viewportNorm.zw * c.canvasSize);
+        float baseUnit = min(vpPx.x, vpPx.y);
+        float bounceScale = max(0.65, 1.0 - 0.16 * clamp(c.cursorState.w, 0.0, 1.0));
+        float spriteH = (34.0 / 1080.0) * baseUnit * max(0.5, c.cursorState.z) * bounceScale;
+        float spriteW = spriteH * max(0.2, c.spriteMeta.z);
+        float2 anchorPx = (c.viewportNorm.xy + c.cursorState.xy * c.viewportNorm.zw) * c.canvasSize;
+        float2 originPx = anchorPx - float2(c.spriteMeta.x * spriteW, c.spriteMeta.y * spriteH);
+        float2 posPx = originPx + uv * float2(spriteW, spriteH);
+        float2 pos01 = posPx / max(float2(1.0), c.canvasSize);
+        float2 ndc = float2(pos01.x * 2.0 - 1.0, 1.0 - pos01.y * 2.0);
+        QuadOut out;
+        out.position = float4(ndc, 0.0, 1.0);
+        out.uv = uv;
+        return out;
+    }
+
+    fragment float4 os_cursor_sprite_fragment(QuadOut in [[stage_in]],
+                                              texture2d<float> tex [[texture(0)]],
+                                              sampler samp [[sampler(0)]]) {
+        float4 c = tex.sample(samp, in.uv);
+        float3 rgb = c.a > 0.001 ? clamp(c.rgb / c.a, 0.0, 1.0) : float3(0.0);
+        return float4(rgb, c.a);
+    }
     """
 
     public init?(device: MTLDevice) {
@@ -375,7 +414,8 @@ public final class MetalZeroCopyPipelines {
               let screen = makePipeline(vertex: "os_screen_vertex", fragment: "os_screen_fragment", blending: true),
               let webcam = makePipeline(vertex: "os_webcam_vertex", fragment: "os_webcam_fragment", blending: true),
               let vector = makePipeline(vertex: "os_annotation_vertex", fragment: "os_annotation_fragment", blending: true),
-              let cursor = makePipeline(vertex: "os_cursor_vertex", fragment: "os_cursor_fragment", blending: true) else {
+              let cursor = makePipeline(vertex: "os_cursor_vertex", fragment: "os_cursor_fragment", blending: true),
+              let cursorSprite = makePipeline(vertex: "os_cursor_sprite_vertex", fragment: "os_cursor_sprite_fragment", blending: true) else {
             return nil
         }
 
@@ -393,6 +433,7 @@ public final class MetalZeroCopyPipelines {
         self.webcamPipeline = webcam
         self.vectorOverlayPipeline = vector
         self.cursorPipeline = cursor
+        self.cursorSpritePipeline = cursorSprite
         self.samplerState = sampler
     }
 }
@@ -438,6 +479,7 @@ public final class MetalZeroCopyHostView: NSView {
     private var currentWebcamBuffer: CVPixelBuffer?
     private var currentParams = MetalSceneRenderParams()
     private var fallbackTexture: MTLTexture?
+    private var cursorTextureCache: [String: MTLTexture] = [:]
     private var startTimestamp = CACurrentMediaTime()
     private let bufferLock = NSLock()
     private let inFlightSemaphore = DispatchSemaphore(value: 3)
@@ -727,17 +769,92 @@ public final class MetalZeroCopyHostView: NSView {
             }
         }
 
-        // 5. Editable Vector Cursor pass
+        // 5. Editable Cursor pass (real themed PNG sprite texture with hotspot, dot fallback)
         if params.cursorNorm.x >= 0 && params.cursorNorm.y >= 0 {
-            enc.setRenderPipelineState(pipelines.cursorPipeline)
-            enc.setVertexBytes(&uniforms, length: MemoryLayout<SceneUniforms>.stride, index: 0)
-            enc.setFragmentBytes(&uniforms, length: MemoryLayout<SceneUniforms>.stride, index: 0)
-            enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+            if let spritePath = params.cursorSpritePath,
+               let spriteTex = loadCursorSpriteTexture(path: spritePath) {
+                struct CursorSpriteUniform {
+                    var viewportNorm: SIMD4<Float>
+                    var cursorState: SIMD4<Float>
+                    var spriteMeta: SIMD4<Float>
+                    var canvasSize: SIMD2<Float>
+                    var reserved2: SIMD2<Float>
+                }
+                var cUniform = CursorSpriteUniform(
+                    viewportNorm: vpNorm,
+                    cursorState: SIMD4<Float>(params.cursorNorm.x, params.cursorNorm.y, params.cursorScale, params.cursorClickPulse),
+                    spriteMeta: SIMD4<Float>(params.cursorHotspot.x, params.cursorHotspot.y, params.cursorSpriteAspect, 0),
+                    canvasSize: SIMD2<Float>(canvasW, canvasH),
+                    reserved2: .zero
+                )
+                enc.setRenderPipelineState(pipelines.cursorSpritePipeline)
+                enc.setVertexBytes(&cUniform, length: MemoryLayout<CursorSpriteUniform>.stride, index: 0)
+                enc.setFragmentTexture(spriteTex, index: 0)
+                enc.setFragmentSamplerState(pipelines.samplerState, index: 0)
+                enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+            } else {
+                enc.setRenderPipelineState(pipelines.cursorPipeline)
+                enc.setVertexBytes(&uniforms, length: MemoryLayout<SceneUniforms>.stride, index: 0)
+                enc.setFragmentBytes(&uniforms, length: MemoryLayout<SceneUniforms>.stride, index: 0)
+                enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+            }
         }
 
         enc.endEncoding()
         cmd.present(drawable)
         cmd.commit()
+    }
+
+    private func loadCursorSpriteTexture(path: String) -> MTLTexture? {
+        if let cached = cursorTextureCache[path] {
+            return cached
+        }
+        guard let device,
+              let nsImg = NSImage(contentsOfFile: path),
+              let cgImage = nsImg.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+            return nil
+        }
+        let width = cgImage.width
+        let height = cgImage.height
+        guard width > 0, height > 0 else { return nil }
+        let bytesPerRow = width * 4
+        var pixels = [UInt8](repeating: 0, count: bytesPerRow * height)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+        guard let ctx = CGContext(
+            data: &pixels,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: bytesPerRow,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo
+        ) else {
+            return nil
+        }
+        ctx.clear(CGRect(x: 0, y: 0, width: width, height: height))
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm,
+            width: width,
+            height: height,
+            mipmapped: false
+        )
+        desc.usage = [.shaderRead]
+        guard let tex = device.makeTexture(descriptor: desc) else { return nil }
+        pixels.withUnsafeBytes { raw in
+            if let base = raw.baseAddress {
+                tex.replace(
+                    region: MTLRegionMake2D(0, 0, width, height),
+                    mipmapLevel: 0,
+                    withBytes: base,
+                    bytesPerRow: bytesPerRow
+                )
+            }
+        }
+        cursorTextureCache[path] = tex
+        return tex
     }
 
     public func startDisplayLink() {

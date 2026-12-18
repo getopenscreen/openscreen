@@ -194,6 +194,11 @@ struct OsStatus os_app_resolve_scene_assets_json(
     const char *scene_json_ptr,
     size_t scene_json_len,
     struct OsOwnedStr *out_scene_json);
+struct OsStatus os_app_cursor_themes_json(struct OsOwnedStr *out_json);
+struct OsStatus os_app_resolve_bundled_asset(
+    const char *rel_ptr,
+    size_t rel_len,
+    struct OsOwnedStr *out_path);
 struct OsStatus os_app_plan_auto_zooms_json(
     const char *cursor_json_ptr,
     size_t cursor_json_len,

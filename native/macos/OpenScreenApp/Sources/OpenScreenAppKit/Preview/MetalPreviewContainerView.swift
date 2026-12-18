@@ -485,11 +485,19 @@ public enum MetalSceneParamsBuilder {
         }
         if comp.editableCursorEnabled && controller.hasRecordedCursor {
             let sample = controller.cursorSample(at: controller.timelineSec)
-            let point = SIMD2<Float>(Float(sample.x), Float(sample.y))
-            if let visible = params.screenPoint(point) {
-                params.cursorNorm = visible
-                params.cursorScale = Float(comp.cursorScale)
-                params.cursorClickPulse = sample.clickPulse
+            if sample.visible {
+                let point = SIMD2<Float>(Float(sample.x), Float(sample.y))
+                if let visible = params.screenPoint(point) {
+                    params.cursorNorm = visible
+                    params.cursorScale = Float(comp.cursorScale)
+                    params.cursorClickPulse = comp.cursorClickBounce > 0.05 ? sample.clickPulse : 0.0
+                    let resolvedState = comp.cursorAsArrow.contains(sample.cursorType) ? "arrow" : sample.cursorType
+                    if let sprite = CursorAssetCatalog.shared.sprite(theme: comp.cursorTheme, state: resolvedState) {
+                        params.cursorSpritePath = sprite.path
+                        params.cursorHotspot = SIMD2<Float>(sprite.hotspotX, sprite.hotspotY)
+                        params.cursorSpriteAspect = sprite.aspectRatio
+                    }
+                }
             }
         }
         return params
@@ -642,7 +650,11 @@ public struct MetalZeroCopyCanvasRepresentable: NSViewRepresentable {
                     controller.syncFromMasterClock()
                 }
                 if !controller.isScrubbing, let plan = controller.latestAudioPlan {
-                    LiveAudioEngine.shared.applyMixerPlan(plan, masterGain: controller.outputGain)
+                    LiveAudioEngine.shared.applyMixerPlan(
+                        plan,
+                        masterGain: controller.outputGain,
+                        playing: controller.playing
+                    )
                 }
 
                 // 2. Non-blocking VideoToolbox zero-copy frame acquisition
@@ -835,17 +847,33 @@ public struct MetalPreviewContainerView: View {
                             .frame(width: videoW, height: videoH)
                     }
 
-                    // 3. Editable macOS arrow cursor at current cursor sample
+                    // 3. Editable themed cursor sprite at current cursor sample (matching compositor sizing & hotspot)
                     if screen.cursorNorm.x >= 0 {
                         let sample = screen.cursorNorm
-                        StageCursorArrowShape()
-                            .fill(Color.black)
-                            .overlay(StageCursorArrowShape().stroke(Color.white, lineWidth: 1.25))
-                            .frame(width: 11 * CGFloat(comp.cursorScale / 1.8), height: 17 * CGFloat(comp.cursorScale / 1.8))
-                            .offset(
-                                x: CGFloat(sample.x) * videoW,
-                                y: CGFloat(sample.y) * videoH
-                            )
+                        let anchorX = CGFloat(sample.x) * videoW
+                        let anchorY = CGFloat(sample.y) * videoH
+                        let baseUnit = min(videoW, videoH)
+                        let spriteH = max(10, (34.0 / 1080.0) * baseUnit * CGFloat(comp.cursorScale))
+                        let curSample = controller.cursorSample(at: controller.timelineSec)
+                        let resolvedState = comp.cursorAsArrow.contains(curSample.cursorType) ? "arrow" : curSample.cursorType
+                        if let sprite = CursorAssetCatalog.shared.sprite(theme: comp.cursorTheme, state: resolvedState) {
+                            let spriteW = spriteH * CGFloat(sprite.aspectRatio)
+                            Image(nsImage: sprite.image)
+                                .resizable()
+                                .interpolation(.high)
+                                .antialiased(true)
+                                .frame(width: spriteW, height: spriteH)
+                                .offset(
+                                    x: anchorX - CGFloat(sprite.hotspotX) * spriteW,
+                                    y: anchorY - CGFloat(sprite.hotspotY) * spriteH
+                                )
+                        } else {
+                            StageCursorArrowShape()
+                                .fill(Color.black)
+                                .overlay(StageCursorArrowShape().stroke(Color.white, lineWidth: 1.25))
+                                .frame(width: spriteH * 0.65, height: spriteH)
+                                .offset(x: anchorX, y: anchorY)
+                        }
                     }
 
                     // 4. Zoom Focus Framing Box when Zoom pill is selected (`17_selection_zoom.png`)
@@ -903,9 +931,7 @@ public struct MetalPreviewContainerView: View {
 
     private var emptyStageHint: some View {
         VStack(spacing: 8) {
-            Image(systemName: "sparkles.tv")
-                .font(.system(size: 32))
-                .foregroundStyle(Color(red: 0x10 / 255.0, green: 0xb9 / 255.0, blue: 0x81 / 255.0))
+            OpenScreenBrandMark(size: 40)
             Text("Metal Zero-Copy Stage Ready")
                 .font(.headline)
                 .foregroundStyle(.white)

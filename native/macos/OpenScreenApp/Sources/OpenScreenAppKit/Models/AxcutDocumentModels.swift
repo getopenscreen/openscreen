@@ -625,13 +625,23 @@ public struct EditorCompositionSettings: Equatable, Sendable {
     public var webcamNormalizedX: Double = 0.86
     public var webcamNormalizedY: Double = 0.80
     public var editableCursorEnabled: Bool = true
+    public var cursorAutoHide: Bool = false
     public var cursorTheme: String = "default"
-    public var cursorScale: Double = 1.4
-    public var cursorSmoothing: Double = 0.65
+    public var cursorScale: Double = 3.6
+    public var cursorSmoothing: Double = 0.3
+    public var cursorMotionBlur: Double = 0.35
     public var cursor3D: Bool = false
     public var clickHighlight: Bool = true
-    public var clickBounce: Bool = true
+    public var cursorClickBounce: Double = 1.0
     public var clickImpact: Bool = false
+    public var cursorClickSound: Bool = false
+    public var cursorClickSoundGainDb: Double = 0.0
+    public var cursorAsArrow: [String] = []
+
+    public var clickBounce: Bool {
+        get { cursorClickBounce > 0.05 }
+        set { cursorClickBounce = newValue ? 1.0 : 0.0 }
+    }
 
     public init() {}
 
@@ -677,8 +687,8 @@ public struct EditorCompositionSettings: Equatable, Sendable {
             camBgMode: webcamBackgroundMode,
             camShadow: webcamShadow,
             cursorTheme: cursorTheme,
-            cursorSize: Float(cursorScale * 100.0),
-            cursorSmooth: cursorSmoothing > 0.1,
+            cursorSize: Float(cursorScale),
+            cursorSmooth: cursorSmoothing > 0.05,
             cursor3d: cursor3D,
             clickBounce: clickBounce,
             clickImpact: clickImpact
@@ -714,9 +724,9 @@ public struct EditorCompositionSettings: Equatable, Sendable {
         }
         switch appearance.shadowLevel {
         case "None": shadowIntensity = 0.0
-        case "Light": shadowIntensity = 0.25
-        case "Strong": shadowIntensity = 0.75
-        default: shadowIntensity = 0.45
+        case "Light": shadowIntensity = 0.3
+        case "Strong": shadowIntensity = 0.9
+        default: shadowIntensity = 0.6
         }
         padding = Double(appearance.paddingPct)
         cornerRadius = Double(appearance.roundnessPx)
@@ -733,11 +743,12 @@ public struct EditorCompositionSettings: Equatable, Sendable {
         webcamSize = max(0.12, min(0.45, Double(appearance.camSizePct) / 100.0))
         webcamBackgroundMode = appearance.camBgMode
         webcamShadow = appearance.camShadow
-        cursorTheme = appearance.cursorTheme
-        cursorScale = max(0.6, min(3.0, Double(appearance.cursorSize) / 100.0))
-        cursorSmoothing = appearance.cursorSmooth ? 0.65 : 0.0
+        cursorTheme = CursorAssetCatalog.shared.normalizedThemeId(appearance.cursorTheme)
+        let rawSize = Double(appearance.cursorSize)
+        cursorScale = max(1.5, min(6.0, rawSize > 10.0 ? rawSize / 50.0 : rawSize))
+        cursorSmoothing = appearance.cursorSmooth ? 0.3 : 0.0
         cursor3D = appearance.cursor3d
-        clickBounce = appearance.clickBounce
+        cursorClickBounce = appearance.clickBounce ? 1.0 : 0.0
         clickImpact = appearance.clickImpact
     }
 }

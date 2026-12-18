@@ -259,12 +259,17 @@ public struct EditorShellView: View {
                         onSaveDiagnostics: saveDiagnosticsZipPanel,
                         onClose: { openMenu = .none }
                     )
-                    .offset(x: 78, y: 52)
+                    .padding(.leading, 122)
+                    .padding(.top, 52)
                 } else if openMenu == .presets {
-                    StylePresetsPopoverView(controller: controller, services: services) {
-                        openMenu = .none
+                    HStack {
+                        Spacer()
+                        StylePresetsPopoverView(controller: controller, services: services) {
+                            openMenu = .none
+                        }
                     }
-                    .offset(x: 960, y: 49)
+                    .padding(.trailing, 118)
+                    .padding(.top, 49)
                 }
             }
 

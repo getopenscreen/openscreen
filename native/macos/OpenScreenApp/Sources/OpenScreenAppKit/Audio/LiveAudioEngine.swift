@@ -102,6 +102,12 @@ private final class MasterClockPublisherState: @unchecked Sendable {
         newClock.publishAudioState(heardSec: clamped, writtenSec: clamped, effectiveRate: currentRate, playing: false)
     }
 
+    func isCurrentlyPlaying() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return playing
+    }
+
     func readHeardState() -> (heardSec: Double, playing: Bool) {
         lock.lock()
         let clk = clock
@@ -161,12 +167,30 @@ public final class LiveAudioEngine: ObservableObject {
     @Published public private(set) var outputDevices: [CoreAudioOutputDevice] = []
     @Published public private(set) var primaryGainApplied: Float = 1.0
     @Published public private(set) var primaryMutedApplied: Bool = false
+    @Published public private(set) var activePrimaryAssetId: String?
+    @Published public private(set) var activeAuxiliaryTrackIds: Set<String> = []
+
+    private struct ScheduledPlaybackState {
+        var assetURL: URL
+        var startSourceSec: Double
+        var startHostSec: Double
+        var rate: Double
+        var active: Bool
+
+        func estimatedSourceSec(at hostSec: Double) -> Double {
+            startSourceSec + max(0.0, hostSec - startHostSec) * rate
+        }
+    }
 
     private let engine = AVAudioEngine()
     private let primaryPlayer = AVAudioPlayerNode()
     private let primaryTimePitch = AVAudioUnitTimePitch()
     private var auxiliaryNodes: [String: (player: AVAudioPlayerNode, pitch: AVAudioUnitTimePitch)] = [:]
     private var loadedAssetURLs: [String: URL] = [:]
+    private var documentAssetURLs: [String: URL] = [:]
+    private var audioFileCache: [URL: AVAudioFile] = [:]
+    private var primarySchedule: ScheduledPlaybackState?
+    private var auxiliarySchedules: [String: ScheduledPlaybackState] = [:]
 
     private nonisolated let masterState = MasterClockPublisherState()
     private var clockTimer: DispatchSourceTimer?
@@ -230,14 +254,37 @@ public final class LiveAudioEngine: ObservableObject {
 
     public func stopEngine() {
         stopClockPublisher()
-        primaryPlayer.stop()
-        for pair in auxiliaryNodes.values {
-            pair.player.stop()
-        }
+        stopAllPlayers()
         if engine.isRunning {
             engine.stop()
         }
         isEngineRunning = false
+    }
+
+    private func stopAllPlayers() {
+        primaryPlayer.stop()
+        primarySchedule = nil
+        for (trackId, pair) in auxiliaryNodes {
+            pair.player.stop()
+            auxiliarySchedules.removeValue(forKey: trackId)
+        }
+        activeAuxiliaryTrackIds = []
+    }
+
+    public func registerDocumentAssets(_ assetMap: [String: URL]) {
+        documentAssetURLs = assetMap
+    }
+
+    private func audioFile(for url: URL) -> AVAudioFile? {
+        if let cached = audioFileCache[url] {
+            return cached
+        }
+        guard FileManager.default.fileExists(atPath: url.path),
+              let file = try? AVAudioFile(forReading: url) else {
+            return nil
+        }
+        audioFileCache[url] = file
+        return file
     }
 
     public func loadPrimaryAudioIfNeeded(url: URL?) {
@@ -245,10 +292,9 @@ public final class LiveAudioEngine: ObservableObject {
         primaryAudioURL = url
         primaryAudioFile = nil
         primaryPlayer.stop()
-        guard let url, FileManager.default.fileExists(atPath: url.path) else { return }
-        if let file = try? AVAudioFile(forReading: url) {
-            primaryAudioFile = file
-        }
+        primarySchedule = nil
+        guard let url else { return }
+        primaryAudioFile = audioFile(for: url)
     }
 
     // MARK: - Single Master Clock (`os_clock_*`) Coordination
@@ -262,10 +308,16 @@ public final class LiveAudioEngine: ObservableObject {
         durationSec: Double,
         rate: Double = 1.0,
         loopEnabled: Bool = false,
-        clock: OpenScreenPlaybackClock
+        clock: OpenScreenPlaybackClock,
+        initialPlan: AudioMixerPlanDTO? = nil,
+        masterGain: Float = 1.0
     ) {
         masterState.start(atTimelineSec: startSec, durationSec: durationSec, rate: rate, loopEnabled: loopEnabled, clock: clock)
-        schedulePrimaryAudio(atSourceSec: startSec, rate: rate)
+        if let plan = initialPlan {
+            applyMixerPlan(plan, masterGain: masterGain, playing: true)
+        } else {
+            schedulePrimaryAudio(atSourceSec: startSec, rate: rate, assetURL: primaryAudioURL)
+        }
         ensureClockPublisherRunning()
     }
 
@@ -277,15 +329,19 @@ public final class LiveAudioEngine: ObservableObject {
     public func seekMasterClock(to sec: Double, clock: OpenScreenPlaybackClock) {
         let info = masterState.seek(to: sec, clock: clock)
         if info.wasPlaying {
-            schedulePrimaryAudio(atSourceSec: sec, rate: info.rate)
+            if currentPlan != nil {
+                stopAllPlayers()
+            } else {
+                schedulePrimaryAudio(atSourceSec: sec, rate: info.rate, assetURL: primaryAudioURL)
+            }
         } else {
-            primaryPlayer.stop()
+            stopAllPlayers()
         }
     }
 
     public func pauseMasterPlayback(at sec: Double, clock: OpenScreenPlaybackClock) {
         stopClockPublisher()
-        primaryPlayer.stop()
+        stopAllPlayers()
         masterState.pause(at: sec, clock: clock)
     }
 
@@ -293,18 +349,87 @@ public final class LiveAudioEngine: ObservableObject {
         masterState.readHeardState()
     }
 
-    private func schedulePrimaryAudio(atSourceSec sourceSec: Double, rate: Double) {
-        guard let file = primaryAudioFile else { return }
+    private func schedulePrimaryAudio(atSourceSec sourceSec: Double, rate: Double, assetURL: URL?) {
+        let targetURL = assetURL ?? primaryAudioURL
+        let file = targetURL.flatMap { audioFile(for: $0) } ?? primaryAudioFile
+        guard let file, let resolvedURL = targetURL ?? primaryAudioURL else {
+            primaryPlayer.stop()
+            primarySchedule = nil
+            return
+        }
         startEngineIfNeeded()
         guard engine.isRunning else { return }
         primaryPlayer.stop()
         let sr = file.processingFormat.sampleRate
         let startFrame = AVAudioFramePosition(max(0, sourceSec * sr))
-        guard startFrame < file.length else { return }
+        guard startFrame < file.length else {
+            primarySchedule = nil
+            return
+        }
         let remaining = AVAudioFrameCount(max(1, file.length - startFrame))
-        primaryTimePitch.rate = Float(max(0.25, min(4.0, rate)))
+        let safeRate = max(0.25, min(4.0, rate))
+        primaryTimePitch.rate = Float(safeRate)
         primaryPlayer.scheduleSegment(file, startingFrame: startFrame, frameCount: remaining, at: nil, completionHandler: nil)
         primaryPlayer.play()
+        primarySchedule = ScheduledPlaybackState(
+            assetURL: resolvedURL,
+            startSourceSec: sourceSec,
+            startHostSec: CACurrentMediaTime(),
+            rate: safeRate,
+            active: true
+        )
+    }
+
+    private func ensureAuxiliaryPair(for trackId: String) -> (player: AVAudioPlayerNode, pitch: AVAudioUnitTimePitch) {
+        if let existing = auxiliaryNodes[trackId] {
+            return existing
+        }
+        let player = AVAudioPlayerNode()
+        let pitch = AVAudioUnitTimePitch()
+        engine.attach(player)
+        engine.attach(pitch)
+        engine.connect(player, to: pitch, format: nil)
+        engine.connect(pitch, to: engine.mainMixerNode, format: nil)
+        let pair = (player, pitch)
+        auxiliaryNodes[trackId] = pair
+        return pair
+    }
+
+    private func scheduleAuxiliaryTrack(
+        trackId: String,
+        assetURL: URL,
+        sourceSec: Double,
+        rate: Double,
+        volume: Float
+    ) {
+        let pair = ensureAuxiliaryPair(for: trackId)
+        pair.player.volume = volume
+        let safeRate = max(0.25, min(4.0, rate))
+        pair.pitch.rate = Float(safeRate)
+        guard let file = audioFile(for: assetURL) else {
+            pair.player.stop()
+            auxiliarySchedules.removeValue(forKey: trackId)
+            return
+        }
+        startEngineIfNeeded()
+        guard engine.isRunning else { return }
+        pair.player.stop()
+        let sr = file.processingFormat.sampleRate
+        let startFrame = AVAudioFramePosition(max(0, sourceSec * sr))
+        guard startFrame < file.length else {
+            auxiliarySchedules.removeValue(forKey: trackId)
+            return
+        }
+        let remaining = AVAudioFrameCount(max(1, file.length - startFrame))
+        pair.player.scheduleSegment(file, startingFrame: startFrame, frameCount: remaining, at: nil, completionHandler: nil)
+        pair.player.play()
+        auxiliarySchedules[trackId] = ScheduledPlaybackState(
+            assetURL: assetURL,
+            startSourceSec: sourceSec,
+            startHostSec: CACurrentMediaTime(),
+            rate: safeRate,
+            active: true
+        )
     }
 
     private func ensureClockPublisherRunning() {
@@ -326,33 +451,72 @@ public final class LiveAudioEngine: ObservableObject {
 
     public func registerTrackAsset(trackId: String, fileURL: URL) {
         loadedAssetURLs[trackId] = fileURL
-        if auxiliaryNodes[trackId] == nil {
-            let player = AVAudioPlayerNode()
-            let pitch = AVAudioUnitTimePitch()
-            engine.attach(player)
-            engine.attach(pitch)
-            engine.connect(player, to: pitch, format: nil)
-            engine.connect(pitch, to: engine.mainMixerNode, format: nil)
-            auxiliaryNodes[trackId] = (player, pitch)
-        }
+        _ = ensureAuxiliaryPair(for: trackId)
     }
 
-    /// Applies the exact gains, mute gates, fade envelopes, and playback rates returned
-    /// by `os_audio_resolve_mix_json` (`AudioMixerPlanDTO`).
-    public func applyMixerPlan(_ plan: AudioMixerPlanDTO, masterGain: Float = 1.0) {
+    /// Applies the exact gains, mute gates, clip switches, fade envelopes, and playback rates returned
+    /// by `os_audio_resolve_mix_json` (`AudioMixerPlanDTO`), scheduling both the active primary clip
+    /// and every active auxiliary/voiceover/narration/music track at their exact source timestamps.
+    public func applyMixerPlan(_ plan: AudioMixerPlanDTO, masterGain: Float = 1.0, playing: Bool? = nil) {
+        let isPlaying = playing ?? masterState.isCurrentlyPlaying()
+        let now = CACurrentMediaTime()
         currentPlan = plan
         primaryMutedApplied = plan.primaryMuted
         primaryGainApplied = plan.primaryMuted ? 0.0 : (plan.primaryGain * masterGain)
         primaryPlayer.volume = primaryGainApplied
-        primaryTimePitch.rate = Float(max(0.25, min(4.0, plan.playbackRate)))
+        let primaryRate = max(0.25, min(4.0, plan.playbackRate))
+        primaryTimePitch.rate = Float(primaryRate)
+        activePrimaryAssetId = plan.primaryAssetId
+
+        let primaryURL: URL? = plan.primaryAssetId.flatMap { documentAssetURLs[$0] } ?? primaryAudioURL
+        if isPlaying, !plan.primaryMuted, let srcSec = plan.sourceTimeSec, let primaryURL {
+            let needsReschedule: Bool = {
+                guard let sched = primarySchedule, sched.active else { return true }
+                if sched.assetURL != primaryURL { return true }
+                if abs(sched.rate - primaryRate) > 0.01 { return true }
+                return abs(sched.estimatedSourceSec(at: now) - srcSec) > 0.16
+            }()
+            if needsReschedule {
+                schedulePrimaryAudio(atSourceSec: srcSec, rate: primaryRate, assetURL: primaryURL)
+            }
+        } else if primarySchedule?.active == true {
+            primaryPlayer.stop()
+            primarySchedule = nil
+        }
 
         var nextStates: [String: AudioTrackRuntimeState] = [:]
+        var nextActiveAuxIds: Set<String> = []
         for track in plan.tracks {
-            let effGain: Float = track.muted ? 0.0 : track.gain
+            let effGain: Float = track.muted ? 0.0 : (track.gain * masterGain)
+            let trackRate = max(0.25, min(4.0, track.playbackRate))
+            let resolvedURL = documentAssetURLs[track.assetId] ?? loadedAssetURLs[track.trackId]
+
             if let pair = auxiliaryNodes[track.trackId] {
                 pair.player.volume = effGain
-                pair.pitch.rate = Float(max(0.25, min(4.0, track.playbackRate)))
+                pair.pitch.rate = Float(trackRate)
             }
+            if isPlaying, !track.muted, let url = resolvedURL {
+                nextActiveAuxIds.insert(track.trackId)
+                let needsReschedule: Bool = {
+                    guard let sched = auxiliarySchedules[track.trackId], sched.active else { return true }
+                    if sched.assetURL != url { return true }
+                    if abs(sched.rate - trackRate) > 0.01 { return true }
+                    return abs(sched.estimatedSourceSec(at: now) - track.sourceTimeSec) > 0.16
+                }()
+                if needsReschedule {
+                    scheduleAuxiliaryTrack(
+                        trackId: track.trackId,
+                        assetURL: url,
+                        sourceSec: track.sourceTimeSec,
+                        rate: trackRate,
+                        volume: effGain
+                    )
+                }
+            } else if let pair = auxiliaryNodes[track.trackId], auxiliarySchedules[track.trackId]?.active == true {
+                pair.player.stop()
+                auxiliarySchedules.removeValue(forKey: track.trackId)
+            }
+
             nextStates[track.trackId] = AudioTrackRuntimeState(
                 trackId: track.trackId,
                 assetId: track.assetId,
@@ -362,6 +526,14 @@ public final class LiveAudioEngine: ObservableObject {
                 playbackRate: track.playbackRate
             )
         }
+
+        for (trackId, pair) in auxiliaryNodes where !nextActiveAuxIds.contains(trackId) {
+            if auxiliarySchedules[trackId]?.active == true {
+                pair.player.stop()
+                auxiliarySchedules.removeValue(forKey: trackId)
+            }
+        }
+        activeAuxiliaryTrackIds = nextActiveAuxIds
         trackStates = nextStates
     }
 }

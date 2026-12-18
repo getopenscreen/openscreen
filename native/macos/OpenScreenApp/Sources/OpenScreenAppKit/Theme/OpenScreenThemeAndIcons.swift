@@ -664,3 +664,184 @@ public final class WallpaperAssetLoader: @unchecked Sendable {
         return NSImage(cgImage: retagged, size: NSSize(width: retagged.width, height: retagged.height))
     }
 }
+
+// MARK: - Brand Logo, Menu Bar Icons & Canonical Cursor Sprite Catalog
+
+public final class BundledAssetLoader: @unchecked Sendable {
+    public static let shared = BundledAssetLoader()
+
+    private let cache = NSCache<NSString, NSImage>()
+    private let searchRoots: [URL]
+
+    private init() {
+        var roots: [URL] = []
+        if let res = Bundle.main.resourceURL {
+            roots.append(res)
+        }
+        func appendAncestors(startingAt start: URL) {
+            var walk = start
+            for _ in 0..<10 {
+                let pub = walk.appendingPathComponent("public", isDirectory: true)
+                let srcAssets = walk.appendingPathComponent("src/assets", isDirectory: true)
+                if FileManager.default.fileExists(atPath: srcAssets.path) {
+                    roots.append(srcAssets)
+                }
+                if FileManager.default.fileExists(atPath: pub.path) {
+                    roots.append(pub)
+                    break
+                }
+                let parent = walk.deletingLastPathComponent()
+                if parent.path == walk.path { break }
+                walk = parent
+            }
+        }
+        appendAncestors(startingAt: URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true))
+        appendAncestors(startingAt: Bundle.main.bundleURL.deletingLastPathComponent())
+        appendAncestors(startingAt: URL(fileURLWithPath: #filePath).deletingLastPathComponent())
+        self.searchRoots = roots
+    }
+
+    public func resolveFile(named filename: String) -> URL? {
+        for root in searchRoots {
+            let cand = root.appendingPathComponent(filename)
+            if FileManager.default.fileExists(atPath: cand.path) {
+                return cand
+            }
+        }
+        if let resolved = try? OpenScreenAppServices.resolveBundledAssetPath(filename),
+           FileManager.default.fileExists(atPath: resolved) {
+            return URL(fileURLWithPath: resolved)
+        }
+        return nil
+    }
+
+    public func brandMarkImage() -> NSImage? {
+        if let hit = cache.object(forKey: "brand:openscreen-mark") {
+            return hit
+        }
+        guard let url = resolveFile(named: "openscreen-mark.png"),
+              let img = NSImage(contentsOf: url) else {
+            return nil
+        }
+        cache.setObject(img, forKey: "brand:openscreen-mark")
+        return img
+    }
+
+    public func trayIconImage(isRecording: Bool) -> NSImage? {
+        let key: NSString = isRecording ? "tray:recording" : "tray:idle"
+        if let hit = cache.object(forKey: key) {
+            return hit
+        }
+        if isRecording {
+            guard let url = resolveFile(named: "rec-button.png"),
+                  let img = NSImage(contentsOf: url) else {
+                return nil
+            }
+            img.size = NSSize(width: 16, height: 16)
+            img.isTemplate = false
+            cache.setObject(img, forKey: key)
+            return img
+        }
+        let img1x = resolveFile(named: "trayTemplate.png").flatMap { NSImage(contentsOf: $0) }
+        let img2x = resolveFile(named: "trayTemplate@2x.png").flatMap { NSImage(contentsOf: $0) }
+        guard img1x != nil || img2x != nil else { return nil }
+        let combined = NSImage(size: NSSize(width: 16, height: 16))
+        if let rep1x = img1x?.representations.first {
+            rep1x.size = NSSize(width: 16, height: 16)
+            combined.addRepresentation(rep1x)
+        }
+        if let rep2x = img2x?.representations.first {
+            rep2x.size = NSSize(width: 16, height: 16)
+            combined.addRepresentation(rep2x)
+        }
+        combined.isTemplate = true
+        cache.setObject(combined, forKey: key)
+        return combined
+    }
+}
+
+public struct LoadedCursorSprite: @unchecked Sendable {
+    public let state: String
+    public let path: String
+    public let image: NSImage
+    public let hotspotX: Float
+    public let hotspotY: Float
+    public let aspectRatio: Float
+}
+
+public final class CursorAssetCatalog: @unchecked Sendable {
+    public static let shared = CursorAssetCatalog()
+
+    public let themes: [CursorThemeCatalogEntryDTO]
+    private let spriteCache = NSCache<NSString, NSImage>()
+
+    private static let fallbackThemes: [(String, String)] = [
+        ("default", "Default"),
+        ("studio-ink", "Studio Ink"),
+        ("prism-glow", "Prism Glow"),
+        ("pop-coral", "Pop Coral"),
+        ("pixel-candy", "Pixel Candy"),
+        ("star-sprout", "Star Sprout"),
+        ("glass-lens", "Glass Lens"),
+    ]
+
+    private init() {
+        if let fromRust = try? OpenScreenAppServices.cursorThemes(), !fromRust.isEmpty {
+            self.themes = fromRust
+        } else {
+            self.themes = Self.fallbackThemes.map { id, label in
+                let arrowPath = BundledAssetLoader.shared.resolveFile(named: "cursors/\(id)/arrow.png")?.path
+                    ?? BundledAssetLoader.shared.resolveFile(named: "cursors/default/arrow.png")?.path
+                    ?? ""
+                let sprites = arrowPath.isEmpty ? [] : [
+                    ResolvedCursorSpriteDTO(state: "arrow", path: arrowPath, hotspotX: 0.1205, hotspotY: 0.0881)
+                ]
+                return CursorThemeCatalogEntryDTO(id: id, label: label, sprites: sprites)
+            }
+        }
+    }
+
+    public func normalizedThemeId(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if themes.contains(where: { $0.id == trimmed }) {
+            return trimmed
+        }
+        return "default"
+    }
+
+    public func spriteMeta(theme: String, state: String = "arrow") -> ResolvedCursorSpriteDTO? {
+        let normTheme = normalizedThemeId(theme)
+        let normState = state.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let entry = themes.first(where: { $0.id == normTheme }) ?? themes.first
+        if let match = entry?.sprites.first(where: { $0.state == normState }) {
+            return match
+        }
+        return entry?.sprites.first(where: { $0.state == "arrow" }) ?? entry?.sprites.first
+    }
+
+    public func sprite(theme: String, state: String = "arrow") -> LoadedCursorSprite? {
+        guard let meta = spriteMeta(theme: theme, state: state), !meta.path.isEmpty else {
+            return nil
+        }
+        let img: NSImage
+        if let cached = spriteCache.object(forKey: meta.path as NSString) {
+            img = cached
+        } else if let loaded = NSImage(contentsOfFile: meta.path) {
+            spriteCache.setObject(loaded, forKey: meta.path as NSString)
+            img = loaded
+        } else {
+            return nil
+        }
+        let pxSize = img.representations.first.map { CGSize(width: $0.pixelsWide, height: $0.pixelsHigh) } ?? img.size
+        let w = max(1.0, Float(pxSize.width > 0 ? pxSize.width : img.size.width))
+        let h = max(1.0, Float(pxSize.height > 0 ? pxSize.height : img.size.height))
+        return LoadedCursorSprite(
+            state: meta.state,
+            path: meta.path,
+            image: img,
+            hotspotX: meta.hotspotX,
+            hotspotY: meta.hotspotY,
+            aspectRatio: w / h
+        )
+    }
+}

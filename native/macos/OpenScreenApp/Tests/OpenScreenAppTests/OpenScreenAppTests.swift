@@ -1354,4 +1354,84 @@ final class OpenScreenAppTests: XCTestCase {
         CountdownOverlayController.shared.cancel()
         XCTAssertFalse(countdownCompleted, "Canceling countdown (Escape) must prevent recording start")
     }
+
+    @MainActor
+    func testOfficialBrandAssetsCanonicalCursorCatalogAndPersistenceRoundTrip() throws {
+        // 1. Official brand mark and tray icons resolve cleanly from bundled/repo assets
+        let brand = BundledAssetLoader.shared.brandMarkImage()
+        XCTAssertNotNil(brand, "openscreen-mark.png must resolve cleanly")
+
+        let idleTray = BundledAssetLoader.shared.trayIconImage(isRecording: false)
+        XCTAssertNotNil(idleTray, "trayTemplate.png must resolve cleanly")
+        XCTAssertEqual(idleTray?.isTemplate, true)
+        XCTAssertEqual(idleTray?.size, NSSize(width: 16, height: 16))
+
+        let recTray = BundledAssetLoader.shared.trayIconImage(isRecording: true)
+        XCTAssertNotNil(recTray, "rec-button.png must resolve cleanly")
+        XCTAssertEqual(recTray?.isTemplate, false)
+
+        // 2. Canonical 7 cursor themes come from Rust CURSOR_THEME_IDS with real PNG sprites
+        let catalog = CursorAssetCatalog.shared
+        let expectedIds = ["default", "studio-ink", "prism-glow", "pop-coral", "pixel-candy", "star-sprout", "glass-lens"]
+        XCTAssertEqual(catalog.themes.map(\.id), expectedIds)
+        for id in expectedIds {
+            let sprite = catalog.sprite(theme: id, state: "arrow")
+            XCTAssertNotNil(sprite, "Missing arrow sprite for canonical cursor theme \(id)")
+            XCTAssertTrue(sprite!.path.hasSuffix("arrow.png"))
+        }
+        XCTAssertEqual(catalog.normalizedThemeId("macos"), "default")
+        XCTAssertEqual(catalog.normalizedThemeId("studio-ink"), "studio-ink")
+
+        // 3. Composition, cursor & audio mute changes persist to legacyEditor -> save -> reopen & buildSceneJSON
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("os_persist_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let controller = AppDocumentController(document: AppDocumentController.makeSampleDemoDocument(), projectsDirectory: tmpDir)
+        let projectURL = tmpDir.appendingPathComponent("roundtrip.openscreen")
+        controller.currentProjectURL = projectURL
+
+        controller.composition.cursorTheme = "prism-glow"
+        controller.composition.cursorAutoHide = true
+        controller.composition.cursorScale = 4.25
+        controller.composition.cursorSmoothing = 0.55
+        controller.composition.cursorMotionBlur = 0.70
+        controller.composition.cursor3D = true
+        controller.composition.cursorClickBounce = 2.0
+        controller.composition.clickImpact = true
+        controller.composition.cursorClickSound = true
+        controller.composition.cursorClickSoundGainDb = -6.0
+        controller.composition.cursorAsArrow = ["text"]
+        controller.muteRecording = true
+        controller.saveProject()
+
+        let sceneJSON = controller.buildSceneJSON()
+        XCTAssertNotNil(sceneJSON)
+        XCTAssertTrue(sceneJSON?.contains("\"prism-glow\"") == true)
+        XCTAssertTrue(sceneJSON?.contains("\"autoHide\":true") == true)
+
+        let reopened = AppDocumentController(projectsDirectory: tmpDir)
+        XCTAssertTrue(reopened.loadProjectFile(url: projectURL))
+        XCTAssertEqual(reopened.composition.cursorTheme, "prism-glow")
+        XCTAssertTrue(reopened.composition.cursorAutoHide)
+        XCTAssertEqual(reopened.composition.cursorScale, 4.25, accuracy: 0.01)
+        XCTAssertEqual(reopened.composition.cursorSmoothing, 0.55, accuracy: 0.01)
+        XCTAssertEqual(reopened.composition.cursorMotionBlur, 0.70, accuracy: 0.01)
+        XCTAssertTrue(reopened.composition.cursor3D)
+        XCTAssertEqual(reopened.composition.cursorClickBounce, 2.0, accuracy: 0.01)
+        XCTAssertTrue(reopened.composition.clickImpact)
+        XCTAssertTrue(reopened.composition.cursorClickSound)
+        XCTAssertEqual(reopened.composition.cursorClickSoundGainDb, -6.0, accuracy: 0.01)
+        XCTAssertEqual(reopened.composition.cursorAsArrow, ["text"])
+        XCTAssertTrue(reopened.muteRecording)
+
+        // 4. Multi-track mixer plan respects recordingMuted while keeping voiceover audible
+        reopened.addAudioTrack(kind: .voiceover, label: "Legacy Voiceover", path: tmpDir.appendingPathComponent("vo.wav").path, durationSec: 3.0)
+        reopened.seek(to: 0.5)
+        XCTAssertEqual(reopened.latestAudioPlan?.primaryMuted, true)
+        XCTAssertEqual(reopened.latestAudioPlan?.primaryAssetId, "asset_screen_1")
+        XCTAssertEqual(reopened.latestAudioPlan?.tracks.count, 1)
+        XCTAssertEqual(LiveAudioEngine.shared.primaryMutedApplied, true)
+        XCTAssertEqual(LiveAudioEngine.shared.trackStates.count, 1)
+    }
 }

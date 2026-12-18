@@ -26,16 +26,21 @@ public final class MenuBarStatusController: NSObject {
 
     public func updateState(isRecording: Bool, sourceTitle: String?) {
         guard let statusItem else { return }
-        let symbolName = isRecording ? "record.circle.fill" : "sparkles.tv"
-        let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: "OpenScreen")
-        if isRecording {
-            let config = NSImage.SymbolConfiguration(paletteColors: [.systemRed])
-            statusItem.button?.image = img?.withSymbolConfiguration(config)
-            statusItem.button?.toolTip = "Recording: \(sourceTitle ?? "Screen")"
+        if let official = BundledAssetLoader.shared.trayIconImage(isRecording: isRecording) {
+            statusItem.button?.image = official
+            statusItem.button?.toolTip = isRecording ? "Recording: \(sourceTitle ?? "Screen")" : "OpenScreen"
         } else {
-            img?.isTemplate = true
-            statusItem.button?.image = img
-            statusItem.button?.toolTip = "OpenScreen"
+            let symbolName = isRecording ? "record.circle.fill" : "sparkles.tv"
+            let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: "OpenScreen")
+            if isRecording {
+                let config = NSImage.SymbolConfiguration(paletteColors: [.systemRed])
+                statusItem.button?.image = img?.withSymbolConfiguration(config)
+                statusItem.button?.toolTip = "Recording: \(sourceTitle ?? "Screen")"
+            } else {
+                img?.isTemplate = true
+                statusItem.button?.image = img
+                statusItem.button?.toolTip = "OpenScreen"
+            }
         }
         statusItem.menu = buildContextMenu(isRecording: isRecording)
     }

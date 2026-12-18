@@ -21,10 +21,31 @@ public struct AudioMixerPlanDTO: Codable, Equatable, Sendable {
     public let timelineSec: Double
     public let sourceTimeSec: Double?
     public let clipIndex: Int?
+    public let primaryAssetId: String?
     public let playbackRate: Double
     public let primaryMuted: Bool
     public let primaryGain: Float
     public let tracks: [ActiveAudioTrackGainDTO]
+
+    public init(
+        timelineSec: Double,
+        sourceTimeSec: Double?,
+        clipIndex: Int?,
+        primaryAssetId: String? = nil,
+        playbackRate: Double,
+        primaryMuted: Bool,
+        primaryGain: Float,
+        tracks: [ActiveAudioTrackGainDTO]
+    ) {
+        self.timelineSec = timelineSec
+        self.sourceTimeSec = sourceTimeSec
+        self.clipIndex = clipIndex
+        self.primaryAssetId = primaryAssetId
+        self.playbackRate = playbackRate
+        self.primaryMuted = primaryMuted
+        self.primaryGain = primaryGain
+        self.tracks = tracks
+    }
 }
 
 public enum WireProtocolDTO: String, Codable, Sendable {

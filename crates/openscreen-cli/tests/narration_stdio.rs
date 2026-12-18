@@ -336,6 +336,44 @@ fn subtitle_files_follow_the_edited_playback_clock() -> Result<()> {
 }
 
 #[test]
+fn legacy_voiceover_captions_keep_the_take_clock_when_recording_is_muted() -> Result<()> {
+    let f = Fixture::new()?;
+    let mut doc = f.doc()?;
+    doc.legacy_editor = Some(json!({
+        "recordingMuted":true, "captions":{"captionLane":"voiceover","enabled":true},
+        "speedRegions":[{"startMs":0,"endMs":2000,"speed":2}]
+    }));
+    doc.assets.push(serde_json::from_value(json!({
+        "id":"a","label":"Original take","kind":"audio",
+        "originalPath":f.root.join("legacy.wav"),"durationSec":4
+    }))?);
+    doc.audio_tracks = serde_json::from_value(json!([{
+        "id":"t","assetId":"a","startMs":0,"endMs":4000,"kind":"voiceover","offsetMs":500
+    }]))?;
+    doc.transcripts = serde_json::from_value(json!([{
+        "assetId":"a","language":"fr","segments":[],
+        "words":[{"id":"w","segmentId":"s","text":"Ancienne","startSec":1.25,"endSec":2.25}]
+    }]))?;
+    let saved = f.store.save_project(doc)?;
+    for (standalone, ext) in [(true, "srt"), (false, "vtt")] {
+        let path = f.root.join(format!("take.{ext}"));
+        let result = f.rpc(
+            standalone,
+            true,
+            json!({
+                "jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name":"exportCaptions","arguments":{"projectId":"p","outputPath":path}}
+            }),
+        )?;
+        assert_eq!(result["isError"], false, "{result}");
+        let text = fs::read_to_string(path)?.replace(',', ".");
+        assert!(text.contains("00:00:00.750 --> 00:00:01.750\nAncienne"), "{text}");
+        assert_eq!(saved, f.doc()?);
+    }
+    Ok(())
+}
+
+#[test]
 fn commands_roundtrip_through_both_stdio_entry_points() -> Result<()> {
     let f = Fixture::new()?;
     let list = f.rpc(

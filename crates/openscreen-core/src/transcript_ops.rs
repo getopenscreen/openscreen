@@ -72,23 +72,44 @@ fn find_transcript<'a>(doc: &'a AxcutDocument, asset_id: &str) -> Option<&'a Axc
     doc.transcript.as_ref().filter(|t| t.asset_id == asset_id)
 }
 
+/// A picture split assigns a word to just one occurrence (DEF-R16-1).
+/// A legacy voice mixed at 1x can stop mid-word when the next piece starts.
+#[derive(Clone, Copy)]
+pub(crate) enum WordWindow {
+    Recording(f64, f64),
+    Voiceover(crate::timeline::Interval),
+}
+
+impl WordWindow {
+    pub(crate) fn bounds(self) -> (f64, f64) {
+        match self {
+            Self::Recording(a, b) => (a, b),
+            Self::Voiceover(span) => (span.start_sec, span.end_sec),
+        }
+    }
+
+    pub(crate) fn includes(self, start: f64, end: f64) -> bool {
+        match self {
+            Self::Recording(a, b) => (a..b).contains(&(0.5 * (start + end))),
+            Self::Voiceover(span) => start < span.end_sec && end > span.start_sec,
+        }
+    }
+}
+
 fn append_transcript_words(
     doc: &AxcutDocument,
     transcript: &AxcutTranscript,
     clip_id: Option<&str>,
-    win_start: f64,
-    win_end: f64,
+    window: WordWindow,
     tl_offset: f64,
     out: &mut Vec<TranscriptWordItem>,
 ) {
+    let (win_start, win_end) = window.bounds();
     let trims = collect_trims_for_clip(doc, &transcript.asset_id, clip_id);
     if !transcript.words.is_empty() {
         let first = out.len();
         for w in &transcript.words {
-            // Half-open midpoint partition `[win_start, win_end)` ensures a word ending/starting
-            // right on a clip split boundary belongs to at most ONE clip (`DEF-R16-1`).
-            let mid = 0.5 * (w.start_sec + w.end_sec);
-            if mid < win_start || mid >= win_end {
+            if !window.includes(w.start_sec, w.end_sec) {
                 continue;
             }
             let edited = w
@@ -129,8 +150,7 @@ fn append_transcript_words(
             for (idx, part) in parts.into_iter().enumerate() {
                 let s0 = seg.start_sec + span * (idx as f64 / count as f64);
                 let s1 = seg.start_sec + span * ((idx + 1) as f64 / count as f64);
-                let mid = 0.5 * (s0 + s1);
-                if mid < win_start || mid >= win_end {
+                if !window.includes(s0, s1) {
                     continue;
                 }
                 let tl_s = tl_offset + (s0 - win_start).max(0.0);
@@ -164,27 +184,24 @@ pub fn build_transcript_words(doc: &AxcutDocument, lane: &str) -> Vec<Transcript
     let mut out = Vec::new();
 
     if lane == "voiceover" {
-        for track in doc
-            .audio_tracks
-            .iter()
-            .filter(|t| crate::audio_live::is_legacy_voiceover(t) && !t.muted)
-        {
-            if let Some(tr) = find_transcript(doc, &track.asset_id) {
-                let s0 = track.source_start_sec.unwrap_or(0.0);
-                let s1 = track
-                    .source_end_sec
-                    .unwrap_or(s0 + track.duration_sec.max(3600.0));
-                append_transcript_words(
-                    doc,
-                    tr,
-                    Some(&track.id),
-                    s0,
-                    s1,
-                    track.start_ms / 1000.0,
-                    &mut out,
-                );
+        let kept = crate::timeline::kept_raw_spans(&doc.timeline.clips, &doc.timeline.trim_ranges);
+        let speeds = crate::audio_live::doc_speed_spans(doc);
+        let raw = |out| crate::timeline::playback_to_raw_in_spans(&kept, out, &speeds);
+        for piece in crate::audio_live::voiceover_pieces(doc, &kept, &speeds) {
+            let Some(tr) = find_transcript(doc, &piece.track.asset_id) else { continue };
+            let first = out.len();
+            append_transcript_words(
+                doc, tr, Some(&piece.track.id), WordWindow::Voiceover(piece.source),
+                piece.start_sec, &mut out,
+            );
+            let stop = piece.start_sec + (piece.source.end_sec - piece.source.start_sec);
+            for word in &mut out[first..] {
+                word.timeline_start_sec = raw(word.timeline_start_sec);
+                word.timeline_end_sec = raw(word.timeline_end_sec.min(stop));
             }
         }
+        out.retain(|w| w.timeline_end_sec > w.timeline_start_sec);
+        out.sort_by(|a, b| a.timeline_start_sec.total_cmp(&b.timeline_start_sec));
         return out;
     }
 
@@ -200,8 +217,7 @@ pub fn build_transcript_words(doc: &AxcutDocument, lane: &str) -> Vec<Transcript
                 doc,
                 tr,
                 Some(&clip.id),
-                s0,
-                s1,
+                WordWindow::Recording(s0, s1),
                 clip.timeline_start_sec,
                 &mut out,
             );
@@ -214,12 +230,12 @@ pub fn build_transcript_words(doc: &AxcutDocument, lane: &str) -> Vec<Transcript
         let mut seen_assets = HashSet::new();
         for tr in &doc.transcripts {
             if seen_assets.insert(tr.asset_id.as_str()) {
-                append_transcript_words(doc, tr, None, 0.0, 1e9, 0.0, &mut out);
+                append_transcript_words(doc, tr, None, WordWindow::Recording(0., 1e9), 0., &mut out);
             }
         }
         if out.is_empty() && doc.schema_version < 4 {
             if let Some(tr) = doc.transcript.as_ref() {
-                append_transcript_words(doc, tr, None, 0.0, 1e9, 0.0, &mut out);
+                append_transcript_words(doc, tr, None, WordWindow::Recording(0., 1e9), 0., &mut out);
             }
         }
     }
@@ -238,7 +254,7 @@ pub fn active_cue_word_id(words: &[TranscriptWordItem], playhead_sec: f64) -> Op
 pub fn has_voiceover_lane(doc: &AxcutDocument) -> bool {
     doc.audio_tracks
         .iter()
-        .any(|t| crate::audio_live::is_legacy_voiceover(t) && !t.muted)
+        .any(|t| crate::audio_live::is_legacy_voiceover(t) && !t.loop_enabled && !t.muted)
 }
 
 /// Fan out clip-anchored regions across a split (`left_id` -> `left_id` + `right_id`)

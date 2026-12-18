@@ -6,8 +6,9 @@ use std::collections::{BTreeMap, HashMap};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::document::{AxcutClip, AxcutDocument, AxcutTranscript, AxcutTrimRange};
+use crate::document::{AxcutClip, AxcutDocument, AxcutTranscript};
 use crate::scene::{SceneAnnotation, SceneAnnotationText};
+use crate::transcript_ops::WordWindow;
 
 pub const CAPTION_FONT_SIZE_MIN: f32 = 16.0;
 pub const CAPTION_FONT_SIZE_MAX: f32 = 140.0;
@@ -430,13 +431,6 @@ struct TimedToken {
     text: String,
 }
 
-fn word_is_trimmed(trims: &[AxcutTrimRange], asset_id: &str, start_sec: f64, end_sec: f64) -> bool {
-    let mid = (start_sec + end_sec) * 0.5;
-    trims
-        .iter()
-        .any(|t| t.asset_id == asset_id && mid >= t.start_sec && mid < t.end_sec)
-}
-
 fn collect_transcript_map(doc: &AxcutDocument) -> HashMap<&str, &AxcutTranscript> {
     let mut map = HashMap::new();
     for t in &doc.transcripts {
@@ -450,14 +444,11 @@ fn collect_transcript_map(doc: &AxcutDocument) -> HashMap<&str, &AxcutTranscript
     map
 }
 
-#[allow(clippy::too_many_arguments)]
 fn transcript_tokens_for_window(
     transcript: &AxcutTranscript,
-    trims: &[AxcutTrimRange],
     translations: &BTreeMap<String, CaptionTranslation>,
     lang: Option<&str>,
-    win_start_sec: f64,
-    win_end_sec: f64,
+    window: WordWindow,
     clip_index: Option<usize>,
     timeline_offset_sec: f64,
 ) -> Vec<TimedToken> {
@@ -465,13 +456,8 @@ fn transcript_tokens_for_window(
         .and_then(|code| translations.get(code))
         .and_then(|tr| tr.by_asset.get(&transcript.asset_id));
 
-    // Same half-open midpoint rule as Transcript. A word straddling a split
-    // or an edge of a trim can only belong to one visible window.
-    let visible = |a: f64, b: f64| {
-        let mid = 0.5 * (a + b);
-        mid >= win_start_sec && mid < win_end_sec
-            && !word_is_trimmed(trims, &transcript.asset_id, a, b)
-    };
+    let (win_start_sec, win_end_sec) = window.bounds();
+    let visible = |a, b| window.includes(a, b);
     let tokens_for_segment = |out: &mut Vec<TimedToken>, text: &str, a: f64, b: f64| {
         let count = text.split_whitespace().count().max(1) as f64;
         let step = (b - a).max(0.05) / count;
@@ -572,71 +558,58 @@ pub fn derive_caption_cues(doc: &AxcutDocument, settings: &CaptionSettings) -> V
     }
     let translations = read_caption_translations(doc);
     let lang = settings.language.as_deref();
-    let mut tokens: Vec<TimedToken> = Vec::new();
+    let mut cues = Vec::new();
 
-    if settings.caption_lane == "voiceover" {
-        let vo_tracks: Vec<_> = doc
-            .audio_tracks
-            .iter()
-            .filter(|t| crate::audio_live::is_legacy_voiceover(t) && !t.muted)
-            .collect();
-        if !vo_tracks.is_empty() {
-            for track in vo_tracks {
-                if let Some(tr) = transcripts.get(track.asset_id.as_str()) {
-                    let s0 = track.source_start_sec.unwrap_or(0.0);
-                    let s1 = track.source_end_sec.unwrap_or(s0 + track.duration_sec.max(3600.0));
-                    let offset = (track.start_ms / 1000.0) - s0;
-                    let trims: Vec<_> = doc.timeline.trim_ranges.iter()
-                        .filter(|t| t.clip_id.as_ref().is_none_or(|id| id == &track.id))
-                        .cloned()
-                        .collect();
-                    tokens.extend(transcript_tokens_for_window(
-                        tr,
-                        &trims,
-                        &translations,
-                        lang,
-                        s0,
-                        s1,
-                        None,
-                        offset,
-                    ));
-                }
+    if settings.caption_lane == "voiceover" && crate::transcript_ops::has_voiceover_lane(doc) {
+        let kept = crate::timeline::kept_raw_spans(&doc.timeline.clips, &doc.timeline.trim_ranges);
+        let speeds = crate::audio_live::doc_speed_spans(doc);
+        let raw = |out| crate::timeline::playback_to_raw_in_spans(&kept, out, &speeds);
+        for piece in crate::audio_live::voiceover_pieces(doc, &kept, &speeds) {
+            let Some(tr) = transcripts.get(piece.track.asset_id.as_str()) else { continue };
+            let tokens = transcript_tokens_for_window(
+                tr, &translations, lang, WordWindow::Voiceover(piece.source),
+                None, piece.start_sec - piece.source.start_sec,
+            );
+            let first = cues.len();
+            append_caption_lines(tokens, &settings, &mut cues);
+            let stop = piece.start_sec + (piece.source.end_sec - piece.source.start_sec);
+            for cue in &mut cues[first..] {
+                cue.start_sec = raw(cue.start_sec);
+                cue.end_sec = raw(cue.end_sec.min(stop));
             }
+        }
+        cues.retain(|c| c.end_sec > c.start_sec);
+        cues.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
+    } else {
+        for (idx, clip) in caption_clips(doc).iter().enumerate() {
+            let Some(tr) = transcripts.get(clip.asset_id.as_str()) else { continue };
+            let start = clip.source_start_sec;
+            let end = clip.source_end_sec
+                .unwrap_or(start + (clip.timeline_end_sec - clip.timeline_start_sec).max(0.1));
+            // Already clipped by occurrence. Reapplying source-wide trims
+            // would also hide that word on every duplicate.
+            let tokens = transcript_tokens_for_window(
+                tr, &translations, lang, WordWindow::Recording(start, end), Some(idx), 0.,
+            );
+            append_caption_lines(tokens, &settings, &mut cues);
         }
     }
 
-    if tokens.is_empty() {
-        let clips = caption_clips(doc);
-        for (idx, clip) in clips.iter().enumerate() {
-            if let Some(tr) = transcripts.get(clip.asset_id.as_str()) {
-                let s0 = clip.source_start_sec;
-                let s1 = clip
-                    .source_end_sec
-                    .unwrap_or(s0 + (clip.timeline_end_sec - clip.timeline_start_sec).max(0.1));
-                tokens.extend(transcript_tokens_for_window(
-                    tr,
-                    // Already clipped by occurrence. Reapplying source-wide
-                    // trims would also hide that word on every duplicate.
-                    &[],
-                    &translations,
-                    lang,
-                    s0,
-                    s1,
-                    Some(idx),
-                    0.0,
-                ));
-            }
+    // Fix slight overlaps within the same clip_index.
+    for i in 1..cues.len() {
+        if cues[i - 1].clip_index == cues[i].clip_index && cues[i - 1].end_sec > cues[i].start_sec {
+            cues[i - 1].end_sec = cues[i].start_sec.max(cues[i - 1].start_sec + 0.02);
         }
     }
+    cues
+}
 
-    if tokens.is_empty() {
-        return Vec::new();
-    }
-
+fn append_caption_lines(
+    tokens: Vec<TimedToken>, settings: &CaptionSettings, cues: &mut Vec<CaptionCue>,
+) {
     const PAUSE_BREAK_SEC: f64 = 0.28;
     let max_words = settings.max_words_per_line.max(1);
     let min_words = settings.min_words_per_line.clamp(1, max_words);
-    let mut cues = Vec::new();
     let mut bucket: Vec<TimedToken> = Vec::new();
 
     let flush = |bucket: &mut Vec<TimedToken>, cues: &mut Vec<CaptionCue>| {
@@ -663,23 +636,43 @@ pub fn derive_caption_cues(doc: &AxcutDocument, settings: &CaptionSettings) -> V
     for tok in tokens {
         if let Some(prev) = bucket.last() {
             let pause = tok.start_sec - prev.end_sec;
-            let same_clip = prev.clip_index == tok.clip_index;
             let ends_sentence = prev.text.ends_with(['.', '!', '?']) && bucket.len() >= min_words;
-            if !same_clip || pause > PAUSE_BREAK_SEC || bucket.len() >= max_words || ends_sentence {
-                flush(&mut bucket, &mut cues);
+            if pause > PAUSE_BREAK_SEC || bucket.len() >= max_words || ends_sentence {
+                flush(&mut bucket, cues);
             }
         }
         bucket.push(tok);
     }
-    flush(&mut bucket, &mut cues);
+    flush(&mut bucket, cues);
+}
 
-    // Fix slight overlaps within the same clip_index.
-    for i in 1..cues.len() {
-        if cues[i - 1].clip_index == cues[i].clip_index && cues[i - 1].end_sec > cues[i].start_sec {
-            cues[i - 1].end_sec = cues[i].start_sec.max(cues[i - 1].start_sec + 0.02);
+/// Unanchored legacy cues live on the ruler. Assign each overlap to the
+/// actual clip occurrence so an identical source on a duplicate stays clear.
+pub(crate) fn scene_caption_cues(
+    doc: &AxcutDocument, settings: &CaptionSettings, visible: &[AxcutClip],
+) -> Vec<CaptionCue> {
+    let cues = derive_caption_cues(doc, settings);
+    if cues.iter().all(|c| c.clip_index.is_some()) {
+        return cues;
+    }
+    let mut result = Vec::new();
+    for (i, clip) in visible.iter().enumerate() {
+        let span = crate::timeline::segment_raw_span_sec(clip, &doc.timeline.clips);
+        for cue in &cues {
+            let start = span.start_sec.max(cue.start_sec);
+            let end = span.end_sec.min(cue.end_sec);
+            if end > start {
+                result.push(CaptionCue {
+                    id: format!("{}_{}", cue.id, i),
+                    clip_index: Some(i),
+                    start_sec: clip.source_start_sec + (start - span.start_sec),
+                    end_sec: clip.source_start_sec + (end - span.start_sec),
+                    text: cue.text.clone(),
+                });
+            }
         }
     }
-    cues
+    result
 }
 
 /// Live previews address the raw ruler. Scene annotations use the original
@@ -828,7 +821,7 @@ pub fn format_subtitle_file(doc: &AxcutDocument, lang: Option<&str>, fmt: Subtit
 mod tests {
     use super::*;
     use crate::document::{
-        create_empty_document, AxcutAsset, AxcutClip, AxcutTranscriptSegment, AxcutWord,
+        create_empty_document, AxcutAsset, AxcutClip, AxcutTranscriptSegment, AxcutTrimRange, AxcutWord,
         RegionOrigin, TranscriptSegmentKind,
     };
 
@@ -956,6 +949,106 @@ mod tests {
         doc.timeline.trim_ranges[0].end_sec = 10.;
         assert!(derive_caption_cues(&doc, &CaptionSettings::default()).is_empty());
         assert!(format_subtitle_file(&doc, None, SubtitleFormat::Srt).is_empty());
+    }
+
+    #[test]
+    fn legacy_voiceover_captions_follow_speech_while_the_screen_speeds_up() {
+        // v2.5.0 #1657. Recorded words follow the picture. Independent
+        // voiceovers are mixed at 1x, even when both use the same timestamps.
+        let mut doc = sample_doc_with_transcript();
+        let mut speech = doc.transcripts[0].clone();
+        speech.asset_id = "aud".into();
+        speech.words.truncate(1);
+        speech.words[0].start_sec = 4.;
+        speech.words[0].end_sec = 6.;
+        doc.transcripts.push(speech);
+        doc.audio_tracks = serde_json::from_value(serde_json::json!([{
+            "id":"old","assetId":"aud","kind":"voiceover","startMs":0,"endMs":9000,"durationSec":9
+        }])).unwrap();
+        doc.timeline.speed_ranges.push(crate::document::AxcutRange {
+            start_sec: 0., end_sec: 6., reason: "2.00×".into(),
+        });
+        let settings = CaptionSettings {
+            enabled: true, caption_lane: "voiceover".into(), ..Default::default()
+        };
+        write_caption_settings(&mut doc, &settings);
+        let srt = format_subtitle_file(&doc, None, SubtitleFormat::Srt);
+        assert!(srt.contains("00:00:04,000 --> 00:00:06,000"), "{srt}");
+        let preview = raw_caption_cues(&doc, &settings);
+        assert!(active_caption_cue_at(&preview, 5.).is_none());
+        assert_eq!(active_caption_cue_at(&preview, 8.).unwrap().text, "Hello");
+        let scene = crate::scene::build_scene_description(
+            &doc, crate::scene::SceneOutput { width: 640, height: 360, fps: Some(30.) },
+        );
+        assert_eq!(scene.annotations.len(), 1);
+        let cue = &scene.annotations[0];
+        assert_eq!((cue.clip_index, cue.start_sec, cue.end_sec), (Some(0), 7., 9.));
+    }
+
+    #[test]
+    fn legacy_take_skips_a_cut_and_uses_the_file_offset_across_clip_anchors() {
+        let mut doc = sample_doc_with_transcript();
+        let mut copy = doc.timeline.clips[0].clone();
+        doc.timeline.clips[0].source_end_sec = Some(5.);
+        doc.timeline.clips[0].timeline_end_sec = 5.;
+        copy.id = "copy".into();
+        copy.timeline_start_sec = 5.;
+        copy.source_end_sec = Some(5.);
+        doc.timeline.clips.push(copy);
+        doc.timeline.trim_ranges.push(AxcutTrimRange {
+            id: "gap".into(), asset_id: "a1".into(), clip_id: Some("c1".into()),
+            start_sec: 2., end_sec: 3., reason: "cut".into(), origin: RegionOrigin::User,
+        });
+        doc.timeline.speed_ranges.push(crate::document::AxcutRange {
+            start_sec: 0., end_sec: 5., reason: "2.00×".into(),
+        });
+        let mut track = doc.assets[0].clone();
+        track.id = "old".into();
+        track.original_path = "take.wav".into();
+        doc.assets.push(track);
+        doc.audio_tracks = serde_json::from_value(serde_json::json!([
+            {"id":"a","trackId":"vo","clipId":"c1","assetId":"old","kind":"voiceover",
+             "startMs":0,"endMs":5000,"sourceStartSec":0,"sourceEndSec":5,"offsetMs":500,"fadeInMs":100},
+            {"id":"b","trackId":"vo","clipId":"copy","assetId":"old","kind":"voiceover",
+             "startMs":5000,"endMs":9500,"sourceStartSec":0,"sourceEndSec":4.5,"offsetMs":5500,"fadeOutMs":100}
+        ])).unwrap();
+        let mut tr = doc.transcripts[0].clone();
+        tr.asset_id = "old".into();
+        tr.words.truncate(4);
+        for (word, (start, end)) in tr.words.iter_mut().zip([
+            (1.25, 1.75), (2., 2.4), (2.8, 3.2), (4.75, 5.75),
+        ]) {
+            word.start_sec = start;
+            word.end_sec = end;
+        }
+        doc.transcripts.push(tr);
+        let settings = CaptionSettings {
+            enabled: true, caption_lane: "voiceover".into(), ..Default::default()
+        };
+        write_caption_settings(&mut doc, &settings);
+        // The first piece ends at output 1.0, truncating Hello. The take
+        // resumes at file 3.5 and does not restart at the duplicate's head.
+        let srt = format_subtitle_file(&doc, None, SubtitleFormat::Srt);
+        assert_eq!(srt, "1\n00:00:00,750 --> 00:00:01,000\nHello\n\n2\n00:00:02,250 --> 00:00:03,250\nnative\n\n");
+        let preview = raw_caption_cues(&doc, &settings);
+        assert_eq!(active_caption_cue_at(&preview, 5.5).unwrap().text, "native");
+        let words = crate::transcript_ops::build_transcript_words(&doc, "voiceover");
+        assert_eq!(words.len(), 2);
+        assert_eq!(words[0].text, "Hello");
+        assert_eq!(words[0].timeline_start_sec, 1.5);
+        assert_eq!(words[1].timeline_start_sec, 5.25);
+        let mix = crate::audio_live::resolve_audio_mix(&doc, 5.5, true);
+        assert_eq!(mix.tracks.len(), 1);
+        assert_eq!(mix.tracks[0].source_time_sec, 5.);
+        let scene = crate::scene::build_scene_description(
+            &doc, crate::scene::SceneOutput { width: 640, height: 360, fps: Some(30.) },
+        );
+        assert_eq!(scene.annotations[1].clip_index, Some(2));
+        assert_eq!(scene.annotations[1].start_sec, 0.25);
+        let tracks: Vec<_> = scene.audio_tracks.iter().map(|t| {
+            (t.start_sec, t.trim_start_sec, t.trim_end_sec, t.fade_in_sec, t.fade_out_sec)
+        }).collect();
+        assert_eq!(tracks, [(0., 0.5, Some(1.5), 0.1, 0.), (1., 3.5, Some(10.), 0., 0.1)]);
     }
 
     #[test]

@@ -9,7 +9,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 use crate::captions::{
-    caption_cues_to_scene_annotations, derive_caption_cues, read_caption_settings,
+    caption_cues_to_scene_annotations, read_caption_settings,
 };
 use crate::document::{
     AnnotationType, ArrowDirection, AudioTrackKind, AxcutAnnotationRegion, AxcutAsset, AxcutClip,
@@ -1235,7 +1235,7 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
 
     let cap_settings = read_caption_settings(doc);
     if cap_settings.enabled {
-        let cues = derive_caption_cues(doc, &cap_settings);
+        let cues = crate::captions::scene_caption_cues(doc, &cap_settings, &visible);
         let aspect = output.width.max(1) as f32 / output.height.max(1) as f32;
         annotations.extend(caption_cues_to_scene_annotations(&cues, &cap_settings, aspect));
     }
@@ -1348,7 +1348,7 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
     let mut audio_tracks: Vec<SceneAudioTrack> = doc
         .audio_tracks
         .iter()
-        .filter(|t| !t.muted && !crate::audio_live::is_narration(t))
+        .filter(|t| !t.muted && crate::audio_live::plays_continuously(t))
         .filter_map(|t| {
             let asset = assets_by_id.get(t.asset_id.as_str())?;
             let prog_start = crate::audio_live::project_doc_raw_to_programme_sec(
@@ -1371,6 +1371,22 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
             })
         })
         .collect();
+    let kept = crate::timeline::kept_raw_spans(&doc.timeline.clips, &doc.timeline.trim_ranges);
+    let speeds = crate::audio_live::doc_speed_spans(doc);
+    for piece in crate::audio_live::voiceover_pieces(doc, &kept, &speeds) {
+        let Some(asset) = assets_by_id.get(piece.track.asset_id.as_str()) else { continue };
+        audio_tracks.push(SceneAudioTrack {
+            path: asset.original_path.clone(),
+            start_sec: piece.start_sec,
+            gain_db: piece.track.gain_db as f32,
+            trim_start_sec: piece.source.start_sec,
+            trim_end_sec: Some(piece.source.end_sec),
+            fade_in_sec: piece.fade_in_ms as f64 / 1000.,
+            fade_out_sec: piece.fade_out_ms as f64 / 1000.,
+            kind: SceneAudioTrackKind::Voiceover,
+            playback_rate: None,
+        });
+    }
     // Visual seams do not split a WAV or add new audio fades.
     let audio_windows = doc.assets.iter().any(|a| a.camera_track.as_ref()
         .is_some_and(|t| t.narration_camera.is_some()))

@@ -580,6 +580,105 @@ pub fn is_legacy_voiceover(track: &AxcutAudioTrack) -> bool {
     track.kind == AudioTrackKind::Voiceover && !is_narration(track)
 }
 
+/// Beds and loops play through cuts. A standalone take instead skips the
+/// words under a cut, and clip narration uses the host recording clock.
+pub(crate) fn plays_continuously(track: &AxcutAudioTrack) -> bool {
+    track.kind == AudioTrackKind::Music || (track.loop_enabled && is_legacy_voiceover(track))
+}
+
+/// A standalone take imported from v2.5. Its head follows the edited film,
+/// then its file plays at 1x. A cut skips the matching part of the take.
+/// Narration attached to a clip uses the clip clock instead.
+pub(crate) struct VoiceoverPiece<'a> {
+    pub track: &'a AxcutAudioTrack,
+    pub start_sec: f64,
+    pub source: Interval,
+    pub fade_in_ms: u64,
+    pub fade_out_ms: u64,
+}
+
+pub(crate) fn voiceover_pieces<'a>(
+    doc: &'a AxcutDocument,
+    kept: &[Interval],
+    speeds: &[SpeedSpan],
+) -> Vec<VoiceoverPiece<'a>> {
+    let mut tracks: Vec<_> = doc.audio_tracks.iter()
+        .filter(|t| is_legacy_voiceover(t) && !t.loop_enabled && !t.muted)
+        .collect();
+    tracks.sort_by(|a, b| {
+        a.track_id.as_ref().unwrap_or(&a.id).cmp(b.track_id.as_ref().unwrap_or(&b.id))
+            .then_with(|| a.start_ms.total_cmp(&b.start_ms))
+    });
+    let mut pieces: Vec<VoiceoverPiece<'a>> = Vec::new();
+    let mut tracks = tracks.into_iter().peekable();
+    while let Some(t) = tracks.next() {
+        let start = t.start_ms / 1000.;
+        let mut end_ms = t.end_ms;
+        let mut fade_out_ms = t.fade_out_ms;
+        // An anchored fragment's source bounds belong to the picture. The
+        // take's file position lives in offsetMs, including on duplicates.
+        let offset = if t.clip_id.is_none() && t.offset_ms == 0 {
+            t.source_start_sec.unwrap_or(0.).max(0.)
+        } else {
+            t.offset_ms as f64 / 1000.
+        };
+        // A clip boundary alone must not restart a 1x voice under a speedup.
+        while let Some(next) = tracks.next_if(|next| {
+            t.track_id.is_some() && t.track_id == next.track_id && t.asset_id == next.asset_id
+                && t.gain_db == next.gain_db && fade_out_ms == 0 && next.fade_in_ms == 0
+                && (end_ms - next.start_ms).abs() < 0.001
+                && (offset * 1000. + end_ms - t.start_ms - next.offset_ms as f64).abs() <= 1.
+        }) {
+            end_ms = next.end_ms;
+            fade_out_ms = next.fade_out_ms;
+        }
+        let duration = doc.assets.iter().find(|a| a.id == t.asset_id)
+            .and_then(|a| a.duration_sec).filter(|s| *s > 0.).unwrap_or(t.duration_sec);
+        let mut end = end_ms / 1000.;
+        if duration > 0. {
+            end = end.min(start + duration - offset);
+        }
+        if t.clip_id.is_none() {
+            if let Some(tail) = t.source_end_sec {
+                end = end.min(start + tail - offset);
+            }
+        }
+        let first = pieces.len();
+        let mut previous_end = None;
+        for span in kept {
+            let a = span.start_sec.max(start);
+            let b = span.end_sec.min(end);
+            if b <= a {
+                continue;
+            }
+            if previous_end.is_some_and(|last: f64| (last - a).abs() <= 1e-9) {
+                pieces.last_mut().unwrap().source.end_sec = offset + (b - start);
+            } else {
+                pieces.push(VoiceoverPiece {
+                    track: t,
+                    start_sec: crate::timeline::playback_position_and_duration(kept, a, speeds).0,
+                    source: Interval { start_sec: offset + (a - start), end_sec: offset + (b - start) },
+                    fade_in_ms: if pieces.len() == first { t.fade_in_ms } else { 0 },
+                    fade_out_ms: 0,
+                });
+            }
+            previous_end = Some(b);
+        }
+        // Only a later piece of this same take can stop a sped-up overlap.
+        let mut next = None;
+        for piece in pieces[first..].iter_mut().rev() {
+            if let Some(head) = next {
+                let stop = piece.source.start_sec + (head - piece.start_sec);
+                piece.source.end_sec = piece.source.end_sec.min(stop);
+            } else {
+                piece.fade_out_ms = fade_out_ms;
+            }
+            next = Some(piece.start_sec);
+        }
+    }
+    pieces
+}
+
 pub fn is_generated_narration(track: &AxcutAudioTrack) -> bool {
     track.kind == AudioTrackKind::Voiceover && track.track_id.as_deref() == Some(GENERATED_NARRATION)
 }
@@ -684,14 +783,25 @@ pub fn resolve_audio_mix(
     // Independent tracks (voiceover / music) are placed in output programme time and play at
     // their natural 1.0× speed (never sped up by video speed regions, matching v2.5.0 `VirtualPreview`).
     let speeds = doc_speed_spans(doc);
-    let output_time_sec = project_raw_timeline_sec_to_playback(
-        &doc.timeline.clips,
-        &doc.timeline.trim_ranges,
-        timeline_sec,
-        &speeds,
-    );
+    let output_time_sec =
+        crate::timeline::playback_position_and_duration(&kept, timeline_sec, &speeds).0;
     let mut tracks = Vec::new();
-    for track in doc.audio_tracks.iter().filter(|t| !is_narration(t)) {
+    for piece in voiceover_pieces(doc, &kept, &speeds) {
+        let local = output_time_sec - piece.start_sec;
+        let len = piece.source.end_sec - piece.source.start_sec;
+        if local >= 0. && local < len {
+            tracks.push(ActiveAudioTrackGain {
+                track_id: piece.track.id.clone(),
+                asset_id: piece.track.asset_id.clone(),
+                kind: AudioSourceKind::Voiceover,
+                gain: gain_with_fades(piece.track, len, local, piece.fade_in_ms, piece.fade_out_ms),
+                muted: false,
+                source_time_sec: piece.source.start_sec + local,
+                playback_rate: 1.,
+            });
+        }
+    }
+    for track in doc.audio_tracks.iter().filter(|t| plays_continuously(t)) {
         if let Some(active) = evaluate_audio_track(doc, track, output_time_sec, &speeds) {
             tracks.push(active);
         }
@@ -803,6 +913,12 @@ fn evaluate_audio_track(
 }
 
 fn track_gain(track: &AxcutAudioTrack, playback_span_sec: f64, local_sec: f64) -> f32 {
+    gain_with_fades(track, playback_span_sec, local_sec, track.fade_in_ms, track.fade_out_ms)
+}
+
+fn gain_with_fades(
+    track: &AxcutAudioTrack, playback_span_sec: f64, local_sec: f64, fade_in_ms: u64, fade_out_ms: u64,
+) -> f32 {
     if track.muted {
         return 0.0;
     }
@@ -810,12 +926,12 @@ fn track_gain(track: &AxcutAudioTrack, playback_span_sec: f64, local_sec: f64) -
     let elapsed_ms = (local_sec * 1000.0).max(0.0);
     let remaining_ms = ((playback_span_sec - local_sec) * 1000.0).max(0.0);
     let mut env = 1.0_f64;
-    if track.fade_in_ms > 0 {
-        let fade_in = (track.fade_in_ms as f64).min(dur_ms);
+    if fade_in_ms > 0 {
+        let fade_in = (fade_in_ms as f64).min(dur_ms);
         env *= (elapsed_ms / fade_in).clamp(0.0, 1.0);
     }
-    if track.fade_out_ms > 0 {
-        let fade_out = (track.fade_out_ms as f64).min(dur_ms);
+    if fade_out_ms > 0 {
+        let fade_out = (fade_out_ms as f64).min(dur_ms);
         env *= (remaining_ms / fade_out).clamp(0.0, 1.0);
     }
     let base_vol = 10.0_f64.powf(track.gain_db / 20.0).clamp(0.0, 4.0);

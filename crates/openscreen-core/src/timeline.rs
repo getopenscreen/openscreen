@@ -827,6 +827,12 @@ pub fn project_playback_sec_to_raw_timeline(
     speed_spans: &[SpeedSpan],
 ) -> f64 {
     let spans = kept_raw_spans(clips, trim_ranges);
+    playback_to_raw_in_spans(&spans, out_sec, speed_spans)
+}
+
+pub(crate) fn playback_to_raw_in_spans(
+    spans: &[Interval], out_sec: f64, speed_spans: &[SpeedSpan],
+) -> f64 {
     if spans.is_empty() {
         return if out_sec.is_finite() { out_sec.max(0.0) } else { 0.0 };
     }

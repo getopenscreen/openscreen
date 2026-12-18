@@ -31,6 +31,7 @@ struct NarrationSheet: Decodable, Equatable {
     let text: String
     let pieces: [Piece]
     let cuts: [Cut]
+    let cameraPassages: [Cut]?
     let shortageSec: Double?
     let caret: Int?
     let positionSec: Double?
@@ -112,6 +113,8 @@ final class NarrationModel: ObservableObject {
     @Published var elapsed: Double = 0
     weak var editor: NarrationTextView?
     private var cursor = NarrationCursor()
+    private var batch: NativeNarrationBatch?
+    private var recognition: Task<Void, Never>?
     private var source: AxcutDocumentModel?
     private var holds: Task<Void, Never>?
     private var recorder: AVAudioRecorder?
@@ -181,7 +184,7 @@ final class NarrationModel: ObservableObject {
         do {
             let document = try OpenScreenDocument(json: controller.makeSnapshot())
             let key = try store.getSecret(account: OpenScreenSecretAccounts.llmProvider("fal")) ?? ""
-            let raw = try document.narrationMedia(key: key)
+            let raw = try NativeNarrationBatch().run(document: document, key: key)
             review = try JSONDecoder().decode(NarrationReview.self, from: Data(raw.utf8))
         } catch { notice = error.localizedDescription }
     }
@@ -194,12 +197,19 @@ final class NarrationModel: ObservableObject {
             let snapshot = try controller.makeSnapshot()
             let key = try store.getSecret(account: OpenScreenSecretAccounts.llmProvider("fal")) ?? ""
             operation = review.summary ?? "Preparing media…"
+            let worker = NativeNarrationBatch { [weak self] phase in
+                Task { @MainActor in
+                    guard let self, self.batch != nil else { return }
+                    self.operation = phase
+                }
+            }
+            batch = worker
             Task {
-                defer { operation = nil }
+                defer { batch = nil; operation = nil }
                 do {
                     let completed = try await Task.detached {
                         let doc = try OpenScreenDocument(json: snapshot)
-                        _ = try doc.narrationMedia(key: key, reviewID: id, authorized: review.paid == true)
+                        _ = try worker.run(document: doc, key: key, reviewID: id, authorized: review.paid == true)
                         return try JSONDecoder().decode(AxcutDocumentModel.self, from: Data(try doc.toJSON().utf8))
                     }.value
                     let current = controller.document
@@ -229,8 +239,8 @@ final class NarrationModel: ObservableObject {
             let snapshot = try controller.makeSnapshot()
             let project = controller.document.project
             operation = "Transcribing locally…"
-            Task {
-                defer { operation = nil }
+            recognition = Task {
+                defer { operation = nil; recognition = nil }
                 do {
                     let response = try await Task.detached {
                         let doc = try OpenScreenDocument(json: snapshot)
@@ -240,7 +250,7 @@ final class NarrationModel: ObservableObject {
                         ])
                         return try JSONDecoder().decode(SttTranscribeResponseDTO.self, from: Data(raw.utf8))
                     }.value
-                    guard controller.document.project.id == project.id else { return }
+                    guard !Task.isCancelled, controller.document.project.id == project.id else { return }
                     operation = nil
                     if let id = assetID {
                         guard controller.document.assets.contains(where: { $0.id == id && $0.originalPath == path }) else { return }
@@ -332,6 +342,30 @@ final class NarrationModel: ObservableObject {
         controller.refreshAudioMix()
         recording = false
         transcribe(path: url.path, duration: takeDuration, language: language)
+    }
+
+    func cancel() {
+        if let batch {
+            batch.cancel()
+            operation = "Cancelling…"
+            return
+        }
+        if let recognition {
+            recognition.cancel()
+            operation = "Cancelling…"
+        }
+        if recording {
+            meter?.invalidate()
+            meter = nil
+            recorder?.stop()
+            recorder = nil
+            controller?.stopPlayback()
+            controller?.muteRecording = preTakeMute
+            controller?.refreshAudioMix()
+            recording = false
+        }
+        if let url = takeURL { try? FileManager.default.removeItem(at: url) }
+        takeURL = nil
     }
 
     func audition() {

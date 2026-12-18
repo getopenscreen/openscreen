@@ -24,6 +24,12 @@ public struct V4TimelineView: View {
     @State private var showLayoutPopover: Bool = false
     @State private var autoFocusAllZooms: Bool = false
     @State private var autoEnhanceNotice: String?
+    @State private var cuts: [TrimPill] = []
+    @State private var draggingCut: Int?
+    @State private var trimLeading = false
+    @State private var trimShift: CGFloat = 0
+    @State private var draggedClip: String?
+    @State private var clipShift: CGFloat = 0
 
     private let trackInsetLeft: CGFloat = 22
     private let trackInsetRight: CGFloat = 20
@@ -144,11 +150,11 @@ public struct V4TimelineView: View {
                     .keyboardShortcut(.space, modifiers: [])
 
                     HStack(spacing: 4) {
-                        Text(formatDetailedTimecode(controller.timelineSec))
+                        Text(formatDetailedTimecode(controller.programmeTime(controller.timelineSec)))
                             .foregroundStyle(p.fg)
                         Text("/")
                             .foregroundStyle(p.meta)
-                        Text(formatDetailedTimecode(timelineDuration))
+                        Text(formatDetailedTimecode(controller.programmeTime(timelineDuration)))
                             .foregroundStyle(p.muted)
                     }
                     .font(.system(size: 13.5, weight: .medium))
@@ -473,14 +479,15 @@ public struct V4TimelineView: View {
     private func trimLane(palette p: ResolvedThemePalette) -> some View {
         ZStack(alignment: .leading) {
             laneBackdrop(height: 26, palette: p)
-            ForEach(controller.document.timeline.trimRanges) { trim in
-                let x = trackInsetLeft + CGFloat(trim.startSec * pixelsPerSecond)
-                let dur = max(0.1, trim.endSec - trim.startSec)
-                let w = max(28, CGFloat(dur * pixelsPerSecond))
+            ForEach(Array(cuts.enumerated()), id: \.element.id) { index, trim in
+                let bounds = adjustedCut(index, trim)
+                let dur = bounds.upperBound - bounds.lowerBound
+                let w = max(3, CGFloat(dur * pixelsPerSecond))
+                let x = trackInsetLeft + CGFloat(bounds.lowerBound * pixelsPerSecond)
                 candyPill(
                     icon: "scissors",
                     fallback: "scissors",
-                    title: formatDetailedTimecode(dur),
+                    title: w >= 74 ? formatDetailedTimecode(dur) : "",
                     topColor: Color(hex: "#fca5a5"),
                     bottomColor: p.danger,
                     selected: controller.selection == .trim(id: trim.id),
@@ -488,11 +495,58 @@ public struct V4TimelineView: View {
                     height: 26,
                     palette: p
                 )
-                .offset(x: x)
+                .clipped()
+                .contentShape(Rectangle())
                 .onTapGesture { controller.selection = .trim(id: trim.id) }
+                .overlay(alignment: .leading) { cutHandle(index, trim, true, width: w) }
+                .overlay(alignment: .trailing) { cutHandle(index, trim, false, width: w) }
+                .contextMenu {
+                    Button(i18n.currentLocale.hasPrefix("fr") ? "Rétablir" : "Restore cut") {
+                        controller.changeTrim(index)
+                    }
+                }
+                .help(formatDetailedTimecode(dur))
+                .offset(x: x)
             }
         }
         .frame(height: 26)
+        .onAppear { cuts = controller.projectedTrims() }
+        .onChange(of: controller.document.timeline) { _ in cuts = controller.projectedTrims() }
+    }
+
+    private func adjustedCut(_ index: Int, _ trim: TrimPill) -> ClosedRange<Double> {
+        guard draggingCut == index else { return trim.startSec...trim.endSec }
+        let delta = Double(trimShift / pixelsPerSecond)
+        if trimLeading {
+            return max(0, min(trim.endSec - 0.02, trim.startSec + delta))...trim.endSec
+        }
+        return trim.startSec...max(trim.startSec, min(timelineDuration, max(trim.startSec + 0.02, trim.endSec + delta)))
+    }
+
+    private func cutHandle(_ index: Int, _ trim: TrimPill, _ leading: Bool, width: CGFloat) -> some View {
+        Rectangle()
+            .fill(Color.clear)
+            .frame(width: min(9, max(4, width * 0.3)), height: 26)
+            .contentShape(Rectangle())
+            .overlay {
+                if width > 15 {
+                    Capsule().fill(.black.opacity(0.35)).frame(width: 1.4, height: 14)
+                        .allowsHitTesting(false)
+                }
+            }
+            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .onChanged { event in
+                    draggingCut = index
+                    trimLeading = leading
+                    trimShift = event.translation.width
+                }
+                .onEnded { _ in
+                    let span = adjustedCut(index, trim)
+                    draggingCut = nil
+                    trimShift = 0
+                    controller.changeTrim(index, start: span.lowerBound, end: span.upperBound)
+                }
+            )
     }
 
     private func zoomLane(palette p: ResolvedThemePalette) -> some View {
@@ -589,61 +643,67 @@ public struct V4TimelineView: View {
     }
 
     private func clipsLane(palette p: ResolvedThemePalette) -> some View {
-        ZStack(alignment: .leading) {
-            ForEach(Array(controller.document.timeline.clips.enumerated()), id: \.element.id) { idx, clip in
-                let isLast = idx == controller.document.timeline.clips.count - 1
-                let x = trackInsetLeft + CGFloat(clip.timelineStartSec * pixelsPerSecond)
-                let rawW = CGFloat((clip.timelineEndSec - clip.timelineStartSec) * pixelsPerSecond)
-                let w = max(48, rawW - (isLast ? 0 : 6))
-                let selected = controller.selection == .clip(id: clip.id)
+        let clips = controller.document.timeline.clips
+        let fr = i18n.currentLocale.hasPrefix("fr")
+        return ZStack(alignment: .leading) {
+            ForEach(Array(clips.enumerated()), id: \.element.id) { idx, clip in
                 let dur = max(0, clip.timelineEndSec - clip.timelineStartSec)
-
-                ZStack(alignment: .topLeading) {
-                    RoundedRectangle(cornerRadius: 12)
-                        .fill(
-                            LinearGradient(
-                                colors: [Color(hex: "#58d4a2"), Color(hex: "#34b883")],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-                        .overlay(alignment: .bottom) {
-                            Rectangle()
-                                .fill(Color(hex: "#125a4a"))
-                                .frame(height: 2)
-                                .padding(.bottom, 3)
-                        }
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12)
-                                .stroke(
-                                    selected ? Color.white : Color.black.opacity(0.16),
-                                    lineWidth: selected ? 2.5 : 1
-                                )
-                        )
-
-                    HStack(spacing: 8) {
-                        ZStack {
-                            Circle()
-                                .fill(p.isDark ? Color(hex: "#10231c").opacity(0.82) : Color.white.opacity(0.92))
-                                .frame(width: 28, height: 28)
-                            LucideIconView("pencil", size: 13, strokeWidth: 2.0, fallback: "pencil")
-                                .foregroundStyle(p.isDark ? Color.white : Color(hex: "#0f172a"))
-                        }
-                        Text(formatDetailedTimecode(dur))
-                            .font(.system(size: 12, weight: .semibold))
-                            .monospacedDigit()
-                            .foregroundStyle(Color(hex: "#0b1220"))
-                        Spacer()
+                let rawWidth = CGFloat(dur * pixelsPerSecond)
+                let w = max(2, rawWidth - min(6, rawWidth * 0.1))
+                let selected = controller.selection == .clip(id: clip.id)
+                let lifted = draggedClip == clip.id
+                let x = trackInsetLeft + CGFloat(clip.timelineStartSec * pixelsPerSecond)
+                let hold = clip.insertedSpeech != nil
+                let color = hold ? Color(hex: "#b789f4") : Color(hex: "#58d4a2")
+                let base = hold ? Color(hex: "#9361e3") : Color(hex: "#34b883")
+                HStack(spacing: 6) {
+                    if w >= 38 {
+                        Image(systemName: hold ? "sparkles" : "pencil")
+                            .font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
+                            .frame(width: 26, height: 26)
+                            .background(Color.black.opacity(0.65), in: Circle())
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.top, 10)
+                    if w >= 100 {
+                        Text(formatDetailedTimecode(dur))
+                            .font(.system(size: 12, weight: .semibold)).monospacedDigit()
+                            .foregroundStyle(Color(hex: "#0b1220")).lineLimit(1)
+                    }
                 }
-                .frame(width: w, height: 66)
-                .offset(x: x)
-                .onTapGesture {
-                    controller.selection = .clip(id: clip.id)
+                .padding(.leading, w >= 44 ? 8 : 3)
+                .frame(width: w, height: 66, alignment: .leading)
+                .background(LinearGradient(colors: [color, base], startPoint: .top, endPoint: .bottom))
+                .clipShape(RoundedRectangle(cornerRadius: min(12, w / 3)))
+                .overlay(RoundedRectangle(cornerRadius: min(12, w / 3))
+                    .stroke(selected || lifted ? Color.white : Color.black.opacity(0.16), lineWidth: selected || lifted ? 2 : 1))
+                .shadow(color: .black.opacity(lifted ? 0.35 : 0), radius: 8, y: 6)
+                .onTapGesture { controller.selection = .clip(id: clip.id) }
+                .contextMenu {
+                    Button(fr ? "Dupliquer" : "Duplicate") {
+                        controller.applyCoreCommand(["type":"editNarration", "edit":["op":"duplicate","clipId":clip.id]])
+                    }
+                    Button(fr ? "Supprimer le clip" : "Remove clip", role: .destructive) {
+                        controller.selection = .clip(id: clip.id)
+                        controller.deleteSelectedElement()
+                    }
                 }
+                .gesture(DragGesture(minimumDistance: 4, coordinateSpace: .global)
+                    .onChanged { value in
+                        guard !hold else { return }
+                        draggedClip = clip.id
+                        clipShift = value.translation.width
+                    }
+                    .onEnded { value in
+                        defer { draggedClip = nil; clipShift = 0 }
+                        guard !hold, draggedClip == clip.id else { return }
+                        let mid = clip.timelineStartSec + dur / 2 + Double(value.translation.width) / pixelsPerSecond
+                        let destination = clips.filter { $0.id != clip.id && ($0.timelineStartSec + $0.timelineEndSec) / 2 <= mid }.count
+                        if destination != idx {
+                            controller.applyCoreCommand(["type":"reorderClip","clipId":clip.id,"toIndex":destination])
+                        }
+                    })
+                .help("#\(idx + 1) · \(formatDetailedTimecode(dur))")
+                .offset(x: x + (lifted ? clipShift : 0), y: lifted ? -7 : 0)
+                .zIndex(lifted ? 1 : 0)
             }
         }
         .frame(height: 66)

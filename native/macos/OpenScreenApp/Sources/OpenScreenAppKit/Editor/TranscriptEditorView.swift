@@ -143,7 +143,7 @@ public struct TranscriptEditorView: View {
     @ObservedObject var services: AppServicesStore
 
     @Binding var showCaptionsSubpane: Bool
-    @StateObject private var narration = NarrationModel()
+    @ObservedObject private var narration: NarrationModel
     private var openSettings: () -> Void
     @State private var captionFontSize: Double = 36
     @State private var captionPosition: String = "Bottom"
@@ -156,6 +156,7 @@ public struct TranscriptEditorView: View {
         openSettings: @escaping () -> Void = {}
     ) {
         self.controller = controller
+        self.narration = controller.narration
         self.i18n = i18n
         self.services = services
         self._showCaptionsSubpane = showCaptionsSubpane
@@ -219,12 +220,14 @@ public struct TranscriptEditorView: View {
             if let operation = narration.operation {
                 HStack {
                     ProgressView().controlSize(.small)
+                    Button(fr ? "Annuler" : "Cancel") { narration.cancel() }.controlSize(.small)
                     Text(operation).lineLimit(2).font(.caption)
                 }
             }
             Divider()
             HStack(spacing: 8) {
                 if narration.recording {
+                    Button(fr ? "Annuler" : "Cancel") { narration.cancel() }.controlSize(.small)
                     Circle().fill(Color.red).frame(width: 8, height: 8)
                     Text(String(format: "%.1fs", narration.elapsed)).monospacedDigit()
                     ProgressView(value: Double(narration.level)).tint(p.brand)
@@ -264,6 +267,12 @@ public struct TranscriptEditorView: View {
         }
         .onAppear { narration.reload(controller) }
         .onChange(of: controller.document) { _ in narration.reload(controller) }
+        .onChange(of: controller.timelineSec) { position in
+            if controller.playing || controller.isScrubbing { narration.editor?.followPlayback(position) }
+        }
+        .onChange(of: narration.operation) { progress in
+            if progress == nil { narration.reload(controller) }
+        }
         .onDisappear {
             if narration.recording { narration.finishRecording(language: i18n.currentLocale) }
         }

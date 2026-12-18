@@ -6,7 +6,7 @@
 //! extra C `-dev` headers beyond GTK4/Libadwaita.
 
 use std::ffi::{c_char, c_int, c_void, CString};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::ptr;
@@ -77,8 +77,12 @@ type PaSimpleNewFn = unsafe extern "C" fn(
     error: *mut c_int,
 ) -> *mut c_void;
 
-type PaSimpleWriteFn =
-    unsafe extern "C" fn(s: *mut c_void, data: *const c_void, bytes: usize, error: *mut c_int) -> c_int;
+type PaSimpleWriteFn = unsafe extern "C" fn(
+    s: *mut c_void,
+    data: *const c_void,
+    bytes: usize,
+    error: *mut c_int,
+) -> c_int;
 type PaSimpleDrainFn = unsafe extern "C" fn(s: *mut c_void, error: *mut c_int) -> c_int;
 type PaSimpleFreeFn = unsafe extern "C" fn(s: *mut c_void);
 
@@ -214,15 +218,7 @@ pub struct SubprocessAudioSink {
 impl SubprocessAudioSink {
     pub fn try_open() -> Result<Self> {
         if let Ok(mut child) = Command::new("pw-play")
-            .args([
-                "--rate",
-                "48000",
-                "--channels",
-                "2",
-                "--format",
-                "f32",
-                "-",
-            ])
+            .args(["--rate", "48000", "--channels", "2", "--format", "f32", "-"])
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -323,8 +319,8 @@ impl LiveAudioEngine {
         track_pcms: &[(&str, &[f32])],
     ) -> Result<AudioMixerPlan> {
         let plan = self.clock.advance(dt_sec, doc);
-        let frame_samples = ((dt_sec.max(0.001) * SAMPLE_RATE_HZ as f64).round() as usize)
-            * CHANNELS as usize;
+        let frame_samples =
+            ((dt_sec.max(0.001) * SAMPLE_RATE_HZ as f64).round() as usize) * CHANNELS as usize;
         let out_len = frame_samples.max(primary_pcm.len());
 
         let mut mix_inputs: Vec<(&[f32], f32)> = Vec::new();
@@ -355,12 +351,9 @@ impl LiveAudioEngine {
 ///
 /// The UI thread NEVER locks this audio render loop during playback or scrubbing:
 /// play/pause/seek commands and heard-time reads are 100% lock-free atomics.
-type DecodedPcmSlot = Arc<Mutex<(Option<PathBuf>, Arc<Vec<f32>>)>>;
-
 pub struct LiveAudioWorker {
     pub atomic_clock: Arc<AtomicPlaybackClock>,
-    doc_slot: Arc<Mutex<AxcutDocument>>,
-    pcm_slot: DecodedPcmSlot,
+    doc_slot: Arc<Mutex<Arc<AxcutDocument>>>,
     stop_flag: Arc<AtomicBool>,
     _worker: Option<JoinHandle<()>>,
 }
@@ -368,16 +361,11 @@ pub struct LiveAudioWorker {
 impl LiveAudioWorker {
     pub fn spawn(initial_doc: AxcutDocument, use_real_sink: bool) -> Self {
         let atomic_clock = Arc::new(AtomicPlaybackClock::new());
-        let doc_slot = Arc::new(Mutex::new(initial_doc.clone()));
-        let pcm_slot = Arc::new(Mutex::new((None, Arc::new(Vec::new()))));
+        let doc_slot = Arc::new(Mutex::new(Arc::new(initial_doc)));
         let stop_flag = Arc::new(AtomicBool::new(false));
-
-        // Kick off background PCM decode for primary media asset
-        spawn_pcm_decoder(&initial_doc, Arc::clone(&pcm_slot));
 
         let clock_w = Arc::clone(&atomic_clock);
         let doc_w = Arc::clone(&doc_slot);
-        let pcm_w = Arc::clone(&pcm_slot);
         let stop_w = Arc::clone(&stop_flag);
 
         let worker = std::thread::Builder::new()
@@ -389,6 +377,8 @@ impl LiveAudioWorker {
                     Box::new(CaptureRingSink::default())
                 };
                 let mut master = MasterAvClock::default();
+                let mut cache = PcmCache::default();
+                let mut next_fetch = Instant::now();
                 clock_w.set_audio_active(true);
 
                 const QUANTUM_SEC: f64 = 0.010;
@@ -399,7 +389,11 @@ impl LiveAudioWorker {
 
                 while !stop_w.load(Ordering::Relaxed) {
                     let doc_snap = doc_w.lock().expect("audio doc mutex").clone();
-                    let _sought = clock_w.drain_commands(&mut master, &doc_snap);
+                    let sought = clock_w.drain_commands(&mut master, &doc_snap);
+                    if sought || Instant::now() >= next_fetch {
+                        cache.prepare(&doc_snap, master.timeline_sec);
+                        next_fetch = Instant::now() + Duration::from_millis(200);
+                    }
 
                     if master.playing {
                         if let Some(next_kept) =
@@ -415,25 +409,7 @@ impl LiveAudioWorker {
                         let _ = master.advance(QUANTUM_SEC, &doc_snap);
                         let end_t = master.timeline_sec;
 
-                        // Slice primary decoded PCM at pre-advance source_time_sec if available
-                        let mut primary_slice = vec![0.0_f32; QUANTUM_SAMPLES];
-                        if let Some(src_t) = start_plan.source_time_sec {
-                            let pcm = pcm_w.lock().expect("pcm mutex").1.clone();
-                            let start_idx =
-                                ((src_t.max(0.0) * SAMPLE_RATE_HZ as f64).round() as usize)
-                                    * (CHANNELS as usize);
-                            if start_idx < pcm.len() {
-                                let avail = (pcm.len() - start_idx).min(QUANTUM_SAMPLES);
-                                primary_slice[..avail]
-                                    .copy_from_slice(&pcm[start_idx..start_idx + avail]);
-                            }
-                        }
-
-                        let mut inputs: Vec<(&[f32], f32)> = Vec::new();
-                        if !start_plan.primary_muted && start_plan.primary_gain > 0.0 {
-                            inputs.push((primary_slice.as_slice(), start_plan.primary_gain));
-                        }
-                        let mixed = mix_pcm_buffers(&inputs, QUANTUM_SAMPLES);
+                        let mixed = cache.mix(&doc_snap, &start_plan, QUANTUM_SAMPLES);
                         // Non-fatal audio write (headless/device disconnect degrades gracefully)
                         let _ = sink.write_interleaved_f32(&mixed);
 
@@ -450,7 +426,8 @@ impl LiveAudioWorker {
                         let now = Instant::now();
                         if next_tick > now {
                             std::thread::sleep(next_tick - now);
-                        } else if now.saturating_duration_since(next_tick) > Duration::from_millis(80)
+                        } else if now.saturating_duration_since(next_tick)
+                            > Duration::from_millis(80)
                         {
                             next_tick = now;
                         }
@@ -466,15 +443,13 @@ impl LiveAudioWorker {
         Self {
             atomic_clock,
             doc_slot,
-            pcm_slot,
             stop_flag,
             _worker: worker,
         }
     }
 
     pub fn update_document(&self, doc: &AxcutDocument) {
-        *self.doc_slot.lock().expect("audio doc update mutex") = doc.clone();
-        spawn_pcm_decoder(doc, Arc::clone(&self.pcm_slot));
+        *self.doc_slot.lock().expect("audio doc update mutex") = Arc::new(doc.clone());
     }
 
     pub fn request_seek(&self, sec: f64) {
@@ -496,60 +471,166 @@ impl Drop for LiveAudioWorker {
     }
 }
 
-fn spawn_pcm_decoder(doc: &AxcutDocument, pcm_slot: DecodedPcmSlot) {
-    let Some(path) = doc
-        .assets
-        .first()
-        .map(|a| PathBuf::from(&a.original_path))
-        .filter(|p| p.is_file())
-    else {
-        return;
-    };
-    {
-        let guard = pcm_slot.lock().expect("pcm check mutex");
-        if guard.0.as_ref() == Some(&path) {
-            return;
+// Keep decoded audio bounded even for hour-long projects. A chunk is shared
+// by duplicate occurrences of the same source, while the core mix plan owns
+// voice replacement, mute, fades, clip offsets and raw/edited time conversion.
+const CHUNK_SEC: u64 = 8;
+const CHUNK_LIMIT: usize = 32; // About 94 MiB of stereo f32 at 48 kHz.
+
+struct PcmChunk {
+    path: PathBuf,
+    index: u64,
+    samples: Arc<std::sync::OnceLock<Vec<f32>>>,
+}
+
+#[derive(Default)]
+struct PcmCache {
+    chunks: std::collections::VecDeque<PcmChunk>,
+}
+
+impl PcmCache {
+    fn request(&mut self, path: &str, sec: f64) -> Option<&[f32]> {
+        let index = sec.max(0.) as u64 / CHUNK_SEC;
+        if let Some(pos) = self
+            .chunks
+            .iter()
+            .position(|c| c.index == index && c.path == std::path::Path::new(path))
+        {
+            let item = self.chunks.remove(pos)?;
+            self.chunks.push_front(item);
+        } else {
+            // Coalesce rapid scrubbing without launching unbounded FFmpeg processes.
+            if path.is_empty()
+                || self
+                    .chunks
+                    .iter()
+                    .filter(|c| c.samples.get().is_none())
+                    .count()
+                    >= 3
+            {
+                return None;
+            }
+            let samples = Arc::new(std::sync::OnceLock::new());
+            let path = PathBuf::from(path);
+            self.chunks.push_front(PcmChunk {
+                path: path.clone(),
+                index,
+                samples: samples.clone(),
+            });
+            self.chunks.truncate(CHUNK_LIMIT);
+            std::thread::spawn(move || {
+                let ffmpeg = resolve_ffmpeg_executable().unwrap_or_else(|| PathBuf::from("ffmpeg"));
+                let decoded = Command::new(ffmpeg)
+                    .args([
+                        "-nostdin",
+                        "-loglevel",
+                        "error",
+                        "-ss",
+                        &(CHUNK_SEC * index).to_string(),
+                        "-i",
+                    ])
+                    .arg(&path)
+                    .args([
+                        "-t",
+                        &CHUNK_SEC.to_string(),
+                        "-vn",
+                        "-f",
+                        "f32le",
+                        "-ac",
+                        "2",
+                        "-ar",
+                        "48000",
+                        "pipe:1",
+                    ])
+                    .stdin(Stdio::null())
+                    .stderr(Stdio::null())
+                    .output()
+                    .ok()
+                    .filter(|o| o.status.success())
+                    .map(|o| {
+                        o.stdout
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .copied()
+                            .map(f32::from_le_bytes)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let _ = samples.set(decoded);
+            });
+        }
+        self.chunks.front()?.samples.get().map(Vec::as_slice)
+    }
+
+    fn prepare(&mut self, doc: &AxcutDocument, at: f64) {
+        for clip in &doc.timeline.clips {
+            if clip.timeline_start_sec <= at + 1. && clip.timeline_end_sec >= at {
+                if let Some(asset) = doc.assets.iter().find(|a| a.id == clip.asset_id) {
+                    let t = clip.source_start_sec + (at - clip.timeline_start_sec).max(0.);
+                    self.request(asset.effective_audio_source_path(), t);
+                    if t + 1. < clip.resolved_source_end_sec() {
+                        self.request(asset.effective_audio_source_path(), t + 1.);
+                    }
+                }
+            }
+        }
+        for track in &doc.audio_tracks {
+            if track.start_ms <= (at + 1.) * 1000. && track.end_ms >= at * 1000. && !track.muted {
+                if let Some(asset) = doc.assets.iter().find(|a| a.id == track.asset_id) {
+                    let t = (at - track.start_ms / 1000.).max(0.) + track.offset_ms as f64 / 1000.;
+                    self.request(asset.effective_audio_source_path(), t);
+                    self.request(asset.effective_audio_source_path(), t + 1.);
+                }
+            }
         }
     }
-    std::thread::spawn(move || {
-        let ffmpeg = resolve_ffmpeg_executable().unwrap_or_else(|| PathBuf::from("ffmpeg"));
-        let Ok(mut child) = Command::new(ffmpeg)
-            .args([
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-i",
-            ])
-            .arg(&path)
-            .args([
-                "-vn",
-                "-f",
-                "f32le",
-                "-ac",
-                "2",
-                "-ar",
-                "48000",
-                "pipe:1",
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-        else {
-            return;
+
+    fn mix(&mut self, doc: &AxcutDocument, plan: &AudioMixerPlan, len: usize) -> Vec<f32> {
+        let mut mixed = vec![0.0_f32; len];
+        let mut add = |asset_id: &str, sec: f64, rate: f64, gain: f32| {
+            let Some(asset) = doc.assets.iter().find(|a| a.id == asset_id) else {
+                return;
+            };
+            let path = asset.effective_audio_source_path();
+            let channels = CHANNELS as usize;
+            let block_frames = CHUNK_SEC as usize * SAMPLE_RATE_HZ as usize;
+            let first = sec * SAMPLE_RATE_HZ as f64;
+            let (mut current, mut buf) = (usize::MAX, None);
+            for (i, dst) in mixed.chunks_mut(channels).enumerate() {
+                let frame = (first + i as f64 * rate).round() as usize;
+                if frame / block_frames != current {
+                    current = frame / block_frames;
+                    buf = self.request(path, current as f64 * CHUNK_SEC as f64);
+                }
+                let offset = frame % block_frames * channels;
+                if let Some(src) = buf.and_then(|b| b.get(offset..offset + channels)) {
+                    for (dst, sample) in dst.iter_mut().zip(src) {
+                        *dst += sample * gain;
+                    }
+                }
+            }
         };
-        let mut raw = Vec::new();
-        if let Some(out) = child.stdout.take() {
-            // Cap decoded preview audio RAM (~15 min stereo f32 = ~320MB max; fixture is <5MB)
-            let _ = out.take(128 * 1024 * 1024).read_to_end(&mut raw);
+        if !plan.primary_muted {
+            if let (Some(asset), Some(t)) = (&plan.primary_asset_id, plan.source_time_sec) {
+                add(asset, t, plan.playback_rate, plan.primary_gain);
+            }
         }
-        let _ = child.wait();
-        let mut samples = Vec::with_capacity(raw.len() / 4);
-        for chunk in raw.as_chunks::<4>().0 {
-            samples.push(f32::from_le_bytes(*chunk));
+        for track in &plan.tracks {
+            if !track.muted {
+                add(
+                    &track.asset_id,
+                    track.source_time_sec,
+                    track.playback_rate,
+                    track.gain,
+                );
+            }
         }
-        *pcm_slot.lock().expect("pcm store mutex") = (Some(path), Arc::new(samples));
-    });
+        for value in &mut mixed {
+            *value = value.clamp(-1., 1.);
+        }
+        mixed
+    }
 }
 
 #[cfg(test)]
@@ -630,6 +711,30 @@ mod tests {
         assert!(plan.primary_muted);
         assert_eq!(plan.tracks.len(), 1);
         assert!((plan.tracks[0].gain - 1.0).abs() < 1e-5);
+        // The live worker must consume the same plan as the sink test. A
+        // narration take replaces the microphone while muted footage stays
+        // independent and removing the take reveals the original PCM.
+        let mut voice = doc.assets[0].clone();
+        voice.id = "a_vo".into();
+        voice.original_path = "take.wav".into();
+        doc.assets.push(voice);
+        let mut cache = PcmCache::default();
+        for (path, value) in [("screen.mp4", 0.4_f32), ("take.wav", 0.25_f32)] {
+            cache.chunks.push_back(PcmChunk {
+                path: path.into(),
+                index: 0,
+                samples: Arc::new(std::sync::OnceLock::from(vec![value; 960])),
+            });
+        }
+        let track = &mut doc.audio_tracks[0];
+        track.track_id = Some(openscreen_core::audio_live::NARRATION.into());
+        track.clip_id = Some("c1".into());
+        let plan = resolve_audio_mix(&doc, 0., false);
+        assert!(plan.primary_muted);
+        assert_eq!(cache.mix(&doc, &plan, 4), vec![0.25; 4]);
+        doc.audio_tracks.clear();
+        let plan = resolve_audio_mix(&doc, 0., false);
+        assert_eq!(cache.mix(&doc, &plan, 4), vec![0.4; 4]);
     }
 
     #[test]
@@ -651,10 +756,12 @@ mod tests {
         });
 
         let worker = LiveAudioWorker::spawn(doc, false);
-        assert!(worker.atomic_clock.is_audio_active() || {
-            std::thread::sleep(Duration::from_millis(30));
-            worker.atomic_clock.is_audio_active()
-        });
+        assert!(
+            worker.atomic_clock.is_audio_active() || {
+                std::thread::sleep(Duration::from_millis(30));
+                worker.atomic_clock.is_audio_active()
+            }
+        );
         worker.set_playing(true, 0.0);
         let t0 = Instant::now();
         std::thread::sleep(Duration::from_millis(450));

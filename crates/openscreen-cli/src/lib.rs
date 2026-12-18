@@ -11,7 +11,7 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use openscreen_app::mcp_runtime::headless_server;
+use openscreen_app::{mcp_runtime::headless_server, media_probe::resolve_legacy_duration};
 use openscreen_core::document::{
     migrate_v2_project_to_axcut_document, parse_document_file, validate_document, AxcutDocument,
 };
@@ -320,6 +320,12 @@ fn cmd_validate(args: &[String], out: &mut dyn Write) -> Result<i32> {
     Ok(0)
 }
 
+fn resolve_project_media(doc: AxcutDocument, path: &Path) -> AxcutDocument {
+    let mut doc = openscreen_core::store::relink_document_media(doc, None, path.parent());
+    resolve_legacy_duration(&mut doc);
+    doc
+}
+
 fn cmd_migrate(args: &[String], out: &mut dyn Write) -> Result<i32> {
     let mut input: Option<PathBuf> = None;
     let mut out_path: Option<PathBuf> = None;
@@ -363,10 +369,14 @@ fn cmd_migrate(args: &[String], out: &mut dyn Write) -> Result<i32> {
     } else {
         parse_document_file(&raw)?
     };
+    let doc = resolve_project_media(doc, &input_path);
     validate_document(&doc)?;
 
     let pretty = serde_json::to_string_pretty(&doc)?;
     if let Some(target) = out_path {
+        if target.exists() && fs::canonicalize(&target)? == fs::canonicalize(&input_path)? {
+            bail!("Choose a different output file to preserve the original project")
+        }
         write_file_atomic(&target, pretty.as_bytes())?;
         writeln!(out, "Migrated to v{} at {}", doc.schema_version, target.display())?;
     } else {
@@ -406,7 +416,7 @@ fn cmd_scene(args: &[String], out: &mut dyn Write) -> Result<i32> {
         "usage: openscreen-cli scene <project-file> [--width W] [--height H] [--fps F] [--out <file>]",
     )?;
     let raw = fs::read_to_string(&input_path)?;
-    let doc = parse_document_file(&raw)?;
+    let doc = resolve_project_media(parse_document_file(&raw)?, &input_path);
     let scene = build_scene_description(&doc, SceneOutput { width, height, fps });
     let json = serde_json::to_string_pretty(&scene)?;
 
@@ -500,7 +510,7 @@ fn cmd_export(_args: &[String], _out: &mut dyn Write) -> Result<i32> {
 #[cfg(feature = "compositor-bridge")]
 fn cmd_export(args: &[String], out: &mut dyn Write) -> Result<i32> {
     let file = args.first().context("missing project file")?;
-    let doc = parse_document_file(&fs::read_to_string(file)?)?;
+    let doc = resolve_project_media(parse_document_file(&fs::read_to_string(file)?)?, Path::new(file));
     let mut options = openscreen_mcp::tools::VideoExport {
         output_path: PathBuf::new(),
         width: None,

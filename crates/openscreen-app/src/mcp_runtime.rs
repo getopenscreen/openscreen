@@ -251,6 +251,7 @@ pub fn export_snapshot(
 /// handle, so provider keys must be supplied by the launching environment.
 pub fn headless_server(store: ProjectStore, allow_edits: bool) -> McpServer {
     let mut server = McpServer::new(store, allow_edits);
+    server.ctx.media_probe = Some(crate::media_probe::resolve_legacy_duration);
     #[cfg(feature = "compositor-bridge")]
     {
         server.ctx.exporter = Some(export_snapshot);
@@ -1366,6 +1367,7 @@ impl McpRuntimeController {
 
         let store = ProjectStore::new(&self.projects_dir);
         let mut srv = McpServer::new(store, settings.allow_edits);
+        srv.ctx.media_probe = Some(crate::media_probe::resolve_legacy_duration);
         #[cfg(feature = "compositor-bridge")]
         {
             srv.ctx.exporter = Some(export_snapshot);

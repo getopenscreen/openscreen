@@ -395,6 +395,122 @@ fn ffmpeg(exe: &Path, args: &[&str], path: &Path) -> Result<()> {
 }
 
 #[test]
+fn legacy_project_duration_is_resolved_for_cli_and_mcp_without_rewriting_the_input() -> Result<()> {
+    let Some(exe) = settings_store::find_ffmpeg_binary() else {
+        eprintln!("FFmpeg missing, skipping legacy media integration");
+        return Ok(());
+    };
+    let f = Fixture::new()?;
+    let screen = f.root.join("screen.mp4");
+    ffmpeg(
+        &exe,
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=320x240:rate=25:duration=2",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=2",
+            "-c:v",
+            "mpeg4",
+            "-c:a",
+            "aac",
+        ],
+        &screen,
+    )?;
+    // Shape of the v2 import fixture shipped in OpenScreen 2.5.0.
+    let original = json!({
+        "version":2,
+        "media":{"screenVideoPath":screen},
+        "editor":{
+            "zoomRegions":[{"id":"z1","startMs":500,"endMs":1000,"depth":2,"focus":{"cx":0.5,"cy":0.5}}],
+            "trimRegions":[], "annotationRegions":[], "speedRegions":[], "cameraFullscreenRegions":[]
+        }
+    }).to_string();
+    let input = f.root.join("legacy.json");
+    let output = f.root.join("legacy.openscreen");
+    fs::write(&input, &original)?;
+    let cli = env!("CARGO_BIN_EXE_openscreen-cli");
+    let migrate = |dest: &Path| {
+        Command::new(cli)
+            .arg("migrate")
+            .arg(&input)
+            .arg("--out")
+            .arg(dest)
+            .output()
+    };
+    assert!(!migrate(&input)?.status.success());
+    let migrated = migrate(&output)?;
+    ensure!(
+        migrated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&migrated.stderr)
+    );
+    assert_eq!(fs::read_to_string(&input)?, original);
+    let mut resolved: AxcutDocument = serde_json::from_slice(&fs::read(&output)?)?;
+    assert_eq!(resolved.assets[0].duration_sec, Some(2.));
+    assert_eq!(
+        resolved.assets[0].audio.as_ref().unwrap().sample_rate,
+        48000
+    );
+    assert_eq!(resolved.assets[0].video.as_ref().unwrap().width, 320);
+    assert_eq!(resolved.timeline.clips[0].timeline_end_sec, 2.);
+    assert_eq!(resolved.zoom_ranges[0].clip_id.as_deref(), Some("clip_1"));
+    assert_eq!(resolved.zoom_ranges[0].source_start_sec, Some(0.5));
+    resolved.timeline.clips[0].timeline_end_sec = 1.0;
+    resolved.timeline.clips[0].source_end_sec = Some(1.0);
+    openscreen_app::media_probe::resolve_legacy_duration(&mut resolved);
+    assert_eq!(resolved.timeline.clips[0].timeline_end_sec, 1.);
+    // Simulate an existing project saved before the CLI resolved media.
+    let placeholder =
+        migrate_v2_project_to_axcut_document(&original, "p", "Legacy", "2026-01-01T00:00:00Z")?;
+    assert_eq!(placeholder.timeline.clips[0].timeline_end_sec, 0.);
+    let saved = f.store.save_project(placeholder)?;
+    let summary = f.call("getProjectSummary", json!({}))?;
+    assert_eq!(summary["assets"][0]["durationSec"], 2.);
+    let view = f.call("getNarration", json!({}))?;
+    assert_eq!(
+        view["pieces"].as_array().unwrap().last().unwrap()["endSec"],
+        2.
+    );
+    #[cfg(feature = "compositor-bridge")]
+    {
+        let report = f.call(
+            "exportVideo",
+            json!({
+                "outputPath":f.root.join("mcp.mp4"),"width":320,"height":240,"fps":25
+            }),
+        )?;
+        assert_eq!(report["frames"], 50);
+        let export = Command::new(cli)
+            .arg("export")
+            .arg(&output)
+            .arg("--out")
+            .arg(f.root.join("cli.mp4"))
+            .args(["--width", "320", "--height", "240", "--fps", "25"])
+            .output()?;
+        ensure!(
+            export.status.success(),
+            "{}",
+            String::from_utf8_lossy(&export.stderr)
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&export.stdout)?["frames"],
+            50
+        );
+    }
+    assert_eq!(f.doc()?, saved);
+    f.checkpoint()?;
+    f.edit(json!({"op":"write","mode":"overtype","target":{"start":0,"end":0},"text":"Hello"}))?;
+    assert_eq!(f.doc()?.timeline.clips[0].timeline_end_sec, 2.);
+    f.call("restoreCheckpoint", json!({}))?;
+    assert_eq!(f.doc()?.timeline.clips[0].timeline_end_sec, 0.);
+    Ok(())
+}
+
+#[test]
 fn headless_insertion_and_cached_voice_camera_render_real_media() -> Result<()> {
     let Some(exe) = settings_store::find_ffmpeg_binary() else {
         eprintln!("FFmpeg missing, skipping headless media integration");

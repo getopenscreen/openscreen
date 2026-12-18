@@ -2,7 +2,7 @@
 id: captions
 title: Subtítulos y transcripción
 sidebar_position: 7
-description: "Transcribe en local con Whisper (100 idiomas), incrusta subtítulos con estilo, tradúcelos con tu propia clave de LLM y corta la grabación borrando palabras."
+description: "Transcribe en tu equipo con Whisper, da formato a los subtítulos y edita el audio y el video desde el texto. Descubre la narración, la voz y la sincronización labial en la versión preliminar de OpenScreen 3 para Windows."
 keywords:
   - subtítulos automáticos
   - subtitular video
@@ -14,7 +14,9 @@ keywords:
 
 # Subtítulos y transcripción
 
-OpenScreen transcribe el audio de tu grabación **completamente en tu equipo**: tu audio nunca se sube, y una vez que el modelo está en el disco, funciona sin conexión. Esa única transcripción sirve luego de fuente para dos cosas: los subtítulos incrustados en tu video y una vista de texto desde la que puedes editar tu grabación.
+Whisper transcribe la grabación **en tu dispositivo**. Una vez descargado el modelo, la transcripción funciona sin conexión. El texto sirve de base para los subtítulos y te permite editar la grabación.
+
+Los controles de transcripción y subtítulos que se describen a continuación corresponden a OpenScreen 2.5.0. Si estás probando la versión preliminar de OpenScreen 3 para Windows, ve al [nuevo editor de transcripciones](#openscreen-3-on-windows). La traducción, la generación de voz y la sincronización labial son opcionales y pueden usar servicios en línea.
 
 ## Transcribir {#transcribing}
 
@@ -57,6 +59,39 @@ Los proyectos creados con el antiguo flujo de "generar subtítulos" guardan el t
 :::
 
 ## Edición de la transcripción {#transcript-editing}
+
+### OpenScreen 3 en Windows {#openscreen-3-on-windows}
+
+Abre **Edit → Transcript**. Junto al video verás el texto de todos los clips. Los números del margen indican los cambios de clip y el tiempo de reproducción. Los puntos representan los silencios. Haz clic en una palabra o en un silencio para ir a ese momento del video. Si duplicaste un clip, puedes editar una copia sin cambiar las demás.
+
+Imagina que olvidaste una frase durante una demostración. Si en un silencio ya se ve el paso correcto en pantalla, haz clic entre los puntos y elige **Overtype** (sobrescribir). El video seguirá avanzando durante la frase. Si necesitas detener la imagen, elige **Insert** (insertar). Se añade un clip que congela el fotograma actual y desplaza el resto de la demostración.
+
+El menú junto al cursor propone **Insert** en un pasaje hablado y **Overtype** en un silencio o una selección. Puedes cambiar de modo antes de escribir o grabar. Las palabras existentes se quedan en su sitio. Si necesitas más tiempo para el texto, usa **Extend** para mantener la imagen fija el tiempo adicional.
+
+| Qué quieres hacer | Cómo hacerlo |
+|---|---|
+| Corregir un error de transcripción | Selecciona la palabra y escribe la corrección. Deja **Voice** desactivado para conservar el audio. Los subtítulos se actualizan con el texto. |
+| Cambiar lo que se oye | Selecciona el pasaje, edítalo y activa **Voice**. Puedes terminar las demás modificaciones antes de generar los medios. |
+| Silenciar la voz mientras sigue el video | Selecciona las palabras y pulsa `Backspace` (Retroceso), o usa **Erase voice** en una palabra. El clip conserva su duración incluso con la imagen congelada. |
+| Cortar sonido e imagen | Selecciona el pasaje y pulsa `Ctrl+Backspace` o haz clic en las tijeras. La línea de tiempo se acorta. |
+| Acortar un silencio | Selecciona solo puntos y pulsa `Backspace`. También puedes pulsar la tecla al final del silencio. |
+| Recuperar un pasaje | Pasa el puntero sobre un marcador del margen de tiempos para ver qué restaura. Haz clic para deshacer un corte, recuperar las palabras y el sonido grabados o quitar la voz o la cámara generada. |
+
+#### Grabar en la posición del cursor {#record-in-place}
+
+Elige un punto y haz clic en el micrófono o pulsa `Ctrl+M`. **Insert** congela la imagen y **Overtype** reproduce el video mientras hablas. Observa el medidor de nivel y detén la grabación cuando termines. Entonces empieza la transcripción local. Las palabras aparecen en el editor y puedes escuchar la toma antes de elegir **Keep recording** (conservar la grabación) o **Text only** (solo texto).
+
+#### Añadir voz o cámara {#add-voice-or-camera}
+
+Selecciona las palabras y elige **Voice**, **Camera** o ambas. Para completar los pasajes a los que les faltan medios, usa los controles **Fill in** de la parte inferior. El color violeta indica que se ha solicitado o generado voz. El subrayado azul indica una solicitud de cámara. Si el audio es utilizable, puedes añadir una cámara sin cambiar la voz.
+
+Abre **Generate** para revisar los pasajes, los medios en caché y las nuevas solicitudes. Si falta algo, sigue el enlace a **AI Settings → Voice & Lip-Sync**. Puedes grabar una referencia de diez segundos con tu cámara y micrófono. La sincronización labial usa video existente, así que los movimientos pueden repetirse en un pasaje más largo.
+
+Lee el resumen antes de elegir **Confirm generation**. Las nuevas solicitudes pueden enviar el texto, el sonido y el video seleccionados a fal.ai y consumir créditos. Puedes seguir trabajando en otras partes del editor durante la generación. Usa **Cancel** para detenerla.
+
+Para quitar solo la cámara generada, haz clic en su marcador del margen. Volverás a ver la cámara original si la había. En caso contrario, solo verás la pantalla. Al quitar una voz generada se conserva el texto que escribiste y se recupera el sonido o el silencio anterior.
+
+### OpenScreen 2.5.0 {#openscreen-250}
 
 El panel **Transcripción** muestra la transcripción conjunta de todos los clips de la línea de tiempo. Es una vista de texto en vivo de tu grabación:
 

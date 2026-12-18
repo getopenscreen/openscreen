@@ -121,10 +121,10 @@ pub(super) fn call(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<Mcp
     let id = require_str(args, "projectId")?;
     match name {
         "getNarration" => McpCallToolResult::ok_json(&with_revision(narration::inspect(
-            &ctx.store.get_project(id)?,
+            &ctx.read_project(id)?,
         )?)),
         "reviewNarration" => {
-            McpCallToolResult::ok_json(&host(ctx)?.review_narration(&ctx.store.get_project(id)?)?)
+            McpCallToolResult::ok_json(&host(ctx)?.review_narration(&ctx.read_project(id)?)?)
         }
         "editNarration" => apply_project_mutation(ctx, name, id, true, |doc| {
             if let Some(expected) = args.get("expectedRevision") {

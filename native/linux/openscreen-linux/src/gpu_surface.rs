@@ -619,11 +619,7 @@ impl InteractivePreviewStage {
 
                 // Live circular/rounded Webcam PiP overlay (bottom-right matching 02_editor_dark.png)
                 if m.pip_rect_norm.is_some() {
-                    let has_cam_track = doc_borrow
-                        .assets
-                        .iter()
-                        .any(|a| a.camera_track.as_ref().is_some_and(|c| c.visible));
-                    if has_cam_track || cam_ref.borrow().is_some() {
+                    if let Some(cf) = cam_ref.borrow().as_ref() {
                         let size_preset = le
                             .and_then(|v| v.get("webcamSizePreset"))
                             .and_then(|v| v.as_f64())
@@ -645,7 +641,7 @@ impl InteractivePreviewStage {
                         let _ = cr.save();
                         cr.arc(cx, cy, pip_d * 0.5, 0.0, std::f64::consts::TAU);
                         cr.clip();
-                        if let Some(cf) = cam_ref.borrow().as_ref() {
+                        {
                             let cw_i = cf.width as i32;
                             let ch_i = cf.height as i32;
                             let cbytes = (*cf.bgra).clone();
@@ -665,10 +661,6 @@ impl InteractivePreviewStage {
                                 let _ = cr.set_source_surface(&csurf, 0.0, 0.0);
                                 let _ = cr.paint();
                             }
-                        } else {
-                            cr.set_source_rgb(0.14, 0.22, 0.34);
-                            cr.rectangle(rx, ry, pip_d, pip_d);
-                            let _ = cr.fill();
                         }
                         let _ = cr.restore();
                     }
@@ -822,8 +814,10 @@ impl InteractivePreviewStage {
                 changed = true;
             }
         }
-        if let Some(c) = webcam {
-            *self.latest_webcam.borrow_mut() = Some(c);
+        let webcam_changed = self.latest_webcam.borrow().as_ref().map(|f| f.seq)
+            != webcam.as_ref().map(|f| f.seq);
+        if webcam_changed {
+            *self.latest_webcam.borrow_mut() = webcam;
             changed = true;
         }
         *self.cursor_samples.borrow_mut() = cursor;

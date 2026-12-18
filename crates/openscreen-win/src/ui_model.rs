@@ -10926,15 +10926,16 @@ impl EditorPilotState {
 
 /// Parse an OpenScreen project JSON file supporting both v9 `AxcutDocument` and legacy Electron v2 files.
 pub fn load_document_any_version(raw_json: &str, fallback_title: &str) -> anyhow::Result<AxcutDocument> {
-    if let Ok(doc) = openscreen_core::document::parse_document_file(raw_json) {
-        return Ok(doc);
-    }
-    openscreen_core::document::migrate_v2_project_to_axcut_document(
-        raw_json,
-        &openscreen_core::store::next_unique_id("proj_v2"),
-        fallback_title,
-        &crate::capture::utc_iso_now(),
-    )
+    let mut doc = openscreen_core::document::parse_document_file(raw_json).or_else(|_| {
+        openscreen_core::document::migrate_v2_project_to_axcut_document(
+            raw_json,
+            &openscreen_core::store::next_unique_id("proj_v2"),
+            fallback_title,
+            &crate::capture::utc_iso_now(),
+        )
+    })?;
+    openscreen_app::media_probe::resolve_legacy_duration(&mut doc);
+    Ok(doc)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

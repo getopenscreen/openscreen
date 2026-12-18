@@ -29,7 +29,11 @@ test "$(LD_LIBRARY_PATH="$FFMPEG_DIR/lib" "$BIN_PATH" --version)" = "OpenScreen 
 grep -Fq "release type=\"development\" version=\"$VERSION\"" "$PACKAGING_DIR/com.getopenscreen.OpenScreen.metainfo.xml"
 
 cargo build --locked --release --manifest-path "$HELPER_MANIFEST"
-cargo build --locked --release --manifest-path "$ROOT_DIR/crates/Cargo.toml" -p openscreen-cli --features compositor-bridge
+# GTK and the workspace use different lockfiles. The core library also
+# produces an un-hashed rlib, so sharing a target directory across these
+# manifests can leave Cargo linking the wrong serde and anyhow after a rebuild.
+CLI_TARGET="$TARGET_DIR/cli"
+cargo build --locked --release --target-dir "$CLI_TARGET" --manifest-path "$ROOT_DIR/crates/Cargo.toml" -p openscreen-cli --features compositor-bridge
 
 if command -v ldd >/dev/null 2>&1; then
   if ldd "$BIN_PATH" | grep -Eqi 'electron|chromium|libcef|node'; then
@@ -48,7 +52,7 @@ mkdir -p \
 install -m 0755 "$BIN_PATH" "$STAGE_DIR/usr/bin/openscreen-linux"
 HELPER="$STAGE_DIR/usr/bin/openscreen-pipewire-helper"
 install -m 0755 "$TARGET_DIR/release/openscreen-pipewire-helper" "$HELPER"
-install -m 0755 "$TARGET_DIR/release/openscreen-cli" "$TARGET_DIR/release/openscreen-mcp" "$STAGE_DIR/usr/bin/"
+install -m 0755 "$CLI_TARGET/release/openscreen-cli" "$CLI_TARGET/release/openscreen-mcp" "$STAGE_DIR/usr/bin/"
 bash "$ROOT_DIR/native/linux/scripts/stage-ffmpeg.sh" "$FFMPEG_DIR" "$STAGE_DIR/usr"
 # stage-whisper-stt.sh verifies that the helper matches the checked-out
 # sources. Its sidecars carry an origin-relative RUNPATH.
@@ -63,7 +67,7 @@ cp -a "$RUNTIMES"/lib{ggml*,whisper,parakeet,gomp}.so* "$STAGE_DIR/usr/bin/"
   cd "$STAGE_DIR/usr/bin"
   unset LD_LIBRARY_PATH
   test "$(./openscreen-linux --version)" = "OpenScreen $VERSION"
-  probe="$(./whisper-stt-server --model /nonexistent/openscreen-stt-probe 2>&1 || true)"
+  probe="$(timeout 10s ./whisper-stt-server --model /nonexistent/openscreen-stt-probe 2>&1 || true)"
   if [[ "$probe" != *'[whisper-stt] boot:'* ]]; then
     echo "The staged speech recognition helper failed to start: $probe" >&2
     exit 1

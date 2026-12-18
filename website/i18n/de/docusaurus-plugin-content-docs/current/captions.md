@@ -2,7 +2,7 @@
 id: captions
 title: Untertitel & Transkript
 sidebar_position: 7
-description: "Mit Whisper lokal in 100 Sprachen transkribieren, gestaltete Untertitel einbrennen, mit eigenem LLM-Schlüssel übersetzen, durch Löschen von Wörtern schneiden."
+description: "Transkribiere lokal mit Whisper, gestalte Untertitel und bearbeite Ton und Bild im Text. Lerne die Funktionen für Sprechertext, Stimme und Lippensynchronisation in der Windows-Vorschau von OpenScreen 3 kennen."
 keywords:
   - automatische Untertitel
   - Untertitel
@@ -14,7 +14,9 @@ keywords:
 
 # Untertitel & Transkript
 
-OpenScreen transkribiert den Ton deiner Aufnahme **vollständig lokal auf deinem Gerät**: Dein Audio wird nie hochgeladen, und sobald das Modell auf der Festplatte liegt, funktioniert die Transkription offline. Dieses eine Transkript ist dann die Grundlage für zwei Dinge: die Untertitel, die in dein Video eingebrannt werden, und eine Textansicht, über die du deine Aufnahme bearbeiten kannst.
+Whisper transkribiert deine Aufnahme **auf deinem Gerät**. Sobald du das Modell heruntergeladen hast, funktioniert die Transkription offline. Das Transkript liefert den Text für die Untertitel und ermöglicht es dir, die Aufnahme direkt im Text zu bearbeiten.
+
+Die folgenden Bedienelemente für Transkription und Untertitel beziehen sich auf OpenScreen 2.5.0. Wenn du die Windows-Vorschau von OpenScreen 3 ausprobierst, gehe direkt zum [neuen Transkript-Editor](#openscreen-3-on-windows). Übersetzung, Spracherzeugung und Lippensynchronisation sind optional und können Onlinedienste nutzen.
 
 ## Transkribieren {#transcribing}
 
@@ -57,6 +59,39 @@ Projekte, die mit dem älteren Ablauf „generate captions“ erstellt wurden, e
 :::
 
 ## Bearbeitung über das Transkript {#transcript-editing}
+
+### OpenScreen 3 unter Windows {#openscreen-3-on-windows}
+
+Öffne **Edit → Transcript**. Neben dem Video siehst du den Text aller Clips. Die Zahlen am Rand zeigen Clipwechsel und Wiedergabezeit an. Punkte stehen für Sprechpausen. Klicke auf ein Wort oder in eine Pause, um zur entsprechenden Stelle im Video zu springen. Hast du einen Clip dupliziert, kannst du eine Kopie unabhängig von den anderen bearbeiten.
+
+Angenommen, du hast bei einer Demo einen Satz vergessen. Zeigt der Bildschirm während einer Pause bereits den richtigen Schritt, klicke zwischen die Punkte und wähle **Overtype** (Überschreiben). Das Video läuft während des Satzes weiter. Soll das Bild stehen bleiben, wähle **Insert** (Einfügen). Damit fügst du einen Clip mit dem aktuellen Standbild ein und verschiebst den Rest der Demo nach hinten.
+
+Das Menü am Cursor schlägt im gesprochenen Text **Insert** vor, in einer Pause oder bei einer Auswahl **Overtype**. Du kannst den Modus vor dem Tippen oder Aufnehmen wechseln. Vorhandene Wörter bleiben dabei an ihrem Platz. Brauchst du mehr Zeit für deinen Text, hält **Extend** das Bild entsprechend länger fest.
+
+| Was du vorhast | So geht’s |
+|---|---|
+| Einen Transkriptionsfehler korrigieren | Markiere das Wort und tippe die Korrektur ein. Lass **Voice** ausgeschaltet, um den Ton zu behalten. Die Untertitel folgen dem Text. |
+| Den gesprochenen Text ändern | Markiere die Stelle, bearbeite sie und aktiviere **Voice**. Du kannst alle weiteren Änderungen abschließen, bevor du die Medien erzeugst. |
+| Die Sprache bei laufendem Video stummschalten | Markiere die Wörter und drücke `Backspace` (Rücktaste) oder wähle bei einem Wort **Erase voice**. Der Clip behält seine Länge, auch bei einem Standbild. |
+| Ton und Bild schneiden | Markiere die Passage und drücke `Ctrl+Backspace` oder klicke auf die Schere. Die Zeitleiste verkürzt sich. |
+| Eine Pause kürzen | Markiere nur Punkte und drücke `Backspace`. Du kannst die Taste auch am Ende der Pause drücken. |
+| Etwas wiederherstellen | Bewege den Mauszeiger über eine Markierung bei den Zeitangaben, um ihre Funktion zu sehen. Mit einem Klick kannst du einen Schnitt rückgängig machen, aufgenommene Wörter samt Ton wiederherstellen oder eine erzeugte Stimme oder Kameraaufnahme entfernen. |
+
+#### An der Cursorposition aufnehmen {#record-in-place}
+
+Wähle die Stelle und klicke auf das Mikrofon oder drücke `Ctrl+M`. **Insert** hält das Bild fest, mit **Overtype** läuft das Video, während du sprichst. Beobachte die Pegelanzeige und beende die Aufnahme, wenn du fertig bist. Dann beginnt die lokale Transkription. Die Wörter erscheinen im Editor. Du kannst die Aufnahme anhören, bevor du **Keep recording** (Aufnahme behalten) oder **Text only** (nur Text) wählst.
+
+#### Stimme oder Kamerabild hinzufügen {#add-voice-or-camera}
+
+Markiere die Wörter und wähle **Voice**, **Camera** oder beides. Über **Fill in** am unteren Rand ergänzt du fehlende Medien in den betreffenden Passagen. Violette Wörter kennzeichnen eine angeforderte oder bereits erzeugte Stimme. Eine blaue Unterstreichung steht für ein angefordertes Kamerabild. Bei brauchbarem Ton kannst du ein Kamerabild hinzufügen und die Stimme behalten.
+
+Öffne **Generate**, um die Passagen, die Medien im Cache und die neuen Anfragen zu prüfen. Falls etwas fehlt, folge dem Link zu **AI Settings → Voice & Lip-Sync**. Mit Kamera und Mikrofon kannst du eine zehnsekündige Referenz aufnehmen. Die Lippensynchronisation nutzt vorhandenes Videomaterial. Bewegungen können sich deshalb in längeren Passagen wiederholen.
+
+Lies die Zusammenfassung, bevor du **Confirm generation** wählst. Neue Anfragen können den ausgewählten Text sowie Ton und Video an fal.ai senden und Guthaben verbrauchen. Während der Erzeugung kannst du an anderen Stellen im Editor weiterarbeiten. Mit **Cancel** brichst du den Vorgang ab.
+
+Um nur das erzeugte Kamerabild zu entfernen, klicke auf seine Markierung am Rand. Wenn zuvor ein Webcam-Bild vorhanden war, siehst du es wieder, andernfalls nur den Bildschirm. Entfernst du eine erzeugte Stimme, bleibt dein eingegebener Text erhalten und du hörst wieder den ursprünglichen Ton oder die vorherige Stille.
+
+### OpenScreen 2.5.0 {#openscreen-250}
 
 Der Tab **Transcript** zeigt das zusammengeführte Transkript aller Clips auf der Zeitleiste. Er ist eine Live-Textansicht deiner Aufnahme:
 

@@ -252,6 +252,9 @@ public struct SettingsView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
+                    NarrationSettingsView(settings: vm, locale: i18n.currentLocale)
+                    Divider().overlay(p.borderSoft)
+
                     // Section 1: 8 LLM Providers (grid or drill-down form)
                     if let editId = vm.editingProviderId,
                        let spec = SettingsViewModel.canonicalEightProviders.first(where: { $0.id == editId }) {
@@ -280,7 +283,7 @@ public struct SettingsView: View {
                         HStack(spacing: 8) {
                             LucideIconView("audio-lines", size: 15, strokeWidth: 2.0, fallback: "waveform")
                                 .foregroundStyle(p.brand)
-                            Text("Audio AI · TTS · HeyGen & Keychain Migration")
+                            Text("Audio · Keychain migration")
                                 .font(.system(size: 14, weight: .semibold))
                                 .foregroundStyle(p.fg)
                         }

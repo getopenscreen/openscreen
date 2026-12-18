@@ -51,18 +51,58 @@ public final class NarrationCursor {
 
 public extension OpenScreenDocument {
     func programmeTime(raw: Double) -> Double { os_mac_programme_time(handle, raw) }
+}
 
-    func narrationMedia(key: String, reviewID: String? = nil, authorized: Bool = false) throws -> String {
+public final class NativeNarrationBatch: @unchecked Sendable {
+    private let handle: OpaquePointer
+    private let report: @Sendable (String) -> Void
+
+    public init(report: @escaping @Sendable (String) -> Void = { _ in }) {
+        handle = os_mac_batch_create()
+        self.report = report
+    }
+
+    deinit { os_mac_batch_destroy(handle) }
+    public func cancel() { os_mac_batch_cancel(handle) }
+
+    public func run(document: OpenScreenDocument, key: String, reviewID: String? = nil, authorized: Bool = false) throws -> String {
         var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        let progress: @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?) -> Void = { context, message in
+            guard let context, let message else { return }
+            Unmanaged<NativeNarrationBatch>.fromOpaque(context).takeUnretainedValue().report(String(cString: message))
+        }
+        let context = Unmanaged.passUnretained(self).toOpaque()
         try key.withCString { secret in
             if let reviewID {
                 try reviewID.withCString { id in
-                    try checkStatus(os_mac_narration_media(handle, secret, id, authorized, &owned))
+                    try checkStatus(os_mac_narration_media(document.handle, secret, id, authorized, handle, context, progress, &owned))
                 }
             } else {
-                try checkStatus(os_mac_narration_media(handle, secret, nil, false, &owned))
+                try checkStatus(os_mac_narration_media(document.handle, secret, nil, false, handle, context, progress, &owned))
             }
         }
         return consumeOwnedString(owned)
+    }
+}
+
+public struct NativePresenter: Decodable, Sendable {
+    public let script: String
+    public let instruction: String
+    public let seconds: Double
+    public let ready: Bool
+
+    public static func profile(locale: String, capture: URL? = nil) throws -> NativePresenter {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try locale.withCString { code in
+            if let capture {
+                try capture.path.withCString { file in
+                    try checkStatus(os_mac_presenter(code, file, &owned))
+                }
+            } else {
+                try checkStatus(os_mac_presenter(code, nil, &owned))
+            }
+        }
+        let json = consumeOwnedString(owned)
+        return try JSONDecoder().decode(NativePresenter.self, from: Data(json.utf8))
     }
 }

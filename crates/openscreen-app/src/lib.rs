@@ -21,6 +21,7 @@ pub mod chat_store;
 pub mod ffi;
 pub mod lucide_data;
 pub mod mcp_runtime;
+pub mod media_probe;
 pub mod narration_generate;
 pub mod narration_media;
 pub mod narration_clips;

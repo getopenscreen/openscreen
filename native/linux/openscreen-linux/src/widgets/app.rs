@@ -45,7 +45,7 @@ use crate::ui_state::{
     timeline_span_duration_sec, toggle_mute_recording_with_history, EditorMode, ExportDialogState,
     TimelineSelection,
 };
-use crate::video_player::{resolve_media_source_at, AsyncVideoDecodeWorker};
+use crate::video_player::AsyncVideoDecodeWorker;
 use crate::widgets::chat_panel::ChatStripPanelWidget;
 use crate::widgets::dialogs::{
     build_ai_settings_dialog, build_edit_clip_dialog, build_export_dialog,
@@ -187,9 +187,7 @@ impl OpenScreenAppWindow {
                 *sec_ref.borrow_mut() = sec;
                 // Lock-free atomic seek into single master clock (zero mutex stalls)
                 aud_ref.request_seek(sec);
-                if let Some((_src, src_sec)) = resolve_media_source_at(&doc_ref.borrow(), sec) {
-                    vid_ref.request_source_time(src_sec, is_scrub);
-                }
+                vid_ref.request_timeline_time(&doc_ref.borrow(), sec, is_scrub);
                 if let Some(s) = stg_slot.borrow().as_ref() {
                     let (frame, cam, cur) = vid_ref.latest_snapshot();
                     s.update_decoded_frames(frame, cam, cur);
@@ -1359,11 +1357,7 @@ impl OpenScreenAppWindow {
                 }
 
                 if playing || is_scrubbing {
-                    if let Some((_src, src_sec)) =
-                        resolve_media_source_at(&doc_ref.borrow(), cur_sec)
-                    {
-                        vid_ref.request_source_time(src_sec, is_scrubbing);
-                    }
+                    vid_ref.request_timeline_time(&doc_ref.borrow(), cur_sec, is_scrubbing);
                     stg_ref.set_timeline_sec(cur_sec);
                     tl_ref.refresh_playhead_fast(cur_sec);
                 }

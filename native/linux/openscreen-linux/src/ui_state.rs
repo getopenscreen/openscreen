@@ -282,7 +282,9 @@ impl V4TimelineModel {
         }
 
         // Lane 4 (y = 204, h = 22): Audio tracks
-        for tr in &doc.audio_tracks {
+        // Voice replacements are edited and restored from Transcript. They
+        // participate in the mix, but have no independent timeline handles.
+        for tr in doc.audio_tracks.iter().filter(|t| !openscreen_core::audio_live::is_narration(t)) {
             let s = tr.start_ms / 1000.0;
             let e = tr.end_ms / 1000.0;
             let (x, w) = make_span_x(s, e);
@@ -1247,6 +1249,56 @@ mod tests {
             ],
         });
         doc
+    }
+
+    #[test]
+    fn narration_does_not_create_detached_audio_pills() {
+        use openscreen_core::audio_live::{GENERATED_NARRATION, NARRATION};
+        use openscreen_core::document::{AudioTrackKind, AxcutAudioTrack};
+        let mut doc = sample_doc();
+        for lane in ["legacy", NARRATION, GENERATED_NARRATION] {
+            doc.audio_tracks.push(AxcutAudioTrack {
+                id: lane.into(), track_id: Some(lane.into()), asset_id: "a1".into(),
+                clip_id: Some("c1".into()), source_start_sec: Some(0.), source_end_sec: Some(1.),
+                start_ms: 0., end_ms: 1000., kind: AudioTrackKind::Voiceover, duration_sec: 1.,
+                offset_ms: 0, gain_db: 0., loop_enabled: false, fade_in_ms: 0, fade_out_ms: 0,
+                end_overflow_ms: None, muted: false, label: lane.into(), origin: RegionOrigin::User,
+            });
+        }
+        let model = V4TimelineModel::build(&doc, 0., 1000., false, 1.);
+        let ids: Vec<_> = model.pills.iter()
+            .filter(|p| p.lane == TimelineTrackLane::AudioTrack)
+            .map(|p| p.id.as_str())
+            .collect();
+        assert_eq!(ids, ["legacy"]);
+    }
+
+    #[test]
+    fn preview_resolves_the_visible_segment_after_a_cut_and_a_clip_change() {
+        use crate::video_player::resolve_media_source_at;
+        let mut doc = sample_doc();
+        // These paths only need to exist for the resolver, no video decoder runs here.
+        let first = std::env::current_exe().unwrap();
+        let second = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        doc.assets[0].original_path = first.to_string_lossy().into_owned();
+        let mut asset = doc.assets[0].clone();
+        asset.id = "a2".into();
+        asset.original_path = second.to_string_lossy().into_owned();
+        doc.assets.push(asset);
+        let mut clip = doc.timeline.clips[0].clone();
+        clip.id = "c2".into();
+        clip.asset_id = "a2".into();
+        clip.timeline_start_sec = 12.;
+        clip.timeline_end_sec = 24.;
+        doc.timeline.clips.push(clip);
+        doc.timeline.trim_ranges.push(openscreen_core::document::AxcutTrimRange {
+            id: "cut".into(), asset_id: "a1".into(), clip_id: Some("c1".into()),
+            start_sec: 2., end_sec: 3., reason: "test".into(), origin: RegionOrigin::User,
+        });
+        let (media, time) = resolve_media_source_at(&doc, 5.).unwrap();
+        assert_eq!((media.screen_path, time), (first, 5.));
+        let (media, time) = resolve_media_source_at(&doc, 17.).unwrap();
+        assert_eq!((media.screen_path, time), (second, 5.));
     }
 
     #[test]

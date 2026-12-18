@@ -2,7 +2,7 @@
 id: captions
 title: Legendas e transcrição
 sidebar_position: 7
-description: "Transcreva localmente com o Whisper em 100 idiomas, embuta legendas com estilo, traduza com sua própria chave de LLM e corte a gravação apagando palavras."
+description: "Transcreva no seu dispositivo com o Whisper, personalize as legendas e edite a fala e o vídeo pelo texto. Conheça a narração, a voz e a sincronização labial da prévia do OpenScreen 3 para Windows."
 keywords:
   - legendas automáticas
   - legendar vídeo
@@ -14,7 +14,9 @@ keywords:
 
 # Legendas e transcrição
 
-O OpenScreen transcreve o áudio da sua gravação **inteiramente no seu computador** — seu áudio nunca é enviado, e, depois que o modelo está no disco, a transcrição funciona offline. Essa mesma transcrição é a fonte de duas coisas: as legendas embutidas no vídeo e uma visualização em texto a partir da qual você pode editar a gravação.
+O Whisper transcreve sua gravação **no próprio dispositivo**. Depois de baixar o modelo, você pode transcrever sem conexão com a internet. O texto serve de base para as legendas e permite editar a gravação.
+
+Os controles de transcrição e legendas descritos a seguir são os do OpenScreen 2.5.0. Se estiver testando a prévia do OpenScreen 3 para Windows, vá para o [novo editor de transcrição](#openscreen-3-on-windows). A tradução, a geração de voz e a sincronização labial são opcionais e podem usar serviços online.
 
 ## Transcrição {#transcribing}
 
@@ -57,6 +59,39 @@ Projetos feitos com o antigo fluxo "Gerar legendas" guardam o texto das legendas
 :::
 
 ## Edição da transcrição {#transcript-editing}
+
+### OpenScreen 3 no Windows {#openscreen-3-on-windows}
+
+Abra **Edit → Transcript**. O texto de todos os clipes aparece ao lado do vídeo. Os números na margem indicam as mudanças de clipe e o tempo de reprodução. Os pontos representam as pausas. Clique em uma palavra ou pausa para ir até aquele momento do vídeo. Se você duplicou um clipe, pode editar uma cópia sem alterar as demais.
+
+Imagine que você esqueceu uma frase durante uma demonstração. Se a tela já mostra a etapa certa durante uma pausa, clique entre os pontos e escolha **Overtype** (sobrescrever). O vídeo continua avançando durante a frase. Se precisar manter a imagem parada, use **Insert** (inserir). Essa opção acrescenta um clipe que congela o quadro atual e desloca o restante da demonstração para a frente.
+
+O menu ao lado do cursor sugere **Insert** em um trecho com fala e **Overtype** em uma pausa ou seleção. Você pode mudar de modo antes de digitar ou gravar. As palavras existentes continuam no lugar. Se faltar tempo para o texto, use **Extend** para manter a imagem congelada pelo tempo adicional.
+
+| O que você quer fazer | Como fazer |
+|---|---|
+| Corrigir um erro de transcrição | Selecione a palavra e digite a correção. Deixe **Voice** desativado para manter o áudio. As legendas acompanham o texto. |
+| Mudar o que se ouve | Selecione o trecho, edite o texto e ative **Voice**. Você pode terminar as outras edições antes de gerar a mídia. |
+| Silenciar a fala enquanto o vídeo continua | Selecione as palavras e pressione `Backspace` ou use **Erase voice** em uma palavra. O clipe mantém a duração, mesmo com o quadro congelado. |
+| Cortar som e imagem | Selecione o trecho e pressione `Ctrl+Backspace` ou clique na tesoura. A linha do tempo fica mais curta. |
+| Encurtar uma pausa | Selecione apenas pontos e pressione `Backspace`. Você também pode pressionar essa tecla no fim da pausa. |
+| Recuperar um trecho | Passe o ponteiro sobre um marcador na margem de tempo para ver o que ele restaura. Clique para desfazer um corte, recuperar as palavras e o áudio gravados ou remover uma voz ou câmera gerada. |
+
+#### Gravar na posição do cursor {#record-in-place}
+
+Escolha um ponto e clique no microfone ou pressione `Ctrl+M`. **Insert** congela a imagem e **Overtype** reproduz o vídeo enquanto você fala. Observe o medidor de nível e pare a gravação quando terminar. A transcrição local começa nesse momento. As palavras aparecem no editor e você pode ouvir a gravação antes de escolher **Keep recording** (manter a gravação) ou **Text only** (somente texto).
+
+#### Adicionar voz ou câmera {#add-voice-or-camera}
+
+Selecione as palavras e escolha **Voice**, **Camera** ou ambas. Para completar os trechos em que falta mídia, use os controles **Fill in** na parte inferior. A cor violeta indica que já foi solicitada ou gerada uma voz. O sublinhado azul indica uma solicitação de câmera. Se o áudio puder ser usado, você pode adicionar uma câmera sem mudar a voz.
+
+Abra **Generate** para conferir os trechos, a mídia em cache e as novas solicitações. Se faltar algo, siga o link para **AI Settings → Voice & Lip-Sync**. Você pode gravar uma referência de dez segundos com a câmera e o microfone. A sincronização labial usa um vídeo existente, por isso os movimentos podem se repetir em trechos mais longos.
+
+Leia o resumo antes de escolher **Confirm generation**. As novas solicitações podem enviar o texto, o áudio e o vídeo selecionados ao fal.ai e consumir créditos. Você pode continuar trabalhando em outras partes do editor durante a geração. Use **Cancel** para interrompê-la.
+
+Para remover apenas a câmera gerada, clique no marcador correspondente na margem. Se havia uma webcam, a imagem original volta a aparecer. Caso contrário, você vê apenas a tela. Ao remover uma voz gerada, o texto digitado é mantido e você volta a ouvir o som ou o silêncio anterior.
+
+### OpenScreen 2.5.0 {#openscreen-250}
 
 A aba **Transcrição** mostra a transcrição agregada de todos os clipes da linha do tempo. É uma visualização em texto, ao vivo, da sua gravação:
 

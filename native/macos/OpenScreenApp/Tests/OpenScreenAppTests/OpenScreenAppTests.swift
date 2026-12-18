@@ -8,6 +8,67 @@ import XCTest
 @testable import OpenScreenAppKit
 
 final class OpenScreenAppTests: XCTestCase {
+    func testNarrationOffsetsKeepSurrogatePairsAndAccents() {
+        let map = NarrationIndices("é🟢e\u{301}")
+        XCTAssertEqual(map.utf16(2), 3)
+        XCTAssertEqual(map.scalar(3), 2)
+        XCTAssertEqual(map.selection(NSRange(location: 1, length: 2)), 1..<2)
+        XCTAssertEqual(map.selection(NSRange(location: 3, length: 2)), 2..<4)
+        XCTAssertEqual(map.scalar(99), 4)
+    }
+
+    @MainActor
+    func testNarrationRoundTripErasesThenRestoresOnlyTheDuplicate() throws {
+        var seed = AppDocumentController.makeSampleDemoDocument()
+        var copy = seed.timeline.clips[0]
+        copy.id = "copy"
+        copy.timelineStartSec += 24
+        copy.timelineEndSec += 24
+        seed.timeline.clips.append(copy)
+        let controller = AppDocumentController(document: seed)
+        let editor = controller.narration
+        editor.reload(controller)
+        let original = try XCTUnwrap(editor.sheet)
+        let word = try XCTUnwrap(original.pieces.first { $0.clipId == "copy" && !$0.silence })
+        let range = ["start": word.start, "end": word.end]
+        let erased = try XCTUnwrap(editor.perform(["edit": ["op": "erase", "target": range] as [String: Any]]))
+        let marker = try XCTUnwrap(erased.pieces.first { $0.erased && $0.clipId == "copy" })
+        XCTAssertFalse(erased.pieces.contains { $0.erased && $0.clipId != "copy" })
+        XCTAssertEqual(controller.totalDurationSec, 48, accuracy: 0.001)
+        let restored = try XCTUnwrap(editor.perform(["edit": [
+            "op": "restore", "layer": "voice", "clipId": "copy", "sourceSec": marker.sourceStartSec
+        ] as [String: Any]]))
+        XCTAssertEqual(restored.text, original.text)
+        let doc = try OpenScreenDocument(json: controller.makeSnapshot())
+        let after = try NarrationCursor().step(document: doc, request: [:])
+        XCTAssertEqual(try JSONDecoder().decode(NarrationSheet.self, from: Data(after.utf8)).text, original.text)
+    }
+
+    @MainActor
+    func testMacRulerMapsDuplicateAndResizesAcrossClips() throws {
+        var seed = AppDocumentController.makeSampleDemoDocument()
+        var copy = seed.timeline.clips[0]
+        copy.id = "copy"
+        copy.timelineStartSec += 24
+        copy.timelineEndSec += 24
+        seed.timeline.clips.append(copy)
+        let controller = AppDocumentController(document: seed)
+        controller.addTrimRange(startSec: 25, endSec: 26)
+        let cut = try XCTUnwrap(controller.projectedTrims().first)
+        XCTAssertEqual(cut.startSec, 25, accuracy: 0.001)
+        XCTAssertEqual(cut.endSec, 26, accuracy: 0.001)
+        XCTAssertEqual(controller.programmeTime(48), 47, accuracy: 0.001)
+        controller.changeTrim(0, start: 23, end: 27)
+        XCTAssertEqual(controller.document.timeline.trimRanges.count, 2)
+        XCTAssertEqual(controller.projectedTrims().count, 1)
+        XCTAssertEqual(controller.programmeTime(48), 44, accuracy: 0.001)
+        controller.changeTrim(0)
+        XCTAssertTrue(controller.projectedTrims().isEmpty)
+        XCTAssertEqual(controller.programmeTime(48), 48, accuracy: 0.001)
+        controller.undo()
+        XCTAssertEqual(controller.programmeTime(48), 44, accuracy: 0.001)
+    }
+
     @MainActor
     func testModeTabsFitEveryLocalizedLabelAndMediaSearchFiltersByName() {
         let font = NSFont.systemFont(ofSize: 13, weight: .semibold)

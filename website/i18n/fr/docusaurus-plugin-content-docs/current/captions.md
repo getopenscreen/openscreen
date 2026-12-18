@@ -2,7 +2,7 @@
 id: captions
 title: Sous-titres et transcription
 sidebar_position: 7
-description: "Transcrire en local avec Whisper (100 langues), incruster des sous-titres stylisés, les traduire avec votre clé LLM, couper une vidéo en supprimant des mots."
+description: "Transcrivez en local avec Whisper, personnalisez les sous-titres et montez la vidéo depuis le texte. Découvrez la narration, la voix et la synchronisation labiale dans la préversion Windows d’OpenScreen 3."
 keywords:
   - sous-titres automatiques
   - sous-titrage
@@ -14,7 +14,9 @@ keywords:
 
 # Sous-titres et transcription
 
-OpenScreen transcrit l'audio de votre enregistrement **entièrement en local** : votre audio n'est jamais mis en ligne, et une fois le modèle sur le disque, la transcription fonctionne hors ligne. Cette transcription unique sert ensuite de source à deux choses : les sous-titres incrustés dans votre vidéo, et une vue texte depuis laquelle vous pouvez monter votre enregistrement.
+Whisper transcrit votre enregistrement **sur votre appareil**. Une fois le modèle téléchargé, la transcription fonctionne hors ligne. Le texte obtenu alimente les sous-titres et vous permet de monter la vidéo.
+
+Les commandes de transcription et de sous-titrage ci-dessous décrivent OpenScreen 2.5.0. Si vous testez la préversion Windows d’OpenScreen 3, passez au [nouvel éditeur de transcription](#openscreen-3-on-windows). La traduction, la génération de voix et la synchronisation labiale sont facultatives et peuvent utiliser des services en ligne.
 
 ## Transcrire {#transcribing}
 
@@ -57,6 +59,39 @@ Les projets créés avec l'ancienne fonction « générer des sous-titres » c
 :::
 
 ## Montage par la transcription {#transcript-editing}
+
+### OpenScreen 3 sous Windows {#openscreen-3-on-windows}
+
+Ouvrez **Édition → Transcription**. Le texte de tous les clips s’affiche à côté de la vidéo. Les chiffres dans la marge indiquent les changements de clip et le temps de lecture. Les points représentent les silences. Cliquez sur un mot ou dans un silence pour retrouver cet instant dans la vidéo. Si vous avez dupliqué un clip, vous pouvez modifier une copie sans toucher aux autres.
+
+Vous avez oublié une phrase dans votre démo ? Si l’écran montre déjà la bonne étape pendant un silence, cliquez dans les points et choisissez **Refrappe**. La vidéo continue de défiler pendant la phrase. Pour laisser le temps de finir l’explication, choisissez **Insertion**. Un nouveau clip fige l’image à cet endroit et décale la suite de la démo.
+
+Le menu près du curseur propose **Insertion** au milieu des mots et **Refrappe** dans un silence ou sur une sélection. Vous pouvez changer de mode avant de taper ou de vous enregistrer. Les mots déjà écrits restent en place. S’il manque du temps pour votre texte, cliquez sur **Prolonger** pour figer l’image le temps nécessaire.
+
+| Votre objectif | Comment faire |
+|---|---|
+| Corriger une erreur de transcription | Sélectionnez le mot et tapez la correction. Laissez **Voix** désactivé pour garder le son. Les sous-titres suivent le texte. |
+| Modifier ce qu’on entend | Sélectionnez le passage, modifiez le texte et activez **Voix**. Vous pouvez terminer vos autres modifications avant de lancer la génération. |
+| Effacer la voix en gardant la vidéo | Sélectionnez les mots et appuyez sur `Backspace` (Retour arrière), ou choisissez **Effacer la voix** sur un mot. Le clip conserve sa durée, même sur une image figée. |
+| Couper le son et l’image | Sélectionnez le passage et appuyez sur `Ctrl+Backspace` ou cliquez sur les ciseaux. Le montage raccourcit. |
+| Raccourcir un silence | Sélectionnez uniquement des points et appuyez sur `Backspace`. Vous pouvez aussi appuyer sur cette touche à la fin du silence. |
+| Rétablir un passage | Survolez un marqueur dans la marge des temps pour voir son effet. Cliquez pour annuler une coupe, retrouver les mots et le son enregistrés ou retirer une voix ou une caméra générée. |
+
+#### S’enregistrer à l’emplacement du curseur {#record-in-place}
+
+Choisissez un emplacement et cliquez sur le micro ou appuyez sur `Ctrl+M`. **Insertion** fige l’image et **Refrappe** lance la lecture pendant que vous parlez. Surveillez le niveau sonore et arrêtez l’enregistrement lorsque vous avez terminé. La transcription locale démarre alors. Le texte apparaît dans l’éditeur et vous pouvez écouter la prise avant de choisir **Garder la voix** ou **Texte seul**.
+
+#### Ajouter une voix ou une caméra {#add-voice-or-camera}
+
+Sélectionnez des mots et choisissez **Voix**, **Caméra** ou les deux. En bas du panneau, les commandes **Compléter** permettent de traiter les passages auxquels il manque un média. Le violet signale une voix demandée ou générée. Un soulignement bleu marque une demande de caméra. Si le son est exploitable, vous pouvez ajouter une caméra en gardant la voix.
+
+Cliquez sur **Générer** pour vérifier les passages concernés, les médias réutilisables en cache et les nouvelles demandes. S’il manque un élément, suivez le lien vers **Paramètres IA → Voix et lip-sync**. Vous pouvez enregistrer une référence de dix secondes avec votre caméra et votre micro. La synchronisation labiale s’appuie sur une vidéo existante, ce qui peut entraîner des mouvements répétitifs sur un passage plus long.
+
+Lisez le récapitulatif avant de cliquer sur **Confirmer et générer**. Les nouvelles demandes peuvent transmettre à fal.ai le texte, le son et la vidéo sélectionnés et consommer des crédits. Vous pouvez continuer à travailler ailleurs dans l’éditeur pendant la génération. Cliquez sur **Annuler** pour l’arrêter.
+
+Pour retirer uniquement la caméra générée, cliquez sur son marqueur dans la marge. Vous retrouverez la webcam d’origine s’il y en avait une, ou l’écran seul dans le cas contraire. Si vous retirez une voix générée, le texte saisi reste en place et vous retrouvez le son ou le silence précédent.
+
+### OpenScreen 2.5.0 {#openscreen-250}
 
 L'onglet **Transcription** affiche la transcription agrégée de tous les clips de la timeline. C'est une vue texte en direct de votre enregistrement :
 

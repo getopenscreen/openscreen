@@ -2,8 +2,15 @@ import Foundation
 import OpenScreenCoreBridge
 import SwiftUI
 
+struct TrimPill: Identifiable, Decodable, Equatable {
+    let id: String
+    let startSec: Double
+    let endSec: Double
+}
+
 @MainActor
 public final class AppDocumentController: ObservableObject {
+    let narration = NarrationModel()
     public let engine: OpenScreenEngine
     public let store: OpenScreenProjectStore?
     public let perfTelemetry: OpenScreenPerfTelemetry
@@ -1329,15 +1336,14 @@ public final class AppDocumentController: ObservableObject {
     public func addTrimRange(startSec: Double, endSec: Double, reason: String = "Trim", assetId: String? = nil) {
         let s = max(0, min(startSec, endSec))
         let e = max(s + 0.1, endSec)
-        guard let clip = document.timeline.clips.first else { return }
-        let payload: [String: Any] = [
+        guard !document.timeline.clips.isEmpty else { return }
+        var payload: [String: Any] = [
             "type": "trimClip",
-            "assetId": assetId ?? clip.assetId,
-            "clipId": clip.id,
             "startSec": s,
             "endSec": e,
             "reason": reason,
         ]
+        if let assetId { payload["assetId"] = assetId }
         if let outcome = applyCoreCommand(payload), let createdId = outcome.createdId {
             selection = .trim(id: createdId)
         }
@@ -1363,6 +1369,41 @@ public final class AppDocumentController: ObservableObject {
         }
     }
 
+    func programmeTime(_ raw: Double) -> Double {
+        coreDocument?.programmeTime(raw: raw) ?? raw
+    }
+
+    /// Keep timeline coordinates out of the media model. The same Rust operation
+    /// maps both sides of each visible cut to its source clip or clips.
+    func projectedTrims() -> [TrimPill] {
+        guard !document.timeline.trimRanges.isEmpty, let coreDocument else { return [] }
+        do {
+            let data = try NarrationCursor().step(document: coreDocument, request: ["ruler": [:]])
+            return try JSONDecoder().decode([TrimPill].self, from: Data(data.utf8))
+        } catch {
+            lastError = error.localizedDescription
+            return []
+        }
+    }
+
+    func changeTrim(_ index: Int, start: Double? = nil, end: Double? = nil) {
+        do {
+            let scratch = try OpenScreenDocument(json: makeSnapshot())
+            var edit: [String: Any] = ["index": index]
+            if let start, let end {
+                edit["startSec"] = start
+                edit["endSec"] = end
+            } else {
+                edit["remove"] = true
+            }
+            _ = try NarrationCursor().step(document: scratch, request: ["ruler": edit])
+            let next = try JSONDecoder().decode(AxcutDocumentModel.self, from: Data(try scratch.toJSON().utf8))
+            mutate { $0 = next }
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
     public func resizeTrimRange(id: String, newStartSec: Double, newEndSec: Double) {
         guard let idx = document.timeline.trimRanges.firstIndex(where: { $0.id == id }) else { return }
         let s = max(0, newStartSec)
@@ -1375,6 +1416,11 @@ public final class AppDocumentController: ObservableObject {
 
     public func deleteSelectedElement() {
         guard let selection else { return }
+        if case let .trim(id) = selection, let index = projectedTrims().firstIndex(where: { $0.id == id }) {
+            changeTrim(index)
+            self.selection = nil
+            return
+        }
         if case let .clip(id) = selection {
             _ = applyCoreCommand(["type": "deleteClip", "clipId": id])
             self.selection = nil

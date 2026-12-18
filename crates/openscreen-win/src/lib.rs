@@ -4150,6 +4150,12 @@ mod tests {
         state.facet = InspectorFacet::Layout;
         state.cam_bg_mode = CamBackgroundMode::Custom;
         state.cam_bg_tab = BgTabKind::Gradient;
+        // Availability depends on the staged runtime, absent on a clean CI runner.
+        // Exercise both UI paths without reading the host's ONNX installation.
+        state.onnx_ready = false;
+        assert!(!compute_editor_layout(&state, 1440.0, 900.0).inspector_controls
+            .iter().any(|c| matches!(c.action, InspectorControlAction::SetCamBgTab(_))));
+        state.onnx_ready = true;
         let lay_cam_g = compute_editor_layout(&state, 1440.0, 900.0);
         assert!(lay_cam_g
             .inspector_controls

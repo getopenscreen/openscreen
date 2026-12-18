@@ -100,6 +100,18 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate {
         needsDisplay = true
     }
 
+    func followPlayback(_ time: Double) {
+        guard let view, selectedRange().length == 0 else { return }
+        let target = NSRange(location: indices.utf16(view.offset(at: time)), length: 0)
+        if selectedRange() != target {
+            toolbar?.removeFromSuperview()
+            setSelectedRange(target)
+            scrollRangeToVisible(target)
+            editingRun = false
+            updateMode()
+        }
+    }
+
     private func updateMode() {
         insertMode = selection.isEmpty && view?.at(selection.lowerBound)?.silence != true
         insertionPointColor = insertMode ? .systemOrange : .systemTeal
@@ -146,6 +158,11 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate {
             addMarker("cut", "✂", fr ? "Rétablir la coupe" : "Restore cut", .systemRed,
                       cut.clipId, cut.sourceSec, yAt(after?.start ?? sheet.text.unicodeScalars.count))
         }
+        for camera in sheet.cameraPassages ?? [] {
+            let after = sheet.pieces.first { $0.clipId == camera.clipId && $0.endSec > camera.startSec }
+            addMarker("camera", "◉", fr ? "Rétablir la caméra" : "Restore camera", .systemBlue,
+                      camera.clipId, camera.sourceSec, yAt(after?.start ?? sheet.text.unicodeScalars.count))
+        }
         var previous: String?
         for part in sheet.pieces {
             let y = yAt(part.start)
@@ -154,19 +171,13 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate {
                 addMarker("voice", "↶", fr ? "Rétablir la voix" : "Restore voice", .systemPurple,
                           part.clipId, part.sourceStartSec, y)
             }
-            if clips.first(where: { $0.id == part.clipId }).flatMap({ c in
-                model?.controller?.document.assets.first { $0.id == c.assetId }?.cameraTrack?.narrationCamera
-            }) != nil {
-                addMarker("camera", "◉", fr ? "Rétablir la caméra" : "Restore camera", .systemBlue,
-                          part.clipId, part.sourceStartSec, y)
-            }
             guard rows.insert(row).inserted else { continue }
             let attr: [NSAttributedString.Key:Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular), .foregroundColor: muted]
             if previous != part.clipId, positions[row]?.isEmpty != false, let label = nums[part.clipId] {
                 ("#\(label)" as NSString).draw(at: NSPoint(x: 8, y: y+4), withAttributes: attr)
             }
             previous = part.clipId
-            let time = (String(format: "%.1f", part.startSec) + "s") as NSString
+            let time = (String(format: "%.1f", model?.controller?.programmeTime(part.startSec) ?? part.startSec) + "s") as NSString
             time.draw(at: NSPoint(x: 91 - time.size(withAttributes: attr).width, y: y+4), withAttributes: attr)
             if part.silence {
                 let dots = NSBezierPath()
@@ -208,6 +219,14 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate {
         let flags = event.modifierFlags
         if flags.contains(.control), event.keyCode == 46 { model?.microphone(language: localeCode); return }
         if model?.busy == true { return }
+        if flags.contains(.control), event.keyCode == 49 { model?.controller?.togglePlay(); return }
+        if flags.contains(.control), event.keyCode == 115 || event.keyCode == 119 {
+            let location = event.keyCode == 115 ? 0 : string.utf16.count
+            setSelectedRange(NSRange(location: location, length: 0))
+            scrollRangeToVisible(selectedRange())
+            choosePosition()
+            return
+        }
         if event.keyCode == 114 {
             insertMode.toggle()
             editingRun = false
@@ -318,7 +337,7 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate {
             if sender.tag == 2 { request["voice"] = !picked.allSatisfy { $0.voiceRequested || $0.generatedVoice } }
             else { request["camera"] = !picked.allSatisfy(\.cameraRequested) }
             edit(request)
-            setSelectedRange(r)
+            if NSMaxRange(r) <= string.utf16.count { setSelectedRange(r) }
         case 4, 5: edit(payload(sender.tag == 4 ? "erase" : "cut", target))
         default: break
         }

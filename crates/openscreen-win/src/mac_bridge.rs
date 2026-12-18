@@ -108,11 +108,95 @@ pub unsafe extern "C" fn os_mac_programme_time(doc: *const OsDocument, raw: f64)
     })
 }
 
+/// Preview and export share the core's visible segments, camera layers and
+/// caption cues. The Swift shell caches this projection until a document edit.
+fn preview_plan(doc: &openscreen_core::document::AxcutDocument) -> Value {
+    use openscreen_core::{captions, scene, timeline::segment_raw_span_sec};
+    let segments = scene::resolve_visible_clips(doc);
+    let clips: Vec<_> = segments
+        .iter()
+        .map(|clip| {
+            let span = segment_raw_span_sec(clip, &doc.timeline.clips);
+            let asset = doc.assets.iter().find(|a| a.id == clip.asset_id);
+            let camera = asset.and_then(|a| scene::clip_camera(a, clip));
+            // A typing burst may precede the local freeze-file render.
+            let hold = clip
+                .inserted_speech
+                .as_ref()
+                .filter(|m| m.provider == openscreen_app::narration_clips::PROVIDER)
+                .and_then(|m| {
+                    doc.assets
+                        .iter()
+                        .find(|a| a.id == m.parent_source_asset_id)
+                        .map(|a| (m, a))
+                });
+            let path = hold
+                .map(|(_, a)| a.original_path.as_str())
+                .or_else(|| asset.map(|a| a.original_path.as_str()));
+            json!({"startSec":span.start_sec,"endSec":span.end_sec,
+            "sourceSec":clip.source_start_sec,"path":path,
+            "rotation":clip.rotation,"heldFrame":hold.map(|(m,_)|m.split_source_sec),
+            "camera":camera.map(|c|c.path),"offset":camera.map_or(0.,|c|c.offset_ms as f64/1000.)})
+        })
+        .collect();
+    let mut settings = captions::read_caption_settings(doc);
+    if !doc.timeline.caption_ranges.is_empty()
+        && doc
+            .legacy_editor
+            .as_ref()
+            .and_then(|l| l.get("captions").or_else(|| l.get("captionSettings")))
+            .is_none()
+    {
+        settings.enabled = true;
+    }
+    let cues: Vec<_> = if settings.enabled {
+        captions::derive_caption_cues(doc, &settings)
+            .iter()
+            .map(|cue| {
+                let shift = cue
+                    .clip_index
+                    .and_then(|id| segments.get(id))
+                    .map_or(0., |clip| {
+                        segment_raw_span_sec(clip, &doc.timeline.clips).start_sec
+                            - clip.source_start_sec
+                    });
+                json!({"startSec":cue.start_sec+shift,"endSec":cue.end_sec+shift,"text":cue.text})
+            })
+            .collect()
+    } else {
+        vec![]
+    };
+    json!({"clips":clips,"cues":cues,"style":settings})
+}
+
 fn step(
     doc: &mut openscreen_core::document::AxcutDocument,
     cursor: &mut Editor,
     input: Value,
 ) -> Result<Value> {
+    if input["resolveLegacy"] == true {
+        openscreen_app::media_probe::resolve_legacy_duration(doc);
+        return Ok(Value::Null);
+    }
+    if input["preview"] == true {
+        return Ok(preview_plan(doc));
+    }
+    if let Some(request) = input.get("captions") {
+        use openscreen_core::captions::{
+            apply_named_caption_style, read_caption_settings, write_caption_settings,
+        };
+        let mut settings = read_caption_settings(doc);
+        if let Some(enable) = request["enabled"].as_bool() {
+            settings.enabled = enable;
+        }
+        if let Some(style) = request["style"].as_str() {
+            apply_named_caption_style(&mut settings, style);
+        }
+        write_caption_settings(doc, &settings);
+        // Earlier Mac builds stored a second, static copy of the words.
+        doc.timeline.caption_ranges.clear();
+        return Ok(Value::Null);
+    }
     if let Some(request) = input.get("ruler") {
         return ruler(doc, request);
     }
@@ -339,6 +423,142 @@ mod export {
     }
 }
 
+/// Pipe output is not seekable. FFmpeg normally writes 0xffffffff as the
+/// RIFF and data lengths there. The local decoder uses these sizes to size
+/// its buffers and would process hours of zeros on a six-second clip.
+fn wav_for_whisper(pcm: &[u8]) -> Result<Vec<u8>> {
+    ensure!(
+        pcm.len() % 2 == 0 && pcm.len() <= 32_000 * 92,
+        "Unexpected PCM length"
+    );
+    let bytes = u32::try_from(pcm.len())?;
+    let mut wav = Vec::with_capacity(44 + pcm.len());
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(bytes + 36).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+    wav.extend_from_slice(&16_000u32.to_le_bytes());
+    wav.extend_from_slice(&32_000u32.to_le_bytes());
+    wav.extend_from_slice(b"\x02\0\x10\0data");
+    wav.extend_from_slice(&bytes.to_le_bytes());
+    wav.extend_from_slice(pcm);
+    Ok(wav)
+}
+
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+#[no_mangle]
+pub extern "C" fn os_mac_batch_create() -> *mut AtomicBool {
+    Box::into_raw(Box::new(AtomicBool::new(false)))
+}
+
+/// # Safety
+/// Caller retains the live cancellation token.
+#[no_mangle]
+pub unsafe extern "C" fn os_mac_batch_cancel(control: *const AtomicBool) {
+    if let Some(ctrl) = unsafe { control.as_ref() } {
+        ctrl.store(true, Ordering::Relaxed);
+    }
+}
+
+/// # Safety
+/// A live, now unused token from os_mac_batch_create, or null.
+#[no_mangle]
+pub unsafe extern "C" fn os_mac_batch_destroy(control: *mut AtomicBool) {
+    if !control.is_null() {
+        drop(unsafe { Box::from_raw(control) });
+    }
+}
+
+/// # Safety
+/// UTF-8 input strings, when present, and result storage must remain valid
+/// until return. A null movie path means inspect the local profile only.
+#[no_mangle]
+pub unsafe extern "C" fn os_mac_presenter(
+    locale: *const c_char,
+    movie: *const c_char,
+    out: *mut OsOwnedStr,
+) -> OsStatus {
+    use openscreen_app::{avatar_store as avatar, settings_store as cfg};
+    use std::{ffi::CStr, path::Path, process::Command};
+    status((|| {
+        let out = unsafe { out.as_mut() }.context("Missing presenter output")?;
+        ensure!(!locale.is_null(), "Missing locale");
+        let locale = unsafe { CStr::from_ptr(locale) }.to_str()?;
+        let dir = cfg::default_app_config_dir();
+        let prompt = avatar::avatar_capture_prompt(locale);
+        let profile = if movie.is_null() {
+            avatar::load_avatar_profile(&dir)
+        } else {
+            let path = Path::new(unsafe { CStr::from_ptr(movie) }.to_str()?);
+            ensure!(path.is_file(), "No recorded reference");
+            let parent = path.parent().context("Missing capture folder")?;
+            let voice = parent.join("voice.wav");
+            let video = parent.join("clip.mp4");
+            let tool = cfg::find_ffmpeg_binary().context("Missing FFmpeg")?;
+            let result = Command::new(tool)
+                .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-n", "-i"])
+                .arg(path)
+                .args(["-vn", "-ac", "1", "-ar", "48000", "-acodec", "pcm_s16le"])
+                .arg(&voice)
+                .args([
+                    "-an",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-c:v",
+                    "h264_videotoolbox",
+                    "-b:v",
+                    "5M",
+                    "-movflags",
+                    "+faststart",
+                ])
+                .arg(&video)
+                .args([
+                    "-ss",
+                    "0.5",
+                    "-frames:v",
+                    "1",
+                    "-c:v",
+                    "png",
+                    "-f",
+                    "image2pipe",
+                    "pipe:1",
+                ])
+                .output()?;
+            ensure!(
+                result.status.success()
+                    && result.stdout.len() > 16
+                    && voice.is_file()
+                    && video.is_file(),
+                "Capture failed: {}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            let wav = std::fs::read(&voice)?;
+            ensure!(
+                cfg::measure_wav_duration_sec(&wav).unwrap_or_default() > 2.0,
+                "Recording too short"
+            );
+            ensure!(
+                wav.chunks_exact(2)
+                    .skip(128)
+                    .any(|p| i16::from_le_bytes([p[0], p[1]]).unsigned_abs() > 260),
+                "Microphone is silent"
+            );
+            avatar::save_avatar_capture_bundle(
+                &dir,
+                Some(&result.stdout),
+                &voice,
+                prompt.script,
+                Some(&video),
+            )?
+        };
+        let response = json!({"script":prompt.script,"instruction":prompt.instruction,"seconds":avatar::AVATAR_CAPTURE_TARGET_SEC,
+            "ready":profile.has_video_sample() && profile.has_voice_sample()});
+        *out = OsOwnedStr::from_string(response.to_string());
+        Ok(())
+    })())
+}
+
 /// A fresh, private loopback server keeps raw media local. FFmpeg works in
 /// bounded chunks, including when a long screen recording is imported.
 fn recognize(
@@ -388,7 +608,7 @@ fn recognize(
                 "-acodec",
                 "pcm_s16le",
                 "-f",
-                "wav",
+                "s16le",
                 "pipe:1",
             ])
             .output()?;
@@ -397,7 +617,12 @@ fn recognize(
             "Audio unavailable: {}",
             String::from_utf8_lossy(&output.stderr)
         );
-        let raw = transport.infer(&output.stdout, "audio.wav", language, prompt)?;
+        let raw = transport.infer(
+            &wav_for_whisper(&output.stdout)?,
+            "audio.wav",
+            language,
+            prompt,
+        )?;
         let inferred = stt::normalize_whisper_inference(
             path.into(),
             if server.cpu_fallback {
@@ -441,6 +666,9 @@ pub unsafe extern "C" fn os_mac_narration_media(
     key: *const c_char,
     review: *const c_char,
     allow_paid: bool,
+    control: *const AtomicBool,
+    context: *mut c_void,
+    progress: extern "C" fn(*mut c_void, *const c_char),
     out: *mut OsOwnedStr,
 ) -> OsStatus {
     use openscreen_app::{mcp_runtime::narration_backend, settings_store as cfg};
@@ -464,7 +692,26 @@ pub unsafe extern "C" fn os_mac_narration_media(
             backend.review_narration(doc.doc())?
         } else {
             let review_id = unsafe { CStr::from_ptr(review) }.to_str()?;
-            backend.generate_narration(doc.doc_mut(), allow_paid, Some(review_id))?
+            let cancel = unsafe { control.as_ref() }.context("Missing cancel token")?;
+            use openscreen_app::narration_generate::Update;
+            backend.generate_narration_with_progress(
+                doc.doc_mut(),
+                allow_paid,
+                Some(review_id),
+                cancel,
+                |event| {
+                    let description = match event {
+                        Update::Cancel => "Cancelling…".to_owned(),
+                        Update::Task(task, current, total) => {
+                            format!("{} · {current}/{total}", task.stage().label(false))
+                        }
+                        Update::Remote(status) => format!("fal.ai · {status:?}"),
+                    };
+                    if let Ok(msg) = std::ffi::CString::new(description) {
+                        progress(context, msg.as_ptr());
+                    }
+                },
+            )?
         };
         *out = OsOwnedStr::from_string(serde_json::to_string(&result)?);
         Ok(())
@@ -475,6 +722,18 @@ pub unsafe extern "C" fn os_mac_narration_media(
 mod tests {
     use super::*;
     use openscreen_core::document::*;
+
+    #[test]
+    fn mac_whisper_wav_header_describes_only_real_samples() {
+        let wav = wav_for_whisper(&vec![0; 6 * 32000]).unwrap();
+        assert_eq!(wav.len(), 44 + 6 * 32000);
+        assert_eq!(&wav[4..8], &192036u32.to_le_bytes());
+        assert_eq!(&wav[40..44], &192000u32.to_le_bytes());
+        assert_eq!(
+            openscreen_app::settings_store::measure_wav_duration_sec(&wav),
+            Some(6.)
+        );
+    }
 
     fn fixture() -> AxcutDocument {
         let mut doc = create_empty_document("mac", "Editing", "2026-01-01T00:00:00Z");

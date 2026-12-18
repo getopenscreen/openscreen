@@ -2296,3 +2296,33 @@ fn headless_unicode_insert_and_camera_choice_match_native_editing() {
     assert!(edit(&mut remote, NarrationEdit::Erase { target }).is_err());
     assert_eq!(before, remote);
 }
+
+#[test]
+fn short_transcript_keeps_the_caret_clear_and_disables_generate_during_overflow() {
+    use crate::narration_view::{controls, footer_y, menu, row_at};
+    use crate::ui_model::InspectorControlAction;
+
+    let mut st = state();
+    st.selected_id = Some("clip_1".into());
+    st.duplicate_selected_region();
+    st.selected_id = None;
+    let sheet = Sheet::new(&st.doc);
+    let at = sheet.pieces.iter().rev().find(|p| p.clip == 0 && p.gap()).unwrap().range.start;
+    select(&mut st, at..at);
+    st.narration_type("Une nouvelle explication bien trop longue pour tenir dans cet espace").unwrap();
+    assert!(st.narration_shortage() > EPS);
+    // 1024 x 768 guest, a 360 px inspector and two rows of footer controls.
+    let body = crate::ui_model::RectF { x: 0., y: 0., width: 360., height: 208. };
+    let list = controls(&st, body).0;
+    let active = row_at(&list, st.narration.caret).unwrap();
+    st.inspector_scroll_y = (active.y - 54.).max(0.);
+    let list = controls(&st, body).0;
+    let active = row_at(&list, st.narration.caret).unwrap();
+    let popup = menu(&list).unwrap().rect;
+    assert!(popup.y >= active.y + active.height || popup.y + popup.height <= active.y,
+            "popover {popup:?} covers caret {active:?}");
+    assert!(popup.y + popup.height <= footer_y(&list).unwrap() + 0.1);
+    let generate = list.iter().find(|c| c.id == "tr.generate").unwrap();
+    assert!(!generate.active && matches!(generate.action, InspectorControlAction::None));
+    assert!(list.iter().any(|c| c.action == InspectorControlAction::Narration(Action::Extend)));
+}

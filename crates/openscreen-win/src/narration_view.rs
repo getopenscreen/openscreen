@@ -500,12 +500,22 @@ pub fn controls(state: &EditorPilotState, body: RectF) -> (Vec<PanelControl>, f3
                             .is_some_and(|o| o <= start && start <= o + c.label.chars().count())
                     })
                     .map_or(text_x, |c| c.rect.x);
+                // Reserve the caret row first. On a short inspector use the
+                // empty rail beside the adjacent row to fit one line of tools.
+                let anchor = if active == start { first } else { last };
+                let space = (anchor.y - body.y)
+                    .max(footer_top - anchor.y - anchor.height) - 4.;
+                let bounds = if space < 73. {
+                    rect(body.x + 5., 0., body.width - 12., space)
+                } else {
+                    rect(row_x, 0., width - rail, space)
+                };
                 let from = list.len();
                 context_controls(
                     state,
                     &s,
                     active,
-                    rect(row_x, 0., width - rail, body.height),
+                    bounds,
                     left,
                     playback,
                     &mut list,
@@ -516,15 +526,21 @@ pub fn controls(state: &EditorPilotState, body: RectF) -> (Vec<PanelControl>, f3
                         below + 4.
                     } else if first.y - 4. - h >= body.y {
                         first.y - 4. - h
-                    } else if active == start {
-                        first.y + first.height + 4.
+                    } else if footer_top - anchor.y - anchor.height >= anchor.y - body.y {
+                        anchor.y + anchor.height + 4.
                     } else {
-                        last.y - 4. - h
+                        anchor.y - 4. - h
                     };
                     let pos = top.clamp(body.y, (footer_top - h).max(body.y));
                     let dy = pos - bg.rect.y;
-                    for c in &mut list[from..] {
-                        c.rect.y += dy;
+                    if pos < anchor.y + anchor.height && pos + h > anchor.y && state.narration_shortage() > EPS {
+                        // At very small heights, keep the live draft visible.
+                        // A fresh click opens the tools again.
+                        list.truncate(from);
+                    } else {
+                        for c in &mut list[from..] {
+                            c.rect.y += dy;
+                        }
                     }
                 }
             }
@@ -813,11 +829,11 @@ fn footer_controls(
     }
     let mut y = 8.;
     let short = state.narration_shortage();
-    if short > 0.0001 {
+    if short > EPS {
         note(
             list,
             if fr {
-                format!("Il manque {short:.1} s")
+                format!("Il manque {short:.1} s").replace('.', ",")
             } else {
                 format!("{short:.1} s needed")
             },
@@ -958,9 +974,9 @@ fn footer_controls(
         "tr.generate",
         rect(right, y, generate_w, 31.),
         tr("Générer", "Generate"),
-        D::Primary,
-        true,
-        Hit::Narration(Action::Generate),
+        if short > EPS { D::Tool } else { D::Primary },
+        short <= EPS,
+        if short > EPS { Hit::None } else { Hit::Narration(Action::Generate) },
     );
     if pending > 0 {
         button.value_label = if pending > 99 {
@@ -1053,7 +1069,7 @@ fn context_controls(
     ));
     // Modes are a property of the caret, shared by typing and the microphone.
     // Keep them reachable on silence even after switching to Insert.
-    let stacked = voice.is_some() && w < 342.;
+    let stacked = voice.is_some() && w < 342. && (w < 300. || bounds.height >= 73.);
     let modes_w = if stacked {
         w
     } else if voice.is_some() {

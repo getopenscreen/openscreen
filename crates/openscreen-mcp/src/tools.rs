@@ -346,6 +346,8 @@ pub struct VideoExport {
 pub struct McpCoreContext {
     pub store: ProjectStore,
     pub exporter: Option<VideoExporter>,
+    /// Optional local lookup after ProjectStore has relinked saved media.
+    pub media_probe: Option<fn(&mut AxcutDocument)>,
     pub mcp_edits_enabled: Arc<AtomicBool>,
     pub require_checkpoint_for_closed: bool,
     pub speech_backend: Option<Arc<dyn McpSpeechBackend>>,
@@ -360,8 +362,17 @@ impl McpCoreContext {
             require_checkpoint_for_closed: true,
             speech_backend: None,
             exporter: None,
+            media_probe: None,
             on_project_saved: None,
         }
+    }
+
+    fn read_project(&self, id: &str) -> Result<AxcutDocument> {
+        let mut doc = self.store.get_project(id)?;
+        if let Some(resolve) = self.media_probe {
+            resolve(&mut doc);
+        }
+        Ok(doc)
     }
 
     pub fn with_speech_backend(mut self, backend: Arc<dyn McpSpeechBackend>) -> Self {
@@ -880,7 +891,7 @@ fn resolve_inline_or_stored_doc(ctx: &McpCoreContext, args: &Value) -> Result<Ax
         return parse_document_file(&raw);
     }
     let project_id = require_str(args, "projectId")?;
-    ctx.store.get_project(project_id)
+    ctx.read_project(project_id)
 }
 
 fn apply_project_mutation<F>(
@@ -916,6 +927,9 @@ where
         }));
     }
     let (mut doc, version) = ctx.store.get_project_for_update(project_id)?;
+    if let Some(resolve) = ctx.media_probe {
+        resolve(&mut doc);
+    }
     let summary_payload = mutate(&mut doc)?;
     validate_document(&doc)?;
 
@@ -964,7 +978,7 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
 
         "getProjectSummary" => {
             let project_id = require_str(args, "projectId")?;
-            let doc = ctx.store.get_project(project_id)?;
+            let doc = ctx.read_project(project_id)?;
             let primary = doc
                 .project
                 .primary_asset_id
@@ -1030,7 +1044,7 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
             let export = ctx.exporter.ok_or_else(|| {
                 anyhow::anyhow!("This build does not include the native compositor")
             })?;
-            let doc = ctx.store.get_project(require_str(args, "projectId")?)?;
+            let doc = ctx.read_project(require_str(args, "projectId")?)?;
             let options: VideoExport = serde_json::from_value(args.clone())?;
             if !options.output_path.is_absolute() {
                 bail!("Choose an absolute outputPath")

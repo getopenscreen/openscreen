@@ -4,13 +4,13 @@ use super::*;
 use crate::audio_wasapi::wasapi::MicrophoneRecorder;
 use crate::transcript_ops::ManagedWhisperServer;
 use openscreen_core::document::AxcutTimeline;
+use openscreen_core::narration::recording_limit;
 use openscreen_core::stt::SttTransport;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 use windows::core::PCWSTR;
 use windows::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_FILENAME, SND_NODEFAULT};
 
-const MAX_INSERT_SEC: f64 = 300.0;
 const EPS: f64 = 1e-6;
 
 /// Protect the audio until it is referenced by the document. The file is
@@ -184,28 +184,6 @@ impl Drop for Mic {
     }
 }
 
-// A take across contiguous clips is valid, but it must never reach into
-// material crossed out by a trim. The bounds use the editor's raw clock.
-fn available(timeline: &AxcutTimeline, at: f64, room: f64, insert: bool) -> f64 {
-    if !at.is_finite() || at < 0.0 || timeline.clips.is_empty() {
-        return 0.0;
-    }
-    if insert {
-        return MAX_INSERT_SEC;
-    }
-    if !room.is_finite() || room <= 0.0 {
-        return 0.0;
-    }
-    let mut end = at;
-    for span in openscreen_core::timeline::kept_raw_spans(&timeline.clips, &timeline.trim_ranges) {
-        if span.start_sec > end + EPS {
-            break;
-        }
-        end = end.max(span.end_sec);
-    }
-    (end - at).min(room)
-}
-
 fn playhead(at: f64, insert: bool, elapsed: f64) -> f64 {
     if insert {
         at
@@ -307,7 +285,7 @@ pub(super) fn start(ctx: &mut EditorWindowCtx, at: f64, room: f64, insert: bool)
         );
         return;
     }
-    let limit = available(&ctx.state.doc.timeline, at, room, insert);
+    let limit = recording_limit(&ctx.state.doc.timeline, at, room, insert);
     if limit < 0.06 {
         status(
             ctx,
@@ -593,7 +571,6 @@ pub(super) fn accept(ctx: &mut EditorWindowCtx, keep: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use openscreen_core::document::AxcutTrimRange;
     use openscreen_core::stt::{EmissionsJson, WhisperInferenceJson};
 
     struct Local;
@@ -658,45 +635,7 @@ mod tests {
     }
 
     #[test]
-    fn overtype_stops_at_selection_or_clip_local_trim_and_insert_stays_frozen() {
-        let first = AxcutClip {
-            id: "original".into(),
-            asset_id: "same".into(),
-            source_start_sec: 1.0,
-            source_end_sec: Some(5.0),
-            timeline_start_sec: 0.0,
-            timeline_end_sec: 4.0,
-            word_refs: vec![],
-            origin: RegionOrigin::User,
-            reason: String::new(),
-            crop_region: None,
-            rotation: None,
-            inserted_speech: None,
-        };
-        let copy = AxcutClip {
-            id: "copy".into(),
-            timeline_start_sec: 4.,
-            timeline_end_sec: 8.,
-            ..first.clone()
-        };
-        let timeline = AxcutTimeline {
-            clips: vec![first, copy],
-            trim_ranges: vec![AxcutTrimRange {
-                id: "trim".into(),
-                asset_id: "same".into(),
-                clip_id: Some("copy".into()),
-                start_sec: 2.,
-                end_sec: 3.,
-                reason: String::new(),
-                origin: RegionOrigin::User,
-            }],
-            ..Default::default()
-        };
-        assert_eq!(available(&timeline, 0., 8., false), 5.);
-        assert_eq!(available(&timeline, 4., 0.75, false), 0.75);
-        assert_eq!(available(&timeline, 5., 1., false), 0.);
-        assert_eq!(available(&timeline, 8., 0., false), 0.);
-        assert_eq!(available(&timeline, 8., 0., true), MAX_INSERT_SEC);
+    fn overtype_advances_while_insert_stays_frozen() {
         assert_eq!(playhead(4., false, 0.75), 4.75);
         assert_eq!(playhead(4., true, 0.75), 4.);
     }

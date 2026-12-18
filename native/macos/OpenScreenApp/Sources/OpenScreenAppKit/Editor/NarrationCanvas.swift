@@ -208,11 +208,50 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate {
     func textView(_ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange,
                   replacementString: String?) -> Bool {
         guard let replacementString, !replacementString.isEmpty else { return false }
-        var input = payload("write", affectedCharRange)
-        input["mode"] = insertMode ? "insert" : "overtype"
-        input["text"] = replacementString
-        edit(input, typing: true)
+        write(replacementString, at: affectedCharRange, typing: true)
         return false
+    }
+
+    private func write(_ text: String, at range: NSRange, typing: Bool) {
+        var input = payload("write", range)
+        input["mode"] = insertMode ? "insert" : "overtype"
+        input["text"] = text
+        edit(input, typing: typing)
+    }
+
+    // The native editor has no AppKit Edit menu. Forward its standard shortcuts
+    // to the active transcript without letting NSTextView mutate only its mirror.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection([.command, .shift, .control, .option])
+        if window?.firstResponder === self, modifiers == .command,
+           let key = event.charactersIgnoringModifiers?.lowercased(),
+           handleTextCommand(key, clipboard: .general) {
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    func handleTextCommand(_ key: String, clipboard: NSPasteboard) -> Bool {
+        guard model?.busy == false else { return false }
+        let range = selectedRange()
+        switch key {
+        case "a":
+            selectAll(nil)
+            choosePosition()
+        case "c", "x":
+            guard range.length > 0 else { return true }
+            let text = (string as NSString).substring(with: range)
+            clipboard.clearContents()
+            if clipboard.setString(text, forType: .string), key == "x" {
+                edit(payload("erase", range))
+            }
+        case "v":
+            guard let text = clipboard.string(forType: .string), !text.isEmpty else { return true }
+            write(text, at: range, typing: false)
+        default:
+            return false
+        }
+        return true
     }
 
     override func keyDown(with event: NSEvent) {

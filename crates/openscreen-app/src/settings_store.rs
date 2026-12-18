@@ -17,7 +17,7 @@ use openscreen_core::stt::{
     WHISPER_MODEL,
 };
 
-pub const APP_VERSION: &str = "2.5.0";
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const TTS_CONFIG_FILE: &str = "tts-config.json";
 pub const RECORDINGS_LOCATION_FILE: &str = "recordings-location.json";
 
@@ -364,16 +364,12 @@ pub fn provider_supports_reasoning(provider_id: &str) -> bool {
 
 /// Compare two semver strings such as `"2.5.0"` and `"v2.6.1"`.
 pub fn compare_semver(current: &str, latest: &str) -> std::cmp::Ordering {
-    fn parse_parts(s: &str) -> (u64, u64, u64) {
-        let core = s.trim().trim_start_matches(['v', 'V']);
-        let main = core.split(['-', '+']).next().unwrap_or(core);
-        let mut it = main.split('.');
-        let maj = it.next().and_then(|p| p.parse().ok()).unwrap_or(0);
-        let min = it.next().and_then(|p| p.parse().ok()).unwrap_or(0);
-        let pat = it.next().and_then(|p| p.parse().ok()).unwrap_or(0);
-        (maj, min, pat)
+    let parse = |s: &str| semver::Version::parse(s.trim().trim_start_matches(['v', 'V']));
+    match (parse(current), parse(latest)) {
+        (Ok(current), Ok(latest)) => current.cmp_precedence(&latest),
+        // A non-version tag cannot prove that an update is newer.
+        _ => std::cmp::Ordering::Equal,
     }
-    parse_parts(current).cmp(&parse_parts(latest))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -399,7 +395,7 @@ pub fn parse_github_release_payload(
     let url = val
         .get("html_url")
         .and_then(|v| v.as_str())
-        .unwrap_or("https://github.com/siddharthvaddem/openscreen/releases/latest")
+        .unwrap_or("https://github.com/getopenscreen/openscreen/releases/latest")
         .to_string();
     let update_available = compare_semver(current_version, tag) == std::cmp::Ordering::Less;
     Ok(UpdateCheckResult {
@@ -420,7 +416,7 @@ pub fn check_latest_github_release(
         .filter(|s| !s.trim().is_empty());
     let endpoint = url_override
         .or(env_url.as_deref())
-        .unwrap_or("https://api.github.com/repos/siddharthvaddem/openscreen/releases/latest");
+        .unwrap_or("https://api.github.com/repos/getopenscreen/openscreen/releases/latest");
     #[cfg(windows)]
     {
         let ua = format!("OpenScreen-Native/{APP_VERSION}");
@@ -5782,6 +5778,19 @@ mod tests {
     }
 
     #[test]
+    fn stable_update_from_rc_uses_the_canonical_repository() {
+        use std::cmp::Ordering;
+
+        let stable = parse_github_release_payload("3.0.0-rc.1", br#"{"tag_name":"v3.0.0"}"#).unwrap();
+        assert!(stable.update_available);
+        assert_eq!(stable.release_url, "https://github.com/getopenscreen/openscreen/releases/latest");
+        assert_eq!(compare_semver("3.0.0-rc.2", "3.0.0-rc.10"), Ordering::Less);
+        assert_eq!(compare_semver("3.0.0+build.2", "v3.0.0"), Ordering::Equal);
+        assert_eq!(compare_semver("3.0.0", "v3.0.0-rc.1"), Ordering::Greater);
+        assert_eq!(compare_semver("3.0.0-rc.1", "v2.5.0"), Ordering::Greater);
+    }
+
+    #[test]
     fn semver_comparison_and_github_release_parser_detect_updates() {
         assert_eq!(compare_semver("2.5.0", "2.5.0"), std::cmp::Ordering::Equal);
         assert_eq!(compare_semver("2.5.0", "2.6.0"), std::cmp::Ordering::Less);
@@ -5894,7 +5903,7 @@ mod tests {
 
     #[test]
     fn round13c_app_version_and_recordings_location_json_sync() {
-        assert_eq!(APP_VERSION, "2.5.0");
+        assert_eq!(APP_VERSION, env!("CARGO_PKG_VERSION"));
         let dir = std::env::temp_dir().join(format!(
             "openscreen_r13c_recloc_{}",
             openscreen_core::store::next_unique_id("rl")

@@ -1808,6 +1808,7 @@ dependencies = [
  "openscreen-compositor",
  "openscreen-core",
  "openscreen-mcp",
+ "semver",
  "serde",
  "serde_json",
 ]

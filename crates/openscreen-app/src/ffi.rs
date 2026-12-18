@@ -37,7 +37,7 @@ use crate::transcript_ops::{
     toggle_trim_span,
 };
 
-static APP_VERSION_CSTR: &[u8] = b"0.1.0-round11\0";
+static APP_VERSION_CSTR: &[u8] = concat!(env!("CARGO_PKG_VERSION"), "\0").as_bytes();
 
 unsafe fn slice_to_utf8<'a>(ptr: *const c_char, len: usize) -> Option<&'a str> {
     if ptr.is_null() {
@@ -1022,6 +1022,13 @@ pub unsafe extern "C" fn os_app_plan_auto_zooms_json(
 mod tests {
     use super::*;
     use openscreen_core::ffi_abi::{os_bytes_free, os_str_free};
+
+    #[test]
+    fn app_version_matches_the_native_package() {
+        // SAFETY: os_app_version returns a static NUL-terminated string.
+        let version = unsafe { std::ffi::CStr::from_ptr(os_app_version()) };
+        assert_eq!(version.to_str().unwrap(), env!("CARGO_PKG_VERSION"));
+    }
 
     unsafe fn take_owned_str(s: OsOwnedStr) -> String {
         let out = std::str::from_utf8(slice::from_raw_parts(s.ptr as *const u8, s.len))

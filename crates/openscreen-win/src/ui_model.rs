@@ -12910,16 +12910,6 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
 
     // ── AppMenu Popover (exact v2.5.0 EditorTopBar.tsx + inline scrollable locale list) ─
     let (app_menu_panel, app_menu_items) = if state.app_menu_open {
-        let mw = 230.0_f32;
-        let mx = safe_clamp_pos(
-            if rtl {
-                brand_menu_btn.x + brand_menu_btn.width - mw
-            } else {
-                80.0_f32
-            },
-            8.0,
-            w - mw - 8.0,
-        );
         let my = tokens.topbar_h - 6.0;
         let lang_name = match state.locale.split('-').next().unwrap_or("en") {
             "ar" => "عربي",
@@ -12964,7 +12954,7 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
             ),
             (
                 AppMenuAction::SaveProjectAs,
-                state.tr("editor.topbar.saveProjectAs", "Save project as…").to_string(),
+                state.tr("dialogs.unsavedChanges.saveProjectAs", "Save project as…").to_string(),
                 true,
             ),
             (
@@ -13062,6 +13052,24 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
                 false,
             ),
         ]);
+        // A translated label and the trailing version or language share a row.
+        // Match the icon, chevron and padding in the menu painter.
+        let mw = entries.iter().map(|(action, label, _)| {
+            let chevron = matches!(action, AppMenuAction::ToggleLanguageSubmenu);
+            let extra = if chevron { 14.0 } else { 0.0 };
+            let (left, right) = label.split_once('\t').unwrap_or((label.as_str(), ""));
+            let trailing = if right.is_empty() { 0.0 } else { 10.0 + button_label_width(right) };
+            58.0 + button_label_width(left) + trailing + extra
+        }).fold(230.0_f32, f32::max).min(w - 16.0);
+        let mx = safe_clamp_pos(
+            if rtl {
+                brand_menu_btn.x + brand_menu_btn.width - mw
+            } else {
+                80.0_f32
+            },
+            8.0,
+            w - mw - 8.0,
+        );
         let mut cy = my + 8.0;
         let mut items = Vec::with_capacity(entries.len());
         for (act, lbl, sep_after) in entries {

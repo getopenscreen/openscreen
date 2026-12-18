@@ -1362,14 +1362,14 @@ mod tests {
         assert!((lay_med.media_cards[0].2.height - 141.0).abs() <= 0.5);
         assert!((lay_med.media_import_btn.height - 44.0).abs() <= 0.5);
 
-        // Wordmark popover exact geometry (80, 51, 230×435 with `F5-1` Save project as…)
+        // Wordmark popover keeps its anchor and grows to fit the build version.
         state.mode = EditorWorkspaceMode::Edit;
         state.app_menu_open = true;
         let lay_pop = compute_editor_layout(&state, 1440.0, 900.0);
         let pop = lay_pop.app_menu_panel.expect("app menu panel");
         assert!((pop.x - 80.0).abs() <= 0.5, "pop.x={}", pop.x);
         assert!((pop.y - 51.0).abs() <= 0.5, "pop.y={}", pop.y);
-        assert!((pop.width - 230.0).abs() <= 0.5, "pop.w={}", pop.width);
+        assert!(pop.width >= 230.0 && pop.x + pop.width <= 1440.0, "pop.w={}", pop.width);
         assert!((pop.height - 435.0).abs() <= 6.0, "pop.h={}", pop.height);
         state.app_menu_open = false;
 
@@ -3139,8 +3139,8 @@ mod tests {
             None
         }
 
-        // DEF-5: Version is 2.5.0 everywhere (About modal + AppMenu)
-        assert_eq!(APP_VERSION, "2.5.0");
+        // DEF-5: About and the menu must match the packaged binary, including its RC suffix.
+        assert_eq!(APP_VERSION, env!("CARGO_PKG_VERSION"));
         let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "en");
         state.dialog = ActiveDialog::About;
         let lay_about = compute_editor_layout(&state, 1440.0, 900.0);
@@ -3149,14 +3149,18 @@ mod tests {
             .iter()
             .find(|c| c.id == "dlg.about.version")
             .expect("About version row");
-        assert_eq!(about_ver.value_label, "v2.5.0");
+        assert_eq!(about_ver.value_label, format!("v{APP_VERSION}"));
+        assert!(lay_about.dialog_controls.iter().any(|c| matches!(
+            c.action,
+            InspectorControlAction::AboutOpenUrl("https://github.com/getopenscreen/openscreen")
+        )));
         state.dialog = ActiveDialog::None;
         state.app_menu_open = true;
         let lay_menu = compute_editor_layout(&state, 1440.0, 900.0);
         assert!(lay_menu
             .app_menu_items
             .iter()
-            .any(|(_, lbl, _, _)| lbl.contains("2.5.0")));
+            .any(|(_, lbl, _, _)| lbl.ends_with(APP_VERSION)));
         state.app_menu_open = false;
 
         // DEF-1: Media card UIA + detail drawer UIA (`media.card.0` + `openscreen.mediaDetail`)

@@ -602,7 +602,7 @@ public struct DiagnosticsSnapshotDTO: Codable, Equatable, Sendable {
     public var captionsEnabled: Bool
 
     public init(
-        appVersion: String = "2.5.0-macos",
+        appVersion: String = OpenScreenAppServices.appVersion,
         onnxReady: Bool = false,
         captureHelperFound: String? = "ScreenCaptureKit (in-process)",
         ffmpegFound: String? = nil,

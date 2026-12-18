@@ -3160,7 +3160,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                 slider_frac: 0.0,
                 swatch_colors: None,
                 visual: ControlVisual::Default,
-                action: InspectorControlAction::AboutOpenUrl("https://github.com/siddharthvaddem/openscreen"),
+                action: InspectorControlAction::AboutOpenUrl("https://github.com/getopenscreen/openscreen"),
             });
             ctrls.push(PanelControl {
                 id: "dlg.about.license".into(),
@@ -3179,7 +3179,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                 id: "dlg.about.copy".into(),
                 rect: RectF { x: ix, y: fy, width: 120.0, height: 34.0 },
                 kind: PanelControlKind::PillButton,
-                label: "Copy info".into(),
+                label: state.tr("common.actions.copy", "Copy info").to_string(),
                 value_label: String::new(),
                 active: false,
                 slider_frac: 0.0,

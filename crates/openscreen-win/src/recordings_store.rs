@@ -47,7 +47,7 @@ pub fn move_to_recycle_bin(path: &Path) -> Result<()> {
 /// from the live Windows `EditorPilotState`.
 pub fn build_diagnostics_zip_bytes(state: &crate::ui_model::EditorPilotState) -> Vec<u8> {
     let snap = DiagnosticsSnapshot {
-        app_version: "2.5.0-native-win".to_owned(),
+        app_version: crate::settings_store::APP_VERSION.to_owned(),
         onnx_ready: state.onnx_ready,
         capture_helper_found: crate::capture::resolve_wgc_capture_exe()
             .map(|p| p.to_string_lossy().into_owned()),
@@ -103,6 +103,7 @@ mod tests {
         assert_eq!(&bytes[eocd_pos..eocd_pos + 4], b"PK\x05\x06");
         let text = String::from_utf8_lossy(&bytes);
         assert!(text.contains("diagnostics.json"));
+        assert!(text.contains(env!("CARGO_PKG_VERSION")));
         assert!(text.contains("settings-redacted.json"));
         assert!(text.contains("project-summary.json"));
     }

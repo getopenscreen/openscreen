@@ -42,6 +42,87 @@ final class OpenScreenAppTests: XCTestCase {
     }
 
     @MainActor
+    func testClipboardWritesThroughTheTranscriptAndKeepsAccents() throws {
+        let controller = AppDocumentController(document: AppDocumentController.makeSampleDemoDocument())
+        let editor = controller.narration
+        editor.reload(controller)
+        let view = NarrationTextView(frame: NSRect(x: 0, y: 0, width: 420, height: 300))
+        view.model = editor
+        view.render(editor.sheet, palette: .loadFromRust(darkMode: true))
+        let clipboard = NSPasteboard.withUniqueName()
+        defer { clipboard.releaseGlobally() }
+        XCTAssertTrue(clipboard.setString("déjà", forType: .string))
+        let original = view.string
+        view.setSelectedRange(NSRange(location: 0, length: 0))
+        XCTAssertTrue(view.handleTextCommand("v", clipboard: clipboard))
+        XCTAssertTrue(view.string.contains("déjà"))
+        XCTAssertEqual(editor.sheet?.text, view.string)
+        XCTAssertTrue(controller.document.transcripts.contains { transcript in
+            transcript.words.contains { $0.text == "déjà" }
+        })
+        view.setSelectedRange((view.string as NSString).range(of: "déjà"))
+        clipboard.clearContents()
+        XCTAssertTrue(view.handleTextCommand("c", clipboard: clipboard))
+        XCTAssertEqual(clipboard.string(forType: .string), "déjà")
+        let duration = controller.totalDurationSec
+        XCTAssertTrue(view.handleTextCommand("x", clipboard: clipboard))
+        XCTAssertFalse(view.string.contains("déjà"))
+        XCTAssertEqual(controller.totalDurationSec, duration, accuracy: 0.001)
+        controller.undo()
+        controller.undo()
+        editor.reload(controller)
+        XCTAssertEqual(editor.sheet?.text, original)
+    }
+
+    @MainActor
+    func testInsertAndForwardDeleteKeepARepeatedBackspaceInsideTheHold() throws {
+        // Drive the key codes directly. The desktop driver maps both deletion keys
+        // to Backspace and cannot set isARepeat or send Insert.
+        func key(_ code: UInt16, control: Bool = false, repeating: Bool = false) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: control ? .control : [],
+                timestamp: 0, windowNumber: 0, context: nil,
+                characters: "", charactersIgnoringModifiers: "", isARepeat: repeating, keyCode: code
+            ))
+        }
+
+        let controller = AppDocumentController(document: AppDocumentController.makeSampleDemoDocument())
+        let editor = controller.narration
+        editor.reload(controller)
+        let view = NarrationTextView(frame: NSRect(x: 0, y: 0, width: 420, height: 300))
+        view.model = editor
+        view.render(editor.sheet, palette: .loadFromRust(darkMode: true))
+        let initialMode = view.insertMode
+        view.keyDown(with: try key(114))
+        XCTAssertEqual(view.insertMode, !initialMode)
+        if !view.insertMode { view.keyDown(with: try key(114)) }
+
+        let clipboard = NSPasteboard.withUniqueName()
+        defer { clipboard.releaseGlobally() }
+        XCTAssertTrue(clipboard.setString("Zébra", forType: .string))
+        view.setSelectedRange(NSRange(location: 0, length: 0))
+        XCTAssertTrue(view.handleTextCommand("v", clipboard: clipboard))
+        let inserted = try XCTUnwrap(view.string.range(of: "Zébra"))
+        let start = NSRange(inserted, in: view.string).location
+        let duration = controller.totalDurationSec
+        view.setSelectedRange(NSRange(location: start + 1, length: 0))
+        view.keyDown(with: try key(117))
+        let remaining = try XCTUnwrap(view.string.range(of: "Zbra"))
+        let end = NSMaxRange(NSRange(remaining, in: view.string))
+
+        view.setSelectedRange(NSRange(location: end, length: 0))
+        for index in 0..<12 {
+            view.keyDown(with: try key(51, repeating: index > 0))
+        }
+        XCTAssertFalse(view.string.hasPrefix("Z"))
+        XCTAssertTrue(controller.projectedTrims().isEmpty)
+        XCTAssertEqual(controller.totalDurationSec, duration, accuracy: 0.001)
+        view.setSelectedRange(NSRange(location: start, length: 0))
+        view.keyDown(with: try key(117, control: true))
+        XCTAssertFalse(controller.projectedTrims().isEmpty)
+    }
+
+    @MainActor
     func testMicrophoneUsesCoreBoundsWithoutStartingTheAudioTransport() throws {
         let controller = AppDocumentController(document: AppDocumentController.makeSampleDemoDocument())
         controller.loopEnabled = true

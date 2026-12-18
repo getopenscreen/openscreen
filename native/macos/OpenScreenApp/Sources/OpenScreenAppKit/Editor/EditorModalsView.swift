@@ -20,6 +20,7 @@ func closeEditorModal(_ onClose: (() -> Void)?, fallback dismiss: DismissAction)
 
 public struct StylePresetsPopoverView: View {
     @ObservedObject var controller: AppDocumentController
+    @ObservedObject var i18n: LocalizationManager
     @ObservedObject var services: AppServicesStore
     public var onDismiss: () -> Void
 
@@ -30,8 +31,14 @@ public struct StylePresetsPopoverView: View {
     @State private var nameDraft: String = ""
     @State private var errorMessage: String?
 
-    public init(controller: AppDocumentController, services: AppServicesStore = .shared, onDismiss: @escaping () -> Void = {}) {
+    public init(
+        controller: AppDocumentController,
+        i18n: LocalizationManager = .shared,
+        services: AppServicesStore = .shared,
+        onDismiss: @escaping () -> Void = {}
+    ) {
         self.controller = controller
+        self.i18n = i18n
         self.services = services
         self.onDismiss = onDismiss
     }
@@ -39,7 +46,7 @@ public struct StylePresetsPopoverView: View {
     public var body: some View {
         let p = services.palette
         VStack(alignment: .leading, spacing: 2) {
-            Text("Style presets")
+            Text(i18n.string("presets.title"))
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(p.muted)
                 .padding(.horizontal, 10)
@@ -53,7 +60,7 @@ public struct StylePresetsPopoverView: View {
 
             if isCreating {
                 VStack(alignment: .leading, spacing: 6) {
-                    TextField("Preset name", text: $nameDraft)
+                    TextField(i18n.string("presets.namePlaceholder"), text: $nameDraft)
                         .textFieldStyle(.roundedBorder)
                         .font(.system(size: 12))
                     if let errorMessage {
@@ -62,7 +69,7 @@ public struct StylePresetsPopoverView: View {
                             .foregroundStyle(p.danger)
                     }
                     HStack(spacing: 6) {
-                        Button("Cancel") {
+                        Button(i18n.string("settings.cancel")) {
                             isCreating = false
                             nameDraft = ""
                             errorMessage = nil
@@ -70,10 +77,10 @@ public struct StylePresetsPopoverView: View {
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                         Spacer()
-                        Button("Save") {
+                        Button(i18n.string("settings.save")) {
                             let clean = nameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
                             guard !clean.isEmpty else {
-                                errorMessage = "Preset name is required"
+                                errorMessage = i18n.string("presets.nameRequired")
                                 return
                             }
                             if let created = services.createStylePreset(
@@ -85,7 +92,7 @@ public struct StylePresetsPopoverView: View {
                                 nameDraft = ""
                                 errorMessage = nil
                             } else {
-                                errorMessage = services.lastStatusMessage ?? "Could not save preset"
+                                errorMessage = services.lastStatusMessage ?? i18n.string("presets.couldNotSave")
                             }
                         }
                         .buttonStyle(.borderedProminent)
@@ -101,7 +108,7 @@ public struct StylePresetsPopoverView: View {
                     errorMessage = nil
                 } label: {
                     HStack(spacing: 6) {
-                        Text("Create new preset...")
+                        Text(i18n.string("presets.createNew"))
                             .font(.system(size: 12.5, weight: .medium))
                         Spacer()
                     }
@@ -114,7 +121,7 @@ public struct StylePresetsPopoverView: View {
             }
         }
         .padding(6)
-        .frame(width: 216)
+        .frame(width: 228)
         .background(p.surface1, in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(p.border, lineWidth: 1))
         .shadow(color: .black.opacity(p.isDark ? 0.45 : 0.14), radius: 18, y: 8)
@@ -149,7 +156,7 @@ public struct StylePresetsPopoverView: View {
                             .lineLimit(1)
 
                         if preset.defaultForNew {
-                            Text("Default")
+                            Text(i18n.string("presets.default"))
                                 .font(.system(size: 9.5, weight: .medium))
                                 .foregroundStyle(p.brand)
                                 .padding(.horizontal, 4)
@@ -182,13 +189,13 @@ public struct StylePresetsPopoverView: View {
             if expandedPresetId == preset.id {
                 VStack(alignment: .leading, spacing: 4) {
                     if renamingPresetId == preset.id {
-                        TextField("New name", text: $nameDraft)
+                        TextField(i18n.string("presets.newName"), text: $nameDraft)
                             .textFieldStyle(.roundedBorder)
                             .font(.system(size: 12))
                         HStack {
-                            Button("Cancel") { renamingPresetId = nil }.controlSize(.mini)
+                            Button(i18n.string("settings.cancel")) { renamingPresetId = nil }.controlSize(.mini)
                             Spacer()
-                            Button("Save") {
+                            Button(i18n.string("settings.save")) {
                                 services.renameStylePreset(id: preset.id, newName: nameDraft)
                                 renamingPresetId = nil
                                 expandedPresetId = nil
@@ -198,13 +205,13 @@ public struct StylePresetsPopoverView: View {
                             .controlSize(.mini)
                         }
                     } else if deletingPresetId == preset.id {
-                        Text("Delete \"\(preset.name)\"?")
+                        Text("\(i18n.string("presets.delete")) \"\(preset.name)\"?")
                             .font(.caption)
                             .foregroundStyle(p.fg2)
                         HStack {
-                            Button("Cancel") { deletingPresetId = nil }.controlSize(.mini)
+                            Button(i18n.string("settings.cancel")) { deletingPresetId = nil }.controlSize(.mini)
                             Spacer()
-                            Button("Delete") {
+                            Button(i18n.string("presets.delete")) {
                                 services.deleteStylePreset(id: preset.id)
                                 deletingPresetId = nil
                                 expandedPresetId = nil
@@ -214,28 +221,28 @@ public struct StylePresetsPopoverView: View {
                             .controlSize(.mini)
                         }
                     } else {
-                        Button("Update with current style") {
+                        Button(i18n.string("presets.updateCurrent")) {
                             services.updateStylePreset(id: preset.id, appearance: controller.composition.toStylePresetAppearance())
                             expandedPresetId = nil
                         }
                         .font(.caption)
                         .buttonStyle(.plain)
 
-                        Button(preset.defaultForNew ? "Clear default for new" : "Use as default for new") {
+                        Button(preset.defaultForNew ? i18n.string("presets.clearDefault") : i18n.string("presets.useAsDefault")) {
                             services.setDefaultStylePreset(id: preset.defaultForNew ? nil : preset.id)
                             expandedPresetId = nil
                         }
                         .font(.caption)
                         .buttonStyle(.plain)
 
-                        Button("Rename") {
+                        Button(i18n.string("presets.rename")) {
                             nameDraft = preset.name
                             renamingPresetId = preset.id
                         }
                         .font(.caption)
                         .buttonStyle(.plain)
 
-                        Button("Delete") {
+                        Button(i18n.string("presets.delete")) {
                             deletingPresetId = preset.id
                         }
                         .font(.caption)
@@ -256,6 +263,7 @@ public struct StylePresetsPopoverView: View {
 // MARK: - Keyboard Shortcuts Modal (`22_dialog_shortcuts.png`, backed by `os_app_shortcuts_*`)
 
 public struct ShortcutsModalView: View {
+    @ObservedObject var i18n: LocalizationManager
     @ObservedObject var services: AppServicesStore
     @Environment(\.dismiss) private var dismiss
     public var onClose: (() -> Void)?
@@ -263,7 +271,8 @@ public struct ShortcutsModalView: View {
     @State private var capturingAction: ShortcutActionIdDTO?
     @State private var keyMonitor: Any?
 
-    public init(services: AppServicesStore = .shared, onClose: (() -> Void)? = nil) {
+    public init(i18n: LocalizationManager = .shared, services: AppServicesStore = .shared, onClose: (() -> Void)? = nil) {
+        self.i18n = i18n
         self.services = services
         self.onClose = onClose
     }
@@ -279,7 +288,7 @@ public struct ShortcutsModalView: View {
             HStack(spacing: 8) {
                 LucideIconView("keyboard", size: 16, strokeWidth: 2.0, fallback: "keyboard")
                     .foregroundStyle(p.brand)
-                Text("Keyboard Shortcuts")
+                Text(i18n.string("menu.shortcuts"))
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(p.fgEmphasis)
                 Spacer()
@@ -297,7 +306,7 @@ public struct ShortcutsModalView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    Text("Configurable")
+                    Text(i18n.string("shortcuts.configurable"))
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(p.muted)
 
@@ -313,7 +322,7 @@ public struct ShortcutsModalView: View {
                                 Button {
                                     startCapturing(action)
                                 } label: {
-                                    Text(isCapturing ? "Press a key…" : (binding?.macOSKeycap ?? "Unbound"))
+                                    Text(isCapturing ? i18n.string("shortcuts.pressKey") : (binding?.macOSKeycap ?? i18n.string("shortcuts.unbound")))
                                         .font(.system(size: 11.5, weight: .medium, design: .monospaced))
                                         .foregroundStyle(isCapturing ? p.brand : p.fg2)
                                         .padding(.horizontal, 10)
@@ -329,22 +338,22 @@ public struct ShortcutsModalView: View {
                             .padding(.vertical, 3)
                         }
                         fixedShortcutRow("Play / Pause", keycap: "Space", palette: p)
-                        fixedShortcutRow("Copy Selected", keycap: "Cmd + C", palette: p)
-                        fixedShortcutRow("Paste", keycap: "Cmd + V", palette: p)
+                        fixedShortcutRow(i18n.string("menu.copy"), keycap: "Cmd + C", palette: p)
+                        fixedShortcutRow(i18n.string("menu.paste"), keycap: "Cmd + V", palette: p)
                     }
 
                     Divider().overlay(p.border)
 
-                    Text("Fixed")
+                    Text(i18n.string("shortcuts.fixed"))
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(p.muted)
 
                     VStack(spacing: 6) {
-                        fixedShortcutRow("Undo", keycap: "Cmd + Z", palette: p)
-                        fixedShortcutRow("Redo", keycap: "Cmd + Shift + Z", palette: p)
-                        fixedShortcutRow("Save Project", keycap: "Cmd + S", palette: p)
-                        fixedShortcutRow("Timeline Zoom", keycap: "Cmd + Scroll", palette: p)
-                        fixedShortcutRow("Timeline Pan", keycap: "Shift + Scroll", palette: p)
+                        fixedShortcutRow(i18n.string("topbar.undo"), keycap: "Cmd + Z", palette: p)
+                        fixedShortcutRow(i18n.string("topbar.redo"), keycap: "Cmd + Shift + Z", palette: p)
+                        fixedShortcutRow(i18n.string("menu.saveProject"), keycap: "Cmd + S", palette: p)
+                        fixedShortcutRow("Timeline \(i18n.string("timeline.zoom"))", keycap: "Cmd + Scroll", palette: p)
+                        fixedShortcutRow("Timeline \(i18n.string("timeline.pan"))", keycap: "Shift + Scroll", palette: p)
                     }
                 }
                 .padding(18)
@@ -359,7 +368,7 @@ public struct ShortcutsModalView: View {
                 } label: {
                     HStack(spacing: 6) {
                         LucideIconView("rotate-ccw", size: 13, strokeWidth: 2.0, fallback: "arrow.counterclockwise")
-                        Text("Reset to defaults")
+                        Text(i18n.string("shortcuts.resetDefaults"))
                     }
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(p.muted)
@@ -368,7 +377,7 @@ public struct ShortcutsModalView: View {
 
                 Spacer()
 
-                Button("Cancel") {
+                Button(i18n.string("settings.cancel")) {
                     stopCapturing()
                     closeEditorModal(onClose, fallback: dismiss)
                 }
@@ -378,7 +387,7 @@ public struct ShortcutsModalView: View {
                 .padding(.horizontal, 12)
                 .frame(height: 34)
 
-                Button("Save") {
+                Button(i18n.string("settings.save")) {
                     stopCapturing()
                     closeEditorModal(onClose, fallback: dismiss)
                 }
@@ -416,8 +425,9 @@ public struct ShortcutsModalView: View {
     private func startCapturing(_ action: ShortcutActionIdDTO) {
         stopCapturing()
         capturingAction = action
+        services.isCapturingShortcut = true
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            if event.keyCode == 53 { // Escape cancels
+            if event.keyCode == 53 { // Escape cancels capture without closing modal
                 stopCapturing()
                 return nil
             }
@@ -438,6 +448,7 @@ public struct ShortcutsModalView: View {
 
     private func stopCapturing() {
         capturingAction = nil
+        services.isCapturingShortcut = false
         if let keyMonitor {
             NSEvent.removeMonitor(keyMonitor)
             self.keyMonitor = nil
@@ -470,14 +481,21 @@ public struct ShortcutsModalView: View {
 
 public struct ManageRecordingsModalView: View {
     @ObservedObject var controller: AppDocumentController
+    @ObservedObject var i18n: LocalizationManager
     @ObservedObject var services: AppServicesStore
     @Environment(\.dismiss) private var dismiss
     public var onClose: (() -> Void)?
 
     @State private var selectedPaths: Set<String> = []
 
-    public init(controller: AppDocumentController, services: AppServicesStore = .shared, onClose: (() -> Void)? = nil) {
+    public init(
+        controller: AppDocumentController,
+        i18n: LocalizationManager = .shared,
+        services: AppServicesStore = .shared,
+        onClose: (() -> Void)? = nil
+    ) {
         self.controller = controller
+        self.i18n = i18n
         self.services = services
         self.onClose = onClose
     }
@@ -491,10 +509,10 @@ public struct ManageRecordingsModalView: View {
         VStack(spacing: 0) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Manage recordings")
+                    Text(i18n.string("menu.manageRecordings"))
                         .font(.system(size: 18, weight: .semibold))
                         .foregroundStyle(p.fgEmphasis)
-                    Text("\(services.recordings.count) items · \(ByteCountFormatter.string(fromByteCount: Int64(totalSizeBytes), countStyle: .file)) · \(services.recordingsDirectory.path)")
+                    Text("\(services.recordings.count) · \(ByteCountFormatter.string(fromByteCount: Int64(totalSizeBytes), countStyle: .file)) · \(services.recordingsDirectory.path)")
                         .font(.system(size: 12))
                         .foregroundStyle(p.muted)
                         .lineLimit(1)
@@ -511,16 +529,16 @@ public struct ManageRecordingsModalView: View {
             Divider().overlay(p.border)
 
             HStack(spacing: 8) {
-                Button("Refresh") { services.refreshRecordings() }
+                Button(i18n.string("recordings.refresh")) { services.refreshRecordings() }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
-                Button("Reveal Folder") {
+                Button(i18n.string("recordings.revealFolder")) {
                     NSWorkspace.shared.open(services.recordingsDirectory)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 Spacer()
-                Button("Move Selected to Trash (\(selectedPaths.count))") {
+                Button("\(i18n.string("recordings.moveTrash")) (\(selectedPaths.count))") {
                     for path in selectedPaths {
                         services.trashRecording(at: URL(fileURLWithPath: path))
                     }
@@ -540,7 +558,7 @@ public struct ManageRecordingsModalView: View {
                 VStack(spacing: 10) {
                     LucideIconView("hard-drive", size: 28, strokeWidth: 1.8, fallback: "internaldrive")
                         .foregroundStyle(p.muted)
-                    Text("No recordings found in \(services.recordingsDirectory.lastPathComponent).")
+                    Text(i18n.string("recordings.empty"))
                         .font(.subheadline)
                         .foregroundStyle(p.muted)
                 }
@@ -574,7 +592,7 @@ public struct ManageRecordingsModalView: View {
 
                                 Spacer()
 
-                                Button(entry.isProject ? "Open" : "Import") {
+                                Button(entry.isProject ? i18n.string("recordings.open") : i18n.string("recordings.import")) {
                                     let url = URL(fileURLWithPath: entry.path)
                                     if entry.isProject {
                                         _ = controller.loadProjectFile(url: url)
@@ -630,6 +648,7 @@ extension AxcutClipCropRegionModel {
 
 public struct EditClipModalView: View {
     @ObservedObject var controller: AppDocumentController
+    @ObservedObject var i18n: LocalizationManager
     @ObservedObject var services: AppServicesStore
     public let clipId: String
     public var initialDraggedDemo: Bool
@@ -648,12 +667,14 @@ public struct EditClipModalView: View {
 
     public init(
         controller: AppDocumentController,
+        i18n: LocalizationManager = .shared,
         services: AppServicesStore = .shared,
         clipId: String,
         initialDraggedDemo: Bool = false,
         onClose: (() -> Void)? = nil
     ) {
         self.controller = controller
+        self.i18n = i18n
         self.services = services
         self.clipId = clipId
         self.initialDraggedDemo = initialDraggedDemo
@@ -709,7 +730,7 @@ public struct EditClipModalView: View {
             // Header (`18_edit_clip_open.png` & `19_edit_clip_dragged.png`)
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Edit clip")
+                    Text(i18n.string("inspector.editClip"))
                         .font(.system(size: 20, weight: .semibold))
                         .foregroundStyle(p.fgEmphasis)
                     Text(asset?.label ?? "screen.mp4")
@@ -784,9 +805,9 @@ public struct EditClipModalView: View {
 
             // Duration / Trim Range / Final Duration readout row
             HStack(spacing: 32) {
-                statBlock(formatTime(maxDurationSec), label: "Original duration", palette: p)
-                statBlock("\(formatTime(sourceStartSec))–\(formatTime(sourceEndSec))", label: "Trim range", palette: p)
-                statBlock(formatTime(max(0, sourceEndSec - sourceStartSec)), label: "Final duration", palette: p)
+                statBlock(formatTime(maxDurationSec), label: i18n.string("clip.originalDuration"), palette: p)
+                statBlock("\(formatTime(sourceStartSec))–\(formatTime(sourceEndSec))", label: i18n.string("clip.trimRange"), palette: p)
+                statBlock(formatTime(max(0, sourceEndSec - sourceStartSec)), label: i18n.string("clip.finalDuration"), palette: p)
                 Spacer()
             }
 
@@ -837,7 +858,7 @@ public struct EditClipModalView: View {
 
             // Ratio + Rotation row
             HStack(spacing: 8) {
-                Text("Ratio").font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
+                Text(i18n.string("clip.ratio")).font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
                 ForEach(ratios, id: \.self) { r in
                     let active = selectedRatio == r
                     Button(r) {
@@ -858,7 +879,7 @@ public struct EditClipModalView: View {
 
                 Spacer()
 
-                Text("Rotation").font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
+                Text(i18n.string("clip.rotation")).font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
                 ForEach([false, true], id: \.self) { is180 in
                     let active = rotated180 == is180
                     Button(is180 ? "180°" : "0°") { rotated180 = is180 }
@@ -881,7 +902,7 @@ public struct EditClipModalView: View {
             }
 
             HStack(spacing: 10) {
-                Button("Reset", action: reset)
+                Button(i18n.string("clip.reset"), action: reset)
                 .disabled(!isDirty)
                 .buttonStyle(.plain)
                 .font(.system(size: 13, weight: .medium))
@@ -892,7 +913,7 @@ public struct EditClipModalView: View {
 
                 Spacer()
 
-                Button("Cancel") { closeEditorModal(onClose, fallback: dismiss) }
+                Button(i18n.string("settings.cancel")) { closeEditorModal(onClose, fallback: dismiss) }
                     .buttonStyle(.plain)
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(p.fg2)
@@ -912,7 +933,7 @@ public struct EditClipModalView: View {
                 } label: {
                     HStack(spacing: 6) {
                         LucideIconView("pencil", size: 13, strokeWidth: 2.0, fallback: "pencil")
-                        Text("Apply")
+                        Text(i18n.string("clip.apply"))
                     }
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(isDirty ? p.accentOn : p.muted)
@@ -984,25 +1005,47 @@ public struct EditClipModalView: View {
 
 public struct OpenProjectModalView: View {
     @ObservedObject var controller: AppDocumentController
+    @ObservedObject var i18n: LocalizationManager
     @ObservedObject var services: AppServicesStore
     @Environment(\.dismiss) private var dismiss
     public var onClose: (() -> Void)?
 
-    public init(controller: AppDocumentController, services: AppServicesStore = .shared, onClose: (() -> Void)? = nil) {
+    public init(
+        controller: AppDocumentController,
+        i18n: LocalizationManager = .shared,
+        services: AppServicesStore = .shared,
+        onClose: (() -> Void)? = nil
+    ) {
         self.controller = controller
+        self.i18n = i18n
         self.services = services
         self.onClose = onClose
+    }
+
+    public static func formatProjectTimestamp(_ iso: String, localeCode: String) -> String {
+        let isoFrac = ISO8601DateFormatter()
+        isoFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let isoPlain = ISO8601DateFormatter()
+        isoPlain.formatOptions = [.withInternetDateTime]
+        guard let date = isoFrac.date(from: iso) ?? isoPlain.date(from: iso) else {
+            return iso
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: localeCode)
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .short
+        return formatter.string(from: date)
     }
 
     public var body: some View {
         let p = services.palette
         VStack(spacing: 0) {
             HStack {
-                Text("Open project")
+                Text(i18n.string("menu.openProject"))
                     .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(p.fgEmphasis)
                 Spacer()
-                Button("Browse .openscreen file…") {
+                Button(i18n.string("projects.browse")) {
                     let panel = NSOpenPanel()
                     panel.allowedContentTypes = [UTType(filenameExtension: "openscreen") ?? .json, .json]
                     panel.allowsMultipleSelection = false
@@ -1024,7 +1067,7 @@ public struct OpenProjectModalView: View {
 
             if controller.projects.isEmpty {
                 VStack(spacing: 8) {
-                    Text("No saved projects in workspace yet.")
+                    Text(i18n.string("projects.empty"))
                         .foregroundStyle(p.muted)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1041,12 +1084,12 @@ public struct OpenProjectModalView: View {
                                         Text(proj.title)
                                             .font(.system(size: 13.5, weight: .semibold))
                                             .foregroundStyle(p.fg)
-                                        Text("\(proj.clipCount) clip(s) · \(proj.updatedAt)")
+                                        Text("\(proj.clipCount) clip(s) · \(Self.formatProjectTimestamp(proj.updatedAt, localeCode: i18n.currentLocale))")
                                             .font(.caption)
                                             .foregroundStyle(p.muted)
                                     }
                                     Spacer()
-                                    Text("Open")
+                                    Text(i18n.string("recordings.open"))
                                         .font(.caption.weight(.medium))
                                         .foregroundStyle(p.brand)
                                 }

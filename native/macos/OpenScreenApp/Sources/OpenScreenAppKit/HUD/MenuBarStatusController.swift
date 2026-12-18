@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import Foundation
 
 @MainActor
@@ -6,12 +7,17 @@ public final class MenuBarStatusController: NSObject {
     public static let shared = MenuBarStatusController()
 
     private var statusItem: NSStatusItem?
+    private var localeCancellable: AnyCancellable?
+    private var lastIsRecording: Bool = false
+    private var lastSourceTitle: String?
 
     public var onOpenApp: (() -> Void)?
     public var onToggleRecording: (() -> Void)?
     public var onOpenPermissions: (() -> Void)?
     public var onOpenSettings: (() -> Void)?
     public var onSaveDiagnostics: (() -> Void)?
+    public var onCheckForUpdates: (() -> Void)?
+    public var onAbout: (() -> Void)?
     public var onQuit: (() -> Void)?
 
     public func install() {
@@ -22,9 +28,17 @@ public final class MenuBarStatusController: NSObject {
         item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
         self.statusItem = item
         updateState(isRecording: false, sourceTitle: nil)
+        localeCancellable = LocalizationManager.shared.$currentLocale
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.updateState(isRecording: self.lastIsRecording, sourceTitle: self.lastSourceTitle)
+            }
     }
 
     public func updateState(isRecording: Bool, sourceTitle: String?) {
+        lastIsRecording = isRecording
+        lastSourceTitle = sourceTitle
         guard let statusItem else { return }
         if let official = BundledAssetLoader.shared.trayIconImage(isRecording: isRecording) {
             statusItem.button?.image = official
@@ -42,44 +56,54 @@ public final class MenuBarStatusController: NSObject {
                 statusItem.button?.toolTip = "OpenScreen"
             }
         }
-        statusItem.menu = buildContextMenu(isRecording: isRecording)
+        statusItem.menu = buildContextMenu(isRecording: isRecording, i18n: .shared)
     }
 
-    private func buildContextMenu(isRecording: Bool) -> NSMenu {
+    public func buildContextMenu(isRecording: Bool, i18n: LocalizationManager = .shared) -> NSMenu {
         let menu = NSMenu()
         if isRecording {
-            let stopItem = NSMenuItem(title: "Stop Recording", action: #selector(handleToggleRecording), keyEquivalent: "")
+            let stopItem = NSMenuItem(title: i18n.string("tray.stopRecording"), action: #selector(handleToggleRecording), keyEquivalent: "")
             stopItem.target = self
             menu.addItem(stopItem)
             return menu
         }
 
-        let openItem = NSMenuItem(title: "Open OpenScreen", action: #selector(handleOpenApp), keyEquivalent: "o")
+        let openItem = NSMenuItem(title: i18n.string("tray.open"), action: #selector(handleOpenApp), keyEquivalent: "o")
         openItem.keyEquivalentModifierMask = [.command, .shift]
         openItem.target = self
         menu.addItem(openItem)
 
-        let recItem = NSMenuItem(title: "Start Recording", action: #selector(handleToggleRecording), keyEquivalent: "")
+        let recItem = NSMenuItem(title: i18n.string("tray.startRecording"), action: #selector(handleToggleRecording), keyEquivalent: "")
         recItem.target = self
         menu.addItem(recItem)
 
         menu.addItem(.separator())
 
-        let permItem = NSMenuItem(title: "Permissions…", action: #selector(handlePermissions), keyEquivalent: "")
+        let permItem = NSMenuItem(title: i18n.string("menu.permissions"), action: #selector(handlePermissions), keyEquivalent: "")
         permItem.target = self
         menu.addItem(permItem)
 
-        let settingsItem = NSMenuItem(title: "Settings…", action: #selector(handleSettings), keyEquivalent: ",")
+        let settingsItem = NSMenuItem(title: i18n.string("tray.settings"), action: #selector(handleSettings), keyEquivalent: ",")
         settingsItem.target = self
         menu.addItem(settingsItem)
 
-        let diagItem = NSMenuItem(title: "Save Diagnostics", action: #selector(handleDiagnostics), keyEquivalent: "")
+        let diagItem = NSMenuItem(title: i18n.string("menu.saveDiagnostics"), action: #selector(handleDiagnostics), keyEquivalent: "")
         diagItem.target = self
         menu.addItem(diagItem)
 
         menu.addItem(.separator())
 
-        let quitItem = NSMenuItem(title: "Quit OpenScreen", action: #selector(handleQuit), keyEquivalent: "q")
+        let updatesItem = NSMenuItem(title: i18n.string("menu.checkUpdates"), action: #selector(handleCheckForUpdates), keyEquivalent: "")
+        updatesItem.target = self
+        menu.addItem(updatesItem)
+
+        let aboutItem = NSMenuItem(title: i18n.string("menu.about"), action: #selector(handleAbout), keyEquivalent: "")
+        aboutItem.target = self
+        menu.addItem(aboutItem)
+
+        menu.addItem(.separator())
+
+        let quitItem = NSMenuItem(title: i18n.string("menu.quit"), action: #selector(handleQuit), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
 
@@ -108,6 +132,22 @@ public final class MenuBarStatusController: NSObject {
 
     @objc private func handleDiagnostics() {
         onSaveDiagnostics?()
+    }
+
+    @objc private func handleCheckForUpdates() {
+        if let onCheckForUpdates {
+            onCheckForUpdates()
+        } else if let url = URL(string: "https://github.com/getopenscreen/openscreen/releases") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    @objc private func handleAbout() {
+        if let onAbout {
+            onAbout()
+        } else {
+            NSApp.orderFrontStandardAboutPanel(options: [.applicationVersion: AppVersion.current])
+        }
     }
 
     @objc private func handleQuit() {

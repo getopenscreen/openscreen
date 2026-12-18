@@ -110,7 +110,7 @@ public struct EditorTopBar: View {
                             )
                     }
                     .buttonStyle(.plain)
-                    .help("AI Chat")
+                    .help(i18n.string("topbar.aiChat"))
 
                     Rectangle()
                         .fill(p.border)
@@ -143,13 +143,16 @@ public struct EditorTopBar: View {
                 // Inline Project Title (plain text until clicked) + 7px save dot
                 HStack(spacing: 7) {
                     if isEditingTitle {
-                        TextField("Project Title", text: $draftTitle, onCommit: {
+                        TextField(i18n.string("topbar.projectTitle"), text: $draftTitle, onCommit: {
                             let trimmed = draftTitle.trimmingCharacters(in: .whitespacesAndNewlines)
                             if !trimmed.isEmpty {
                                 controller.mutate { $0.project.title = trimmed }
                             }
                             isEditingTitle = false
                         })
+                        .onExitCommand {
+                            isEditingTitle = false
+                        }
                         .textFieldStyle(.plain)
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(p.fg2)
@@ -190,7 +193,6 @@ public struct EditorTopBar: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .keyboardShortcut("z", modifiers: .command)
                     .disabled(!controller.canUndo)
                     .help(i18n.string("topbar.undo"))
 
@@ -203,7 +205,6 @@ public struct EditorTopBar: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .keyboardShortcut("z", modifiers: [.command, .shift])
                     .disabled(!controller.canRedo)
                     .help(i18n.string("topbar.redo"))
 
@@ -213,7 +214,7 @@ public struct EditorTopBar: View {
                     } label: {
                         HStack(spacing: 6) {
                             LucideIconView("swatch-book", size: 15, strokeWidth: 2.0, fallback: "swatchpalette")
-                            Text("Presets")
+                            Text(i18n.string("topbar.presets"))
                                 .font(.system(size: 13, weight: .medium))
                         }
                         .foregroundStyle(p.fg2)
@@ -224,8 +225,9 @@ public struct EditorTopBar: View {
                     }
                     .buttonStyle(.plain)
 
-                    // Sole solid mint CTA: Export (grows gracefully for localized labels like "Exporter")
+                    // Sole solid mint CTA: Export (disabled when project has no clips)
                     Button {
+                        guard !controller.isEmptyProject else { return }
                         openMenu = .none
                         onOpenExport()
                     } label: {
@@ -242,6 +244,8 @@ public struct EditorTopBar: View {
                         .background(p.brand, in: RoundedRectangle(cornerRadius: 9))
                     }
                     .buttonStyle(.plain)
+                    .disabled(controller.isEmptyProject)
+                    .opacity(controller.isEmptyProject ? 0.42 : 1.0)
                 }
             }
             .padding(.leading, 76)
@@ -286,9 +290,13 @@ public struct OpenScreenBrandMark: View {
 
 /// Keep the full candidate label visible next to the About action.
 public struct WordmarkAppMenuView: View {
+    public static let itemCount: Int = 12
+
     @ObservedObject var controller: AppDocumentController
     @ObservedObject var i18n: LocalizationManager
     @ObservedObject var services: AppServicesStore
+    @Binding var highlightedIndex: Int
+    @Binding var activateHighlightNonce: Int
     public var onOpenProjectModal: () -> Void
     public var onOpenRecordings: () -> Void
     public var onOpenShortcuts: () -> Void
@@ -302,6 +310,8 @@ public struct WordmarkAppMenuView: View {
         controller: AppDocumentController,
         i18n: LocalizationManager,
         services: AppServicesStore = .shared,
+        highlightedIndex: Binding<Int> = .constant(-1),
+        activateHighlightNonce: Binding<Int> = .constant(0),
         onOpenProjectModal: @escaping () -> Void,
         onOpenRecordings: @escaping () -> Void,
         onOpenShortcuts: @escaping () -> Void,
@@ -312,6 +322,8 @@ public struct WordmarkAppMenuView: View {
         self.controller = controller
         self.i18n = i18n
         self.services = services
+        self._highlightedIndex = highlightedIndex
+        self._activateHighlightNonce = activateHighlightNonce
         self.onOpenProjectModal = onOpenProjectModal
         self.onOpenRecordings = onOpenRecordings
         self.onOpenShortcuts = onOpenShortcuts
@@ -320,52 +332,92 @@ public struct WordmarkAppMenuView: View {
         self.onClose = onClose
     }
 
+    private func triggerItem(at index: Int) {
+        switch index {
+        case 0:
+            controller.createProject(title: i18n.currentLocale.hasPrefix("fr") ? "Projet sans titre" : "Untitled project")
+            onClose()
+        case 1:
+            onClose()
+            onOpenProjectModal()
+        case 2:
+            onClose()
+            onOpenRecordings()
+        case 3:
+            controller.saveProject()
+            onClose()
+        case 4:
+            onClose()
+            onOpenShortcuts()
+        case 5:
+            onClose()
+            onOpenSettings()
+        case 6:
+            services.darkMode.toggle()
+            onClose()
+        case 7:
+            showLangList.toggle()
+        case 8:
+            if let url = URL(string: "https://github.com/getopenscreen/openscreen/releases") {
+                NSWorkspace.shared.open(url)
+            }
+            onClose()
+        case 9:
+            NSApp.orderFrontStandardAboutPanel(options: [.applicationVersion: AppVersion.current])
+            onClose()
+        case 10:
+            onClose()
+            onSaveDiagnostics()
+        case 11:
+            if let url = URL(string: "https://github.com/getopenscreen/openscreen") {
+                NSWorkspace.shared.open(url)
+            }
+            onClose()
+        default:
+            break
+        }
+    }
+
     public var body: some View {
         let p = services.palette
         VStack(alignment: .leading, spacing: 2) {
-            menuRow(icon: "folder-plus", fallback: "plus.rectangle.on.folder", title: "New project", palette: p) {
-                controller.createProject(title: "Untitled project")
-                onClose()
+            menuRow(index: 0, icon: "folder-plus", fallback: "plus.rectangle.on.folder", title: i18n.string("menu.newProject"), palette: p) {
+                triggerItem(at: 0)
             }
-            menuRow(icon: "folder-open", fallback: "folder", title: "Open project", palette: p) {
-                onClose()
-                onOpenProjectModal()
+            menuRow(index: 1, icon: "folder-open", fallback: "folder", title: i18n.string("menu.openProject"), palette: p) {
+                triggerItem(at: 1)
             }
-            menuRow(icon: "hard-drive", fallback: "internaldrive", title: "Manage recordings", palette: p) {
-                onClose()
-                onOpenRecordings()
+            menuRow(index: 2, icon: "hard-drive", fallback: "internaldrive", title: i18n.string("menu.manageRecordings"), palette: p) {
+                triggerItem(at: 2)
             }
-            menuRow(icon: "save", fallback: "square.and.arrow.down", title: "Save project", palette: p) {
-                controller.saveProject()
-                onClose()
+            menuRow(index: 3, icon: "save", fallback: "square.and.arrow.down", title: i18n.string("menu.saveProject"), palette: p) {
+                triggerItem(at: 3)
             }
 
             Divider().overlay(p.borderSoft).padding(.vertical, 5)
 
-            menuRow(icon: "keyboard", fallback: "keyboard", title: "Keyboard Shortcuts", palette: p) {
-                onClose()
-                onOpenShortcuts()
+            menuRow(index: 4, icon: "keyboard", fallback: "keyboard", title: i18n.string("menu.shortcuts"), palette: p) {
+                triggerItem(at: 4)
             }
-            menuRow(icon: "sparkles", fallback: "sparkles", title: "AI settings", palette: p) {
-                onClose()
-                onOpenSettings()
+            menuRow(index: 5, icon: "sparkles", fallback: "sparkles", title: i18n.string("menu.aiSettings"), palette: p) {
+                triggerItem(at: 5)
             }
             menuRow(
+                index: 6,
                 icon: services.darkMode ? "sun" : "moon",
                 fallback: services.darkMode ? "sun.max" : "moon",
-                title: services.darkMode ? "Switch to light theme" : "Switch to dark theme",
+                title: services.darkMode ? i18n.string("menu.switchToLight") : i18n.string("menu.switchToDark"),
                 palette: p
             ) {
-                services.darkMode.toggle()
-                onClose()
+                triggerItem(at: 6)
             }
             Button {
-                showLangList.toggle()
+                triggerItem(at: 7)
             } label: {
                 HStack(spacing: 10) {
                     LucideIconView("languages", size: 15, strokeWidth: 1.9, fallback: "globe")
                         .foregroundStyle(p.muted)
-                    Text("Change language")
+                    Text(i18n.string("menu.changeLanguage"))
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(p.fg)
                     Spacer()
@@ -377,6 +429,7 @@ public struct WordmarkAppMenuView: View {
                 }
                 .padding(.horizontal, 10)
                 .frame(height: 34)
+                .background(highlightedIndex == 7 ? p.fg.opacity(0.08) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -412,37 +465,36 @@ public struct WordmarkAppMenuView: View {
 
             Divider().overlay(p.borderSoft).padding(.vertical, 5)
 
-            menuRow(icon: "refresh-cw", fallback: "arrow.clockwise", title: "Check for Updates", palette: p) {
-                onClose()
+            menuRow(index: 8, icon: "refresh-cw", fallback: "arrow.clockwise", title: i18n.string("menu.checkUpdates"), palette: p) {
+                triggerItem(at: 8)
             }
-            HStack(spacing: 10) {
-                LucideIconView("info", size: 15, strokeWidth: 1.9, fallback: "info.circle")
-                    .foregroundStyle(p.muted)
-                Text("About OpenScreen")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(p.fg)
-                Spacer()
-                Text(AppVersion.current)
-                    .font(.system(size: 12, design: .monospaced))
-                    .foregroundStyle(p.muted)
-                    .fixedSize(horizontal: true, vertical: false)
-            }
-            .padding(.horizontal, 10)
-            .frame(height: 34)
-            .contentShape(Rectangle())
-            .onTapGesture {
-                NSApp.orderFrontStandardAboutPanel(options: [.applicationVersion: AppVersion.current])
-                onClose()
-            }
-            menuRow(icon: "life-buoy", fallback: "lifepreserver", title: "Save Diagnostics", palette: p) {
-                onClose()
-                onSaveDiagnostics()
-            }
-            menuRow(icon: "star", fallback: "star", title: "Star on GitHub", palette: p) {
-                if let url = URL(string: "https://github.com/getopenscreen/openscreen") {
-                    NSWorkspace.shared.open(url)
+            Button {
+                triggerItem(at: 9)
+            } label: {
+                HStack(spacing: 10) {
+                    LucideIconView("info", size: 15, strokeWidth: 1.9, fallback: "info.circle")
+                        .foregroundStyle(p.muted)
+                    Text(i18n.string("menu.about"))
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(p.fg)
+                    Spacer()
+                    Text(AppVersion.current)
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(p.muted)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
-                onClose()
+                .padding(.horizontal, 10)
+                .frame(height: 34)
+                .background(highlightedIndex == 9 ? p.fg.opacity(0.08) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            menuRow(index: 10, icon: "life-buoy", fallback: "lifepreserver", title: i18n.string("menu.saveDiagnostics"), palette: p) {
+                triggerItem(at: 10)
+            }
+            menuRow(index: 11, icon: "star", fallback: "star", title: i18n.string("menu.starGithub"), palette: p) {
+                triggerItem(at: 11)
             }
         }
         .padding(8)
@@ -450,9 +502,14 @@ public struct WordmarkAppMenuView: View {
         .background(p.surface, in: RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(p.border, lineWidth: 1))
         .shadow(color: .black.opacity(p.isDark ? 0.45 : 0.14), radius: 20, y: 8)
+        .onChange(of: activateHighlightNonce) { _ in
+            if (0..<Self.itemCount).contains(highlightedIndex) {
+                triggerItem(at: highlightedIndex)
+            }
+        }
     }
 
-    private func menuRow(icon: String, fallback: String, title: String, palette p: ResolvedThemePalette, action: @escaping () -> Void) -> some View {
+    private func menuRow(index: Int, icon: String, fallback: String, title: String, palette p: ResolvedThemePalette, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 10) {
                 LucideIconView(icon, size: 15, strokeWidth: 1.9, fallback: fallback)
@@ -464,6 +521,7 @@ public struct WordmarkAppMenuView: View {
             }
             .padding(.horizontal, 10)
             .frame(height: 34)
+            .background(highlightedIndex == index ? p.fg.opacity(0.08) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

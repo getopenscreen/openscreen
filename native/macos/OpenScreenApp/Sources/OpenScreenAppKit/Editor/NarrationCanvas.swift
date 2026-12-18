@@ -219,14 +219,35 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate {
         edit(input, typing: typing)
     }
 
-    // The native editor has no AppKit Edit menu. Forward its standard shortcuts
-    // to the active transcript without letting NSTextView mutate only its mirror.
+    // Route standard Edit menu actions & shortcuts through the Rust narration engine
+    // without letting NSTextView mutate only its mirror.
+    override func cut(_ sender: Any?) {
+        _ = handleTextCommand("x", clipboard: .general)
+    }
+
+    override func copy(_ sender: Any?) {
+        _ = handleTextCommand("c", clipboard: .general)
+    }
+
+    override func paste(_ sender: Any?) {
+        _ = handleTextCommand("v", clipboard: .general)
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection([.command, .shift, .control, .option])
-        if window?.firstResponder === self, modifiers == .command,
-           let key = event.charactersIgnoringModifiers?.lowercased(),
-           handleTextCommand(key, clipboard: .general) {
-            return true
+        if window?.firstResponder === self,
+           let key = event.charactersIgnoringModifiers?.lowercased() {
+            if modifiers == .command && handleTextCommand(key, clipboard: .general) {
+                return true
+            }
+            if (modifiers == .command || modifiers == [.command, .shift]) && key == "z" {
+                if modifiers.contains(.shift) {
+                    model?.controller?.redo()
+                } else {
+                    model?.controller?.undo()
+                }
+                return true
+            }
         }
         return super.performKeyEquivalent(with: event)
     }
@@ -279,7 +300,7 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate {
             edit(payload(cut ? "cut" : "erase", selectedRange()), forward: event.keyCode == 117, typing: true)
             return
         }
-        if flags.contains(.command), event.keyCode == 6 {
+        if flags.contains(.command), event.charactersIgnoringModifiers?.lowercased() == "z" {
             if flags.contains(.shift) { model?.controller?.redo() } else { model?.controller?.undo() }
             return
         }

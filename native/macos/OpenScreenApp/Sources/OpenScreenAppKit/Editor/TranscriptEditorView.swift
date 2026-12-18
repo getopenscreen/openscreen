@@ -146,13 +146,15 @@ public struct TranscriptEditorView: View {
     @ObservedObject private var narration: NarrationModel
     @State private var fillNoticeID: UUID?
     private var openSettings: () -> Void
+    private var openVoiceSettings: (() -> Void)?
 
     public init(
         controller: AppDocumentController,
         i18n: LocalizationManager,
         services: AppServicesStore = .shared,
         showCaptionsSubpane: Binding<Bool> = .constant(false),
-        openSettings: @escaping () -> Void = {}
+        openSettings: @escaping () -> Void = {},
+        openVoiceSettings: (() -> Void)? = nil
     ) {
         self.controller = controller
         self.narration = controller.narration
@@ -160,6 +162,7 @@ public struct TranscriptEditorView: View {
         self.services = services
         self._showCaptionsSubpane = showCaptionsSubpane
         self.openSettings = openSettings
+        self.openVoiceSettings = openVoiceSettings
     }
 
     private var hasV9Transcripts: Bool {
@@ -330,10 +333,15 @@ public struct TranscriptEditorView: View {
                             Button(fr ? "Générer" : "Generate") { narration.generate(store: services.secretStore, fr: fr) }
                                 .buttonStyle(.borderedProminent).tint(p.brand)
                         } else if review.setup != nil {
-                            Button(fr ? "Réglages" : "Settings") {
+                            Button(fr ? "Réglages Voix & Synchro labiale" : "Open Voice & Lip-Sync Settings") {
                                 narration.review = nil
-                                openSettings()
+                                if let openVoiceSettings {
+                                    openVoiceSettings()
+                                } else {
+                                    openSettings()
+                                }
                             }
+                            .buttonStyle(.borderedProminent).tint(p.brand)
                         }
                     }
                 }.padding(24).frame(width: 430)

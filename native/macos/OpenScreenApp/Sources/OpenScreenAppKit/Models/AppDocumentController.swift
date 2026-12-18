@@ -156,6 +156,8 @@ public final class AppDocumentController: ObservableObject {
     @Published var mediaError: String?
     @Published public var cursorSamples: [RecordedCursorSample] = []
     @Published public var cursorSidecarURL: URL?
+    private var cursorSamplesByAssetId: [String: [RecordedCursorSample]] = [:]
+    private var pendingDragUndoSnapshot: AxcutDocumentModel?
 
     private enum HistorySource {
         case coreCommand
@@ -167,7 +169,8 @@ public final class AppDocumentController: ObservableObject {
 
     public var canUndo: Bool { !undoSources.isEmpty }
     public var canRedo: Bool { !redoSources.isEmpty }
-    public var hasRecordedCursor: Bool { !cursorSamples.isEmpty || cursorSidecarURL != nil }
+    public var isEmptyProject: Bool { document.timeline.clips.isEmpty }
+    public var hasRecordedCursor: Bool { !cursorSamples.isEmpty || !cursorSamplesByAssetId.isEmpty || cursorSidecarURL != nil }
 
     public var totalDurationSec: Double {
         let clipEnd = document.timeline.clips.map(\.timelineEndSec).max() ?? 0
@@ -480,9 +483,16 @@ public final class AppDocumentController: ObservableObject {
 
     public func createProject(title: String) {
         do {
+            stopPlayback()
             commandHistory = OpenScreenCommandHistory()
             undoSources.removeAll()
             redoSources.removeAll()
+            pendingDragUndoSnapshot = nil
+            selection = nil
+            currentProjectURL = nil
+            cursorSamples = []
+            cursorSamplesByAssetId = [:]
+            cursorSidecarURL = nil
             if let store {
                 let doc = try store.createProject(title: title)
                 let json = try doc.toJSON()
@@ -496,7 +506,11 @@ public final class AppDocumentController: ObservableObject {
             } else {
                 document = Self.makeEmptyFallbackDocument(title: title)
                 syncCoreDocumentFromModel()
+                dirty = false
             }
+            hydrateCompositionFromLegacyEditor()
+            syncCoreDocumentFromModel()
+            syncAudioAssetsToEngine()
             seek(to: 0)
         } catch {
             lastError = error.localizedDescription
@@ -595,6 +609,7 @@ public final class AppDocumentController: ObservableObject {
             }
         }()
         legacy["wallpaper"] = .string(bgVal)
+        legacy["backgroundGradientIndex"] = .int(Int64(comp.backgroundGradientIndex))
         legacy["wallpaperMotion"] = .string(comp.backgroundMotion.rawValue)
         legacy["backgroundBlur"] = .double(comp.backgroundBlur)
         legacy["aspectRatio"] = .string(comp.aspectRatio)
@@ -623,7 +638,14 @@ public final class AppDocumentController: ObservableObject {
             }
         }()
         legacy["webcamAnchor"] = .string(anchorKebab)
-        legacy["webcamMaskShape"] = .string(comp.webcamShape == .square ? "square" : "circle")
+        let shapeStr: String = {
+            switch comp.webcamShape {
+            case .circle: return "circle"
+            case .rounded: return "rounded"
+            case .square: return "square"
+            }
+        }()
+        legacy["webcamMaskShape"] = .string(shapeStr)
         let camBgNorm: String = {
             switch comp.webcamBackgroundMode.lowercased() {
             case "transparent", "cutout": return "transparent"
@@ -692,6 +714,9 @@ public final class AppDocumentController: ObservableObject {
                 next.backgroundKind = .image
             }
         }
+        if let gradIdx = num("backgroundGradientIndex") {
+            next.backgroundGradientIndex = max(0, Int(gradIdx))
+        }
         if case let .string(motion) = legacy["wallpaperMotion"],
            let parsedMotion = BackgroundMotion(rawValue: motion.lowercased()) {
             next.backgroundMotion = parsedMotion
@@ -725,7 +750,11 @@ public final class AppDocumentController: ObservableObject {
             next.webcamSize = max(0.12, min(0.45, sz / 100.0))
         }
         if case let .string(shape) = legacy["webcamMaskShape"] {
-            next.webcamShape = shape.lowercased() == "square" ? .square : .rounded
+            switch shape.lowercased() {
+            case "square": next.webcamShape = .square
+            case "circle": next.webcamShape = .circle
+            default: next.webcamShape = .rounded
+            }
         }
         if case let .string(camBg) = legacy["webcamBackgroundMode"] {
             switch camBg.lowercased() {
@@ -807,36 +836,42 @@ public final class AppDocumentController: ObservableObject {
 
     public func loadCursorSidecarForCurrentAssets() {
         cursorSamples = []
+        cursorSamplesByAssetId = [:]
         cursorSidecarURL = nil
-        guard let videoPath = document.assets.first(where: { $0.kind == .video })?.originalPath, !videoPath.isEmpty else {
-            return
-        }
-        let candidates = [
-            URL(fileURLWithPath: videoPath + ".cursor.json"),
-            URL(fileURLWithPath: videoPath).deletingPathExtension().appendingPathExtension("cursor.json"),
-        ]
-        for url in candidates where FileManager.default.fileExists(atPath: url.path) {
-            cursorSidecarURL = url
-            guard let data = try? Data(contentsOf: url) else { continue }
-            if let v2 = try? JSONDecoder().decode(CursorSidecarV2File.self, from: data) {
-                cursorSamples = v2.samples.map {
-                    let kind = $0.interactionType.lowercased()
-                    let isClick = kind == "click" || kind == "double-click" || kind == "right-click" || kind == "middle-click"
-                    let shape = ($0.cursorType ?? "arrow").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                    return RecordedCursorSample(
-                        timeSec: $0.timeMs / 1000.0,
-                        nx: $0.cx,
-                        ny: $0.cy,
-                        clicked: isClick,
-                        visible: $0.visible,
-                        cursorType: shape.isEmpty ? "arrow" : shape
-                    )
+        for asset in document.assets where asset.kind == .video && !asset.originalPath.isEmpty {
+            let videoPath = asset.originalPath
+            let candidates = [
+                URL(fileURLWithPath: videoPath + ".cursor.json"),
+                URL(fileURLWithPath: videoPath).deletingPathExtension().appendingPathExtension("cursor.json"),
+            ]
+            for url in candidates where FileManager.default.fileExists(atPath: url.path) {
+                guard let data = try? Data(contentsOf: url) else { continue }
+                var parsed: [RecordedCursorSample]?
+                if let v2 = try? JSONDecoder().decode(CursorSidecarV2File.self, from: data) {
+                    parsed = v2.samples.map {
+                        let kind = $0.interactionType.lowercased()
+                        let isClick = kind == "click" || kind == "double-click" || kind == "right-click" || kind == "middle-click"
+                        let shape = ($0.cursorType ?? "arrow").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                        return RecordedCursorSample(
+                            timeSec: $0.timeMs / 1000.0,
+                            nx: $0.cx,
+                            ny: $0.cy,
+                            clicked: isClick,
+                            visible: $0.visible,
+                            cursorType: shape.isEmpty ? "arrow" : shape
+                        )
+                    }
+                } else if let legacy = try? JSONDecoder().decode(RecordedCursorTrack.self, from: data) {
+                    parsed = legacy.samples
                 }
-                return
-            }
-            if let legacy = try? JSONDecoder().decode(RecordedCursorTrack.self, from: data) {
-                cursorSamples = legacy.samples
-                return
+                if let parsed {
+                    cursorSamplesByAssetId[asset.id] = parsed
+                    if cursorSidecarURL == nil {
+                        cursorSidecarURL = url
+                        cursorSamples = parsed
+                    }
+                    break
+                }
             }
         }
     }
@@ -960,6 +995,43 @@ public final class AppDocumentController: ObservableObject {
         let end = totalDurationSec
         if timelineSec > end { seek(to: end) }
         else { refreshAudioMix() }
+    }
+
+    /// Records the current document (with synced `legacyEditor`) as an undo checkpoint.
+    public func recordUndoCheckpoint() {
+        syncCompositionToLegacyEditor()
+        undoSources.append(.localSnapshot(document))
+        redoSources.removeAll()
+    }
+
+    /// Applies a discrete composition edit with an automatic undo checkpoint.
+    public func mutateComposition(_ transform: (inout EditorCompositionSettings) -> Void) {
+        syncCompositionToLegacyEditor()
+        let before = document
+        var next = composition
+        transform(&next)
+        guard next != composition else { return }
+        undoSources.append(.localSnapshot(before))
+        redoSources.removeAll()
+        composition = next
+    }
+
+    /// Begins a continuous slider drag on composition/audio settings; call `commitCompositionDragUndo()` on drag end.
+    public func beginCompositionDragUndo() {
+        guard pendingDragUndoSnapshot == nil else { return }
+        syncCompositionToLegacyEditor()
+        pendingDragUndoSnapshot = document
+    }
+
+    /// Commits a single undo checkpoint for a completed slider drag if the document actually changed.
+    public func commitCompositionDragUndo() {
+        guard let before = pendingDragUndoSnapshot else { return }
+        pendingDragUndoSnapshot = nil
+        syncCompositionToLegacyEditor()
+        if before != document {
+            undoSources.append(.localSnapshot(before))
+            redoSources.removeAll()
+        }
     }
 
     public func mutate(_ transform: (inout AxcutDocumentModel) -> Void) {
@@ -1326,6 +1398,9 @@ public final class AppDocumentController: ObservableObject {
 
         let assetId = "rec_\(UUID().uuidString.prefix(6))"
         let clipId = "clip_\(UUID().uuidString.prefix(6))"
+        if !session.cursorSamples.isEmpty {
+            cursorSamplesByAssetId[assetId] = session.cursorSamples
+        }
         mutate { doc in
             doc.project.primaryAssetId = assetId
             doc.assets.append(
@@ -1374,6 +1449,12 @@ public final class AppDocumentController: ObservableObject {
         let startSec = document.timeline.clips.map(\.timelineEndSec).max() ?? 0.0
         let assetId = "rec_\(UUID().uuidString.prefix(6))"
         let clipId = "clip_\(UUID().uuidString.prefix(6))"
+        if !session.cursorSamples.isEmpty {
+            cursorSamplesByAssetId[assetId] = session.cursorSamples
+        }
+        if !session.cursorSamples.isEmpty {
+            cursorSamplesByAssetId[assetId] = session.cursorSamples
+        }
         if cursorSamples.isEmpty {
             cursorSamples = session.cursorSamples
             cursorSidecarURL = session.cursorURL
@@ -1640,32 +1721,54 @@ public final class AppDocumentController: ObservableObject {
     }
 
     public func cursorSample(at timelineSec: Double) -> (x: Double, y: Double, clickPulse: Float, visible: Bool, cursorType: String) {
-        guard !cursorSamples.isEmpty else {
-            let t = timelineSec * 0.4
-            let x = 0.5 + 0.16 * cos(t)
-            let y = 0.5 + 0.10 * sin(t * 1.3)
-            return (x, y, 0.0, true, "arrow")
+        guard !document.timeline.clips.isEmpty else {
+            return (0.5, 0.5, 0.0, false, "arrow")
         }
-        guard let nearest = cursorSamples.min(by: { abs($0.timeSec - timelineSec) < abs($1.timeSec - timelineSec) }) else {
+        let orderedClips = document.timeline.clips.sorted { $0.timelineStartSec < $1.timelineStartSec }
+        let activeClip = orderedClips.first(where: { timelineSec >= $0.timelineStartSec - 1e-4 && timelineSec < $0.timelineEndSec })
+            ?? (timelineSec >= (orderedClips.last?.timelineStartSec ?? 0) ? orderedClips.last : orderedClips.first)
+
+        let activeSamples: [RecordedCursorSample]
+        let sampleTimeSec: Double
+        if let clip = activeClip {
+            if let assetSamples = cursorSamplesByAssetId[clip.assetId] {
+                activeSamples = assetSamples
+            } else if cursorSamplesByAssetId.isEmpty && !cursorSamples.isEmpty
+                && (clip.assetId == document.project.primaryAssetId || clip.id == orderedClips.first?.id) {
+                activeSamples = cursorSamples
+            } else {
+                // This clip has no cursor sidecar — do not leak a frozen cursor from another clip.
+                return (0.5, 0.5, 0.0, false, "arrow")
+            }
+            sampleTimeSec = clip.sourceStartSec + max(0, timelineSec - clip.timelineStartSec)
+        } else {
+            activeSamples = cursorSamples
+            sampleTimeSec = timelineSec
+        }
+
+        guard !activeSamples.isEmpty else {
+            return (0.5, 0.5, 0.0, false, "arrow")
+        }
+        guard let nearest = activeSamples.min(by: { abs($0.timeSec - sampleTimeSec) < abs($1.timeSec - sampleTimeSec) }) else {
             return (0.5, 0.5, 0.0, false, "arrow")
         }
         if !nearest.visible {
             return (nearest.nx, nearest.ny, 0.0, false, nearest.cursorType)
         }
         if composition.cursorAutoHide {
-            let windowStart = timelineSec - 2.0
-            let recentActivity = cursorSamples.contains { s in
-                s.timeSec >= windowStart && s.timeSec <= timelineSec && (
+            let windowStart = sampleTimeSec - 2.0
+            let recentActivity = activeSamples.contains { s in
+                s.timeSec >= windowStart && s.timeSec <= sampleTimeSec && (
                     s.clicked ||
                     abs(s.nx - nearest.nx) > 0.005 ||
                     abs(s.ny - nearest.ny) > 0.005
                 )
             }
-            if timelineSec >= 2.0 && !recentActivity {
+            if sampleTimeSec >= 2.0 && !recentActivity {
                 return (nearest.nx, nearest.ny, 0.0, false, nearest.cursorType)
             }
         }
-        let recentClick = cursorSamples.contains { $0.clicked && abs($0.timeSec - timelineSec) <= 0.25 }
+        let recentClick = activeSamples.contains { $0.clicked && abs($0.timeSec - sampleTimeSec) <= 0.25 }
         return (nearest.nx, nearest.ny, recentClick ? 1.0 : 0.0, true, nearest.cursorType)
     }
 

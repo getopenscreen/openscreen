@@ -125,6 +125,7 @@ private final class PresenterCapture: NSObject, ObservableObject, AVCaptureFileO
 struct NarrationSettingsView: View {
     @ObservedObject var settings: SettingsViewModel
     let locale: String
+    var showKeyField: Bool = true
     @StateObject private var capture = PresenterCapture()
     @StateObject private var devices = WebcamCaptureManager()
     @State private var key = ""
@@ -136,24 +137,26 @@ struct NarrationSettingsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label(fr ? "Voix et synchronisation labiale" : "Voice & lip-sync", systemImage: "waveform")
-                .font(.system(size: 14, weight: .semibold))
-            HStack {
-                SecureField(saved ? (fr ? "Clé fal.ai enregistrée" : "fal.ai key stored") :
-                                (fr ? "Clé API fal.ai" : "fal.ai API key"), text: $key)
-                Button(fr ? "Enregistrer" : "Save") {
-                    do {
-                        try settings.secretStore.setSecret(account: account, value: key.trimmingCharacters(in: .whitespacesAndNewlines))
-                        key = ""
-                        saved = true
-                    } catch { settings.statusBanner = error.localizedDescription }
-                }.disabled(key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                if saved {
-                    Button(fr ? "Retirer" : "Remove") {
+            if showKeyField {
+                Label(fr ? "Voix et synchronisation labiale" : "Voice & lip-sync", systemImage: "waveform")
+                    .font(.system(size: 14, weight: .semibold))
+                HStack {
+                    SecureField(saved ? (fr ? "Clé fal.ai enregistrée" : "fal.ai key stored") :
+                                    (fr ? "Clé API fal.ai" : "fal.ai API key"), text: $key)
+                    Button(fr ? "Enregistrer" : "Save") {
                         do {
-                            try settings.secretStore.deleteSecret(account: account)
-                            saved = false
+                            try settings.secretStore.setSecret(account: account, value: key.trimmingCharacters(in: .whitespacesAndNewlines))
+                            key = ""
+                            saved = true
                         } catch { settings.statusBanner = error.localizedDescription }
+                    }.disabled(key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    if saved {
+                        Button(fr ? "Retirer" : "Remove") {
+                            do {
+                                try settings.secretStore.deleteSecret(account: account)
+                                saved = false
+                            } catch { settings.statusBanner = error.localizedDescription }
+                        }
                     }
                 }
             }

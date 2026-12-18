@@ -114,7 +114,7 @@ struct NarrationTakeBounds: Decodable {
     }
 }
 
-struct NarrationReview: Decodable {
+struct NarrationReview: Decodable, Equatable {
     let ready: Bool
     let setup: String?
     let reviewId: String?
@@ -207,14 +207,54 @@ final class NarrationModel: ObservableObject {
         }
     }
 
+    static func makeMissingProviderReview(fr: Bool) -> NarrationReview {
+        NarrationReview(
+            ready: false,
+            setup: fr
+                ? "Ajoutez votre clé API fal.ai dans Réglages IA → Voix & Synchro labiale pour générer la voix et la caméra."
+                : "Add your fal.ai API key in AI Settings → Voice & Lip-Sync to generate voice and camera passages.",
+            reviewId: nil,
+            summary: fr
+                ? "La synthèse vocale et la synchro labiale nécessitent un compte fal.ai."
+                : "Voice synthesis and lip-sync require a fal.ai API key.",
+            paid: false,
+            cached: 0,
+            voiceRequests: 0,
+            cameraRequests: 0,
+            skippedWithoutAudio: 0
+        )
+    }
+
     func reviewMedia(store: SecretStoreProtocol, fr: Bool) {
         guard !busy, let controller else { return }
+        // Normalize legacy default (`gemini`) to `fal` so the Rust bridge never throws a hardcoded provider error.
+        let services = AppServicesStore.shared
+        if services.settings.ttsAudioConfig.ttsProvider.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != "fal" {
+            services.settings.ttsAudioConfig.ttsProvider = "fal"
+            services.saveSettings()
+        }
+        let key = ((try? store.getSecret(account: OpenScreenSecretAccounts.llmProvider("fal"))) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else {
+            notice = nil
+            review = Self.makeMissingProviderReview(fr: fr)
+            return
+        }
         do {
             let document = try OpenScreenDocument(json: controller.makeSnapshot())
-            let key = try store.getSecret(account: OpenScreenSecretAccounts.llmProvider("fal")) ?? ""
             let raw = try NativeNarrationBatch().run(document: document, key: key, fr: fr)
+            notice = nil
             review = try JSONDecoder().decode(NarrationReview.self, from: Data(raw.utf8))
-        } catch { notice = error.localizedDescription }
+        } catch {
+            let msg = error.localizedDescription
+            let lower = msg.lowercased()
+            if lower.contains("fal.ai") || lower.contains("choisis") || lower.contains("api key") || lower.contains("réglages de voix") {
+                notice = nil
+                review = Self.makeMissingProviderReview(fr: fr)
+            } else {
+                notice = msg
+            }
+        }
     }
 
     func generate(store: SecretStoreProtocol, fr: Bool) {

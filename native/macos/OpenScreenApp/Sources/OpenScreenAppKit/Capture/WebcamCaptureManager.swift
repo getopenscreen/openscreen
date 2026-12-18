@@ -11,24 +11,24 @@ public struct CaptureDeviceDescriptor: Identifiable, Equatable, Sendable {
 }
 
 public enum CameraQualityPreset: String, CaseIterable, Identifiable, Sendable {
-    case p720 = "720p"
     case p1080 = "1080p"
-    case max = "Max"
+    case p1440 = "1440p"
+    case p2160 = "4K"
 
     public var id: String { rawValue }
 
     public var avSessionPreset: AVCaptureSession.Preset {
         switch self {
-        case .p720: return .hd1280x720
         case .p1080: return .hd1920x1080
-        case .max: return .high
+        case .p1440, .p2160: return .hd4K3840x2160
         }
     }
 
     public var dimensions: (width: Int, height: Int) {
         switch self {
-        case .p720: return (1280, 720)
-        case .p1080, .max: return (1920, 1080)
+        case .p1080: return (1920, 1080)
+        case .p1440: return (2560, 1440)
+        case .p2160: return (3840, 2160)
         }
     }
 }
@@ -36,6 +36,16 @@ public enum CameraQualityPreset: String, CaseIterable, Identifiable, Sendable {
 @MainActor
 public final class WebcamCaptureManager: NSObject, ObservableObject {
     public static let shared = WebcamCaptureManager()
+
+    /// Filters out internal macOS CoreAudio aggregate devices (e.g. `CADefaultDeviceAggregate-*`).
+    public static func filterUserAudioDevices(_ devices: [CaptureDeviceDescriptor]) -> [CaptureDeviceDescriptor] {
+        devices.filter { dev in
+            let idLower = dev.id.lowercased()
+            let nameLower = dev.name.lowercased()
+            return !idLower.contains("cadefaultdeviceaggregate")
+                && !nameLower.contains("cadefaultdeviceaggregate")
+        }
+    }
 
     @Published public private(set) var cameras: [CaptureDeviceDescriptor] = []
     @Published public private(set) var microphones: [CaptureDeviceDescriptor] = []
@@ -47,7 +57,7 @@ public final class WebcamCaptureManager: NSObject, ObservableObject {
         }
     }
     @Published public var selectedMicrophoneId: String?
-    @Published public var qualityPreset: CameraQualityPreset = .p720 {
+    @Published public var qualityPreset: CameraQualityPreset = .p2160 {
         didSet {
             if isRunning && oldValue != qualityPreset {
                 restartPreview()
@@ -106,11 +116,12 @@ public final class WebcamCaptureManager: NSObject, ObservableObject {
             position: .unspecified
         )
         let defaultMic = AVCaptureDevice.default(for: .audio)?.uniqueID
-        microphones = micDiscovery.devices.map {
+        let rawMicrophones = micDiscovery.devices.map {
             CaptureDeviceDescriptor(id: $0.uniqueID, name: $0.localizedName, isDefault: $0.uniqueID == defaultMic)
         }
-        if selectedMicrophoneId == nil {
-            selectedMicrophoneId = defaultMic ?? microphones.first?.id
+        microphones = Self.filterUserAudioDevices(rawMicrophones)
+        if selectedMicrophoneId == nil || !microphones.contains(where: { $0.id == selectedMicrophoneId }) {
+            selectedMicrophoneId = microphones.first(where: { $0.isDefault })?.id ?? microphones.first?.id
         }
     }
 
@@ -151,6 +162,8 @@ public final class WebcamCaptureManager: NSObject, ObservableObject {
         captureSession.beginConfiguration()
         if captureSession.canSetSessionPreset(preset) {
             captureSession.sessionPreset = preset
+        } else if captureSession.canSetSessionPreset(.hd1920x1080) {
+            captureSession.sessionPreset = .hd1920x1080
         } else {
             captureSession.sessionPreset = .hd1280x720
         }

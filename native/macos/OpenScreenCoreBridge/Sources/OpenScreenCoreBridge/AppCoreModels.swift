@@ -416,7 +416,7 @@ public struct NativeTtsAudioConfigDTO: Codable, Equatable, Sendable {
     public var muteRecording: Bool
 
     public init(
-        ttsProvider: String = "gemini",
+        ttsProvider: String = "fal",
         ttsVoice: String = "Kore",
         whisperModel: String = "Base",
         sttLanguage: String = "auto",

@@ -13,6 +13,46 @@ public enum AppVersion {
     }
 }
 
+public enum OnnxSegmentationProbe {
+    /// Checks whether BOTH the macOS ONNX Runtime dylib (`libonnxruntime.dylib` or `ORT_DYLIB_PATH`)
+    /// AND a selfie segmentation `.onnx` model exist in expected runtime/bundle directories.
+    public static func isAvailable(configDir: URL? = nil, bundle: Bundle = .main, environment: [String: String] = ProcessInfo.processInfo.environment) -> Bool {
+        let fm = FileManager.default
+        let hasRuntime: Bool = {
+            if let explicit = environment["ORT_DYLIB_PATH"], !explicit.isEmpty, fm.fileExists(atPath: explicit) {
+                return true
+            }
+            var candidates: [URL] = []
+            if let exeDir = bundle.executableURL?.deletingLastPathComponent() {
+                candidates.append(exeDir.appendingPathComponent("libonnxruntime.dylib"))
+                candidates.append(exeDir.appendingPathComponent("../Frameworks/libonnxruntime.dylib").standardizedFileURL)
+                candidates.append(exeDir.appendingPathComponent("../Resources/libonnxruntime.dylib").standardizedFileURL)
+            }
+            if let frameworks = bundle.privateFrameworksURL {
+                candidates.append(frameworks.appendingPathComponent("libonnxruntime.dylib"))
+            }
+            return candidates.contains { fm.fileExists(atPath: $0.path) }
+        }()
+        guard hasRuntime else { return false }
+
+        let modelNames = ["selfie_segmenter.onnx", "selfie_segmentation.onnx", "selfie_multiclass_256x256.onnx"]
+        var modelDirs: [URL] = []
+        if let res = bundle.resourceURL {
+            modelDirs.append(res.appendingPathComponent("models", isDirectory: true))
+            modelDirs.append(res)
+        }
+        if let configDir {
+            modelDirs.append(configDir.appendingPathComponent("models", isDirectory: true))
+        }
+        for dir in modelDirs {
+            for name in modelNames where fm.fileExists(atPath: dir.appendingPathComponent(name).path) {
+                return true
+            }
+        }
+        return false
+    }
+}
+
 /// Centralized application service store backed strictly by Rust `openscreen-app` C-ABI
 /// (`os_app_*`) and macOS Keychain (`SecretStoreProtocol`).
 @MainActor
@@ -41,6 +81,8 @@ public final class AppServicesStore: ObservableObject {
     @Published public private(set) var recordings: [RecordingFolderEntryDTO] = []
     @Published public var autoZoomAfterRecording: Bool = false
     @Published public var lastStatusMessage: String?
+    @Published public var onnxSegmentationAvailable: Bool = false
+    @Published public var isCapturingShortcut: Bool = false
 
     public var recordingsDirectory: URL {
         if let custom = settings.recordingsDir, !custom.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -86,6 +128,7 @@ public final class AppServicesStore: ObservableObject {
             ])
         self.mcpStatus = (try? mcpRuntime.status())
             ?? McpRuntimeStatusDTO(running: false, enabled: false, allowEdits: false, port: 47821, url: "http://127.0.0.1:47821/mcp", token: "", error: nil)
+        self.onnxSegmentationAvailable = OnnxSegmentationProbe.isAvailable(configDir: resolvedConfig)
 
         refreshSttProbe()
         refreshRecordings()
@@ -110,8 +153,13 @@ public final class AppServicesStore: ObservableObject {
     }
 
     public func refreshSttProbe() {
-        let modelsDir = configDir.appendingPathComponent("models", isDirectory: true)
-        sttProbe = try? OpenScreenAppServices.probeStt(modelsDir: modelsDir)
+        let sttModelsDir = configDir.appendingPathComponent("stt-models", isDirectory: true)
+        if let probed = try? OpenScreenAppServices.probeStt(modelsDir: sttModelsDir) {
+            sttProbe = probed
+        } else {
+            let legacyModelsDir = configDir.appendingPathComponent("models", isDirectory: true)
+            sttProbe = try? OpenScreenAppServices.probeStt(modelsDir: legacyModelsDir)
+        }
     }
 
     // MARK: - Style Presets CRUD (`os_app_presets_*`)
@@ -268,7 +316,7 @@ public final class AppServicesStore: ObservableObject {
         let tokenPresent = ((try? secretStore.getSecret(account: OpenScreenSecretAccounts.mcpBearerToken)) ?? "").isEmpty == false
         let snap = DiagnosticsSnapshotDTO(
             appVersion: "\(AppVersion.current)-macos (\(OpenScreenAppServices.appVersion))",
-            onnxReady: false,
+            onnxReady: onnxSegmentationAvailable,
             captureHelperFound: "ScreenCaptureKit (in-process)",
             ffmpegFound: nil,
             mcpRunning: mcpStatus.running,

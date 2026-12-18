@@ -386,8 +386,17 @@ struct PreviewStageLayout {
     let screen: CGRect
     let border: CGFloat
     let camera: CGRect
+    let screenOrigin: CGPoint
+    let screenVisible: Bool
+    let cameraVisible: Bool
+    let cameraCornerRadius: CGFloat
 
-    init(size: CGSize, composition comp: EditorCompositionSettings, clip: TimelinePreview.Clip? = nil) {
+    init(
+        size: CGSize,
+        composition comp: EditorCompositionSettings,
+        clip: TimelinePreview.Clip? = nil,
+        hasCamera: Bool? = nil
+    ) {
         let videoAspect: CGFloat = {
             switch comp.aspectRatio {
             case "16:10": return 16.0 / 10.0
@@ -404,35 +413,103 @@ struct PreviewStageLayout {
         let availH = max(1, size.height)
         let canvasW = min(availW, availH * canvasAspect)
         let canvasH = canvasW / canvasAspect
-        var videoW = canvasW / (1.0 + 2.0 * borderRatio)
-        var videoH = videoW / videoAspect
-        let borderPx = (canvasW - videoW) * 0.5
-        // Fit the source or its crop inside the original slot without
-        // stretching it or changing the background and camera frames.
-        if let aspect = clip?.croppedAspect {
-            videoW = min(videoW, videoH * aspect)
-            videoH = videoW / aspect
-        }
+        let baseVideoW = canvasW / (1.0 + 2.0 * borderRatio)
+        let baseVideoH = baseVideoW / videoAspect
+        let borderPx = (canvasW - baseVideoW) * 0.5
+        let canvasOrigin = CGPoint(x: (availW - canvasW) * 0.5, y: (availH - canvasH) * 0.5)
+
+        let effectiveHasCamera = hasCamera ?? true
+        let effectivePreset: LayoutPresetModel = effectiveHasCamera ? comp.layoutPreset : .noWebcam
+
         canvas = CGSize(width: canvasW, height: canvasH)
-        screen = CGRect(x: (availW - videoW) * 0.5, y: (availH - videoH) * 0.5, width: videoW, height: videoH)
         border = borderPx
-        let pipDiam = min(min(canvasW, canvasH), max(1, min(canvasW, canvasH) * CGFloat(comp.webcamSize)))
-        let margin = min(10, max(0, (min(canvasW, canvasH) - pipDiam) * 0.5))
-        let pipX: CGFloat = {
-            switch comp.webcamAnchor {
-            case "TopLeft", "Left", "BottomLeft": return margin
-            case "Top", "Bottom": return (canvasW - pipDiam) * 0.5
-            default: return canvasW - pipDiam - margin
+
+        switch effectivePreset {
+        case .cameraOnly:
+            var videoW = baseVideoW
+            var videoH = baseVideoH
+            if let aspect = clip?.croppedAspect {
+                videoW = min(videoW, videoH * aspect)
+                videoH = videoW / aspect
             }
-        }()
-        let pipY: CGFloat = {
-            switch comp.webcamAnchor {
-            case "TopLeft", "Top", "TopRight": return margin
-            case "Left", "Right": return (canvasH - pipDiam) * 0.5
-            default: return canvasH - pipDiam - margin
+            let sOrigin = CGPoint(x: (canvasW - videoW) * 0.5, y: (canvasH - videoH) * 0.5)
+            screenOrigin = sOrigin
+            screen = CGRect(x: canvasOrigin.x + sOrigin.x, y: canvasOrigin.y + sOrigin.y, width: videoW, height: videoH)
+            camera = CGRect(x: 0, y: 0, width: canvasW, height: canvasH)
+            screenVisible = false
+            cameraVisible = true
+            cameraCornerRadius = 0
+
+        case .dualFrame, .verticalStack:
+            // Match `openscreen_core::scene::compute_resolved_clip_layout` block geometry.
+            let isRow = (effectivePreset == .dualFrame)
+            let gap: CGFloat = 0.02
+            let screenAR = max(0.2, clip?.croppedAspect ?? videoAspect)
+            let unitSH = 1.0 / screenAR
+            let contentW = max(1, canvasW - 2.0 * borderPx)
+            let contentH = max(1, canvasH - 2.0 * borderPx)
+            let contentAR = contentW / contentH
+            let camCross: CGFloat = isRow ? unitSH : 1.0
+            let alongForFill: CGFloat = isRow
+                ? (contentAR * unitSH - 1.0 - gap)
+                : (1.0 / contentAR - unitSH - gap)
+            let camAlong = min(max(alongForFill, camCross / 1.25), camCross * 1.25)
+            let unitCW = isRow ? camAlong : camCross
+            let unitCH = isRow ? camCross : camAlong
+            let bw = isRow ? (1.0 + gap + camAlong) : 1.0
+            let bh = isRow ? unitSH : (unitSH + gap + camAlong)
+            let scale = min(contentW / bw, contentH / bh)
+            let ox = (canvasW - bw * scale) * 0.5
+            let oy = (canvasH - bh * scale) * 0.5
+            let sw = max(1, scale)
+            let sh = max(1, unitSH * scale)
+            let cw = max(1, unitCW * scale)
+            let ch = max(1, unitCH * scale)
+            let cx = isRow ? (ox + (1.0 + gap) * scale) : ox
+            let cy = isRow ? oy : (oy + (unitSH + gap) * scale)
+
+            screenOrigin = CGPoint(x: ox, y: oy)
+            screen = CGRect(x: canvasOrigin.x + ox, y: canvasOrigin.y + oy, width: sw, height: sh)
+            camera = CGRect(x: cx, y: cy, width: cw, height: ch)
+            screenVisible = true
+            cameraVisible = true
+            let minR: CGFloat = isRow ? 12 : 8
+            cameraCornerRadius = min(24, max(minR, (min(cw, ch) * 0.06).rounded()))
+
+        case .noWebcam, .pictureInPicture:
+            var videoW = baseVideoW
+            var videoH = baseVideoH
+            // Fit the source or its crop inside the original slot without
+            // stretching it or changing the background and camera frames.
+            if let aspect = clip?.croppedAspect {
+                videoW = min(videoW, videoH * aspect)
+                videoH = videoW / aspect
             }
-        }()
-        camera = CGRect(x: pipX, y: pipY, width: pipDiam, height: pipDiam)
+            let sOrigin = CGPoint(x: (canvasW - videoW) * 0.5, y: (canvasH - videoH) * 0.5)
+            screenOrigin = sOrigin
+            screen = CGRect(x: canvasOrigin.x + sOrigin.x, y: canvasOrigin.y + sOrigin.y, width: videoW, height: videoH)
+
+            let pipDiam = min(min(canvasW, canvasH), max(1, min(canvasW, canvasH) * CGFloat(comp.webcamSize)))
+            let margin = min(10, max(0, (min(canvasW, canvasH) - pipDiam) * 0.5))
+            let pipX: CGFloat = {
+                switch comp.webcamAnchor {
+                case "TopLeft", "Left", "BottomLeft": return margin
+                case "Top", "Bottom", "Center": return (canvasW - pipDiam) * 0.5
+                default: return canvasW - pipDiam - margin
+                }
+            }()
+            let pipY: CGFloat = {
+                switch comp.webcamAnchor {
+                case "TopLeft", "Top", "TopRight": return margin
+                case "Left", "Right", "Center": return (canvasH - pipDiam) * 0.5
+                default: return canvasH - pipDiam - margin
+                }
+            }()
+            camera = CGRect(x: pipX, y: pipY, width: pipDiam, height: pipDiam)
+            screenVisible = true
+            cameraVisible = (effectivePreset == .pictureInPicture)
+            cameraCornerRadius = pipDiam * (comp.webcamShape == .circle ? 0.5 : (comp.webcamShape == .rounded ? 0.32 : 0))
+        }
     }
 
     var viewport: OsViewportRect {
@@ -440,14 +517,11 @@ struct PreviewStageLayout {
                        width: Float(screen.width), height: Float(screen.height), scale: 1)
     }
 
-    var screenOrigin: CGPoint {
-        CGPoint(x: (canvas.width - screen.width) / 2, y: (canvas.height - screen.height) / 2)
-    }
-
     var normalizedCamera: SIMD4<Float> {
-        SIMD4(Float((camera.minX - screenOrigin.x) / screen.width),
-              Float((camera.minY - screenOrigin.y) / screen.height),
-              Float(camera.width / screen.width), Float(camera.height / screen.height))
+        SIMD4(Float((camera.minX - screenOrigin.x) / max(1, screen.width)),
+              Float((camera.minY - screenOrigin.y) / max(1, screen.height)),
+              Float(camera.width / max(1, screen.width)),
+              Float(camera.height / max(1, screen.height)))
     }
 }
 
@@ -483,19 +557,22 @@ public enum MetalSceneParamsBuilder {
         if let crop = controller.previewClip?.cropRegion {
             params.screenCrop = SIMD4(Float(crop.x), Float(crop.y), Float(crop.width), Float(crop.height))
         }
-        if comp.editableCursorEnabled && controller.hasRecordedCursor {
-            let sample = controller.cursorSample(at: controller.timelineSec)
-            if sample.visible {
-                let point = SIMD2<Float>(Float(sample.x), Float(sample.y))
-                if let visible = params.screenPoint(point) {
-                    params.cursorNorm = visible
-                    params.cursorScale = Float(comp.cursorScale)
-                    params.cursorClickPulse = comp.cursorClickBounce > 0.05 ? sample.clickPulse : 0.0
-                    let resolvedState = comp.cursorAsArrow.contains(sample.cursorType) ? "arrow" : sample.cursorType
-                    if let sprite = CursorAssetCatalog.shared.sprite(theme: comp.cursorTheme, state: resolvedState) {
-                        params.cursorSpritePath = sprite.path
-                        params.cursorHotspot = SIMD2<Float>(sprite.hotspotX, sprite.hotspotY)
-                        params.cursorSpriteAspect = sprite.aspectRatio
+        if !controller.isEmptyProject && comp.editableCursorEnabled && controller.hasRecordedCursor {
+            let hasCamera = controller.previewClip?.camera != nil
+            if !(comp.layoutPreset == .cameraOnly && hasCamera) {
+                let sample = controller.cursorSample(at: controller.timelineSec)
+                if sample.visible {
+                    let point = SIMD2<Float>(Float(sample.x), Float(sample.y))
+                    if let visible = params.screenPoint(point) {
+                        params.cursorNorm = visible
+                        params.cursorScale = Float(comp.cursorScale)
+                        params.cursorClickPulse = comp.cursorClickBounce > 0.05 ? sample.clickPulse : 0.0
+                        let resolvedState = comp.cursorAsArrow.contains(sample.cursorType) ? "arrow" : sample.cursorType
+                        if let sprite = CursorAssetCatalog.shared.sprite(theme: comp.cursorTheme, state: resolvedState) {
+                            params.cursorSpritePath = sprite.path
+                            params.cursorHotspot = SIMD2<Float>(sprite.hotspotX, sprite.hotspotY)
+                            params.cursorSpriteAspect = sprite.aspectRatio
+                        }
                     }
                 }
             }
@@ -521,12 +598,28 @@ public enum MetalSceneParamsBuilder {
         params.cornerRadiusPx = Float(comp.cornerRadius)
         params.shadowIntensity = Float(comp.shadowIntensity)
 
-        if controller.previewClip?.camera != nil && (comp.layoutPreset == .pictureInPicture || comp.layoutPreset == .cameraOnly) {
-            params.webcamRectNorm = PreviewStageLayout(size: stageSize, composition: comp, clip: controller.previewClip).normalizedCamera
+        let hasCamera = controller.previewClip?.camera != nil
+        let stageLayout = PreviewStageLayout(
+            size: stageSize,
+            composition: comp,
+            clip: controller.previewClip,
+            hasCamera: hasCamera
+        )
+        params.hideScreenLayer = !stageLayout.screenVisible || controller.isEmptyProject
+
+        if stageLayout.cameraVisible {
+            params.webcamRectNorm = stageLayout.normalizedCamera
         } else {
             params.webcamRectNorm = .zero
         }
         params.webcamShape = {
+            if hasCamera {
+                switch comp.layoutPreset {
+                case .cameraOnly: return 4
+                case .dualFrame, .verticalStack: return 3
+                case .pictureInPicture, .noWebcam: break
+                }
+            }
             switch comp.webcamShape {
             case .circle: return 0
             case .rounded: return 1
@@ -631,7 +724,12 @@ public struct MetalZeroCopyCanvasRepresentable: NSViewRepresentable {
         let host = MetalZeroCopyHostView(frame: .zero)
         previewPlayer.perfTelemetry = controller.perfTelemetry
         host.stageViewport = { size in
-            PreviewStageLayout(size: size, composition: controller.composition, clip: controller.previewClip).viewport
+            PreviewStageLayout(
+                size: size,
+                composition: controller.composition,
+                clip: controller.previewClip,
+                hasCamera: controller.previewClip?.camera != nil
+            ).viewport
         }
         host.onViewportChanged = { rect in
             DispatchQueue.main.async {
@@ -661,7 +759,7 @@ public struct MetalZeroCopyCanvasRepresentable: NSViewRepresentable {
                 guard let clip = controller.previewClip else {
                     previewPlayer.loadIfNeeded(path: nil)
                     cameraPlayer.loadIfNeeded(path: nil)
-                    host.submitZeroCopyScene(screenBuffer: nil, webcamBuffer: nil, params: MetalSceneParamsBuilder.build(from: controller, stageSize: host.bounds.size))
+                    host.clearSceneBuffers()
                     return
                 }
                 previewPlayer.loadIfNeeded(path: clip.path)
@@ -718,74 +816,119 @@ public struct MetalZeroCopyCanvasRepresentable: NSViewRepresentable {
     }
 }
 
-/// Complete Zero-Copy Preview Stage with interactive zoom reticle, annotations, and webcam PiP overlays.
+/// Complete Zero-Copy Preview Stage with interactive zoom reticle, annotations, device frames, and webcam layouts.
 public struct MetalPreviewContainerView: View {
     @ObservedObject var controller: AppDocumentController
     @ObservedObject var webcam: WebcamCaptureManager
+    @ObservedObject var i18n: LocalizationManager
+    @ObservedObject var services: AppServicesStore
+    public var onRecordScreen: () -> Void
+    public var onImportVideo: () -> Void
+    public var onOpenProject: () -> Void
+
     @StateObject private var previewPlayer = ZeroCopyPreviewPlayer()
     @StateObject private var cameraPlayer = ZeroCopyPreviewPlayer()
     @State private var viewportRect = OsViewportRect(x: 0, y: 0, width: 640, height: 360, scale: 1)
 
     @MainActor
-    public init(controller: AppDocumentController, webcam: WebcamCaptureManager = .shared) {
+    public init(
+        controller: AppDocumentController,
+        webcam: WebcamCaptureManager = .shared,
+        i18n: LocalizationManager = .shared,
+        services: AppServicesStore = .shared,
+        onRecordScreen: @escaping () -> Void = {},
+        onImportVideo: @escaping () -> Void = {},
+        onOpenProject: @escaping () -> Void = {}
+    ) {
         self.controller = controller
         self.webcam = webcam
+        self.i18n = i18n
+        self.services = services
+        self.onRecordScreen = onRecordScreen
+        self.onImportVideo = onImportVideo
+        self.onOpenProject = onOpenProject
     }
 
     public var body: some View {
         GeometryReader { geo in
+            let hasCamera = controller.previewClip?.camera != nil
+            let layout = PreviewStageLayout(
+                size: geo.size,
+                composition: controller.composition,
+                clip: controller.previewClip,
+                hasCamera: hasCamera
+            )
             ZStack(alignment: .topLeading) {
-                composedStaticStageView(in: geo.size)
+                if controller.isEmptyProject {
+                    emptyStageCTAView
+                        .frame(width: geo.size.width, height: geo.size.height)
+                } else {
+                    composedStaticStageView(in: geo.size, layout: layout, hasCamera: hasCamera)
 
-                MetalZeroCopyCanvasRepresentable(
-                    controller: controller,
-                    previewPlayer: previewPlayer,
-                    cameraPlayer: cameraPlayer,
-                    webcam: webcam,
-                    viewportRect: $viewportRect
-                )
-                .frame(width: geo.size.width, height: geo.size.height)
-                .opacity((controller.playing || controller.isScrubbing) ? 1.0 : 0.001)
+                    MetalZeroCopyCanvasRepresentable(
+                        controller: controller,
+                        previewPlayer: previewPlayer,
+                        cameraPlayer: cameraPlayer,
+                        webcam: webcam,
+                        viewportRect: $viewportRect
+                    )
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .opacity((controller.playing || controller.isScrubbing) ? 1.0 : 0.001)
 
-                if let plan = controller.previewPlan, let words = plan.caption(at: controller.timelineSec) {
-                    let style = plan.style
-                    Text(words)
-                        .font(.system(size: max(11, geo.size.height * style.fontSize / 1080),
-                                      weight: style.fontWeight == "bold" ? .bold : .regular))
-                        .multilineTextAlignment(.center)
-                        .foregroundStyle(Color(hex: style.color))
-                        .padding(.horizontal, 12).padding(.vertical, 5)
-                        .background(Color(hex: style.backgroundColor).opacity(style.backgroundEnabled ? style.backgroundOpacity : 0),
-                                    in: RoundedRectangle(cornerRadius: 6))
-                        .padding(.horizontal, 36)
-                        .padding(.bottom, geo.size.height * 0.095)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    // Device frame chrome layered cleanly around screen rect in BOTH paused & live Metal playback
+                    if controller.composition.framePreset != .none && layout.screenVisible {
+                        DeviceFrameChromeOverlay(
+                            preset: controller.composition.framePreset,
+                            theme: controller.composition.frameTheme,
+                            cornerRadius: CGFloat(max(0, min(28, controller.composition.cornerRadius))),
+                            screenRect: layout.screen
+                        )
                         .allowsHitTesting(false)
-                }
-
-                // Interactive Overlay Handles aligned to C-ABI OsViewportRect
-                ZStack(alignment: .topLeading) {
-                    if controller.document.assets.isEmpty {
-                        emptyStageHint
                     }
 
-                    ForEach(controller.activeAnnotations(at: controller.timelineSec)) { ann in
-                        annotationOverlayView(ann)
+                    if let plan = controller.previewPlan, let words = plan.caption(at: controller.timelineSec) {
+                        let style = plan.style
+                        Text(words)
+                            .font(.system(size: max(11, geo.size.height * style.fontSize / 1080),
+                                          weight: style.fontWeight == "bold" ? .bold : .regular))
+                            .multilineTextAlignment(.center)
+                            .foregroundStyle(Color(hex: style.color))
+                            .padding(.horizontal, 12).padding(.vertical, 5)
+                            .background(Color(hex: style.backgroundColor).opacity(style.backgroundEnabled ? style.backgroundOpacity : 0),
+                                        in: RoundedRectangle(cornerRadius: 6))
+                            .padding(.horizontal, 36)
+                            .padding(.bottom, geo.size.height * 0.095)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                            .allowsHitTesting(false)
                     }
+
+                    // Interactive Overlay Handles aligned to screen rect
+                    ZStack(alignment: .topLeading) {
+                        ForEach(controller.activeAnnotations(at: controller.timelineSec)) { ann in
+                            annotationOverlayView(ann, screenSize: layout.screen.size)
+                        }
+                    }
+                    .frame(width: max(1, layout.screen.width), height: max(1, layout.screen.height))
+                    .offset(x: layout.screen.minX, y: layout.screen.minY)
                 }
-                .frame(width: max(1, CGFloat(viewportRect.width)), height: max(1, CGFloat(viewportRect.height)))
-                .offset(x: CGFloat(viewportRect.x), y: CGFloat(viewportRect.y))
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                NSApp.keyWindow?.makeFirstResponder(nil)
+            }
+            .onChange(of: controller.document.project.id) { _ in
+                if controller.isEmptyProject {
+                    previewPlayer.loadIfNeeded(path: nil)
+                    cameraPlayer.loadIfNeeded(path: nil)
+                }
             }
         }
     }
 
-    /// Exact Legacy v2.5.0 even-border composition framing:
-    /// `VideoFrame` (16:9) sits centered inside `PreviewFrame` with equal border `pad` on all 4 sides
-    /// (`607×342` inside `683×417` at `padding=45` → aspect `1.6379:1`), plus rounded bezel, shadow,
-    /// bottom-right webcam PiP circle, editable arrow cursor, and selection zoom rectangle (`17_selection_zoom`).
-    private func composedStaticStageView(in size: CGSize) -> some View {
+    /// Exact Legacy v2.5.0 even-border composition framing + all 5 Camera Layout presets:
+    /// Picture-in-Picture, Dual Frame, Vertical Stack, Camera Only, and No Webcam.
+    private func composedStaticStageView(in size: CGSize, layout: PreviewStageLayout, hasCamera: Bool) -> some View {
         let comp = controller.composition
-        let layout = PreviewStageLayout(size: size, composition: comp, clip: controller.previewClip)
         let canvasW = layout.canvas.width
         let canvasH = layout.canvas.height
         let videoW = layout.screen.width
@@ -824,101 +967,111 @@ public struct MetalPreviewContainerView: View {
                 }
                 .frame(width: canvasW, height: canvasH)
                 .clipped()
-                .blur(radius: CGFloat(comp.backgroundBlur) * 16.0)
+                .blur(radius: comp.backgroundKind == .solid ? 0 : CGFloat(comp.backgroundBlur) * 16.0)
 
-                // 2. Even-bordered rounded screen recording frame (`607×342` inside `683×417`)
-                ZStack(alignment: .topLeading) {
-                    if let frameImg = previewPlayer.pausedImage(path: controller.previewClip?.path) {
-                        Image(nsImage: frameImg)
-                            .resizable()
-                            .aspectRatio(controller.previewClip?.cropRegion == nil ? nil : videoW / videoH, contentMode: .fill)
-                            .frame(width: videoW, height: videoH)
-                            .scaleEffect(transform.scale)
-                            .offset(transform.offset)
-                            .clipShape(RoundedRectangle(cornerRadius: radius))
-                            .shadow(
-                                color: Color.black.opacity(min(0.65, max(0.0, comp.shadowIntensity * 0.85))),
-                                radius: 18 * CGFloat(max(0.0, comp.shadowIntensity)),
-                                y: 8 * CGFloat(max(0.0, comp.shadowIntensity))
-                            )
-                    } else if !controller.document.assets.isEmpty {
-                        RoundedRectangle(cornerRadius: radius)
-                            .fill(Color(hex: "#11141c"))
-                            .frame(width: videoW, height: videoH)
-                    }
-
-                    // 3. Editable themed cursor sprite at current cursor sample (matching compositor sizing & hotspot)
-                    if screen.cursorNorm.x >= 0 {
-                        let sample = screen.cursorNorm
-                        let anchorX = CGFloat(sample.x) * videoW
-                        let anchorY = CGFloat(sample.y) * videoH
-                        let baseUnit = min(videoW, videoH)
-                        let spriteH = max(10, (34.0 / 1080.0) * baseUnit * CGFloat(comp.cursorScale))
-                        let curSample = controller.cursorSample(at: controller.timelineSec)
-                        let resolvedState = comp.cursorAsArrow.contains(curSample.cursorType) ? "arrow" : curSample.cursorType
-                        if let sprite = CursorAssetCatalog.shared.sprite(theme: comp.cursorTheme, state: resolvedState) {
-                            let spriteW = spriteH * CGFloat(sprite.aspectRatio)
-                            Image(nsImage: sprite.image)
+                // 2. Screen recording frame (hidden when Camera Only has an active camera)
+                if layout.screenVisible {
+                    ZStack(alignment: .topLeading) {
+                        if let frameImg = previewPlayer.pausedImage(path: controller.previewClip?.path) {
+                            Image(nsImage: frameImg)
                                 .resizable()
-                                .interpolation(.high)
-                                .antialiased(true)
-                                .frame(width: spriteW, height: spriteH)
-                                .offset(
-                                    x: anchorX - CGFloat(sprite.hotspotX) * spriteW,
-                                    y: anchorY - CGFloat(sprite.hotspotY) * spriteH
+                                .aspectRatio(controller.previewClip?.cropRegion == nil ? nil : videoW / videoH, contentMode: .fill)
+                                .frame(width: videoW, height: videoH)
+                                .scaleEffect(transform.scale)
+                                .offset(transform.offset)
+                                .clipShape(RoundedRectangle(cornerRadius: radius))
+                                .shadow(
+                                    color: Color.black.opacity(min(0.65, max(0.0, comp.shadowIntensity * 0.85))),
+                                    radius: 18 * CGFloat(max(0.0, comp.shadowIntensity)),
+                                    y: 8 * CGFloat(max(0.0, comp.shadowIntensity))
                                 )
-                        } else {
-                            StageCursorArrowShape()
-                                .fill(Color.black)
-                                .overlay(StageCursorArrowShape().stroke(Color.white, lineWidth: 1.25))
-                                .frame(width: spriteH * 0.65, height: spriteH)
-                                .offset(x: anchorX, y: anchorY)
+                        } else if !controller.document.assets.isEmpty {
+                            RoundedRectangle(cornerRadius: radius)
+                                .fill(Color(hex: "#11141c"))
+                                .frame(width: videoW, height: videoH)
                         }
-                    }
 
-                    // 4. Zoom Focus Framing Box when Zoom pill is selected (`17_selection_zoom.png`)
-                    if isZoomSelected, let zoom = selectedOrActiveZoom {
-                        let scale = max(1.05, CGFloat(zoom.effectiveScale))
-                        let boxW = videoW / scale
-                        let boxH = videoH / scale
-                        let cx = CGFloat(zoom.focus.cx) * videoW
-                        let cy = CGFloat(zoom.focus.cy) * videoH
-                        RoundedRectangle(cornerRadius: 6)
-                            .fill(Color(hex: "#34B27B").opacity(0.20))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 6)
-                                    .stroke(Color(hex: "#34B27B").opacity(0.85), lineWidth: 1.5)
-                            )
-                            .frame(width: boxW, height: boxH)
-                            .position(x: cx, y: cy)
-                            .gesture(
-                                DragGesture()
-                                    .onChanged { value in
-                                        let nx = min(1.0, max(0.0, Double(value.location.x / max(1, videoW))))
-                                        let ny = min(1.0, max(0.0, Double(value.location.y / max(1, videoH))))
-                                        controller.mutate { doc in
-                                            if let idx = doc.zoomRanges.firstIndex(where: { $0.id == zoom.id }) {
-                                                doc.zoomRanges[idx].focus = ZoomFocusModel(cx: nx, cy: ny)
+                        // 3. Editable themed cursor sprite at current cursor sample (matching compositor sizing & hotspot)
+                        if screen.cursorNorm.x >= 0 {
+                            let sample = screen.cursorNorm
+                            let anchorX = CGFloat(sample.x) * videoW
+                            let anchorY = CGFloat(sample.y) * videoH
+                            let baseUnit = min(videoW, videoH)
+                            let spriteH = max(10, (34.0 / 1080.0) * baseUnit * CGFloat(comp.cursorScale))
+                            let curSample = controller.cursorSample(at: controller.timelineSec)
+                            let resolvedState = comp.cursorAsArrow.contains(curSample.cursorType) ? "arrow" : curSample.cursorType
+                            if let sprite = CursorAssetCatalog.shared.sprite(theme: comp.cursorTheme, state: resolvedState) {
+                                let spriteW = spriteH * CGFloat(sprite.aspectRatio)
+                                Image(nsImage: sprite.image)
+                                    .resizable()
+                                    .interpolation(.high)
+                                    .antialiased(true)
+                                    .frame(width: spriteW, height: spriteH)
+                                    .offset(
+                                        x: anchorX - CGFloat(sprite.hotspotX) * spriteW,
+                                        y: anchorY - CGFloat(sprite.hotspotY) * spriteH
+                                    )
+                            } else {
+                                StageCursorArrowShape()
+                                    .fill(Color.black)
+                                    .overlay(StageCursorArrowShape().stroke(Color.white, lineWidth: 1.25))
+                                    .frame(width: spriteH * 0.65, height: spriteH)
+                                    .offset(x: anchorX, y: anchorY)
+                            }
+                        }
+
+                        // 4. Zoom Focus Framing Box when Zoom pill is selected (`17_selection_zoom.png`)
+                        if isZoomSelected, let zoom = selectedOrActiveZoom {
+                            let scale = max(1.05, CGFloat(zoom.effectiveScale))
+                            let boxW = videoW / scale
+                            let boxH = videoH / scale
+                            let cx = CGFloat(zoom.focus.cx) * videoW
+                            let cy = CGFloat(zoom.focus.cy) * videoH
+                            RoundedRectangle(cornerRadius: 6)
+                                .fill(Color(hex: "#34B27B").opacity(0.20))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6)
+                                        .stroke(Color(hex: "#34B27B").opacity(0.85), lineWidth: 1.5)
+                                )
+                                .frame(width: boxW, height: boxH)
+                                .position(x: cx, y: cy)
+                                .gesture(
+                                    DragGesture()
+                                        .onChanged { value in
+                                            let nx = min(1.0, max(0.0, Double(value.location.x / max(1, videoW))))
+                                            let ny = min(1.0, max(0.0, Double(value.location.y / max(1, videoH))))
+                                            controller.mutate { doc in
+                                                if let idx = doc.zoomRanges.firstIndex(where: { $0.id == zoom.id }) {
+                                                    doc.zoomRanges[idx].focus = ZoomFocusModel(cx: nx, cy: ny)
+                                                }
                                             }
                                         }
-                                    }
-                            )
+                                )
+                        }
                     }
+                    .offset(x: layout.screenOrigin.x, y: layout.screenOrigin.y)
                 }
-                .offset(x: layout.screenOrigin.x, y: layout.screenOrigin.y)
 
-                // 5. Webcam PiP overlay (`webcam.mp4` circular/rounded frame at bottom-right)
-                if comp.layoutPreset == .pictureInPicture || comp.layoutPreset == .cameraOnly,
+                // 5. Webcam layer supporting PiP, Dual Frame, Vertical Stack, and Fullscreen Camera Only
+                if layout.cameraVisible, hasCamera,
                    let camImg = cameraPlayer.pausedImage(path: controller.previewClip?.camera) {
-                    let pipDiam = layout.camera.width
-                    let pipCorner = pipDiam * (comp.webcamShape == .circle ? 0.5 : comp.webcamShape == .rounded ? 0.32 : 0)
+                    let camShadow: Double = {
+                        if comp.layoutPreset == .cameraOnly { return 0 }
+                        switch comp.webcamShadow {
+                        case "None": return 0
+                        case "Light": return 0.25
+                        case "Strong": return 0.65
+                        default: return 0.45
+                        }
+                    }()
                     Image(nsImage: camImg)
                         .resizable()
                         .scaledToFill()
                         .scaleEffect(x: comp.webcamMirror ? -1 : 1, y: 1)
-                        .frame(width: pipDiam, height: pipDiam)
-                        .clipShape(RoundedRectangle(cornerRadius: pipCorner))
-                        .shadow(color: .black.opacity(0.45), radius: 8, y: 4)
+                        .frame(width: layout.camera.width, height: layout.camera.height)
+                        .clipped()
+                        .clipShape(RoundedRectangle(cornerRadius: layout.cameraCornerRadius))
+                        .shadow(color: .black.opacity(camShadow), radius: camShadow > 0 ? 8 : 0, y: camShadow > 0 ? 4 : 0)
                         .offset(x: layout.camera.minX, y: layout.camera.minY)
                 }
             }
@@ -929,17 +1082,73 @@ public struct MetalPreviewContainerView: View {
         .frame(width: size.width, height: size.height)
     }
 
-    private var emptyStageHint: some View {
-        VStack(spacing: 8) {
-            OpenScreenBrandMark(size: 40)
-            Text("Metal Zero-Copy Stage Ready")
-                .font(.headline)
-                .foregroundStyle(.white)
-            Text("CAMetalLayer · 5-Pass MSL Shaders · VideoToolbox · 1.00x Master Clock")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+    private var emptyStageCTAView: some View {
+        let p = services.palette
+        return VStack(spacing: 18) {
+            OpenScreenBrandMark(size: 48)
+
+            VStack(spacing: 6) {
+                Text(i18n.string("empty.title"))
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(p.fgEmphasis)
+                Text(i18n.string("empty.subtitle"))
+                    .font(.system(size: 13))
+                    .foregroundStyle(p.muted)
+                    .multilineTextAlignment(.center)
+            }
+
+            HStack(spacing: 10) {
+                Button(action: onRecordScreen) {
+                    HStack(spacing: 7) {
+                        Circle()
+                            .fill(Color(hex: "#f87171"))
+                            .frame(width: 8, height: 8)
+                        Text(i18n.string("empty.recordScreen"))
+                            .font(.system(size: 13, weight: .semibold))
+                    }
+                    .foregroundStyle(p.accentOn)
+                    .padding(.horizontal, 16)
+                    .frame(height: 38)
+                    .background(p.brand, in: RoundedRectangle(cornerRadius: 10))
+                }
+                .buttonStyle(.plain)
+
+                Button(action: onImportVideo) {
+                    HStack(spacing: 7) {
+                        LucideIconView("film", size: 14, strokeWidth: 2.0, fallback: "film")
+                        Text(i18n.string("empty.importVideo"))
+                            .font(.system(size: 13, weight: .medium))
+                    }
+                    .foregroundStyle(p.fg)
+                    .padding(.horizontal, 14)
+                    .frame(height: 38)
+                    .background(p.surface1, in: RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+
+                Button(action: onOpenProject) {
+                    HStack(spacing: 7) {
+                        LucideIconView("folder-open", size: 14, strokeWidth: 2.0, fallback: "folder")
+                        Text(i18n.string("empty.openProject"))
+                            .font(.system(size: 13, weight: .medium))
+                    }
+                    .foregroundStyle(p.fg)
+                    .padding(.horizontal, 14)
+                    .frame(height: 38)
+                    .background(p.surface1, in: RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+            }
+
+            Text(i18n.string("empty.formats"))
+                .font(.system(size: 11.5))
+                .foregroundStyle(p.muted.opacity(0.85))
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(32)
+        .background(p.surface.opacity(0.85), in: RoundedRectangle(cornerRadius: 18))
+        .overlay(RoundedRectangle(cornerRadius: 18).stroke(p.border, lineWidth: 1))
     }
 
     private var selectedOrActiveZoom: AxcutZoomRegionModel? {
@@ -988,35 +1197,109 @@ public struct MetalPreviewContainerView: View {
         )
     }
 
-    private func annotationOverlayView(_ ann: AxcutAnnotationRegionModel) -> some View {
-        let w = max(1, CGFloat(viewportRect.width))
-        let h = max(1, CGFloat(viewportRect.height))
+    private func annotationOverlayView(_ ann: AxcutAnnotationRegionModel, screenSize: CGSize) -> some View {
+        let w = max(1, screenSize.width)
+        let h = max(1, screenSize.height)
         let boxW = max(48, CGFloat(ann.size.width / 100.0) * w)
         let boxH = max(28, CGFloat(ann.size.height / 100.0) * h)
         let centerX = CGFloat(ann.position.x / 100.0) * w + boxW * 0.5
         let centerY = CGFloat(ann.position.y / 100.0) * h + boxH * 0.5
         let isSelected = controller.selection == .annotation(id: ann.id)
 
+        let plateFill: Color = {
+            let bg = ann.style.backgroundColor.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if bg.isEmpty || bg == "none" || bg == "transparent" { return .clear }
+            if bg.contains("255,255,255") || bg == "#ffffff" || bg == "light" { return Color.white.opacity(0.88) }
+            return Color(hex: "#0a0d12").opacity(0.76)
+        }()
+
+        let textAlign: TextAlignment = {
+            switch (ann.style.textAlign ?? "center").lowercased() {
+            case "left": return .leading
+            case "right": return .trailing
+            default: return .center
+            }
+        }()
+
+        let arrowAngle: Double = {
+            switch (ann.figureData?.arrowDirection ?? "right").lowercased() {
+            case "up": return -90
+            case "down": return 90
+            case "left": return 180
+            case "up-right": return -45
+            case "up-left": return -135
+            case "down-right": return 45
+            case "down-left": return 135
+            default: return 0
+            }
+        }()
+
         return Group {
             switch ann.type {
             case .text:
+                let baseFont = Font.system(
+                    size: max(11, CGFloat(ann.style.fontSize) * 0.55),
+                    weight: (ann.style.fontWeight ?? "bold") == "bold" ? .bold : .regular
+                )
                 Text(ann.textContent ?? ann.content)
-                    .font(.system(size: max(12, CGFloat(ann.style.fontSize) * 0.55), weight: .bold))
-                    .foregroundStyle(.white)
+                    .font((ann.style.fontStyle ?? "normal") == "italic" ? baseFont.italic() : baseFont)
+                    .multilineTextAlignment(textAlign)
+                    .foregroundStyle(Color(hex: ann.style.color))
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
                     .frame(width: boxW, height: boxH)
+                    .background(plateFill, in: RoundedRectangle(cornerRadius: 8))
             case .figure:
+                let stroke = max(2, CGFloat(ann.figureData?.strokeWidth ?? 4))
                 Image(systemName: "arrow.right")
-                    .font(.title.weight(.bold))
+                    .font(.system(size: max(18, min(boxW, boxH) * 0.55), weight: stroke >= 6 ? .heavy : .bold))
                     .foregroundStyle(Color(hex: ann.figureData?.color ?? "#10b981"))
+                    .rotationEffect(.degrees(arrowAngle))
                     .frame(width: boxW, height: boxH)
             case .blur:
-                Color.clear.frame(width: boxW, height: boxH)
+                let isOval = (ann.blurData?.shape ?? "rectangle").lowercased() == "oval"
+                let isMosaic = (ann.blurData?.type ?? "mosaic").lowercased() == "mosaic"
+                ZStack {
+                    if isMosaic {
+                        Canvas { ctx, sz in
+                            let step = max(6, CGFloat(ann.blurData?.blockSize ?? 14) * 0.7)
+                            var y: CGFloat = 0
+                            var row = 0
+                            while y < sz.height {
+                                var x: CGFloat = 0
+                                var col = 0
+                                while x < sz.width {
+                                    let shade = ((row + col) % 2 == 0) ? 0.24 : 0.36
+                                    ctx.fill(Path(CGRect(x: x, y: y, width: step, height: step)), with: .color(.white.opacity(shade)))
+                                    x += step
+                                    col += 1
+                                }
+                                y += step
+                                row += 1
+                            }
+                        }
+                        .background(Color.black.opacity(0.65))
+                    } else {
+                        Color.black.opacity(0.45)
+                            .background(.ultraThinMaterial)
+                    }
+                }
+                .frame(width: boxW, height: boxH)
+                .clipShape(isOval ? AnyShape(Ellipse()) : AnyShape(RoundedRectangle(cornerRadius: 8)))
             case .image:
-                Image(systemName: "photo")
-                    .foregroundStyle(.white)
+                if let path = ann.imageContent, !path.isEmpty, let nsImg = NSImage(contentsOfFile: path) {
+                    Image(nsImage: nsImg)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: boxW, height: boxH)
+                } else {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 8).fill(Color.black.opacity(0.45))
+                        Image(systemName: "photo")
+                            .foregroundStyle(.white)
+                    }
                     .frame(width: boxW, height: boxH)
+                }
             }
         }
         .overlay(
@@ -1082,6 +1365,182 @@ public struct StageCursorArrowShape: Shape {
         p.addLine(to: CGPoint(x: w, y: h * 0.56))
         p.closeSubpath()
         return p
+    }
+}
+
+/// Device bezel & macOS Window chrome overlay rendered around the active screen rect
+/// in both paused preview and live Metal playback (`P1-10`).
+public struct DeviceFrameChromeOverlay: View {
+    public let preset: FramePreset
+    public let theme: String
+    public let cornerRadius: CGFloat
+    public let screenRect: CGRect
+
+    private var isLight: Bool {
+        if preset == .windowLight { return true }
+        if preset == .windowDark { return false }
+        return theme.lowercased() == "light"
+    }
+
+    public var body: some View {
+        let chromeBg = isLight ? Color(hex: "#eef1f6") : Color(hex: "#1c2029")
+        let bezelColor = isLight ? Color(hex: "#d8dee9") : Color(hex: "#14171f")
+        let rimColor = isLight ? Color.black.opacity(0.16) : Color.white.opacity(0.16)
+
+        switch preset {
+        case .none:
+            EmptyView()
+
+        case .window, .windowDark, .windowLight:
+            let barH = max(18, min(30, screenRect.height * 0.068))
+            let dotSize = max(6, min(9, barH * 0.36))
+            let outerR = max(8, cornerRadius)
+            ZStack(alignment: .topLeading) {
+                // Titlebar chrome perched cleanly over the top edge of the screen rect
+                VStack(spacing: 0) {
+                    HStack(spacing: dotSize * 0.7) {
+                        Circle().fill(Color(hex: "#ff5f56")).frame(width: dotSize, height: dotSize)
+                        Circle().fill(Color(hex: "#ffbd2e")).frame(width: dotSize, height: dotSize)
+                        Circle().fill(Color(hex: "#27c93f")).frame(width: dotSize, height: dotSize)
+                        Spacer()
+                    }
+                    .padding(.horizontal, max(10, barH * 0.45))
+                    .frame(width: screenRect.width, height: barH)
+                    .background(chromeBg)
+
+                    Rectangle()
+                        .fill(rimColor)
+                        .frame(width: screenRect.width, height: 1)
+
+                    Color.clear
+                        .frame(width: screenRect.width, height: screenRect.height)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: outerR))
+                .overlay(
+                    RoundedRectangle(cornerRadius: outerR)
+                        .stroke(rimColor, lineWidth: 1.2)
+                )
+            }
+            .offset(x: screenRect.minX, y: screenRect.minY - barH)
+
+        case .laptop:
+            let bezel = max(7, min(14, screenRect.width * 0.02))
+            let topBezel = max(12, bezel * 1.4)
+            let lidW = screenRect.width + bezel * 2
+            let lidH = screenRect.height + topBezel + bezel
+            let baseW = lidW * 1.12
+            let baseH = max(10, min(18, screenRect.height * 0.042))
+            let deckColor = isLight ? Color(hex: "#cfd6e0") : Color(hex: "#262b36")
+            ZStack(alignment: .top) {
+                // Screen bezel ring (hollow center so Metal/video shows through)
+                RoundedRectangle(cornerRadius: max(10, cornerRadius + 4))
+                    .stroke(bezelColor, lineWidth: bezel * 2)
+                    .frame(width: screenRect.width + bezel * 2, height: screenRect.height + bezel * 2)
+                    .overlay(alignment: .top) {
+                        ZStack {
+                            Rectangle()
+                                .fill(bezelColor)
+                                .frame(width: screenRect.width + bezel * 2, height: topBezel)
+                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                            Circle()
+                                .fill(Color.white.opacity(0.28))
+                                .frame(width: 4, height: 4)
+                        }
+                        .offset(y: -(topBezel - bezel))
+                    }
+                    .overlay(
+                        RoundedRectangle(cornerRadius: max(10, cornerRadius + 4))
+                            .stroke(rimColor, lineWidth: 1)
+                    )
+                    .offset(y: topBezel - bezel)
+
+                // Laptop keyboard deck / lip beneath the display
+                RoundedRectangle(cornerRadius: 4)
+                    .fill(
+                        LinearGradient(
+                            colors: [deckColor, isLight ? Color(hex: "#aeb7c4") : Color(hex: "#161920")],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .overlay(
+                        Capsule()
+                            .fill(isLight ? Color.black.opacity(0.18) : Color.white.opacity(0.22))
+                            .frame(width: max(36, baseW * 0.14), height: 3),
+                        alignment: .top
+                    )
+                    .frame(width: baseW, height: baseH)
+                    .offset(y: lidH + 1)
+            }
+            .frame(width: baseW, height: lidH + baseH + 4, alignment: .top)
+            .offset(x: screenRect.midX - baseW * 0.5, y: screenRect.minY - topBezel)
+
+        case .phone:
+            let bezel = max(8, min(16, min(screenRect.width, screenRect.height) * 0.035))
+            let outerR = max(18, cornerRadius + bezel * 0.7)
+            let pillW = max(38, min(72, screenRect.width * 0.20))
+            let pillH = max(8, min(14, screenRect.height * 0.032))
+            ZStack(alignment: .top) {
+                RoundedRectangle(cornerRadius: outerR)
+                    .stroke(bezelColor, lineWidth: bezel)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: outerR)
+                            .stroke(rimColor, lineWidth: 1.5)
+                    )
+                    .frame(width: screenRect.width + bezel, height: screenRect.height + bezel)
+
+                Capsule()
+                    .fill(Color.black.opacity(0.92))
+                    .overlay(Capsule().stroke(Color.white.opacity(0.14), lineWidth: 0.7))
+                    .frame(width: pillW, height: pillH)
+                    .padding(.top, bezel * 0.75 + 4)
+            }
+            .offset(x: screenRect.minX - bezel * 0.5, y: screenRect.minY - bezel * 0.5)
+
+        case .monitor:
+            let bezel = max(7, min(14, screenRect.width * 0.018))
+            let chinH = max(12, min(22, screenRect.height * 0.05))
+            let standW = max(44, screenRect.width * 0.14)
+            let standH = max(18, screenRect.height * 0.08)
+            let footW = max(86, screenRect.width * 0.28)
+            let footH = max(6, screenRect.height * 0.022)
+            let metalCol = isLight ? Color(hex: "#d2d8e2") : Color(hex: "#282d38")
+            let outerW = screenRect.width + bezel * 2
+            let outerH = screenRect.height + bezel + chinH
+            VStack(spacing: 0) {
+                ZStack(alignment: .bottom) {
+                    RoundedRectangle(cornerRadius: max(8, cornerRadius + 3))
+                        .stroke(bezelColor, lineWidth: bezel * 2)
+                        .frame(width: screenRect.width + bezel * 2, height: screenRect.height + bezel * 2)
+                    Rectangle()
+                        .fill(metalCol)
+                        .frame(width: outerW, height: chinH)
+                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                        .offset(y: chinH - bezel)
+                }
+                .frame(width: outerW, height: outerH, alignment: .top)
+                .overlay(
+                    RoundedRectangle(cornerRadius: max(8, cornerRadius + 3))
+                        .stroke(rimColor, lineWidth: 1)
+                )
+
+                Rectangle()
+                    .fill(
+                        LinearGradient(
+                            colors: [metalCol.opacity(0.85), metalCol],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .frame(width: standW, height: standH)
+
+                RoundedRectangle(cornerRadius: 3)
+                    .fill(metalCol)
+                    .overlay(RoundedRectangle(cornerRadius: 3).stroke(rimColor, lineWidth: 0.8))
+                    .frame(width: footW, height: footH)
+            }
+            .offset(x: screenRect.midX - outerW * 0.5, y: screenRect.minY - bezel)
+        }
     }
 }
 

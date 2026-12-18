@@ -144,8 +144,9 @@ public struct MetalSceneRenderParams: Equatable, Sendable {
     }
 
     public var webcamRectNorm: SIMD4<Float> = .zero // x, y, w, h relative to viewport; w=0 hidden
-    public var webcamShape: UInt32 = 1 // 0=circle, 1=rounded, 2=square
+    public var webcamShape: UInt32 = 1 // 0=circle, 1=rounded, 2=square, 3=block-rounded (no ring), 4=fullscreen (no ring)
     public var webcamMirror: Bool = true
+    public var hideScreenLayer: Bool = false
     public var cursorNorm: SIMD2<Float> = SIMD2<Float>(-1, -1) // <0 hides cursor
     public var cursorScale: Float = 3.6
     public var cursorClickPulse: Float = 0.0
@@ -290,16 +291,26 @@ public final class MetalZeroCopyPipelines {
                                        constant SceneUniforms &u [[buffer(0)]],
                                        texture2d<float> tex [[texture(0)]],
                                        sampler samp [[sampler(0)]]) {
-        float2 source = float2(tex.get_width(), tex.get_height());
-        float2 uv = (in.uv - 0.5) * (min(source.x, source.y) / source) + 0.5;
-        float4 col = tex.sample(samp, uv);
+        float2 source = max(float2(1.0), float2(tex.get_width(), tex.get_height()));
         float2 pipOrigin = (u.viewportNorm.xy + u.webcamNorm.xy * u.viewportNorm.zw) * u.canvasSize;
         float2 pipSize = max(float2(1.0), u.webcamNorm.zw * u.viewportNorm.zw * u.canvasSize);
+        float srcAspect = source.x / source.y;
+        float dstAspect = pipSize.x / pipSize.y;
+        float2 scaleUV = srcAspect > dstAspect
+            ? float2(dstAspect / srcAspect, 1.0)
+            : float2(1.0, srcAspect / dstAspect);
+        float2 uv = (in.uv - 0.5) * scaleUV + 0.5;
+        float4 col = tex.sample(samp, uv);
         float2 localPx = in.position.xy - pipOrigin;
-        float radius = min(pipSize.x, pipSize.y) * (u.webcamShape == 0u ? 0.5 : (u.webcamShape == 1u ? 0.32 : 0.0));
+        float minDim = min(pipSize.x, pipSize.y);
+        float radius = u.webcamShape == 0u ? (minDim * 0.5)
+                     : (u.webcamShape == 1u ? (minDim * 0.32)
+                     : (u.webcamShape == 3u ? clamp(minDim * 0.06, 8.0, 24.0)
+                     : 0.0));
         float d = sdRoundedBox(localPx - pipSize * 0.5, pipSize * 0.5, radius);
         float mask = 1.0 - smoothstep(-1.0, 1.0, d);
-        float ring = smoothstep(-2.5, -1.0, d) * (1.0 - smoothstep(-1.0, 0.5, d));
+        float showRing = (u.webcamShape <= 2u) ? 1.0 : 0.0;
+        float ring = showRing * smoothstep(-2.5, -1.0, d) * (1.0 - smoothstep(-1.0, 0.5, d));
         float3 rgb = mix(col.rgb, float3(1.0), ring * 0.35);
         return float4(rgb, mask);
     }
@@ -565,6 +576,15 @@ public final class MetalZeroCopyHostView: NSView {
         bufferLock.unlock()
     }
 
+    /// Clears held screen and webcam pixel buffers (e.g. when creating a new empty project).
+    public func clearSceneBuffers() {
+        bufferLock.lock()
+        currentScreenBuffer = nil
+        currentWebcamBuffer = nil
+        currentParams = MetalSceneRenderParams()
+        bufferLock.unlock()
+    }
+
     /// Submits screen + webcam `CVPixelBuffer`s and full scene render uniforms without CPU copy.
     public func submitZeroCopyScene(
         screenBuffer: CVPixelBuffer?,
@@ -715,8 +735,10 @@ public final class MetalZeroCopyHostView: NSView {
         }
 
         // 2. Screen Video Texture Zero-Copy pass (CVPixelBuffer -> CVMetalTextureCache -> MTLTexture)
-        let screenTex = screenBuffer.flatMap { sharedContext.makeZeroCopyTexture(from: $0) }
-            ?? (stageViewport == nil ? fallbackTexture : nil)
+        let screenTex = params.hideScreenLayer
+            ? nil
+            : (screenBuffer.flatMap { sharedContext.makeZeroCopyTexture(from: $0) }
+                ?? (stageViewport == nil ? fallbackTexture : nil))
         if let screenTex {
             enc.setRenderPipelineState(pipelines.screenPipeline)
             enc.setVertexBytes(&uniforms, length: MemoryLayout<SceneUniforms>.stride, index: 0)

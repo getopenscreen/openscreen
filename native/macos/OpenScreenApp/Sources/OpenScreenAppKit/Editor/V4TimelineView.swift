@@ -1,3 +1,4 @@
+import AppKit
 import UniformTypeIdentifiers
 import Foundation
 import OpenScreenCoreBridge
@@ -63,6 +64,13 @@ public struct V4TimelineView: View {
             || !controller.document.timeline.speedRanges.isEmpty
     }
 
+    private func resignTextFocus() {
+        if let responder = NSApp.keyWindow?.firstResponder,
+           (responder is NSText) || (responder is NSTextView) || (responder is NSTextField) {
+            NSApp.keyWindow?.makeFirstResponder(nil)
+        }
+    }
+
     public var body: some View {
         let p = services.palette
         VStack(spacing: 0) {
@@ -100,6 +108,7 @@ public struct V4TimelineView: View {
                             .frame(minHeight: geo.size.height, alignment: .bottomLeading)
                             .contentShape(Rectangle())
                             .onTapGesture {
+                                resignTextFocus()
                                 controller.selection = nil
                             }
 
@@ -123,10 +132,10 @@ public struct V4TimelineView: View {
     private func transportToolbar(palette p: ResolvedThemePalette) -> some View {
         if controller.mode == .media {
             VStack(spacing: 2) {
-                Text("Arrange clips")
+                Text(i18n.string("timeline.arrangeClips"))
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(p.fgEmphasis)
-                Text("Drag clips below to reorder or drop new ones in")
+                Text(i18n.string("timeline.arrangeHint"))
                     .font(.system(size: 11.5))
                     .foregroundStyle(p.muted)
             }
@@ -137,6 +146,7 @@ public struct V4TimelineView: View {
                 // Truly centered Play/Pause (`34x34`) + Timecode readout (`0:00.0 / 0:12.0`)
                 HStack(spacing: 12) {
                     Button {
+                        resignTextFocus()
                         controller.togglePlay()
                     } label: {
                         Image(systemName: controller.playing ? "pause.fill" : "play.fill")
@@ -164,6 +174,7 @@ public struct V4TimelineView: View {
                 HStack(spacing: 4) {
                     // 1. Auto-enhance (`wand-2`)
                     Button {
+                        resignTextFocus()
                         showAutoEnhancePopover.toggle()
                     } label: {
                         LucideIconView("wand-2", size: 15, strokeWidth: 2.0, fallback: "wand.and.stars")
@@ -172,10 +183,10 @@ public struct V4TimelineView: View {
                             .background(showAutoEnhancePopover ? p.accentSoft : Color.clear, in: RoundedRectangle(cornerRadius: 8))
                     }
                     .buttonStyle(.plain)
-                    .help("Auto-enhance")
+                    .help(i18n.string("timeline.autoEnhance"))
                     .popover(isPresented: $showAutoEnhancePopover, arrowEdge: .top) {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("Auto-enhance").font(.caption.weight(.semibold)).foregroundStyle(p.muted)
+                            Text(i18n.string("timeline.autoEnhance")).font(.caption.weight(.semibold)).foregroundStyle(p.muted)
                             Button {
                                 let count = controller.planAndApplyAutoZooms()
                                 autoEnhanceNotice = count > 0 ? "Added \(count) zoom(s)" : "No click clusters"
@@ -183,7 +194,7 @@ public struct V4TimelineView: View {
                             } label: {
                                 HStack(spacing: 8) {
                                     LucideIconView("zoom-in", size: 14, strokeWidth: 2.0, fallback: "plus.magnifyingglass")
-                                    Text("Automatic zooms")
+                                    Text(i18n.string("timeline.autoZooms"))
                                 }
                                 .font(.system(size: 12.5))
                                 .foregroundStyle(p.fg)
@@ -198,7 +209,7 @@ public struct V4TimelineView: View {
                             } label: {
                                 HStack(spacing: 8) {
                                     LucideIconView("scissors", size: 14, strokeWidth: 2.0, fallback: "scissors")
-                                    Text("Smart cuts")
+                                    Text(i18n.string("timeline.smartCuts"))
                                 }
                                 .font(.system(size: 12.5))
                                 .foregroundStyle(p.fg)
@@ -213,15 +224,18 @@ public struct V4TimelineView: View {
                     Rectangle().fill(p.border).frame(width: 1, height: 18).padding(.horizontal, 4)
 
                     // 2. Trim (`scissors`, T)
-                    toolIconButton("scissors", fallback: "scissors", help: "Add trim (T)", palette: p) {
+                    toolIconButton("scissors", fallback: "scissors", help: i18n.string("timeline.addTrim"), palette: p) {
+                        resignTextFocus()
                         controller.addTrimRange(startSec: controller.timelineSec, endSec: controller.timelineSec + 1.0)
                     }
                     // 3. Annotation (`message-square`, A)
-                    toolIconButton("message-square", fallback: "text.bubble", help: "Add annotation (A)", palette: p) {
+                    toolIconButton("message-square", fallback: "text.bubble", help: i18n.string("timeline.addAnnotation"), palette: p) {
+                        resignTextFocus()
                         controller.addAnnotation(type: .text)
                     }
                     // 4. Add audio (`audio-lines`, M)
                     Button {
+                        resignTextFocus()
                         showAddAudioPopover.toggle()
                     } label: {
                         LucideIconView("audio-lines", size: 15, strokeWidth: 2.0, fallback: "waveform")
@@ -230,10 +244,10 @@ public struct V4TimelineView: View {
                             .background(showAddAudioPopover ? p.accentSoft : Color.clear, in: RoundedRectangle(cornerRadius: 8))
                     }
                     .buttonStyle(.plain)
-                    .help("Add audio (M)")
+                    .help(i18n.string("timeline.addAudio"))
                     .popover(isPresented: $showAddAudioPopover, arrowEdge: .top) {
                         VStack(alignment: .leading, spacing: 8) {
-                            Button("Add audio track (M)") {
+                            Button(i18n.string("timeline.addAudioTrack")) {
                                 let panel = NSOpenPanel()
                                 panel.allowedContentTypes = [.audio]
                                 panel.allowsMultipleSelection = false
@@ -253,15 +267,17 @@ public struct V4TimelineView: View {
                         .font(.system(size: 12.5))
                         .foregroundStyle(p.fg)
                         .padding(12)
-                        .frame(width: 180)
+                        .frame(width: 210)
                         .background(p.surface1)
                     }
                     // 5. Speed (`clock`, S)
-                    toolIconButton("clock", fallback: "gauge.with.needle", help: "Add speed (S)", palette: p) {
+                    toolIconButton("clock", fallback: "gauge.with.needle", help: i18n.string("timeline.addSpeed"), palette: p) {
+                        resignTextFocus()
                         controller.addSpeedRange(at: controller.timelineSec, durationSec: 2.0, speed: 1.5)
                     }
                     // 6. Zoom (`zoom-in`, Z)
-                    toolIconButton("zoom-in", fallback: "plus.magnifyingglass", help: "Add zoom (Z)", palette: p) {
+                    toolIconButton("zoom-in", fallback: "plus.magnifyingglass", help: i18n.string("timeline.addZoom"), palette: p) {
+                        resignTextFocus()
                         controller.addZoomRegion()
                     }
                     // 7. Auto-focus all zooms (`crosshair`)
@@ -270,19 +286,22 @@ public struct V4TimelineView: View {
                         fallback: "scope",
                         tint: autoFocusAllZooms ? p.brand : nil,
                         bg: autoFocusAllZooms ? p.accentSoft : Color.clear,
-                        help: "Auto-focus all zooms",
+                        help: i18n.string("timeline.autoFocusZooms"),
                         palette: p
                     ) {
+                        resignTextFocus()
                         autoFocusAllZooms.toggle()
                     }
                     // 8. Change layout here (`panels-top-left`, C)
-                    toolIconButton("panels-top-left", fallback: "rectangle.split.2x1", help: "Change layout here (C)", palette: p) {
+                    toolIconButton("panels-top-left", fallback: "rectangle.split.2x1", help: i18n.string("timeline.changeLayout"), palette: p) {
+                        resignTextFocus()
                         showLayoutPopover.toggle()
                     }
 
                     if hasEditRegions {
                         Rectangle().fill(p.border).frame(width: 1, height: 18).padding(.horizontal, 4)
-                        toolIconButton("eraser", fallback: "eraser", help: "Clear timeline edits", palette: p) {
+                        toolIconButton("eraser", fallback: "eraser", help: i18n.string("timeline.clearEdits"), palette: p) {
+                            resignTextFocus()
                             controller.mutate { doc in
                                 doc.zoomRanges.removeAll()
                                 doc.annotations.removeAll()
@@ -302,21 +321,21 @@ public struct V4TimelineView: View {
 
                     Spacer()
 
-                    // Right pan/zoom shortcut hint legend (`02_editor_dark.png`)
+                    // Right pan/zoom shortcut hint legend (macOS Cmd+Scroll)
                     HStack(spacing: 12) {
                         HStack(spacing: 5) {
                             Text("Shift+Scroll")
                                 .font(.system(size: 11.5, weight: .semibold))
                                 .foregroundStyle(p.fg2)
-                            Text("Pan")
+                            Text(i18n.string("timeline.pan"))
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(p.muted)
                         }
                         HStack(spacing: 5) {
-                            Text("Ctrl+Scroll")
+                            Text("Cmd+Scroll")
                                 .font(.system(size: 11.5, weight: .semibold))
                                 .foregroundStyle(p.fg2)
-                            Text("Zoom")
+                            Text(i18n.string("timeline.zoom"))
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(p.muted)
                         }
@@ -392,6 +411,7 @@ public struct V4TimelineView: View {
         .gesture(
             DragGesture(minimumDistance: 0)
                 .onChanged { val in
+                    resignTextFocus()
                     if !controller.isScrubbing {
                         controller.isScrubbing = true
                     }
@@ -432,7 +452,10 @@ public struct V4TimelineView: View {
                     palette: p
                 )
                 .offset(x: x)
-                .onTapGesture { controller.selection = .annotation(id: ann.id) }
+                .onTapGesture {
+                    resignTextFocus()
+                    controller.selection = .annotation(id: ann.id)
+                }
                 .gesture(
                     DragGesture()
                         .onChanged { val in
@@ -470,7 +493,10 @@ public struct V4TimelineView: View {
                     palette: p
                 )
                 .offset(x: x)
-                .onTapGesture { controller.selection = .speed(index: idx) }
+                .onTapGesture {
+                    resignTextFocus()
+                    controller.selection = .speed(index: idx)
+                }
             }
         }
         .frame(height: 26)
@@ -497,7 +523,10 @@ public struct V4TimelineView: View {
                 )
                 .clipped()
                 .contentShape(Rectangle())
-                .onTapGesture { controller.selection = .trim(id: trim.id) }
+                .onTapGesture {
+                    resignTextFocus()
+                    controller.selection = .trim(id: trim.id)
+                }
                 .overlay(alignment: .leading) { cutHandle(index, trim, true, width: w) }
                 .overlay(alignment: .trailing) { cutHandle(index, trim, false, width: w) }
                 .contextMenu {
@@ -587,7 +616,10 @@ public struct V4TimelineView: View {
                     palette: p
                 )
                 .offset(x: x)
-                .onTapGesture { controller.selection = .zoom(id: zoom.id) }
+                .onTapGesture {
+                    resignTextFocus()
+                    controller.selection = .zoom(id: zoom.id)
+                }
                 .gesture(
                     DragGesture()
                         .onChanged { val in
@@ -614,7 +646,7 @@ public struct V4TimelineView: View {
         ZStack(alignment: .leading) {
             laneBackdrop(height: 32, palette: p)
             if musicAndEffects.isEmpty {
-                Text("Press M to add music or sound effects")
+                Text(i18n.string("timeline.audioEmpty"))
                     .font(.system(size: 11.5))
                     .foregroundStyle(p.muted)
                     .frame(width: usableTrackWidth, height: 32, alignment: .center)
@@ -676,7 +708,10 @@ public struct V4TimelineView: View {
                 .overlay(RoundedRectangle(cornerRadius: min(12, w / 3))
                     .stroke(selected || lifted ? Color.white : Color.black.opacity(0.16), lineWidth: selected || lifted ? 2 : 1))
                 .shadow(color: .black.opacity(lifted ? 0.35 : 0), radius: 8, y: 6)
-                .onTapGesture { controller.selection = .clip(id: clip.id) }
+                .onTapGesture {
+                    resignTextFocus()
+                    controller.selection = .clip(id: clip.id)
+                }
                 .contextMenu {
                     Button(fr ? "Dupliquer" : "Duplicate") {
                         controller.applyCoreCommand(["type":"editNarration", "edit":["op":"duplicate","clipId":clip.id]])

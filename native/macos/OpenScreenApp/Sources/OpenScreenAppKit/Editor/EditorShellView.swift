@@ -15,6 +15,65 @@ public enum EditorModalKind: Equatable, Sendable {
     case editClip(String, dragged: Bool)
 }
 
+public enum EditorEscapeAction: Equatable, Sendable {
+    case passThrough
+    case closeModal
+    case closeMenu
+    case clearSelection
+}
+
+public enum EditorTimelineHotkey: Equatable, Sendable {
+    case addZoom
+    case addSpeed
+    case addTrim
+    case addAnnotation
+    case deleteSelection
+}
+
+/// Pure, layout-independent keyboard router for Escape dismissal and single-key timeline hotkeys.
+public enum EditorKeyboardRouter {
+    public static func routeEscape(
+        isCapturingShortcut: Bool,
+        activeModal: EditorModalKind,
+        openMenu: TopBarMenuKind,
+        hasSelection: Bool
+    ) -> EditorEscapeAction {
+        if isCapturingShortcut { return .passThrough }
+        if activeModal != .none { return .closeModal }
+        if openMenu != .none { return .closeMenu }
+        if hasSelection { return .clearSelection }
+        return .passThrough
+    }
+
+    public static func routeSingleKeyHotkey(
+        character: String?,
+        keyCode: UInt16,
+        hasModifiers: Bool,
+        isTextResponderFocused: Bool,
+        mode: EditorMode,
+        activeModal: EditorModalKind,
+        openMenu: TopBarMenuKind
+    ) -> EditorTimelineHotkey? {
+        guard mode == .edit,
+              activeModal == .none,
+              openMenu == .none,
+              !hasModifiers,
+              !isTextResponderFocused else {
+            return nil
+        }
+        if keyCode == 51 || keyCode == 117 {
+            return .deleteSelection
+        }
+        switch character?.lowercased() {
+        case "z": return .addZoom
+        case "s": return .addSpeed
+        case "t": return .addTrim
+        case "a": return .addAnnotation
+        default: return nil
+        }
+    }
+}
+
 /// Keep the rail clear of the picture and leave room for every timeline lane.
 /// The requested sizes survive facet changes and temporary window constraints.
 struct EditorPanelLayout {
@@ -84,7 +143,11 @@ public struct EditorShellView: View {
     @ObservedObject var webcam: WebcamCaptureManager
     @StateObject private var chatViewModel = ChatAgentViewModel()
     @State private var activeModal: EditorModalKind
+    @State private var aiSettingsInitialTab: SettingsTab = .chatAI
     @State private var openMenu: TopBarMenuKind
+    @State private var wordmarkHighlightIndex: Int = -1
+    @State private var wordmarkActivateNonce: Int = 0
+    @State private var keyMonitor: Any?
     @State private var inspectorScrollBottom: Bool
     @State private var showCaptionsSubpane: Bool
     @State private var recAutoZoom: Bool = true
@@ -141,8 +204,14 @@ public struct EditorShellView: View {
                     i18n: i18n,
                     services: services,
                     openMenu: $openMenu,
-                    onOpenExport: { activeModal = .export },
-                    onOpenSettings: { activeModal = .aiSettings },
+                    onOpenExport: {
+                        guard !controller.isEmptyProject else { return }
+                        activeModal = .export
+                    },
+                    onOpenSettings: {
+                        aiSettingsInitialTab = .chatAI
+                        activeModal = .aiSettings
+                    },
                     onOpenShortcuts: { activeModal = .shortcuts },
                     onOpenRecordings: { activeModal = .manageRecordings },
                     onOpenProjectModal: { activeModal = .openProject },
@@ -163,7 +232,10 @@ public struct EditorShellView: View {
                             i18n: i18n,
                             viewModel: chatViewModel,
                             services: services,
-                            onOpenProviderSettings: { activeModal = .aiSettings }
+                            onOpenProviderSettings: {
+                                aiSettingsInitialTab = .chatAI
+                                activeModal = .aiSettings
+                            }
                         )
                         Rectangle()
                             .fill(p.borderSoft)
@@ -191,7 +263,14 @@ public struct EditorShellView: View {
                                 scrollToBottom: inspectorScrollBottom,
                                 showCaptionsSubpane: $showCaptionsSubpane,
                                 onEditClip: { clipId in activeModal = .editClip(clipId, dragged: false) },
-                                onOpenAiSettings: { activeModal = .aiSettings }
+                                onOpenAiSettings: {
+                                    aiSettingsInitialTab = .chatAI
+                                    activeModal = .aiSettings
+                                },
+                                onOpenVoiceSettings: {
+                                    aiSettingsInitialTab = .voiceLipSync
+                                    activeModal = .aiSettings
+                                }
                             )
                             .overlay(alignment: .leading) {
                                 if controller.inspectorOpen {
@@ -252,19 +331,27 @@ public struct EditorShellView: View {
                         controller: controller,
                         i18n: i18n,
                         services: services,
+                        highlightedIndex: $wordmarkHighlightIndex,
+                        activateHighlightNonce: $wordmarkActivateNonce,
                         onOpenProjectModal: { activeModal = .openProject },
                         onOpenRecordings: { activeModal = .manageRecordings },
                         onOpenShortcuts: { activeModal = .shortcuts },
-                        onOpenSettings: { activeModal = .aiSettings },
+                        onOpenSettings: {
+                            aiSettingsInitialTab = .chatAI
+                            activeModal = .aiSettings
+                        },
                         onSaveDiagnostics: saveDiagnosticsZipPanel,
-                        onClose: { openMenu = .none }
+                        onClose: {
+                            wordmarkHighlightIndex = -1
+                            openMenu = .none
+                        }
                     )
                     .padding(.leading, 122)
                     .padding(.top, 52)
                 } else if openMenu == .presets {
                     HStack {
                         Spacer()
-                        StylePresetsPopoverView(controller: controller, services: services) {
+                        StylePresetsPopoverView(controller: controller, i18n: i18n, services: services) {
                             openMenu = .none
                         }
                     }
@@ -300,18 +387,21 @@ public struct EditorShellView: View {
             Color.clear.onAppear { shellSize = proxy.size }
                 .onChange(of: proxy.size) { shellSize = $0 }
         })
-        .background(Button("") {
-            if activeModal == .none {
-                controller.saveProject()
-                openMenu = .none
+        .onChange(of: openMenu) { newMenu in
+            if newMenu != .wordmark {
+                wordmarkHighlightIndex = -1
             }
         }
-        .keyboardShortcut("s", modifiers: .command)
-        .hidden())
+        .onAppear {
+            installKeyboardMonitor()
+        }
+        .onDisappear {
+            removeKeyboardMonitor()
+        }
         .ignoresSafeArea(.all)
         .environment(\.layoutDirection, i18n.layoutDirection)
         .preferredColorScheme(services.darkMode ? .dark : .light)
-        .alert(i18n.currentLocale == "fr" ? "Ajout impossible" : "Cannot add video", isPresented: Binding(
+        .alert(i18n.currentLocale.hasPrefix("fr") ? "Ajout impossible" : "Cannot add video", isPresented: Binding(
             get: { controller.mediaError != nil },
             set: { if !$0 { controller.mediaError = nil } }
         )) {
@@ -321,22 +411,118 @@ public struct EditorShellView: View {
         }
     }
 
+    private func installKeyboardMonitor() {
+        guard keyMonitor == nil else { return }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            // Never swallow keys intended for NSPanels (Open/Save dialogs, HUD) or SwiftUI sheets.
+            if event.window?.sheetParent != nil || event.window is NSPanel {
+                return event
+            }
+            if event.keyCode == 53 {
+                let action = EditorKeyboardRouter.routeEscape(
+                    isCapturingShortcut: services.isCapturingShortcut,
+                    activeModal: activeModal,
+                    openMenu: openMenu,
+                    hasSelection: controller.selection != nil
+                )
+                switch action {
+                case .passThrough:
+                    return event
+                case .closeModal:
+                    activeModal = .none
+                    return nil
+                case .closeMenu:
+                    openMenu = .none
+                    wordmarkHighlightIndex = -1
+                    return nil
+                case .clearSelection:
+                    controller.selection = nil
+                    return nil
+                }
+            }
+
+            if openMenu == .wordmark {
+                switch event.keyCode {
+                case 125: // Down arrow
+                    wordmarkHighlightIndex = (wordmarkHighlightIndex + 1 + WordmarkAppMenuView.itemCount) % WordmarkAppMenuView.itemCount
+                    return nil
+                case 126: // Up arrow
+                    if wordmarkHighlightIndex <= 0 {
+                        wordmarkHighlightIndex = WordmarkAppMenuView.itemCount - 1
+                    } else {
+                        wordmarkHighlightIndex -= 1
+                    }
+                    return nil
+                case 36, 76: // Return / Enter
+                    if wordmarkHighlightIndex >= 0 {
+                        wordmarkActivateNonce &+= 1
+                        return nil
+                    }
+                default:
+                    break
+                }
+            }
+
+            let mods = event.modifierFlags.intersection([.command, .control, .option])
+            let responder = event.window?.firstResponder ?? NSApp.keyWindow?.firstResponder
+            let isTextFocused = (responder is NSText) || (responder is NSTextView) || (responder is NSTextField)
+            if let hotkey = EditorKeyboardRouter.routeSingleKeyHotkey(
+                character: event.charactersIgnoringModifiers,
+                keyCode: event.keyCode,
+                hasModifiers: !mods.isEmpty,
+                isTextResponderFocused: isTextFocused,
+                mode: controller.mode,
+                activeModal: activeModal,
+                openMenu: openMenu
+            ) {
+                switch hotkey {
+                case .addZoom:
+                    controller.addZoomRegion()
+                    return nil
+                case .addSpeed:
+                    controller.addSpeedRange(at: controller.timelineSec, durationSec: 2.0, speed: 1.5)
+                    return nil
+                case .addTrim:
+                    controller.addTrimRange(startSec: controller.timelineSec, endSec: controller.timelineSec + 1.0)
+                    return nil
+                case .addAnnotation:
+                    controller.addAnnotation(type: .text)
+                    return nil
+                case .deleteSelection:
+                    if controller.selection != nil {
+                        controller.deleteSelectedElement()
+                        return nil
+                    }
+                }
+            }
+            return event
+        }
+    }
+
+    private func removeKeyboardMonitor() {
+        if let keyMonitor {
+            NSEvent.removeMonitor(keyMonitor)
+            self.keyMonitor = nil
+        }
+    }
+
     @ViewBuilder
     private var modalSheetContent: some View {
         switch activeModal {
         case .export:
             ExportSheetView(controller: controller, i18n: i18n, services: services, onClose: { activeModal = .none })
         case .aiSettings:
-            SettingsView(i18n: i18n, services: services, onClose: { activeModal = .none })
+            SettingsView(i18n: i18n, services: services, initialTab: aiSettingsInitialTab, onClose: { activeModal = .none })
         case .shortcuts:
-            ShortcutsModalView(services: services, onClose: { activeModal = .none })
+            ShortcutsModalView(i18n: i18n, services: services, onClose: { activeModal = .none })
         case .manageRecordings:
-            ManageRecordingsModalView(controller: controller, services: services, onClose: { activeModal = .none })
+            ManageRecordingsModalView(controller: controller, i18n: i18n, services: services, onClose: { activeModal = .none })
         case .openProject:
-            OpenProjectModalView(controller: controller, services: services, onClose: { activeModal = .none })
+            OpenProjectModalView(controller: controller, i18n: i18n, services: services, onClose: { activeModal = .none })
         case let .editClip(clipId, dragged):
             EditClipModalView(
                 controller: controller,
+                i18n: i18n,
                 services: services,
                 clipId: clipId,
                 initialDraggedDemo: dragged,
@@ -353,7 +539,15 @@ public struct EditorShellView: View {
         case .media:
             mediaStage
         case .edit:
-            MetalPreviewContainerView(controller: controller, webcam: webcam)
+            MetalPreviewContainerView(
+                controller: controller,
+                webcam: webcam,
+                i18n: i18n,
+                services: services,
+                onRecordScreen: { controller.mode = .rec },
+                onImportVideo: openVideoPanel,
+                onOpenProject: { activeModal = .openProject }
+            )
                 .padding(.trailing, controller.inspectorOpen ? inspectorWidth + 88 : 82)
                 .padding(.top, 14)
                 .padding(.bottom, 15)
@@ -420,7 +614,7 @@ public struct EditorShellView: View {
             HStack(spacing: 8) {
                 LucideIconView("search", size: 14, strokeWidth: 2.0, fallback: "magnifyingglass")
                     .foregroundStyle(p.muted)
-                TextField("Search media...", text: $mediaQuery)
+                TextField(i18n.string("media.search"), text: $mediaQuery)
                     .textFieldStyle(.plain)
                     .font(.system(size: 13))
                     .foregroundStyle(p.fg)
@@ -429,7 +623,7 @@ public struct EditorShellView: View {
                         Image(systemName: "xmark.circle.fill")
                     }
                     .buttonStyle(.plain)
-                    .help("Clear search")
+                    .help(i18n.string("export.cancel"))
                 }
             }
             .padding(.horizontal, 14)
@@ -441,7 +635,7 @@ public struct EditorShellView: View {
                 VStack(spacing: 10) {
                     LucideIconView("film", size: 34, strokeWidth: 1.8, fallback: "film.stack")
                         .foregroundStyle(p.brand)
-                    Text(controller.document.assets.isEmpty ? "No media assets yet. Record your screen or import MP4/MOV clips." : "No matching media.")
+                    Text(controller.document.assets.isEmpty ? i18n.string("media.empty") : i18n.string("media.noMatch"))
                         .foregroundStyle(p.muted)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -460,8 +654,8 @@ public struct EditorShellView: View {
                                                 .background(.black.opacity(0.65), in: Circle())
                                         }
                                         .buttonStyle(.plain)
-                                        .help(i18n.currentLocale == "fr" ? "Ajouter au montage" : "Add to timeline")
-                                        .accessibilityLabel(i18n.currentLocale == "fr" ? "Ajouter au montage" : "Add to timeline")
+                                        .help(i18n.currentLocale.hasPrefix("fr") ? "Ajouter au montage" : "Add to timeline")
+                                        .accessibilityLabel(i18n.currentLocale.hasPrefix("fr") ? "Ajouter au montage" : "Add to timeline")
                                         .padding(12)
                                     }
                             } else {
@@ -477,7 +671,7 @@ public struct EditorShellView: View {
             Button(action: openVideoPanel) {
                 HStack(spacing: 6) {
                     LucideIconView("plus", size: 14, strokeWidth: 2.0, fallback: "plus")
-                    Text("Import media")
+                    Text(i18n.string("media.import"))
                 }
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(p.fg2)

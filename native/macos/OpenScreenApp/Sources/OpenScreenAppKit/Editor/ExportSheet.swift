@@ -11,6 +11,31 @@ public enum NativeExportFormat: String, CaseIterable, Identifiable, Sendable {
     public var id: String { rawValue }
 }
 
+public enum NativeGifSizePreset: String, CaseIterable, Identifiable, Sendable {
+    case small
+    case medium
+    case large
+    case original
+
+    public var id: String { rawValue }
+
+    public func resolvedDimensions(source: (width: UInt32, height: UInt32)) -> (width: UInt32, height: UInt32) {
+        let srcW = max(UInt32(2), source.width)
+        let srcH = max(UInt32(2), source.height)
+        let maxW: UInt32
+        switch self {
+        case .small: maxW = 640
+        case .medium: maxW = 960
+        case .large: maxW = 1280
+        case .original: return (srcW, srcH)
+        }
+        guard srcW > maxW else { return (srcW, srcH) }
+        let ratio = Double(maxW) / Double(srcW)
+        let scaledH = max(UInt32(2), UInt32((Double(srcH) * ratio).rounded()) & ~UInt32(1))
+        return (maxW & ~UInt32(1), scaledH)
+    }
+}
+
 public enum NativeExportQuality: String, CaseIterable, Identifiable, Sendable {
     case matchRecording = "Match recording"
     case p2160 = "4K (2160p)"
@@ -48,7 +73,7 @@ public final class NativeExportCoordinator: ObservableObject {
         exportTask?.cancel()
         exportTask = nil
         isExporting = false
-        statusText = "Cancelled"
+        statusText = LocalizationManager.shared.string("export.cancelled")
     }
 
     public func startExport(
@@ -57,13 +82,19 @@ public final class NativeExportCoordinator: ObservableObject {
         quality: NativeExportQuality,
         fps: Int,
         gifLoop: Bool,
+        gifSizePreset: NativeGifSizePreset = .medium,
         destinationURL: URL
     ) {
         cancel()
         progress = 0
         errorMessage = nil
         exportedURL = nil
-        let dims = quality == .matchRecording ? controller.sourceDimensions : quality.dimensions
+        let dims: (width: UInt32, height: UInt32) = {
+            if format == .gif {
+                return gifSizePreset.resolvedDimensions(source: controller.sourceDimensions)
+            }
+            return quality == .matchRecording ? controller.sourceDimensions : quality.dimensions
+        }()
         let config = ExportConfigDTO(
             width: dims.width, height: dims.height,
             fps: Double(format == .gif ? min(30, fps) : fps),
@@ -86,7 +117,7 @@ public final class NativeExportCoordinator: ObservableObject {
                 }
             }
             activeRender = job
-            statusText = "Preparing video and audio…"
+            statusText = LocalizationManager.shared.string("export.preparing")
             isExporting = true
             exportTask = Task { [weak self] in
                 do {
@@ -96,18 +127,18 @@ public final class NativeExportCoordinator: ObservableObject {
                     guard !Task.isCancelled, let self else { return }
                     self.progress = 1
                     self.exportedURL = destinationURL
-                    self.statusText = "Export complete"
+                    self.statusText = LocalizationManager.shared.string("export.complete")
                 } catch {
                     guard !Task.isCancelled else { return }
                     self?.errorMessage = error.localizedDescription
-                    self?.statusText = "Export failed"
+                    self?.statusText = LocalizationManager.shared.string("export.failed")
                 }
                 self?.activeRender = nil
                 self?.isExporting = false
             }
         } catch {
             errorMessage = error.localizedDescription
-            statusText = "Export failed"
+            statusText = LocalizationManager.shared.string("export.failed")
         }
     }
 }
@@ -120,6 +151,7 @@ public struct ExportSheetView: View {
 
     @State private var format: NativeExportFormat = .mp4
     @State private var quality: NativeExportQuality = .p1080
+    @State private var gifSizePreset: NativeGifSizePreset = .medium
     @State private var fps: Int = 60
     @State private var gifLoop: Bool = true
     @Environment(\.dismiss) private var dismiss
@@ -137,16 +169,25 @@ public struct ExportSheetView: View {
         self.onClose = onClose
     }
 
+    private func gifSizeLabel(_ preset: NativeGifSizePreset) -> String {
+        switch preset {
+        case .small: return i18n.string("export.sizeSmall")
+        case .medium: return i18n.string("export.sizeMedium")
+        case .large: return i18n.string("export.sizeLarge")
+        case .original: return i18n.string("export.sizeOriginal")
+        }
+    }
+
     public var body: some View {
         let p = services.palette
         VStack(alignment: .leading, spacing: 20) {
             // Header (`20_dialog_export.png`, top-aligned 960x389 card)
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Export")
+                    Text(i18n.string("export.heading"))
                         .font(.system(size: 20, weight: .semibold))
                         .foregroundStyle(p.fgEmphasis)
-                    Text("Save your edit as a video or a GIF")
+                    Text(i18n.string("export.subtitle"))
                         .font(.system(size: 13))
                         .foregroundStyle(p.muted)
                 }
@@ -188,48 +229,72 @@ public struct ExportSheetView: View {
                 ) { format = .gif; fps = 24 }
             }
 
-            // Quality row (`720p | 1080p | Source`)
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Quality")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(p.fg)
+            if format == .mp4 {
+                // Quality row (`720p | 1080p | Source`)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(i18n.string("export.quality"))
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(p.fg)
 
-                HStack(spacing: 10) {
-                    exportChoiceButton(
-                        icon: nil,
-                        fallback: "",
-                        title: "720p",
-                        subtitle: "1280 × 720",
-                        active: quality == .p720,
-                        height: 54,
-                        palette: p
-                    ) { quality = .p720 }
+                    HStack(spacing: 10) {
+                        exportChoiceButton(
+                            icon: nil,
+                            fallback: "",
+                            title: "720p",
+                            subtitle: "1280 × 720",
+                            active: quality == .p720,
+                            height: 54,
+                            palette: p
+                        ) { quality = .p720 }
 
-                    exportChoiceButton(
-                        icon: nil,
-                        fallback: "",
-                        title: "1080p",
-                        subtitle: "1920 × 1080",
-                        active: quality == .p1080,
-                        height: 54,
-                        palette: p
-                    ) { quality = .p1080 }
+                        exportChoiceButton(
+                            icon: nil,
+                            fallback: "",
+                            title: "1080p",
+                            subtitle: "1920 × 1080",
+                            active: quality == .p1080,
+                            height: 54,
+                            palette: p
+                        ) { quality = .p1080 }
 
-                    exportChoiceButton(
-                        icon: nil,
-                        fallback: "",
-                        title: "Source",
-                        subtitle: "\(controller.sourceDimensions.width) × \(controller.sourceDimensions.height)",
-                        active: quality == .matchRecording || quality == .p2160,
-                        height: 54,
-                        palette: p
-                    ) { quality = .matchRecording }
+                        exportChoiceButton(
+                            icon: nil,
+                            fallback: "",
+                            title: i18n.string("export.source"),
+                            subtitle: "\(controller.sourceDimensions.width) × \(controller.sourceDimensions.height)",
+                            active: quality == .matchRecording || quality == .p2160,
+                            height: 54,
+                            palette: p
+                        ) { quality = .matchRecording }
+                    }
+                }
+            } else {
+                // GIF Size row (`Small` | `Medium` | `Large` | `Original`)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(i18n.string("export.size"))
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(p.fg)
+
+                    HStack(spacing: 10) {
+                        ForEach(NativeGifSizePreset.allCases) { preset in
+                            let dims = preset.resolvedDimensions(source: controller.sourceDimensions)
+                            exportChoiceButton(
+                                icon: nil,
+                                fallback: "",
+                                title: gifSizeLabel(preset),
+                                subtitle: "\(dims.width) × \(dims.height)",
+                                active: gifSizePreset == preset,
+                                height: 54,
+                                palette: p
+                            ) { gifSizePreset = preset }
+                        }
+                    }
                 }
             }
 
-            // Frame rate row (`24 | 30 | 60`)
+            // Frame rate row (`24 | 30 | 60` for MP4, `15 | 24 | 30` for GIF)
             VStack(alignment: .leading, spacing: 8) {
-                Text("Frame rate")
+                Text(i18n.string("export.frameRate"))
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(p.fg)
 
@@ -248,6 +313,20 @@ public struct ExportSheetView: View {
                 }
             }
 
+            if format == .gif {
+                HStack {
+                    Text(i18n.string("export.loopGif"))
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(p.fg)
+                    Spacer()
+                    Toggle("", isOn: $gifLoop)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .tint(p.brand)
+                }
+            }
+
             if coordinator.isExporting {
                 VStack(alignment: .leading, spacing: 6) {
                     ProgressView(value: coordinator.progress).tint(p.brand)
@@ -258,17 +337,17 @@ public struct ExportSheetView: View {
                     Image(systemName: "checkmark.circle.fill").foregroundStyle(p.brand)
                     Text(url.lastPathComponent).font(.caption).foregroundStyle(p.fg).lineLimit(1)
                     Spacer()
-                    Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                    Button(i18n.string("export.revealFinder")) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
                         .buttonStyle(.bordered)
                 }
             } else if let err = coordinator.errorMessage {
                 Text(err).font(.caption).foregroundStyle(p.danger)
             }
 
-            // Footer right-aligned Cancel + solid mint Export MP4
+            // Footer right-aligned Cancel + solid mint Export MP4 / GIF
             HStack(spacing: 10) {
                 Spacer()
-                Button(coordinator.isExporting ? "Cancel Export" : "Cancel") {
+                Button(coordinator.isExporting ? i18n.string("export.cancelExport") : i18n.string("export.cancel")) {
                     if coordinator.isExporting {
                         coordinator.cancel()
                     } else {
@@ -287,7 +366,7 @@ public struct ExportSheetView: View {
                 } label: {
                     HStack(spacing: 7) {
                         LucideIconView("download", size: 14, strokeWidth: 2.0, fallback: "square.and.arrow.up")
-                        Text(format == .mp4 ? "Export MP4" : "Export GIF")
+                        Text(format == .mp4 ? i18n.string("export.exportMp4") : i18n.string("export.exportGif"))
                     }
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(p.accentOn)
@@ -296,7 +375,7 @@ public struct ExportSheetView: View {
                     .background(p.brand, in: RoundedRectangle(cornerRadius: 9))
                 }
                 .buttonStyle(.plain)
-                .disabled(coordinator.isExporting)
+                .disabled(coordinator.isExporting || controller.isEmptyProject)
             }
         }
         .padding(24)
@@ -353,6 +432,7 @@ public struct ExportSheetView: View {
                 quality: quality,
                 fps: fps,
                 gifLoop: gifLoop,
+                gifSizePreset: gifSizePreset,
                 destinationURL: url
             )
         }

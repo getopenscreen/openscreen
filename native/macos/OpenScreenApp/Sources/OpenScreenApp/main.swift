@@ -215,6 +215,10 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
 
         hud.onOpenStudio = {
             hud.hide()
+            camPreview.hide()
+            if !capture.isRecording {
+                webcam.stopPreview()
+            }
             editor.show()
         }
 
@@ -237,6 +241,59 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
         hud.onQuit = {
             NSApp.terminate(nil)
         }
+
+        let saveDiagnosticsAction: () -> Void = {
+            if let zipData = try? services.buildDiagnosticsZip(for: editor.controller) {
+                let url = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("openscreen-diagnostics-\(Int(Date().timeIntervalSince1970)).zip")
+                try? zipData.write(to: url, options: .atomic)
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            }
+        }
+
+        let showAboutAction: () -> Void = {
+            NSApp.activate(ignoringOtherApps: true)
+            NSApp.orderFrontStandardAboutPanel(options: [.applicationVersion: AppVersion.current])
+        }
+
+        let checkUpdatesAction: () -> Void = {
+            if let url = URL(string: "https://github.com/getopenscreen/openscreen/releases") {
+                NSWorkspace.shared.open(url)
+            }
+        }
+
+        // Install native macOS application menu bar (`OpenScreen`, `File`, `Edit`, `Window`)
+        let mainMenu = AppMainMenuController.shared
+        mainMenu.onAbout = showAboutAction
+        mainMenu.onOpenPermissions = {
+            PermissionsWindowController.shared.show()
+        }
+        mainMenu.onSaveDiagnostics = saveDiagnosticsAction
+        mainMenu.onCheckForUpdates = checkUpdatesAction
+        mainMenu.onNewProject = {
+            hud.hide()
+            camPreview.hide()
+            if !capture.isRecording { webcam.stopPreview() }
+            editor.controller.createProject(title: "Untitled project")
+            editor.show()
+        }
+        mainMenu.onOpenProject = {
+            hud.hide()
+            camPreview.hide()
+            if !capture.isRecording { webcam.stopPreview() }
+            editor.show(initialModal: .openProject)
+        }
+        mainMenu.onSaveProject = {
+            editor.controller.saveProject()
+        }
+        mainMenu.onExport = {
+            guard !editor.controller.isEmptyProject else { return }
+            hud.hide()
+            camPreview.hide()
+            if !capture.isRecording { webcam.stopPreview() }
+            editor.show(initialModal: .export)
+        }
+        mainMenu.install(i18n: .shared)
 
         let menuBar = MenuBarStatusController.shared
         menuBar.onOpenApp = {
@@ -264,16 +321,13 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
         }
         menuBar.onOpenSettings = {
             hud.hide()
+            camPreview.hide()
+            if !capture.isRecording { webcam.stopPreview() }
             editor.show(initialModal: .aiSettings)
         }
-        menuBar.onSaveDiagnostics = {
-            if let zipData = try? services.buildDiagnosticsZip(for: editor.controller) {
-                let url = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("openscreen-diagnostics-\(Int(Date().timeIntervalSince1970)).zip")
-                try? zipData.write(to: url, options: .atomic)
-                NSWorkspace.shared.activateFileViewerSelecting([url])
-            }
-        }
+        menuBar.onSaveDiagnostics = saveDiagnosticsAction
+        menuBar.onCheckForUpdates = checkUpdatesAction
+        menuBar.onAbout = showAboutAction
         menuBar.onQuit = {
             NSApp.terminate(nil)
         }

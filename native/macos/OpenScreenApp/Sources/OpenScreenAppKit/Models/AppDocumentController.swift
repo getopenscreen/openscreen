@@ -121,6 +121,7 @@ public final class AppDocumentController: ObservableObject {
     @Published public var latestAudioPlan: AudioMixerPlanDTO?
     @Published public var lastCommandLabel: String?
     @Published public var lastError: String?
+    @Published var mediaError: String?
     @Published public var cursorSamples: [RecordedCursorSample] = []
     @Published public var cursorSidecarURL: URL?
 
@@ -1019,46 +1020,37 @@ public final class AppDocumentController: ObservableObject {
         ])
     }
 
-    public func importVideoAsset(url: URL, durationSec: Double = 15.0, width: UInt32 = 1920, height: UInt32 = 1080) {
-        let assetId = "vid_\(UUID().uuidString.prefix(6))"
-        let clipId = "clip_\(UUID().uuidString.prefix(6))"
-        let startSec = document.timeline.clips.map(\.timelineEndSec).max() ?? 0.0
-        mutate { doc in
-            doc.assets.append(
-                AxcutAssetModel(
-                    id: assetId,
-                    kind: .video,
-                    label: url.lastPathComponent,
-                    originalPath: url.path,
-                    proxyPath: nil,
-                    waveformPath: nil,
-                    durationSec: durationSec,
-                    sizeBytes: nil,
-                    video: AxcutAssetVideoModel(codec: "h264", width: width, height: height, fps: 60),
-                    audio: AxcutAssetAudioModel(codec: "aac", sampleRate: 48_000, channels: 2),
-                    cameraTrack: nil
-                )
-            )
-            if doc.project.primaryAssetId == nil {
-                doc.project.primaryAssetId = assetId
+    @discardableResult
+    public func importVideoAsset(url: URL) -> Bool {
+        addVideo(["importVideo": url.path])
+    }
+
+    @discardableResult
+    func appendVideoAsset(_ assetId: String) -> Bool {
+        addVideo(["appendVideoAsset": assetId])
+    }
+
+    /// Probe a new file, or re-use the whole source from the library. One
+    /// snapshot owns the asset, the new occurrence and any scoped old cuts.
+    private func addVideo(_ request: [String: String]) -> Bool {
+        struct AddedVideo: Decodable { let clipId: String }
+        do {
+            let scratch = try OpenScreenDocument(json: makeSnapshot())
+            let reply = try NarrationCursor().step(document: scratch, request: request)
+            let id = try JSONDecoder().decode(AddedVideo.self, from: Data(reply.utf8)).clipId
+            let updated = try JSONDecoder().decode(AxcutDocumentModel.self, from: Data(try scratch.toJSON().utf8))
+            mutate { $0 = updated }
+            mediaError = nil
+            selection = .clip(id: id)
+            mode = .edit
+            if let clip = updated.timeline.clips.first(where: { $0.id == id }) {
+                seek(to: clip.timelineStartSec)
             }
-            doc.timeline.clips.append(
-                AxcutClipModel(
-                    id: clipId,
-                    assetId: assetId,
-                    sourceStartSec: 0,
-                    sourceEndSec: durationSec,
-                    timelineStartSec: startSec,
-                    timelineEndSec: startSec + durationSec,
-                    wordRefs: [],
-                    origin: .user,
-                    reason: url.deletingPathExtension().lastPathComponent,
-                    cropRegion: nil,
-                    rotation: nil
-                )
-            )
+            return true
+        } catch {
+            mediaError = error.localizedDescription
+            return false
         }
-        mode = .edit
     }
 
     public func updateWordText(wordId: String, newText: String) {

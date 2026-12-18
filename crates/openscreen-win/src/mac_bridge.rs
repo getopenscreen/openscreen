@@ -228,6 +228,14 @@ fn step(
     if input["preview"] == true {
         return Ok(preview_plan(doc));
     }
+    if let Some(asset_id) = input["appendVideoAsset"].as_str() {
+        let id = openscreen_core::timeline::append_video_asset(doc, asset_id)
+            .context("This video is no longer in the media library")?;
+        return Ok(json!({"clipId":id}));
+    }
+    if let Some(path) = input["importVideo"].as_str() {
+        return openscreen_app::media_probe::import_recording(doc, std::path::Path::new(path), None);
+    }
     if let Some(request) = input.get("captions") {
         use openscreen_core::captions::{
             apply_named_caption_style, read_caption_settings, write_caption_settings,

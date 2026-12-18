@@ -53,7 +53,7 @@ use crate::widgets::dialogs::{
 };
 use crate::widgets::header_bar::{HeaderBarCallbacks, HeaderBarWidget};
 use crate::widgets::inspector::FloatingInspectorWidget;
-use crate::widgets::timeline::{TimelineCallbacks, V4TimelineWidget};
+use crate::widgets::timeline::{tool_callback, TimelineCallbacks, TimelineEdit, Tool, V4TimelineWidget};
 use crate::widgets::transcript::TranscriptPaneWidget;
 
 #[derive(Debug, Clone, Copy)]
@@ -534,12 +534,27 @@ impl OpenScreenAppWindow {
             voice_settings,
         );
 
+        let on_timeline_edit: Rc<dyn Fn(TimelineEdit)> = {
+            let doc = Rc::clone(&doc);
+            let history = Rc::clone(&history);
+            let changed = Rc::clone(&on_doc_changed);
+            let parent = window.clone();
+            Rc::new(move |edit: TimelineEdit| {
+                let outcome = edit.apply(&mut doc.borrow_mut(), &mut history.borrow_mut());
+                if let Err(err) = outcome {
+                    gtk4::AlertDialog::builder().message(err.to_string()).build().show(Some(&parent));
+                } else {
+                    changed();
+                }
+            })
+        };
+        let on_tool = tool_callback(&window, Rc::clone(&on_timeline_edit));
+
         let inspector = Rc::new(FloatingInspectorWidget::new(
             &catalog.borrow(),
             Rc::clone(&doc),
-            Rc::clone(&vault),
             Rc::clone(&settings),
-            config_dir.clone(),
+            Rc::clone(&on_tool),
             transcript_pane,
             Rc::new(|_facet| {}),
             {
@@ -584,20 +599,8 @@ impl OpenScreenAppWindow {
             Rc::clone(&rtl_flag),
             Rc::clone(&tokens),
             TimelineCallbacks {
-                on_edit: {
-                    let doc = Rc::clone(&doc);
-                    let history = Rc::clone(&history);
-                    let changed = Rc::clone(&on_doc_changed);
-                    let parent = window.clone();
-                    Rc::new(move |edit| {
-                        let outcome = edit.apply(&mut doc.borrow_mut(), &mut history.borrow_mut());
-                        if let Err(err) = outcome {
-                            gtk4::AlertDialog::builder().message(err.to_string()).build().show(Some(&parent));
-                        } else {
-                            changed();
-                        }
-                    })
-                },
+                on_edit: on_timeline_edit,
+                on_tool: Rc::clone(&on_tool),
                 on_seek: Rc::clone(&on_seek),
                 on_scrub_state: {
                     let sc_ref = Rc::clone(&scrubbing);
@@ -1380,6 +1383,9 @@ impl OpenScreenAppWindow {
                         match action {
                             ShortcutActionId::PlayPause => play_cb(),
                             ShortcutActionId::AddZoom => zoom_cb(t),
+                            ShortcutActionId::AddAudio => on_tool(Tool::Audio, t),
+                            ShortcutActionId::AddSpeed => on_tool(Tool::Speed, t),
+                            ShortcutActionId::ChangeLayout => on_tool(Tool::Layout, t),
                             ShortcutActionId::AddTrim => trim_cb(t),
                             ShortcutActionId::AddAnnotation => ann_cb(t),
                             _ => return gtk4::glib::Propagation::Proceed,

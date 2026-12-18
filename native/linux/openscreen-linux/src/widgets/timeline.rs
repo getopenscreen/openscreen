@@ -18,9 +18,12 @@ use crate::ui_state::{
 };
 
 mod edit;
+mod tools;
 pub use edit::TimelineEdit;
+pub use tools::{tool_callback, Tool, ToolCallback};
 
 pub struct TimelineCallbacks {
+    pub on_tool: ToolCallback,
     pub on_edit: Rc<dyn Fn(TimelineEdit)>,
     pub on_seek: Rc<dyn Fn(f64)>,
     pub on_scrub_state: Rc<dyn Fn(bool)>,
@@ -112,7 +115,7 @@ impl V4TimelineWidget {
         let audio_btn = make_tool_btn(
             VectorIcon::AudioLines,
             "audio-x-generic-symbolic",
-            "Add audio (M)",
+            "Import music or a sound effect (M)",
         );
         let speed_btn = make_tool_btn(
             VectorIcon::Clock,
@@ -134,13 +137,28 @@ impl V4TimelineWidget {
         let focus_btn = make_tool_btn(
             VectorIcon::Crosshair,
             "find-location-symbolic",
-            "Center focus",
+            "Auto-focus all zooms",
         );
         let layout_btn = make_tool_btn(
             VectorIcon::PanelsTopLeft,
             "view-grid-symbolic",
             "Change layout here (C)",
         );
+
+        for (button, tool) in [
+            (&auto_zoom_btn, Tool::AutoZoom),
+            (&audio_btn, Tool::Audio),
+            (&speed_btn, Tool::Speed),
+            (&focus_btn, Tool::AutoFocus),
+            (&layout_btn, Tool::Layout),
+        ] {
+            let sec_ref = Rc::clone(&timeline_sec);
+            let dispatch = Rc::clone(&callbacks.on_tool);
+            button.connect_clicked(move |_| {
+                let sec = *sec_ref.borrow();
+                dispatch(tool, sec);
+            });
+        }
 
         let trim_btn = make_tool_btn(
             VectorIcon::Eraser,
@@ -516,18 +534,31 @@ impl V4TimelineWidget {
 
 // Keep Cairo drawing and pointer hit testing in the same lane coordinates.
 // Only reduce gaps and lane heights. Ruler glyphs stay at native resolution.
+fn lane_count(model: &V4TimelineModel) -> u32 {
+    if model
+        .pills
+        .iter()
+        .any(|p| p.lane == TimelineTrackLane::Layout)
+    {
+        6
+    } else {
+        5
+    }
+}
+
 fn fit_lanes(model: &mut V4TimelineModel, height: f64) -> (f64, f64) {
     let scale = ((height - 177.) / (342. - 177.)).clamp(0., 1.);
+    let count = f64::from(lane_count(model));
     let top = 38. + 52. * scale;
-    let step = 18. + 11. * scale;
+    let step = (18. + 11. * scale) * 5. / count;
     for pill in &mut model.pills {
         if pill.lane == TimelineTrackLane::Clip {
-            pill.y = top + step * 5. + scale * 5.;
+            pill.y = top + step * count + scale * 5.;
             pill.height = 34. + 32. * scale;
         } else {
             let lane = ((pill.y - 90.) / 29.).round();
             pill.y = top + lane * step;
-            pill.height = 16. + 6. * scale;
+            pill.height = (16. + 6. * scale).min(step - 1.);
         }
     }
     (top, step)
@@ -617,7 +648,7 @@ pub fn draw_timeline_cairo(
     let mut fitted = model.clone();
     let (top, step) = fit_lanes(&mut fitted, height);
     let model = &fitted;
-    for lane in 0..5 {
+    for lane in 0..lane_count(model) {
         let ly = top + f64::from(lane) * step;
         if is_light {
             cr.set_source_rgba(0.945, 0.955, 0.972, 1.0);

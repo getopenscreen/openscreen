@@ -297,7 +297,7 @@ impl V4TimelineModel {
             });
         }
 
-        // Lane 5 (y = 204, h = 22): Layout regions (if any)
+        // Lane 5 (y = 235, h = 22): Layout regions (if any)
         if let Some(layout_regions) = &doc.layout_regions {
             for pill in timeline_pills::region_pills(layout_regions) {
                 let lr = &pill.member;
@@ -311,7 +311,7 @@ impl V4TimelineModel {
                     start_sec: s,
                     end_sec: e,
                     x,
-                    y: 204.0,
+                    y: 235.0,
                     width: w,
                     height: 22.0,
                 });

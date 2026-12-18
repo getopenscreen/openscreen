@@ -1,4 +1,5 @@
 import AppKit
+import CoreTransferable
 import Foundation
 import OpenScreenCoreBridge
 import SwiftUI
@@ -63,6 +64,15 @@ private struct EditorResizeHandle: View {
             .accessibilityAdjustableAction { direction in
                 resize(size + (direction == .increment ? 12 : -12))
             }
+    }
+}
+
+private struct LibraryVideo: Codable, Transferable {
+    let projectId: String
+    let assetId: String
+
+    static var transferRepresentation: some TransferRepresentation {
+        CodableRepresentation(contentType: .json).visibility(.ownProcess)
     }
 }
 
@@ -206,6 +216,19 @@ public struct EditorShellView: View {
                         .frame(height: 1)
                     V4TimelineView(controller: controller, i18n: i18n, services: services)
                         .frame(height: controller.mode == .media ? 188 : fittedTimelineHeight)
+                        .overlay {
+                            if droppingVideo {
+                                RoundedRectangle(cornerRadius: 10)
+                                    .strokeBorder(p.brand, lineWidth: 2)
+                                    .allowsHitTesting(false)
+                            }
+                        }
+                        .dropDestination(for: LibraryVideo.self) { videos, _ in
+                            guard let video = videos.first, video.projectId == controller.document.project.id else {
+                                return false
+                            }
+                            return controller.appendVideoAsset(video.assetId)
+                        } isTargeted: { droppingVideo = $0 }
                         .overlay(alignment: .top) {
                             if controller.mode == .edit {
                                 EditorResizeHandle(horizontal: false, size: fittedTimelineHeight, tint: p.muted) { height in
@@ -283,6 +306,14 @@ public struct EditorShellView: View {
         .ignoresSafeArea(.all)
         .environment(\.layoutDirection, i18n.layoutDirection)
         .preferredColorScheme(services.darkMode ? .dark : .light)
+        .alert(i18n.currentLocale == "fr" ? "Ajout impossible" : "Cannot add video", isPresented: Binding(
+            get: { controller.mediaError != nil },
+            set: { if !$0 { controller.mediaError = nil } }
+        )) {
+            Button("OK") { controller.mediaError = nil }
+        } message: {
+            Text(controller.mediaError ?? "")
+        }
     }
 
     @ViewBuilder
@@ -327,10 +358,54 @@ public struct EditorShellView: View {
     }
 
     @State private var mediaQuery = ""
+    @State private var droppingVideo = false
 
     static func filteredMedia(_ assets: [AxcutAssetModel], query: String) -> [AxcutAssetModel] {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return term.isEmpty ? assets : assets.filter { $0.label.localizedStandardContains(term) }
+    }
+
+    private func mediaCard(_ asset: AxcutAssetModel) -> some View {
+        let p = services.palette
+        return VStack(alignment: .leading, spacing: 8) {
+            ZStack {
+                LinearGradient(
+                    colors: [Color(hex: "#fb7185"), Color(hex: "#f97316")],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                LucideIconView("film", size: 22, strokeWidth: 2.0, fallback: "film")
+                    .foregroundStyle(.white)
+            }
+            .frame(height: 100)
+            .clipShape(RoundedRectangle(cornerRadius: 9))
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(asset.label)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(p.fgEmphasis)
+                    .lineLimit(1)
+                HStack {
+                    Text(String(format: "0:%04.1f", asset.durationSec ?? 0))
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(p.muted)
+                    Spacer()
+                    if let size = asset.sizeBytes {
+                        Text(ByteCountFormatter.string(fromByteCount: Int64(clamping: size), countStyle: .file))
+                            .font(.system(size: 11))
+                            .foregroundStyle(p.muted)
+                    }
+                    Circle()
+                        .fill(p.brand)
+                        .frame(width: 6, height: 6)
+                }
+            }
+            .padding(.horizontal, 4)
+            .padding(.bottom, 4)
+        }
+        .padding(6)
+        .background(p.surface1, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(p.border, lineWidth: 1))
     }
 
     private var mediaStage: some View {
@@ -369,45 +444,24 @@ public struct EditorShellView: View {
                 ScrollView(.vertical) {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 248, maximum: 310), spacing: 14, alignment: .leading)], alignment: .leading, spacing: 14) {
                         ForEach(media) { asset in
-                            VStack(alignment: .leading, spacing: 8) {
-                                ZStack {
-                                    LinearGradient(
-                                        colors: [Color(hex: "#fb7185"), Color(hex: "#f97316")],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
-                                    )
-                                    LucideIconView("film", size: 22, strokeWidth: 2.0, fallback: "film")
-                                        .foregroundStyle(.white)
-                                }
-                                .frame(height: 100)
-                                .clipShape(RoundedRectangle(cornerRadius: 9))
-
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(asset.label)
-                                        .font(.system(size: 12.5, weight: .semibold))
-                                        .foregroundStyle(p.fgEmphasis)
-                                        .lineLimit(1)
-                                    HStack {
-                                        Text(String(format: "0:%04.1f", asset.durationSec ?? 0))
-                                            .font(.system(size: 11, design: .monospaced))
-                                            .foregroundStyle(p.muted)
-                                        Spacer()
-                                        if let size = asset.sizeBytes {
-                                            Text(ByteCountFormatter.string(fromByteCount: Int64(clamping: size), countStyle: .file))
-                                                .font(.system(size: 11))
-                                                .foregroundStyle(p.muted)
+                            if asset.kind == .video {
+                                mediaCard(asset)
+                                    .draggable(LibraryVideo(projectId: controller.document.project.id, assetId: asset.id))
+                                    .overlay(alignment: .topTrailing) {
+                                        Button { controller.appendVideoAsset(asset.id) } label: {
+                                            Image(systemName: "plus")
+                                                .frame(width: 28, height: 28)
+                                                .foregroundStyle(.white)
+                                                .background(.black.opacity(0.65), in: Circle())
                                         }
-                                        Circle()
-                                            .fill(p.brand)
-                                            .frame(width: 6, height: 6)
+                                        .buttonStyle(.plain)
+                                        .help(i18n.currentLocale == "fr" ? "Ajouter au montage" : "Add to timeline")
+                                        .accessibilityLabel(i18n.currentLocale == "fr" ? "Ajouter au montage" : "Add to timeline")
+                                        .padding(12)
                                     }
-                                }
-                                .padding(.horizontal, 4)
-                                .padding(.bottom, 4)
+                            } else {
+                                mediaCard(asset)
                             }
-                            .padding(6)
-                            .background(p.surface1, in: RoundedRectangle(cornerRadius: 12))
-                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(p.border, lineWidth: 1))
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)

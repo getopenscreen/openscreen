@@ -190,6 +190,77 @@ final class OpenScreenAppTests: XCTestCase {
     }
 
     @MainActor
+    func testLibraryAppendRetainsSourceWordsAndScopesOldCuts() throws {
+        var seed = AppDocumentController.makeSampleDemoDocument()
+        let source = seed.timeline.clips[0]
+        seed.timeline.trimRanges = [
+            AxcutTrimRangeModel(id: "old", assetId: source.assetId, clipId: nil,
+                                startSec: 0.4, endSec: 1.15, reason: "legacy", origin: .user)
+        ]
+        let controller = AppDocumentController(document: seed)
+        controller.mode = .media
+        XCTAssertTrue(controller.appendVideoAsset(source.assetId))
+        let clip = try XCTUnwrap(controller.document.timeline.clips.last)
+        XCTAssertEqual(controller.document.timeline.clips.count, 2)
+        XCTAssertEqual(controller.document.assets.count, 1)
+        XCTAssertNotEqual(clip.id, source.id)
+        XCTAssertEqual(clip.wordRefs, source.wordRefs)
+        XCTAssertEqual(clip.timelineStartSec, 24)
+        XCTAssertEqual(clip.timelineEndSec, 48)
+        XCTAssertEqual(controller.document.timeline.trimRanges.map(\.clipId), [source.id])
+        XCTAssertEqual(controller.mode, .edit)
+        XCTAssertEqual(controller.timelineSec, 24)
+        let doc = try OpenScreenDocument(json: controller.makeSnapshot())
+        let raw = try NarrationCursor().step(document: doc, request: [:])
+        let sheet = try JSONDecoder().decode(NarrationSheet.self, from: Data(raw.utf8))
+        XCTAssertEqual(sheet.text.components(separatedBy: "Welcome").count, 2)
+        XCTAssertEqual(sheet.cuts.map(\.clipId), [source.id])
+        controller.undo()
+        XCTAssertEqual(controller.document.timeline.clips, [source])
+        XCTAssertNil(controller.document.timeline.trimRanges.first?.clipId)
+        controller.redo()
+        XCTAssertEqual(controller.document.timeline.clips.last, clip)
+        XCTAssertFalse(controller.appendVideoAsset("deleted"))
+        XCTAssertNotNil(controller.mediaError)
+        XCTAssertEqual(controller.document.timeline.clips.count, 2)
+    }
+
+    @MainActor
+    func testImportProbesVideoAndOnlyAddsRealAudio() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let controller = AppDocumentController(document: AppDocumentController.makeEmptyFallbackDocument(title: "Media"))
+        XCTAssertFalse(controller.importVideoAsset(url: tmp.appendingPathComponent("missing.mp4")))
+        XCTAssertTrue(controller.document.assets.isEmpty)
+        let ffmpeg = try XCTUnwrap(ProcessInfo.processInfo.environment["OPENSCREEN_FFMPEG_BIN"]
+            ?? Bundle.main.url(forAuxiliaryExecutable: "ffmpeg")?.path)
+        for sound in [true, false] {
+            let file = tmp.appendingPathComponent(sound ? "mic.mp4" : "silent.mp4")
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: ffmpeg)
+            var args = ["-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=320x240:r=25"]
+            if sound { args += ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-c:a", "aac"] }
+            process.arguments = args + ["-t", "1.2", "-c:v", "mpeg4", file.path]
+            try process.run()
+            process.waitUntilExit()
+            XCTAssertEqual(process.terminationStatus, 0)
+            XCTAssertTrue(controller.importVideoAsset(url: file))
+            let asset = try XCTUnwrap(controller.document.assets.last)
+            XCTAssertEqual(asset.label, file.lastPathComponent)
+            XCTAssertEqual(asset.video?.width, 320)
+            XCTAssertEqual(asset.video?.height, 240)
+            XCTAssertEqual(asset.video?.fps, 25)
+            XCTAssertEqual(asset.video?.codec, "mpeg4")
+            XCTAssertEqual(try XCTUnwrap(asset.durationSec), 1.2, accuracy: 0.03)
+            XCTAssertEqual(asset.audio?.sampleRate, sound ? 48_000 : nil)
+            XCTAssertEqual(asset.audio?.channels, sound ? 1 : nil)
+        }
+        XCTAssertEqual(controller.document.timeline.clips.count, 2)
+        XCTAssertEqual(controller.totalDurationSec, 2.4, accuracy: 0.05)
+    }
+
+    @MainActor
     func testMacRulerMapsDuplicateAndResizesAcrossClips() throws {
         var seed = AppDocumentController.makeSampleDemoDocument()
         var copy = seed.timeline.clips[0]
@@ -1152,14 +1223,10 @@ final class OpenScreenAppTests: XCTestCase {
         controller.mode = .media
         XCTAssertEqual(controller.mode, .media)
         let clipsBefore = controller.document.timeline.clips.count
-        controller.importVideoAsset(
-            url: tmpDir.appendingPathComponent("imported_demo.mp4"),
-            durationSec: 8.5,
-            width: 1920,
-            height: 1080
-        )
+        let source = try XCTUnwrap(controller.document.assets.first)
+        XCTAssertTrue(controller.appendVideoAsset(source.id))
         XCTAssertEqual(controller.document.timeline.clips.count, clipsBefore + 1)
-        XCTAssertTrue(controller.document.assets.contains(where: { $0.label == "imported_demo.mp4" }))
+        XCTAssertEqual(controller.document.timeline.clips.last?.assetId, source.id)
 
         // S09: App Chrome & Utility Modals — Light/Dark theme tokens, 18 locales, recordings scan, shortcuts rebind/reset
         services.darkMode = false

@@ -5781,6 +5781,40 @@ mod tests {
     }
 
     #[test]
+    fn selected_speed_accepts_french_decimals_and_keeps_other_regions_intact() {
+        use crate::ui_model::{InputFocusTarget, InspectorControlAction};
+        use openscreen_core::document::AxcutRange;
+        let mut state = EditorPilotState::new(
+            crate::ui_model::create_demo_project_document(),
+            crate::theme::ThemeMode::Dark,
+            "fr",
+        );
+        state.doc.timeline.speed_ranges = vec![
+            AxcutRange { start_sec: 1., end_sec: 3., reason: "1.5x".into() },
+            AxcutRange { start_sec: 5., end_sec: 7., reason: "2x".into() },
+        ];
+        state.selected_id = Some("speed_0".into());
+        let target = InputFocusTarget::SpeedMultiplier;
+        assert_eq!(state.text_buffer_for(target).as_deref(), Some("1,5"));
+        state.focus_text_input(target, None, false);
+        assert!(state.text_insert_str("1,125"));
+        assert_eq!(state.selected_speed(), Some(1.5));
+        state.finish_speed_input(true);
+        assert_eq!(state.selected_speed(), Some(1.125));
+        assert_eq!(state.doc.timeline.speed_ranges[1].reason, "2x");
+        for (text, commit) in [("0,5", false), ("0", true), ("9", true), ("NaN", true)] {
+            state.focus_text_input(target, Some(0), false);
+            state.text_insert_str(text);
+            state.finish_speed_input(commit);
+            assert_eq!(state.selected_speed(), Some(1.125));
+        }
+        state.apply_panel_action(InspectorControlAction::SetSpeedMultiplier(0.5));
+        assert_eq!(state.selected_speed(), Some(0.5));
+        state.undo().unwrap();
+        assert_eq!(state.selected_speed(), Some(1.125));
+    }
+
+    #[test]
     #[cfg(target_os = "windows")]
     fn round23b_native_textarea_ibeam_caret_selection_and_directwrite_hit_test() {
         let mut state = EditorPilotState::new(

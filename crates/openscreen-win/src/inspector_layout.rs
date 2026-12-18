@@ -1051,26 +1051,39 @@ pub(crate) fn build_inspector_controls(
             });
             y += 40.0;
         } else if is_speed {
-            let bw = (iw - 12.0) / 3.0;
-            for (idx, mult) in [1.25_f32, 1.5, 2.0].iter().enumerate() {
+            let speeds = [0.5_f32, 1.0, 1.5, 2.0, 4.0];
+            let selected = state.selected_speed();
+            let columns = if iw >= 232.0 { 5 } else { 3 };
+            let bw = (iw + 4.0) / columns as f32 - 4.0;
+            for (idx, mult) in speeds.into_iter().enumerate() {
+                let x = ix + (idx % columns) as f32 * (bw + 4.0);
                 controls.push(PanelControl {
                     id: format!("sel.speed.{idx}"),
-                    rect: RectF {
-                        x: ix + (idx as f32) * (bw + 6.0),
-                        y,
-                        width: bw,
-                        height: 30.0,
-                    },
+                    rect: RectF { x, y: y + (idx / columns) as f32 * 34.0, width: bw, height: 30.0 },
                     kind: PanelControlKind::PillButton,
-                    label: format!("{mult:.2}×"),
+                    label: format!("{}×", state.speed_label(f64::from(mult))),
                     value_label: String::new(),
-                    active: false,
+                    active: selected == Some(f64::from(mult)),
                     slider_frac: 0.0,
                     swatch_colors: None,
                     visual: ControlVisual::Default,
-                    action: InspectorControlAction::SetSpeedMultiplier(*mult),
+                    action: InspectorControlAction::SetSpeedMultiplier(mult),
                 });
             }
+            y += 34.0 * speeds.len().div_ceil(columns) as f32 + 4.0;
+            let target = InputFocusTarget::SpeedMultiplier;
+            controls.push(PanelControl {
+                id: "sel.speed.input".into(),
+                rect: RectF { x: ix, y, width: iw, height: 32.0 },
+                kind: PanelControlKind::TextInput,
+                label: format!("{}–8×", state.speed_label(0.25)),
+                value_label: state.text_buffer_for(target).unwrap_or_default(),
+                active: state.focused_input == Some(target),
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::InlineLabeledInput,
+                action: InspectorControlAction::FocusSettingsField(target),
+            });
             y += 40.0;
         }
 

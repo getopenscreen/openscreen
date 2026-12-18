@@ -4246,6 +4246,11 @@ unsafe extern "system" fn editor_wnd_proc(
                                     ctx.needs_render = true;
                                     return LRESULT(0);
                                 }
+                                InputFocusTarget::SpeedMultiplier => {
+                                    ctx.state.finish_speed_input(true);
+                                    ctx.needs_render = true;
+                                    return LRESULT(0);
+                                }
                                 InputFocusTarget::EditClipCropField(field) => {
                                     ctx.state.commit_edit_clip_crop_px_field(field);
                                     ctx.state.focused_input = None;
@@ -4285,6 +4290,7 @@ unsafe extern "system" fn editor_wnd_proc(
                         return LRESULT(0);
                     }
                     match ctx.state.focused_input {
+                        Some(InputFocusTarget::SpeedMultiplier) => {} // Unified text input above.
                         Some(InputFocusTarget::ProjectTitle) => {
                             if ch == '\x08' {
                                 if ctx.input_all_selected {
@@ -5070,6 +5076,11 @@ unsafe extern "system" fn editor_wnd_proc(
                     .focused_input
                     .filter(|t| EditorPilotState::is_unified_text_target(*t))
                 {
+                    if focus == InputFocusTarget::SpeedMultiplier && vk == VK_ESCAPE.0 {
+                        ctx.state.finish_speed_input(false);
+                        ctx.needs_render = true;
+                        return LRESULT(0);
+                    }
                     let spec = EditorPilotState::text_input_spec(focus);
                     let persist_if_settings = |state: &EditorPilotState| {
                         if matches!(
@@ -5213,6 +5224,7 @@ unsafe extern "system" fn editor_wnd_proc(
                             let replace_all = ctx.input_all_selected;
                             ctx.input_all_selected = false;
                             match ctx.state.focused_input {
+                                Some(InputFocusTarget::SpeedMultiplier) => {} // Unified paste above.
                                 Some(InputFocusTarget::ProjectTitle) => {
                                     if replace_all {
                                         ctx.state.doc.project.title.clear();
@@ -5389,6 +5401,7 @@ unsafe extern "system" fn editor_wnd_proc(
                 } else if text_editing_active && ctrl && vk == 0x43 /* C copy from text field */ {
                     if let Ok(mut cb) = arboard::Clipboard::new() {
                         let txt = match ctx.state.focused_input {
+                            Some(InputFocusTarget::SpeedMultiplier) => ctx.state.text_buffer_for(InputFocusTarget::SpeedMultiplier).unwrap_or_default(),
                             Some(InputFocusTarget::ProjectTitle) => ctx.state.doc.project.title.clone(),
                             Some(InputFocusTarget::MediaSearch) => ctx.state.media_search_query.clone(),
                             Some(InputFocusTarget::SettingsModel) => ctx.state.model_id.clone(),
@@ -7023,6 +7036,15 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
                     ctx.state
                         .apply_panel_action(InspectorControlAction::CommitEditSelectedWord);
                     ctx.state.focused_input = None;
+                    ctx.input_all_selected = false;
+                }
+            }
+            InputFocusTarget::SpeedMultiplier => {
+                if !layout.inspector_controls.iter().any(|c| {
+                    c.rect.contains(x, y)
+                        && c.action == InspectorControlAction::FocusSettingsField(InputFocusTarget::SpeedMultiplier)
+                }) {
+                    ctx.state.finish_speed_input(true);
                     ctx.input_all_selected = false;
                 }
             }

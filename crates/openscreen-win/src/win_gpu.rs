@@ -4196,9 +4196,9 @@ impl ZeroCopyGpuPipeline {
                         state.tr("settings.annotations.title", "Annotation"),
                     )
                 } else if state.doc.timeline.trim_ranges.iter().any(|t| t.id == sel) {
-                    (VectorIcon::Scissors, state.tr("timeline.tools.trim", "Trim"))
+                    (VectorIcon::Scissors, state.tr_bi("timeline.labels.trim", "Trim", "Couper"))
                 } else if sel.starts_with("speed_") {
-                    (VectorIcon::Clock, state.tr("timeline.tools.speed", "Speed"))
+                    (VectorIcon::Clock, state.tr_bi("timeline.labels.speed", "Speed", "Vitesse"))
                 } else if state
                     .doc
                     .timeline

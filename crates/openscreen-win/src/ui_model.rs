@@ -3481,6 +3481,7 @@ pub enum InputFocusTarget {
     SettingsTtsApiKey,
     SettingsTtsVoice,
     McpPortInput,
+    SpeedMultiplier,
     PresetNameInput,
     TranscriptWordEdit,
     TranscriptInsertText,
@@ -3592,6 +3593,7 @@ pub struct EditorPilotState {
     pub mcp_server_enabled: bool,
     pub mcp_status: crate::mcp_runtime::McpRuntimeStatus,
     pub mcp_port_draft: String,
+    speed_draft: String,
     pub mcp_show_token: bool,
     pub style_presets: Vec<crate::presets_store::StylePresetEntry>,
     pub preset_inline_mode: crate::presets_store::PresetInlineMode,
@@ -4249,6 +4251,7 @@ impl EditorPilotState {
             mcp_server_enabled: false,
             mcp_status: crate::mcp_runtime::McpRuntimeStatus::default(),
             mcp_port_draft: openscreen_core::secrets::DEFAULT_MCP_PORT.to_string(),
+            speed_draft: String::new(),
             mcp_show_token: false,
             style_presets,
             preset_inline_mode: crate::presets_store::PresetInlineMode::Idle,
@@ -5181,6 +5184,10 @@ impl EditorPilotState {
             InputFocusTarget::SettingsTtsApiKey => self.settings_tts_key_draft.clone(),
             InputFocusTarget::SettingsTtsVoice => self.tts_voice.clone(),
             InputFocusTarget::McpPortInput => self.mcp_port_draft.clone(),
+            InputFocusTarget::SpeedMultiplier if self.focused_input == Some(target) => {
+                self.speed_draft.clone()
+            }
+            InputFocusTarget::SpeedMultiplier => self.speed_value_label(),
             InputFocusTarget::PresetNameInput => self.preset_name_draft.clone(),
             InputFocusTarget::TranscriptWordEdit => self.transcript_word_edit_draft.clone(),
             InputFocusTarget::SttVocabulary => self.stt_vocabulary.clone(),
@@ -5223,6 +5230,7 @@ impl EditorPilotState {
             InputFocusTarget::SettingsTtsApiKey => Some(&mut self.settings_tts_key_draft),
             InputFocusTarget::SettingsTtsVoice => Some(&mut self.tts_voice),
             InputFocusTarget::McpPortInput => Some(&mut self.mcp_port_draft),
+            InputFocusTarget::SpeedMultiplier => Some(&mut self.speed_draft),
             InputFocusTarget::PresetNameInput => Some(&mut self.preset_name_draft),
             InputFocusTarget::TranscriptWordEdit => Some(&mut self.transcript_word_edit_draft),
             InputFocusTarget::SttVocabulary => Some(&mut self.stt_vocabulary),
@@ -5282,19 +5290,67 @@ impl EditorPilotState {
         }
     }
 
+    pub(crate) fn selected_speed(&self) -> Option<f64> {
+        let index = self.selected_id.as_ref()?.strip_prefix("speed_")?.parse::<usize>().ok()?;
+        let span = self.doc.timeline.speed_ranges.get(index)?;
+        Some(openscreen_core::audio_live::parse_speed_multiplier(&span.reason))
+    }
+
+    pub(crate) fn speed_label(&self, speed: f64) -> String {
+        let value = speed.to_string();
+        if self.locale.starts_with("fr") { value.replace('.', ",") } else { value }
+    }
+
+    fn speed_value_label(&self) -> String {
+        self.selected_speed().map(|speed| self.speed_label(speed)).unwrap_or_default()
+    }
+
+    pub(crate) fn finish_speed_input(&mut self, commit: bool) {
+        if self.focused_input != Some(InputFocusTarget::SpeedMultiplier) {
+            return;
+        }
+        self.focused_input = None;
+        let draft = std::mem::take(&mut self.speed_draft);
+        if commit {
+            let input = draft.trim().trim_end_matches(['x', 'X', '×']).trim().replace(',', ".");
+            if let Ok(value) = input.parse::<f64>() {
+                self.change_speed(value);
+            }
+        }
+    }
+
+    fn change_speed(&mut self, value: f64) {
+        let Some(current) = self.selected_speed() else { return };
+        if !(0.25..=8.0).contains(&value) || (value - current).abs() < 1e-8 {
+            return;
+        }
+        if let Some(id) = self.selected_id.as_deref() {
+            let before = self.doc.clone();
+            pill_ops::set_speed(&mut self.doc, id, &format!("{value}×"));
+            self.history.push_snapshot("Change speed", before);
+            self.dirty = true;
+            self.scene_dirty = true;
+        }
+    }
+
     pub fn focus_text_input(
         &mut self,
         target: InputFocusTarget,
         caret_char: Option<usize>,
         select_all: bool,
     ) {
+        let first_speed_click = target == InputFocusTarget::SpeedMultiplier
+            && self.focused_input != Some(target);
+        if first_speed_click {
+            self.speed_draft = self.speed_value_label();
+        }
         self.focused_input = Some(target);
         if Self::is_unified_text_target(target) {
             let len = self
                 .text_buffer_for(target)
                 .map(|s| s.chars().count())
                 .unwrap_or(0);
-            if select_all && len > 0 {
+            if (select_all || first_speed_click) && len > 0 {
                 self.text_sel_anchor_char = Some(0);
                 self.text_caret_char = len;
             } else {
@@ -8835,17 +8891,7 @@ impl EditorPilotState {
                 }
             }
             InspectorControlAction::SetSpeedMultiplier(mult) => {
-                if let Some(sel) = self.selected_id.clone() {
-                    if let Some(idx) = sel.strip_prefix("speed_").and_then(|s| s.parse::<usize>().ok()) {
-                        if idx < self.doc.timeline.speed_ranges.len() {
-                            let prev = self.doc.clone();
-                            pill_ops::set_speed(&mut self.doc, &sel, &format!("{mult:.2}×"));
-                            self.history.push_snapshot("Change speed", prev);
-                            self.dirty = true;
-                            self.scene_dirty = true;
-                        }
-                    }
-                }
+                self.change_speed(f64::from(mult));
             }
             InspectorControlAction::SplitSelectedClip => {
                 if let Some(sel) = self.selected_id.clone() {

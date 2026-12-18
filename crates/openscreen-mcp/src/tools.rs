@@ -366,6 +366,12 @@ pub struct VideoExport {
     pub quality: Option<String>,
 }
 
+impl VideoExport {
+    /// Support the same small canvas in portrait and landscape.
+    pub const MIN_SIDE: u32 = 180;
+    pub const MAX_SIDE: u32 = 8192;
+}
+
 pub struct McpCoreContext {
     pub store: ProjectStore,
     pub exporter: Option<VideoExporter>,
@@ -488,8 +494,8 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
                 "properties":{
                     "projectId":{"type":"string"},
                     "outputPath":{"type":"string","minLength":1},
-                    "width":{"type":"integer","minimum":320,"maximum":8192,"default":1920},
-                    "height":{"type":"integer","minimum":240,"maximum":8192,"default":1080},
+                    "width":{"type":"integer","minimum":VideoExport::MIN_SIDE,"maximum":VideoExport::MAX_SIDE,"default":1920},
+                    "height":{"type":"integer","minimum":VideoExport::MIN_SIDE,"maximum":VideoExport::MAX_SIDE,"default":1080},
                     "fps":{"type":"integer","minimum":1,"maximum":120,"default":30},
                     "quality":{"enum":["balanced","high"],"default":"balanced"},
                     "muteRecording":{"type":"boolean","default":false},

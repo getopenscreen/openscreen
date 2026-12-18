@@ -190,6 +190,7 @@ pub fn export_snapshot(
     use crate::native_export::{
         export_project_native_cancellable, new_export_control, NativeExportRequest,
     };
+    use openscreen_mcp::tools::VideoExport;
     let path = &options.output_path;
     let format = path
         .extension()
@@ -205,8 +206,9 @@ pub fn export_snapshot(
         options.height.unwrap_or(1080),
         options.fps.unwrap_or(30),
     );
+    let sides = VideoExport::MIN_SIDE..=VideoExport::MAX_SIDE;
     ensure!(
-        (320..=8192).contains(&width) && (240..=8192).contains(&height) && (1..=120).contains(&fps),
+        sides.contains(&width) && sides.contains(&height) && (1..=120).contains(&fps),
         "Invalid export dimensions or frame rate"
     );
     ensure!(

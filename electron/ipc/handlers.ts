@@ -2542,12 +2542,11 @@ export function registerIpcHandlers(
 	});
 
 	/** The selection the direct X11 backend records; the portal path takes none. */
-	async function linuxX11Source(): Promise<{ source?: NativeLinuxCaptureSource }> {
+	async function linuxX11Source(
+		picked: SelectedSource | null,
+	): Promise<{ source?: NativeLinuxCaptureSource }> {
 		const helperPath = findLinuxCaptureHelperPath();
 		if (!helperPath || (await linuxCaptureBackend(helperPath, process.env)) !== "x11") return {};
-		// One snapshot of the pick for the whole resolution: the picker stays open while
-		// the screens are listed, and a later pick must not retarget this take.
-		const picked = selectedSource;
 		return {
 			source: await resolveLiveX11CaptureSource(
 				picked,
@@ -2919,6 +2918,7 @@ export function registerIpcHandlers(
 	ipcMain.handle(
 		"start-native-linux-recording",
 		async (_, request: NativeLinuxRecordingRequest) => {
+			const picked = selectedSource;
 			let outputPath: string | null = null;
 			// Set once this attempt owns the shared session, so a failure can tell its own
 			// state from that of a start which overlapped it and is already recording.
@@ -2953,7 +2953,7 @@ export function registerIpcHandlers(
 				const session =
 					prepared ??
 					new LinuxNativeCaptureSession({
-						...(await linuxX11Source()),
+						...(await linuxX11Source(picked)),
 						outputPath,
 						cursorMode: portalCursorMode(cursorCaptureMode),
 						fps: request.video.fps,

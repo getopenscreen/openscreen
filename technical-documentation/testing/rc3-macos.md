@@ -1321,3 +1321,50 @@ FFI cursor catalog + macOS visual/functional parity).
 - **Skipped:** live ScreenCaptureKit screen recording and microphone capture (OS TCC denied;
   zero TCC bypasses attempted), physical webcam capture, paid cloud generation
   (`allowPaid=false`), and fresh CI artifact qualification for `cd0951701`.
+
+## Integration package at 6c0d19ab (Wave 3 filmed visual verification)
+
+An exhaustive filmed real-input Computer-Use audit on CI build
+[50266075771](https://github.com/getopenscreen/openscreen/actions/runs/50266075771) (`d5f3399c9`,
+`208.3 s`, `115` inspected PNGs) surfaced 1 P0 (`Dual Frame` / `Vertical Stack` / `Camera Only`
+broken in Metal and paused views) and 12 P1 parity defects. Commit `cf7084b9b` resolved all
+findings (`swift test` 10 Bridge + 55 App tests passing), and [macOS workflow
+50282634697](https://github.com/getopenscreen/openscreen/actions/runs/50282634697) (rerun job
+`155127101428`) built the packaged DMG from `6c0d19abaad83efe5de23b84b9aa1a67aaeb944f`. It is
+separate from the frozen `rc.1` (`79b926b6`) image.
+
+| File | SHA-256 |
+| --- | --- |
+| CI DMG (`6c0d19ab`) | `8b21bff156d9441bdcb15cb642f2040c7cccdd51077e451b4471368864a4a7c0` |
+| `OpenScreenApp` | `08fbe639adc59625902c93a6e54b0af220e3489e3239e08691a9ec64ce4455c4` |
+| `openscreen-cli` | `93f1d7efd776cb0ff9aee4b0ce73c0834fcf6a9f45f44f5a94f2830f4524f7b6` |
+| CLI MP4 export (`14.0 s`, `240.62 fps`) | `0aa9ad19854fa10da264a2930c6a8bea1299698e9594e6f26671835a5411db99` |
+
+- `codesign --verify --deep --strict` passed on `/tmp/os3-mac-ci-6c0d/OpenScreen.app`
+  (`CFBundleShortVersionString = 3.0.0-rc.1`).
+- **Filmed real-OS verification (Apple M1, `1920×1080`, `FR` AZERTY, `138.70 s` H.264, `76/76`
+  PNGs inspected):** **15/15 PASS (0 P0/P1/P2 failures)**:
+  - HUD hover tooltips, Device settings (`4K` default, filtered `CADefaultDeviceAggregate`, `Esc`
+    dismissal releasing camera), vertical toggle + 6-dot drag, and menu bar tray (`About
+    OpenScreen`, `Check for Updates`).
+  - Native macOS menu bar (`OpenScreen | File | Edit | Window`) and layout-aware FR AZERTY `⌘Z`
+    for both Transcript editing and Composition slider checkpoints (`Padding 88% → 45%`).
+  - `Dual Frame`, `Vertical Stack`, and `Camera Only` render live in both paused and Metal
+    playback (`P0-1`), with `Circle`/`Rounded`/`Square`, 9-anchor grid, and inert ONNX camera
+    background hidden.
+  - `Color` tab hides `Animation`/`Blur`; `Window` device frame (`Light`/`Dark`) renders live;
+    Wordmark/Presets/AI Settings/Export all dismiss on `Esc`; Transcript `Generate` opens a clean
+    localized setup sheet (no raw `OpenScreenCore(3)`).
+  - Single-key hotkeys `z`/`s`/`t`/`a`, Zoom `3.5×` + inline Delete buttons, full Annotation
+    inspector (`Text | Arrow | Blur | Image`) with live Arrow/Blur preview, and zero Clip 1 cursor
+    leak on Clip 2.
+  - 4-tab V3 AI Settings (`MCP | Chat AI | Transcription | Voice & Lip-Sync`, unclipped `Port
+    47821`, `OpenAI API -> gpt-4o`, local Whisper controls), Export GIF (`Size` + `Loop GIF`),
+    full Français localization, clean Empty State CTA + disabled `Export`, and packaged
+    `openscreen-cli` zero-copy `h264_videotoolbox` export (`14.000 s` in `1.745 s`, `240.62 fps`,
+    `usedCpuFallback: false`).
+  - Minor `P3` polish notes: FR AI Settings 4th tab truncates (`Voix & Synchro labi…`); disabled
+    `Export` label contrast is dim on empty state.
+- **Skipped (`Partial / Hold RC`):** live ScreenCaptureKit screen & microphone capture (OS TCC
+  denied; zero TCC bypasses attempted), physical webcam, Developer ID notarization + in-place
+  updater, and paid cloud generation (`allowPaid=false`).

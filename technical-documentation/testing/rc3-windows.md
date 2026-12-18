@@ -1014,3 +1014,38 @@ It is separate from the frozen `rc.1` package and from the later local parity co
 - **Skipped:** physical webcam/microphone capture (VM lacks hardware devices), live paid
   cloud generation (`allowPaid=false`), and full release-candidate re-qualification on a fresh
   CI build containing the post-`db855c31` fixes.
+
+## Integration package at 6c0d19ab (Wave 3 filmed visual verification)
+
+An exhaustive filmed real-input Computer-Use audit on CI build
+[50266075806](https://github.com/getopenscreen/openscreen/actions/runs/50266075806) (`d5f3399c9`,
+`425.5 s`, `157` inspected PNGs) verified the `977deef10` no-console HUD fix and surfaced 12
+visual/UX parity defects (`P0-1` Annotation inspector stub, `P1-2..5`, `P2-6..12`). Commit
+`0ed3eeb45` resolved all 12 defects (`cargo clippy --all-targets -- -D warnings` 0 warnings,
+`190` lib + `12` wiring tests passing), and [Windows workflow
+50282634671](https://github.com/getopenscreen/openscreen/actions/runs/50282634671) built the
+packaged ZIP from `6c0d19abaad83efe5de23b84b9aa1a67aaeb944f`. It is separate from the frozen
+`rc.1` (`79b926b6`) package.
+
+| File | SHA-256 |
+| --- | --- |
+| Windows ZIP (`passCI_6C0D`) | `7d45c7b94dd2617c7d0e355ae3c23cb9a62d34a7b59f9fc6c53e42238d5b4b8f` |
+| `openscreen-win.exe` | `a92ce173032bfb707230dd41f71cc6b93d99acb43f9125ea2c42431ef654b8b0` |
+
+- **Filmed real-OS verification (`windows-qa`, 1024 × 768, `96.70 s` H.264, `33/33` PNGs
+  inspected):** **13/13 PASS (0 P0/P1/P2 failures)**:
+  - HUD launches with zero console window (`977deef10`), displays `v3.0.0-rc.1` in Device
+    settings, and clamps inside monitor bounds after vertical drag (`x=760`) -> horizontal toggle.
+  - Full Annotation inspector (`Text | Arrow | Blur | Image`) renders live `Text` (font sizes,
+    colors, `Dark`/`Light` plate, animation), `Arrow` (8 directions, colors, thickness), `Blur`
+    (`Smooth`/`Mosaic`, `Rectangle`/`Oval`), and `Image` (`Upload image`) with red `Delete`.
+  - Zoom inspector restores 4th `3.5×` preset; `S`/`T`/`A` auto-select newly created pills;
+    multi-clip chooser renders unclipped `0:00.0–0:08.0` / `0:08.0–0:14.0`; `V` opens Transcript
+    with zero leaked `'v'`; Wordmark shows emerald keyboard focus ring & `"Save project as..."`;
+    `Window` frame `Dark` theme draws dark titlebar chrome; Open Project lists `--projects-dir`;
+    empty `New project` disables top-bar `Export`.
+  - Chat panel separates onboarding from composer with zero overlap (`P3` polish note: ~11 px of
+    the green CTA pill bottom padding sits below the initial `1024×768` scroll fold until
+    scrolled).
+- **Skipped (`Partial / Hold RC`):** physical webcam/microphone/NVENC capture, NSIS installer
+  and in-place updater checks, and paid cloud generation (`allowPaid=false`).

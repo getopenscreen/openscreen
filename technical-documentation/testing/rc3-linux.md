@@ -1332,3 +1332,49 @@ contrast, zoom preset label, 720p Edit Clip fit).
 - **Skipped:** interactive Wayland GNOME/KDE portal consent, physical webcam/microphone
   capture, paid cloud generation (`allowPaid=false`), and fresh CI tarball qualification for
   `cd8ecd8fa`.
+
+## Integration package at 6c0d19ab (Wave 3 filmed visual verification)
+
+An exhaustive filmed real-input Computer-Use audit on CI build
+[50266075871](https://github.com/getopenscreen/openscreen/actions/runs/50266075871) (`d5f3399c9`,
+`1594.3 s`, `124` inspected PNGs) uncovered 1 P0 crash (`RefCell already mutably borrowed`
+`SIGABRT` on clicking Zoom `3.5×`) and 12 P1 parity defects. Commit `6c0d19aba` fixed all
+defect groups (`cargo clippy -- -D warnings` 0 warnings, `51/51` tests including Xvfb real
+widget `3.5×` regression test), and [Linux workflow
+50282634681](https://github.com/getopenscreen/openscreen/actions/runs/50282634681) built the
+packaged tarball from `6c0d19abaad83efe5de23b84b9aa1a67aaeb944f`. It is separate from the
+frozen `rc.1` (`79b926b6`) archive.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| CI Linux tarball (`6c0d19ab`) | `cc3503b5432e45f46339b8d633d3ed97df5b37a833097a202c9b5bb7bcc74520` |
+| `openscreen-linux` | `d4a3b048cc7420318c003ae1a47ca8deb7bd2985525c787c75b88bd92a924313` |
+| `openscreen-cli` | `c97a1ed8b5bc9abed7e9141a47436a68ea6cffa8a226a1b6472bfcc99fa178af` |
+
+- **Out-of-the-box binary launch:** Verified `RUNPATH: [$ORIGIN/helper-ffmpeg]`, 100% resolved
+  `ldd`, packaged wallpapers/locales/cursors/ffmpeg, and D-Bus `org.kde.StatusNotifierItem`
+  (`32×32` ARGB pixmap) with **zero** `LD_LIBRARY_PATH` overrides or symlinks.
+- **Filmed real-OS verification (Vivobook Ubuntu 24.04.4 X11 `1280×720`, `587.30 s` H.264,
+  `42/42` PNGs inspected):** **13/13 PASS (0 P0/P1 failures, 0 crashes)**:
+  - HUD removes bogus `Entire Screen` button and opens unclipped scrollable Language popover.
+  - Inline project title rename persists directly to the opened `.openscreen` file on `Ctrl+S`.
+  - Composition exposes `Gradient` (12 presets) and `Color` (16 swatches + hex, hiding
+    `Animation`/`Blur`), `Format` presets, live Cairo `Frame: Window` (`Light`/`Dark`), and
+    `Ctrl+Z` Undo.
+  - Camera Layout renders `Dual frame`, `No webcam`, `PiP` + `Mirror webcam`, `Square`/`Original`
+    + `Roundness`, 3×3 `Position` grid, and live mirrored `Webcam crop`.
+  - Clicking Zoom `3.5×` stays 100% alive (`P0-1` closed) and zooms preview + pill to `3.50×`.
+  - Real `Speed`, `Trim`, and `Annotation` (`Text | Arrow | Blur | Image` with live Arrow/Blur
+    Cairo rendering) inspectors plus centered `Edit clip` modal (`Clip 1|2`, crop, rotation).
+  - Captions rail shows `CC` icon with `Position`, `Customize`, and `Translate` (no preview
+    stub); Export modal adds `GIF` (`15–30 fps`, `Size`, `Loop GIF`), `Esc` dismiss, and
+    packaged `openscreen-cli` exported valid `14.000 s` H.264/AAC MP4 (`3,323,207` B).
+  - 4-tab V3 AI Settings (`MCP | Chat AI | Transcription | Voice & Lip-Sync`) restricts Voice &
+    Lip-Sync to `fal.ai` only (zero legacy Gemini/ElevenLabs/Kokoro/Piper/HeyGen/safeStorage);
+    full Français localization (`Démarrer l'enregistrement`); clean `Nouveau projet` Empty State
+    with disabled `Exporter` and zero leaked frames.
+  - Minor `P3` polish notes: `Edit clip` bottom button row sits tight against the `1280×720`
+    bottom edge by a few px; one EN placeholder remains in empty webcam crop.
+- **Skipped (`Partial / Hold RC`):** interactive Wayland GNOME/KDE portal consent and live
+  desktop tray rendering, AppImage/deb/Nix packaging + updater, physical webcam/mic capture, and
+  paid cloud generation (`allowPaid=false`).

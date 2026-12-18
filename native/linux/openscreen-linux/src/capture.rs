@@ -1147,7 +1147,7 @@ pub fn parse_pactl_sources(text: &str, default_source: Option<&str>) -> Vec<Audi
     );
 
     // Place OS default microphone first while preserving pactl order for remaining inputs.
-    devices.sort_by(|a, b| b.is_default.cmp(&a.is_default));
+    devices.sort_by_key(|a| std::cmp::Reverse(a.is_default));
     devices
 }
 

@@ -118,6 +118,7 @@
 		"camera": "Kamera",
 		"editableCursor": "Edytowalny kursor",
 		"editableCursorTip": "Włączone: edytowalny kursor z możliwością zmiany wyglądu i auto-powiększaniem. Wyłączone: kursor systemowy w wideo.",
+		"countdown": "Odliczanie",
 		"autoZoom": "Automatyczne powiększanie po nagraniu",
 		"hideDesktopIcons": "Ukryj ikony pulpitu",
 		"hideDesktopIconsHintMac": "Pomija ikony pulpitu w nagraniach ekranu. Pozostają na pulpicie.",

@@ -110,12 +110,15 @@ impl McpServer {
                         "name": "openscreen-mcp",
                         "version": env!("CARGO_PKG_VERSION"),
                     },
-                    "instructions": "OpenScreen native MCP server (`openscreen-core`). Read tools run unconditionally; edits to closed projects require `createCheckpoint` first and `mcpEditsEnabled=true`."
+                    "instructions": "OpenScreen native MCP. Closed project edits require createCheckpoint first and edits enabled. For Transcript V3 call getNarration, editNarration, reviewNarration, then generateNarration. Only request paid generation with explicit user approval of the reviewed work."
                 }),
             ),
             "notifications/initialized" | "ping" => JsonRpcResponse::ok(id, json!({})),
             "tools/list" => {
-                let tools = list_tool_definitions();
+                let mut tools = list_tool_definitions();
+                if self.ctx.exporter.is_none() {
+                    tools.retain(|d| d.name != "exportVideo");
+                }
                 JsonRpcResponse::ok(id, json!({ "tools": tools }))
             }
             "tools/call" => {
@@ -263,6 +266,8 @@ mod tests {
             }],
             words: vec![
                 AxcutWord {
+                    keep_voice: false,
+                    camera_requested: None,
                     id: "w1".into(),
                     segment_id: "seg_1".into(),
                     start_sec: 0.1,
@@ -272,6 +277,8 @@ mod tests {
                     source: None,
                 },
                 AxcutWord {
+                    keep_voice: false,
+                    camera_requested: None,
                     id: "w2".into(),
                     segment_id: "seg_1".into(),
                     start_sec: 0.6,

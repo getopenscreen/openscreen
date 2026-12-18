@@ -11,6 +11,7 @@ use std::rc::Rc;
 
 use gtk4::prelude::*;
 use libadwaita as adw;
+use libadwaita::prelude::AdwDialogExt;
 use openscreen_app::lucide_data::VectorIcon;
 use openscreen_app::presets_store::{StylePresetAppearance, StylePresetStore};
 
@@ -255,8 +256,21 @@ impl HeaderBarWidget {
             &wm_menu,
             &wordmark_popover,
             VectorIcon::Info,
-            "About OpenScreen   2.5.0",
-            Rc::new(|| {}),
+            concat!("About OpenScreen   ", env!("CARGO_PKG_VERSION")),
+            {
+                let anchor = wordmark_btn.downgrade();
+                Rc::new(move || {
+                    if let Some(widget) = anchor.upgrade() {
+                        adw::AboutDialog::builder()
+                            .application_name("OpenScreen")
+                            .version(env!("CARGO_PKG_VERSION"))
+                            .website("https://getopenscreen.com/")
+                            .license_type(gtk4::License::MitX11)
+                            .build()
+                            .present(Some(&widget));
+                    }
+                })
+            },
         );
         add_menu_item(
             &wm_menu,
@@ -296,6 +310,7 @@ impl HeaderBarWidget {
 
         // Center: Segmented [Media | Edit | Record] pill
         let mode_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 2);
+        mode_box.set_homogeneous(true);
         mode_box.add_css_class("openscreen-mode-pill");
         let mode_media_btn =
             gtk4::ToggleButton::with_label(&initial_locale.t("editor.topbar.modes.media"));

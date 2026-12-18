@@ -5,9 +5,14 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
 OUT_DIR="${REPO_ROOT}/release/macos-native"
 SKIP_RUST=0
+VERSION=3.0.0-rc.1
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --version)
+      VERSION="${2:?--version requires a version}"
+      shift 2
+      ;;
     --out-dir)
       OUT_DIR="$2"
       shift 2
@@ -23,18 +28,30 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+if [[ ! "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.([1-9][0-9]*))?$ ]]; then
+  echo "Expected X.Y.Z or X.Y.Z-rc.N, got $VERSION" >&2
+  exit 1
+fi
+# Keep Apple's numeric marketing version separate from the complete candidate label.
+SHORT_VERSION="${VERSION%%-*}"
+BUILD_NUMBER="${BASH_REMATCH[5]:-1}"
+
 mkdir -p "${OUT_DIR}"
 OUT_DIR="$(cd "${OUT_DIR}" && pwd)"
 
+export MAC_FFMPEG_DIR="${MAC_FFMPEG_DIR:-$REPO_ROOT/crates/thirdparty/ffmpeg-n8.1.2-macos64-lgpl-shared}"
+ARCH="$(uname -m)"
+if [[ "$ARCH" == x86_64 ]]; then ARCH=x64; fi
+STT_DIR="${OPENSCREEN_STT_DIR:-$REPO_ROOT/electron/native/bin/darwin-$ARCH}"
 if [[ "${SKIP_RUST}" -eq 0 ]]; then
-  echo "==> Building openscreen-core & openscreen-app staticlibs (release)"
-  cargo build --release -p openscreen-core -p openscreen-app --manifest-path "${REPO_ROOT}/crates/Cargo.toml"
+  cargo build --locked --release -p openscreen-cli --features compositor-bridge --manifest-path "${REPO_ROOT}/crates/Cargo.toml"
+  echo "==> Building the shared editor static library (release)"
+  cargo rustc --locked --release -p openscreen-win --lib --features compositor-bridge --crate-type staticlib --manifest-path "${REPO_ROOT}/crates/Cargo.toml"
 fi
 
-STATIC_CORE_LIB="${REPO_ROOT}/crates/target/release/libopenscreen_core.a"
-STATIC_APP_LIB="${REPO_ROOT}/crates/target/release/libopenscreen_app.a"
-if [[ ! -f "${STATIC_CORE_LIB}" || ! -f "${STATIC_APP_LIB}" ]]; then
-  echo "Error: missing static library (${STATIC_CORE_LIB} or ${STATIC_APP_LIB})" >&2
+EDITOR_LIB="${REPO_ROOT}/crates/target/release/libopenscreen_win.a"
+if [[ ! -f "${EDITOR_LIB}" ]]; then
+  echo "Error: missing static library (${EDITOR_LIB})" >&2
   exit 1
 fi
 
@@ -59,6 +76,9 @@ mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}"
 cp "${BIN_PATH}" "${MACOS_DIR}/OpenScreenApp"
 chmod +x "${MACOS_DIR}/OpenScreenApp"
 
+cp "$REPO_ROOT/crates/target/release/openscreen-cli" "$REPO_ROOT/crates/target/release/openscreen-mcp" "$MACOS_DIR/"
+bash "$SCRIPT_DIR/stage-native-runtime.sh" "$CONTENTS_DIR" "$MAC_FFMPEG_DIR" "$STT_DIR"
+
 if [[ -d "${REPO_ROOT}/public/wallpapers" ]]; then
   cp -R "${REPO_ROOT}/public/wallpapers" "${RESOURCES_DIR}/wallpapers"
 fi
@@ -80,7 +100,7 @@ fi
 
 printf 'APPL????' > "${CONTENTS_DIR}/PkgInfo"
 
-cat > "${CONTENTS_DIR}/Info.plist" <<'PLIST'
+cat > "${CONTENTS_DIR}/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -102,9 +122,11 @@ cat > "${CONTENTS_DIR}/Info.plist" <<'PLIST'
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>2.0.0</string>
+  <string>$SHORT_VERSION</string>
   <key>CFBundleVersion</key>
-  <string>1</string>
+  <string>$BUILD_NUMBER</string>
+  <key>OpenScreenVersion</key>
+  <string>$VERSION</string>
   <key>LSMinimumSystemVersion</key>
   <string>13.0</string>
   <key>NSHighResolutionCapable</key>
@@ -119,15 +141,20 @@ cat > "${CONTENTS_DIR}/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-echo "==> Verifying static linkage of openscreen_core & openscreen_app"
-if otool -L "${MACOS_DIR}/OpenScreenApp" | grep -qE "openscreen_core|openscreen_app"; then
-  echo "Error: OpenScreenApp dynamically links openscreen_core/openscreen_app instead of staticlib" >&2
+echo "==> Verifying static linkage of the Rust editor"
+if otool -L "${MACOS_DIR}/OpenScreenApp" | grep -qE "openscreen_(win|core|app)"; then
+  echo "Error: OpenScreenApp dynamically links the Rust editor" >&2
   exit 1
 fi
 
 echo "==> Ad-hoc signing OpenScreen.app"
 codesign --force --deep --sign - "${APP_BUNDLE}"
 codesign --verify --deep --strict "${APP_BUNDLE}"
+plutil -lint "${CONTENTS_DIR}/Info.plist"
+if [[ "$("${MACOS_DIR}/OpenScreenApp" --version)" != "$VERSION" ]]; then
+  echo "Error: packaged app did not report $VERSION" >&2
+  exit 1
+fi
 
 DMG_STAGE="${OUT_DIR}/dmg-staging"
 DMG_PATH="${OUT_DIR}/OpenScreen-macOS-native.dmg"

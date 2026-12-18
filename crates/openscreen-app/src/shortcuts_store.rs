@@ -59,8 +59,9 @@ impl ShortcutActionId {
             Self::AddSpeed => "Add Speed",
             Self::ChangeLayout => "Change layout here",
             Self::AddAnnotation => "Add Annotation",
-            Self::AddAudio => "Add Audio",
-            Self::RecordVoiceover => "Record Voiceover",
+            Self::AddAudio => "Import music or sound effects",
+            // Keep the stored binding readable in existing profiles.
+            Self::RecordVoiceover => "Open Transcript",
             Self::Duplicate => "Duplicate Selected",
             Self::PlayPause => "Play / Pause",
             Self::Copy => "Copy Selected",
@@ -214,6 +215,7 @@ pub const FIXED_SHORTCUTS: &[(&str, &str)] = &[
 pub fn fixed_shortcut_conflict_label(binding: ShortcutBinding) -> Option<&'static str> {
     match (binding.ctrl, binding.shift, binding.alt, binding.vk) {
         (true, false, false, 0x5A) => Some("Undo (Ctrl + Z)"),
+        (true, false, false, 0x4D) => Some("Transcript microphone (Ctrl + M)"),
         (true, true, false, 0x5A) | (true, false, false, 0x59) => Some("Redo"),
         (true, false, false, 0x53) => Some("Save Project (Ctrl + S)"),
         (true, true, false, 0x53) => Some("Save Project As (Ctrl + Shift + S)"),

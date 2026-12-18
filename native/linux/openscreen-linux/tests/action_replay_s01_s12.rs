@@ -144,6 +144,8 @@ fn make_rich_doc() -> AxcutDocument {
                 start_sec: 0.5,
                 end_sec: 1.0,
                 source: Some(WordSource::Asr),
+                camera_requested: None,
+                keep_voice: false,
             },
             AxcutWord {
                 id: "w2".into(),
@@ -153,6 +155,8 @@ fn make_rich_doc() -> AxcutDocument {
                 start_sec: 1.1,
                 end_sec: 1.5,
                 source: Some(WordSource::Asr),
+                camera_requested: None,
+                keep_voice: false,
             },
             AxcutWord {
                 id: "w3".into(),
@@ -162,6 +166,8 @@ fn make_rich_doc() -> AxcutDocument {
                 start_sec: 3.1,
                 end_sec: 3.8,
                 source: Some(WordSource::Asr),
+                camera_requested: None,
+                keep_voice: false,
             },
         ],
     });
@@ -408,7 +414,7 @@ fn s08_s09_media_theme_18_locales_shortcuts_and_diagnostics_zip() {
     assert_eq!(reloaded.binding_for(ShortcutActionId::AddZoom), custom);
 
     let zip_bytes = build_diagnostics_zip_from_snapshot(&DiagnosticsSnapshot {
-        app_version: "0.3.0".into(),
+        app_version: env!("CARGO_PKG_VERSION").into(),
         onnx_ready: false,
         capture_helper_found: None,
         ffmpeg_found: Some("/usr/bin/ffmpeg".into()),

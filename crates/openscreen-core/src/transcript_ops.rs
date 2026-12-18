@@ -1,0 +1,293 @@
+//! Occurrence-aware transcript projection and clip split propagation.
+use crate::document::*;
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+const FILLER_TOKENS: &[&str] = &[
+    "um", "uh", "erm", "er", "ah", "hmm", "euh", "heu", "ben", "bah", "quoi",
+];
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptWordItem {
+    pub word_id: String,
+    pub segment_id: String,
+    pub asset_id: String,
+    pub clip_id: Option<String>,
+    pub text: String,
+    pub start_sec: f64,
+    pub end_sec: f64,
+    pub timeline_start_sec: f64,
+    pub timeline_end_sec: f64,
+    pub trimmed: bool,
+    pub edited: bool,
+    pub is_filler: bool,
+    pub is_synth: bool,
+    #[serde(default)]
+    pub retake_requested: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera_requested: Option<bool>,
+    #[serde(default)]
+    pub from_recording: bool,
+    #[serde(default)]
+    pub keep_voice: bool,
+}
+
+fn is_filler_text(raw: &str) -> bool {
+    let norm: String = raw
+        .trim()
+        .trim_matches(|c: char| !c.is_alphanumeric())
+        .to_ascii_lowercase();
+    FILLER_TOKENS.contains(&norm.as_str())
+}
+
+pub fn covers_occurrence(trim: &AxcutTrimRange, asset_id: &str, clip_id: Option<&str>) -> bool {
+    match trim.clip_id.as_deref() {
+        Some(id) => Some(id) == clip_id,
+        None => trim.asset_id == asset_id,
+    }
+}
+
+fn collect_trims_for_clip<'a>(
+    doc: &'a AxcutDocument,
+    asset_id: &str,
+    clip_id: Option<&str>,
+) -> Vec<&'a AxcutTrimRange> {
+    doc.timeline
+        .trim_ranges
+        .iter()
+        .filter(|t| covers_occurrence(t, asset_id, clip_id))
+        .collect()
+}
+
+fn word_overlaps_trim(trims: &[&AxcutTrimRange], start_sec: f64, end_sec: f64) -> bool {
+    let mid = (start_sec + end_sec) * 0.5;
+    trims.iter().any(|t| mid >= t.start_sec && mid < t.end_sec)
+}
+
+fn find_transcript<'a>(doc: &'a AxcutDocument, asset_id: &str) -> Option<&'a AxcutTranscript> {
+    let from_vec = doc.transcripts.iter().find(|t| t.asset_id == asset_id);
+    if from_vec.is_some() || doc.schema_version >= 4 {
+        return from_vec;
+    }
+    doc.transcript.as_ref().filter(|t| t.asset_id == asset_id)
+}
+
+fn append_transcript_words(
+    doc: &AxcutDocument,
+    transcript: &AxcutTranscript,
+    clip_id: Option<&str>,
+    win_start: f64,
+    win_end: f64,
+    tl_offset: f64,
+    out: &mut Vec<TranscriptWordItem>,
+) {
+    let trims = collect_trims_for_clip(doc, &transcript.asset_id, clip_id);
+    if !transcript.words.is_empty() {
+        let first = out.len();
+        for w in &transcript.words {
+            // Half-open midpoint partition `[win_start, win_end)` ensures a word ending/starting
+            // right on a clip split boundary belongs to at most ONE clip (`DEF-R16-1`).
+            let mid = 0.5 * (w.start_sec + w.end_sec);
+            if mid < win_start || mid >= win_end {
+                continue;
+            }
+            let edited = w
+                .original_text
+                .as_deref()
+                .is_some_and(|orig| orig != w.text.as_str());
+            let tl_s = tl_offset + (w.start_sec - win_start).max(0.0);
+            let tl_e = tl_offset + (w.end_sec - win_start).max(0.0);
+            out.push(TranscriptWordItem {
+                word_id: w.id.clone(),
+                segment_id: w.segment_id.clone(),
+                asset_id: transcript.asset_id.clone(),
+                clip_id: clip_id.map(ToOwned::to_owned),
+                is_filler: is_filler_text(&w.text),
+                is_synth: w.source == Some(WordSource::Synth),
+                retake_requested: w.source == Some(WordSource::Retake),
+                camera_requested: w.camera_requested,
+                keep_voice: w.keep_voice,
+                from_recording: w.source == Some(WordSource::Asr),
+                trimmed: word_overlaps_trim(&trims, w.start_sec, w.end_sec),
+                edited,
+                text: w.text.clone(),
+                start_sec: w.start_sec,
+                end_sec: w.end_sec,
+                timeline_start_sec: tl_s,
+                timeline_end_sec: tl_e,
+            });
+        }
+        out[first..].sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
+    } else {
+        for seg in &transcript.segments {
+            if seg.end_sec <= win_start || seg.start_sec >= win_end {
+                continue;
+            }
+            let parts: Vec<&str> = seg.text.split_whitespace().collect();
+            let count = parts.len().max(1);
+            let span = (seg.end_sec - seg.start_sec).max(0.05);
+            for (idx, part) in parts.into_iter().enumerate() {
+                let s0 = seg.start_sec + span * (idx as f64 / count as f64);
+                let s1 = seg.start_sec + span * ((idx + 1) as f64 / count as f64);
+                let mid = 0.5 * (s0 + s1);
+                if mid < win_start || mid >= win_end {
+                    continue;
+                }
+                let tl_s = tl_offset + (s0 - win_start).max(0.0);
+                let tl_e = tl_offset + (s1 - win_start).max(0.0);
+                out.push(TranscriptWordItem {
+                    word_id: format!("{}_w{}", seg.id, idx),
+                    segment_id: seg.id.clone(),
+                    asset_id: transcript.asset_id.clone(),
+                    clip_id: clip_id.map(ToOwned::to_owned),
+                    is_filler: is_filler_text(part),
+                    is_synth: false,
+                    retake_requested: false,
+                    camera_requested: None,
+                    keep_voice: false,
+                    from_recording: true,
+                    trimmed: word_overlaps_trim(&trims, s0, s1),
+                    edited: false,
+                    text: part.to_owned(),
+                    start_sec: s0,
+                    end_sec: s1,
+                    timeline_start_sec: tl_s,
+                    timeline_end_sec: tl_e,
+                });
+            }
+        }
+    }
+}
+
+/// Build the continuous word stream shown in the Transcript pane (`recording` or `voiceover`).
+pub fn build_transcript_words(doc: &AxcutDocument, lane: &str) -> Vec<TranscriptWordItem> {
+    let mut out = Vec::new();
+
+    if lane == "voiceover" {
+        for track in doc
+            .audio_tracks
+            .iter()
+            .filter(|t| crate::audio_live::is_legacy_voiceover(t) && !t.muted)
+        {
+            if let Some(tr) = find_transcript(doc, &track.asset_id) {
+                let s0 = track.source_start_sec.unwrap_or(0.0);
+                let s1 = track
+                    .source_end_sec
+                    .unwrap_or(s0 + track.duration_sec.max(3600.0));
+                append_transcript_words(
+                    doc,
+                    tr,
+                    Some(&track.id),
+                    s0,
+                    s1,
+                    track.start_ms / 1000.0,
+                    &mut out,
+                );
+            }
+        }
+        return out;
+    }
+
+    let mut clips: Vec<_> = doc.timeline.clips.iter().collect();
+    clips.sort_by(|a, b| a.timeline_start_sec.total_cmp(&b.timeline_start_sec));
+    for clip in &clips {
+        if let Some(tr) = find_transcript(doc, &clip.asset_id) {
+            let s0 = clip.source_start_sec;
+            let s1 = clip
+                .source_end_sec
+                .unwrap_or(s0 + (clip.timeline_end_sec - clip.timeline_start_sec).max(3600.0));
+            append_transcript_words(
+                doc,
+                tr,
+                Some(&clip.id),
+                s0,
+                s1,
+                clip.timeline_start_sec,
+                &mut out,
+            );
+        }
+    }
+
+    // An empty (or completely erased) timeline occurrence is still a valid
+    // document. Do not bring back words belonging to unused assets.
+    if clips.is_empty() && (doc.schema_version < 4 || doc.assets.is_empty()) {
+        let mut seen_assets = HashSet::new();
+        for tr in &doc.transcripts {
+            if seen_assets.insert(tr.asset_id.as_str()) {
+                append_transcript_words(doc, tr, None, 0.0, 1e9, 0.0, &mut out);
+            }
+        }
+        if out.is_empty() && doc.schema_version < 4 {
+            if let Some(tr) = doc.transcript.as_ref() {
+                append_transcript_words(doc, tr, None, 0.0, 1e9, 0.0, &mut out);
+            }
+        }
+    }
+    out
+}
+
+pub fn active_cue_word_id(words: &[TranscriptWordItem], playhead_sec: f64) -> Option<&str> {
+    words
+        .iter()
+        .find(|w| {
+            !w.trimmed && playhead_sec >= w.timeline_start_sec && playhead_sec <= w.timeline_end_sec
+        })
+        .map(|w| w.word_id.as_str())
+}
+
+pub fn has_voiceover_lane(doc: &AxcutDocument) -> bool {
+    doc.audio_tracks
+        .iter()
+        .any(|t| crate::audio_live::is_legacy_voiceover(t) && !t.muted)
+}
+
+/// Fan out clip-anchored regions across a split (`left_id` -> `left_id` + `right_id`)
+/// and re-derive ruler timestamps after a timeline shift of `delta_sec` at `insert_ruler_sec`.
+pub fn fan_out_and_rederive_regions(
+    doc: &mut AxcutDocument,
+    split_ids: Option<(&str, &str, f64)>,
+    insert_ruler_sec: f64,
+    delta_sec: f64,
+) {
+    if let Some((left_id, right_id, split_src)) = split_ids {
+        crate::timeline::split_clip_links(doc, left_id, right_id, split_src, insert_ruler_sec);
+    }
+
+    crate::timeline::pills::rederive_region_times(doc);
+    for ranges in [
+        &mut doc.timeline.speed_ranges,
+        &mut doc.timeline.mute_ranges,
+        &mut doc.timeline.caption_ranges,
+    ] {
+        // A newly inserted clip must not inherit the speed or mute of its neighbours.
+        let mut tails = Vec::new();
+        for r in ranges.iter_mut() {
+            if delta_sec > 0.
+                && r.start_sec < insert_ruler_sec - 1e-7
+                && r.end_sec > insert_ruler_sec + 1e-7
+            {
+                let mut tail = r.clone();
+                tail.start_sec = insert_ruler_sec + delta_sec;
+                tail.end_sec += delta_sec;
+                tails.push(tail);
+                r.end_sec = insert_ruler_sec;
+            } else if r.start_sec >= insert_ruler_sec - 1e-7 {
+                r.start_sec = (r.start_sec + delta_sec).max(0.0);
+                r.end_sec = (r.end_sec + delta_sec).max(r.start_sec);
+            } else if r.end_sec > insert_ruler_sec + 1e-7 {
+                r.end_sec = (r.end_sec + delta_sec).max(r.start_sec);
+            }
+        }
+        ranges.extend(tails);
+    }
+    crate::timeline::pills::sync_speed_cache(doc);
+    // A clip-anchored voiceover belongs to the frames after the insertion.
+    for take in &mut doc.audio_tracks {
+        if take.kind == AudioTrackKind::Voiceover
+            && take.start_ms >= insert_ruler_sec * 1000. - 1e-4
+        {
+            take.start_ms = (take.start_ms + delta_sec * 1000.).max(0.);
+            take.end_ms = (take.end_ms + delta_sec * 1000.).max(take.start_ms);
+        }
+    }
+}

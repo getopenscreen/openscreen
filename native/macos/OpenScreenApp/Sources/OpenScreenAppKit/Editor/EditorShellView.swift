@@ -222,7 +222,7 @@ public struct EditorShellView: View {
             // When chat open (392px) + inspector open (398px): free stage width = 648 ->
             // padding(.horizontal, 9) gives 630x385 centered at x=408, y=89!
             MetalPreviewContainerView(controller: controller, webcam: webcam)
-                .padding(.trailing, controller.inspectorOpen ? 401 : 82)
+                .padding(.trailing, controller.inspectorOpen ? (controller.selectedFacet == .transcript ? 522 : 401) : 82)
                 .padding(.top, 14)
                 .padding(.bottom, 15)
         case .rec:
@@ -230,78 +230,94 @@ public struct EditorShellView: View {
         }
     }
 
+    @State private var mediaQuery = ""
+
+    static func filteredMedia(_ assets: [AxcutAssetModel], query: String) -> [AxcutAssetModel] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return term.isEmpty ? assets : assets.filter { $0.label.localizedStandardContains(term) }
+    }
+
     private var mediaStage: some View {
         let p = services.palette
+        let media = Self.filteredMedia(controller.document.assets, query: mediaQuery)
         return VStack(spacing: 18) {
             HStack(spacing: 8) {
                 LucideIconView("search", size: 14, strokeWidth: 2.0, fallback: "magnifyingglass")
                     .foregroundStyle(p.muted)
-                Text("Search media...")
+                TextField("Search media...", text: $mediaQuery)
+                    .textFieldStyle(.plain)
                     .font(.system(size: 13))
-                    .foregroundStyle(p.muted)
-                Spacer()
+                    .foregroundStyle(p.fg)
+                if !mediaQuery.isEmpty {
+                    Button { mediaQuery = "" } label: {
+                        Image(systemName: "xmark.circle.fill")
+                    }
+                    .buttonStyle(.plain)
+                    .help("Clear search")
+                }
             }
             .padding(.horizontal, 14)
             .frame(height: 38)
             .background(p.surface1, in: RoundedRectangle(cornerRadius: 10))
             .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border, lineWidth: 1))
 
-            if controller.document.assets.isEmpty {
+            if media.isEmpty {
                 VStack(spacing: 10) {
                     LucideIconView("film", size: 34, strokeWidth: 1.8, fallback: "film.stack")
                         .foregroundStyle(p.brand)
-                    Text("No media assets yet. Record your screen or import MP4/MOV clips.")
+                    Text(controller.document.assets.isEmpty ? "No media assets yet. Record your screen or import MP4/MOV clips." : "No matching media.")
                         .foregroundStyle(p.muted)
                 }
-                .frame(maxWidth: .infinity, minHeight: 160)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                LazyVGrid(columns: [GridItem(.fixed(310), spacing: 14, alignment: .leading)], alignment: .leading, spacing: 14) {
-                    ForEach(controller.document.assets) { asset in
-                        VStack(alignment: .leading, spacing: 8) {
-                            ZStack {
-                                LinearGradient(
-                                    colors: [Color(hex: "#fb7185"), Color(hex: "#f97316")],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                )
-                                LucideIconView("film", size: 22, strokeWidth: 2.0, fallback: "film")
-                                    .foregroundStyle(.white)
-                            }
-                            .frame(height: 100)
-                            .clipShape(RoundedRectangle(cornerRadius: 9))
-
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(asset.label)
-                                    .font(.system(size: 12.5, weight: .semibold))
-                                    .foregroundStyle(p.fgEmphasis)
-                                    .lineLimit(1)
-                                HStack {
-                                    Text(String(format: "0:%04.1f", asset.durationSec ?? 0))
-                                        .font(.system(size: 11, design: .monospaced))
-                                        .foregroundStyle(p.muted)
-                                    Spacer()
-                                    Text("4 MB")
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(p.muted)
-                                    Circle()
-                                        .fill(p.brand)
-                                        .frame(width: 6, height: 6)
+                ScrollView(.vertical) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 248, maximum: 310), spacing: 14, alignment: .leading)], alignment: .leading, spacing: 14) {
+                        ForEach(media) { asset in
+                            VStack(alignment: .leading, spacing: 8) {
+                                ZStack {
+                                    LinearGradient(
+                                        colors: [Color(hex: "#fb7185"), Color(hex: "#f97316")],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                    LucideIconView("film", size: 22, strokeWidth: 2.0, fallback: "film")
+                                        .foregroundStyle(.white)
                                 }
-                            }
-                            .padding(.horizontal, 4)
-                            .padding(.bottom, 4)
-                        }
-                        .padding(6)
-                        .background(p.surface1, in: RoundedRectangle(cornerRadius: 12))
-                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(p.border, lineWidth: 1))
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
+                                .frame(height: 100)
+                                .clipShape(RoundedRectangle(cornerRadius: 9))
 
-            Text("+ Drag a clip onto the timeline below to add it")
-                .font(.caption)
-                .foregroundStyle(p.muted)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(asset.label)
+                                        .font(.system(size: 12.5, weight: .semibold))
+                                        .foregroundStyle(p.fgEmphasis)
+                                        .lineLimit(1)
+                                    HStack {
+                                        Text(String(format: "0:%04.1f", asset.durationSec ?? 0))
+                                            .font(.system(size: 11, design: .monospaced))
+                                            .foregroundStyle(p.muted)
+                                        Spacer()
+                                        if let size = asset.sizeBytes {
+                                            Text(ByteCountFormatter.string(fromByteCount: Int64(clamping: size), countStyle: .file))
+                                                .font(.system(size: 11))
+                                                .foregroundStyle(p.muted)
+                                        }
+                                        Circle()
+                                            .fill(p.brand)
+                                            .frame(width: 6, height: 6)
+                                    }
+                                }
+                                .padding(.horizontal, 4)
+                                .padding(.bottom, 4)
+                            }
+                            .padding(6)
+                            .background(p.surface1, in: RoundedRectangle(cornerRadius: 12))
+                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(p.border, lineWidth: 1))
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(2)
+                }
+            }
 
             Button(action: openVideoPanel) {
                 HStack(spacing: 6) {
@@ -317,11 +333,9 @@ public struct EditorShellView: View {
                 )
             }
             .buttonStyle(.plain)
-
-            Spacer()
         }
         .frame(maxWidth: 960)
-        .padding(.top, 20)
+        .padding(.vertical, 20)
         .padding(.horizontal, 24)
     }
 

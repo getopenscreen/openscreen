@@ -1,5 +1,106 @@
 # MCP server
 
+## Native V3 transcript and media
+
+The native server edits saved [Transcript V3](transcript-v3.md) projects. The desktop, CLI and
+MCP share the document projection, edit commands, media planner and renderer. The Electron
+transport and tool reference further down describes the 2.5 release.
+
+### Start the native server
+
+From `crates/`, build the two entry points together with
+`cargo build --locked --release -p openscreen-cli --features compositor-bridge`. This requires
+the platform FFmpeg SDK. The desktop package supplies the runtime binaries. Either command
+starts the same stdio server with its own in-memory checkpoint store.
+
+```sh
+openscreen-mcp --projects-dir "/path/to/projects" --allow-edits
+openscreen-cli mcp --projects-dir "/path/to/projects" --allow-edits
+```
+
+Omit `--allow-edits` for inspection only. For loopback HTTP add `--http <port>` and supply
+`OPENSCREEN_MCP_TOKEN` to the process or use `--token`. The desktop HTTP server instead uses
+the app's own token and editing preference. The shell's stdio server reads native settings,
+avatar references and the local media cache. It uses `FAL_KEY` or `FAL_API_KEY` from its
+launching environment for approved provider calls. The running desktop can use its vault.
+Keep credentials out of tool arguments and logs.
+
+### Edit one occurrence
+
+1. Call `listProjects`, choose the saved project ID, close it in the editor and call
+   `createCheckpoint` with that ID in the **same server session**. Reconnects need a new
+   checkpoint. Use `restoreCheckpoint` in the same session for rollback.
+2. Call `getNarration` with `projectId`. Read `text`, `pieces`, `cuts`, `cameraPassages`, `requests` and
+   `revision`. Each piece exposes a clip ID, Unicode scalar indices, timeline seconds and
+   source seconds. Space for a pause is represented in the projected text. The indices
+   span `[start, end)` and count Unicode scalars, including any silence markers. JavaScript
+   clients can index `Array.from(text)`. A cut has a marker, but occupies no text.
+   Each `cameraPassages` entry describes one generated camera overlay, even in a pause.
+   Use `startSec` and `endSec` to locate it on the raw timeline. To remove it, pass its
+   `clipId` and `sourceSec` unchanged to `restore` with `layer: "camera"`.
+3. Call `editNarration` with `projectId`, the current `expectedRevision` and a single
+   `edit` object. Use the returned offsets and revision for the next operation. If the
+   revision is stale, inspect again before editing. The editor's command form is
+   `{"type":"editNarration","edit":{...}}`. The MCP tool takes just the inner `edit`
+   alongside the project ID. The document remains the source of truth.
+
+| `edit.op` | Other fields | Effect |
+|---|---|---|
+| `write` | `target`, `text`, `mode` | `insert` splits footage as needed and renders an immutable freeze-frame MP4 locally. `overtype` uses existing time. Check `shortageSec` before generating. |
+| `take` | `atSec`, `durationSec`, `text`, `mode`, optional `voicePath` | Imports a timed transcript at the raw timeline position in seconds. Use `insert` or `overtype`. Supply an absolute local WAV path to keep the take. Its duration must match within 1 ms. Keep that file alongside the project. Omit the path to retain only the supplied text. |
+| `erase` | `target` | Removes narration while retaining screen time. |
+| `cut` | `target` | Trims the underlying footage and collapses the interval. |
+| `setMedia` | `target`, `voice` and/or `camera` booleans | Sets the selected words' generation requests independently. |
+| `fill` | `voice` and `camera` booleans | Requests missing media project-wide. Existing takes and explicit opt-outs are preserved. |
+| `duplicate` | `clipId` | Duplicates a clip occurrence with independent subsequent edits. |
+| `restore` | `clipId`, `sourceSec`, `layer` | Restores one of `voice`, `camera` or `cut` at a source position. A generated overlay can reveal silence or no camera. |
+
+For a caret, use equal start and end indices. For example, the following arguments insert
+speech at the beginning of a project with footage. Replace the ID and revision with live values.
+
+```json
+{
+  "projectId": "demo",
+  "expectedRevision": "current revision",
+  "edit": {
+    "op": "write",
+    "mode": "insert",
+    "target": { "start": 0, "end": 0 },
+    "text": "Welcome to OpenScreen."
+  }
+}
+```
+
+### Review, render and export
+
+For lip-sync use available filmed camera footage or call `configureAvatar` with a consented
+local `videoSamplePath` (MP4). A guided recording is about ten seconds. `voiceSamplePath`
+and `voiceTranscript` are optional for a cloned voice. A still portrait alone is insufficient
+for video-to-video lip-sync. A headless server cannot prompt the user to record a camera or
+microphone take. `openStudio` requires the desktop. `getAvatarStatus` reports the saved
+reference. `reviewNarration` checks the actual project and its available camera footage.
+
+| Tool | How to use it |
+|---|---|
+| `reviewNarration` | Send `projectId`. Inspect `ready`, `setup`, `empty`, voice and camera requests, cached items, skipped passages without audio, `paid` and `reviewId`. Review is local. |
+| `generateNarration` | Send `projectId` and `reviewId`. The default permits local cache reuse only. For a paid plan obtain the user's explicit approval of the reviewed work, then send the matching `reviewId` and `allowPaid: true`. A changed plan requires another review. Voice runs before lip-sync when needed. Camera alone can use existing speech. |
+| `exportVideo` | Send `projectId` and an absolute unused `outputPath` ending in `.mp4` or `.gif`. Optional settings include `width`, `height`, `fps`, `quality`, `gifLoop` and `muteRecording`. Export renders the saved project with local media and never initiates synthesis. `fps` is the output frame rate. `throughputFps` is rendered frames divided by wall time. |
+
+A tool error leaves project edits unsaved. Cached media can survive a failed generation.
+Legacy `generateTranscriptVoice` schedules speech. For a new V3 session use `editNarration`,
+`reviewNarration` and `generateNarration` throughout. The older photo-avatar and direct
+speech-insertion tools follow separate generation paths. They are unnecessary for this workflow.
+
+The native CLI also accepts
+`openscreen-cli export /path/to/project.openscreen --out /path/to/new.mp4 --fps 30`.
+The compositor feature is required for video export. Run
+`cargo test --locked -p openscreen-cli --features compositor-bridge --test narration_stdio`
+with FFmpeg available to exercise both real child processes, a temporary project and synthetic
+cache entries. This checks local rendering, cache use and provider refusal. An actual provider
+response and a live microphone still need their own [desktop checks](../testing/transcript-v3.md).
+
+## Electron 2.5 server
+
 OpenScreen offers the in-app agent's tools to MCP clients the user runs themselves (Claude Code, Codex, Cursor, anything that speaks MCP), on any of the user's projects, not only the one open in the editor. The client brings its own model and its own sign-in; OpenScreen never sees, stores or relays those credentials.
 
 The same tools are served over two transports, by two different processes:

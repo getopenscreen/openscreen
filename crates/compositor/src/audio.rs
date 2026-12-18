@@ -2133,6 +2133,21 @@ pub fn mix_external_tracks(mut programme: PlanarPcm, tracks: &[SceneAudioTrack])
     programme
 }
 
+/// Apply Transcript silences to the assembled recording, before overlaying the
+/// replacement voice and independent music. Video clip boundaries stay intact.
+pub(crate) fn mute_recording(programme: &mut PlanarPcm, spans: &[[f64; 2]]) {
+    let sample = |t: f64| (t * AUDIO_OUTPUT_SAMPLE_RATE as f64).round() as usize;
+    for &[start, end] in spans {
+        let (from, to) = (sample(start), sample(end));
+        for plane in &mut *programme {
+            let until = to.min(plane.len());
+            if from < until {
+                plane[from..until].fill(0.0);
+            }
+        }
+    }
+}
+
 /// One entry of `mix_external_tracks`: decode its window, level it, sum it in under `duck`.
 fn overlay_external_track(programme: &mut PlanarPcm, track: &SceneAudioTrack, duck: &[f32]) {
     let programme_len = programme.first().map(Vec::len).unwrap_or(0);
@@ -2154,16 +2169,23 @@ fn overlay_external_track(programme: &mut PlanarPcm, track: &SceneAudioTrack, du
     // decoding it only wastes time and memory — a three-hour track placed at
     // second 9 of a ten-second export must not buffer three hours of PCM.
     let remaining_sec = (programme_len - offset) as f64 / AUDIO_OUTPUT_SAMPLE_RATE as f64;
-    let trim_end = trim_end_full.min(trim_start + remaining_sec);
+    let rate = track.playback_rate.filter(|r| r.is_finite() && *r > 0.0)
+        .unwrap_or(1.0).clamp(0.25, 8.0);
+    let trim_end = trim_end_full.min(trim_start + remaining_sec * rate);
     // The track's own length, before that cap. The fades belong to the track, not to
     // whatever the programme had room for — capping first and measuring after is what
     // made a fade-out ramp down at the truncation point instead of at the real end.
     let full_len =
-        ((trim_end_full - trim_start).max(0.0) * AUDIO_OUTPUT_SAMPLE_RATE as f64) as usize;
+        ((trim_end_full - trim_start).max(0.0) / rate * AUDIO_OUTPUT_SAMPLE_RATE as f64) as usize;
     if trim_end <= trim_start {
         return;
     }
     let decoded = match decode_clip_audio(&track.path, trim_start, trim_end) {
+        Ok(Some(pcm)) if rate != 1.0 => {
+            let samples = ((trim_end - trim_start) / rate * AUDIO_OUTPUT_SAMPLE_RATE as f64)
+                .round() as usize;
+            stretch_pcm_to_length(&pcm, samples.min(programme_len - offset))
+        }
         Ok(Some(pcm)) => pcm,
         _ => return,
     };
@@ -2905,6 +2927,21 @@ mod tests {
             out[0].iter().map(|v| (v * 100.0).round() / 100.0).collect::<Vec<_>>(),
             vec![0.5, 0.75, 0.25, 0.0]
         );
+    }
+
+    #[test]
+    fn narration_mutes_both_recording_channels_before_a_take_is_added() {
+        let mut pcm = planar(&[0.4; 7]);
+        let dt = 1.0 / AUDIO_OUTPUT_SAMPLE_RATE as f64;
+        mute_recording(&mut pcm, &[[dt, 4.0 * dt], [3.0 * dt, 5.0 * dt], [6.0 * dt, 9.0]]);
+        for plane in &pcm {
+            assert_eq!(plane, &[0.4, 0.0, 0.0, 0.0, 0.0, 0.4, 0.0]);
+        }
+        let take = planar(&[0.2; 4]);
+        overlay_track_pcm(&mut pcm, &take, 1, 1.0, 0.0, 0.0, 4, &[]);
+        for plane in &pcm {
+            assert_eq!(plane, &[0.4, 0.2, 0.2, 0.2, 0.2, 0.4, 0.0]);
+        }
     }
 
     #[test]

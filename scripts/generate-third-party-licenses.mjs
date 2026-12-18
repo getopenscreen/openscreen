@@ -90,18 +90,16 @@ export function collectNpmPackages(root = ROOT) {
 }
 
 /**
- * Crates compiled into the addon: the closure of NORMAL dependencies of compositor-view-napi,
- * for every target platform. Build-dependencies never reach the binary, and neither do
- * procedural macros, which run inside rustc, nor what only they pull in, so the walk stops at
- * them. Workspace members are OpenScreen's own code, under its LICENSE.
+ * Normal dependencies of a workspace member (the addon by default). Stop at build
+ * dependencies and procedural macros. Workspace members have OpenScreen's own LICENSE.
  */
-export function collectCrates(metadata) {
+export function collectCrates(metadata, crate = ADDON_CRATE) {
 	const packages = new Map(metadata.packages.map((pkg) => [pkg.id, pkg]));
 	const deps = new Map(metadata.resolve.nodes.map((node) => [node.id, node.deps]));
 	const members = new Set(metadata.workspace_members);
 	const isProcMacro = (pkg) => pkg.targets.some((target) => target.kind.includes("proc-macro"));
-	const root = metadata.packages.find((pkg) => pkg.name === ADDON_CRATE && members.has(pkg.id));
-	if (!root) throw new Error(`${ADDON_CRATE} is not a member of the cargo workspace`);
+	const root = metadata.packages.find((pkg) => pkg.name === crate && members.has(pkg.id));
+	if (!root) throw new Error(`${crate} is not a member of the cargo workspace`);
 
 	const seen = new Set();
 	const stack = [root.id];
@@ -133,7 +131,7 @@ const RULE = "=".repeat(80);
 const LINE = "-".repeat(80);
 
 /** Each distinct text once, after the sorted labels of every package that ships it. */
-function renderSection(title, entries) {
+export function renderSection(title, entries) {
 	const groups = new Map();
 	for (const { label, texts } of [...entries].sort(byLabel)) {
 		for (const text of texts.length > 0 ? texts : [NO_FILE]) {

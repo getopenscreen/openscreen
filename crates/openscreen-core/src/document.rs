@@ -202,6 +202,9 @@ pub struct AxcutCameraTrack {
     /// Timed speech cues authored for this clip's AI Avatar timeline (empty for clip-audio mode).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub avatar_cues: Vec<AxcutAvatarCue>,
+    /// Independent replacements on the source clock. Use camera_at for playback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub narration_camera: Option<crate::camera::NarrationCamera>,
 }
 
 impl Default for AxcutCameraTrack {
@@ -220,6 +223,7 @@ impl Default for AxcutCameraTrack {
             recorded_transcript: None,
             avatar_transcript: None,
             avatar_cues: Vec::new(),
+            narration_camera: None,
         }
     }
 }
@@ -279,6 +283,7 @@ impl AxcutCameraTrack {
         {
             self.recorded_source_path = Some(self.source_path.clone());
         }
+        self.narration_camera = None;
         self.avatar_source_path = Some(avatar_video_path.clone());
         self.avatar_audio_path = avatar_audio_path
             .map(|s| s.trim().to_owned())
@@ -350,6 +355,9 @@ pub enum WordSource {
     Asr,
     User,
     Synth,
+    /// Explicit opt-in for the next render. Old Synth words can already have
+    /// embedded audio and must never implicitly request another paid render.
+    Retake,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -364,6 +372,13 @@ pub struct AxcutWord {
     pub original_text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<WordSource>,
+    /// Pending camera intent for this word. None follows the visible camera
+    /// on a new voice take. Explicit choices survive reflow and save/reopen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera_requested: Option<bool>,
+    /// An explicit "keep" also protects a deliberately silent word from bulk fill.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_voice: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -548,9 +563,26 @@ pub struct AxcutTrimRange {
     pub origin: RegionOrigin,
 }
 
+/// A deleted word belongs to one clip occurrence. Only the live transcript
+/// is indexed, captioned and synthesized. All times here are source-local;
+/// restoring never rewinds the rest of the project or embeds audio bytes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ErasedNarration {
+    pub clip_id: String,
+    pub group_id: String,
+    pub word: AxcutWord,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub takes: Vec<AxcutAudioTrack>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub previous_mutes: Vec<AxcutRange>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AxcutTimeline {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub erased_narration: Vec<ErasedNarration>,
     #[serde(default)]
     pub clips: Vec<AxcutClip>,
     #[serde(default)]
@@ -1177,7 +1209,9 @@ pub fn validate_document(doc: &AxcutDocument) -> Result<()> {
             }
         }
         if let Some(cam) = &asset.camera_track {
-            if cam.source_path.is_empty() || cam.start_ms < 0.0 {
+            if cam.source_path.is_empty() || cam.start_ms < 0.0
+                || cam.narration_camera.as_ref().is_some_and(|layer| !layer.valid())
+            {
                 bail!("asset {} has invalid cameraTrack", asset.id);
             }
         }

@@ -3,6 +3,16 @@ import OpenScreenCoreBridge
 import Security
 import SwiftUI
 
+public enum AppVersion {
+    public static let current = label(in: Bundle.main.infoDictionary ?? [:])
+
+    static func label(in metadata: [String: Any]) -> String {
+        metadata["OpenScreenVersion"] as? String
+            ?? metadata["CFBundleShortVersionString"] as? String
+            ?? "development"
+    }
+}
+
 /// Centralized application service store backed strictly by Rust `openscreen-app` C-ABI
 /// (`os_app_*`) and macOS Keychain (`SecretStoreProtocol`).
 @MainActor
@@ -257,7 +267,7 @@ public final class AppServicesStore: ObservableObject {
         let doc = controller?.document
         let tokenPresent = ((try? secretStore.getSecret(account: OpenScreenSecretAccounts.mcpBearerToken)) ?? "").isEmpty == false
         let snap = DiagnosticsSnapshotDTO(
-            appVersion: "2.5.0-macos (\(OpenScreenAppServices.appVersion))",
+            appVersion: "\(AppVersion.current)-macos (\(OpenScreenAppServices.appVersion))",
             onnxReady: false,
             captureHelperFound: "ScreenCaptureKit (in-process)",
             ffmpegFound: nil,

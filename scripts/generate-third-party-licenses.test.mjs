@@ -146,6 +146,15 @@ const METADATA = {
 };
 
 describe("collectCrates", () => {
+	it("starts at the requested native workspace member without including the addon", () => {
+		const crates = collectCrates(METADATA, "openscreen-compositor");
+		expect(crates.map((item) => item.label).sort()).toEqual([
+			"libc 1.0.0 (MIT)",
+			"serde 1.0.0 (MIT)",
+		]);
+		expect(() => collectCrates(METADATA, "missing")).toThrow("not a member");
+	});
+
 	it("keeps the normal-dependency closure of the addon, on every platform", () => {
 		const labels = collectCrates(METADATA).map((entry) => entry.label);
 		// Out: the workspace members, the proc-macro and syn behind it, the build-dependency

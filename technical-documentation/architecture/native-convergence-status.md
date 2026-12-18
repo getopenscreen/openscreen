@@ -21,6 +21,11 @@ This reference documents the unified three-platform native stack on this branch 
 
 ## 2. Unified Three-Platform Native Applications Matrix
 
+The shared core supports multiple editor surfaces. [Transcript V3](transcript-v3.md#platform-scope)
+documents which controls each shell exposes. The continuous editor, microphone recording
+and per-passage generation are implemented in the Windows shell. Track their availability
+separately in the [Computer Use release checks](../testing/transcript-v3.md).
+
 All three OS applications and their dedicated GitHub Actions workflows live together on this branch:
 
 | Platform | Native Shell & Modules | Zero-Copy GPU & Audio | Secrets, Capture & i18n | Packaging & CI Gate |

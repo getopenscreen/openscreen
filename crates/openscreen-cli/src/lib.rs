@@ -11,6 +11,7 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use openscreen_app::mcp_runtime::headless_server;
 use openscreen_core::document::{
     migrate_v2_project_to_axcut_document, parse_document_file, validate_document, AxcutDocument,
 };
@@ -24,7 +25,6 @@ use openscreen_eval::{
     load_cassette, run_all_built_in_scenarios, run_scenario_with_cassette, scenarios,
 };
 use openscreen_mcp::http::McpHttpServer;
-use openscreen_mcp::McpServer;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -76,7 +76,7 @@ pub fn default_projects_dir() -> PathBuf {
 pub fn print_help(out: &mut dyn Write) -> Result<()> {
     writeln!(
         out,
-        "openscreen-cli {}\n\nUSAGE:\n  openscreen-cli <COMMAND> [OPTIONS]\n\nCOMMANDS:\n  info <project-file> [--json]\n  validate <project-file> [--json]\n  migrate <input-file> [--v2] [--id <id>] [--title <title>] [--out <file>]\n  migrate-keys --user-data <dir> [--handoff <file>] [--dry-run] [--json]\n  scene <project-file> [--width <W>] [--height <H>] [--fps <F>] [--out <file>]\n  projects <list|create|migrate-extensions> [--projects-dir <dir>] [--json] [<title>]\n  mcp [--projects-dir <dir>] [--http <port>] [--token <token>] [--allow-edits]\n  eval [--scenario <id|all>] [--cassette <file>] [--json]",
+        "openscreen-cli {}\n\nUSAGE:\n  openscreen-cli <COMMAND> [OPTIONS]\n\nCOMMANDS:\n  info <project-file> [--json]\n  validate <project-file> [--json]\n  migrate <input-file> [--v2] [--id <id>] [--title <title>] [--out <file>]\n  migrate-keys --user-data <dir> [--handoff <file>] [--dry-run] [--json]\n  scene <project-file> [--width <W>] [--height <H>] [--fps <F>] [--out <file>]\n  export <project-file> --out <new.mp4|new.gif> [--width <W>] [--height <H>] [--fps <F>] [--quality balanced|high] [--mute-recording]\n  projects <list|create|migrate-extensions> [--projects-dir <dir>] [--json] [<title>]\n  mcp [--projects-dir <dir>] [--http <port>] [--token <token>] [--allow-edits]\n  eval [--scenario <id|all>] [--cassette <file>] [--json]",
         env!("CARGO_PKG_VERSION")
     )?;
     Ok(())
@@ -107,6 +107,7 @@ pub fn run_cli(
         "migrate" => cmd_migrate(&args[1..], out),
         "migrate-keys" => cmd_migrate_keys(&args[1..], out),
         "scene" => cmd_scene(&args[1..], out),
+        "export" => cmd_export(&args[1..], out),
         "projects" => cmd_projects(&args[1..], out),
         "mcp" => cmd_mcp(&args[1..], err_out),
         "eval" => cmd_eval(&args[1..], out),
@@ -491,7 +492,52 @@ fn cmd_projects(args: &[String], out: &mut dyn Write) -> Result<i32> {
     }
 }
 
-fn cmd_mcp(args: &[String], err_out: &mut dyn Write) -> Result<i32> {
+#[cfg(not(feature = "compositor-bridge"))]
+fn cmd_export(_args: &[String], _out: &mut dyn Write) -> Result<i32> {
+    bail!("Native export requires a build with --features compositor-bridge")
+}
+
+#[cfg(feature = "compositor-bridge")]
+fn cmd_export(args: &[String], out: &mut dyn Write) -> Result<i32> {
+    let file = args.first().context("missing project file")?;
+    let doc = parse_document_file(&fs::read_to_string(file)?)?;
+    let mut options = openscreen_mcp::tools::VideoExport {
+        output_path: PathBuf::new(),
+        width: None,
+        height: None,
+        fps: None,
+        mute_recording: None,
+        gif_loop: None,
+        quality: None,
+    };
+    let mut i = 1;
+    while i < args.len() {
+        let flag = args[i].as_str();
+        match flag {
+            "--out" => options.output_path = PathBuf::from(take_flag_value(args, &mut i, flag)?),
+            "--width" => options.width = Some(take_flag_value(args, &mut i, flag)?.parse()?),
+            "--height" => options.height = Some(take_flag_value(args, &mut i, flag)?.parse()?),
+            "--fps" => options.fps = Some(take_flag_value(args, &mut i, flag)?.parse()?),
+            "--quality" => options.quality = Some(take_flag_value(args, &mut i, flag)?),
+            "--mute-recording" => options.mute_recording = Some(true),
+            "--no-loop" => options.gif_loop = Some(false),
+            other => bail!("unknown export option {other}"),
+        }
+        i += 1;
+    }
+    if options.output_path.as_os_str().is_empty() {
+        bail!("missing --out")
+    }
+    let response = openscreen_app::mcp_runtime::export_snapshot(&doc, &options)?;
+    writeln!(out, "{response}")?;
+    Ok(0)
+}
+
+pub fn cmd_mcp(args: &[String], err_out: &mut dyn Write) -> Result<i32> {
+    if matches!(args.first().map(String::as_str), Some("--help" | "-h")) {
+        writeln!(err_out, "openscreen-mcp {}\n\nUSAGE:\n  openscreen-mcp [--projects-dir <dir>] [--http <port>] [--token <token>] [--allow-edits]", env!("CARGO_PKG_VERSION"))?;
+        return Ok(0);
+    }
     let mut projects_dir = default_projects_dir();
     let mut http_port: Option<u16> = None;
     let mut token: Option<String> = None;
@@ -513,9 +559,15 @@ fn cmd_mcp(args: &[String], err_out: &mut dyn Write) -> Result<i32> {
         i += 1;
     }
 
-    let server = Arc::new(McpServer::new(ProjectStore::new(&projects_dir), allow_edits));
+    let server = Arc::new(headless_server(
+        ProjectStore::new(&projects_dir),
+        allow_edits,
+    ));
     if let Some(port) = http_port {
-        let auth_token = token.unwrap_or_else(|| "openscreen-dev-token".to_string());
+        let auth_token = token
+            .or_else(|| std::env::var("OPENSCREEN_MCP_TOKEN").ok())
+            .filter(|value| !value.trim().is_empty())
+            .context("HTTP MCP requires --token or OPENSCREEN_MCP_TOKEN")?;
         let http = McpHttpServer::bind(port, auth_token, server)?;
         writeln!(
             err_out,

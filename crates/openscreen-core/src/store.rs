@@ -315,6 +315,10 @@ pub fn document_without_asset(mut doc: AxcutDocument, asset_id: &str) -> AxcutDo
             .map(|a| a.id.clone());
     }
     doc.timeline.clips.retain(|c| c.asset_id != asset_id);
+    doc.timeline.erased_narration.retain_mut(|e| {
+        e.takes.retain(|t| t.asset_id != asset_id);
+        doc.timeline.clips.iter().any(|c| c.id == e.clip_id)
+    });
     doc.timeline.trim_ranges.retain(|t| t.asset_id != asset_id);
     doc.audio_tracks.retain(|t| t.asset_id != asset_id);
     doc.transcripts.retain(|t| t.asset_id != asset_id);
@@ -372,8 +376,12 @@ pub fn relink_document_media(
             asset.original_path = relinked;
         }
         if let Some(cam) = &mut asset.camera_track {
-            if let Some(relinked) = resolve_candidate(&cam.source_path) {
-                cam.source_path = relinked;
+            let sources = [&mut cam.recorded_source_path, &mut cam.avatar_source_path]
+                .into_iter().flatten();
+            let passages = cam.narration_camera.iter_mut()
+                .flat_map(|layer| layer.passages.iter_mut().map(|p| &mut p.path));
+            for path in std::iter::once(&mut cam.source_path).chain(sources).chain(passages) {
+                if let Some(relinked) = resolve_candidate(path) { *path = relinked; }
             }
         }
         if let Some(proxy) = &asset.proxy_path {
@@ -1084,6 +1092,8 @@ mod tests {
                 word_ids: vec!["w_1".into()],
             }],
             words: vec![AxcutWord {
+                keep_voice: false,
+                camera_requested: None,
                 id: "w_1".into(),
                 segment_id: "seg_1".into(),
                 start_sec: 0.1,

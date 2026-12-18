@@ -76,6 +76,7 @@
 		"smartZoomsAndCuts": "Smart cuts",
 		"smartZoomsAndCutsHint": "With AI",
 		"timelineTools": "Timeline tools",
+		"splitAtPlayhead": "Split at playhead",
 		"arrangeClips": "Arrange clips",
 		"arrangeClipsHint": "Drag clips below to reorder or drop new ones in",
 		"newAnnotation": "Annotation",

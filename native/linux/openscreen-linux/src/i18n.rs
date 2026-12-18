@@ -148,6 +148,14 @@ impl LocaleCatalog {
     }
 
     pub fn discover_locales_dir() -> Option<PathBuf> {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(bin) = exe.parent() {
+                let packaged = bin.join("../share/openscreen/locales");
+                if packaged.is_dir() {
+                    return Some(packaged);
+                }
+            }
+        }
         let candidates = [
             PathBuf::from("src/i18n/locales"),
             PathBuf::from("../../../src/i18n/locales"),

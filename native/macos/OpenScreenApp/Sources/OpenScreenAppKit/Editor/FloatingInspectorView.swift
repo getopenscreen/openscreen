@@ -15,9 +15,6 @@ public struct FloatingInspectorView: View {
     public var onOpenAiSettings: () -> Void
 
     @State private var showClipPickerMenu = false
-    @State private var showTtsVoiceoverDrawer = false
-    @State private var ttsScriptDraft: String = "Welcome to OpenScreen native macOS studio."
-    @State private var ttsStatusNote: String?
     @State private var webcamCropThumb: NSImage?
 
     public init(
@@ -70,9 +67,17 @@ public struct FloatingInspectorView: View {
         ("minimal", Color(hex: "#94a3b8")),
     ]
 
+    private var showingNarration: Bool {
+        guard controller.selectedFacet == .transcript && !showCaptionsSubpane else { return false }
+        switch controller.selection {
+        case nil, .clip, .trim: return true
+        default: return false
+        }
+    }
+
     private var isCompactAutoHeightPane: Bool {
         if controller.selection != nil { return false }
-        if controller.selectedFacet == .audio && !showTtsVoiceoverDrawer && controller.document.audioTracks.isEmpty {
+        if controller.selectedFacet == .audio && controller.document.audioTracks.isEmpty {
             return true
         }
         if controller.selectedFacet == .transcript && !showCaptionsSubpane && controller.document.transcripts.isEmpty {
@@ -86,7 +91,7 @@ public struct FloatingInspectorView: View {
         HStack(alignment: .top, spacing: 10) {
             if controller.inspectorOpen {
                 VStack(spacing: 0) {
-                    if let selection = controller.selection {
+                    if let selection = controller.selection, !showingNarration {
                         selectionHeader(selection, palette: p)
                         Rectangle().fill(p.borderSoft).frame(height: 1)
                         ScrollView {
@@ -98,7 +103,9 @@ public struct FloatingInspectorView: View {
                     } else {
                         facetHeader(palette: p)
                         Rectangle().fill(p.borderSoft).frame(height: 1)
-                        if isCompactAutoHeightPane {
+                        if showingNarration {
+                            facetBody(.transcript, palette: p).padding(.top, 6)
+                        } else if isCompactAutoHeightPane {
                             VStack(alignment: .leading, spacing: 14) {
                                 facetBody(controller.selectedFacet, palette: p)
                             }
@@ -126,8 +133,8 @@ public struct FloatingInspectorView: View {
                         }
                     }
                 }
-                .frame(width: p.inspectorW, alignment: .top)
-                .frame(maxHeight: isCompactAutoHeightPane ? nil : 409, alignment: .top)
+                .frame(width: showingNarration ? 434 : p.inspectorW, alignment: .top)
+                .frame(maxHeight: showingNarration ? .infinity : (isCompactAutoHeightPane ? nil : 409), alignment: .top)
                 .background(p.surface1, in: RoundedRectangle(cornerRadius: 16))
                 .overlay(RoundedRectangle(cornerRadius: 16).stroke(p.border, lineWidth: 1))
                 .shadow(color: .black.opacity(p.isDark ? 0.35 : 0.08), radius: 14, y: 6)
@@ -369,7 +376,8 @@ public struct FloatingInspectorView: View {
                 controller: controller,
                 i18n: i18n,
                 services: services,
-                showCaptionsSubpane: $showCaptionsSubpane
+                showCaptionsSubpane: $showCaptionsSubpane,
+                openSettings: onOpenAiSettings
             )
         }
     }
@@ -745,7 +753,7 @@ public struct FloatingInspectorView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - Audio (`13_inspector_audio.png` + collapsible T-002 AI Voiceover)
+    // MARK: - Audio (`13_inspector_audio.png`)
 
     private func audioPane(palette p: ResolvedThemePalette) -> some View {
         let gainDb = controller.outputGain <= 0.001 ? -60.0 : 20.0 * log10(Double(controller.outputGain))
@@ -799,45 +807,6 @@ public struct FloatingInspectorView: View {
                 Spacer()
             }
 
-            if showTtsVoiceoverDrawer {
-                Rectangle().fill(p.borderSoft).frame(height: 1)
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("AI Voiceover · TTS · HeyGen")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(p.fgEmphasis)
-                        Spacer()
-                        Button("Configure…", action: onOpenAiSettings)
-                            .font(.caption2)
-                            .buttonStyle(.plain)
-                            .foregroundStyle(p.brand)
-                    }
-                    Text("Provider: \(services.settings.ttsAudioConfig.ttsProvider) · Voice: \(services.settings.ttsAudioConfig.ttsVoice)")
-                        .font(.caption2)
-                        .foregroundStyle(p.muted)
-                    TextField("Voiceover script…", text: $ttsScriptDraft, axis: .vertical)
-                        .lineLimit(2...3)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.caption)
-                    Button("Add AI Voiceover Track") {
-                        let clean = ttsScriptDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let dur = max(2.0, Double(clean.split(separator: " ").count) * 0.45)
-                        controller.addAudioTrack(
-                            kind: .voiceover,
-                            label: "TTS (\(services.settings.ttsAudioConfig.ttsVoice))",
-                            path: services.recordingsDirectory.appendingPathComponent("voiceover_\(Int(Date().timeIntervalSince1970)).wav").path,
-                            durationSec: dur
-                        )
-                        ttsStatusNote = "Added \(String(format: "%.1fs", dur)) AI voiceover"
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(p.brand)
-                    .controlSize(.small)
-                    if let ttsStatusNote {
-                        Text(ttsStatusNote).font(.caption2).foregroundStyle(p.brand)
-                    }
-                }
-            }
         }
     }
 

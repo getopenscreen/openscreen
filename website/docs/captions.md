@@ -2,7 +2,7 @@
 id: captions
 title: Captions & transcript
 sidebar_position: 7
-description: "Transcribe on-device with Whisper in 100 languages, burn in styled captions, translate them with your own LLM key, and cut a recording by deleting words."
+description: "Transcribe on-device with Whisper, style captions, edit speech and cut footage. Learn how the OpenScreen 3 Windows preview adds narration, voice and lip-sync."
 keywords:
   - automatic captions
   - subtitles
@@ -14,7 +14,9 @@ keywords:
 
 # Captions & transcript
 
-OpenScreen transcribes your recording's audio **entirely on-device** — your audio is never uploaded, and once the model is on disk it works offline. That one transcript is then the source for two things: the captions burned into your video, and a text view you can edit your recording from.
+Whisper transcribes your recording **on your device**. Once the model is on disk, transcription works offline. Your transcript supplies the words for captions and lets you edit the recording from text.
+
+The transcription and caption controls below describe OpenScreen 2.5.0. If you're trying the Windows preview of OpenScreen 3, jump to [the new Transcript editor](#openscreen-3-on-windows). Optional translation, voice generation and lip-sync can use online services.
 
 ## Transcribing
 
@@ -57,6 +59,39 @@ Projects made with the older "generate captions" flow carry caption text as real
 :::
 
 ## Transcript editing
+
+### OpenScreen 3 on Windows
+
+Open **Edit → Transcript**. You'll see the words from all your clips beside the video. The numbers in the margin show clip changes and playback time. Dots mark pauses. Click a word or a pause to find that spot in the video. You can edit one copy of a duplicated clip without changing the others.
+
+Say you forgot a sentence during a demo. If there's a pause while the screen already shows the right step, click in the dots and use **Overtype**. The video keeps moving underneath your words. If the screen needs to wait, use **Insert**. It adds a clip that holds the current frame while the rest of the demo moves later.
+
+The menu by the cursor suggests **Insert** in speech and **Overtype** on a pause or selection. You can switch before typing or recording. Existing words stay where they are. If your draft needs more room, use **Extend** to hold the frame for the extra time.
+
+| What you want to do | What to use |
+|---|---|
+| Correct a transcription mistake | Select the word and type the correction. Leave **Voice** off to keep the sound. Captions follow the text. |
+| Change what the viewer hears | Select the passage, edit it and turn on **Voice**. You can finish other edits before generating anything. |
+| Silence speech while the video keeps playing | Select the words and press `Backspace`, or use **Erase voice** on a word. The clip keeps its length, even on a held frame. |
+| Cut both sound and picture | Select the passage and press `Ctrl+Backspace` or click the scissors. The timeline shortens. |
+| Shorten a pause | Select only dots and press `Backspace`. You can also press it at the end of the pause. |
+| Bring something back | Hover over a marker in the time margin to see what it restores. Click it to reopen a cut, recover recorded words and sound, or remove a generated voice or camera replacement. |
+
+#### Record in place
+
+Choose a spot and click the microphone or press `Ctrl+M`. **Insert** holds the picture and **Overtype** plays the video as you speak. Watch the level meter and stop when you're done. Local transcription starts after you stop. The words appear in the editor before you decide whether to **Keep recording** or use **Text only**. You can listen first.
+
+#### Add voice or camera
+
+Select words and choose **Voice**, **Camera** or both. To cover passages missing media, use the **Fill in** controls at the bottom. Violet words have speech requested or generated. A blue underline marks a camera request. With usable audio you can add a camera without changing the voice.
+
+Open **Generate** to review the passages, cached work and new requests. If something is missing, follow the link to **AI Settings → Voice & Lip-Sync**. You can record a ten-second reference with your own camera and microphone. Lip-sync uses existing video, so movement may repeat in a longer passage.
+
+Read the summary before choosing **Confirm generation**. New requests can send selected text, sound and video to fal.ai and cost credits. You can work elsewhere in the editor while generation runs. Use **Cancel** to stop the job.
+
+To remove just the generated camera, click its marker in the margin. You'll see the original webcam if there was one, or just the screen if there wasn't. Removing a generated voice keeps your typed text and reveals the earlier sound or silence.
+
+### OpenScreen 2.5.0
 
 The **Transcript** facet shows the aggregated transcript across every clip on the timeline. It's a live text view of your recording:
 

@@ -118,6 +118,7 @@
 		"camera": "Máy ảnh",
 		"editableCursor": "Con trỏ có thể chỉnh sửa",
 		"editableCursorTip": "Bật: con trỏ có thể chỉnh sửa, có đổi kiểu và thu phóng tự động. Tắt: con trỏ hệ thống, được ghi vào video.",
+		"countdown": "Đếm ngược",
 		"autoZoom": "Tự động phóng to sau khi ghi",
 		"hideDesktopIcons": "Ẩn biểu tượng màn hình nền",
 		"hideDesktopIconsHintMac": "Loại các biểu tượng màn hình nền khỏi bản ghi màn hình. Chúng vẫn ở trên màn hình nền của bạn.",

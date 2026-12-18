@@ -39,14 +39,30 @@ fn main() {
     let rc_path = out_dir.join("openscreen-win.rc");
     let res_path = out_dir.join("openscreen-win.res");
 
+    // Keep Explorer, diagnostics and the archive on the same Cargo version.
+    let version = env::var("CARGO_PKG_VERSION").unwrap();
+    let pre = env::var("CARGO_PKG_VERSION_PRE").unwrap();
+    let revision = pre
+        .split('.')
+        .next_back()
+        .and_then(|n| n.parse::<u16>().ok())
+        .unwrap_or(0);
+    let numeric = format!(
+        "{},{},{},{}",
+        env!("CARGO_PKG_VERSION_MAJOR"),
+        env!("CARGO_PKG_VERSION_MINOR"),
+        env!("CARGO_PKG_VERSION_PATCH"),
+        revision
+    );
+    let flags = if pre.is_empty() { "0x0L" } else { "0x2L" };
     let rc_contents = format!(
         r#"1 ICON "{icon_rc_escaped}"
 
 1 VERSIONINFO
-FILEVERSION 2,5,0,0
-PRODUCTVERSION 2,5,0,0
+FILEVERSION {numeric}
+PRODUCTVERSION {numeric}
 FILEFLAGSMASK 0x3fL
-FILEFLAGS 0x0L
+FILEFLAGS {flags}
 FILEOS 0x40004L
 FILETYPE 0x1L
 FILESUBTYPE 0x0L
@@ -57,11 +73,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "OpenScreen"
             VALUE "FileDescription", "OpenScreen"
-            VALUE "FileVersion", "2.5.0.0"
+            VALUE "FileVersion", "{version}"
             VALUE "InternalName", "openscreen-win.exe"
             VALUE "OriginalFilename", "openscreen-win.exe"
             VALUE "ProductName", "OpenScreen"
-            VALUE "ProductVersion", "2.5.0.0"
+            VALUE "ProductVersion", "{version}"
         END
     END
     BLOCK "VarFileInfo"
@@ -97,7 +113,10 @@ END
     );
 
     // Link ONLY into the `openscreen-win` binary so lib/integration test executables stay clean.
-    println!("cargo:rustc-link-arg-bin=openscreen-win={}", res_path.display());
+    println!(
+        "cargo:rustc-link-arg-bin=openscreen-win={}",
+        res_path.display()
+    );
 }
 
 fn find_rc_exe() -> Option<PathBuf> {

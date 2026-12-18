@@ -1130,5 +1130,114 @@
   },
   "home.hero.stars": {
     "message": "{count} estrelas no GitHub"
+  },
+  "v3.download": {
+    "message": "Baixar prévia para Windows x64"
+  },
+  "v3.details": {
+    "message": "Prévia para Windows x64"
+  },
+  "v3.workflow.title": {
+    "message": "Uma transcrição para todos os clipes."
+  },
+  "v3.workflow.summary": {
+    "message": "O Whisper transcreve a gravação no seu PC. O texto acompanha o indicador de reprodução de um clipe para outro, e as legendas refletem as suas edições."
+  },
+  "v3.record.title": {
+    "message": "Digite ou dite uma frase"
+  },
+  "v3.record.body": {
+    "message": "O modo Insert congela a imagem enquanto você adiciona a narração. Overtype usa o tempo disponível. Com o microfone, você pode manter só o texto ou também a gravação."
+  },
+  "v3.trim.title": {
+    "message": "Remova uma hesitação"
+  },
+  "v3.trim.body": {
+    "message": "Selecione uma palavra. Backspace silencia essa palavra sem alterar a duração. Ctrl + Backspace corta também o trecho correspondente do vídeo."
+  },
+  "v3.voice.title": {
+    "message": "Mantenha a voz ou gere uma nova"
+  },
+  "v3.voice.body": {
+    "message": "A regeneração da voz e a sincronização labial da câmera são opcionais. O OpenScreen pede confirmação antes de enviar texto, áudio ou vídeo ao fal.ai, um serviço pago."
+  },
+  "v3.ready": {
+    "message": "ZIP portátil com executável sem assinatura digital. Não requer instalação."
+  },
+  "v3.pending": {
+    "message": "O ZIP da prévia ainda não está disponível aqui. Experimente a demonstração interativa nesta página e confira as novas versões no GitHub."
+  },
+  "v3.notes": {
+    "message": "Notas da versão"
+  },
+  "v3.releases": {
+    "message": "Todas as versões no GitHub"
+  },
+  "v3.before": {
+    "message": "Antes de testar"
+  },
+  "v3.requirements": {
+    "message": "Use um PC com Windows 11 x64, Direct3D 11, Media Foundation e drivers gráficos atualizados. Para rodar o Whisper localmente, você precisa de AVX2, do carregador Vulkan e de um modelo que pode baixar no aplicativo."
+  },
+  "v3.install": {
+    "message": "Extraia todo o ZIP e execute {exe} na pasta extraída. Comece uma nova gravação ou trabalhe em uma cópia do seu projeto."
+  },
+  "v3.feedback": {
+    "message": "Enviar comentários no GitHub"
+  },
+  "v3.screenshot": {
+    "message": "Editor do OpenScreen 3 com a linha da transcrição realçada na posição do indicador de reprodução, acima de uma linha do tempo com seis clipes."
+  },
+  "v3.meta.title": {
+    "message": "Prévia do OpenScreen 3 — edite gravações de tela como texto"
+  },
+  "v3.meta.description": {
+    "message": "Teste a edição por transcrição no OpenScreen 3, gravador de tela e editor de vídeo gratuito e de código aberto. Demonstração interativa e prévia nativa para Windows x64."
+  },
+  "v3.badge": {
+    "message": "Prévia"
+  },
+  "v3.title": {
+    "message": "Edite a sua demo"
+  },
+  "v3.emphasis": {
+    "message": "como um texto."
+  },
+  "v3.summary": {
+    "message": "Grave a tela e corrija uma frase ou corte uma pausa na própria transcrição. Não precisa gravar de novo."
+  },
+  "v3.stable": {
+    "message": "Versão estável"
+  },
+  "v3.free": {
+    "message": "Gratuito e de código aberto. Aplicativo nativo em Rust."
+  },
+  "v3.demo.muted": {
+    "message": "Um segundo de silêncio. O vídeo ainda dura cinco segundos."
+  },
+  "v3.demo.cut": {
+    "message": "Voz e vídeo cortados juntos. A demonstração agora dura quatro segundos."
+  },
+  "v3.demo.prompt": {
+    "message": "Teste as duas ações na palavra destacada."
+  },
+  "v3.demo.title": {
+    "message": "Demo interativa"
+  },
+  "v3.demo.reset": {
+    "message": "Redefinir"
+  },
+  "v3.demo.line": {
+    "message": "Clique em Compartilhar, {word} depois copie o link.",
+    "description": "{word} is a hesitation that disappears after editing. Keep the sentence grammatical with or without it."
+  },
+  "v3.demo.word": {
+    "message": "é,"
+  },
+  "v3.demo.muteButton": {
+    "message": "Apagar voz"
+  },
+  "v3.demo.cutButton": {
+    "message": "Cortar o vídeo também"
   }
 }

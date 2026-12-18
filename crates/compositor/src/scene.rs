@@ -839,6 +839,9 @@ pub struct SceneAudioTrack {
     pub trim_start_sec: f64,
     #[serde(default)]
     pub trim_end_sec: Option<f64>,
+    /// Clip-bound narration follows the host's speed. Older tracks stay at 1×.
+    #[serde(default)]
+    pub playback_rate: Option<f64>,
     /// Ramp lengths at this entry's own edges, in seconds. The app puts them only
     /// on the pieces that touch the track's real start and end, so a split or
     /// looping track fades once instead of at every cut or repeat.
@@ -976,6 +979,9 @@ pub struct Scene {
     /// absent from every scene written before this, and from a project with none.
     #[serde(default)]
     pub audio_tracks: Vec<SceneAudioTrack>,
+    /// Half-open recording mutes on the output programme, in seconds.
+    #[serde(default)]
+    pub primary_mutes: Vec<[f64; 2]>,
     /// Click hits for the "mouse clicks" toggle. `#[serde(default)]`: an empty `hits` is the
     /// same as the field being absent, which is every scene written before this.
     #[serde(default)]

@@ -118,6 +118,7 @@
 		"camera": "Camera",
 		"editableCursor": "Editable cursor",
 		"editableCursorTip": "On: editable cursor, with restyling and auto-zoom. Off: system cursor, recorded in the video.",
+		"countdown": "Countdown",
 		"autoZoom": "Auto-zoom after recording",
 		"hideDesktopIcons": "Hide desktop icons",
 		"hideDesktopIconsHintMac": "Leaves the desktop icons out of screen recordings. They stay on your desktop.",

@@ -73,10 +73,20 @@ impl CursorCaptureMode {
     }
 }
 
+/// Only sent on native X11. Wayland always obtains its source from the portal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum X11Source {
+    Display { x: i32, y: i32, width: u32, height: u32 },
+    Window { window_id: u32 },
+}
+
 /// Exact JSON request schema accepted on `argv[1]` by `openscreen-pipewire-helper`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NativeLinuxRecordingRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<X11Source>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output_path: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -125,6 +135,7 @@ pub struct MicCaptureConfig {
 impl Default for NativeLinuxRecordingRequest {
     fn default() -> Self {
         Self {
+            source: None,
             output_path: None,
             cursor_mode: Some(CursorCaptureMode::Metadata.as_str().to_string()),
             sample_interval_ms: Some(16),
@@ -662,6 +673,9 @@ impl PipeWireCaptureProcess {
     /// and probe real media metadata.
     pub fn stop_and_finalize(&mut self, auto_zoom: bool) -> Result<FinishedRecording> {
         self.stop()?;
+        if !self.output_path.metadata().is_ok_and(|m| m.len() > 0) {
+            bail!("{}", self.last_error().unwrap_or_else(|| "No recording was written".into()));
+        }
         let (samples, assets, width, height, fps, source_kind, stopped_dur_ms) = {
             let st = self.shared.lock().expect("finalize mutex");
             (

@@ -7,7 +7,11 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use anyhow::{ensure, Context};
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::{avatar_store, narration_clips, narration_generate, narration_media, settings_store};
 
 use openscreen_core::document::{
     AxcutDocument, InsertedSpeechMode, InsertedWebcamMode,
@@ -166,14 +170,177 @@ fn store_mcp_token(vault: &dyn SecretStore, config_dir: &Path, token: &str) {
     }
 }
 
+fn render_holds(doc: &AxcutDocument) -> anyhow::Result<()> {
+    for clip in &doc.timeline.clips {
+        if let Some(hold) = narration_clips::pending_hold(doc, &clip.id) {
+            hold.render()
+                .with_context(|| format!("Cannot render freeze frame for clip {}", clip.id))?;
+        }
+    }
+    Ok(())
+}
+
+/// Export only a new local file. The renderer stages a sibling and renames
+/// it over our own reservation on success. Never overwrite user media.
+#[cfg(feature = "compositor-bridge")]
+pub fn export_snapshot(
+    doc: &AxcutDocument,
+    options: &openscreen_mcp::tools::VideoExport,
+) -> anyhow::Result<Value> {
+    use crate::native_export::{
+        export_project_native_cancellable, new_export_control, NativeExportRequest,
+    };
+    let path = &options.output_path;
+    let format = path
+        .extension()
+        .and_then(|v| v.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    ensure!(
+        matches!(format.as_str(), "mp4" | "gif"),
+        "Choose an MP4 or GIF output"
+    );
+    let (width, height, fps) = (
+        options.width.unwrap_or(1920),
+        options.height.unwrap_or(1080),
+        options.fps.unwrap_or(30),
+    );
+    ensure!(
+        (320..=8192).contains(&width) && (240..=8192).contains(&height) && (1..=120).contains(&fps),
+        "Invalid export dimensions or frame rate"
+    );
+    ensure!(
+        format != "gif" || (5..=30).contains(&fps),
+        "GIF accepts 5 to 30 fps"
+    );
+    let quality = options.quality.as_deref().unwrap_or("balanced");
+    ensure!(matches!(quality, "balanced" | "high"), "Invalid quality");
+    openscreen_core::document::validate_document(doc)?;
+    ensure!(!doc.timeline.clips.is_empty(), "No footage to export");
+    ensure!(
+        !doc.assets
+            .iter()
+            .any(|a| Path::new(&a.original_path) == path),
+        "Do not export over a project source"
+    );
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
+    }
+    fs::File::create_new(path).context("Choose a new, writable export destination")?;
+    let result=export_project_native_cancellable(
+        NativeExportRequest{ doc, format:&format, width,height,fps,quality_tier:quality,
+            gif_loop:options.gif_loop.unwrap_or(true),mute_recording:options.mute_recording.unwrap_or(false),out_path:path },
+        Arc::new(AtomicBool::new(false)),new_export_control(),|_|{}
+    ).and_then(|rendered|{
+        ensure!(!rendered.cancelled && rendered.frames>0 && rendered.output_bytes>0,"Export contains no frames");
+        Ok(json!({
+            "projectId":doc.project.id,"outputPath":rendered.output_path,
+            "durationSec":rendered.video_duration_s,"frames":rendered.frames,"fps":fps,
+            "wallSec":rendered.wall_s,"throughputFps":rendered.frames as f64 / rendered.wall_s.max(f64::EPSILON),
+            "bytes":rendered.output_bytes,"usedCpuFallback":rendered.used_cpu_fallback
+        }))
+    });
+    if result.is_err() && fs::metadata(path).is_ok_and(|m| m.len() == 0) {
+        let _ = fs::remove_file(path);
+    }
+    result
+}
+
+/// Both stdio launchers and the optional HTTP server share the editor's
+/// planner, cache and renderer. A command-line process has no desktop vault
+/// handle, so provider keys must be supplied by the launching environment.
+pub fn headless_server(store: ProjectStore, allow_edits: bool) -> McpServer {
+    let mut server = McpServer::new(store, allow_edits);
+    #[cfg(feature = "compositor-bridge")]
+    {
+        server.ctx.exporter = Some(export_snapshot);
+    }
+    server.ctx.speech_backend = Some(narration_backend(
+        settings_store::default_app_config_dir(),
+        None,
+    ));
+    server
+}
+
+/// The same renderer, cache and permission check used by native shells and MCP.
+pub fn narration_backend(
+    config_dir: PathBuf,
+    vault: Option<Arc<dyn SecretStore + Send + Sync>>,
+) -> Arc<dyn McpSpeechBackend> {
+    Arc::new(AppMcpSpeechBackend {
+        config_dir,
+        vault,
+        open_avatar_studio_flag: None,
+        avatar_changed_flag: Arc::new(AtomicBool::new(false)),
+    })
+}
+
 struct AppMcpSpeechBackend {
     config_dir: PathBuf,
     vault: Option<Arc<dyn SecretStore + Send + Sync>>,
-    open_avatar_studio_flag: Arc<AtomicBool>,
+    open_avatar_studio_flag: Option<Arc<AtomicBool>>,
     avatar_changed_flag: Arc<AtomicBool>,
 }
 
 impl AppMcpSpeechBackend {
+    fn plan(&self, doc: &AxcutDocument) -> anyhow::Result<narration_media::Plan> {
+        let profile = avatar_store::load_avatar_profile(&self.config_dir);
+        let audio = settings_store::load_persisted_settings(&self.config_dir).tts_audio_config;
+        narration_media::plan(&narration_media::Inputs {
+            doc,
+            settings_dir: &self.config_dir,
+            avatar_profile: &profile,
+            audio,
+        })
+    }
+
+    /// Keep a private local copy. Decode a real frame before replacing the
+    /// saved video. A portrait alone cannot serve as a lip-sync reference.
+    fn import_presenter_video(&self, source: &Path) -> anyhow::Result<()> {
+        ensure!(
+            source.is_file()
+                && source
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("mp4")),
+            "videoSamplePath must be a local MP4 recording"
+        );
+        let exe = settings_store::find_ffmpeg_binary()
+            .context("FFmpeg is required to validate a video reference")?;
+        let mut command = std::process::Command::new(exe);
+        settings_store::configure_hidden_command(&mut command);
+        let frame = command
+            .args(["-hide_banner", "-nostdin", "-loglevel", "error", "-i"])
+            .arg(source)
+            .args([
+                "-map",
+                "0:v:0",
+                "-frames:v",
+                "1",
+                "-vf",
+                "scale=2:2",
+                "-pix_fmt",
+                "rgb24",
+                "-f",
+                "rawvideo",
+                "pipe:1",
+            ])
+            .output()?;
+        ensure!(
+            frame.status.success() && frame.stdout.len() == 12,
+            "Invalid videoSamplePath: no decodable video frame"
+        );
+        let dir = avatar_store::avatar_dir(&self.config_dir);
+        fs::create_dir_all(&dir)?;
+        let dest = dir.join("video_sample.mp4");
+        if source != dest {
+            openscreen_core::store::write_file_atomic(&dest, &fs::read(source)?)?;
+        }
+        let mut profile = avatar_store::load_avatar_profile(&self.config_dir);
+        profile.video_sample_path = Some(dest.to_string_lossy().into_owned());
+        profile.idle_loop_path = None;
+        avatar_store::save_avatar_profile(&self.config_dir, &profile)
+    }
+
     fn resolve_key(&self, provider_id: &str) -> Option<String> {
         if let Some(v) = self.vault.as_ref() {
             if let Ok((Some(sec), _)) =
@@ -206,6 +373,83 @@ impl AppMcpSpeechBackend {
 }
 
 impl McpSpeechBackend for AppMcpSpeechBackend {
+    fn validate_narration_take(&self, path: &Path, duration_sec: f64) -> anyhow::Result<()> {
+        ensure!(
+            path.is_absolute() && path.is_file(),
+            "voicePath must be an absolute path to a local WAV file"
+        );
+        let actual = settings_store::measure_wav_duration_sec(&fs::read(path)?)
+            .context("Invalid WAV recording")?;
+        ensure!(
+            (actual - duration_sec).abs() <= 0.001,
+            "durationSec does not match the WAV recording ({actual} s)"
+        );
+        Ok(())
+    }
+
+    fn render_narration_holds(&self, doc: &AxcutDocument) -> anyhow::Result<()> {
+        render_holds(doc)
+    }
+
+    fn review_narration(&self, doc: &AxcutDocument) -> anyhow::Result<Value> {
+        let plan = match self.plan(doc) {
+            Ok(p) => p,
+            Err(e) if e.is::<narration_media::Setup>() => {
+                let setup = e.downcast::<narration_media::Setup>()?;
+                return Ok(
+                    json!({"ready":false, "setup":setup.hint(false,!self.provider_configured("fal"))}),
+                );
+            }
+            Err(e) => return Err(e),
+        };
+        let mut review = plan.review_json();
+        review["reviewId"] = json!(plan.review_id());
+        let configured = !plan.needs_key() || self.provider_configured("fal");
+        let setup = narration_media::check_setup(&plan, configured).err();
+        review["ready"] = json!(setup.is_none() && !plan.empty());
+        if let Some(err) = setup {
+            let reason = err.downcast::<narration_media::Setup>()?;
+            review["setup"] = json!(reason.hint(false, !configured));
+        }
+        Ok(review)
+    }
+
+    fn generate_narration(
+        &self,
+        doc: &mut AxcutDocument,
+        allow_paid: bool,
+        review_id: Option<&str>,
+    ) -> anyhow::Result<Value> {
+        let plan = self.plan(doc)?;
+        ensure!(!plan.empty(), "{}", narration_media::summary(false, &plan));
+        let id = plan.review_id();
+        if review_id.is_some() {
+            ensure!(
+                review_id == Some(id.as_str()),
+                "The media plan changed. Call reviewNarration again."
+            );
+        }
+        let key = if plan.needs_key() {
+            ensure!(allow_paid && review_id.is_some(), "Provider approval required. Call reviewNarration, obtain explicit user approval, then pass the matching reviewId and allowPaid=true.");
+            self.resolve_key("fal").map(SecretString::new)
+        } else {
+            None
+        };
+        narration_media::check_setup(&plan, !plan.needs_key() || key.is_some())?;
+        self.render_narration_holds(doc)?;
+        let plan = narration_generate::run(
+            &self.config_dir,
+            plan,
+            &AtomicBool::new(false),
+            |_| {},
+            key.as_ref(),
+        )?;
+        *doc = narration_media::apply(doc.clone(), &plan)?;
+        Ok(
+            json!({"applied":true,"reviewId":id,"voicePassages":plan.voices.len(),"cameraClips":plan.cameras.len(),"skippedWithoutAudio":plan.missing_voice_count()}),
+        )
+    }
+
     fn provider_configured(&self, provider_id: &str) -> bool {
         match provider_id {
             "kokoro" | "piper" => crate::settings_store::probe_local_tts_runtime(provider_id).0,
@@ -612,20 +856,21 @@ impl McpSpeechBackend for AppMcpSpeechBackend {
                     .into(),
             );
         }
-        if !has_portrait {
+        let lip_sync_ready = narration_media::saved_video(&prof).is_some();
+        if !lip_sync_ready {
             next_steps.push(
-                "Offer two consented choices: (1) call configureAvatar({ openStudio: true }) so the user records a guided 15s take face-to-camera, or (2) ask for local portraitPath (PNG/JPG) + optional voiceSamplePath (WAV/MP3) and call configureAvatar."
-                    .into(),
+                "Use filmed project footage or supply a consented 10s reference via configureAvatar(videoSamplePath). In the desktop app the user can also record it in Voice & Lip-Sync.".into()
             );
-        } else if !has_voice {
+        }
+        if !has_voice {
             next_steps.push(
-                "Portrait is ready (preset ElevenLabs v4 Turbo voice will be used). Optionally record or import a 15s voice sample to clone the user's own voice."
+                "Use a preset voice or import a consented voiceSamplePath for voice cloning."
                     .into(),
             );
         }
         McpAvatarStatus {
-            configured: has_portrait || has_voice,
-            ready: has_portrait,
+            configured: has_portrait || has_voice || lip_sync_ready,
+            ready: lip_sync_ready,
             has_portrait,
             has_voice_sample: has_voice,
             has_video_sample: has_video,
@@ -644,9 +889,14 @@ impl McpSpeechBackend for AppMcpSpeechBackend {
     }
 
     fn configure_avatar(&self, req: &McpConfigureAvatarRequest) -> anyhow::Result<McpAvatarStatus> {
+        ensure!(!req.open_studio || self.open_avatar_studio_flag.is_some(), "This server runs headlessly. Supply a consented videoSamplePath instead of openStudio.");
         let mut changed = false;
         if req.clear {
             let _ = crate::avatar_store::clear_avatar_profile(&self.config_dir)?;
+            changed = true;
+        }
+        if let Some(video) = req.video_sample_path.as_deref() {
+            self.import_presenter_video(Path::new(video))?;
             changed = true;
         }
         if let Some(p) = req
@@ -700,7 +950,9 @@ impl McpSpeechBackend for AppMcpSpeechBackend {
             self.avatar_changed_flag.store(true, Ordering::Relaxed);
         }
         if req.open_studio {
-            self.open_avatar_studio_flag.store(true, Ordering::Relaxed);
+            if let Some(flag) = &self.open_avatar_studio_flag {
+                flag.store(true, Ordering::Relaxed);
+            }
         }
         Ok(self.avatar_status())
     }
@@ -954,22 +1206,29 @@ impl McpSpeechBackend for AppMcpSpeechBackend {
         clip_id: Option<&str>,
         source: openscreen_core::document::CameraTrackSource,
     ) -> anyhow::Result<serde_json::Value> {
-        let clip = clip_id
-            .and_then(|cid| doc.timeline.clips.iter().find(|c| c.id == cid))
-            .or_else(|| doc.timeline.clips.iter().find(|c| !c.is_synth_speech()))
-            .cloned()
-            .ok_or_else(|| anyhow::anyhow!("No target clip found in project"))?;
+        let id = match clip_id {
+            Some(id) => id.to_owned(),
+            None => doc
+                .timeline
+                .clips
+                .iter()
+                .find(|c| !c.is_synth_speech())
+                .context("No target clip found in project")?
+                .id
+                .clone(),
+        };
+        let asset_id = openscreen_core::narration_clips::isolate_clip(doc, &id)?;
         let asset_idx = doc
             .assets
             .iter()
-            .position(|a| a.id == clip.asset_id)
-            .ok_or_else(|| anyhow::anyhow!("Clip asset `{}` not found", clip.asset_id))?;
+            .position(|a| a.id == asset_id)
+            .context("Clip asset not found")?;
         let switched =
             crate::transcript_ops::switch_asset_camera_source(doc, asset_idx, source).is_some();
         let cam = doc.assets[asset_idx].camera_track.as_ref();
         Ok(serde_json::json!({
-            "clipId": clip.id,
-            "assetId": clip.asset_id,
+            "clipId": id,
+            "assetId": asset_id,
             "switched": switched,
             "activeSource": cam.map(|c| c.active_source),
             "sourcePath": cam.map(|c| c.source_path.as_str()),
@@ -1076,6 +1335,10 @@ impl McpRuntimeController {
 
         let store = ProjectStore::new(&self.projects_dir);
         let mut srv = McpServer::new(store, settings.allow_edits);
+        #[cfg(feature = "compositor-bridge")]
+        {
+            srv.ctx.exporter = Some(export_snapshot);
+        }
         let mutated_slot = Arc::clone(&self.mutated_project_id);
         srv.ctx.on_project_saved = Some(Arc::new(move |pid: &str| {
             if let Ok(mut guard) = mutated_slot.lock() {
@@ -1085,7 +1348,7 @@ impl McpRuntimeController {
         srv.ctx.speech_backend = Some(Arc::new(AppMcpSpeechBackend {
             config_dir: self.config_dir.clone(),
             vault: self.vault.clone(),
-            open_avatar_studio_flag: Arc::clone(&self.open_avatar_studio_flag),
+            open_avatar_studio_flag: Some(Arc::clone(&self.open_avatar_studio_flag)),
             avatar_changed_flag: Arc::clone(&self.avatar_changed_flag),
         }));
         let server = Arc::new(srv);
@@ -1208,7 +1471,7 @@ mod tests {
         let backend = AppMcpSpeechBackend {
             config_dir: dir.clone(),
             vault: Some(Arc::new(InMemorySecretStore::new())),
-            open_avatar_studio_flag: Arc::clone(&flag),
+            open_avatar_studio_flag: Some(Arc::clone(&flag)),
             avatar_changed_flag: Arc::clone(&changed_flag),
         };
 
@@ -1232,7 +1495,7 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        assert!(st1.ready);
+        assert!(!st1.ready, "a portrait cannot be used for lip-sync");
         assert!(st1.has_portrait);
         assert_eq!(st1.avatar_model, "kling-avatar-v2-pro");
         assert!(flag.swap(false, Ordering::Relaxed));
@@ -1439,7 +1702,7 @@ mod tests {
         let backend = AppMcpSpeechBackend {
             config_dir: dir.clone(),
             vault: Some(Arc::new(InMemorySecretStore::new())),
-            open_avatar_studio_flag: Arc::new(AtomicBool::new(false)),
+            open_avatar_studio_flag: Some(Arc::new(AtomicBool::new(false))),
             avatar_changed_flag: Arc::new(AtomicBool::new(false)),
         };
         assert!(backend.avatar_status().has_idle_loop);

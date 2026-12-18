@@ -1,5 +1,6 @@
 [package]
 name = "openscreen-cli"
+default-run = "openscreen-cli"
 version.workspace = true
 edition.workspace = true
 license = "MIT"
@@ -9,8 +10,19 @@ description = "Headless native CLI for OpenScreen projects, scenes, migrations, 
 name = "openscreen-cli"
 path = "src/main.rs"
 
+# Both entry points need the shared app backend. Putting the executable in
+# openscreen-mcp itself would cycle back through openscreen-app.
+[[bin]]
+name = "openscreen-mcp"
+path = "src/mcp.rs"
+
+[features]
+default = []
+compositor-bridge = ["openscreen-app/compositor-bridge"]
+
 [dependencies]
 anyhow.workspace = true
+openscreen-app.workspace = true
 openscreen-core.workspace = true
 openscreen-eval.workspace = true
 openscreen-mcp.workspace = true

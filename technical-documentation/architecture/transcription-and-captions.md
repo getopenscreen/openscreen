@@ -1,5 +1,10 @@
 # Transcription and captions
 
+This page describes the Electron implementation used as the 2.5.0 reference.
+See [Transcript V3](transcript-v3.md) for native editing, independent voice and camera
+restoration, clip timing and generation. The [desktop checklist](../testing/transcript-v3.md)
+covers the new behaviour in release packages.
+
 OpenScreen turns recorded audio into on-device text, and renders that text as
 captions over both the preview and the export. The recogniser runs natively on
 the desktop — no network calls, no Python — and feeds a single transcript per

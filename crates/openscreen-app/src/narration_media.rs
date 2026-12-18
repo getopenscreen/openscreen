@@ -1,0 +1,985 @@
+//! Shared cost planning, cache lookup and atomic application for the native editor and MCP.
+use crate::{avatar_store::AvatarProfile, settings_store as settings};
+use anyhow::{ensure, Context, Result};
+use openscreen_core::{
+    audio_live::{audible_narration, GENERATED_NARRATION, NARRATION as LANE},
+    document::{
+        AxcutAsset, AxcutAudioTrack, AxcutCameraTrack, AxcutClip, AxcutDocument, AxcutWord,
+        InsertedSpeechMode, InsertedWebcamMode, WordSource,
+    },
+    narration::{attach, on_clip, raw_span, requests, Request},
+    timeline::trim_applies_to_clip,
+};
+use std::{
+    collections::{BTreeMap, HashSet},
+    hash::{DefaultHasher, Hash, Hasher},
+    path::{Path, PathBuf},
+};
+
+const EPS: f64 = 0.000_001;
+
+pub struct Inputs<'a> {
+    pub doc: &'a AxcutDocument,
+    pub settings_dir: &'a Path,
+    pub avatar_profile: &'a AvatarProfile,
+    pub audio: settings::NativeTtsAudioConfig,
+}
+
+impl Inputs<'_> {
+    fn cached_voice(&self, field: &str) -> Option<String> {
+        self.doc
+            .legacy_editor
+            .as_ref()?
+            .get(field)?
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    }
+}
+
+// Only opaque local cache names are persisted in the media graph. A voice render
+// is reusable at a new clip position, even when it needs a different local fit.
+fn key(value: impl Hash) -> String {
+    let mut hash = DefaultHasher::new();
+    value.hash(&mut hash);
+    format!("{:016x}", hash.finish())
+}
+
+fn file_key(path: &Path) -> String {
+    let file = std::fs::metadata(path).ok();
+    key((
+        path,
+        file.as_ref().map(|m| m.len()),
+        file.and_then(|m| m.modified().ok()),
+    ))
+}
+
+pub(crate) fn ready(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() > 44)
+}
+
+fn ms(t: f64) -> i64 {
+    (t * 1000.).round() as i64
+}
+
+pub struct Speaker {
+    pub id: String,
+    pub key: String,
+    pub sample: Option<PathBuf>,
+    pub sample_text: String,
+    pub from_profile: bool,
+}
+
+impl Speaker {
+    fn resolve(state: &Inputs<'_>, first: Option<&AxcutAsset>) -> Self {
+        let model = &state.audio.fal_voice_model;
+        let preset = |id: String| Self {
+            key: key(&id),
+            id,
+            sample: None,
+            sample_text: String::new(),
+            from_profile: false,
+        };
+        if !settings::fal_voice_model_uses_cloning(model) {
+            return preset(String::new());
+        }
+        let selected = state.audio.tts_voice.trim();
+        if !selected.is_empty() && selected != settings::AUTO_CLONE_VOICE_ID {
+            return preset(selected.to_owned());
+        }
+        let profile = state.avatar_profile;
+        let guided = profile.has_voice_sample();
+        let project_id = match model.as_str() {
+            "minimax-2.8-hd" => state.audio.fal_minimax_voice_id.clone(),
+            "qwen3-tts-1.7b" => state.cached_voice("falQwenSpeakerEmbeddingUrl"),
+            "chatterbox-multilingual" => state.cached_voice("falChatterboxRefAudioUrl"),
+            _ => None,
+        };
+        if !guided {
+            if let Some(id) = project_id.filter(|s| !s.trim().is_empty()) {
+                return preset(id);
+            }
+        }
+        let sample = if guided {
+            profile.voice_sample_path.as_ref().map(PathBuf::from)
+        } else {
+            first.map(|a| PathBuf::from(a.effective_audio_source_path()))
+        };
+        let signature = key((model, sample.as_deref().map(file_key)));
+        let id = if guided {
+            profile.cached_voice_clone_for(model)
+        } else {
+            state
+                .doc
+                .legacy_editor
+                .as_ref()
+                .and_then(|v| v.get("narrationSpeaker"))
+                .filter(|v| v["key"].as_str() == Some(signature.as_str()))
+                .and_then(|v| v["id"].as_str())
+        };
+        Self {
+            key: signature,
+            id: id.unwrap_or_default().to_owned(),
+            sample: sample.filter(|_| id.is_none()),
+            sample_text: if guided {
+                profile.voice_transcript.clone()
+            } else {
+                String::new()
+            },
+            from_profile: guided,
+        }
+    }
+}
+
+pub struct Voice {
+    pub request: Request,
+    pub raw: PathBuf,
+    pub fitted: PathBuf,
+}
+
+#[derive(Clone)]
+pub struct Sound {
+    pub path: PathBuf,
+    pub offset: f64,
+}
+
+pub struct Shot {
+    pub at: f64,
+    pub duration: f64,
+    pub reference_sec: f64,
+    pub sound: Sound,
+    pub file: PathBuf,
+}
+
+pub struct Camera {
+    pub clip_id: String,
+    pub reference: PathBuf,
+    pub recorded: bool,
+    pub full_presenter: bool,
+    pub timeline_reference: Option<(usize, f64)>,
+    pub idle: Option<PathBuf>,
+    pub width: u32,
+    pub height: u32,
+    pub offset_ms: i64,
+    pub duration: f64,
+    pub frames: Vec<Shot>,
+    pub output: PathBuf,
+}
+
+#[derive(Default)]
+struct Counts {
+    unpaid_voice: HashSet<PathBuf>,
+    unpaid_camera: HashSet<PathBuf>,
+    cached: usize,
+    camera_seconds: f64,
+    kept_voice: usize,
+    missing_voice: usize,
+}
+
+pub struct Plan {
+    pub dir: PathBuf,
+    pub speaker: Speaker,
+    pub voice_model: String,
+    pub video_model: &'static str,
+    pub resolution: &'static str,
+    pub sync_mode: String,
+    pub language: String,
+    pub voices: Vec<Voice>,
+    pub cameras: Vec<Camera>,
+    counts: Counts,
+}
+
+pub fn asset<'a>(doc: &'a AxcutDocument, id: &str) -> Option<&'a AxcutAsset> {
+    doc.assets.iter().find(|a| a.id == id)
+}
+
+pub fn host<'a>(doc: &'a AxcutDocument, clip: &AxcutClip) -> Option<&'a AxcutAsset> {
+    let id = clip
+        .inserted_speech
+        .as_ref()
+        .map_or(&clip.asset_id, |meta| &meta.parent_source_asset_id);
+    asset(doc, id)
+}
+
+pub fn active_take(doc: &AxcutDocument, r: &Request) -> Option<Sound> {
+    let (start, end) = raw_span(doc, &r.clip_id, r.start, r.end)?;
+    let (t, window) = audible_narration(doc, Some((start + end) / 2.)).find(|(t, window)| {
+        on_clip(t, &r.clip_id)
+            && window.raw.start_sec <= start + EPS
+            && window.raw.end_sec >= end - EPS
+    })?;
+    Some(Sound {
+        path: PathBuf::from(&asset(doc, &t.asset_id)?.original_path),
+        offset: window.wav_offset_sec + (start - window.raw.start_sec).max(0.),
+    })
+}
+
+fn voice_for(r: &Request, plan: &Plan) -> Voice {
+    let raw = key((
+        &plan.voice_model,
+        &plan.speaker.key,
+        &plan.language,
+        r.text.trim(),
+    ));
+    let fitted = key((&raw, ms(r.end - r.start)));
+    Voice {
+        request: r.clone(),
+        raw: plan.dir.join(format!("tts-{raw}.wav")),
+        fitted: plan.dir.join(format!("voice-{fitted}.wav")),
+    }
+}
+
+// Only borrow a contiguous filmed section that survived all timeline cuts.
+// The confirmation names its clip; synthetic footage and orphaned assets are excluded.
+fn other_reference(doc: &AxcutDocument, length: f64) -> Option<(usize, PathBuf, f64)> {
+    for (i, clip) in doc.timeline.clips.iter().enumerate() {
+        if clip.is_synth_speech() {
+            continue;
+        }
+        let Some(camera) = recorded_camera(doc, clip) else {
+            continue;
+        };
+        let offset = camera.offset_ms as f64 / 1000.;
+        let spans = openscreen_core::timeline::resolve_playback_segments(
+            std::slice::from_ref(clip),
+            &doc.timeline.trim_ranges,
+        );
+        for span in spans {
+            let start = span.source_start_sec.max(offset);
+            if span.resolved_source_end_sec() - start + EPS >= length {
+                return Some((
+                    i + 1,
+                    PathBuf::from(camera.recorded_path()?),
+                    start - offset,
+                ));
+            }
+        }
+    }
+    None
+}
+
+fn recorded_camera<'a>(doc: &'a AxcutDocument, clip: &AxcutClip) -> Option<&'a AxcutCameraTrack> {
+    host(doc, clip)?
+        .camera_track
+        .as_ref()
+        .filter(|c| c.recorded_path().is_some_and(|p| ready(Path::new(p))))
+}
+
+pub fn saved_video(p: &AvatarProfile) -> Option<&str> {
+    [p.video_sample_path.as_deref(), p.idle_loop_path.as_deref()]
+        .into_iter()
+        .flatten()
+        .find(|p| ready(Path::new(p)))
+}
+
+impl Camera {
+    fn new(state: &Inputs<'_>, clip: &AxcutClip, start: f64, length: f64) -> Result<Self> {
+        let profile = state.avatar_profile;
+        let camera = recorded_camera(state.doc, clip).filter(|c| {
+            let t = clip
+                .inserted_speech
+                .as_ref()
+                .map_or(start, |m| m.split_source_sec);
+            c.offset_ms as f64 / 1000. <= t + EPS
+        });
+        let recorded = camera.is_some() && !clip.is_synth_speech();
+        let idle = profile
+            .idle_loop_path
+            .as_deref()
+            .filter(|s| ready(Path::new(s)));
+        let direct = camera
+            .and_then(AxcutCameraTrack::recorded_path)
+            .or_else(|| saved_video(state.avatar_profile));
+        let (reference, timeline_reference) = if let Some(path) = direct {
+            (PathBuf::from(path), None)
+        } else if let Some((number, path, from)) = other_reference(state.doc, length) {
+            (path, Some((number, from)))
+        } else {
+            return Err(Setup::Video.into());
+        };
+        let offset_ms = if recorded {
+            camera.map_or(0, |c| c.offset_ms)
+        } else {
+            0
+        };
+        let duration = clip.resolved_source_end_sec() - offset_ms as f64 / 1000.;
+        ensure!(duration > EPS, "Caméra hors du clip.");
+        Ok(Self {
+            clip_id: clip.id.clone(),
+            reference,
+            timeline_reference,
+            recorded,
+            full_presenter: false,
+            idle: if recorded {
+                None
+            } else {
+                idle.map(PathBuf::from)
+            },
+            width: camera.and_then(|t| t.width).unwrap_or(1280),
+            height: camera.and_then(|t| t.height).unwrap_or(720),
+            duration,
+            offset_ms,
+            frames: Vec::new(),
+            output: PathBuf::new(),
+        })
+    }
+}
+
+/// Compare the occurrence and its narration inputs, never its position in
+/// the edit. Moving a clip changes the timeline clock of its audio tracks,
+/// but not the source clock the worker used.
+pub fn same_target(before: &AxcutDocument, current: &AxcutDocument, id: &str) -> bool {
+    let find = |doc: &AxcutDocument| doc.timeline.clips.iter().position(|c| c.id == id);
+    let (Some(a), Some(b)) = (find(before), find(current)) else {
+        return false;
+    };
+    let (old, new) = (&before.timeline.clips[a], &current.timeline.clips[b]);
+    if before.project.id != current.project.id
+        || old.asset_id != new.asset_id
+        || old.source_start_sec != new.source_start_sec
+        || old.resolved_source_end_sec() != new.resolved_source_end_sec()
+        || old.inserted_speech != new.inserted_speech
+    {
+        return false;
+    }
+    let (Some(src), Some(dst)) = (asset(before, &old.asset_id), asset(current, &new.asset_id))
+    else {
+        return false;
+    };
+    fn words<'a>(doc: &'a AxcutDocument, asset_id: &str) -> Option<&'a [AxcutWord]> {
+        doc.transcripts
+            .iter()
+            .chain(&doc.transcript)
+            .find(|t| t.asset_id == asset_id)
+            .map(|t| t.words.as_slice())
+    }
+    let takes = |t: &AxcutAudioTrack| on_clip(t, id);
+    fn local_take(
+        t: &AxcutAudioTrack,
+    ) -> (&str, Option<&str>, Option<i64>, Option<i64>, u64, bool) {
+        // Reanchoring derives seconds from programme milliseconds. Use
+        // the same precision as the render cache to ignore round-off.
+        (
+            &t.asset_id,
+            t.track_id.as_deref(),
+            t.source_start_sec.map(ms),
+            t.source_end_sec.map(ms),
+            t.offset_ms,
+            t.muted,
+        )
+    }
+    src.original_path == dst.original_path
+        && src.camera_track == dst.camera_track
+        && words(before, &old.asset_id) == words(current, &new.asset_id)
+        && before
+            .audio_tracks
+            .iter()
+            .filter(|t| takes(t))
+            .map(local_take)
+            .eq(current
+                .audio_tracks
+                .iter()
+                .filter(|t| takes(t))
+                .map(local_take))
+}
+
+impl Plan {
+    /// Discard stale targets after a background render. Return whether any
+    /// media was skipped. The files remain reusable by future reviews.
+    pub fn retain_current(&mut self, before: &AxcutDocument, current: &AxcutDocument) -> bool {
+        let targets: HashSet<_> = self
+            .voices
+            .iter()
+            .map(|v| v.request.clip_id.as_str())
+            .chain(self.cameras.iter().map(|c| c.clip_id.as_str()))
+            .collect();
+        let stale: HashSet<_> = targets
+            .into_iter()
+            .filter(|id| !same_target(before, current, id))
+            .map(str::to_owned)
+            .collect();
+        self.voices.retain(|v| !stale.contains(&v.request.clip_id));
+        self.cameras.retain(|c| !stale.contains(&c.clip_id));
+        !stale.is_empty()
+    }
+
+    pub fn pending_voice_count(&self) -> usize {
+        self.counts.unpaid_voice.len()
+    }
+
+    pub fn missing_voice_count(&self) -> usize {
+        self.counts.missing_voice
+    }
+
+    /// The public review contains no provider credentials, local file paths or clone identifiers.
+    pub fn review_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "summary": summary(false, self),
+            "empty": self.empty(),
+            "paid": self.needs_key(),
+            "cloneRequired": self.needs_clone(),
+            "voiceRequests": self.pending_voice_count(),
+            "cameraRequests": self.pending_camera_count(),
+            "cameraSeconds": self.counts.camera_seconds,
+            "cached": self.counts.cached,
+            "skippedWithoutAudio": self.missing_voice_count(),
+            "voice": self.voices.iter().map(|v| serde_json::json!({
+                "clipId": v.request.clip_id, "sourceStartSec": v.request.start, "sourceEndSec": v.request.end,
+                "cached": !self.allows_voice(&v.raw)
+            })).collect::<Vec<_>>(),
+            "camera": self.cameras.iter().map(|c| serde_json::json!({
+                "clipId": c.clip_id, "referenceClipNumber": c.timeline_reference.map(|v| v.0),
+                "passages": c.frames.iter().map(|s| serde_json::json!({
+                    "sourceStartSec": c.offset_ms as f64 / 1000. + s.at, "durationSec": s.duration,
+                    "cached": !self.allows_camera(&s.file)
+                })).collect::<Vec<_>>()
+            })).collect::<Vec<_>>()
+        })
+    }
+
+    /// Bind consent to both the reviewed billable work and the underlying
+    /// immutable cache keys. A text, source, settings or cache change requires
+    /// a fresh review even if the request counts happen to stay the same.
+    pub fn review_id(&self) -> String {
+        let voices = self
+            .voices
+            .iter()
+            .map(|v| (&v.fitted, self.allows_voice(&v.raw)))
+            .collect::<Vec<_>>();
+        let videos = self
+            .cameras
+            .iter()
+            .flat_map(|c| {
+                c.frames
+                    .iter()
+                    .map(|s| (&s.file, self.allows_camera(&s.file)))
+            })
+            .collect::<Vec<_>>();
+        key((voices, videos, self.review_json().to_string()))
+    }
+
+    pub fn pending_camera_count(&self) -> usize {
+        self.counts.unpaid_camera.len()
+    }
+
+    // A missing file after confirmation must never turn a free cache hit into
+    // an unannounced API call.
+    pub fn allows_voice(&self, path: &Path) -> bool {
+        self.counts.unpaid_voice.contains(path)
+    }
+
+    pub fn allows_camera(&self, path: &Path) -> bool {
+        self.counts.unpaid_camera.contains(path)
+    }
+
+    pub fn needs_key(&self) -> bool {
+        !self.counts.unpaid_voice.is_empty() || !self.counts.unpaid_camera.is_empty()
+    }
+
+    pub fn needs_clone(&self) -> bool {
+        !self.counts.unpaid_voice.is_empty() && self.speaker.sample.is_some()
+    }
+
+    pub fn empty(&self) -> bool {
+        self.voices.is_empty() && self.cameras.is_empty()
+    }
+
+    fn schedule_clip(
+        &mut self,
+        state: &Inputs<'_>,
+        clip: &AxcutClip,
+        spans: &mut [Request],
+    ) -> Result<()> {
+        let doc = state.doc;
+        let media = asset(doc, &clip.asset_id).context("Source du clip manquante.")?;
+        let mut camera = None;
+        let mut prev = clip.source_start_sec;
+        spans.sort_by(|a, b| a.start.total_cmp(&b.start));
+        let full_presenter = spans.iter().all(|r| r.camera && (r.has_voice || r.voice));
+        let longest_segment = spans
+            .iter()
+            .filter(|r| r.camera)
+            .map(|r| settings::lipsync_segment_duration(r.end - r.start))
+            .fold(0., f64::max);
+        for r in spans {
+            if !r.voice && !r.camera {
+                continue;
+            }
+            let (a, b) = raw_span(doc, &clip.id, r.start, r.end)
+                .context("Plage de génération hors du clip.")?;
+            ensure!(
+                r.start >= prev - EPS,
+                "Deux passages de narration se chevauchent."
+            );
+            prev = r.end;
+            let mut hidden = false;
+            for cut in doc
+                .timeline
+                .trim_ranges
+                .iter()
+                .filter(|t| trim_applies_to_clip(t, clip))
+            {
+                if cut.start_sec <= r.start + EPS && cut.end_sec >= r.end - EPS {
+                    hidden = true;
+                    break;
+                }
+                ensure!(
+                    cut.end_sec <= r.start + EPS || cut.start_sec >= r.end - EPS,
+                    "Une coupe traverse la phrase à générer."
+                );
+            }
+            if hidden || r.text.trim().is_empty() {
+                continue;
+            }
+            let mut take = active_take(doc, r);
+            if !r.voice {
+                self.counts.kept_voice += 1;
+            }
+            if r.voice {
+                let part = voice_for(r, self);
+                let fitted = ready(&part.fitted);
+                if fitted || ready(&part.raw) || !self.counts.unpaid_voice.insert(part.raw.clone())
+                {
+                    self.counts.cached += 1;
+                }
+                take = Some(Sound {
+                    path: part.fitted.clone(),
+                    offset: 0.,
+                });
+                self.voices.push(part);
+            }
+            if !r.camera {
+                continue;
+            }
+            let duration = r.end - r.start;
+            let sound = if let Some(take) = take {
+                take
+            } else {
+                let muted = doc
+                    .timeline
+                    .mute_ranges
+                    .iter()
+                    .any(|m| m.start_sec < b - EPS && m.end_sec > a + EPS);
+                let blank = clip
+                    .inserted_speech
+                    .as_ref()
+                    .is_some_and(|m| m.mode == InsertedSpeechMode::SubtitleOnly);
+                if !r.has_voice || muted || blank {
+                    self.counts.missing_voice += 1;
+                    continue;
+                }
+                Sound {
+                    path: media.effective_audio_source_path().into(),
+                    offset: r.start,
+                }
+            };
+            if camera.is_none() {
+                camera = Some(Camera::new(state, clip, r.start, longest_segment)?);
+            }
+            let cam = camera.as_mut().unwrap();
+            let at = r.start - cam.offset_ms as f64 / 1000.;
+            ensure!(at >= -EPS, "Le passage commence avant la caméra.");
+            let reference_sec = if cam.recorded {
+                at
+            } else if let Some((_, start)) = cam.timeline_reference {
+                start + settings::lipsync_segment_duration(duration)
+            } else if let Some(meta) = &clip.inserted_speech {
+                let parent = recorded_camera(doc, clip)
+                    .filter(|c| c.offset_ms as f64 / 1000. <= meta.split_source_sec + EPS);
+                parent
+                    .filter(|c| c.recorded_path().is_some())
+                    .map_or(0., |c| {
+                        (meta.split_source_sec - c.offset_ms as f64 / 1000. - 0.1).max(0.)
+                    })
+            } else {
+                0.
+            };
+            // Synthesised WAVs use immutable, dependency-derived names. Imported
+            // sources additionally include their revision so a replaced file is new.
+            let audio_key = if sound.path.starts_with(&self.dir) {
+                key(&sound.path)
+            } else {
+                file_key(&sound.path)
+            };
+            let id = key((
+                file_key(&cam.reference),
+                ms(reference_sec),
+                cam.width,
+                cam.height,
+                audio_key,
+                ms(sound.offset),
+                ms(duration),
+                self.video_model,
+                self.resolution,
+                &self.sync_mode,
+            ));
+            let file = self.dir.join(format!("sync-{id}.mp4"));
+            cam.frames.push(Shot {
+                at,
+                duration,
+                reference_sec,
+                sound,
+                file,
+            });
+        }
+        if let Some(mut cam) = camera {
+            cam.full_presenter = full_presenter && !cam.recorded;
+            let frames = cam
+                .frames
+                .iter()
+                .map(|s| (ms(s.at), &s.file))
+                .collect::<Vec<_>>();
+            let assembly = key((
+                frames,
+                ms(cam.duration),
+                cam.idle.as_deref().map(file_key),
+                cam.recorded,
+            ));
+            cam.output = self.dir.join(format!("camera-{assembly}.mp4"));
+            let assembled = ready(&cam.output);
+            for shot in &cam.frames {
+                if assembled
+                    || ready(&shot.file)
+                    || !self.counts.unpaid_camera.insert(shot.file.clone())
+                {
+                    self.counts.cached += 1;
+                } else {
+                    self.counts.camera_seconds += shot.duration;
+                }
+            }
+            // A cached result can also be explicitly requested on a restored
+            // passage. Applying it settles the intent without a new API call.
+            self.cameras.push(cam);
+        }
+        Ok(())
+    }
+}
+
+pub fn make_plan(state: &Inputs<'_>, requests: Vec<Request>) -> Result<Plan> {
+    let doc = state.doc;
+    let mut by_clip = BTreeMap::<String, Vec<Request>>::new();
+    for r in requests {
+        by_clip.entry(r.clip_id.clone()).or_default().push(r);
+    }
+    let first = doc
+        .timeline
+        .clips
+        .iter()
+        .find(|c| {
+            by_clip
+                .get(&c.id)
+                .is_some_and(|rs| rs.iter().any(|r| r.voice))
+        })
+        .and_then(|c| host(doc, c));
+    let mut result = Plan {
+        dir: state.settings_dir.join("tts_cache").join(LANE),
+        speaker: Speaker::resolve(state, first),
+        voice_model: state.audio.fal_voice_model.clone(),
+        video_model: settings::fal_normalize_lipsync_video_model(&state.audio.fal_video_model),
+        resolution: settings::fal_normalize_video_resolution(&state.audio.fal_video_resolution),
+        sync_mode: state.audio.fal_lipsync_mode.clone(),
+        language: state.audio.stt_language.clone(),
+        counts: Counts::default(),
+        voices: Vec::new(),
+        cameras: Vec::new(),
+    };
+    for clip in &doc.timeline.clips {
+        if let Some(mut spans) = by_clip.remove(&clip.id) {
+            result.schedule_clip(state, clip, &mut spans)?;
+        }
+    }
+    ensure!(
+        by_clip.is_empty(),
+        "La timeline a changé. Vérifie la sélection."
+    );
+    if result.needs_key() {
+        let provider = &state.audio.tts_provider;
+        ensure!(
+            settings::is_tts_provider_enabled("fal") && provider == "fal",
+            "Choisis fal.ai dans les réglages de voix."
+        );
+    }
+    Ok(result)
+}
+
+/// Configuration issues open the relevant controls. Editing errors (for example
+/// missing speech on a muted range) remain in the transcript.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Setup {
+    Key,
+    Video,
+    Voice,
+}
+
+impl Setup {
+    pub fn hint(self, fr: bool, missing_key: bool) -> &'static str {
+        match (self, fr, missing_key) {
+            (Self::Video, true, true) => {
+                "Ajoutez une clé fal.ai et enregistrez 10 s de vidéo pour le lip-sync."
+            }
+            (Self::Video, false, true) => {
+                "Add your fal.ai key and record a 10s reference for lip-sync."
+            }
+            (Self::Video, true, false) => {
+                "Caméra insuffisante dans le montage. Enregistrez 10 s de vidéo pour le lip-sync."
+            }
+            (Self::Video, false, false) => {
+                "Not enough camera footage. Record a 10s reference for lip-sync."
+            }
+            (Self::Voice, true, _) => {
+                "Ajoutez une voix ou choisissez un modèle avec voix prédéfinie."
+            }
+            (Self::Voice, false, _) => "Add a voice sample or select a model with a preset voice.",
+            (Self::Key, true, _) => {
+                "Ajoutez votre clé API fal.ai pour générer les médias manquants."
+            }
+            (Self::Key, false, _) => "Add your fal.ai API key to generate the missing media.",
+        }
+    }
+}
+
+impl std::fmt::Display for Setup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Key => "Clé fal.ai requise dans Voix et lip-sync.",
+            Self::Video => "Vidéo de référence requise dans Voix et lip-sync.",
+            Self::Voice => "Échantillon vocal requis dans Voix et lip-sync.",
+        })
+    }
+}
+impl std::error::Error for Setup {}
+
+pub fn check_setup(p: &Plan, key_configured: bool) -> Result<()> {
+    if p.needs_key() && !key_configured {
+        return Err(Setup::Key.into());
+    }
+    if p.needs_clone() && p.speaker.sample.as_deref().is_none_or(|s| !ready(s)) {
+        return Err(Setup::Voice.into());
+    }
+    Ok(())
+}
+
+pub fn plan(state: &Inputs<'_>) -> Result<Plan> {
+    make_plan(state, requests(state.doc))
+}
+
+pub fn summary(fr: bool, plan: &Plan) -> String {
+    if plan.empty() {
+        if plan.counts.missing_voice > 0 {
+            return if fr {
+                "Aucune voix disponible. Enregistre une prise ou prépare la voix."
+            } else {
+                "Record a take or prepare speech before lip-sync."
+            }
+            .into();
+        }
+        return if fr {
+            "Aucun média en attente. Choisis Voix ou Caméra dans le texte."
+        } else {
+            "No pending media. Choose Voice or Camera in the text."
+        }
+        .into();
+    }
+    let voice = plan.counts.unpaid_voice.len();
+    let camera = plan.counts.unpaid_camera.len();
+    let cached = plan.counts.cached;
+    let duration = plan.counts.camera_seconds;
+    let mut parts = Vec::new();
+    if plan.needs_key() {
+        parts.push(if fr { "fal.ai payant" } else { "Paid fal.ai" }.to_owned());
+    }
+    if voice > 0 {
+        parts.push(if fr {
+            format!("Voix × {voice}")
+        } else {
+            format!("Voice × {voice}")
+        });
+    }
+    if camera > 0 {
+        let seconds = format!("{duration:.1}");
+        parts.push(if fr {
+            format!("Caméra × {camera} ({} s)", seconds.replace('.', ","))
+        } else {
+            format!("Camera × {camera} ({seconds} s)")
+        });
+    }
+    if cached > 0 {
+        parts.push(if fr {
+            format!("{cached} en cache")
+        } else {
+            format!("{cached} cached")
+        });
+    }
+    let mut msg = parts.join(" · ");
+    let mut borrowed = std::collections::BTreeSet::new();
+    for cam in &plan.cameras {
+        if let Some((n, _)) = cam.timeline_reference {
+            borrowed.insert(n);
+        }
+    }
+    for n in borrowed {
+        msg.push_str(&if fr {
+            format!(" · Caméra du clip {n} utilisée comme référence")
+        } else {
+            format!(" · Using clip {n} as the camera reference")
+        });
+    }
+    let waiting = plan.counts.missing_voice;
+    if waiting > 0 {
+        msg.push_str(&if fr {
+            format!(" · En attente de voix × {waiting}")
+        } else {
+            format!(" · Skipped without audio: {waiting}")
+        });
+    }
+    let kept = plan.counts.kept_voice;
+    if kept > 0 {
+        msg.push_str(&if fr {
+            " · Voix conservée".to_owned()
+        } else {
+            " · Original voice kept".to_owned()
+        });
+    }
+    if plan.needs_clone() {
+        msg.push_str(match (fr, plan.speaker.from_profile) {
+            (true, true) => " · 1 clonage (profil)",
+            (true, false) => " · 1 clonage (clip)",
+            (false, true) => " · 1 clone (profile)",
+            (false, false) => " · 1 clone (clip)",
+        });
+    }
+    msg
+}
+
+// Once a take exists, a later caption correction, split or trim must not
+// implicitly request a new synthesis. Retaking the voice is opt-in again.
+fn finish_retake(doc: &mut AxcutDocument, request: &Request) -> Result<()> {
+    let id = openscreen_core::narration_clips::isolate_clip(doc, &request.clip_id)?;
+    if let Some(tr) = doc.transcripts.iter_mut().find(|t| t.asset_id == id) {
+        for word in &mut tr.words {
+            if matches!(word.source, Some(WordSource::Synth | WordSource::Retake))
+                && word.start_sec >= request.start - EPS
+                && word.end_sec <= request.end + EPS
+            {
+                word.source = Some(WordSource::User);
+            }
+        }
+        if doc.transcript.as_ref().is_some_and(|t| t.asset_id == id) {
+            doc.transcript = Some(tr.clone());
+        }
+    }
+    Ok(())
+}
+
+/// Build one transaction on a private copy. Nothing reaches the document if
+/// the camera job fails after the voice WAV has already been cached.
+pub fn apply(mut doc: AxcutDocument, plan: &Plan) -> Result<AxcutDocument> {
+    for v in &plan.voices {
+        let r = &v.request;
+        ensure!(ready(&v.fitted), "Voix générée introuvable.");
+        attach(
+            &mut doc,
+            &r.clip_id,
+            r.start..r.end,
+            &v.fitted,
+            0,
+            GENERATED_NARRATION,
+        )?;
+        finish_retake(&mut doc, r)?;
+    }
+    for c in &plan.cameras {
+        ensure!(ready(&c.output), "Caméra générée introuvable.");
+        let id = openscreen_core::narration_clips::isolate_clip(&mut doc, &c.clip_id)?;
+        let asset = doc
+            .assets
+            .iter_mut()
+            .find(|a| a.id == id)
+            .context("Clip absent.")?;
+        let path = c.output.to_string_lossy().into_owned();
+        let cam = asset
+            .camera_track
+            .get_or_insert_with(AxcutCameraTrack::default);
+        let clip = doc
+            .timeline
+            .clips
+            .iter()
+            .find(|v| v.id == c.clip_id)
+            .context("Clip absent.")?;
+        let bounds = clip.source_start_sec..clip.resolved_source_end_sec();
+        // Insertions reference a parent camera for animation only. Before
+        // animation the hold itself had no webcam to restore.
+        if clip.is_synth_speech() && cam.active_source.is_recorded() {
+            *cam = AxcutCameraTrack::default();
+        }
+        let offset = c.offset_ms as f64 / 1000.;
+        let replacements = c
+            .frames
+            .iter()
+            .enumerate()
+            .map(|(i, f)| {
+                let at = offset + f.at;
+                let mut span = at..at + f.duration;
+                // Where a presenter supplies the full clip, restore its adjacent
+                // idle footage with the corresponding speech, never as an orphan.
+                if c.full_presenter {
+                    span.start = if i == 0 {
+                        bounds.start
+                    } else {
+                        let prev = &c.frames[i - 1];
+                        (offset + prev.at + prev.duration + at) * 0.5
+                    };
+                    span.end = c.frames.get(i + 1).map_or(bounds.end, |next| {
+                        (at + f.duration + offset + next.at) * 0.5
+                    });
+                }
+                openscreen_core::camera::CameraPassage {
+                    span,
+                    path: path.clone(),
+                    offset_ms: c.offset_ms,
+                }
+            })
+            .collect();
+        cam.apply_camera_passages(bounds, replacements, c.width, c.height);
+        if let Some(tr) = doc.transcripts.iter_mut().find(|t| t.asset_id == id) {
+            for w in &mut tr.words {
+                let t = (w.start_sec + w.end_sec) * 0.5 - offset;
+                if w.camera_requested == Some(true)
+                    && c.frames
+                        .iter()
+                        .any(|f| t >= f.at - EPS && t < f.at + f.duration)
+                {
+                    w.camera_requested = None;
+                }
+            }
+            if doc.transcript.as_ref().is_some_and(|t| t.asset_id == id) {
+                doc.transcript = Some(tr.clone());
+            }
+        }
+        if let Some(meta) = doc
+            .timeline
+            .clips
+            .iter_mut()
+            .find(|v| v.id == c.clip_id)
+            .and_then(|v| v.inserted_speech.as_mut())
+        {
+            meta.webcam_mode = InsertedWebcamMode::AnimatePip;
+            meta.animated_webcam_path = Some(path);
+        }
+    }
+    if plan.needs_clone() && !plan.speaker.from_profile && !plan.speaker.id.is_empty() {
+        let editor = doc
+            .legacy_editor
+            .get_or_insert_with(|| serde_json::json!({}));
+        if let Some(editor) = editor.as_object_mut() {
+            editor.insert(
+                "narrationSpeaker".into(),
+                serde_json::json!({
+                    "key": plan.speaker.key, "id": plan.speaker.id,
+                }),
+            );
+        }
+    }
+    openscreen_core::document::validate_document(&doc)?;
+    Ok(doc)
+}

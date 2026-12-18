@@ -118,6 +118,7 @@
 		"camera": "Kamera",
 		"editableCursor": "Upravitelný kurzor",
 		"editableCursorTip": "Zapnuto: upravitelný kurzor, se změnou stylu a automatickým přiblížením. Vypnuto: systémový kurzor, zaznamenaný ve videu.",
+		"countdown": "Odpočet",
 		"autoZoom": "Automatické přiblížení po nahrávání",
 		"hideDesktopIcons": "Skrýt ikony na ploše",
 		"hideDesktopIconsHintMac": "Vynechá ikony na ploše ze záznamů obrazovky. Na ploše vám zůstanou.",

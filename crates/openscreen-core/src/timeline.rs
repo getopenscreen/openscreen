@@ -10,11 +10,14 @@
 //! - `src/lib/ai-edition/document/timeline.ts` (`resolvePlaybackSegments`, `resequenceClips`)
 //! - `technical-documentation/architecture/timeline-model.md`
 
+pub mod pills;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::{Map, Value};
 
-use crate::document::{AxcutClip, AxcutTrimRange};
+use crate::document::{AudioTrackKind, AxcutClip, AxcutDocument, AxcutTranscript, AxcutTrimRange};
+use crate::store::next_unique_id;
 
 /// ~1 frame @ 30fps margin before segment/clip EOF so decoders never seek past EOF.
 pub const NATIVE_EOF_MARGIN_SEC: f64 = 0.033;
@@ -239,6 +242,226 @@ pub fn trim_applies_to_clip(trim: &AxcutTrimRange, clip: &AxcutClip) -> bool {
         return trim_clip_id == &clip.id;
     }
     trim.asset_id == clip.asset_id
+}
+
+/// Older projects can carry one source-wide cut. As soon as an occurrence is
+/// edited, give each intersection its own ruler pill and independently restorable ID.
+pub fn scope_asset_trims(doc: &mut AxcutDocument, asset_id: &str) {
+    let mut additional = Vec::new();
+    for trim in &mut doc.timeline.trim_ranges {
+        if trim.clip_id.is_some() || trim.asset_id != asset_id {
+            continue;
+        }
+        let original = trim.clone();
+        for clip in doc.timeline.clips.iter().filter(|c| c.asset_id == asset_id) {
+            let a = original.start_sec.max(clip.source_start_sec);
+            let b = original.end_sec.min(clip.resolved_source_end_sec());
+            if a >= b {
+                continue;
+            }
+            if trim.clip_id.is_none() {
+                trim.clip_id = Some(clip.id.clone());
+                trim.start_sec = a;
+                trim.end_sec = b;
+            } else {
+                additional.push(AxcutTrimRange {
+                    id: next_unique_id("trim"),
+                    clip_id: Some(clip.id.clone()),
+                    start_sec: a,
+                    end_sec: b,
+                    ..original.clone()
+                });
+            }
+        }
+    }
+    doc.timeline.trim_ranges.extend(additional);
+}
+
+/// Keep both halves in the transcript. Each occurrence only references the
+/// words in its half-open source window, including after a nested hold.
+pub fn sync_clip_words(clip: &mut AxcutClip, tr: &AxcutTranscript) {
+    let start = clip.source_start_sec;
+    let end = clip.resolved_source_end_sec();
+    let words = tr.words.iter().filter(|w| {
+        let mid = 0.5 * (w.start_sec + w.end_sec);
+        start <= mid && mid < end
+    });
+    clip.word_refs = words.clone().map(|w| w.id.clone()).collect();
+    if let Some(meta) = &mut clip.inserted_speech {
+        meta.text = words.map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
+    }
+}
+
+/// Re-project narration when the same occurrences move or change source bounds.
+/// A raw mute can cross a clip boundary, so intersect with the old window for
+/// each occurrence before moving it. An unrelated copy may share the same video.
+pub fn reanchor_narration(doc: &mut AxcutDocument, previous: &[AxcutClip]) {
+    let old: HashMap<_, _> = previous.iter().map(|c| (c.id.as_str(), c)).collect();
+    let mut mutes = Vec::new();
+    for clip in &mut doc.timeline.clips {
+        let Some(before) = old.get(clip.id.as_str()) else {
+            continue;
+        };
+        let old_zero = before.timeline_start_sec - before.source_start_sec;
+        let new_zero = clip.timeline_start_sec - clip.source_start_sec;
+        let start = before.source_start_sec.max(clip.source_start_sec);
+        let end = before.resolved_source_end_sec().min(clip.resolved_source_end_sec());
+        if clip.source_start_sec != before.source_start_sec
+            || clip.resolved_source_end_sec() != before.resolved_source_end_sec()
+        {
+            if let Some(tr) = doc.transcripts.iter().find(|t| t.asset_id == clip.asset_id) {
+                sync_clip_words(clip, tr);
+            }
+        }
+        for mute in doc.timeline.mute_ranges.iter().filter(|r| r.reason == "narration") {
+            let a = (mute.start_sec - old_zero).max(start);
+            let b = (mute.end_sec - old_zero).min(end);
+            if b > a + 1e-7 {
+                let mut moved = mute.clone();
+                moved.start_sec = new_zero + a;
+                moved.end_sec = new_zero + b;
+                mutes.push(moved);
+            }
+        }
+        doc.audio_tracks.retain_mut(|take| {
+            if take.kind != AudioTrackKind::Voiceover || take.clip_id.as_ref() != Some(&clip.id) {
+                return true;
+            }
+            let at = take.start_ms / 1000. - old_zero;
+            let a = at.max(start);
+            let b = (take.end_ms / 1000. - old_zero).min(end);
+            if b <= a + 1e-7 {
+                return false;
+            }
+            take.start_ms = (new_zero + a) * 1000.;
+            take.end_ms = (new_zero + b) * 1000.;
+            if crate::audio_live::is_narration(take) {
+                take.source_start_sec = Some(a);
+                take.source_end_sec = Some(b);
+            }
+            take.offset_ms = take.offset_ms.saturating_add(((a - at) * 1000.).round() as u64);
+            true
+        });
+    }
+    doc.timeline.mute_ranges.retain(|r| r.reason != "narration");
+    doc.timeline.mute_ranges.extend(mutes);
+}
+
+/// Shared by the timeline split command and by transcript insertions. Region
+/// times remain on the pre-insertion ruler until the caller applies the ripple.
+pub fn split_clip_links(
+    doc: &mut AxcutDocument,
+    left_id: &str,
+    right_id: &str,
+    split_src: f64,
+    split_raw: f64,
+) {
+    let split_ms = split_raw * 1000.;
+    // An insertion can split a silent interval. Keep recovery local to each
+    // side, just like live words and their takes.
+    let mut right_words = Vec::new();
+    doc.timeline.erased_narration.retain_mut(|e| {
+        if e.clip_id != left_id || e.word.end_sec <= split_src {
+            return true;
+        }
+        let mut right = e.clone();
+        right.clip_id = right_id.to_owned();
+        right.word.start_sec = split_src.max(e.word.start_sec);
+        right_words.push(right);
+        e.word.end_sec = split_src;
+        e.word.start_sec < split_src
+    });
+    doc.timeline.erased_narration.extend(right_words);
+    if let Some(host) = doc.timeline.clips.iter().find(|c| c.id == left_id) {
+        let asset_id = host.asset_id.clone();
+        scope_asset_trims(doc, &asset_id);
+    }
+    for clip in &mut doc.timeline.clips {
+        if clip.id == left_id || clip.id == right_id {
+            if let Some(tr) = doc.transcripts.iter().find(|t| t.asset_id == clip.asset_id) {
+                sync_clip_words(clip, tr);
+            }
+        }
+    }
+    let mut trims = Vec::new();
+    for t in &mut doc.timeline.trim_ranges {
+        if t.clip_id.as_deref() != Some(left_id) {
+            continue;
+        }
+        if t.start_sec >= split_src {
+            t.clip_id = Some(right_id.to_owned());
+        } else if t.end_sec > split_src {
+            trims.push(AxcutTrimRange {
+                id: next_unique_id("trim"),
+                clip_id: Some(right_id.to_owned()),
+                start_sec: split_src,
+                ..t.clone()
+            });
+            t.end_sec = split_src;
+        }
+    }
+    doc.timeline.trim_ranges.extend(trims);
+
+    // The four typed region lists use identical source anchors and ruler fields.
+    macro_rules! split_regions {
+        ($items:expr, $prefix:literal) => {{
+            let items = $items;
+            let mut tails = Vec::new();
+            for item in items.iter_mut() {
+                if item.clip_id.as_deref() != Some(left_id) {
+                    continue;
+                }
+                let Some((a, b)) = item.source_start_sec.zip(item.source_end_sec) else {
+                    continue;
+                };
+                if a >= split_src {
+                    item.clip_id = Some(right_id.to_owned());
+                } else if b > split_src {
+                    let mut right = item.clone();
+                    right.id = next_unique_id($prefix);
+                    right.clip_id = Some(right_id.to_owned());
+                    right.source_start_sec = Some(split_src);
+                    right.start_ms = split_ms;
+                    item.source_end_sec = Some(split_src);
+                    item.end_ms = split_ms;
+                    tails.push(right);
+                }
+            }
+            items.extend(tails);
+        }};
+    }
+    split_regions!(&mut doc.zoom_ranges, "zoom");
+    split_regions!(&mut doc.annotations, "ann");
+    if let Some(layouts) = &mut doc.layout_regions {
+        split_regions!(layouts, "layout");
+    }
+    if let Some(effects) = &mut doc.shader_effect_ranges {
+        split_regions!(effects, "shader");
+    }
+
+    let mut tails = Vec::new();
+    for take in &mut doc.audio_tracks {
+        if take.kind != AudioTrackKind::Voiceover || take.clip_id.as_deref() != Some(left_id) {
+            continue;
+        }
+        if take.start_ms >= split_ms - 1e-4 {
+            take.clip_id = Some(right_id.to_owned());
+        } else if take.end_ms > split_ms + 1e-4 {
+            let elapsed_ms = split_ms - take.start_ms;
+            let at = take.source_start_sec.unwrap_or(take.offset_ms as f64 / 1000.)
+                + elapsed_ms / 1000.;
+            let mut right = take.clone();
+            right.id = next_unique_id("voiceover");
+            right.clip_id = Some(right_id.to_owned());
+            right.start_ms = split_ms;
+            right.source_start_sec = Some(at);
+            right.offset_ms = right.offset_ms.saturating_add(elapsed_ms.round() as u64);
+            take.end_ms = split_ms;
+            take.source_end_sec = Some(at);
+            tails.push(right);
+        }
+    }
+    doc.audio_tracks.extend(tails);
 }
 
 /// Map a source-time trim to its RAW timeline span through the carrying clip.

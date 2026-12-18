@@ -198,6 +198,19 @@ fn create_opt_in_demo_document() -> AxcutDocument {
 
 fn main() -> glib::ExitCode {
     let raw_args: Vec<String> = std::env::args().collect();
+    if matches!(raw_args.get(1).map(String::as_str), Some("--version" | "-V")) {
+        println!("OpenScreen {}", env!("CARGO_PKG_VERSION"));
+        return glib::ExitCode::SUCCESS;
+    }
+    // Resolve the packaged segmentation runtime before starting GTK threads.
+    if std::env::var_os("ORT_DYLIB_PATH").is_none() {
+        if let Ok(exe) = std::env::current_exe() {
+            let library = exe.with_file_name("libonnxruntime.so");
+            if library.is_file() {
+                std::env::set_var("ORT_DYLIB_PATH", library);
+            }
+        }
+    }
     let launch = parse_launch_args(&raw_args);
     let start_hud = should_start_hud(&launch);
 

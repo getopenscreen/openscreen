@@ -69,14 +69,15 @@ impl FloatingInspectorWidget {
         root.set_margin_top(19);
         root.set_margin_bottom(18);
         root.set_margin_end(20);
-        root.set_valign(gtk4::Align::Start);
+        root.set_valign(gtk4::Align::Fill);
 
-        // Floating rounded card (strictly 316px wide × 409px tall matching 02_editor_dark.png)
+        // The card follows the preview height. A fixed height would push
+        // the lowest timeline track below the screen on small displays.
         let card_frame = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         card_frame.add_css_class("openscreen-panel");
-        card_frame.set_size_request(316, 409);
+        card_frame.set_width_request(316);
         card_frame.set_hexpand(false);
-        card_frame.set_valign(gtk4::Align::Start);
+        card_frame.set_valign(gtk4::Align::Fill);
 
         let body_box = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
         body_box.set_hexpand(false);
@@ -118,9 +119,9 @@ impl FloatingInspectorWidget {
         let cursor_page = build_cursor_page(catalog, Rc::clone(&doc), Rc::clone(&on_doc_changed));
         stack.add_named(&wrap_scroll(&cursor_page), Some(InspectorFacet::Cursor.id()));
 
-        // Facet 5: Transcript (wrapped in fixed-width scroll so hidden edit bar never expands inspector!)
+        // The transcript owns its scroller so that its toolbar stays visible.
         stack.add_named(
-            &wrap_scroll(&transcript_pane.root),
+            &transcript_pane.root,
             Some(InspectorFacet::Transcript.id()),
         );
 
@@ -202,13 +203,11 @@ impl FloatingInspectorWidget {
                     if b.is_active() {
                         *af_ref.borrow_mut() = facet;
                         stack_ref.set_visible_child_name(facet.id());
-                        // Match compact card height for Audio/Transcript vs full 409px for Composition/Camera/Cursor/Captions
-                        let target_h = match facet {
-                            InspectorFacet::Audio => 272,
-                            InspectorFacet::Transcript => 308,
-                            _ => 409,
-                        };
-                        card_ref.set_size_request(316, target_h);
+                        card_ref.set_width_request(if facet == InspectorFacet::Transcript {
+                            456
+                        } else {
+                            316
+                        });
                         cb(facet);
                     }
                 });
@@ -253,8 +252,11 @@ impl FloatingInspectorWidget {
         while let Some(ch) = self.selection_body.first_child() {
             self.selection_body.remove(&ch);
         }
+        if *self.active_facet.borrow() == InspectorFacet::Transcript {
+            self.stack.set_visible_child_name(InspectorFacet::Transcript.id());
+            return;
+        }
         if let Some(sel) = selection {
-            self.card_frame.set_size_request(316, 409);
             match sel {
                 TimelineSelection::Clip(clip_id) => {
                     self.selection_label.set_text("Edit clip");

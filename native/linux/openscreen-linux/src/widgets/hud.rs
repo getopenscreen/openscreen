@@ -25,9 +25,9 @@ use openscreen_app::settings_store::{
 use crate::capture::{
     discover_pipewire_helper, enumerate_linux_microphones, AudioCaptureConfig, CursorCaptureMode,
     FinishedRecording, LiveMicLevelMeter, MicCaptureConfig, NativeLinuxRecordingRequest,
-    PipeWireCaptureProcess, PipeWireHelperEvent, SystemAudioConfig, VideoCaptureConfig,
+    PipeWireCaptureProcess, PipeWireHelperEvent, SystemAudioConfig, VideoCaptureConfig, X11Source,
 };
-use crate::desktop::{detect_session_kind, HudWaylandPolicy, HudWindowCommand};
+use crate::desktop::{detect_session_kind, DesktopSessionKind, HudWaylandPolicy, HudWindowCommand};
 use crate::i18n::{
     apply_gtk_locale_direction, locale_display_name, locale_short_code, LocaleCatalog,
     SUPPORTED_LOCALES,
@@ -225,7 +225,9 @@ impl HudWindowWidget {
         source_lbl.add_css_class("heading");
         source_inner.append(&source_lbl);
         source_btn.set_child(Some(&source_inner));
-        source_btn.set_tooltip_text(Some("ScreenCast portal picks screen or window when recording starts"));
+        let x11 = detect_session_kind() == DesktopSessionKind::X11;
+        source_btn.set_visible(x11);
+        source_btn.set_tooltip_text(Some("Record the screen containing this toolbar"));
 
         // 4. System audio toggle
         let sys_audio_btn = gtk4::ToggleButton::new();
@@ -1014,8 +1016,12 @@ impl HudWindowWidget {
             let cd_win_ref = countdown_win.clone();
             let cd_lbl_ref = countdown_label.clone();
             let toggle_cb = Rc::clone(&opts.on_toggle_record);
+            let hud = window.downgrade();
 
             Rc::new(move || {
+                if rt_ref.borrow().capture.is_some() {
+                    return;
+                }
                 let rec_dir = default_recordings_dir(&cfg_dir);
                 let _ = std::fs::create_dir_all(&rec_dir);
                 let stamp = SystemTime::now()
@@ -1035,7 +1041,27 @@ impl HudWindowWidget {
                     )
                 };
 
+                let source = if x11 {
+                    let Some(monitor) = hud.upgrade().and_then(|w| {
+                        w.surface().and_then(|s| s.display().monitor_at_surface(&s))
+                    }) else {
+                        notice_ref.set_text("No X11 monitor found");
+                        notice_ref.set_visible(true);
+                        return;
+                    };
+                    let bounds = monitor.geometry();
+                    let scale = monitor.scale_factor();
+                    Some(X11Source::Display {
+                        x: bounds.x() * scale,
+                        y: bounds.y() * scale,
+                        width: (bounds.width() * scale) as u32,
+                        height: (bounds.height() * scale) as u32,
+                    })
+                } else {
+                    None
+                };
                 let req = NativeLinuxRecordingRequest {
+                    source,
                     output_path: Some(out_path),
                     cursor_mode: Some(
                         if editable {
@@ -1047,7 +1073,7 @@ impl HudWindowWidget {
                         .to_string(),
                     ),
                     sample_interval_ms: Some(16),
-                    defer_start: use_cd,
+                    defer_start: true,
                     probe_only: false,
                     video: VideoCaptureConfig {
                         fps: 60,
@@ -1080,22 +1106,15 @@ impl HudWindowWidget {
                 } else {
                     notice_ref.set_text("openscreen-pipewire-helper not found");
                     notice_ref.set_visible(true);
+                    return;
                 }
 
-                if use_cd {
-                    {
-                        let mut st = rt_ref.borrow_mut();
-                        st.countdown_active = true;
-                        st.countdown_remaining = 3;
-                    }
-                    cd_lbl_ref.set_text("3");
-                    cd_win_ref.present();
-                } else {
-                    pol_ref.borrow_mut().recording = true;
-                    vis_fn(true, false);
-                    rec_lbl_ref.set_text("00:00");
-                    toggle_cb(true);
+                {
+                    let mut st = rt_ref.borrow_mut();
+                    st.countdown_active = true;
+                    st.countdown_remaining = if use_cd { 3 } else { 0 };
                 }
+                cd_lbl_ref.set_text("3");
 
                 // Poll capture events, countdown ticks, and tabular MM:SS timer
                 let rt_poll = Rc::clone(&rt_ref);
@@ -1139,10 +1158,13 @@ impl HudWindowWidget {
                     }
 
                     if st.countdown_active {
-                        if st.capture.is_none() || source_ready {
+                        if source_ready {
                             let mut ticks = cd_ticks.borrow_mut();
+                            if use_cd && *ticks == 0 && st.countdown_remaining == 3 {
+                                cd_w.present();
+                            }
                             *ticks += 1;
-                            if *ticks >= 10 {
+                            if !use_cd || *ticks >= 10 {
                                 *ticks = 0;
                                 if st.countdown_remaining > 1 {
                                     st.countdown_remaining -= 1;
@@ -1151,7 +1173,12 @@ impl HudWindowWidget {
                                     st.countdown_active = false;
                                     cd_w.set_visible(false);
                                     if let Some(cap) = st.capture.as_mut() {
-                                        let _ = cap.start_deferred_recording();
+                                        if let Err(e) = cap.start_deferred_recording() {
+                                            notice_poll.set_text(&format!("Recording error: {e}"));
+                                            notice_poll.set_visible(true);
+                                            st.capture = None;
+                                            return glib::ControlFlow::Break;
+                                        }
                                     }
                                     pol_poll.borrow_mut().recording = true;
                                     vis_poll(true, false);

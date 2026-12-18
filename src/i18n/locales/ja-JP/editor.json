@@ -118,6 +118,7 @@
 		"camera": "カメラ",
 		"editableCursor": "編集可能なカーソル",
 		"editableCursorTip": "オン：スタイルを変更でき、自動ズームも使える編集可能なカーソル。オフ：動画にそのまま記録されるシステムカーソル。",
+		"countdown": "カウントダウン",
 		"autoZoom": "録画後に自動ズーム",
 		"hideDesktopIcons": "デスクトップアイコンを隠す",
 		"hideDesktopIconsHintMac": "画面収録からデスクトップアイコンを除外します。デスクトップ上には残ります。",

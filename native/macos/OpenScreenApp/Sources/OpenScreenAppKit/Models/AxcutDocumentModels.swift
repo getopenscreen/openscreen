@@ -131,6 +131,9 @@ public struct AxcutDocumentModel: Codable, Equatable, Sendable {
     public var timeline: AxcutTimelineModel
     public var annotations: [AxcutAnnotationRegionModel]
     public var zoomRanges: [AxcutZoomRegionModel]
+    // Rust owns these effect payloads. Keep them intact through a Swift edit.
+    public var shaderEffects: [AnyCodableValue]?
+    public var shaderEffectRanges: [AnyCodableValue]?
     public var audioTracks: [AxcutAudioTrackModel]
     public var layoutRegions: [LayoutRegionModel]?
     public var legacyEditor: [String: AnyCodableValue]?
@@ -171,6 +174,8 @@ public struct AxcutDocumentModel: Codable, Equatable, Sendable {
         self.timeline = try c.decodeIfPresent(AxcutTimelineModel.self, forKey: .timeline) ?? AxcutTimelineModel()
         self.annotations = try c.decodeIfPresent([AxcutAnnotationRegionModel].self, forKey: .annotations) ?? []
         self.zoomRanges = try c.decodeIfPresent([AxcutZoomRegionModel].self, forKey: .zoomRanges) ?? []
+        self.shaderEffects = try c.decodeIfPresent([AnyCodableValue].self, forKey: .shaderEffects)
+        self.shaderEffectRanges = try c.decodeIfPresent([AnyCodableValue].self, forKey: .shaderEffectRanges)
         self.audioTracks = try c.decodeIfPresent([AxcutAudioTrackModel].self, forKey: .audioTracks) ?? []
         self.layoutRegions = try c.decodeIfPresent([LayoutRegionModel].self, forKey: .layoutRegions)
         self.legacyEditor = try c.decodeIfPresent([String: AnyCodableValue].self, forKey: .legacyEditor)
@@ -211,6 +216,14 @@ public struct AxcutCameraTrackModel: Codable, Equatable, Sendable {
     public var visible: Bool
     public var width: UInt32?
     public var height: UInt32?
+    public var activeSource: String?
+    public var recordedSourcePath: String?
+    public var avatarSourcePath: String?
+    public var avatarAudioPath: String?
+    public var recordedTranscript: AxcutTranscriptModel?
+    public var avatarTranscript: AxcutTranscriptModel?
+    public var avatarCues: [AnyCodableValue]?
+    public var narrationCamera: AnyCodableValue?
 }
 
 public struct AxcutAssetModel: Codable, Equatable, Identifiable, Sendable {
@@ -225,12 +238,14 @@ public struct AxcutAssetModel: Codable, Equatable, Identifiable, Sendable {
     public var video: AxcutAssetVideoModel?
     public var audio: AxcutAssetAudioModel?
     public var cameraTrack: AxcutCameraTrackModel?
+    public var transcriptionFailure: AnyCodableValue?
 }
 
 public enum WordSourceModel: String, Codable, Sendable {
     case asr
     case user
     case synth
+    case retake
 }
 
 public struct AxcutWordModel: Codable, Equatable, Identifiable, Sendable {
@@ -241,6 +256,8 @@ public struct AxcutWordModel: Codable, Equatable, Identifiable, Sendable {
     public var text: String
     public var originalText: String?
     public var source: WordSourceModel?
+    public var cameraRequested: Bool?
+    public var keepVoice: Bool?
 }
 
 public enum TranscriptSegmentKindModel: String, Codable, Sendable {
@@ -262,6 +279,8 @@ public struct AxcutTranscriptModel: Codable, Equatable, Sendable {
     public var language: String
     public var segments: [AxcutTranscriptSegmentModel]
     public var words: [AxcutWordModel]
+    public var sourceDslPath: String?
+    public var sourceJsonPath: String?
 }
 
 public enum RegionOriginModel: String, Codable, Sendable {
@@ -289,6 +308,7 @@ public struct AxcutClipModel: Codable, Equatable, Identifiable, Sendable {
     public var reason: String
     public var cropRegion: AxcutClipCropRegionModel?
     public var rotation: UInt16?
+    public var insertedSpeech: AnyCodableValue?
 }
 
 public struct AxcutGapModel: Codable, Equatable, Identifiable, Sendable {
@@ -315,6 +335,8 @@ public struct AxcutTrimRangeModel: Codable, Equatable, Identifiable, Sendable {
 }
 
 public struct AxcutTimelineModel: Codable, Equatable, Sendable {
+    // Opaque recovery records belong to the core and include prior takes and mutes.
+    public var erasedNarration: [AnyCodableValue]?
     public var clips: [AxcutClipModel]
     public var gaps: [AxcutGapModel]
     public var trimRanges: [AxcutTrimRangeModel]
@@ -513,9 +535,14 @@ public struct AxcutAudioTrackModel: Codable, Equatable, Identifiable, Sendable {
     public var muted: Bool
     public var label: String
     public var origin: RegionOriginModel
+    public var clipId: String?
+    public var sourceStartSec: Double?
+    public var sourceEndSec: Double?
+    public var endOverflowMs: UInt64?
 
     enum CodingKeys: String, CodingKey {
         case id, trackId, startMs, endMs, assetId, kind, durationSec, offsetMs, gainDb
+        case clipId, sourceStartSec, sourceEndSec, endOverflowMs
         case loopEnabled = "loop"
         case fadeInMs, fadeOutMs, muted, label, origin
     }

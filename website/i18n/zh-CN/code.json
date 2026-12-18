@@ -1130,5 +1130,114 @@
   },
   "home.hero.stars": {
     "message": "GitHub 上 {count} 颗星"
+  },
+  "v3.download": {
+    "message": "下载 Windows x64 预览版"
+  },
+  "v3.details": {
+    "message": "Windows x64 预览版"
+  },
+  "v3.workflow.title": {
+    "message": "所有片段，共用一份转写稿。"
+  },
+  "v3.workflow.summary": {
+    "message": "Whisper 在你的电脑上转写录屏中的语音。播放头跨过不同片段时，文字会同步跟进，编辑结果也会反映在字幕中。"
+  },
+  "v3.record.title": {
+    "message": "打字或口述，加入一句话"
+  },
+  "v3.record.body": {
+    "message": "选择 Insert，添加旁白时会定格画面。选择 Overtype，则沿用原有时长。使用麦克风时，可以只保留文字，也可以同时保留录音。"
+  },
+  "v3.trim.title": {
+    "message": "去掉口头禅"
+  },
+  "v3.trim.body": {
+    "message": "选中一个词，按 Backspace 即可消去对应的语音，时长保持不变。按 Ctrl + Backspace 则会连同对应的视频一起剪掉。"
+  },
+  "v3.voice.title": {
+    "message": "保留原声，或重新生成语音"
+  },
+  "v3.voice.body": {
+    "message": "重新生成语音和同步摄像头画面的口型都是可选操作。OpenScreen 会先征得你的确认，再将文本、音频或视频发送给付费服务 fal.ai。"
+  },
+  "v3.ready": {
+    "message": "便携 ZIP 压缩包，内含未经签名的可执行文件，无需安装。"
+  },
+  "v3.pending": {
+    "message": "这里暂时无法下载预览版 ZIP。你可以先试试本页的交互演示，并在 GitHub 上查看新版本。"
+  },
+  "v3.notes": {
+    "message": "发行说明"
+  },
+  "v3.releases": {
+    "message": "在 GitHub 上查看所有版本"
+  },
+  "v3.before": {
+    "message": "试用前须知"
+  },
+  "v3.requirements": {
+    "message": "请使用装有 Direct3D 11、Media Foundation 和最新显卡驱动的 Windows 11 x64 电脑。在本地运行 Whisper 需要 AVX2、Vulkan 加载器和一个通过应用下载的模型。"
+  },
+  "v3.install": {
+    "message": "完整解压 ZIP，在解压后的文件夹中运行 {exe}。请新建录屏，或使用项目副本进行测试。"
+  },
+  "v3.feedback": {
+    "message": "在 GitHub 上反馈"
+  },
+  "v3.screenshot": {
+    "message": "OpenScreen 3 编辑器中，时间线包含六个片段，上方的转写稿高亮显示了播放头所在的行。"
+  },
+  "v3.meta.title": {
+    "message": "OpenScreen 3 预览版 — 通过文字编辑录屏"
+  },
+  "v3.meta.description": {
+    "message": "在免费开源的录屏与视频编辑软件 OpenScreen 3 中，体验通过转写稿剪辑视频。试用交互演示，了解 Windows x64 原生预览版。"
+  },
+  "v3.badge": {
+    "message": "预览版"
+  },
+  "v3.title": {
+    "message": "像改文档一样"
+  },
+  "v3.emphasis": {
+    "message": "剪辑演示视频。"
+  },
+  "v3.summary": {
+    "message": "录制屏幕后，直接在转写稿中修改一句话或剪掉一段停顿，无需重新录制。"
+  },
+  "v3.stable": {
+    "message": "稳定版"
+  },
+  "v3.free": {
+    "message": "免费开源。使用 Rust 开发的原生应用。"
+  },
+  "v3.demo.muted": {
+    "message": "静音一秒，视频时长仍为五秒。"
+  },
+  "v3.demo.cut": {
+    "message": "语音与视频同步剪切，演示时长变为四秒。"
+  },
+  "v3.demo.prompt": {
+    "message": "试试用两种方式处理高亮的词。"
+  },
+  "v3.demo.title": {
+    "message": "交互演示"
+  },
+  "v3.demo.reset": {
+    "message": "重置"
+  },
+  "v3.demo.line": {
+    "message": "点击“分享”，{word}然后复制链接。",
+    "description": "{word} is a hesitation that disappears after editing. Keep the sentence grammatical with or without it."
+  },
+  "v3.demo.word": {
+    "message": "嗯，"
+  },
+  "v3.demo.muteButton": {
+    "message": "消去语音"
+  },
+  "v3.demo.cutButton": {
+    "message": "同时剪掉视频"
   }
 }

@@ -451,6 +451,11 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+if CommandLine.arguments.dropFirst().first == "--version" {
+    print(AppVersion.current)
+    exit(EXIT_SUCCESS)
+}
+
 let app = NSApplication.shared
 let delegate = OpenScreenAppDelegate()
 app.delegate = delegate

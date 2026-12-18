@@ -12,9 +12,23 @@ Sections and checks marked **v2.0.0** cover what v2 changed: the editor's Record
 
 Sections and checks marked **post-2.0.0** cover what has landed on `main` since the v2.0.0 tag: the **MCP server** (in-app and stdio, recording and export included), the recordings folder and the low-disk refusal, microphone and Restart fixes, the zoom transition trails, the Glass Lens cursor and the click sound, names and terms for transcription, chat sessions kept per project, new agent tools, the Edit clip scrub, faster GIF export, Windows on ARM, the Windows clock and webcam-mode fixes, and Linux AppImage changes. On macOS, read [Running the pass unattended on macOS](#running-the-pass-unattended-on-macos) before the first take.
 
+## Native 3.0.0 release candidates
+
+Run the full applicable desktop pass on the **Windows VM, Mac and Vivo Linux desktop**, including
+the [32 Transcript V3 checks](transcript-v3.md). Use **2.5.0** as the comparison build for retained
+behaviour. For intentional changes follow [Transcript V3](../architecture/transcript-v3.md).
+The V3 checks supersede the archived insertion, voice-over capture and Avatar Studio interactions
+below. Continue checking real capture, imported audio, timeline, preview, export, settings,
+accessibility and persistence on each platform.
+
+Record the native artifact identity, observed results and evidence per machine in the
+[results log](#results-log). Report missing features, devices, provider access and any unrun
+checks explicitly. A skipped case or a partial pass provides no promotion clearance. When a
+fix lands, identify the new build and record the retest alongside the original failure.
+
 ## How to run this
 
-1. Drive the real Electron app with computer-use — real OS mouse and keyboard events. For a release candidate, launch the CI-built artifact (see [Running the pass on a CI-built artifact](#running-the-pass-on-a-ci-built-artifact) below); for a change under development, a dev build started with `npm run dev`.
+1. Drive the actual desktop app with Computer Use and real OS mouse and keyboard events. Launch the packaged native artifact for each V3 target. Verify that the window belongs to that executable and the expected build. The Electron, `npm run dev`, helper and `userData` instructions below apply only to Electron builds, including the [2.5.0 comparison pass](#running-the-pass-on-a-ci-built-artifact).
 
    "Manual" here usually means an agent holding the mouse, so the tempting shortcut is not a browser shim: it is driving the real app through CDP instead. **Do not.** Playwright's `.click()`, `javascript_tool`-dispatched pointer events and anything else synthesised into the renderer arrive *below* the OS hit-test. On Windows and macOS the HUD is input-transparent until a real cursor move lifts it, so an injected click fires the DOM handler and comes back green while the path a user actually takes was never exercised at all.
 
@@ -255,6 +269,9 @@ The helper waits up to 3 s for the camera's first visible frame before starting 
 
 ## Editor opens and loads the project
 
+- [ ] **V3** Switch between Media, Edit and Record in English and French. Check that the three tabs have equal widths, all labels fit, and sliders respond to dragging after changing panels.
+- [ ] **V3** Populate Media until the last row is clipped. Scroll to the last item, select it, resize the window and scroll back. The lower clip organizer stays reachable throughout.
+
 - [ ] Confirm the editor opens after a successful stop, in Edit mode, with the expected project title and asset and a "Recording added to a new project" toast.
 - [ ] Confirm `[data-testid="preview"]` is present and its current-time value starts at the beginning of the project.
 - [ ] Confirm the loaded video is visible in the preview rather than an empty state or broken-video state.
@@ -430,14 +447,28 @@ the fades. Export and probe.
 - [ ] While dragging an edge, confirm the readout shows `in → out / length` and that the numbers move with the drag.
 - [ ] Hold `Alt` and drag a pill's body: confirm the media slides **inside** a span that does not move, and that the rate follows the file rather than the timeline — a four-minute bed must be traversable without dragging four minutes of ruler.
 - [ ] Focus an audio pill and press `Space`: confirm it selects the pill **without** also toggling playback.
-- [ ] Record a voice-over against the timeline and confirm the timeline's own audio is silenced for the take, then audible again afterwards.
-- [ ] Confirm the recorded take lands on the voiceover lane at the playhead and plays back.
+- [ ] **2.5.0 only** Record a voice-over against the timeline and confirm the timeline's own audio is silenced for the take, then audible again afterwards.
+- [ ] **2.5.0 only** Confirm the recorded take lands on the voiceover lane at the playhead and plays back.
+- [ ] **V3** Record in [Transcript, TR3-18 through TR3-21](transcript-v3.md#record-inside-the-transcript). Verify the take follows the passage. Imported music and effects retain their independent timeline controls.
 - [ ] **Restart the app, reopen the project, and confirm the imported audio still loads.** Approval to read a file outside the recordings directory is granted by the picker for the session and by the project on load; if that second grant regressed, the waveform is empty and the track is silent only after a restart, which is why this check has to follow one.
 - [ ] Ask the assistant to add a music bed and confirm it places one on the correct lane; ask it to remove it and confirm the pill and its asset both go.
 
 ## Transcript and captions
 
-The transcript is the inspector's Transcript facet. Captions have no facet of their own: the facet's *Captions* button opens their settings in place of the transcript.
+### Native V3
+
+Run every case in [Transcript V3 — Computer Use release checks](transcript-v3.md).
+Log IDs per platform. The checkboxes here group the cases for navigation.
+
+- [ ] [TR3-01–05](transcript-v3.md#open-navigate-and-select) — continuous editor, time rail, input, menus and resizing.
+- [ ] [TR3-06–11](transcript-v3.md#edit-across-the-footage) — caption corrections, Insert, Overtype, holds, overflow and clip boundaries.
+- [ ] [TR3-12–17](transcript-v3.md#erase-cut-and-recover) — voice erasure, cuts, restoration, duplicates and clip order.
+- [ ] [TR3-18–21](transcript-v3.md#record-inside-the-transcript) — microphone, local recognition, review, recovery and cancellation.
+- [ ] [TR3-22–25](transcript-v3.md#plan-media-without-spending-credits) — Voice, Camera, fill actions, lip-sync setup and camera-only plans.
+- [ ] [TR3-26–30](transcript-v3.md#generate-cancel-and-restore) — progress, concurrency, cache and independent restoration.
+- [ ] [TR3-31–32](transcript-v3.md#reopen-and-export) — saved projects, compatibility and decoded export.
+
+### Electron 2.5.0 word view
 
 - [ ] With no transcript, confirm the Transcript facet offers *Transcribe now* instead of showing an empty editor.
 - [ ] Start transcription for the loaded asset and confirm a visible in-progress state appears.
@@ -446,6 +477,9 @@ The transcript is the inspector's Transcript facet. Captions have no facet of th
 - [ ] Play the project and confirm the current word receives the cue highlight as playback advances.
 - [ ] Place the caret in the transcript and press `Backspace` or `Delete`; confirm the affected word becomes marked as skipped rather than disappearing from the transcript.
 - [ ] Hover a skipped word and activate its restore control (`Restore "<word>"`); confirm the word is kept again.
+
+### Captions
+
 - [ ] Activate *Captions* in the Transcript facet and confirm the caption settings open in place of the transcript.
 - [ ] Toggle *Show captions* and confirm captions appear or disappear in the preview; with no transcript, confirm the toggle is unavailable.
 - [ ] Pick each *Style* (Classic, Bold, Minimal, Light), then under *Customize* change the font, Bold, size, text colour, background plate and its opacity; confirm each committed change is visible.
@@ -454,6 +488,10 @@ The transcript is the inspector's Transcript facet. Captions have no facet of th
 
 ### Local transcription and captions — v1.8.0
 
+For V3 use the packaged native transcription service. The helper log and outside-Electron
+checks apply to the Electron implementation. In the new editor compare silent spans with
+[TR3-15](transcript-v3.md#erase-cut-and-recover).
+
 - [ ] Confirm the transcript pane states that transcription runs locally and that no upload occurs when it is started.
 - [ ] With the Whisper helper binary absent, activate the transcribe action and confirm the UI reports why nothing happened, and that the main-process log carries exactly one matching `[stt]` line. The failure now reaches a toast (`transcriptionStore.ts`) and the log (`whisperServer.ts`), but the sentence shown is one the app writes for itself — `whisper-stt-server binary not found; build it via scripts/build-whisper-stt.sh`, produced before any helper process starts — so it points a packaged-build user at a script they do not have. Helper stderr is a separate source, and only ever for a helper that did start. Verify against a build whose helper was deliberately not packaged, not only against a working one.
 - [ ] Run transcription in the packaged build and confirm the model is fetched or reused without an error about a missing cache directory.
@@ -461,10 +499,10 @@ The transcript is the inspector's Transcript facet. Captions have no facet of th
 - [ ] Confirm the completed transcript reports the detected language on the asset's card in the Media tab.
 - [ ] Choose an explicit language under *Regenerate as* on that card, regenerate, and confirm the new transcript replaces the old one with its own word timings.
 - [ ] Confirm word timings are monotonic: click several words in order and confirm each seek lands later than the previous one.
-- [ ] Confirm silent stretches appear as a silence span with its duration rather than as missing text.
-- [ ] Activate a silence span's trim control and confirm a trim appears on the timeline covering that interval.
+- [ ] Confirm silent stretches are visible. Check dotted pauses with time labels in the new editor and inline silence durations in 2.5.0.
+- [ ] Cut a silence via the transcript and confirm a trim appears on the timeline covering that interval.
 - [ ] Restore that silence from the transcript and confirm the trim is removed.
-- [ ] Confirm transcription is unavailable with a clear message rather than a crash when the app runs outside Electron.
+- [ ] **Electron only** Confirm transcription is unavailable with a clear message rather than a crash when the app runs outside Electron.
 - [ ] Translate captions, then delete the translation, and confirm the original transcript text and timings are unchanged.
 - [ ] Confirm a project carrying caption annotations from the old feature reports them and offers to remove them.
 - [ ] Play across a zoom region with captions on and confirm the captions stay in the frame instead of scaling and drifting with the zoom.
@@ -486,6 +524,11 @@ Captions are placed by an **anchor and a margin**, not by an invisible band: `an
 - [ ] Play across a zoom with captions on and confirm the captions do not scale or drift with the zoom, in the preview and in the export.
 
 ### Transcript word editing and insertion — post-1.10.0
+
+For V3 test **packaged** insertion and continuous typing in [TR3-06 through TR3-17](transcript-v3.md#edit-across-the-footage).
+
+<details>
+<summary>Archived Electron checks for the earlier development-only insertion feature</summary>
 
 Three gestures on the word stream: **double-click** corrects a word, **Backspace** cuts it from
 the film, and **typing between two words** adds one. The third is DEV-ONLY and must be absent
@@ -517,11 +560,20 @@ must be visible, and at the insertion point rather than at the end of the clip.
 - [ ] Ask the assistant to correct a misheard name and confirm it does; ask it to rewrite an **inserted** word and confirm it refuses with a reason rather than resizing generated media.
 - [ ] **Against a packaged build**: confirm typing between two words does nothing, that double-clicking an amber word does not open an editor, and that the transcript hint does not advertise adding words. Correcting an ordinary word must still work — that one ships.
 
-### Native voice inserts, Avatar Studio & per-clip Avatar Script Timeline — native v3 (fal.ai)
+</details>
+
+### Earlier Avatar Studio prototype
+
+For the 3.0.0 RC use [TR3-22 through TR3-30](transcript-v3.md#plan-media-without-spending-credits).
+The separate Avatars tab, source switch, script dialog and photo-based creation flow below
+describe an earlier prototype. Exclude these archived steps from the current run.
+
+<details>
+<summary>Historical prototype and provider checks</summary>
 
 This section covers the native **AI Settings (5 tabs)**, **Personal Avatar Studio**, **per-clip Transcript separation** for Pipeline A generative insertions, **Camera layout `AI Avatar` card + SSOT `Recorded ↔ Avatar` switch**, and the dedicated near-fullscreen **`Avatar Script Timeline`** modal.
 
-**Two tiers — zero-credit UI first.** Run **Part A (Zero-credit UI & local fixture checks)** on every native build and release candidate using an isolated project in `%TEMP%` / `/tmp` (never modify the user's real `Videos/OpenScreen` or app config directory, and **never click `✨ Generate Avatar Cam` or `Insert` on cloud providers** during zero-credit passes). Run **Part B (`[live-fal-credits]`)** only when an authorized sample, funded `FAL_KEY`, and explicit spend approval are present; otherwise log Part B as `skipped: no fal.ai spend approval` and never as passed. Never display or capture raw API keys in screenshots or logs.
+**Historical builds only.** Use isolated test data for Part A. Part B requires an authorized sample, a funded provider account and explicit approval to spend credits. Never display or capture raw API keys in screenshots or logs.
 
 **Native UI rollout status:** The shared Rust backend (`openscreen-core`, `openscreen-app`, `openscreen-mcp`) runs on Windows, macOS, and Linux. The native desktop UI for Avatar Studio & Avatar Script Timeline is currently wired in **`openscreen-win`** (Windows); on **`native/macos/OpenScreenApp`** (SwiftUI) and **`native/linux/openscreen-linux`** (GTK4), log UI checks as `skipped: native UI parity pending` until wired there.
 
@@ -644,12 +696,14 @@ never as passed.
 
 - [ ] With MCP server enabled and `allowEdits` ON, call `getAudioProviders` (verify `defaultProvider: "elevenlabs"`, `elevenlabs.enabled: true`, `gemini.enabled: false`, `heygen.enabled: false`, redacted `configured` and `supportsVideoContinuity` flags with zero secret leakage), confirm calling `insertTranscriptSpeech` with disabled `provider: "gemini"` returns `"Temporarily disabled; use elevenlabs"`, then call `createCheckpoint` and `insertTranscriptSpeech` with default `provider: "elevenlabs"` + `webcamMode: "hide-webcam"`: confirm atomic clip splice + real audio + zero `LayoutLane` pollution persist cleanly, `restoreCheckpoint` rolls back cleanly, and with `allowEdits` OFF the call returns `consent_required`.
 
+</details>
+
 ### Names and terms, transcript undo — post-2.0.0
 
 - [ ] In the Media tab, select a source and confirm its transcript card has a *Names and terms* field above *Regenerate as*, empty by default.
 - [ ] Type a rare name the take says, click *Regenerate* (↻) straight away without leaving the field, and confirm the new transcript spells it right, keeps its opening words and is not in Title Case.
 - [ ] Undo once and confirm the field gets its previous text back; switch projects and confirm the field is per project.
-- [ ] With focus in the transcript, cut a word with `Backspace`, press `Ctrl/Cmd+Z`, and confirm the cut is undone (#1012); inside a word being edited, confirm `Ctrl/Cmd+Z` still undoes typing.
+- [ ] With focus in the transcript, cut a word using `Ctrl+Backspace` in the V3 editor or `Backspace` in 2.5.0. Press `Ctrl/Cmd+Z` and confirm the cut is undone (#1012). Inside a word being edited, confirm `Ctrl/Cmd+Z` still undoes typing.
 
 ## AI chat and providers — requires a configured provider
 
@@ -703,7 +757,7 @@ The agent may only call the fixed tool set in [ai-agent.md](../architecture/ai-a
 - [ ] Confirm the edit produced by that auto-enhance request can be rewound like any other turn.
 - [ ] Choose *Smart cuts* with no provider connected and confirm the setup view appears instead of a failed send.
 - [ ] Choose *Automatic zooms* and confirm it adds zooms without involving the provider.
-- [ ] **post-2.0.0** — Ask the agent to remove the filler words, then to cut a quoted phrase, and confirm the words are struck in the transcript and that consecutive words became one trim, with no sliver kept between them.
+- [ ] **post-2.0.0** — Ask the agent to remove the filler words, then to cut a quoted phrase. Check the collapsed passage and restore marker in V3 or struck words in 2.5.0. Confirm consecutive words became one trim with no sliver kept between them.
 - [ ] **post-2.0.0** — Ask for a zoom "with the screen turned left", then a 3D orbit, and confirm the zoom's *3D camera* row shows *Screen turned left*, then *3D Orbit*.
 - [ ] **post-2.0.0** — Ask for a vertical 9:16 format and confirm the aspect ratio changes with text annotations kept in place; ask for a title and confirm its box is fitted to the text, styled as the inspector would.
 - [ ] **post-2.0.0** — Ask to stretch a region into its neighbour and confirm the agent reports the refusal, naming the neighbour, instead of landing a shorter region.
@@ -1306,3 +1360,13 @@ These checks are the human slice: an agent cannot click Apple's picker (see abov
 | 2026-12-11 | `v2.5.0-rc.3` (`dcf14dacc`, [build 48739556484](https://github.com/getopenscreen/openscreen/actions/runs/48739556484)), `Openscreen.Setup.2.5.0-rc.3-x64.exe` (SHA-256 `39F3B26B04D4786C04309C0B01621E461ADC2B74ADF7A132414C1FBC5C141485`) | Windows 11 LTSC 24H2 (26100.9457) QA VM (1024×768) + headless Win11 primary PC probes (RTX 4070 Ti, Logitech StreamCam) | **Partial — no defects** | Silent `/S` install (`24` matched native files). Real OS input in QA VM verified click-through HUD, H↔V toggle, Language menu, Device settings (`2.5.0-rc.3`, `No camera found`), tray menu (`About 2.5.0-rc.3`, *Save Diagnostics* zip, red dot, *Stop Recording*), fMP4 screen take (`mvex` + 93 `moof`/`mdat` + `mfra`, 5,618 frames, 94.32 s, Pause frozen 00:59, 2,652 cursor samples), Cancel discard, odd-dimension 521×341 window pick → even-aligned 508×334 fMP4 (2,284 frames, 38.10 s, decode exit 0), Studio CPU fallback with 1.5× speed / `Hello` annotation / 1.80× zoom / trim, quit/relaunch persistence, UI + Save-dialog MP4 (1020×720 30 fps 995 frames + AAC) and GIF (476×336 43 frames Loop ON) decode exit 0, Content Protection ON (HUD absent from screenshot and display recording), and stdio MCP (`2.5.0-rc.3`, 64 tools). Separate non-intrusive headless primary PC hardware probes verified RTX 4070 Ti NVENC (`hardware` and `software` modes), Logitech StreamCam 1080p30 + screen H.264/AAC 48 kHz A/V sync (`2.767 s`), and `whispercpp-vulkan` + Silero VAD. **Skipped:** interactive UI mic/webcam take (QA VM lacks physical camera/mic and primary-PC UI was kept untouched), multi-DPI second display (single 1024×768 VM display), update checks (no newer published RC beyond `v2.5.0-rc.3` for forward updates, and clean `/S` install skipped RC2→RC3 upgrade), and external AI provider chat (no AI API key configured). |
 | 2026-12-17 | Native 8714956ba + local packaging changes, QA ZIP d6e32d51a2ee | Windows x64 | **Partial** | Extracted outside checkout, isolated APPDATA and PATH. Verified 21 binary hashes, FFmpeg, 23 MCP tools, French GPU smoke without WARP. CUA opened --demo with generated 12.4 s H.264 + tone, inspected preview and exported MP4. Independent decode confirmed 720 frames, 1752×1080 at 60 fps, 12 s and non-silent AAC. Capture, webcam, transcript, cloud voice/avatar, persistence and remaining cases skipped for this synthetic package test. Other platforms and clean-machine setup untested. |
 | 2026-12-17 | Native 134c9c387 + local Avatar changes, debug compositor-bridge | Windows x64 | **Partial** | CUA in French AI Settings → Avatars switched StreamCam to OBS Virtual Camera and selected PRO X headset, checked both labels and closed without capture. Final build passed offscreen GPU smoke. 126 Rust checks passed including simulated mic failures. Offline avatar render with cached excerpts measured 176/176 frames at 25 fps (previously 166). Skipped real voice/face recording and provider calls to avoid collecting a new sample or spending credits. Other platforms, release packaging and remaining checklist outside this slice. |
+| 2026-12-17 | Native `536ad7e8d` + local Transcript V3 changes, `compositor-bridge`, `3.0.0-preview.1` ZIP `960435e5a61c` | Windows x64 | **Partial** | Desktop input on the six-clip development build verified writing over silence (49.04 s unchanged), inserting three words (50.24 s), two successive Ctrl+Backspace cuts, restoring one, saving the other and cancelling at the generation summary. Separate native tests covered recording levels, duplicate and inserted clips, reversible voice and camera changes, localized layout at 100–150% and a 146-frame MP4 with silent and audible sections. The final package passed hash, loader and offscreen GPU checks in French and Arabic without WARP. Skipped live mic-to-Whisper dictation, paid generation and Claude workflow pending a consented test on the stabilized build. Clean PC, other platforms and remaining capture-to-export checklist outside this Transcript and packaging pass. No promotion. |
+| 2026-12-17 | Native `536ad7e8d` + local changes, `3.0.0-preview.1` ZIP `486ad9754010` → `c0cef42ebd63` | Windows x64, 1802×1024, French | **Partial** | Real mouse on a copy of a 14-clip project. Extended a 6.2 s trim on an inserted clip across the next clip to 8.4 s. Edge click and drag kept Transcript, playhead and pane sizes stable. Resized both panes, clicked the trim body, reopened Transcript and double-clicked both dividers to reset. Fixed return to first line after switching panels. Reopened the saved project with the final ZIP, saw a single continuous trim, then verified the same 49.6 s row on returning from Trim. 124 Windows tests including MP4 export passed, plus French and Arabic offscreen package checks. Skipped live mic, camera, paid generation, other platforms and remaining checklist items outside this panel and timeline pass. No promotion. |
+| 2026-12-17 | Native `536ad7e8d` + local changes, `3.0.0-preview.1` ZIP `59a7067aac63` | Windows x64, 1802×1024, French | **Partial** | Dragged the 7.8 s clip across three neighbors using real mouse input on a test copy. Verified the 2.8 s trim moved with it and the playhead stayed put. Separate native rendering test checked pointer offset, foreground card and displaced neighbors during drag. 127 Windows tests passed including zoomed and RTL targeting, output MP4 and local mic logic. Packaged startup passed in French and Arabic. Tested repeated Whisper requests on a recorded sample, no live mic. Skipped camera capture, paid generation, other platforms and remaining checklist outside this timeline pass. No promotion. |
+| 2026-12-17 | Native `536ad7e8d` + local changes, `3.0.0-preview.1` ZIP `bb2d8af8fb5d` | Windows x64, 1802×1024, French | **Partial** | Opened a disposable 14-clip project. Restored the 150 ms word “dans” with the muted-speaker marker. Confirmed the word menu, multiword drag, Escape preserving the selection, distinct restore action on a red cut and the popover above the last visible word. Rows stayed in place. Native tests covered single-word actions, keyboard scopes, undo, retained mic and generated takes after save and duplication, 100% and 150% scaling. 134 Windows, 41 app and 46 core tests passed. Packaged startup passed in French and Arabic. Skipped live mic recording, paid generation, capture-to-export workflow, other platforms and remaining checklist outside this inspector pass. No promotion. |
+| 2026-12-17 | Native `536ad7e8d` + local changes, `3.0.0-preview.1` ZIP `c3d0ec6f148c` | Windows x64, 1802×1024, French | **Partial** | On a disposable 14-clip project, clicked the green voice marker at 4.3 s and verified the original transcript was recovered. Clicked a silence at 18.8 s, checked the mode selector, then used the scissors and Ctrl+Backspace in succession. Duration fell from 64.8 s to 63.8 s to 62.8 s with a single timeline pill. One red margin marker restored both seconds. Saved the copy and verified its original clip order, timings and recovered words. All 139 selected Windows tests passed, including 100% and 150% scaling, duplicate clips, overtype, undo, audio mix and MP4 export. Verified packaged startup in French and Arabic. Skipped physical camera, live mic, paid services, full capture-to-export workflow, other platforms and remaining checklist outside this inspector change. No promotion. |
+| 2026-12-17 | Native `536ad7e8d` + local changes, `3.0.0-preview.1` ZIP `806f730eab2f` | Windows x64, 1440×900, French | **Partial** | Opened a disposable 14-clip project without camera tracks. Used Backspace on a silent clip at 7.0 s. The simplified menu had no range controls, the words on either side stayed intact, and the duration went from 64.8 to 64.7 s. Restored the gap and 64.8 s using the margin scissors. Opened Generate, checked Camera, followed Open settings into Voice & Lip-Sync and verified both choices survived closing it. Simulated a missing key and video in Direct2D. Encoded and reopened a 10 s video from generated frames with a synthetic voice sample. 148 Windows tests and 45 shared app and MCP tests passed. Packaged startup passed in French and Arabic. Skipped live devices, remote generation, other platforms and remaining checklist outside this transcript/settings pass. No promotion. |
+| 2026-12-17 | Native `536ad7e8d` + local changes, `3.0.0-preview.1` ZIP `817412ec2592` | Windows x64, 1440×900, French | **Partial** | On a disposable one-clip project before the prompt translations (exe `006715b227ce`), restored the recorded camera via its margin marker and undid the change. Verified the camera inspector had no source switch. Camera-only review offered 4.2 s with voice retained. On the packaged build (exe `ec08e6b4234c`) with a 14-clip copy, + Camera added three requests. Generate opened Voice & Lip-Sync for a missing reference with a 10 s capture prompt, existing 1080p Pro loop settings and no extra switch. Return kept all six requests. Verified French and Arabic startup and unchanged source project hashes. 245 native tests passed before localization. Follow-ups checked matching spoken and saved text across 18 locales and two MP4 exports restoring only the middle passage to webcam or screen alone. Skipped live devices, billable generation, other platforms and remaining checklist outside this transcript and avatar pass. No promotion. |
+| 2026-12-17 | Native `536ad7e8d` + local changes, `3.0.0-preview.1` ZIP `760fffc0bf43` | Windows x64, 1440×900, French | **Partial** | On two disposable three-clip projects (test exe `0fce58f4f94f`), reproduced the previously inert footer with an explicitly muted 3.2 s insert and a partially excluded camera. Reactivating each medium showed checks, accurate status, one voice and one camera in the review. A recorded word marked for retake and the insert used the same violet text. Only requested camera words had the blue underline. Verified the ordinary plus actions in reverse order, preservation of earlier exclusions and undo of only the last camera choice. Returned without billing. Repeated camera then voice reactivation on final path-remapped executable `72c3a796e296`. Both status checks, violet text and independent camera underline appeared. French and Arabic startup checks and source project hashes passed. 249 automated tests passed including export, layout, fill, undo and camera restoration. Skipped live devices, billable services, other platforms and remaining checklist outside this change. No promotion. |
+| 2026-12-17 | Native `536ad7e8d` + local changes, `3.0.0-preview.1` ZIP `39c18d35f887` | Windows x64, 1440×900, French | **Partial** | On a disposable three-clip project, reproduced restoration of a typo and loss of the previous word. With exe `416df8ad15ca`, all three spurious restore markers disappeared from the two typed inserts. On a second copy, a local test WAV stood in for generated speech on clip 2. Removed it one line at a time with the violet markers. The other line stayed active until clicked. After save, the track was gone and the entire timeline and transcripts were unchanged. French and Arabic startup checks and source project hashes passed. 251 automated tests passed including duplicated clips, undo and restoration of retained microphone takes. Skipped live devices, billable services, other platforms and remaining checklist outside this fix. No promotion. |
+| 2026-12-17 | Native `536ad7e8d` + local changes, `3.0.0-preview.1` ZIP `fc765f673d12` | Windows x64, 1440×900, French | **Partial** | In an isolated test window (`c90ac4d35a4b`), delayed delivery of a two-voice local render. Verified read-only text, seeking, play and pause, keyboard zoom, undo and redo, switching Media and Edit, the progress dot and reopening Transcript. Both voices applied while Composition stayed open. The 2.2× zoom, 35% background blur and playhead survived. Undo removed both voices together. On another copy Escape kept generation running and explicit Cancel left the file unchanged. Final exe `2a2ca98a1256` reused both cached WAVs from the confirmation panel. Checked identical tab widths and hit targets in 18 locales at four sizes, French and Arabic startup and unchanged source project hashes. All 256 automated tests passed serially with two exports. One first-frame timeout during parallel testing passed in series and twice in isolation. Skipped live devices, billable services, other platforms and remaining checklist outside this change. No promotion. |

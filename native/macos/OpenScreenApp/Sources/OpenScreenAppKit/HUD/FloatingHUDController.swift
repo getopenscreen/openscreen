@@ -770,7 +770,7 @@ public struct FloatingHUDView: View {
                     .font(.system(size: 11))
                     .foregroundStyle(idleFg)
                 Spacer()
-                Text("v2.5.0")
+                Text("v\(AppVersion.current)")
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(idleFg)
             }

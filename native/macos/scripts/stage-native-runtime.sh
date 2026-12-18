@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Stage the LGPL FFmpeg shared build and the same Whisper server as the desktop
+# releases. A clean install must have no dependency on the builder's home.
+set -euo pipefail
+
+contents="$1"
+sdk="$2"
+stt="$3"
+bin="$contents/MacOS"
+libs="$contents/Frameworks"
+mkdir -p "$libs" "$contents/Resources/Licenses"
+
+"$sdk/bin/ffmpeg" -L 2>&1 | grep -i 'Lesser General Public License' >/dev/null || {
+  echo "Expected the LGPL shared FFmpeg SDK" >&2
+  exit 1
+}
+"$sdk/bin/ffmpeg" -L > "$contents/Resources/Licenses/FFmpeg.txt" 2>&1
+printf '\nBuild source: https://ffmpeg.org/releases/ffmpeg-8.1.2.tar.xz\nBuild instructions: https://github.com/getopenscreen/openscreen/blob/feat/native-openscreen-core/scripts/fetch-ffmpeg-macos.mjs\n' >> "$contents/Resources/Licenses/FFmpeg.txt"
+cp "$sdk/bin/ffmpeg" "$bin/ffmpeg"
+cp "$sdk/bin/ffprobe" "$bin/ffprobe"
+
+# Keep each install name at the major version referenced by the SDK.
+for name in avcodec avdevice avfilter avformat avutil swresample swscale; do
+  src="$sdk/lib/lib$name.dylib"
+  soname="$(basename "$(otool -D "$src" | sed -n 2p)")"
+  cp -L "$src" "$libs/$soname"
+  chmod u+w "$libs/$soname"
+  install_name_tool -id "@rpath/$soname" "$libs/$soname"
+done
+for target in "$libs"/*.dylib "$bin/ffmpeg" "$bin/ffprobe" "$bin/OpenScreenApp" "$bin/openscreen-cli" "$bin/openscreen-mcp"; do
+  relative="@executable_path/../Frameworks"
+  if [[ "$target" == *.dylib ]]; then relative="@loader_path"; fi
+  while IFS= read -r dep; do
+    if [[ -f "$libs/$(basename "$dep")" ]]; then
+      install_name_tool -change "$dep" "$relative/$(basename "$dep")" "$target"
+    fi
+  done < <(otool -L "$target" | sed -E '1d;s/^[[:space:]]+//;s/ \(compatibility version.*$//')
+  if otool -L "$target" | sed 1d | grep -E '[[:space:]]/(Users|opt|usr/local|private|tmp)/' >/dev/null; then
+    echo "Unexpected external runtime dependency: $target" >&2
+    exit 1
+  fi
+  codesign --force --sign - "$target"
+done
+
+cp "$stt/whisper-stt-server" "$bin/"
+for file in "$stt"/lib{ggml*,whisper*,parakeet*}.dylib; do
+  if [[ -f "$file" ]]; then cp -L "$file" "$bin/"; fi
+done
+"$bin/ffmpeg" -version >/dev/null
+"$bin/ffprobe" -version >/dev/null
+# The server has no --help flag. Its model check proves dyld loaded all STT libraries.
+usage="$("$bin/whisper-stt-server" --help 2>&1 || true)"
+[[ "$usage" == *"OPENSCREEN_WHISPER_MODEL is required"* ]] || { echo "$usage" >&2; exit 1; }

@@ -143,13 +143,8 @@ public struct TranscriptEditorView: View {
     @ObservedObject var services: AppServicesStore
 
     @Binding var showCaptionsSubpane: Bool
-    @State private var searchQuery: String = ""
-    @State private var editingWordKey: String?
-    @State private var editingDraft: String = ""
-    @State private var selectedLanguage: String = "Français"
-    @State private var whisperPortText: String = "8178"
-    @State private var isTranscribing: Bool = false
-    @State private var statusBanner: String?
+    @StateObject private var narration = NarrationModel()
+    private var openSettings: () -> Void
     @State private var captionFontSize: Double = 36
     @State private var captionPosition: String = "Bottom"
 
@@ -157,33 +152,18 @@ public struct TranscriptEditorView: View {
         controller: AppDocumentController,
         i18n: LocalizationManager,
         services: AppServicesStore = .shared,
-        showCaptionsSubpane: Binding<Bool> = .constant(false)
+        showCaptionsSubpane: Binding<Bool> = .constant(false),
+        openSettings: @escaping () -> Void = {}
     ) {
         self.controller = controller
         self.i18n = i18n
         self.services = services
         self._showCaptionsSubpane = showCaptionsSubpane
+        self.openSettings = openSettings
     }
 
     private var hasV9Transcripts: Bool {
         !controller.document.transcripts.isEmpty
-    }
-
-    private var rustWords: [TranscriptWordItemDTO] {
-        guard hasV9Transcripts else { return [] }
-        let all = controller.transcriptWordsFromCore(lane: "recording")
-        if searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return all
-        }
-        return all.filter { $0.text.localizedCaseInsensitiveContains(searchQuery) }
-    }
-
-    private var isTranscriptRTL: Bool {
-        let lang = controller.document.transcripts.first?.language
-            ?? controller.document.transcript?.language
-            ?? i18n.currentLocale
-        let sample = rustWords.prefix(5).map(\.text).joined(separator: " ")
-        return TranscriptDirectionHelper.isRTL(languageCode: lang, textSample: sample)
     }
 
     public var body: some View {
@@ -197,103 +177,132 @@ public struct TranscriptEditorView: View {
         }
     }
 
+    private var fr: Bool { i18n.currentLocale.hasPrefix("fr") }
+
+    private var missingTranscript: AxcutAssetModel? {
+        let doc = controller.document
+        for clip in doc.timeline.clips where !doc.transcripts.contains(where: { $0.assetId == clip.assetId }) {
+            if let asset = doc.assets.first(where: { $0.id == clip.assetId }), asset.audio != nil {
+                return asset
+            }
+        }
+        return nil
+    }
+
     private func transcriptSubpane(palette p: ResolvedThemePalette) -> some View {
-        let words = rustWords
-        return Group {
-            if words.isEmpty {
-                // Exact `15_inspector_transcript.png` Empty State
-                VStack(spacing: 12) {
-                    LucideIconView("file-text", size: 28, strokeWidth: 1.7, fallback: "doc.text")
-                        .foregroundStyle(p.muted.opacity(0.75))
-                        .padding(.top, 18)
-
-                    Text("No transcript yet")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(p.fgEmphasis)
-
-                    Text("Transcribe uses local Whisper — runs on your computer, no data leaves the device.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(p.muted)
-                        .multilineTextAlignment(.center)
-                        .lineSpacing(2)
-
-                    Button {
-                        Task { await transcribeViaLoopback() }
-                    } label: {
-                        Text(isTranscribing ? "Transcribing…" : "Transcribe now")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(p.accentOn)
-                            .padding(.horizontal, 16)
-                            .frame(height: 36)
-                            .background(p.brand, in: RoundedRectangle(cornerRadius: 9))
+        VStack(spacing: 7) {
+            if let asset = missingTranscript, !narration.busy {
+                HStack {
+                    Text(asset.label).lineLimit(1).font(.caption).foregroundStyle(p.muted)
+                    Spacer()
+                    Button(fr ? "Transcrire" : "Transcribe") {
+                        narration.transcribe(path: asset.originalPath, duration: asset.durationSec ?? 0,
+                            language: "auto", assetID: asset.id)
                     }
-                    .buttonStyle(.plain)
-                    .disabled(isTranscribing)
-                    .padding(.top, 4)
-                    .padding(.bottom, 16)
+                    .controlSize(.small)
                 }
-                .frame(maxWidth: .infinity)
-            } else {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("Select words and press Backspace to cut them from the video. Double-click a word to fix its text.")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(p.muted)
-
-                    if let statusBanner {
-                        Text(statusBanner)
-                            .font(.caption2)
-                            .foregroundStyle(p.brand)
+                .padding(.horizontal, 12)
+            }
+            NarrationCanvas(model: narration, locale: i18n.currentLocale, palette: p)
+                .frame(minHeight: 140, maxHeight: .infinity)
+                .layoutPriority(1)
+            if let error = narration.notice {
+                Text(error).font(.caption).foregroundStyle(p.danger).lineLimit(3).help(error)
+            }
+            if let extra = narration.sheet?.shortageSec, extra > 0.001 {
+                HStack {
+                    Text(String(format: fr ? "Il manque %.1f s" : "%.1f s needed", extra))
+                        .font(.caption).foregroundStyle(.orange)
+                    Button(fr ? "Prolonger" : "Extend") { narration.perform(["extend": true]) }
+                }
+            }
+            if let operation = narration.operation {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text(operation).lineLimit(2).font(.caption)
+                }
+            }
+            Divider()
+            HStack(spacing: 8) {
+                if narration.recording {
+                    Circle().fill(Color.red).frame(width: 8, height: 8)
+                    Text(String(format: "%.1fs", narration.elapsed)).monospacedDigit()
+                    ProgressView(value: Double(narration.level)).tint(p.brand)
+                } else {
+                    Button { narration.perform(["edit": ["op":"fill","voice":true,"camera":false] as [String:Any]]) } label: {
+                        Label(fr ? "Voix" : "Voice", systemImage: "plus")
                     }
-
-                    // Editorial flowing word stream backed by Rust `os_app_transcript_*`
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 54), spacing: 4)], alignment: .leading, spacing: 5) {
-                        ForEach(words) { word in
-                            let active = controller.timelineSec >= word.timelineStartSec && controller.timelineSec <= word.timelineEndSec
-                            if editingWordKey == word.id {
-                                TextField("", text: $editingDraft, onCommit: {
-                                    controller.setTranscriptWordCore(assetId: word.assetId, wordId: word.wordId, text: editingDraft)
-                                    editingWordKey = nil
-                                })
-                                .textFieldStyle(.plain)
-                                .font(.system(size: 13))
-                                .padding(.horizontal, 2)
-                                .overlay(alignment: .bottom) { Rectangle().fill(p.brand).frame(height: 2) }
-                            } else {
-                                Text(word.text)
-                                    .font(.system(size: 13, weight: word.trimmed ? .semibold : .regular))
-                                    .strikethrough(word.trimmed, color: p.danger)
-                                    .foregroundStyle(word.trimmed ? p.danger : p.fg)
-                                    .overlay(alignment: .bottom) {
-                                        if active {
-                                            Rectangle().fill(p.brand).frame(height: 2)
-                                        }
-                                    }
-                                    .onTapGesture(count: 2) {
-                                        editingWordKey = word.id
-                                        editingDraft = word.text
-                                    }
-                                    .onTapGesture(count: 1) {
-                                        controller.seek(to: word.timelineStartSec)
-                                    }
-                                    .contextMenu {
-                                        Button(word.trimmed ? "Restore word" : "Cut word from video") {
-                                            controller.toggleTranscriptTrimSpanCore(
-                                                assetId: word.assetId,
-                                                startSec: word.timelineStartSec,
-                                                endSec: word.timelineEndSec
-                                            )
-                                        }
-                                        if word.edited {
-                                            Button("Revert text edit") {
-                                                controller.revertTranscriptWordCore(assetId: word.assetId, wordId: word.wordId)
-                                            }
-                                        }
-                                    }
+                    .help(fr ? "Ajouter la voix aux passages muets" : "Add voice to silent passages")
+                    .disabled(narration.busy)
+                    Button { narration.perform(["edit": ["op":"fill","voice":false,"camera":true] as [String:Any]]) } label: {
+                        Label(fr ? "Caméra" : "Camera", systemImage: "plus")
+                    }
+                    .help(fr ? "Ajouter la caméra aux passages sans image" : "Add missing camera")
+                    .disabled(narration.busy)
+                    Spacer()
+                }
+                Button { narration.microphone(language: i18n.currentLocale) } label: {
+                    Image(systemName: narration.recording ? "stop.fill" : "mic.fill")
+                        .foregroundStyle(narration.recording ? Color.red : p.fg)
+                        .frame(width: 22, height: 18)
+                }
+                .keyboardShortcut("m", modifiers: .control)
+                .help(fr ? "Enregistrer · ⌃M" : "Record · ⌃M")
+                .disabled(narration.operation != nil)
+                if !narration.recording {
+                    Button { narration.reviewMedia(store: services.secretStore) } label: {
+                        Label(fr ? "Générer" : "Generate", systemImage: "sparkles")
+                    }
+                    .buttonStyle(.borderedProminent).tint(p.brand)
+                    .disabled(narration.busy || (narration.sheet?.shortageSec ?? 0) > 0.001)
+                }
+            }
+            .font(.system(size: 12, weight: .semibold))
+            .controlSize(.regular)
+            .padding(.horizontal, 11)
+            .padding(.bottom, 10)
+        }
+        .onAppear { narration.reload(controller) }
+        .onChange(of: controller.document) { _ in narration.reload(controller) }
+        .onDisappear {
+            if narration.recording { narration.finishRecording(language: i18n.currentLocale) }
+        }
+        .sheet(isPresented: $narration.reviewAudio) {
+            VStack(alignment: .leading, spacing: 16) {
+                Text(fr ? "Garder la voix enregistrée ?" : "Keep the recorded voice?").font(.headline)
+                Text(fr ? "Le texte est déjà dans la transcription." : "The words are already in your transcript.")
+                HStack {
+                    Button(fr ? "Écouter" : "Listen") { narration.audition() }
+                    Spacer()
+                    Button(fr ? "Texte seul" : "Text only") { narration.keep(false) }
+                    Button(fr ? "Garder la voix" : "Keep recording") { narration.keep(true) }
+                        .buttonStyle(.borderedProminent).tint(p.brand)
+                }
+            }.padding(24).frame(width: 430).interactiveDismissDisabled()
+        }
+        .sheet(isPresented: Binding(get: { narration.review != nil }, set: { if !$0 { narration.review = nil } })) {
+            if let review = narration.review {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text(fr ? "Générer les médias" : "Generate media").font(.headline)
+                    if let summary = review.summary { Text(summary) }
+                    if let setup = review.setup { Text(setup).foregroundStyle(.orange) }
+                    if review.paid == true {
+                        Text(fr ? "Appels facturés par fal.ai" : "Paid fal.ai requests").foregroundStyle(.orange)
+                    }
+                    HStack {
+                        Button(fr ? "Retour" : "Back") { narration.review = nil }
+                        Spacer()
+                        if review.ready {
+                            Button(fr ? "Générer" : "Generate") { narration.generate(store: services.secretStore) }
+                                .buttonStyle(.borderedProminent).tint(p.brand)
+                        } else if review.setup != nil {
+                            Button(fr ? "Réglages" : "Settings") {
+                                narration.review = nil
+                                openSettings()
                             }
                         }
                     }
-                    .environment(\.layoutDirection, isTranscriptRTL ? .rightToLeft : .leftToRight)
-                }
+                }.padding(24).frame(width: 430)
             }
         }
     }
@@ -376,7 +385,7 @@ public struct TranscriptEditorView: View {
                     .foregroundStyle(p.fg2)
                 HStack(spacing: 8) {
                     HStack {
-                        Text(selectedLanguage)
+                        Text(controller.document.transcripts.first?.language ?? i18n.currentLocale)
                             .font(.system(size: 12.5, weight: .medium))
                             .foregroundStyle(p.fg)
                         Spacer()
@@ -404,141 +413,6 @@ public struct TranscriptEditorView: View {
                     .foregroundStyle(p.muted)
                     .lineSpacing(2)
             }
-        }
-    }
-
-    @ViewBuilder
-    private func wordChip(_ word: TranscriptWordItemDTO, palette p: ResolvedThemePalette) -> some View {
-        let isActive = controller.timelineSec >= word.timelineStartSec && controller.timelineSec <= word.timelineEndSec
-        if editingWordKey == word.id {
-            TextField("", text: $editingDraft, onCommit: {
-                controller.setTranscriptWordCore(assetId: word.assetId, wordId: word.wordId, text: editingDraft)
-                editingWordKey = nil
-            })
-            .textFieldStyle(.roundedBorder)
-            .frame(width: 90)
-        } else {
-            Text(word.text)
-                .font(.system(size: 12, weight: isActive ? .semibold : .regular))
-                .strikethrough(word.trimmed, color: p.danger)
-                .foregroundStyle(word.trimmed ? p.muted : (isActive ? p.brand : (word.isFiller ? p.warn : p.fg)))
-                .padding(.horizontal, 6)
-                .padding(.vertical, 3)
-                .background(
-                    isActive ? p.accentSoft : (word.edited ? p.zoom.opacity(0.16) : p.surface2),
-                    in: RoundedRectangle(cornerRadius: 5)
-                )
-                .onTapGesture(count: 2) {
-                    editingWordKey = word.id
-                    editingDraft = word.text
-                }
-                .onTapGesture {
-                    controller.seek(to: word.timelineStartSec)
-                }
-                .contextMenu {
-                    Button("Edit Word") {
-                        editingWordKey = word.id
-                        editingDraft = word.text
-                    }
-                    if word.edited {
-                        Button("Revert to Original") {
-                            controller.revertTranscriptWordCore(assetId: word.assetId, wordId: word.wordId)
-                        }
-                    }
-                    Button(word.trimmed ? "Restore Word" : "Cut Word from Timeline") {
-                        controller.toggleTranscriptTrimSpanCore(
-                            assetId: word.assetId,
-                            startSec: word.startSec,
-                            endSec: word.endSec,
-                            reason: "Cut word: \(word.text)"
-                        )
-                    }
-                }
-        }
-    }
-
-    private func transcribeViaLoopback() async {
-        guard let asset = controller.document.assets.first else {
-            statusBanner = "No media asset in project."
-            return
-        }
-        isTranscribing = true
-        statusBanner = nil
-        defer { isTranscribing = false }
-
-        let port = UInt16(whisperPortText) ?? 8178
-        let url = URL(fileURLWithPath: asset.originalPath)
-
-        if url.pathExtension.lowercased() == "wav", FileManager.default.fileExists(atPath: url.path) {
-            let req = SttTranscribeRequestDTO(
-                wavPath: url.path,
-                host: "127.0.0.1",
-                port: port,
-                language: selectedLanguage,
-                prompt: controller.document.project.vocabulary,
-                backend: "whispercpp-metal",
-                durationSec: asset.durationSec
-            )
-            if let coreResp = controller.transcribeCoreLoopback(request: req) {
-                let segments = coreResp.segments.map { seg in
-                    AxcutTranscriptSegmentModel(
-                        id: seg.id,
-                        kind: .speech,
-                        startSec: seg.startSec,
-                        endSec: seg.endSec,
-                        text: seg.text,
-                        wordIds: seg.words.map(\.id)
-                    )
-                }
-                let words = coreResp.segments.flatMap { seg in
-                    seg.words.map { w in
-                        AxcutWordModel(
-                            id: w.id,
-                            segmentId: seg.id,
-                            startSec: w.startSec,
-                            endSec: w.endSec,
-                            text: w.text,
-                            originalText: nil,
-                            source: .asr
-                        )
-                    }
-                }
-                let tr = AxcutTranscriptModel(
-                    assetId: asset.id,
-                    language: coreResp.detectedLanguage ?? (selectedLanguage == "auto" ? "en" : selectedLanguage),
-                    segments: segments,
-                    words: words
-                )
-                controller.mutate { doc in
-                    doc.transcript = tr
-                    doc.transcripts.removeAll { $0.assetId == asset.id }
-                    doc.transcripts.append(tr)
-                }
-                return
-            }
-        }
-
-        let client = WhisperSTTLoopbackClient(port: port)
-        let mediaData = (try? Data(contentsOf: url)) ?? Data()
-        do {
-            let response = try await client.infer(
-                audioData: mediaData,
-                filename: url.lastPathComponent,
-                language: selectedLanguage,
-                glossaryPrompt: controller.document.project.vocabulary
-            )
-            let model = WhisperSTTLoopbackClient.toTranscriptModel(
-                response: response,
-                assetId: asset.id,
-                fallbackLanguage: selectedLanguage == "auto" ? "en" : selectedLanguage
-            )
-            controller.mutate { doc in
-                doc.transcript = model
-                doc.transcripts.removeAll { $0.assetId == asset.id }
-                doc.transcripts.append(model)
-            }
-        } catch {
-            statusBanner = "whisper-stt-server (127.0.0.1:\(port)): \(error.localizedDescription)"
         }
     }
 }

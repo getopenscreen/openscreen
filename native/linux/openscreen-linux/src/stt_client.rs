@@ -58,6 +58,8 @@ pub fn transcribe_wav_to_axcut(
                 text: w.text,
                 original_text: None,
                 source: Some(WordSource::Asr),
+                camera_requested: None,
+                keep_voice: false,
             });
         }
         segments.push(AxcutTranscriptSegment {

@@ -38,6 +38,8 @@ pub fn resolve_public_dir(custom: Option<&Path>) -> Option<PathBuf> {
             roots.push(anc.to_path_buf());
         }
     }
+    // A portable release must never embed or search the build machine's checkout.
+    #[cfg(any(debug_assertions, test))]
     for anc in Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().take(5) {
         roots.push(anc.to_path_buf());
     }
@@ -137,7 +139,7 @@ fn fast_box_blur_rgba(src: &[u8], width: usize, height: usize, radius: usize) ->
 
 fn rgba_to_premul_bgra(rgba: &[u8]) -> Vec<u8> {
     let mut bgra = Vec::with_capacity(rgba.len());
-    for px in rgba.chunks_exact(4) {
+    for px in rgba.as_chunks::<4>().0 {
         let r = px[0] as u16;
         let g = px[1] as u16;
         let b = px[2] as u16;

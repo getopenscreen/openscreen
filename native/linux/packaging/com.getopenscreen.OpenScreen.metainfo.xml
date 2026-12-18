@@ -35,6 +35,11 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release type="development" version="3.0.0-rc.1" date="2026-12-18">
+      <description>
+        <p>First release candidate for the native Linux editor.</p>
+      </description>
+    </release>
     <release version="0.3.0" date="2026-12-12">
       <description>
         <p>Initial native Linux GTK4 and Libadwaita release.</p>

@@ -14,7 +14,7 @@ use crate::timeline::{
     is_raw_sec_kept, kept_raw_spans, kept_span_containing_raw, next_kept_raw_start_at_or_after,
     output_duration_of_raw_span, project_playback_sec_to_raw_timeline,
     project_raw_timeline_sec_to_playback, resolve_native_position, resolve_playback_segments,
-    total_programme_duration_sec, SpeedSpan,
+    total_programme_duration_sec, Interval, SpeedSpan,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -473,7 +473,8 @@ pub fn heard_ceiling_in_kept_span(
 }
 
 /// Wall-clock duration (seconds) from `raw_sec` until the next cut boundary, clip boundary, or
-/// speed-region edge. Used by native audio mixers to split PCM blocks sample-accurately across cuts.
+/// speed-region edge, mute or narration change. Split PCM blocks there so a replacement word
+/// never starts late or spills across the original recording.
 pub fn next_playback_boundary_dt_sec(
     doc: &AxcutDocument,
     raw_sec: f64,
@@ -483,12 +484,23 @@ pub fn next_playback_boundary_dt_sec(
     let span = kept_span_containing_raw(raw_sec, &kept)?;
     let speeds = doc_speed_spans(doc);
     let mut next_edge = span.end_sec;
-    for sp in &speeds {
-        if sp.start_sec > raw_sec + 1e-6 && sp.start_sec < next_edge {
-            next_edge = sp.start_sec;
+    let mut consider = |edge: f64| {
+        if edge > raw_sec + 1e-6 && edge < next_edge {
+            next_edge = edge;
         }
-        if sp.end_sec > raw_sec + 1e-6 && sp.end_sec < next_edge {
-            next_edge = sp.end_sec;
+    };
+    for sp in &speeds {
+        consider(sp.start_sec);
+        consider(sp.end_sec);
+    }
+    for mute in &doc.timeline.mute_ranges {
+        consider(mute.start_sec);
+        consider(mute.end_sec);
+    }
+    for track in &doc.audio_tracks {
+        if let Some(window) = narration_window(doc, track) {
+            consider(window.raw.start_sec);
+            consider(window.raw.end_sec);
         }
     }
     let out_dt = output_duration_of_raw_span(raw_sec, next_edge, &speeds);
@@ -548,6 +560,97 @@ pub fn effective_speed_at(doc: &AxcutDocument, timeline_sec: f64) -> f64 {
     1.0
 }
 
+/// Stable project identifiers. Both are attached to a clip, never to an independent audio row.
+pub const NARRATION: &str = "narration";
+pub const GENERATED_NARRATION: &str = "narration.generated";
+
+/// Only legacy standalone takes have their own caption lane and STT pass.
+/// Clip narration is already transcribed in its host's word stream.
+pub fn is_legacy_voiceover(track: &AxcutAudioTrack) -> bool {
+    track.kind == AudioTrackKind::Voiceover && !is_narration(track)
+}
+
+pub fn is_generated_narration(track: &AxcutAudioTrack) -> bool {
+    track.kind == AudioTrackKind::Voiceover && track.track_id.as_deref() == Some(GENERATED_NARRATION)
+}
+
+/// Transcript narration is attached to one clip occurrence. Its source bounds index
+/// the HOST footage, whereas offset_ms indexes the take. Never interpret a nonzero
+/// screen in-point as a WAV offset or fall back to another copy of the same asset.
+pub fn is_narration(track: &AxcutAudioTrack) -> bool {
+    track.kind == AudioTrackKind::Voiceover
+        && matches!(track.track_id.as_deref(), Some(NARRATION | GENERATED_NARRATION))
+}
+
+#[derive(Clone, Copy)]
+pub struct NarrationWindow {
+    pub raw: Interval,
+    pub wav_offset_sec: f64,
+}
+
+fn narration_window(
+    doc: &AxcutDocument,
+    track: &AxcutAudioTrack,
+) -> Option<NarrationWindow> {
+    if !is_narration(track) || track.muted {
+        return None;
+    }
+    let id = track.clip_id.as_deref()?;
+    let clip = doc.timeline.clips.iter().find(|c| c.id == id)?;
+    let from = track.source_start_sec?;
+    let to = track.source_end_sec?;
+    if !from.is_finite() || !to.is_finite() {
+        return None;
+    }
+    let start = from.max(clip.source_start_sec);
+    let end = to.min(clip.resolved_source_end_sec());
+    let base = clip.timeline_start_sec - clip.source_start_sec;
+    let raw = Interval {
+        start_sec: base + start,
+        end_sec: (base + end).min(clip.timeline_end_sec),
+    };
+    (raw.end_sec > raw.start_sec).then_some(NarrationWindow {
+        raw,
+        wav_offset_sec: track.offset_ms as f64 / 1000.0 + (start - from),
+    })
+}
+
+/// The single audible projection for preview, export, the transcript and lip-sync.
+/// A render masks a microphone take only inside its own clip-local span. Neither
+/// the underlying WAV nor its offset changes. At playback time, discard unrelated
+/// spans before looking for overlapping replacements.
+pub fn audible_narration(
+    doc: &AxcutDocument,
+    at: Option<f64>,
+) -> impl Iterator<Item = (&AxcutAudioTrack, NarrationWindow)> {
+    let contains = move |r: Interval| at.is_none_or(|t| t >= r.start_sec && t < r.end_sec);
+    doc.audio_tracks.iter().filter_map(move |t| {
+        let w = narration_window(doc, t)?;
+        contains(w.raw).then_some((t, w))
+    }).flat_map(move |(t, w)| {
+        let mut parts = None;
+        if !is_generated_narration(t) {
+            for other in &doc.audio_tracks {
+                if other.clip_id != t.clip_id || !is_generated_narration(other) {
+                    continue;
+                }
+                let Some(mask) = narration_window(doc, other) else { continue };
+                if mask.raw.start_sec < w.raw.end_sec && mask.raw.end_sec > w.raw.start_sec {
+                    let before = parts.as_deref().unwrap_or(std::slice::from_ref(&w.raw));
+                    parts = Some(crate::timeline::subtract_interval(before, mask.raw));
+                }
+            }
+        }
+        let whole = parts.is_none().then_some(w.raw);
+        whole.into_iter().chain(parts.into_iter().flatten())
+            .filter(move |r| contains(*r))
+            .map(move |raw| (t, NarrationWindow {
+                raw,
+                wav_offset_sec: w.wav_offset_sec + (raw.start_sec - w.raw.start_sec),
+            }))
+    })
+}
+
 /// Compute exact audio gains, mute gates, and source playheads at RAW `timeline_sec`.
 pub fn resolve_audio_mix(
     doc: &AxcutDocument,
@@ -566,10 +669,9 @@ pub fn resolve_audio_mix(
         .iter()
         .any(|m| timeline_sec >= m.start_sec && timeline_sec < m.end_sec);
 
-    let primary_muted = mute_recording || in_mute_range || !in_kept || pos.is_none();
-    let primary_gain = if primary_muted { 0.0 } else { 1.0 };
+    let mut primary_muted = mute_recording || in_mute_range || !in_kept || pos.is_none();
 
-    // Auxiliary audio tracks (voiceover / music) are placed in output programme time and play at
+    // Independent tracks (voiceover / music) are placed in output programme time and play at
     // their natural 1.0× speed (never sped up by video speed regions, matching v2.5.0 `VirtualPreview`).
     let speeds = doc_speed_spans(doc);
     let output_time_sec = project_raw_timeline_sec_to_playback(
@@ -579,11 +681,25 @@ pub fn resolve_audio_mix(
         &speeds,
     );
     let mut tracks = Vec::new();
-    for track in &doc.audio_tracks {
-        if let Some(active) =
-            evaluate_audio_track(doc, track, output_time_sec, &speeds)
-        {
+    for track in doc.audio_tracks.iter().filter(|t| !is_narration(t)) {
+        if let Some(active) = evaluate_audio_track(doc, track, output_time_sec, &speeds) {
             tracks.push(active);
+        }
+    }
+    if in_kept && pos.is_some() {
+        for (track, window) in audible_narration(doc, Some(timeline_sec)) {
+            let raw = window.raw;
+            primary_muted = true;
+            let local = timeline_sec - raw.start_sec;
+            tracks.push(ActiveAudioTrackGain {
+                track_id: track.id.clone(),
+                asset_id: track.asset_id.clone(),
+                kind: AudioSourceKind::Voiceover,
+                gain: track_gain(track, raw.end_sec - raw.start_sec, local),
+                muted: false,
+                source_time_sec: window.wav_offset_sec + local,
+                playback_rate,
+            });
         }
     }
 
@@ -594,7 +710,7 @@ pub fn resolve_audio_mix(
         primary_asset_id: pos.as_ref().map(|p| p.clip.asset_id.clone()),
         playback_rate,
         primary_muted,
-        primary_gain,
+        primary_gain: if primary_muted { 0.0 } else { 1.0 },
         tracks,
     }
 }
@@ -640,23 +756,8 @@ fn evaluate_audio_track(
         return None;
     }
 
-    let dur_ms = (playback_span_sec * 1000.0).max(1.0);
-    let elapsed_ms = (local_sec * 1000.0).max(0.0);
-    let remaining_ms = ((playback_span_sec - local_sec) * 1000.0).max(0.0);
-
-    let mut env = 1.0_f64;
-    if track.fade_in_ms > 0 {
-        let fade_in = (track.fade_in_ms as f64).min(dur_ms);
-        env *= (elapsed_ms / fade_in).clamp(0.0, 1.0);
-    }
-    if track.fade_out_ms > 0 {
-        let fade_out = (track.fade_out_ms as f64).min(dur_ms);
-        env *= (remaining_ms / fade_out).clamp(0.0, 1.0);
-    }
-
     let muted = track.muted;
-    let base_vol = 10.0_f64.powf(track.gain_db / 20.0).clamp(0.0, 4.0);
-    let gain = if muted { 0.0 } else { (base_vol * env) as f32 };
+    let gain = track_gain(track, playback_span_sec, local_sec);
     let base_src = track
         .source_start_sec
         .unwrap_or_else(|| track.offset_ms as f64 / 1000.0)
@@ -689,6 +790,26 @@ fn evaluate_audio_track(
         source_time_sec,
         playback_rate: 1.0,
     })
+}
+
+fn track_gain(track: &AxcutAudioTrack, playback_span_sec: f64, local_sec: f64) -> f32 {
+    if track.muted {
+        return 0.0;
+    }
+    let dur_ms = (playback_span_sec * 1000.0).max(1.0);
+    let elapsed_ms = (local_sec * 1000.0).max(0.0);
+    let remaining_ms = ((playback_span_sec - local_sec) * 1000.0).max(0.0);
+    let mut env = 1.0_f64;
+    if track.fade_in_ms > 0 {
+        let fade_in = (track.fade_in_ms as f64).min(dur_ms);
+        env *= (elapsed_ms / fade_in).clamp(0.0, 1.0);
+    }
+    if track.fade_out_ms > 0 {
+        let fade_out = (track.fade_out_ms as f64).min(dur_ms);
+        env *= (remaining_ms / fade_out).clamp(0.0, 1.0);
+    }
+    let base_vol = 10.0_f64.powf(track.gain_db / 20.0).clamp(0.0, 4.0);
+    (base_vol * env) as f32
 }
 
 /// Mix stereo interleaved f32 PCM buffers with hard-clipping safety clamp `[-1.0, 1.0]`.

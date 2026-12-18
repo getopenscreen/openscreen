@@ -1,6 +1,6 @@
 [package]
 name = "openscreen-win"
-version = "2.5.0"
+version.workspace = true
 edition.workspace = true
 license = "MIT"
 description = "Windows native application (Win32 + D3D11 + DirectComposition + Direct2D + DirectWrite + WASAPI + UIA)"
@@ -12,7 +12,7 @@ path = "src/main.rs"
 [features]
 default = []
 # Enable direct linkage to openscreen-compositor when FFmpeg SDK (`FFMPEG_DIR`) is present.
-compositor-bridge = ["dep:openscreen-compositor"]
+compositor-bridge = ["dep:openscreen-compositor", "openscreen-app/compositor-bridge"]
 
 [dependencies]
 anyhow.workspace = true

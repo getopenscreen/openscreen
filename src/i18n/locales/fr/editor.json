@@ -118,6 +118,7 @@
 		"camera": "Caméra",
 		"editableCursor": "Curseur éditable",
 		"editableCursorTip": "Activé : curseur éditable, avec changement de style et zoom automatique. Désactivé : curseur système, enregistré dans la vidéo.",
+		"countdown": "Compte à rebours",
 		"autoZoom": "Zoom automatique après l'enregistrement",
 		"hideDesktopIcons": "Masquer les icônes du bureau",
 		"hideDesktopIconsHintMac": "Retire les icônes du bureau des enregistrements d'écran. Elles restent sur votre bureau.",

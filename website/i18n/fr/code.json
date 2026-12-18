@@ -1130,5 +1130,114 @@
   },
   "home.hero.stars": {
     "message": "{count} étoiles sur GitHub"
+  },
+  "v3.download": {
+    "message": "Télécharger la préversion Windows x64"
+  },
+  "v3.details": {
+    "message": "Préversion Windows x64"
+  },
+  "v3.workflow.title": {
+    "message": "Une seule transcription pour tous vos clips."
+  },
+  "v3.workflow.summary": {
+    "message": "Whisper transcrit votre enregistrement sur votre PC. Le texte suit la tête de lecture d’un clip à l’autre et vos corrections se retrouvent dans les sous-titres."
+  },
+  "v3.record.title": {
+    "message": "Écrivez ou dictez une phrase"
+  },
+  "v3.record.body": {
+    "message": "Le mode Insertion fige l’image pendant l’ajout de la narration. Le mode Refrappe utilise la durée disponible. Au micro, gardez le texte seul ou conservez aussi votre enregistrement."
+  },
+  "v3.trim.title": {
+    "message": "Effacez une hésitation"
+  },
+  "v3.trim.body": {
+    "message": "Sélectionnez un mot. Retour arrière efface la voix sans changer la durée. Ctrl + Retour arrière coupe aussi le passage vidéo correspondant."
+  },
+  "v3.voice.title": {
+    "message": "Gardez votre voix ou régénérez-la"
+  },
+  "v3.voice.body": {
+    "message": "La régénération de la voix et la synchronisation labiale de la caméra sont facultatives. OpenScreen vous demande confirmation avant d’envoyer du texte, du son ou de la vidéo à fal.ai, un service payant."
+  },
+  "v3.ready": {
+    "message": "Archive ZIP portable avec un exécutable non signé. Aucune installation requise."
+  },
+  "v3.pending": {
+    "message": "Le ZIP de la préversion n’est pas disponible ici pour le moment. Essayez la démo interactive sur cette page et consultez les dernières versions sur GitHub."
+  },
+  "v3.notes": {
+    "message": "Notes de version"
+  },
+  "v3.releases": {
+    "message": "Toutes les versions sur GitHub"
+  },
+  "v3.before": {
+    "message": "Avant de l’essayer"
+  },
+  "v3.requirements": {
+    "message": "Utilisez un PC Windows 11 x64 avec Direct3D 11, Media Foundation et des pilotes graphiques à jour. Pour fonctionner en local, Whisper nécessite AVX2, le chargeur Vulkan et un modèle à télécharger dans l’application."
+  },
+  "v3.install": {
+    "message": "Extrayez tout le ZIP et lancez {exe} depuis le dossier extrait. Faites un nouvel enregistrement ou travaillez sur une copie de votre projet."
+  },
+  "v3.feedback": {
+    "message": "Donner votre avis sur GitHub"
+  },
+  "v3.screenshot": {
+    "message": "Éditeur d’OpenScreen 3 avec une ligne de la transcription surlignée à la position de la tête de lecture, au-dessus d’une timeline de six clips."
+  },
+  "v3.meta.title": {
+    "message": "Préversion d’OpenScreen 3 — montez vos captures vidéo à partir du texte"
+  },
+  "v3.meta.description": {
+    "message": "Testez le montage par transcription dans OpenScreen 3, logiciel libre et gratuit de capture d’écran et de montage vidéo. Démo interactive et préversion Windows x64 native."
+  },
+  "v3.badge": {
+    "message": "Préversion"
+  },
+  "v3.title": {
+    "message": "Montez la démo"
+  },
+  "v3.emphasis": {
+    "message": "comme un texte."
+  },
+  "v3.summary": {
+    "message": "Enregistrez votre écran, puis corrigez une phrase ou coupez un silence dans la transcription. Inutile de refaire la prise."
+  },
+  "v3.stable": {
+    "message": "Version stable"
+  },
+  "v3.free": {
+    "message": "Logiciel libre et gratuit. Application native en Rust."
+  },
+  "v3.demo.muted": {
+    "message": "Une seconde de silence. La vidéo dure toujours cinq secondes."
+  },
+  "v3.demo.cut": {
+    "message": "Voix et vidéo coupées ensemble. La démo dure maintenant quatre secondes."
+  },
+  "v3.demo.prompt": {
+    "message": "Essayez les deux actions sur le mot surligné."
+  },
+  "v3.demo.title": {
+    "message": "Démo interactive"
+  },
+  "v3.demo.reset": {
+    "message": "Réinitialiser"
+  },
+  "v3.demo.line": {
+    "message": "Cliquez sur Partager, {word} puis copiez le lien.",
+    "description": "{word} is a hesitation that disappears after editing. Keep the sentence grammatical with or without it."
+  },
+  "v3.demo.word": {
+    "message": "euh,"
+  },
+  "v3.demo.muteButton": {
+    "message": "Effacer la voix"
+  },
+  "v3.demo.cutButton": {
+    "message": "Couper aussi la vidéo"
   }
 }

@@ -4,7 +4,7 @@
 
 use crate::audio::{
     assemble_owned_pcm, build_audio_concat_plan, finish_audio, mix_click_hits,
-    mix_external_tracks,
+    mix_external_tracks, mute_recording,
     AacEncoder, PlanarPcm,
 };
 use crate::audio_jobs::{decode_and_stretch_clip_audio, ClipAudioJobs};
@@ -1861,6 +1861,10 @@ unsafe fn run_multi_inner(
         .as_ref()
         .map(|scene| scene.audio_tracks.clone())
         .unwrap_or_default();
+    let primary_mutes = scene
+        .as_ref()
+        .map(|scene| scene.primary_mutes.clone())
+        .unwrap_or_default();
     // Click hits (the "mouse clicks" toggle), laid on the programme by the app.
     let click_sound = scene
         .as_ref()
@@ -2038,9 +2042,11 @@ unsafe fn run_multi_inner(
     );
     {
         let _p = crate::export_probe::scope(crate::export_probe::Stage::AudioFinish);
+        let mut recording = assemble_owned_pcm(clip_pcm, &audio_plan);
+        mute_recording(&mut recording, &primary_mutes);
         let assembled_audio = finish_audio(
             mix_click_hits(
-                mix_external_tracks(assemble_owned_pcm(clip_pcm, &audio_plan), &audio_tracks),
+                mix_external_tracks(recording, &audio_tracks),
                 &click_sound,
             ),
             audio_settings,

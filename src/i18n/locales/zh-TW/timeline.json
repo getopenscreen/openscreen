@@ -76,6 +76,7 @@
 		"smartZoomsAndCuts": "智慧剪輯",
 		"smartZoomsAndCutsHint": "使用 AI",
 		"timelineTools": "時間軸工具",
+		"splitAtPlayhead": "在播放頭處分割",
 		"arrangeClips": "排列片段",
 		"arrangeClipsHint": "拖曳下方片段以重新排序，或拖曳新片段至此",
 		"newAnnotation": "註解",

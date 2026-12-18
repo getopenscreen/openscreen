@@ -54,8 +54,17 @@ public struct EditorTopBar: View {
         self.onSaveDiagnostics = onSaveDiagnostics
     }
 
+    static func modeTabWidth(_ i18n: LocalizationManager) -> CGFloat {
+        let font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+        let widest = EditorMode.allCases.map { mode in
+            (i18n.modeLabel(mode) as NSString).size(withAttributes: [.font: font]).width
+        }.max() ?? 0
+        return max(74, ceil(widest) + 24)
+    }
+
     public var body: some View {
         let p = services.palette
+        let tabWidth = Self.modeTabWidth(i18n)
         ZStack {
             // Truly centered 3-equal-column Mode Switch (`Media | Edit | Record`, h=36, r=11)
             HStack(spacing: 2) {
@@ -68,7 +77,8 @@ public struct EditorTopBar: View {
                         Text(i18n.modeLabel(m))
                             .font(.system(size: 13, weight: active ? .semibold : .medium))
                             .foregroundStyle(active ? p.fgEmphasis : p.muted)
-                            .frame(width: 74, height: 30)
+                            .lineLimit(1)
+                            .frame(width: tabWidth, height: 30)
                             .background(
                                 active ? p.surfaceHi : Color.clear,
                                 in: RoundedRectangle(cornerRadius: 8)
@@ -267,7 +277,7 @@ public struct OpenScreenBrandMark: View {
     }
 }
 
-/// Exact `03_wordmark_menu.png` dropdown card (`w=230..250px`, `x=76, y=52`).
+/// Keep the full candidate label visible next to the About action.
 public struct WordmarkAppMenuView: View {
     @ObservedObject var controller: AppDocumentController
     @ObservedObject var i18n: LocalizationManager
@@ -405,15 +415,16 @@ public struct WordmarkAppMenuView: View {
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(p.fg)
                 Spacer()
-                Text("2.5.0")
+                Text(AppVersion.current)
                     .font(.system(size: 12, design: .monospaced))
                     .foregroundStyle(p.muted)
+                    .fixedSize(horizontal: true, vertical: false)
             }
             .padding(.horizontal, 10)
             .frame(height: 34)
             .contentShape(Rectangle())
             .onTapGesture {
-                NSApp.orderFrontStandardAboutPanel(nil)
+                NSApp.orderFrontStandardAboutPanel(options: [.applicationVersion: AppVersion.current])
                 onClose()
             }
             menuRow(icon: "life-buoy", fallback: "lifepreserver", title: "Save Diagnostics", palette: p) {
@@ -428,7 +439,7 @@ public struct WordmarkAppMenuView: View {
             }
         }
         .padding(8)
-        .frame(width: 232)
+        .frame(width: 288)
         .background(p.surface, in: RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(p.border, lineWidth: 1))
         .shadow(color: .black.opacity(p.isDark ? 0.45 : 0.14), radius: 20, y: 8)

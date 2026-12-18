@@ -1,0 +1,295 @@
+.wrapper {
+	background: var(--os-bg);
+}
+
+.page {
+	max-width: 1264px;
+	width: 100%;
+	margin-inline: auto;
+	padding-inline: clamp(24px, 4vw, 52px);
+	color: var(--os-fg);
+	text-wrap: pretty;
+}
+
+.page:lang(ja) {
+	word-break: auto-phrase;
+}
+
+.hero,
+.description,
+.preview {
+	display: grid;
+	grid-template-columns: minmax(0, 0.83fr) minmax(0, 1fr);
+	gap: clamp(36px, 5vw, 74px);
+}
+
+.hero,
+.workflow,
+.preview {
+	padding-block: clamp(60px, 6vw, 78px);
+}
+
+.hero,
+.description {
+	align-items: center;
+}
+
+.version,
+.actions,
+.page a {
+	display: flex;
+	align-items: center;
+}
+
+.version {
+	flex-wrap: wrap;
+	gap: 12px;
+	font-weight: 680;
+	font-size: 19px;
+	letter-spacing: -0.02em;
+	color: var(--os-fg-emphasis);
+}
+
+.kicker {
+	font: 600 12px var(--ifm-font-family-monospace);
+	text-transform: uppercase;
+	letter-spacing: 0.1em;
+	color: var(--os-accent);
+}
+
+.version .kicker {
+	padding: 4px 7px;
+	background: var(--os-accent-wash);
+	border: 1px solid var(--os-accent-border);
+	border-radius: 6px;
+}
+
+.page h1,
+.workflow h2,
+.preview h2 {
+	font-weight: 700;
+	letter-spacing: -0.04em;
+	text-wrap: balance;
+}
+
+.page h1 {
+	font-size: clamp(46px, 4.65vw, 64px);
+	line-height: 1.06;
+	margin: 26px 0 22px;
+}
+
+.page h1 span {
+	color: var(--os-accent);
+}
+
+.workflow h2,
+.preview h2 {
+	font-size: clamp(34px, 3.2vw, 46px);
+	line-height: 1.1;
+	margin: 0 0 20px;
+}
+
+.page h3 {
+	font-size: 18px;
+	line-height: 1.35;
+	letter-spacing: -0.02em;
+	margin: 0 0 8px;
+}
+
+.intro p,
+.workflow p,
+.preview p {
+	margin: 0;
+	line-height: 1.6;
+}
+
+.intro > p,
+.description > p {
+	max-width: 45ch;
+	font-size: 18px;
+}
+
+.actions {
+	margin-top: 30px;
+	flex-wrap: wrap;
+	gap: 12px 24px;
+}
+
+.page a {
+	display: inline-flex;
+	gap: 6px;
+	font-weight: 550;
+	font-size: 15px;
+}
+
+.page a svg {
+	flex-shrink: 0;
+}
+
+.page .primary {
+	gap: 12px;
+	padding: 14px 18px;
+	border-radius: 9px;
+	line-height: 1.4;
+	text-align: center;
+	color: var(--os-bg);
+	background: var(--os-accent);
+	box-shadow: 0 5px 22px var(--os-accent-soft);
+}
+
+.primary:hover {
+	text-decoration: none;
+	box-shadow: 0 6px 26px var(--os-accent-ring);
+}
+
+.actions a:not(.primary) {
+	color: var(--os-fg);
+	padding-block: 8px;
+}
+
+.note {
+	font-size: 13px;
+	margin-top: 16px;
+	color: var(--os-muted);
+}
+
+.workflow,
+.preview {
+	border-top: 1px solid var(--os-border);
+}
+
+.workflow {
+	display: grid;
+	gap: 44px;
+}
+
+.description h2 {
+	margin-bottom: 0;
+}
+
+.page .screenshot {
+	display: block;
+	border: 1px solid var(--os-border);
+	border-radius: 14px;
+	box-shadow: var(--os-elev-card);
+	overflow: hidden;
+	cursor: zoom-in;
+}
+
+.screenshot img {
+	display: block;
+	width: 100%;
+	height: auto;
+}
+
+.steps {
+	display: grid;
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+	gap: 36px;
+}
+
+.steps > div {
+	position: relative;
+	padding-left: 40px;
+}
+
+.steps svg {
+	color: var(--os-accent);
+	position: absolute;
+	left: 0;
+	top: 2px;
+}
+
+.preview .kicker {
+	margin-bottom: 14px;
+}
+
+.setup > p {
+	margin-bottom: 16px;
+}
+
+.steps p,
+.setup p {
+	font-size: 15px;
+}
+
+.setup code {
+	white-space: nowrap;
+}
+
+@media (max-width: 960px) {
+	.page {
+		max-width: 738px;
+	}
+
+	.hero,
+	.workflow,
+	.preview {
+		padding-block: 52px;
+	}
+
+	.hero,
+	.description,
+	.steps,
+	.preview {
+		grid-template-columns: minmax(0, 1fr);
+	}
+
+	.description {
+		gap: 16px;
+	}
+
+	.steps {
+		gap: 26px;
+	}
+
+	.intro {
+		text-align: center;
+	}
+
+	.intro > p,
+	.page h1 {
+		margin-inline: auto;
+	}
+
+	.page h1 {
+		font-size: clamp(38px, 7.3vw, 55px);
+		max-width: 17ch;
+	}
+
+	.version,
+	.intro .actions {
+		justify-content: center;
+	}
+}
+
+@media (max-width: 520px) {
+	.page {
+		padding-inline: 16px;
+	}
+
+	.hero,
+	.workflow,
+	.preview {
+		padding-block: 38px;
+		gap: 28px;
+	}
+
+	.page h1 {
+		margin-block: 16px;
+	}
+
+	.intro > p,
+	.description > p {
+		font-size: 16px;
+	}
+
+	.actions {
+		margin-top: 22px;
+		gap: 6px 16px;
+	}
+
+	.note {
+		margin-top: 6px;
+	}
+}

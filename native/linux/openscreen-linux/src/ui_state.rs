@@ -1230,6 +1230,8 @@ mod tests {
                     text: "Hello".into(),
                     original_text: None,
                     source: Some(WordSource::Asr),
+                    camera_requested: None,
+                    keep_voice: false,
                 },
                 AxcutWord {
                     id: "w2".into(),
@@ -1239,6 +1241,8 @@ mod tests {
                     text: "world".into(),
                     original_text: None,
                     source: Some(WordSource::Asr),
+                    camera_requested: None,
+                    keep_voice: false,
                 },
             ],
         });
@@ -1317,6 +1321,15 @@ mod tests {
         assert!(!is_recording_muted(&doc));
         assert!(hist.redo(&mut doc).is_some());
         assert!(is_recording_muted(&doc));
-        assert_eq!(doc.zoom_ranges.len(), 2);
+        // A single edit across a split leaves a source-anchored fragment on
+        // each clip. Undo/redo must retain both and the previous zoom.
+        assert_eq!(doc.zoom_ranges.len(), 3);
+        let fragments: Vec<_> = doc.zoom_ranges.iter().filter(|z| z.depth == 3).collect();
+        assert_eq!(fragments.len(), 2);
+        for (index, (start, end)) in [(3000., 5000.), (5000., 6000.)].into_iter().enumerate() {
+            let part = fragments[index];
+            assert_eq!(part.clip_id.as_ref(), Some(&doc.timeline.clips[index].id));
+            assert_eq!((part.start_ms, part.end_ms), (start, end));
+        }
     }
 }

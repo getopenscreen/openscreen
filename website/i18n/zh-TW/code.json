@@ -1130,5 +1130,114 @@
   },
   "home.hero.stars": {
     "message": "GitHub 上 {count} 顆星"
+  },
+  "v3.download": {
+    "message": "下載 Windows x64 預覽版"
+  },
+  "v3.details": {
+    "message": "Windows x64 預覽版"
+  },
+  "v3.workflow.title": {
+    "message": "所有片段，共用一份逐字稿。"
+  },
+  "v3.workflow.summary": {
+    "message": "Whisper 在你的電腦上將錄影中的語音轉成文字。播放頭移到下一個片段時，逐字稿會同步跟進，編輯結果也會反映在字幕上。"
+  },
+  "v3.record.title": {
+    "message": "打字或口述，加入一句話"
+  },
+  "v3.record.body": {
+    "message": "選擇 Insert，加入旁白時畫面會定格。選擇 Overtype，則沿用原本的長度。使用麥克風時，可以只保留文字，也可以同時保留錄音。"
+  },
+  "v3.trim.title": {
+    "message": "去除口頭禪"
+  },
+  "v3.trim.body": {
+    "message": "選取一個詞，按 Backspace 即可消除對應的語音，影片長度不變。按 Ctrl + Backspace 則會連同對應的畫面一起剪掉。"
+  },
+  "v3.voice.title": {
+    "message": "保留原聲，或重新產生語音"
+  },
+  "v3.voice.body": {
+    "message": "重新產生語音與同步攝影機畫面的嘴形都是選用功能。OpenScreen 會先取得你的確認，再將文字、音訊或影片傳送至付費服務 fal.ai。"
+  },
+  "v3.ready": {
+    "message": "免安裝的 ZIP 壓縮檔，內含未經簽署的執行檔。"
+  },
+  "v3.pending": {
+    "message": "這裡暫時無法下載預覽版 ZIP。你可以先試試本頁的互動展示，並到 GitHub 查看新版本。"
+  },
+  "v3.notes": {
+    "message": "版本資訊"
+  },
+  "v3.releases": {
+    "message": "在 GitHub 上查看所有版本"
+  },
+  "v3.before": {
+    "message": "試用前須知"
+  },
+  "v3.requirements": {
+    "message": "請使用已安裝 Direct3D 11、Media Foundation 和最新顯示卡驅動程式的 Windows 11 x64 電腦。在本機執行 Whisper 需要 AVX2、Vulkan 載入器，以及透過應用程式下載的模型。"
+  },
+  "v3.install": {
+    "message": "將 ZIP 完整解壓縮，從解壓縮後的資料夾執行 {exe}。請錄製新影片，或使用專案副本進行測試。"
+  },
+  "v3.feedback": {
+    "message": "在 GitHub 上提供意見"
+  },
+  "v3.screenshot": {
+    "message": "OpenScreen 3 編輯器中，時間軸包含六個片段，上方的逐字稿標示出播放頭所在的那一行。"
+  },
+  "v3.meta.title": {
+    "message": "OpenScreen 3 預覽版 — 透過文字編輯螢幕錄影"
+  },
+  "v3.meta.description": {
+    "message": "在免費開源的螢幕錄影與影片編輯軟體 OpenScreen 3 中，體驗透過逐字稿剪輯影片。試用互動展示，認識 Windows x64 原生預覽版。"
+  },
+  "v3.badge": {
+    "message": "預覽版"
+  },
+  "v3.title": {
+    "message": "像修改文件一樣"
+  },
+  "v3.emphasis": {
+    "message": "剪輯示範影片。"
+  },
+  "v3.summary": {
+    "message": "錄製螢幕後，直接在逐字稿中修改一句話或剪掉一段停頓，無須重新錄製。"
+  },
+  "v3.stable": {
+    "message": "穩定版"
+  },
+  "v3.free": {
+    "message": "免費開源。使用 Rust 開發的原生應用程式。"
+  },
+  "v3.demo.muted": {
+    "message": "靜音一秒，影片長度仍為五秒。"
+  },
+  "v3.demo.cut": {
+    "message": "語音與畫面一起剪掉，示範影片現在長四秒。"
+  },
+  "v3.demo.prompt": {
+    "message": "試試用兩種方式處理標示的詞。"
+  },
+  "v3.demo.title": {
+    "message": "互動展示"
+  },
+  "v3.demo.reset": {
+    "message": "重設"
+  },
+  "v3.demo.line": {
+    "message": "按一下「分享」，{word}再複製連結。",
+    "description": "{word} is a hesitation that disappears after editing. Keep the sentence grammatical with or without it."
+  },
+  "v3.demo.word": {
+    "message": "嗯，"
+  },
+  "v3.demo.muteButton": {
+    "message": "消除語音"
+  },
+  "v3.demo.cutButton": {
+    "message": "同時剪掉影片"
   }
 }

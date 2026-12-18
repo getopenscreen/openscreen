@@ -936,7 +936,7 @@ pub fn write_wav_pcm16(
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let mut f = std::fs::File::create(path)?;
+    let mut f = std::io::BufWriter::new(std::fs::File::create(path)?);
     f.write_all(b"RIFF")?;
     f.write_all(&riff_size.to_le_bytes())?;
     f.write_all(b"WAVEfmt ")?;
@@ -1744,61 +1744,58 @@ pub mod wasapi {
         }
     }
 
-    pub struct VoiceoverRecorder {
+    pub struct MicrophoneRecorder {
         stop: Arc<AtomicBool>,
-        paused: Arc<AtomicBool>,
         peak_bits: Arc<std::sync::atomic::AtomicU32>,
         join: Option<JoinHandle<Result<()>>>,
         samples: Arc<Mutex<(Vec<f32>, u32, u16)>>,
-        avatar: bool,
     }
 
-    impl VoiceoverRecorder {
-        pub fn start(endpoint_id: Option<&str>) -> Result<Self> {
-            Self::start_capture(endpoint_id, false)
+    impl MicrophoneRecorder {
+        pub fn start_avatar(endpoint_id: &str) -> Result<Self> {
+            Self::start_capture(endpoint_id, None)
         }
 
-        pub fn start_avatar(endpoint_id: &str) -> Result<Self> {
-            Self::start_capture(Some(endpoint_id), true)
+        /// A narration take owns a bounded slot. Stop at the sample boundary
+        /// even when the editor is busy painting or the window is being moved.
+        pub fn start_narration(endpoint_id: &str, seconds: f64) -> Result<Self> {
+            anyhow::ensure!(seconds.is_finite() && seconds > 0.0, "Invalid take duration");
+            Self::start_capture(endpoint_id, Some(seconds))
+        }
+
+        pub fn captured_sec(&self) -> f64 {
+            self.samples.lock().map_or(0.0, |g| {
+                g.0.len() as f64 / (f64::from(g.1) * f64::from(g.2))
+            })
         }
 
         pub fn capture_ended(&self) -> bool {
             self.join.as_ref().is_some_and(JoinHandle::is_finished)
         }
 
-        fn start_capture(endpoint_id: Option<&str>, avatar: bool) -> Result<Self> {
+        fn start_capture(
+            endpoint_id: &str,
+            limit_sec: Option<f64>,
+        ) -> Result<Self> {
             let stop = Arc::new(AtomicBool::new(false));
             let stop_flag = Arc::clone(&stop);
-            let paused = Arc::new(AtomicBool::new(false));
-            let paused_flag = Arc::clone(&paused);
             let peak_bits = Arc::new(std::sync::atomic::AtomicU32::new(0));
             let peak_bits_clone = Arc::clone(&peak_bits);
             let samples = Arc::new(Mutex::new((Vec::<f32>::new(), 48_000u32, 1u16)));
             let samples_clone = Arc::clone(&samples);
-            let selected_ep = endpoint_id
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToOwned::to_owned);
+            let selected_ep = endpoint_id.trim().to_owned();
 
             let join = std::thread::Builder::new()
-                .name("openscreen-voiceover-cap".to_string())
+                .name("openscreen-mic-capture".to_string())
                 .spawn(move || unsafe {
                     let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
                     let run_res: Result<()> = (|| {
                         let enumerator: IMMDeviceEnumerator =
                             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-                        let device = if let Some(ref ep_id) = selected_ep {
-                            let wide: Vec<u16> =
-                                ep_id.encode_utf16().chain(std::iter::once(0)).collect();
-                            let selected = enumerator.GetDevice(PCWSTR(wide.as_ptr()));
-                            if avatar {
-                                // Never clone a voice from a different microphone after unplugging.
-                                selected?
-                            } else {
-                                selected.or_else(|_| {
-                                    enumerator.GetDefaultAudioEndpoint(eCapture, eConsole)
-                                })?
-                            }
+                        let device = if !selected_ep.is_empty() {
+                            // Never switch microphones silently after unplugging.
+                            let wide: Vec<u16> = selected_ep.encode_utf16().chain(Some(0)).collect();
+                            enumerator.GetDevice(PCWSTR(wide.as_ptr()))?
                         } else {
                             enumerator.GetDefaultAudioEndpoint(eCapture, eConsole)?
                         };
@@ -1840,6 +1837,10 @@ pub mod wasapi {
                         };
                         CoTaskMemFree(Some(mix_ptr.cast()));
                         let out_ch = actual_ch.clamp(1, 2);
+                        let sample_limit = limit_sec.map(|duration| {
+                            let frames = (duration * f64::from(sr)).floor() as usize;
+                            frames.saturating_mul(usize::from(out_ch))
+                        });
                         if let Ok(mut g) = samples_clone.lock() {
                             g.1 = sr;
                             g.2 = out_ch;
@@ -1847,7 +1848,9 @@ pub mod wasapi {
                         let cap_client: IAudioCaptureClient = client.GetService()?;
                         client.Start()?;
                         while !stop_flag.load(Ordering::Relaxed) {
-                            while cap_client.GetNextPacketSize()? > 0 {
+                            while !stop_flag.load(Ordering::Relaxed)
+                                && cap_client.GetNextPacketSize()? > 0
+                            {
                                 let mut data: *mut u8 = std::ptr::null_mut();
                                 let mut frames: u32 = 0;
                                 let mut flags: u32 = 0;
@@ -1860,61 +1863,64 @@ pub mod wasapi {
                                 )?;
                                 {
                                     let out_count = (frames as usize) * (out_ch as usize);
-                                    let is_paused = paused_flag.load(Ordering::Relaxed);
                                     let mut pkt_peak = 0.0_f32;
-                                    if !is_paused {
-                                        if let Ok(mut g) = samples_clone.lock() {
-                                            if (flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) != 0
-                                                || data.is_null()
-                                            {
-                                                let new_len = g.0.len() + out_count;
-                                                g.0.resize(new_len, 0.0);
-                                            } else if actual_bits_f32 {
-                                                let in_ch = actual_ch as usize;
-                                                let slice = std::slice::from_raw_parts(
-                                                    data as *const f32,
-                                                    (frames as usize) * in_ch,
-                                                );
-                                                for &v in slice {
-                                                    pkt_peak = pkt_peak.max(v.abs());
-                                                }
-                                                if in_ch == out_ch as usize {
-                                                    g.0.extend_from_slice(slice);
-                                                } else {
-                                                    for f in 0..(frames as usize) {
-                                                        let base = f * in_ch;
-                                                        g.0.push(slice[base]);
-                                                        if out_ch >= 2 {
-                                                            g.0.push(
-                                                                slice
-                                                                    .get(base + 1)
-                                                                    .copied()
-                                                                    .unwrap_or(slice[base]),
-                                                            );
-                                                        }
-                                                    }
-                                                }
+                                    if let Ok(mut g) = samples_clone.lock() {
+                                        if (flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) != 0
+                                            || data.is_null()
+                                        {
+                                            let new_len = g.0.len() + out_count;
+                                            g.0.resize(new_len, 0.0);
+                                        } else if actual_bits_f32 {
+                                            let in_ch = actual_ch as usize;
+                                            let slice = std::slice::from_raw_parts(
+                                                data as *const f32,
+                                                (frames as usize) * in_ch,
+                                            );
+                                            for &v in slice {
+                                                pkt_peak = pkt_peak.max(v.abs());
+                                            }
+                                            if in_ch == out_ch as usize {
+                                                g.0.extend_from_slice(slice);
                                             } else {
-                                                let in_ch = actual_ch as usize;
-                                                let slice = std::slice::from_raw_parts(
-                                                    data as *const i16,
-                                                    (frames as usize) * in_ch,
-                                                );
                                                 for f in 0..(frames as usize) {
                                                     let base = f * in_ch;
-                                                    let s0 = slice[base] as f32 / 32768.0;
-                                                    pkt_peak = pkt_peak.max(s0.abs());
-                                                    g.0.push(s0);
+                                                    g.0.push(slice[base]);
                                                     if out_ch >= 2 {
-                                                        let s1 = slice
-                                                            .get(base + 1)
-                                                            .copied()
-                                                            .map(|v| v as f32 / 32768.0)
-                                                            .unwrap_or(s0);
-                                                        pkt_peak = pkt_peak.max(s1.abs());
-                                                        g.0.push(s1);
+                                                        g.0.push(
+                                                            slice
+                                                                .get(base + 1)
+                                                                .copied()
+                                                                .unwrap_or(slice[base]),
+                                                        );
                                                     }
                                                 }
+                                            }
+                                        } else {
+                                            let in_ch = actual_ch as usize;
+                                            let slice = std::slice::from_raw_parts(
+                                                data as *const i16,
+                                                (frames as usize) * in_ch,
+                                            );
+                                            for f in 0..(frames as usize) {
+                                                let base = f * in_ch;
+                                                let s0 = slice[base] as f32 / 32768.0;
+                                                pkt_peak = pkt_peak.max(s0.abs());
+                                                g.0.push(s0);
+                                                if out_ch >= 2 {
+                                                    let s1 = slice
+                                                        .get(base + 1)
+                                                        .copied()
+                                                        .map(|v| v as f32 / 32768.0)
+                                                        .unwrap_or(s0);
+                                                    pkt_peak = pkt_peak.max(s1.abs());
+                                                    g.0.push(s1);
+                                                }
+                                            }
+                                        }
+                                        if let Some(limit) = sample_limit {
+                                            if g.0.len() >= limit {
+                                                g.0.truncate(limit);
+                                                stop_flag.store(true, Ordering::Relaxed);
                                             }
                                         }
                                     }
@@ -1933,19 +1939,10 @@ pub mod wasapi {
                 })?;
             Ok(Self {
                 stop,
-                paused,
                 peak_bits,
                 join: Some(join),
                 samples,
-                avatar,
             })
-        }
-
-        pub fn set_paused(&self, p: bool) {
-            self.paused.store(p, Ordering::Relaxed);
-            if p {
-                self.peak_bits.store(0.0_f32.to_bits(), Ordering::Relaxed);
-            }
         }
 
         pub fn level(&self) -> f32 {
@@ -1959,6 +1956,7 @@ pub mod wasapi {
             }
         }
 
+        #[cfg(test)]
         pub fn stop_to_wav(self, out_path: &std::path::Path) -> Result<f64> {
             self.stop_to_wav_localized(out_path, "en")
         }
@@ -1982,7 +1980,7 @@ pub mod wasapi {
                     })?;
             }
             let (pcm, sr, ch) = match self.samples.lock() {
-                Ok(g) => (g.0.clone(), g.1, g.2),
+                Ok(mut g) => (std::mem::take(&mut g.0), g.1, g.2),
                 Err(_) => anyhow::bail!("voiceover buffer poisoned"),
             };
             if pcm.is_empty() {
@@ -1994,7 +1992,7 @@ pub mod wasapi {
                 anyhow::bail!("No microphone audio received. Reconnect the microphone or select another input.");
             }
             let dur = pcm.len() as f64 / ch as f64 / sr as f64;
-            if self.avatar && !has_avatar_signal(&pcm, sr, ch) {
+            if !has_mic_signal(&pcm, sr, ch) {
                 if fr {
                     anyhow::bail!("Micro muet ou trop faible. Activez-le, augmentez le volume ou changez de micro.");
                 }
@@ -2005,7 +2003,7 @@ pub mod wasapi {
         }
     }
 
-    fn has_avatar_signal(samples: &[f32], rate: u32, channels: u16) -> bool {
+    fn has_mic_signal(samples: &[f32], rate: u32, channels: u16) -> bool {
         // Require 60 ms above -60 dBFS RMS. Ignore isolated clicks and DC offset
         // without rejecting a quiet recording or a mic connected to just one channel.
         let channels = channels as usize;
@@ -2035,13 +2033,11 @@ pub mod wasapi {
             openscreen_core::store::next_unique_id("avatar-mic-test")
         ));
         std::fs::write(&out, b"existing voice").unwrap();
-        let take = |pcm, outcome| VoiceoverRecorder {
+        let take = |pcm, outcome| MicrophoneRecorder {
             stop: Arc::new(AtomicBool::new(false)),
-            paused: Arc::new(AtomicBool::new(false)),
             peak_bits: Arc::new(AtomicU32::new(0)),
             join: Some(std::thread::spawn(move || outcome)),
             samples: Arc::new(Mutex::new((pcm, 16_000, 2))),
-            avatar: true,
         };
         let mut click = vec![0.0; 32_000];
         click[640] = 1.0;
@@ -2055,6 +2051,9 @@ pub mod wasapi {
             assert!(err.to_string().contains(message));
         }
         let signal: Vec<f32> = [0.0, 0.02, 0.0, -0.02].repeat(8_000);
+        let short = take(signal[..8_000].to_vec(), Ok(()));
+        assert_eq!(short.captured_sec(), 0.25);
+        short.cancel();
         let err = take(vec![0.0; 32_000], Ok(()))
             .stop_to_wav_localized(&out, "fr-FR")
             .unwrap_err();
@@ -2126,6 +2125,52 @@ mod tests {
         let snap2 = mixer.render_block(&mut buf);
         assert!(snap2.plan.primary_muted);
         assert_eq!(snap2.peak_level, 0.0);
+    }
+
+    #[test]
+    fn narration_pcm_skips_cut_audio_and_resumes_after_an_erasure_in_one_block() {
+        use crate::narration_media::{bind_take, silence};
+        use openscreen_core::document::AxcutTrimRange;
+        let mut doc = create_empty_document("mix", "Narration", "2026-12-17T00:00:00Z");
+        doc.timeline.clips.push(AxcutClip {
+            id: "host".into(),
+            asset_id: "screen".into(),
+            source_start_sec: 2.0,
+            source_end_sec: Some(2.75),
+            timeline_start_sec: 0.0,
+            timeline_end_sec: 0.75,
+            word_refs: vec![],
+            origin: RegionOrigin::System,
+            reason: String::new(),
+            crop_region: None,
+            rotation: None,
+            inserted_speech: None,
+        });
+        bind_take(&mut doc, "host", 2.125, 2.5, std::path::Path::new("take.wav"), 125).unwrap();
+        silence(&mut doc, "host", 2.5, 2.625);
+        doc.timeline.trim_ranges.push(AxcutTrimRange {
+            id: "cut".into(),
+            asset_id: "screen".into(),
+            clip_id: Some("host".into()),
+            start_sec: 2.25,
+            end_sec: 2.375,
+            reason: "cut".into(),
+            origin: RegionOrigin::User,
+        });
+        let take_id = doc.audio_tracks[0].asset_id.clone();
+        let mut mixer = SharedAudioMixerState::new(doc, 8_000);
+        let mono = |v| Arc::new(DecodedAssetPcm::from_mono(v, 8_000));
+        mixer.asset_pcm.insert("screen".into(), mono(vec![0.1; 24_000]));
+        // The first and third 125 ms of the take are excluded by offset and cut.
+        let take = [0.9, 0.2, 0.9, 0.3].map(|s| vec![s; 1_000]).concat();
+        mixer.asset_pcm.insert(take_id, mono(take));
+        mixer.clock.playing = true;
+        let mut block = vec![0.0; 5_000 * 2];
+        mixer.render_block(&mut block);
+        for (i, expected) in [0.1, 0.2, 0.3, 0.0, 0.1].into_iter().enumerate() {
+            let chunk = &block[i * 2_000..(i + 1) * 2_000];
+            assert!(chunk.iter().all(|v| (v - expected).abs() < 1e-5), "chunk {i}");
+        }
     }
 
     #[cfg(windows)]

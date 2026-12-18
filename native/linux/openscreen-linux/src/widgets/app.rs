@@ -285,7 +285,6 @@ impl OpenScreenAppWindow {
             let aud_ref = Rc::clone(&audio_worker);
             let vid_ref = Rc::clone(&video_worker);
             let doc_ref = Rc::clone(&doc);
-            let seek_ref = Rc::clone(&on_seek);
             let media_rebuild = Rc::clone(&rebuild_media_grid);
             let perf_ref = perf.clone();
             let scrub_ref = Rc::clone(&scrubbing);
@@ -311,8 +310,7 @@ impl OpenScreenAppWindow {
                 if !*scrub_ref.borrow() {
                     perf_ref.record_a11y_sync(false);
                     if let Some(i) = insp_slot.borrow().as_ref() {
-                        i.transcript_pane
-                            .refresh(&doc_ref, &cat_ref.borrow(), &seek_ref);
+                        i.transcript_pane.refresh();
                     }
                     media_rebuild();
                 }
@@ -465,7 +463,8 @@ impl OpenScreenAppWindow {
             let hdr_slot = Rc::clone(&header_slot);
             let cat_ref = Rc::clone(&catalog);
             Rc::new(move || {
-                if let Ok(saved) = store_ref.save_project(doc_ref.borrow().clone()) {
+                let snapshot = doc_ref.borrow().clone();
+                if let Ok(saved) = store_ref.save_project(snapshot) {
                     *doc_ref.borrow_mut() = saved;
                     *dirty_ref.borrow_mut() = false;
                     if let Some(h) = hdr_slot.borrow().as_ref() {
@@ -475,6 +474,44 @@ impl OpenScreenAppWindow {
             })
         };
 
+        let open_preferences: Rc<dyn Fn()> = {
+            let win_ref = window.clone();
+            let v_ref = Rc::clone(&vault);
+            let s_ref = Rc::clone(&settings);
+            let b_ref = Rc::clone(&legacy_bundle);
+            let mcp_ref = Rc::clone(&mcp_runtime);
+            let dir_ref = config_dir.clone();
+            let cat_ref = Rc::clone(&catalog);
+            let ad_ref = Rc::clone(&active_dialog);
+            Rc::new(move || {
+                if let Some(prev) = ad_ref.borrow_mut().take() {
+                    prev.close();
+                }
+                let dlg = build_ai_settings_dialog(
+                    Rc::clone(&v_ref),
+                    Rc::clone(&s_ref),
+                    Rc::clone(&b_ref),
+                    Rc::clone(&mcp_ref),
+                    dir_ref.clone(),
+                    &cat_ref.borrow(),
+                );
+                dlg.present(Some(&win_ref));
+                *ad_ref.borrow_mut() = Some(dlg);
+            })
+        };
+        let voice_settings = {
+            let win_ref = window.clone();
+            let vault = Rc::clone(&vault);
+            let settings = Rc::clone(&settings);
+            let config = config_dir.clone();
+            let locale = Rc::clone(&catalog);
+            Rc::new(move || {
+                super::transcript::setup::present(
+                    &win_ref, Rc::clone(&vault), Rc::clone(&settings),
+                    config.clone(), &locale.borrow().locale,
+                );
+            })
+        };
         let transcript_pane = TranscriptPaneWidget::new(
             Rc::clone(&doc),
             Rc::clone(&history),
@@ -482,6 +519,9 @@ impl OpenScreenAppWindow {
             config_dir.clone(),
             Rc::clone(&on_seek),
             Rc::clone(&on_doc_changed),
+            Rc::clone(&vault),
+            Rc::clone(&audio_worker),
+            voice_settings,
         );
 
         let inspector = Rc::new(FloatingInspectorWidget::new(
@@ -589,6 +629,7 @@ impl OpenScreenAppWindow {
 
         // Mode Stack: Edit | Media | Record
         let mode_stack = gtk4::Stack::new();
+        mode_stack.set_vhomogeneous(false);
         mode_stack.set_vexpand(true);
         mode_stack.set_hexpand(true);
 
@@ -599,8 +640,14 @@ impl OpenScreenAppWindow {
         main_hbox.append(&chat.root);
         main_hbox.append(&stage.root);
         main_hbox.append(&inspector.root);
-        edit_vbox.append(&main_hbox);
-        edit_vbox.append(&timeline.root);
+        let split = gtk4::Paned::new(gtk4::Orientation::Vertical);
+        split.set_start_child(Some(&main_hbox));
+        split.set_end_child(Some(&timeline.root));
+        split.set_shrink_start_child(false);
+        split.set_shrink_end_child(false);
+        split.set_resize_end_child(false);
+        split.set_position(448);
+        edit_vbox.append(&split);
         mode_stack.add_named(&edit_vbox, Some("edit"));
 
         // Mode 2: Media workspace (07_mode_media.png) with 188px bottom "Arrange clips" strip
@@ -608,6 +655,7 @@ impl OpenScreenAppWindow {
         media_outer.set_vexpand(true);
         media_outer.set_hexpand(true);
         let media_vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 18);
+        media_vbox.set_vexpand(true);
         media_vbox.set_halign(gtk4::Align::Center);
         media_vbox.set_width_request(900);
         media_vbox.set_margin_top(28);
@@ -622,10 +670,28 @@ impl OpenScreenAppWindow {
         media_flow.set_selection_mode(gtk4::SelectionMode::None);
         media_flow.set_row_spacing(14);
         media_flow.set_column_spacing(14);
-        media_flow.set_halign(gtk4::Align::Start);
+        media_flow.set_max_children_per_line(3);
+        media_flow.set_valign(gtk4::Align::Start);
+        let query = Rc::new(RefCell::new(String::new()));
+        let query_ref = Rc::clone(&query);
+        let doc_ref = Rc::clone(&doc);
+        media_flow.set_filter_func(move |child| {
+            doc_ref.borrow().assets.get(child.index() as usize).is_some_and(|asset| {
+                asset.label.to_lowercase().contains(query_ref.borrow().as_str())
+            })
+        });
+        let grid = media_flow.clone();
+        search_entry.connect_search_changed(move |entry| {
+            *query.borrow_mut() = entry.text().trim().to_lowercase();
+            grid.invalidate_filter();
+        });
         *media_grid_slot.borrow_mut() = Some(media_flow.clone());
         rebuild_media_grid();
-        media_vbox.append(&media_flow);
+        let media_scroll = gtk4::ScrolledWindow::new();
+        media_scroll.set_hscrollbar_policy(gtk4::PolicyType::Never);
+        media_scroll.set_vexpand(true);
+        media_scroll.set_child(Some(&media_flow));
+        media_vbox.append(&media_scroll);
 
         let drag_hint = gtk4::Label::new(Some("↓ Drag a clip onto the timeline below to add it"));
         drag_hint.add_css_class("caption");
@@ -670,9 +736,6 @@ impl OpenScreenAppWindow {
         }
         media_vbox.append(&import_btn);
         media_outer.append(&media_vbox);
-        let media_spacer = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-        media_spacer.set_vexpand(true);
-        media_outer.append(&media_spacer);
 
         // Bottom 188px "Arrange clips" timeline strip pinned flush at y=710..898 (07_mode_media.png)
         let arrange_strip = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
@@ -1150,55 +1213,17 @@ impl OpenScreenAppWindow {
                     let exp_ref = Rc::clone(&export_state);
                     let cat_ref = Rc::clone(&catalog);
                     let ad_ref = Rc::clone(&active_dialog);
-                    let scrim_ref = modal_scrim.clone();
+                    let parent=window.clone();
                     Rc::new(move || {
                         if let Some(prev) = ad_ref.borrow_mut().take() {
                             prev.close();
                         }
-                        while let Some(ch) = scrim_ref.first_child() {
-                            scrim_ref.remove(&ch);
-                        }
-                        let dlg = build_export_dialog(
-                            Rc::clone(&doc_ref),
-                            Rc::clone(&exp_ref),
-                            &cat_ref.borrow(),
-                        );
-                        if let Some(card) = dlg.child() {
-                            dlg.set_child(gtk4::Widget::NONE);
-                            card.set_size_request(960, 394);
-                            card.set_halign(gtk4::Align::Center);
-                            card.set_valign(gtk4::Align::Start);
-                            card.set_margin_top(52);
-                            scrim_ref.append(&card);
-                            scrim_ref.set_visible(true);
-                        }
-                    })
-                },
-                on_open_preferences: {
-                    let win_ref = window.clone();
-                    let v_ref = Rc::clone(&vault);
-                    let s_ref = Rc::clone(&settings);
-                    let b_ref = Rc::clone(&legacy_bundle);
-                    let mcp_ref = Rc::clone(&mcp_runtime);
-                    let dir_ref = config_dir.clone();
-                    let cat_ref = Rc::clone(&catalog);
-                    let ad_ref = Rc::clone(&active_dialog);
-                    Rc::new(move || {
-                        if let Some(prev) = ad_ref.borrow_mut().take() {
-                            prev.close();
-                        }
-                        let dlg = build_ai_settings_dialog(
-                            Rc::clone(&v_ref),
-                            Rc::clone(&s_ref),
-                            Rc::clone(&b_ref),
-                            Rc::clone(&mcp_ref),
-                            dir_ref.clone(),
-                            &cat_ref.borrow(),
-                        );
-                        dlg.present(Some(&win_ref));
+                        let dlg=build_export_dialog(Rc::clone(&doc_ref),Rc::clone(&exp_ref),&cat_ref.borrow());
+                        dlg.present(Some(&parent));
                         *ad_ref.borrow_mut() = Some(dlg);
                     })
                 },
+                on_open_preferences: Rc::clone(&open_preferences),
                 on_open_shortcuts: {
                     let win_ref = window.clone();
                     let sc_ref = Rc::clone(&shortcuts);
@@ -1511,7 +1536,7 @@ fn build_wordmark_overlay_card() -> gtk4::Box {
     add_item(&inner, VectorIcon::Languages, "Change language", Some("English ▾"));
     inner.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
     add_item(&inner, VectorIcon::RefreshCw, "Check for Updates", None);
-    add_item(&inner, VectorIcon::Info, "About OpenScreen", Some("2.5.0"));
+    add_item(&inner, VectorIcon::Info, "About OpenScreen", Some(env!("CARGO_PKG_VERSION")));
     add_item(&inner, VectorIcon::LifeBuoy, "Save Diagnostics", None);
     add_item(&inner, VectorIcon::Star, "Star on GitHub", None);
 

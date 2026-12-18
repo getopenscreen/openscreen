@@ -14,14 +14,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use openscreen_core::document::{
-    parse_document_file, validate_document, AssetKind, AudioTrackKind, AxcutAsset, AxcutAudioTrack,
-    AxcutClip, AxcutDocument, AxcutTranscript, AxcutTranscriptSegment, AxcutTrimRange, AxcutWord,
-    AxcutZoomRegion, InsertedSpeechMeta, InsertedSpeechMode, InsertedWebcamMode, RegionOrigin,
+    parse_document_file, validate_document, AssetKind, AxcutAsset, AxcutClip, AxcutDocument,
+    AxcutTranscript, AxcutTranscriptSegment, AxcutTrimRange, AxcutWord, AxcutZoomRegion,
+    InsertedSpeechMeta, InsertedSpeechMode, InsertedWebcamMode, RegionOrigin,
     TranscriptSegmentKind, WordSource, ZoomFocus, ZoomFocusMode, ZoomSource,
 };
 use openscreen_core::scene::{build_scene_description, SceneOutput};
 use openscreen_core::store::{next_unique_id, ProjectStore, SaveIfUnchangedOutcome};
-use openscreen_core::timeline::resequence_clips;
+use openscreen_core::timeline::{pills, resequence_clips, SpanBounds};
+
+mod narration;
 
 pub const MCP_EDITS_SETTING: &str = "mcpEditsEnabled";
 
@@ -142,6 +144,7 @@ pub struct McpAvatarStatus {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpConfigureAvatarRequest {
+    pub video_sample_path: Option<String>,
     pub portrait_path: Option<String>,
     pub voice_sample_path: Option<String>,
     pub voice_transcript: Option<String>,
@@ -243,6 +246,23 @@ pub struct McpGenerateAvatarTimelineOutcome {
 /// redacted vault status and invoke real TTS synthesis + FFmpeg clip building + Pipeline B
 /// personal avatar generation without introducing a circular crate dependency.
 pub trait McpSpeechBackend: Send + Sync {
+    fn validate_narration_take(&self, _path: &std::path::Path, _duration_sec: f64) -> Result<()> {
+        bail!("The host has no WAV validator")
+    }
+    fn render_narration_holds(&self, _doc: &AxcutDocument) -> Result<()> {
+        bail!("The host has no local freeze-frame renderer")
+    }
+    fn review_narration(&self, _doc: &AxcutDocument) -> Result<Value> {
+        bail!("The host has no narration planner")
+    }
+    fn generate_narration(
+        &self,
+        _doc: &mut AxcutDocument,
+        _allow_paid: bool,
+        _review_id: Option<&str>,
+    ) -> Result<Value> {
+        bail!("The host has no narration renderer")
+    }
     fn provider_configured(&self, provider_id: &str) -> bool;
     fn provider_enabled(&self, provider_id: &str) -> bool {
         provider_id == "fal"
@@ -270,7 +290,7 @@ pub trait McpSpeechBackend: Send + Sync {
             capture_script_en: "Hi, I'm recording my personal avatar in OpenScreen. I can now narrate product demos, intros, and walkthroughs naturally in my own voice.".into(),
             capture_script_fr: "Bonjour, j'enregistre mon avatar personnel dans OpenScreen. Je peux désormais présenter mes démos, introductions et tutoriels naturellement avec ma propre voix.".into(),
             next_steps: vec![
-                "Open AI Settings -> Avatars (or call configureAvatar with openStudio: true) so the user can record a guided 15s take with camera & mic.".into(),
+                "Open AI Settings -> Voice & Lip-Sync (or call configureAvatar with openStudio: true) so the user can record a guided 10s take with camera & mic.".into(),
                 "Or ask the user for local portraitPath (PNG/JPG) + optional voiceSamplePath (WAV/MP3) and call configureAvatar.".into(),
             ],
         }
@@ -309,9 +329,23 @@ pub trait McpSpeechBackend: Send + Sync {
 }
 
 pub type ProjectSavedCallback = Arc<dyn Fn(&str) + Send + Sync>;
+pub type VideoExporter = fn(&AxcutDocument, &VideoExport) -> Result<Value>;
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoExport {
+    pub output_path: std::path::PathBuf,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub fps: Option<u32>,
+    pub mute_recording: Option<bool>,
+    pub gif_loop: Option<bool>,
+    pub quality: Option<String>,
+}
 
 pub struct McpCoreContext {
     pub store: ProjectStore,
+    pub exporter: Option<VideoExporter>,
     pub mcp_edits_enabled: Arc<AtomicBool>,
     pub require_checkpoint_for_closed: bool,
     pub speech_backend: Option<Arc<dyn McpSpeechBackend>>,
@@ -325,6 +359,7 @@ impl McpCoreContext {
             mcp_edits_enabled: Arc::new(AtomicBool::new(edits_enabled)),
             require_checkpoint_for_closed: true,
             speech_backend: None,
+            exporter: None,
             on_project_saved: None,
         }
     }
@@ -349,7 +384,8 @@ impl McpCoreContext {
 }
 
 pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
-    vec![
+    let mut tools = Vec::from(narration::definitions());
+    tools.extend([
         McpToolDefinition {
             name: "listProjects",
             description: "List OpenScreen `.openscreen` projects sorted by updatedAt descending.",
@@ -408,6 +444,25 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
                 destructive_hint: false,
                 open_world_hint: false,
             },
+        },
+        McpToolDefinition {
+            name: "exportVideo",
+            description: "Export a saved project through the same native renderer as the editor, including clip timing, voice and camera. Requires edits enabled and a new absolute .mp4 or .gif outputPath. No provider calls.",
+            input_schema: json!({
+                "type":"object", "additionalProperties":false,
+                "properties":{
+                    "projectId":{"type":"string"},
+                    "outputPath":{"type":"string","minLength":1},
+                    "width":{"type":"integer","minimum":320,"maximum":8192,"default":1920},
+                    "height":{"type":"integer","minimum":240,"maximum":8192,"default":1080},
+                    "fps":{"type":"integer","minimum":1,"maximum":120,"default":30},
+                    "quality":{"enum":["balanced","high"],"default":"balanced"},
+                    "muteRecording":{"type":"boolean","default":false},
+                    "gifLoop":{"type":"boolean","default":true}
+                },
+                "required":["projectId","outputPath"]
+            }),
+            annotations: McpToolAnnotations { read_only_hint:false,destructive_hint:false,open_world_hint:false },
         },
         McpToolDefinition {
             name: "readCheckpoint",
@@ -556,12 +611,13 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
         },
         McpToolDefinition {
             name: "updateCaptions",
-            description: "Correct caption word text by `wordId` inside a project's transcript.",
+            description: "Correct caption text by word ID, without requesting generation. Specify clipId for duplicated or split footage so only that occurrence changes.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "projectId": { "type": "string" },
                     "assetId": { "type": "string" },
+                    "clipId": { "type": "string" },
                     "edits": {
                         "type": "array",
                         "items": {
@@ -620,7 +676,7 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
         },
         McpToolDefinition {
             name: "generateTranscriptVoice",
-            description: "Generate or schedule a transcript-driven TTS voiceover track on a project timeline (active default: fal.ai).",
+            description: "Legacy scheduling shortcut. Prepare transcript speech locally without generating. Use getNarration and editNarration for precise edits, then reviewNarration and generateNarration.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -664,7 +720,7 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
         },
         McpToolDefinition {
             name: "getAvatarStatus",
-            description: "Inspect whether the user's personal OpenScreen Avatar (portrait + optional 15s voice sample) and fal.ai key are ready for from-scratch talking-presenter generation. Always call this before generating an avatar clip.",
+            description: "Check for an avatar video reference and voice sample. reviewNarration checks the actual project, including filmed camera references and reusable local media.",
             input_schema: json!({
                 "type": "object",
                 "properties": {}
@@ -677,17 +733,18 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
         },
         McpToolDefinition {
             name: "configureAvatar",
-            description: "Configure the user's single personal OpenScreen Avatar from user-supplied local files (portraitPath, voiceSamplePath), update its model/resolution (default: omnihuman-v1.5 @ 1080p), or open OpenScreen's guided 15s Avatar Studio (openStudio: true) so the user explicitly consents and records face-to-camera. Never capture camera or microphone silently.",
+            description: "Import a consented local MP4 reference (videoSamplePath), voiceSamplePath and optional voiceTranscript for lip-sync. In the interactive app openStudio can instead invite the user to record 10s. Never capture camera or microphone silently.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
+                    "videoSamplePath": { "type": "string", "description": "Path to a local MP4 recording of the consenting presenter." },
                     "portraitPath": { "type": "string", "description": "Absolute path to a clear portrait photo (PNG, JPG, WebP)." },
                     "voiceSamplePath": { "type": "string", "description": "Absolute path to a 10–15s clean voice recording (WAV, MP3, M4A)." },
                     "voiceTranscript": { "type": "string", "description": "Optional spoken text matching voiceSamplePath." },
                     "avatarModel": { "type": "string", "enum": ["omnihuman-v1.5", "kling-avatar-v2-pro", "creatify-aurora"], "default": "omnihuman-v1.5" },
                     "resolution": { "type": "string", "enum": ["480p", "720p", "1080p"], "default": "1080p" },
                     "stylePrompt": { "type": "string", "description": "Optional subtle visual/lighting guidance (never spoken words)." },
-                    "openStudio": { "type": "boolean", "default": false, "description": "Open OpenScreen AI Settings -> Avatars so the user can record their 15s avatar with live preview." },
+                    "openStudio": { "type": "boolean", "default": false, "description": "Open OpenScreen AI Settings -> Voice & Lip-Sync so the user can record a 10s video and voice sample with live preview." },
                     "clear": { "type": "boolean", "default": false, "description": "Reset the stored personal avatar." }
                 }
             }),
@@ -789,7 +846,8 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
                 open_world_hint: false,
             },
         },
-    ]
+    ]);
+    tools
 }
 
 pub fn call_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> McpCallToolResult {
@@ -849,6 +907,14 @@ where
         }));
     }
 
+    // Do not run FFmpeg or issue a provider request for an already open
+    // project. save_project_if_unchanged also checks for races after the work.
+    if ctx.store.project_open_in_editor()?.as_deref() == Some(project_id) {
+        return McpCallToolResult::err_json(&json!({
+            "error": "project_open_in_editor", "projectId": project_id,
+            "message": "Close the project in the editor before using headless edits."
+        }));
+    }
     let (mut doc, version) = ctx.store.get_project_for_update(project_id)?;
     let summary_payload = mutate(&mut doc)?;
     validate_document(&doc)?;
@@ -875,6 +941,9 @@ where
 
 fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCallToolResult> {
     match name {
+        "getNarration" | "editNarration" | "reviewNarration" | "generateNarration" => {
+            narration::call(ctx, name, args)
+        }
         "listProjects" => {
             let open_id = ctx.store.project_open_in_editor()?;
             let projects: Vec<Value> = ctx
@@ -954,6 +1023,20 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
             McpCallToolResult::ok_json(&scene)
         }
 
+        "exportVideo" => {
+            if !ctx.edits_enabled() {
+                return consent_refusal(name);
+            }
+            let export = ctx.exporter.ok_or_else(|| {
+                anyhow::anyhow!("This build does not include the native compositor")
+            })?;
+            let doc = ctx.store.get_project(require_str(args, "projectId")?)?;
+            let options: VideoExport = serde_json::from_value(args.clone())?;
+            if !options.output_path.is_absolute() {
+                bail!("Choose an absolute outputPath")
+            }
+            McpCallToolResult::ok_json(&export(&doc, &options)?)
+        }
         "readCheckpoint" => {
             let project_id = require_str(args, "projectId")?;
             let ckpt_id = args.get("checkpointId").and_then(Value::as_str);
@@ -1061,12 +1144,13 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
                 .to_string();
 
             apply_project_mutation(ctx, name, project_id, true, |doc| {
+                let source_trim = requested_asset.is_some() || doc.timeline.clips.is_empty();
                 let asset_id = requested_asset
                     .or_else(|| doc.project.primary_asset_id.clone())
                     .or_else(|| doc.assets.first().map(|a| a.id.clone()))
                     .unwrap_or_else(|| "asset_primary".to_string());
                 let trim_id = next_unique_id("trim");
-                doc.timeline.trim_ranges.push(AxcutTrimRange {
+                let trim = AxcutTrimRange {
                     id: trim_id.clone(),
                     asset_id: asset_id.clone(),
                     clip_id: None,
@@ -1074,7 +1158,24 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
                     end_sec,
                     reason,
                     origin: RegionOrigin::Agent,
-                });
+                };
+                let parts = if source_trim {
+                    vec![trim]
+                } else {
+                    pills::trim_fragments(
+                        &doc.timeline.clips,
+                        &trim,
+                        SpanBounds {
+                            start: start_sec,
+                            end: end_sec,
+                        },
+                    )
+                };
+                let Some(first) = parts.first() else {
+                    bail!("trim is outside the timeline");
+                };
+                let asset_id = first.asset_id.clone();
+                doc.timeline.trim_ranges.extend(parts);
                 Ok(json!({
                     "trimId": trim_id,
                     "assetId": asset_id,
@@ -1089,9 +1190,7 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
             let project_id = require_str(args, "projectId")?;
             let trim_id = require_str(args, "trimId")?;
             apply_project_mutation(ctx, name, project_id, true, |doc| {
-                let before = doc.timeline.trim_ranges.len();
-                doc.timeline.trim_ranges.retain(|t| t.id != trim_id);
-                if doc.timeline.trim_ranges.len() == before {
+                if !pills::remove_trim_pill(doc, trim_id) {
                     bail!("trim `{trim_id}` not found");
                 }
                 Ok(json!({ "removed": trim_id, "totalTrims": doc.timeline.trim_ranges.len() }))
@@ -1117,7 +1216,7 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
 
             apply_project_mutation(ctx, name, project_id, true, |doc| {
                 let zoom_id = next_unique_id("zoom");
-                doc.zoom_ranges.push(AxcutZoomRegion {
+                let zoom = AxcutZoomRegion {
                     id: zoom_id.clone(),
                     start_ms,
                     end_ms,
@@ -1131,7 +1230,20 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
                     custom_scale: None,
                     source: Some(ZoomSource::Manual),
                     hide_cursor: None,
-                });
+                };
+                let parts = pills::region_fragments(
+                    &doc.timeline.clips,
+                    &zoom,
+                    SpanBounds {
+                        start: start_ms / 1000.,
+                        end: end_ms / 1000.,
+                    },
+                );
+                if parts.is_empty() {
+                    doc.zoom_ranges.push(zoom);
+                } else {
+                    doc.zoom_ranges.extend(parts);
+                }
                 Ok(json!({
                     "zoomId": zoom_id,
                     "startMs": start_ms,
@@ -1149,19 +1261,13 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
             apply_project_mutation(ctx, name, project_id, true, |doc| {
                 let mut removed = false;
                 if matches!(kind, None | Some("trim")) {
-                    let before = doc.timeline.trim_ranges.len();
-                    doc.timeline.trim_ranges.retain(|r| r.id != id);
-                    removed |= doc.timeline.trim_ranges.len() < before;
+                    removed |= pills::remove_trim_pill(doc, id);
                 }
                 if matches!(kind, None | Some("zoom")) {
-                    let before = doc.zoom_ranges.len();
-                    doc.zoom_ranges.retain(|r| r.id != id);
-                    removed |= doc.zoom_ranges.len() < before;
+                    removed |= pills::remove_region_pill(&mut doc.zoom_ranges, id);
                 }
                 if matches!(kind, None | Some("annotation")) {
-                    let before = doc.annotations.len();
-                    doc.annotations.retain(|r| r.id != id);
-                    removed |= doc.annotations.len() < before;
+                    removed |= pills::remove_region_pill(&mut doc.annotations, id);
                 }
                 if !removed {
                     bail!("modifier `{id}` not found");
@@ -1188,48 +1294,45 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
             }
 
             apply_project_mutation(ctx, name, project_id, true, |doc| {
-                let mut updated_words = std::collections::HashSet::<(String, String)>::new();
-                let mut apply_to_transcript = |tr: &mut openscreen_core::document::AxcutTranscript| {
-                    if let Some(ref target_asset) = asset_id {
-                        if &tr.asset_id != target_asset {
-                            return;
-                        }
+                use openscreen_core::commands::{apply_command_raw, DocumentCommand};
+                let asset_id = if let Some(id) = args.get("clipId") {
+                    let id = id
+                        .as_str()
+                        .ok_or_else(|| anyhow::anyhow!("Invalid clipId"))?;
+                    let c = doc
+                        .timeline
+                        .clips
+                        .iter()
+                        .find(|c| c.id == id)
+                        .ok_or_else(|| anyhow::anyhow!("Unknown clipId"))?;
+                    if asset_id.as_ref().is_some_and(|a| a != &c.asset_id) {
+                        bail!("The selected clip no longer uses this asset");
                     }
-                    for edit in &edits {
-                        if let Some(w) = tr.words.iter_mut().find(|w| w.id == edit.word_id) {
-                            if w.original_text.is_none() {
-                                w.original_text = Some(w.text.clone());
-                            }
-                            w.text = edit.text.clone();
-                            w.source = Some(WordSource::User);
-                            updated_words.insert((tr.asset_id.clone(), w.id.clone()));
-                        }
+                    let sheet = openscreen_core::narration::Sheet::new(doc);
+                    if !edits.iter().all(|edit| {
+                        sheet.pieces.iter().any(|p| {
+                            doc.timeline.clips[p.clip].id == id
+                                && p.word.as_ref() == Some(&edit.word_id)
+                        })
+                    }) {
+                        bail!("A word is outside the selected clip");
                     }
-                    for seg in &mut tr.segments {
-                        if !seg.word_ids.is_empty() {
-                            let joined: Vec<&str> = seg
-                                .word_ids
-                                .iter()
-                                .filter_map(|wid| tr.words.iter().find(|w| &w.id == wid))
-                                .map(|w| w.text.as_str())
-                                .collect();
-                            if !joined.is_empty() {
-                                seg.text = joined.join(" ");
-                            }
-                        }
-                    }
+                    Some(openscreen_core::narration_clips::isolate_clip(doc, id)?)
+                } else {
+                    asset_id
                 };
-
-                for tr in &mut doc.transcripts {
-                    apply_to_transcript(tr);
+                let count = edits.len();
+                for edit in edits {
+                    apply_command_raw(
+                        doc,
+                        DocumentCommand::UpdateTranscriptWord {
+                            asset_id: asset_id.clone(),
+                            word_id: edit.word_id,
+                            text: edit.text,
+                        },
+                    )?;
                 }
-                if let Some(tr) = &mut doc.transcript {
-                    apply_to_transcript(tr);
-                }
-                if updated_words.is_empty() {
-                    bail!("none of the requested wordIds matched a transcript word");
-                }
-                Ok(json!({ "updatedWords": updated_words.len() }))
+                Ok(json!({ "updatedWords": count }))
             })
         }
 
@@ -1347,52 +1450,7 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
             let req_end_ms = args.get("endMs").and_then(Value::as_f64);
 
             apply_project_mutation(ctx, name, project_id, true, |doc| {
-                let spoken_text = explicit_text
-                    .or_else(|| {
-                        doc.transcript.as_ref().and_then(|t| {
-                            let s = t
-                                .words
-                                .iter()
-                                .map(|w| w.text.as_str())
-                                .collect::<Vec<_>>()
-                                .join(" ");
-                            (!s.trim().is_empty()).then_some(s)
-                        })
-                    })
-                    .unwrap_or_else(|| "Voiceover narration".into());
-                let end_ms = req_end_ms
-                    .filter(|e| e.is_finite() && *e > start_ms)
-                    .unwrap_or(start_ms + 3000.0);
-                let dur_sec = ((end_ms - start_ms) / 1000.0).max(0.2);
-                let track_id = next_unique_id("voiceover");
-                doc.audio_tracks.push(AxcutAudioTrack {
-                    id: track_id.clone(),
-                    track_id: Some("voiceover".into()),
-                    start_ms,
-                    end_ms,
-                    clip_id: None,
-                    source_start_sec: Some(0.0),
-                    source_end_sec: Some(dur_sec),
-                    asset_id: next_unique_id("tts_asset"),
-                    kind: AudioTrackKind::Voiceover,
-                    duration_sec: dur_sec,
-                    offset_ms: 0,
-                    gain_db: 0.0,
-                    loop_enabled: false,
-                    fade_in_ms: 40,
-                    fade_out_ms: 60,
-                    end_overflow_ms: None,
-                    muted: false,
-                    label: format!("{provider}: {spoken_text}"),
-                    origin: RegionOrigin::Agent,
-                });
-                Ok(json!({
-                    "trackId": track_id,
-                    "provider": provider,
-                    "startMs": start_ms,
-                    "endMs": end_ms,
-                    "totalAudioTracks": doc.audio_tracks.len(),
-                }))
+                narration::schedule_voice(ctx, doc, explicit_text, start_ms, req_end_ms)
             })
         }
 
@@ -1504,6 +1562,8 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
                     let wid = next_unique_id("word_synth");
                     word_ids.push(wid.clone());
                     words.push(AxcutWord {
+                        keep_voice: false,
+                        camera_requested: None,
                         id: wid,
                         segment_id: seg_id.clone(),
                         start_sec: i as f64 * step,
@@ -1603,7 +1663,7 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
                     capture_script_en: "Hi, I'm recording my personal avatar in OpenScreen. I can now narrate product demos, intros, and walkthroughs naturally in my own voice.".into(),
                     capture_script_fr: "Bonjour, j'enregistre mon avatar personnel dans OpenScreen. Je peux désormais présenter mes démos, introductions et tutoriels naturellement avec ma propre voix.".into(),
                     next_steps: vec![
-                        "Open AI Settings -> Avatars (or call configureAvatar with openStudio: true) so the user can record a guided 15s take with camera & mic.".into(),
+                        "Open AI Settings -> Voice & Lip-Sync (or call configureAvatar with openStudio: true) so the user can record a guided 10s take with camera & mic.".into(),
                         "Or ask the user for local portraitPath (PNG/JPG) + optional voiceSamplePath (WAV/MP3) and call configureAvatar.".into(),
                     ],
                 }
@@ -1622,6 +1682,10 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
                 }));
             };
             let req = McpConfigureAvatarRequest {
+                video_sample_path: args
+                    .get("videoSamplePath")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
                 portrait_path: args
                     .get("portraitPath")
                     .and_then(Value::as_str)
@@ -1683,10 +1747,10 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
                 }));
             };
             let status = backend.avatar_status();
-            if !status.ready {
+            if !status.has_portrait {
                 return McpCallToolResult::err_json(&json!({
                     "error": "avatar_not_configured",
-                    "message": "Personal Avatar is not configured yet (portrait missing). Ask the user to either record a guided 15s take via configureAvatar({ openStudio: true }) or provide portraitPath + voiceSamplePath.",
+                    "message": "Personal Avatar is not configured yet (portrait missing). Ask the user to either record a guided 10s take via configureAvatar({ openStudio: true }) or provide portraitPath + voiceSamplePath.",
                     "status": status
                 }));
             }
@@ -1743,7 +1807,7 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
                 }));
             };
             let status = backend.avatar_status();
-            if !status.ready {
+            if !status.has_portrait {
                 return McpCallToolResult::err_json(&json!({
                     "error": "avatar_not_configured",
                     "message": "Personal Avatar is not configured yet (portrait missing).",
@@ -1805,7 +1869,7 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
                 }));
             };
             let status = backend.avatar_status();
-            if !status.ready {
+            if !status.has_portrait {
                 return McpCallToolResult::err_json(&json!({
                     "error": "avatar_not_configured",
                     "message": "Personal Avatar is not configured yet (portrait missing).",
@@ -1958,11 +2022,12 @@ mod tests {
                 "endMs": 2500
             }),
         );
-        assert!(!gen.is_error, "{}", gen.content[0].text);
+        // A project without footage cannot take an overtype. In particular
+        // never manufacture a voiceover with an asset ID and no backing file.
+        assert!(gen.is_error);
+        assert!(gen.content[0].text.contains("footage"));
         let saved = store.get_project("p1").unwrap();
-        assert_eq!(saved.audio_tracks.len(), 1);
-        assert_eq!(saved.audio_tracks[0].kind, AudioTrackKind::Voiceover);
-        assert!(saved.audio_tracks[0].label.contains("fal"));
+        assert!(saved.audio_tracks.is_empty());
         assert_eq!(
             saved.legacy_editor.as_ref().unwrap()["muteRecording"],
             Value::Bool(true)

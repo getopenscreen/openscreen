@@ -118,6 +118,7 @@
 		"camera": "摄像头",
 		"editableCursor": "可编辑光标",
 		"editableCursorTip": "开启后可修改光标样式并使用自动缩放；关闭后，系统光标将直接录制到视频中",
+		"countdown": "倒计时",
 		"autoZoom": "录制后自动缩放",
 		"hideDesktopIcons": "隐藏桌面图标",
 		"hideDesktopIconsHintMac": "录制画面中不显示桌面图标，桌面上的图标不受影响",

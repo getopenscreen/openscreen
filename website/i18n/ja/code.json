@@ -1130,5 +1130,114 @@
   },
   "home.hero.stars": {
     "message": "GitHub で {count} スター"
+  },
+  "v3.download": {
+    "message": "Windows x64 版プレビューをダウンロード"
+  },
+  "v3.details": {
+    "message": "Windows x64 版プレビュー"
+  },
+  "v3.workflow.title": {
+    "message": "すべてのクリップを、ひとつの書き起こしで。"
+  },
+  "v3.workflow.summary": {
+    "message": "Whisper が PC 上で録画の音声を書き起こします。クリップをまたいでも再生ヘッドに合わせてテキストが進み、編集内容は字幕にも反映されます。"
+  },
+  "v3.record.title": {
+    "message": "入力でも音声でも、新しい一文を追加"
+  },
+  "v3.record.body": {
+    "message": "「Insert」ではナレーションを追加する間、映像が静止します。「Overtype」では元の尺を使います。マイクを使った場合はテキストだけを残すことも、録音も残すこともできます。"
+  },
+  "v3.trim.title": {
+    "message": "言いよどみを取り除く"
+  },
+  "v3.trim.body": {
+    "message": "単語を選んで Backspace を押すと、尺を変えずにその音声だけを消せます。Ctrl + Backspace では対応する映像も一緒にカットします。"
+  },
+  "v3.voice.title": {
+    "message": "自分の声を残すか、再生成するか"
+  },
+  "v3.voice.body": {
+    "message": "音声の再生成とカメラ映像のリップシンクは任意です。OpenScreen は有料サービスの fal.ai にテキスト、音声、映像を送る前に確認を求めます。"
+  },
+  "v3.ready": {
+    "message": "署名のない実行ファイルを含むポータブル版 ZIP です。インストールは不要です。"
+  },
+  "v3.pending": {
+    "message": "現在、このページではプレビュー版の ZIP をダウンロードできません。ページ内のデモを試してみてください。最新のビルドは GitHub で確認できます。"
+  },
+  "v3.notes": {
+    "message": "リリースノート"
+  },
+  "v3.releases": {
+    "message": "GitHub ですべてのリリースを見る"
+  },
+  "v3.before": {
+    "message": "試す前に"
+  },
+  "v3.requirements": {
+    "message": "Direct3D 11、Media Foundation、最新のグラフィックスドライバーを備えた Windows 11 x64 の PC をお使いください。Whisper をローカルで使うには、AVX2、Vulkan ローダー、アプリ内でダウンロードするモデルが必要です。"
+  },
+  "v3.install": {
+    "message": "ZIP をすべて展開し、展開先のフォルダーから {exe} を起動します。新しく録画するか、プロジェクトのコピーを使ってください。"
+  },
+  "v3.feedback": {
+    "message": "GitHub でフィードバックを送る"
+  },
+  "v3.screenshot": {
+    "message": "OpenScreen 3 の編集画面。6 つのクリップが並ぶタイムラインの上で、再生ヘッドの位置に対応する書き起こしの行が強調表示されています。"
+  },
+  "v3.meta.title": {
+    "message": "OpenScreen 3 プレビュー版 — テキストで画面録画を編集"
+  },
+  "v3.meta.description": {
+    "message": "無料のオープンソース画面録画・動画編集ソフト OpenScreen 3 で、書き起こしからの編集を体験。操作できるデモと Windows x64 ネイティブのプレビュー版をご紹介します。"
+  },
+  "v3.badge": {
+    "message": "プレビュー版"
+  },
+  "v3.title": {
+    "message": "デモ動画を"
+  },
+  "v3.emphasis": {
+    "message": "文章のように編集。"
+  },
+  "v3.summary": {
+    "message": "画面を録画したら、書き起こしの中で言い回しを直したり、間をカットしたりできます。撮り直す必要はありません。"
+  },
+  "v3.stable": {
+    "message": "安定版"
+  },
+  "v3.free": {
+    "message": "無料でオープンソース。Rust 製のネイティブアプリです。"
+  },
+  "v3.demo.muted": {
+    "message": "1 秒間の無音が入ります。映像の長さは 5 秒のままです。"
+  },
+  "v3.demo.cut": {
+    "message": "音声と映像を一緒にカットしました。デモは 4 秒になりました。"
+  },
+  "v3.demo.prompt": {
+    "message": "強調表示された言葉で両方の編集を試してみましょう。"
+  },
+  "v3.demo.title": {
+    "message": "体験デモ"
+  },
+  "v3.demo.reset": {
+    "message": "リセット"
+  },
+  "v3.demo.line": {
+    "message": "「共有」をクリックして、{word}リンクをコピーします。",
+    "description": "{word} is a hesitation that disappears after editing. Keep the sentence grammatical with or without it."
+  },
+  "v3.demo.word": {
+    "message": "ええと、"
+  },
+  "v3.demo.muteButton": {
+    "message": "声を消す"
+  },
+  "v3.demo.cutButton": {
+    "message": "映像もカット"
   }
 }

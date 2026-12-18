@@ -60,7 +60,7 @@ impl V4TimelineWidget {
 
         let root = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         root.add_css_class("openscreen-timeline");
-        root.set_height_request(392);
+        root.set_height_request(227);
 
         // Transport & editing toolbar matching 02_editor_dark.png (exact 50px height)
         let transport = gtk4::CenterBox::new();
@@ -195,7 +195,7 @@ impl V4TimelineWidget {
         let drawing_area = gtk4::DrawingArea::new();
         drawing_area.set_hexpand(true);
         drawing_area.set_vexpand(true);
-        drawing_area.set_content_height(342);
+        drawing_area.set_content_height(177);
 
         {
             let doc_ref = Rc::clone(&doc);
@@ -227,13 +227,14 @@ impl V4TimelineWidget {
             click.connect_pressed(move |_gesture, _n, x, y| {
                 let width = area_ref.width() as f64;
                 let doc_b = doc_ref.borrow();
-                let model = V4TimelineModel::build(
+                let mut model = V4TimelineModel::build(
                     &doc_b,
                     *sec_ref.borrow(),
                     width,
                     *rtl_ref.borrow(),
                     1.0,
                 );
+                fit_lanes(&mut model, f64::from(area_ref.height()));
                 if let Some(pill) = model.hit_test_pill(x, y) {
                     let sel = match pill.lane {
                         TimelineTrackLane::Clip => TimelineSelection::Clip(pill.id.clone()),
@@ -374,6 +375,25 @@ impl V4TimelineWidget {
     }
 }
 
+// Keep Cairo drawing and pointer hit testing in the same lane coordinates.
+// Only reduce gaps and lane heights. Ruler glyphs stay at native resolution.
+fn fit_lanes(model: &mut V4TimelineModel, height: f64) -> (f64, f64) {
+    let scale = ((height - 177.) / (342. - 177.)).clamp(0., 1.);
+    let top = 38. + 52. * scale;
+    let step = 18. + 11. * scale;
+    for pill in &mut model.pills {
+        if pill.lane == TimelineTrackLane::Clip {
+            pill.y = top + step * 5. + scale * 5.;
+            pill.height = 34. + 32. * scale;
+        } else {
+            let lane = ((pill.y - 90.) / 29.).round();
+            pill.y = top + lane * step;
+            pill.height = 16. + 6. * scale;
+        }
+    }
+    (top, step)
+}
+
 pub fn draw_timeline_cairo(
     cr: &gtk4::cairo::Context,
     width: f64,
@@ -455,14 +475,17 @@ pub fn draw_timeline_cairo(
     }
 
     // Subtle track lane strips behind Annotations / Speed / Trim / Zoom / Audio
-    let lane_ys = [90.0, 119.0, 148.0, 176.0, 206.0];
-    for ly in lane_ys {
+    let mut fitted = model.clone();
+    let (top, step) = fit_lanes(&mut fitted, height);
+    let model = &fitted;
+    for lane in 0..5 {
+        let ly = top + f64::from(lane) * step;
         if is_light {
             cr.set_source_rgba(0.945, 0.955, 0.972, 1.0);
         } else {
             cr.set_source_rgba(0.088, 0.102, 0.138, 0.85);
         }
-        rounded_rect_path(cr, margin_x, ly - 1.0, usable_w, 24.0, 6.0);
+        rounded_rect_path(cr, margin_x, ly - 1.0, usable_w, step - 2.0, 6.0);
         let _ = cr.fill();
     }
 
@@ -479,9 +502,9 @@ pub fn draw_timeline_cairo(
         );
         cr.set_font_size(11.5);
         cr.set_source_rgba(mr, mg, mb, ma * 0.72);
-        let prompt = "Press M to add audio, V to record a voiceover";
+        let prompt = "Audio";
         if let Ok(ext) = cr.text_extents(prompt) {
-            cr.move_to((width - ext.width()) * 0.5, 222.0);
+            cr.move_to((width - ext.width()) * 0.5, top + step * 4.5 + 2.0);
             let _ = cr.show_text(prompt);
         }
     }
@@ -541,7 +564,7 @@ pub fn draw_timeline_cairo(
 
             // Circular dark pencil badge + duration label (`0:06.0`) matching 02_editor_dark.png
             let badge_cx = pill.x + 24.0;
-            let badge_cy = pill.y + 24.0;
+            let badge_cy = pill.y + (pill.height * 0.5).min(24.0);
             if is_light {
                 cr.set_source_rgba(1.0, 1.0, 1.0, 0.92);
             } else {
@@ -569,7 +592,7 @@ pub fn draw_timeline_cairo(
                     gtk4::cairo::FontWeight::Normal,
                 );
                 cr.set_font_size(12.0);
-                cr.move_to(pill.x + 44.0, pill.y + 28.0);
+                cr.move_to(pill.x + 44.0, badge_cy + 4.0);
                 let _ = cr.show_text(&pill.label);
             }
             continue;
@@ -601,19 +624,19 @@ pub fn draw_timeline_cairo(
             let _ = cr.save();
             cr.rectangle(pill.x + 6.0, pill.y, (pill.width - 10.0).max(0.0), pill.height);
             cr.clip();
-            cr.move_to(pill.x + 12.0, pill.y + 15.0);
+            cr.move_to(pill.x + 12.0, pill.y + pill.height * 0.5 + 4.0);
             let _ = cr.show_text(&pill.label);
             let _ = cr.restore();
         }
     }
 
     // Bottom horizontal scrollbar track (vertical lilac gradient matching 02_editor_dark.png y=876..889)
-    let sb_y = (height - 23.0).max(316.0);
+    let sb_y = height - (height * 0.07).clamp(12.0, 23.0);
     let sg = gtk4::cairo::LinearGradient::new(margin_x, sb_y, margin_x, sb_y + 13.0);
     sg.add_color_stop_rgb(0.0, 0.553, 0.545, 0.761);
     sg.add_color_stop_rgb(1.0, 0.439, 0.408, 0.690);
     let _ = cr.set_source(&sg);
-    rounded_rect_path(cr, margin_x, sb_y, usable_w, 13.0, 6.5);
+    rounded_rect_path(cr, margin_x, sb_y, usable_w, (height * 0.038).min(13.0), 3.0);
     let _ = cr.fill();
 
     // Playhead (#6c55ff) with rounded top cap handle

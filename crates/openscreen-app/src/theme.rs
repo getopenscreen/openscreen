@@ -267,10 +267,13 @@ pub fn resolve_locale_bundle(locales_dir: Option<&Path>, locale: &str) -> Locale
             return LocaleBundle::load_from_dir(p, locale);
         }
     }
-    let manifest_locales =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../src/i18n/locales");
-    if manifest_locales.is_dir() {
-        return LocaleBundle::load_from_dir(&manifest_locales, locale);
+    #[cfg(any(debug_assertions, test))]
+    {
+        let manifest_locales =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../src/i18n/locales");
+        if manifest_locales.is_dir() {
+            return LocaleBundle::load_from_dir(&manifest_locales, locale);
+        }
     }
     LocaleBundle {
         locale: locale.to_string(),

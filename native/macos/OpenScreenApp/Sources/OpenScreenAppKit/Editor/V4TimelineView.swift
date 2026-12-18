@@ -1,5 +1,7 @@
+import UniformTypeIdentifiers
 import Foundation
 import OpenScreenCoreBridge
+import AVFoundation
 import SwiftUI
 
 /// Exact v2.5.0 Timeline (`y=506..898`, `h=392` in Edit mode, `h=188` in Media mode):
@@ -7,7 +9,7 @@ import SwiftUI
 ///   centered `34x34` circular Play/Pause + `0:00.0 / 0:12.0`, right `Shift+Scroll Pan  Ctrl+Scroll Zoom` legend)
 /// - `29px` ruler (`0:00`..`0:12` with `MIN_LABEL_GAP_PX=76`, 5 minor subdivisions, `#6c55ff` pentagon map-pin playhead)
 /// - Bottom-anchored lanes (`x=22..1417`, `usableWidth=1396px`) with candy gradient pills, dark `#0b1220` ink,
-///   zoom ease trails, `"Press M to add audio, V to record a voiceover"` empty audio lane, `66px` emerald clip cards,
+///   zoom ease trails, `"Press M to add music or sound effects"` empty audio lane, `66px` emerald clip cards,
 ///   and `14px` bottom pan/zoom navigator scrollbar.
 public struct V4TimelineView: View {
     @ObservedObject var controller: AppDocumentController
@@ -212,7 +214,7 @@ public struct V4TimelineView: View {
                     toolIconButton("message-square", fallback: "text.bubble", help: "Add annotation (A)", palette: p) {
                         controller.addAnnotation(type: .text)
                     }
-                    // 4. Add audio (`audio-lines`, M / V)
+                    // 4. Add audio (`audio-lines`, M)
                     Button {
                         showAddAudioPopover.toggle()
                     } label: {
@@ -222,16 +224,22 @@ public struct V4TimelineView: View {
                             .background(showAddAudioPopover ? p.accentSoft : Color.clear, in: RoundedRectangle(cornerRadius: 8))
                     }
                     .buttonStyle(.plain)
-                    .help("Add audio (M) / Voiceover (V)")
+                    .help("Add audio (M)")
                     .popover(isPresented: $showAddAudioPopover, arrowEdge: .top) {
                         VStack(alignment: .leading, spacing: 8) {
-                            Button("Add voiceover (V)") {
-                                controller.addAudioTrack(kind: .voiceover, label: "Voiceover", path: "/tmp/voiceover.wav")
-                                showAddAudioPopover = false
-                            }
-                            .buttonStyle(.plain)
                             Button("Add audio track (M)") {
-                                controller.addAudioTrack(kind: .music, label: "Audio track", path: "/tmp/music.mp3")
+                                let panel = NSOpenPanel()
+                                panel.allowedContentTypes = [.audio]
+                                panel.allowsMultipleSelection = false
+                                if panel.runModal() == .OK, let url = panel.url {
+                                    Task {
+                                        do {
+                                            let duration = try await AVURLAsset(url: url).load(.duration)
+                                            controller.addAudioTrack(kind: .music, label: url.lastPathComponent,
+                                                path: url.path, durationSec: duration.seconds)
+                                        } catch { controller.lastError = error.localizedDescription }
+                                    }
+                                }
                                 showAddAudioPopover = false
                             }
                             .buttonStyle(.plain)
@@ -542,17 +550,23 @@ public struct V4TimelineView: View {
         .frame(height: 26)
     }
 
+    private var musicAndEffects: [AxcutAudioTrackModel] {
+        controller.document.audioTracks.filter {
+            $0.trackId != "narration" && $0.trackId != "narration.generated"
+        }
+    }
+
     private func audioTracksLane(palette p: ResolvedThemePalette) -> some View {
         ZStack(alignment: .leading) {
             laneBackdrop(height: 32, palette: p)
-            if controller.document.audioTracks.isEmpty {
-                Text("Press M to add audio, V to record a voiceover")
+            if musicAndEffects.isEmpty {
+                Text("Press M to add music or sound effects")
                     .font(.system(size: 11.5))
                     .foregroundStyle(p.muted)
                     .frame(width: usableTrackWidth, height: 32, alignment: .center)
                     .offset(x: trackInsetLeft)
             } else {
-                ForEach(controller.document.audioTracks) { track in
+                ForEach(musicAndEffects) { track in
                     let x = trackInsetLeft + CGFloat((track.startMs / 1000.0) * pixelsPerSecond)
                     let w = max(36, CGFloat(((track.endMs - track.startMs) / 1000.0) * pixelsPerSecond))
                     candyPill(

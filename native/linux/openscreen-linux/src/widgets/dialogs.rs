@@ -40,7 +40,7 @@ use openscreen_core::secrets::{
 };
 
 use openscreen_app::lucide_data::VectorIcon;
-use crate::exporter::{execute_core_export, ExportFormat};
+use crate::exporter::{execute_native_export, ExportFormat};
 use crate::i18n::LocaleCatalog;
 use crate::icons::lucide_image;
 use crate::secrets_linux::{LinuxPreferencesBundle, LinuxSecretServiceStore};
@@ -56,7 +56,7 @@ pub fn build_export_dialog(
     let dialog = adw::Dialog::new();
     dialog.set_title(&catalog.t("editor.topbar.export"));
     dialog.set_content_width(960);
-    dialog.set_content_height(394);
+    dialog.set_content_height(560);
 
     let content = gtk4::Box::new(gtk4::Orientation::Vertical, 16);
     content.add_css_class("openscreen-modal-card");
@@ -152,9 +152,13 @@ pub fn build_export_dialog(
         b.set_child(Some(&vb));
         b
     };
-    let q720 = make_qual_btn("720p", "1178 × 720");
-    let q1080 = make_qual_btn("1080p", "1768 × 1080");
-    let qsrc = make_qual_btn("Source", "1890 × 1154");
+    let dimensions=|quality| {
+         let (w,h)=crate::exporter::dimensions_for(&doc.borrow(),quality);
+         format!("{w} × {h}")
+    };
+    let q720 = make_qual_btn("720p", &dimensions(UiExportQuality::P720));
+    let q1080 = make_qual_btn("1080p", &dimensions(UiExportQuality::P1080));
+    let qsrc = make_qual_btn("Source", &dimensions(UiExportQuality::Source));
     q1080.set_group(Some(&q720));
     qsrc.set_group(Some(&q720));
     match export_state.borrow().quality {
@@ -184,13 +188,22 @@ pub fn build_export_dialog(
     }
     f30.set_group(Some(&f24));
     f60.set_group(Some(&f24));
-    f60.set_active(true);
+    match export_state.borrow().fps {24=>f24.set_active(true),30=>f30.set_active(true),_=>f60.set_active(true)}
     fps_row.append(&f24);
     fps_row.append(&f30);
     fps_row.append(&f60);
     content.append(&fps_row);
 
+    let destination=gtk4::Entry::new();
+    destination.set_placeholder_text(Some("Output file"));
+    let movies=default_recordings_dir(&std::env::temp_dir());
+    let filename=openscreen_core::store::next_unique_id("export");
+    let extension=if gif_btn.is_active(){"gif"}else{"mp4"};
+    destination.set_text(&movies.join(filename).with_extension(extension).to_string_lossy());
+    content.append(&destination);
     let summary_label = gtk4::Label::new(None);
+    summary_label.set_wrap(true);
+    summary_label.set_max_width_chars(90);
     summary_label.add_css_class("caption");
     summary_label.add_css_class("openscreen-muted");
     summary_label.set_xalign(0.0);
@@ -217,12 +230,25 @@ pub fn build_export_dialog(
         "#0a0d12",
         "document-save-symbolic",
     ));
-    exp_box.append(&gtk4::Label::new(Some(&catalog.t("editor.exportDialog.exportMp4"))));
+    let format_label=gtk4::Label::new(Some(&catalog.t("editor.exportDialog.exportMp4")));
+    exp_box.append(&format_label);
+    if gif_btn.is_active(){format_label.set_text("Export GIF");}
+    {
+        let target=destination.clone();
+        let mp4=catalog.t("editor.exportDialog.exportMp4");
+        gif_btn.connect_toggled(move |b|{
+            let ext=if b.is_active(){"gif"}else{"mp4"};
+            target.set_text(&PathBuf::from(target.text().as_str()).with_extension(ext).to_string_lossy());
+            format_label.set_text(if b.is_active(){"Export GIF"}else{&mp4});
+        });
+    }
     start_btn.set_child(Some(&exp_box));
     actions_row.append(&cancel_btn);
     actions_row.append(&start_btn);
 
     let cancel_flag = Arc::new(AtomicBool::new(false));
+    let cancel_on_close=cancel_flag.clone();
+    dialog.connect_closed(move |_|cancel_on_close.store(true,Ordering::Relaxed));
     {
         let c_flag = Arc::clone(&cancel_flag);
         let d_ref = dialog.clone();
@@ -258,6 +284,14 @@ pub fn build_export_dialog(
                 } else {
                     UiExportQuality::P1080
                 };
+                st.fps=if f24.is_active(){24}else if f30.is_active(){30}else{60};
+                let out=PathBuf::from(destination.text().trim()).with_extension(if gif_ref.is_active(){"gif"}else{"mp4"});
+                if out.is_file() || out.as_os_str().is_empty(){
+                    sum_ref.set_visible(true);
+                    sum_ref.set_text("Choose an unused output path to keep your existing file.");
+                    return;
+                }
+                st.output_path=out.to_string_lossy().to_string();
                 st.exporting = true;
                 st.progress_pct = 0;
                 st.build_core_export_plan(&doc_ref.borrow())
@@ -292,13 +326,15 @@ pub fn build_export_dialog(
 
             let (tx, rx) = mpsc::channel::<ExportMsg>();
             let worker_cancel = Arc::clone(&c_flag);
+            let snapshot=doc_ref.borrow().clone();
+            let config=st_ref.borrow().clone();
             std::thread::spawn(move || {
                 let tx_prog = tx.clone();
-                let res = execute_core_export(&plan, &worker_cancel, move |progress| {
-                    let pct = progress.percent.clamp(0.0, 100.0).round() as u8;
+                let res=execute_native_export(&snapshot,&config,worker_cancel,move |frames|{
+                    let pct=(frames.saturating_mul(100)/plan.total_frames.max(1)).min(99) as u8;
                     let _ = tx_prog.send(ExportMsg::Progress(pct));
                 });
-                let _ = tx.send(ExportMsg::Finished(res.map(|p| p.cancelled)));
+                let _ = tx.send(ExportMsg::Finished(res));
             });
 
             let st_poll = Rc::clone(&st_ref);
@@ -1136,12 +1172,30 @@ pub fn build_ai_settings_dialog(
 
     // Section 4: T-002 Audio AI / TTS & HeyGen
     root.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
-    let tts_hdr = gtk4::Label::new(Some("Audio AI · Text-to-Speech & HeyGen"));
+    let tts_hdr = gtk4::Label::new(Some("Audio AI · Text-to-Speech"));
     tts_hdr.add_css_class("title-4");
     tts_hdr.set_xalign(0.0);
     root.append(&tts_hdr);
 
+    let voice_settings = gtk4::Button::with_label(if catalog.locale.starts_with("fr") {
+        "Voix et synchronisation labiale"
+    } else {
+        "Voice & Lip-Sync"
+    });
+    let config = config_dir.clone();
+    let store = Rc::clone(&vault);
+    let voice_prefs = Rc::clone(&settings);
+    let locale = catalog.locale.clone();
+    voice_settings.connect_clicked(move |button| {
+        super::transcript::setup::present(
+            button, Rc::clone(&store), Rc::clone(&voice_prefs), config.clone(), &locale,
+        );
+    });
+    root.append(&voice_settings);
     for &(tid, tlabel, _def_voice, is_local) in TTS_PROVIDER_SPECS {
+        if tid == "fal" {
+            continue;
+        }
         let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
         let lbl = gtk4::Label::new(Some(tlabel));
         lbl.set_width_request(150);

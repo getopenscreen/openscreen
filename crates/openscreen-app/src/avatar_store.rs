@@ -53,24 +53,97 @@ pub fn avatar_model_max_chunk_sec(model_id: &str, resolution: &str) -> f64 {
     }
 }
 
-/// Guided ~15-second capture prompt shown in the Avatar Studio (English).
+/// One take supplies both the lip-sync video and the voice sample.
+pub const AVATAR_CAPTURE_TARGET_SEC: f32 = 10.0;
 pub const AVATAR_CAPTURE_SCRIPT_EN: &str =
-    "Hi, I'm recording my personal avatar in OpenScreen. I can now narrate product demos, intros, and walkthroughs naturally in my own voice.";
-
-/// Guided ~15-second capture prompt shown in the Avatar Studio (French).
+    "Hello and welcome to OpenScreen. Today I’ll show you how I record my screen and add my voice to a video.";
 pub const AVATAR_CAPTURE_SCRIPT_FR: &str =
-    "Bonjour, j'enregistre mon avatar personnel dans OpenScreen. Je peux désormais présenter mes démos, introductions et tutoriels naturellement avec ma propre voix.";
+    "Bonjour et bienvenue dans OpenScreen. Aujourd’hui, je vais vous montrer comment j’enregistre mon écran et comment j’ajoute ma voix à une vidéo.";
 
-/// Recommended guided capture duration (seconds) so MiniMax (>=10s), Qwen3, and Chatterbox all
-/// receive a rich, clean vocal sample without needing audio looping.
-pub const AVATAR_CAPTURE_TARGET_SEC: f32 = 15.0;
+/// Spoken words and the separate on-screen instruction. Only the spoken
+/// words belong in the voice sample transcript.
+pub struct CapturePrompt {
+    pub script: &'static str,
+    pub instruction: &'static str,
+}
+
+pub fn avatar_capture_prompt(locale: &str) -> CapturePrompt {
+    let code = locale.trim().replace('_', "-").to_ascii_lowercase();
+    let mut tags = code.split('-');
+    let language = tags.next().unwrap_or_default();
+    let (script, instruction) = match language {
+        "ar" => (
+            "مرحبًا بكم في أوبن سكرين. سأريكم اليوم كيف أسجّل شاشة الكمبيوتر وأضيف صوتي إلى الفيديو بخطوات بسيطة.",
+            "انظر إلى الكاميرا واقرأ النص بصوت عالٍ.",
+        ),
+        "cs" => (
+            "Vítejte v aplikaci OpenScreen. Dnes vám ukážu, jak nahrávám obrazovku a jak k videu přidávám vlastní komentář.",
+            "Dívejte se do kamery a přečtěte text nahlas.",
+        ),
+        "de" => (
+            "Hallo und willkommen bei OpenScreen. Heute zeige ich euch, wie ich meinen Bildschirm aufnehme und das Video selbst kommentiere.",
+            "Schauen Sie in die Kamera und lesen Sie den Text laut vor.",
+        ),
+        "es" => (
+            "Te doy la bienvenida a OpenScreen. Hoy te voy a mostrar cómo grabo mi pantalla y le pongo voz al vídeo.",
+            "Mira a la cámara y lee el texto en voz alta.",
+        ),
+        "fa" => (
+            "سلام، به اوپن اسکرین خوش آمدید. امروز به شما نشان می‌دهم چطور از صفحهٔ نمایش فیلم می‌گیرم و صدای خودم را به ویدیو اضافه می‌کنم.",
+            "به دوربین نگاه کنید و متن را با صدای بلند بخوانید.",
+        ),
+        "fr" => (AVATAR_CAPTURE_SCRIPT_FR, "Regardez la caméra et lisez ce texte à voix haute."),
+        "it" => (
+            "Ciao e benvenuti in OpenScreen. Oggi vi mostro come registro lo schermo e aggiungo la mia voce al video.",
+            "Guarda la videocamera e leggi il testo ad alta voce.",
+        ),
+        "ja" => (
+            "こんにちは。オープンスクリーンへようこそ。今日は画面を録画して、自分の声で動画に解説を加える方法をご紹介します。",
+            "カメラを見ながら、声に出して読んでください。",
+        ),
+        "ko" => (
+            "안녕하세요. 오픈스크린에 오신 것을 환영합니다. 오늘은 화면을 녹화하고 영상에 제 목소리로 설명을 넣는 방법을 보여 드릴게요.",
+            "카메라를 보면서 소리 내어 읽어 주세요.",
+        ),
+        "nl" => (
+            "Hallo en welkom bij OpenScreen. Vandaag laat ik zien hoe ik mijn scherm opneem en mijn eigen stem aan de video toevoeg.",
+            "Kijk in de camera en lees de tekst hardop.",
+        ),
+        "pl" => (
+            "Witam w OpenScreen. Dzisiaj pokażę, jak nagrywam ekran komputera i dodaję do filmu własny komentarz głosowy.",
+            "Spójrz w kamerę i przeczytaj tekst na głos.",
+        ),
+        "pt" => (
+            "Olá! Que bom ter você aqui no OpenScreen. Hoje vou mostrar como gravo a tela e coloco minha voz no vídeo.",
+            "Olhe para a câmera e leia o texto em voz alta.",
+        ),
+        "ru" => (
+            "Добро пожаловать в OpenScreen. Сегодня я покажу, как записываю видео с экрана и добавляю к нему свой голос.",
+            "Смотрите в камеру и прочитайте текст вслух.",
+        ),
+        "tr" => (
+            "Merhaba, OpenScreen’e hoş geldiniz. Bugün size ekranımı nasıl kaydettiğimi ve videoya kendi sesimi nasıl eklediğimi göstereceğim.",
+            "Kameraya bakın ve metni yüksek sesle okuyun.",
+        ),
+        "vi" => (
+            "Xin chào, rất vui được gặp bạn tại OpenScreen. Hôm nay tôi sẽ chia sẻ cách quay màn hình và thêm lời bình cho video.",
+            "Hãy nhìn vào camera và đọc to đoạn văn này.",
+        ),
+        "zh" if tags.any(|tag| matches!(tag, "hant" | "tw" | "hk" | "mo")) => (
+            "大家好，歡迎使用 OpenScreen。今天我會示範如何錄製螢幕畫面，再用自己的聲音為影片加上旁白。",
+            "請看著鏡頭，朗讀這段文字。",
+        ),
+        "zh" => (
+            "大家好，欢迎使用 OpenScreen。今天我来演示如何录制屏幕画面，再用自己的声音给视频加上旁白。",
+            "请看着镜头，朗读这段文字。",
+        ),
+        _ => (AVATAR_CAPTURE_SCRIPT_EN, "Look at the camera and read the text aloud."),
+    };
+    CapturePrompt { script, instruction }
+}
 
 pub fn avatar_capture_script_for_locale(locale: &str) -> &'static str {
-    if locale.to_ascii_lowercase().starts_with("fr") {
-        AVATAR_CAPTURE_SCRIPT_FR
-    } else {
-        AVATAR_CAPTURE_SCRIPT_EN
-    }
+    avatar_capture_prompt(locale).script
 }
 
 fn default_avatar_model() -> String {
@@ -385,7 +458,7 @@ pub fn import_avatar_voice_sample(
     Ok(profile)
 }
 
-/// Save a guided 15-second capture bundle (`portrait.png` + `voice_sample.wav` + transcript +
+/// Save a guided capture bundle (`portrait.png` + `voice_sample.wav` + transcript +
 /// optional `video_sample.mp4`) atomically into `config_dir/avatar/`.
 pub fn save_avatar_capture_bundle(
     config_dir: &Path,
@@ -1135,7 +1208,7 @@ pub fn ensure_avatar_idle_loop(
         .filter(|p| p.is_file())
         .ok_or_else(|| {
             anyhow::anyhow!(
-                "My Avatar has no portrait photo yet — open AI Settings -> Avatars first"
+                "My Avatar has no portrait photo yet — open AI Settings -> Voice & Lip-Sync first"
             )
         })?;
     if api_key.trim().is_empty() {
@@ -1611,7 +1684,7 @@ pub fn generate_avatar_timeline(
         .filter(|p| p.is_file())
         .ok_or_else(|| {
             anyhow::anyhow!(
-                "My Avatar has no portrait photo yet — open AI Settings -> Avatars to record (15s) or import a photo"
+                "My Avatar has no portrait photo yet — open AI Settings -> Voice & Lip-Sync to record a 10s video"
             )
         })?;
 
@@ -1860,7 +1933,7 @@ pub fn generate_from_scratch_avatar_clip(
         .filter(|p| p.is_file())
         .ok_or_else(|| {
             anyhow::anyhow!(
-                "My Avatar has no portrait photo yet — open AI Settings -> Avatars to record (15s) or import a photo"
+                "My Avatar has no portrait photo yet — open AI Settings -> Voice & Lip-Sync to record a 10s video"
             )
         })?;
 
@@ -2074,7 +2147,7 @@ pub fn generate_avatar_from_clip_audio(
         .filter(|p| p.is_file())
         .ok_or_else(|| {
             anyhow::anyhow!(
-                "My Avatar has no portrait photo yet — open AI Settings -> Avatars to record (15s) or import a photo"
+                "My Avatar has no portrait photo yet — open AI Settings -> Voice & Lip-Sync to record a 10s video"
             )
         })?;
 

@@ -15,13 +15,15 @@ use crate::document::{
     ZoomFocusMode, ZoomSource,
 };
 use crate::store::next_unique_id;
-use crate::timeline::resequence_clips;
+use crate::timeline::{pills, resequence_clips, SpanBounds};
 
 pub const MAX_UNDO_HISTORY: usize = 100;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum DocumentCommand {
+    /// Transcript V3. Offsets refer to the current projected Unicode sheet.
+    EditNarration { edit: crate::narration_dsl::NarrationEdit },
     #[serde(rename_all = "camelCase")]
     SplitClip {
         clip_id: String,
@@ -242,12 +244,45 @@ impl CommandHistory {
     }
 }
 
+/// A split and a duplicate can both share an asset. Only the latter
+/// repeats a word at the same source position. Match sync_clip_words.
+fn word_occurrence<'a>(
+    doc: &'a AxcutDocument,
+    asset_id: &str,
+    start_sec: f64,
+    end_sec: f64,
+) -> Result<Option<&'a AxcutClip>> {
+    let midpoint = 0.5 * (start_sec + end_sec);
+    let mut clips = doc.timeline.clips.iter().filter(|clip| {
+        clip.asset_id == asset_id
+            && clip.source_start_sec <= midpoint
+            && midpoint < clip.resolved_source_end_sec()
+    });
+    let selected = clips.next();
+    if clips.next().is_some() {
+        bail!("This word is shared. Specify clipId to edit a single occurrence.");
+    }
+    Ok(selected)
+}
+
+fn sync_asset_words(doc: &mut AxcutDocument, asset_id: &str) {
+    if let Some(tr) = doc.transcripts.iter().chain(&doc.transcript).find(|tr| tr.asset_id == asset_id) {
+        for clip in doc.timeline.clips.iter_mut().filter(|c| c.asset_id == asset_id) {
+            crate::timeline::sync_clip_words(clip, tr);
+        }
+    }
+}
+
 /// Apply one command directly without history tracking (used inside `CommandHistory::apply`).
 pub fn apply_command_raw(
     doc: &mut AxcutDocument,
     cmd: DocumentCommand,
 ) -> Result<(String, Option<String>)> {
     match cmd {
+        DocumentCommand::EditNarration { edit } => {
+            crate::narration::edit(doc, edit)?;
+            Ok(("Edit narration".into(), None))
+        }
         DocumentCommand::SplitClip {
             clip_id,
             at_timeline_sec,
@@ -268,6 +303,7 @@ pub fn apply_command_raw(
                     clip.timeline_end_sec
                 );
             }
+            pills::prepare_clip_edit(doc);
             let ratio = (at_timeline_sec - clip.timeline_start_sec)
                 / (clip.timeline_end_sec - clip.timeline_start_sec);
             let src_end = clip.resolved_source_end_sec();
@@ -290,6 +326,9 @@ pub fn apply_command_raw(
             };
             doc.timeline.clips.splice(idx..=idx, [first, second]);
             doc.timeline.clips = resequence_clips(&doc.timeline.clips);
+            crate::timeline::split_clip_links(doc, &clip_id, &second_id, split_src, at_timeline_sec);
+            pills::rederive_region_times(doc);
+            pills::sync_speed_cache(doc);
             Ok(("Split clip".to_string(), Some(second_id)))
         }
 
@@ -306,6 +345,28 @@ pub fn apply_command_raw(
                 || end_sec <= start_sec
             {
                 bail!("invalid trim range [{start_sec}, {end_sec}]");
+            }
+            if clip_id.is_none() && asset_id.is_none() && !doc.timeline.clips.is_empty() {
+                let trim_id = next_unique_id("trim");
+                let trim = AxcutTrimRange {
+                    id: trim_id.clone(),
+                    asset_id: String::new(),
+                    clip_id: None,
+                    start_sec,
+                    end_sec,
+                    reason: reason.unwrap_or_else(|| "Trim".to_string()),
+                    origin: RegionOrigin::User,
+                };
+                let parts = pills::trim_fragments(
+                    &doc.timeline.clips,
+                    &trim,
+                    SpanBounds { start: start_sec, end: end_sec },
+                );
+                if parts.is_empty() {
+                    bail!("trim is outside the timeline");
+                }
+                doc.timeline.trim_ranges.extend(parts);
+                return Ok(("Trim clip".to_string(), Some(trim_id)));
             }
             let resolved_asset = asset_id
                 .or_else(|| {
@@ -338,6 +399,7 @@ pub fn apply_command_raw(
             let Some(removed_idx) = doc.timeline.clips.iter().position(|c| c.id == clip_id) else {
                 bail!("clip `{clip_id}` not found");
             };
+            pills::prepare_clip_edit(doc);
             let removed = doc.timeline.clips.remove(removed_idx);
             let rem_start = removed.timeline_start_sec;
             let rem_end = removed.timeline_end_sec;
@@ -346,70 +408,60 @@ pub fn apply_command_raw(
             let rem_end_ms = rem_end * 1000.0;
             let rem_dur_ms = rem_dur * 1000.0;
 
+            doc.timeline.erased_narration.retain(|e| e.clip_id != clip_id);
             // Prune clip-scoped trims, zooms, and annotations anchored to the removed clip.
             // Keep source assets in `doc.assets` intact even if the last clip is removed.
             doc.timeline
                 .trim_ranges
                 .retain(|t| t.clip_id.as_deref() != Some(clip_id.as_str()));
 
-            doc.zoom_ranges.retain_mut(|z| {
-                if z.clip_id.as_deref() == Some(clip_id.as_str()) {
-                    return false;
-                }
-                if doc.timeline.clips.is_empty() {
-                    return false;
-                }
-                if z.start_ms >= rem_start_ms - 1e-3 && z.end_ms <= rem_end_ms + 1e-3 {
-                    return false;
-                }
-                if z.start_ms >= rem_end_ms - 1e-3 {
-                    z.start_ms = (z.start_ms - rem_dur_ms).max(0.0);
-                    z.end_ms = (z.end_ms - rem_dur_ms).max(z.start_ms + 50.0);
-                } else if z.end_ms > rem_start_ms {
-                    z.end_ms = (z.end_ms - rem_dur_ms).max(z.start_ms + 50.0);
-                }
-                true
-            });
-
-            doc.annotations.retain_mut(|a| {
-                if a.clip_id.as_deref() == Some(clip_id.as_str()) {
-                    return false;
-                }
-                if doc.timeline.clips.is_empty() {
-                    return false;
-                }
-                if a.start_ms >= rem_start_ms - 1e-3 && a.end_ms <= rem_end_ms + 1e-3 {
-                    return false;
-                }
-                if a.start_ms >= rem_end_ms - 1e-3 {
-                    a.start_ms = (a.start_ms - rem_dur_ms).max(0.0);
-                    a.end_ms = (a.end_ms - rem_dur_ms).max(a.start_ms + 50.0);
-                } else if a.end_ms > rem_start_ms {
-                    a.end_ms = (a.end_ms - rem_dur_ms).max(a.start_ms + 50.0);
-                }
-                true
-            });
-
-            let ripple_ranges = |ranges: &mut Vec<crate::document::AxcutRange>, empty_clips: bool| {
+            let ripple = |sec: f64| sec.min(rem_start) + (sec - rem_end).max(0.);
+            let ripple_ms = |ms: f64| ms.min(rem_start_ms) + (ms - rem_end_ms).max(0.);
+            let empty = doc.timeline.clips.is_empty();
+            macro_rules! ripple_regions {
+                ($regions:expr) => {
+                    $regions.retain_mut(|r| {
+                        if empty || r.clip_id.as_deref() == Some(clip_id.as_str()) {
+                            return false;
+                        }
+                        r.start_ms = ripple_ms(r.start_ms);
+                        r.end_ms = ripple_ms(r.end_ms);
+                        r.end_ms > r.start_ms
+                    })
+                };
+            }
+            ripple_regions!(doc.zoom_ranges);
+            ripple_regions!(doc.annotations);
+            if let Some(layouts) = &mut doc.layout_regions {
+                ripple_regions!(layouts);
+            }
+            if let Some(effects) = &mut doc.shader_effect_ranges {
+                ripple_regions!(effects);
+            }
+            for ranges in [
+                &mut doc.timeline.speed_ranges,
+                &mut doc.timeline.mute_ranges,
+                &mut doc.timeline.caption_ranges,
+            ] {
                 ranges.retain_mut(|r| {
-                    if empty_clips {
-                        return false;
-                    }
-                    if r.start_sec >= rem_start - 1e-4 && r.end_sec <= rem_end + 1e-4 {
-                        return false;
-                    }
-                    if r.start_sec >= rem_end - 1e-4 {
-                        r.start_sec = (r.start_sec - rem_dur).max(0.0);
-                        r.end_sec = (r.end_sec - rem_dur).max(r.start_sec + 0.05);
-                    } else if r.end_sec > rem_start {
-                        r.end_sec = (r.end_sec - rem_dur).max(r.start_sec + 0.05);
-                    }
-                    r.end_sec > r.start_sec + 1e-3
+                    r.start_sec = ripple(r.start_sec);
+                    r.end_sec = ripple(r.end_sec);
+                    !empty && r.end_sec > r.start_sec
                 });
-            };
-            let empty_clips = doc.timeline.clips.is_empty();
-            ripple_ranges(&mut doc.timeline.speed_ranges, empty_clips);
-            ripple_ranges(&mut doc.timeline.mute_ranges, empty_clips);
+            }
+            doc.audio_tracks.retain_mut(|take| {
+                if take.kind != AudioTrackKind::Voiceover {
+                    return true;
+                }
+                if take.clip_id.as_deref() == Some(clip_id.as_str()) {
+                    return false;
+                }
+                if take.start_ms >= rem_end_ms - 1e-4 {
+                    take.start_ms = (take.start_ms - rem_dur_ms).max(0.);
+                    take.end_ms = (take.end_ms - rem_dur_ms).max(take.start_ms);
+                }
+                true
+            });
 
             // If we deleted an atomic inserted-speech clip, prune its synthetic asset/transcript
             // and cleanly rejoin contiguous left/right halves back into one uninterrupted clip.
@@ -432,11 +484,9 @@ pub fn apply_command_raw(
                     let can_rejoin = {
                         let left = &doc.timeline.clips[left_idx];
                         let right = &doc.timeline.clips[right_idx];
-                        !left.is_synth_speech()
-                            && !right.is_synth_speech()
+                        left.is_synth_speech() == right.is_synth_speech()
                             && left.asset_id == right.asset_id
-                            && (left.resolved_source_end_sec() - right.source_start_sec).abs()
-                                <= 0.05
+                            && (left.resolved_source_end_sec() - right.source_start_sec).abs() <= 1e-7
                             && left.crop_region == right.crop_region
                             && left.rotation == right.rotation
                     };
@@ -449,6 +499,11 @@ pub fn apply_command_raw(
                             .max(0.001);
                         doc.timeline.clips[left_idx].timeline_end_sec =
                             doc.timeline.clips[left_idx].timeline_start_sec + joined_len;
+                        if let Some(tr) = doc.transcripts.iter().find(|t| t.asset_id == right.asset_id) {
+                            crate::timeline::sync_clip_words(&mut doc.timeline.clips[left_idx], tr);
+                        } else {
+                            doc.timeline.clips[left_idx].word_refs.extend(right.word_refs);
+                        }
                         // Re-anchor clip-scoped regions from `right.id` back onto `left_id`.
                         for t in &mut doc.timeline.trim_ranges {
                             if t.clip_id.as_deref() == Some(right.id.as_str()) {
@@ -465,6 +520,16 @@ pub fn apply_command_raw(
                                 a.clip_id = Some(left_id.clone());
                             }
                         }
+                        for item in doc.audio_tracks.iter_mut().filter(|a| a.kind == AudioTrackKind::Voiceover) {
+                            if item.clip_id.as_deref() == Some(right.id.as_str()) {
+                                item.clip_id = Some(left_id.clone());
+                            }
+                        }
+                        for item in doc.shader_effect_ranges.iter_mut().flatten() {
+                            if item.clip_id.as_deref() == Some(right.id.as_str()) {
+                                item.clip_id = Some(left_id.clone());
+                            }
+                        }
                         if let Some(lrs) = doc.layout_regions.as_mut() {
                             for lr in lrs {
                                 if lr.clip_id.as_deref() == Some(right.id.as_str()) {
@@ -478,6 +543,8 @@ pub fn apply_command_raw(
 
             // Ripple-pack surviving clips contiguously on the timeline.
             doc.timeline.clips = resequence_clips(&doc.timeline.clips);
+            pills::rederive_region_times(doc);
+            pills::sync_speed_cache(doc);
             Ok(("Delete clip".to_string(), None))
         }
 
@@ -492,9 +559,12 @@ pub fn apply_command_raw(
             if from_idx == target {
                 return Ok(("Reorder clip".to_string(), Some(clip_id)));
             }
+            pills::prepare_clip_edit(doc);
             let clip = doc.timeline.clips.remove(from_idx);
             doc.timeline.clips.insert(target, clip);
-            doc.timeline.clips = resequence_clips(&doc.timeline.clips);
+            let packed = resequence_clips(&doc.timeline.clips);
+            let previous = std::mem::replace(&mut doc.timeline.clips, packed);
+            pills::reanchor_clip_links(doc, &previous);
             Ok(("Reorder clip".to_string(), Some(clip_id)))
         }
 
@@ -510,37 +580,14 @@ pub fn apply_command_raw(
             {
                 bail!("invalid zoom range [{start_ms}, {end_ms}]");
             }
-            let anchored_clip_obj = clip_id
-                .as_deref()
-                .and_then(|cid| doc.timeline.clips.iter().find(|c| c.id == cid))
-                .or_else(|| {
-                    let s = start_ms / 1000.0;
-                    doc.timeline
-                        .clips
-                        .iter()
-                        .find(|c| s >= c.timeline_start_sec && s <= c.timeline_end_sec)
-                });
-            let anchored_clip = anchored_clip_obj.map(|c| c.id.clone()).or(clip_id);
-            let (source_start_sec, source_end_sec) = if let Some(c) = anchored_clip_obj {
-                let s0 = c.source_start_sec + ((start_ms / 1000.0) - c.timeline_start_sec).max(0.0);
-                let max_src = c.resolved_source_end_sec();
-                let s1 = (c.source_start_sec + ((end_ms / 1000.0) - c.timeline_start_sec)).min(max_src);
-                if s1 > s0 + 0.01 {
-                    (Some(s0), Some(s1))
-                } else {
-                    (None, None)
-                }
-            } else {
-                (None, None)
-            };
             let zoom_id = next_unique_id("zoom");
-            doc.zoom_ranges.push(AxcutZoomRegion {
+            let zoom = AxcutZoomRegion {
                 id: zoom_id.clone(),
                 start_ms,
                 end_ms,
-                clip_id: anchored_clip,
-                source_start_sec,
-                source_end_sec,
+                clip_id,
+                source_start_sec: None,
+                source_end_sec: None,
                 depth: depth.clamp(1, 6),
                 focus: ZoomFocus {
                     cx: cx.clamp(0.0, 1.0),
@@ -551,7 +598,15 @@ pub fn apply_command_raw(
                 custom_scale: None,
                 source: Some(ZoomSource::Manual),
                 hide_cursor: None,
+            };
+            let parts = pills::region_fragments(&doc.timeline.clips, &zoom, SpanBounds {
+                start: start_ms/1000., end: end_ms/1000.
             });
+            if parts.is_empty() {
+                doc.zoom_ranges.push(zoom);
+            } else {
+                doc.zoom_ranges.extend(parts);
+            }
             Ok(("Add zoom".to_string(), Some(zoom_id)))
         }
 
@@ -577,7 +632,7 @@ pub fn apply_command_raw(
                 .max()
                 .unwrap_or(0)
                 + 1;
-            doc.annotations.push(AxcutAnnotationRegion {
+            let annotation = AxcutAnnotationRegion {
                 id: ann_id.clone(),
                 start_ms,
                 end_ms,
@@ -613,7 +668,15 @@ pub fn apply_command_raw(
                 annotation_source: None,
                 figure_data: None,
                 blur_data: None,
+            };
+            let parts = pills::region_fragments(&doc.timeline.clips, &annotation, SpanBounds {
+                start: start_ms/1000., end: end_ms/1000.
             });
+            if parts.is_empty() {
+                doc.annotations.push(annotation);
+            } else {
+                doc.annotations.extend(parts);
+            }
             Ok(("Add annotation".to_string(), Some(ann_id)))
         }
 
@@ -686,44 +749,40 @@ pub fn apply_command_raw(
             word_id,
             text,
         } => {
-            let mut matched = false;
-            let mut patch = |tr: &mut crate::document::AxcutTranscript| {
-                if let Some(ref target) = asset_id {
-                    if &tr.asset_id != target {
-                        return;
-                    }
-                }
-                if let Some(w) = tr.words.iter_mut().find(|w| w.id == word_id) {
-                    if w.original_text.is_none() {
-                        w.original_text = Some(w.text.clone());
-                    }
-                    w.text = text.clone();
+            // Duplicating a clip keeps word IDs stable. Never use an ambiguous
+            // word ID to patch every occurrence, even in a legacy command.
+            let mut candidates = doc.transcripts.iter().chain(&doc.transcript)
+                .filter(|tr| asset_id.as_ref().is_none_or(|id| &tr.asset_id == id))
+                .filter_map(|tr| {
+                    let word = tr.words.iter().find(|w| w.id == word_id)?;
+                    Some((&tr.asset_id, word))
+                });
+            let (id, word) = candidates.next()
+                .with_context(|| format!("transcript word `{word_id}` not found"))?;
+            if candidates.any(|(other, _)| other != id) {
+                bail!("Ambiguous transcript word. Specify its clip or asset.");
+            }
+            let target = id.clone();
+            let inserted = word_occurrence(doc, &target, word.start_sec, word.end_sec)?
+                .is_some_and(AxcutClip::is_synth_speech);
+            for tr in doc.transcripts.iter_mut().chain(&mut doc.transcript)
+                .filter(|tr| tr.asset_id == target)
+            {
+                let Some(w) = tr.words.iter_mut().find(|w| w.id == word_id) else { continue };
+                if !inserted && !matches!(w.source, Some(WordSource::Synth | WordSource::Retake)) {
+                    w.original_text.get_or_insert_with(|| w.text.clone());
                     w.source = Some(WordSource::User);
-                    matched = true;
                 }
+                w.text.clone_from(&text);
                 for seg in &mut tr.segments {
-                    if !seg.word_ids.is_empty() {
-                        let joined: Vec<&str> = seg
-                            .word_ids
-                            .iter()
-                            .filter_map(|wid| tr.words.iter().find(|w| &w.id == wid))
-                            .map(|w| w.text.as_str())
-                            .collect();
-                        if !joined.is_empty() {
-                            seg.text = joined.join(" ");
-                        }
+                    if seg.word_ids.iter().any(|id| id == &word_id) {
+                        seg.text = seg.word_ids.iter()
+                            .filter_map(|wid| tr.words.iter().find(|w| w.id == *wid))
+                            .map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
                     }
                 }
-            };
-            for tr in &mut doc.transcripts {
-                patch(tr);
             }
-            if let Some(tr) = &mut doc.transcript {
-                patch(tr);
-            }
-            if !matched {
-                bail!("transcript word `{word_id}` not found");
-            }
+            sync_asset_words(doc, &target);
             Ok(("Update transcript word".to_string(), Some(word_id)))
         }
 
@@ -763,6 +822,7 @@ pub fn apply_command_raw(
             {
                 bail!("invalid TTS word span [{start_sec}, {end_sec}]");
             }
+            word_occurrence(doc, &asset_id, start_sec, end_sec)?;
             let new_word_id = next_unique_id("tts_w");
             let mut inserted = false;
 
@@ -778,6 +838,8 @@ pub fn apply_command_raw(
                     .unwrap_or_else(|| "seg_1".to_string());
 
                 let word = AxcutWord {
+                    keep_voice: false,
+                    camera_requested: None,
                     id: new_word_id.clone(),
                     segment_id: seg_id.clone(),
                     start_sec,
@@ -829,6 +891,7 @@ pub fn apply_command_raw(
             if !inserted {
                 bail!("no transcript found for asset `{asset_id}`");
             }
+            sync_asset_words(doc, &asset_id);
             Ok(("Insert TTS word".to_string(), Some(new_word_id)))
         }
     }
@@ -888,6 +951,8 @@ mod tests {
             }],
             words: vec![
                 AxcutWord {
+                    keep_voice: false,
+                    camera_requested: None,
                     id: "w1".into(),
                     segment_id: "seg_1".into(),
                     start_sec: 0.1,
@@ -897,6 +962,8 @@ mod tests {
                     source: None,
                 },
                 AxcutWord {
+                    keep_voice: false,
+                    camera_requested: None,
                     id: "w2".into(),
                     segment_id: "seg_1".into(),
                     start_sec: 0.6,
@@ -910,6 +977,105 @@ mod tests {
         doc.transcripts.push(tr.clone());
         doc.transcript = Some(tr);
         doc
+    }
+
+    #[test]
+    fn narration_dsl_is_a_single_undoable_command() {
+        let mut doc = fixture_doc();
+        let original = doc.clone();
+        let mut history = CommandHistory::default();
+        let wire = serde_json::json!({
+            "type": "editNarration",
+            "edit": {"op": "duplicate", "clipId": "clip_1"}
+        });
+        let cmd: DocumentCommand = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&cmd).unwrap(), wire);
+        history.apply(&mut doc, cmd).unwrap();
+        assert_eq!(doc.timeline.clips.len(), 2);
+        let duplicated = doc.clone();
+        history.undo(&mut doc).unwrap();
+        assert_eq!(doc, original);
+        history.redo(&mut doc).unwrap();
+        assert_eq!(doc, duplicated);
+    }
+
+    #[test]
+    fn ambiguous_caption_and_tts_commands_leave_duplicates_untouched() {
+        let mut doc = fixture_doc();
+        crate::narration_clips::duplicate_clip(&mut doc, "clip_1").unwrap();
+        let original = doc.clone();
+        for edit in [
+            DocumentCommand::UpdateTranscriptWord {
+                asset_id: Some("a1".into()),
+                word_id: "w1".into(),
+                text: "hello".into(),
+            },
+            DocumentCommand::InsertTtsWord {
+                asset_id: "a1".into(),
+                after_word_id: Some("w1".into()),
+                text: "dear".into(),
+                start_sec: 0.51,
+                end_sec: 0.59,
+            },
+        ] {
+            let error = apply_command_raw(&mut doc, edit).unwrap_err();
+            assert!(error.to_string().contains("clip"));
+            assert_eq!(doc, original);
+        }
+    }
+
+    #[test]
+    fn source_wide_legacy_cut_is_editable_at_every_occurrence_after_reorder() {
+        let mut doc = fixture_doc();
+        let duplicate = AxcutClip {
+            id: "dup".into(),
+            timeline_start_sec: 20.,
+            timeline_end_sec: 40.,
+            ..doc.timeline.clips[0].clone()
+        };
+        doc.timeline.clips.push(duplicate);
+        doc.timeline.trim_ranges.push(AxcutTrimRange {
+            id: "legacy".into(),
+            asset_id: "a1".into(),
+            clip_id: None,
+            start_sec: 4.,
+            end_sec: 6.,
+            reason: "legacy".into(),
+            origin: RegionOrigin::User,
+        });
+        apply_command_raw(
+            &mut doc,
+            DocumentCommand::ReorderClip { clip_id: "dup".into(), to_index: 0 },
+        ).unwrap();
+        let groups = pills::trim_pills(&doc);
+        assert_eq!(groups.len(), 2);
+        assert_eq!((groups[0].start, groups[1].start), (4., 24.));
+        assert_eq!(groups[1].ids, ["legacy"]);
+        assert!(pills::remove_trim_pill(&mut doc, &groups[0].ids[0]));
+        assert_eq!(doc.timeline.trim_ranges.len(), 1);
+        assert_eq!(doc.timeline.trim_ranges[0].clip_id.as_deref(), Some("clip_1"));
+    }
+
+    #[test]
+    fn splitting_keeps_one_speed_pill_and_refreshes_both_legacy_anchors() {
+        let mut doc = fixture_doc();
+        doc.timeline.speed_ranges.push(AxcutRange {
+            start_sec: 6.,
+            end_sec: 12.,
+            reason: "2×".into(),
+        });
+        let (_, second) = apply_command_raw(
+            &mut doc,
+            DocumentCommand::SplitClip { clip_id: "clip_1".into(), at_timeline_sec: 8. },
+        ).unwrap();
+        assert_eq!(pills::speed_pills(&doc.timeline.speed_ranges).len(), 1);
+        let rows = doc.legacy_editor.as_ref().unwrap()["speedRegions"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["clipId"], "clip_1");
+        assert_eq!(rows[0]["sourceEndSec"], 8.);
+        assert_eq!(rows[1]["clipId"], second.unwrap());
+        assert_eq!(rows[1]["sourceStartSec"], 8.);
+        assert_eq!(rows[1]["endMs"], 12000.);
     }
 
     #[test]

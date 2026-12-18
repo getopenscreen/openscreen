@@ -252,7 +252,7 @@ public enum AgentToolExecutor {
             return "Project '\(controller.document.project.title)' · \(controller.document.timeline.clips.count) clips · \(controller.document.zoomRanges.count) zooms · \(controller.document.timeline.trimRanges.count) trims"
 
         case "getTranscript":
-            let count = controller.document.transcript?.words.count ?? 0
+            let count = controller.transcriptWordsFromCore().count
             return "Transcript contains \(count) words."
 
         case "addZoom":

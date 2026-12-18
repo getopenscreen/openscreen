@@ -3,6 +3,7 @@
 //! Usage:
 //! - `openscreen-win` (no args) — starts in the floating click-through HUD recording bar (matching v2.5.0)
 //! - `openscreen-win [--project] <project.openscreen>` — opens that project directly in the Studio Editor
+//! - `--transcript` — open the editor with the Transcript inspector selected
 //! - `openscreen-win --editor` — opens the Studio Editor directly on the most recent real project or empty workspace
 //! - `openscreen-win --hud` — explicitly launches in floating HUD recording bar mode
 //! - `openscreen-win --smoke-offscreen [--theme dark|light] [--locale ar]` — runs the GPU/UIA/Audio
@@ -25,6 +26,7 @@ use openscreen_win::ui_model::{
 struct CliArgs {
     smoke_offscreen: bool,
     start_hud_only: bool,
+    transcript: bool,
     demo_mode: bool,
     disable_content_protection: bool,
     project_file: Option<PathBuf>,
@@ -39,6 +41,7 @@ fn parse_args() -> CliArgs {
     let mut smoke_offscreen = false;
     let mut explicit_hud = false;
     let mut explicit_editor = false;
+    let mut transcript = false;
     let mut demo_mode = false;
     let mut disable_content_protection = false;
     let mut project_file: Option<PathBuf> = None;
@@ -54,6 +57,10 @@ fn parse_args() -> CliArgs {
             "--smoke-offscreen" => smoke_offscreen = true,
             "--hud" => explicit_hud = true,
             "--editor" => explicit_editor = true,
+            "--transcript" => {
+                explicit_editor = true;
+                transcript = true;
+            }
             "--demo" => demo_mode = true,
             "--disable-content-protection" => disable_content_protection = true,
             "--project" => project_file = it.next().map(PathBuf::from),
@@ -89,6 +96,7 @@ fn parse_args() -> CliArgs {
     CliArgs {
         smoke_offscreen,
         start_hud_only,
+        transcript,
         demo_mode,
         disable_content_protection,
         project_file,
@@ -224,6 +232,13 @@ fn run_windows_app() -> anyhow::Result<()> {
     let mut state = EditorPilotState::with_bundle(doc.clone(), args.theme, bundle);
     state.project_path = resolved_project_path;
     state.default_export_out = args.export_out.clone();
+    if args.transcript {
+        state.mode = openscreen_win::ui_model::EditorWorkspaceMode::Edit;
+        state.inspector_open = true;
+        state.facet = openscreen_win::ui_model::InspectorFacet::Transcript;
+        state.transcript_subtab = openscreen_win::ui_model::TranscriptSubtab::Transcript;
+        state.selected_id = None;
+    }
 
     if args.smoke_offscreen {
         let gpu = ZeroCopyGpuPipeline::new()?;
@@ -326,6 +341,15 @@ fn install_panic_hook() {
 }
 
 fn main() -> ExitCode {
+    // The portable Windows distribution keeps the bundled fonts beside the executable.
+    // Configure the compositor before the first worker or graphics device starts.
+    if std::env::var_os("OPENSCREEN_FONTS_DIR").is_none() {
+        if let Some(dir) = std::env::current_exe().ok().and_then(|exe| {
+            exe.parent().map(|root| root.join("public").join("fonts"))
+        }).filter(|dir| dir.is_dir()) {
+            std::env::set_var("OPENSCREEN_FONTS_DIR", dir);
+        }
+    }
     install_panic_hook();
     match run_windows_app() {
         Ok(()) => ExitCode::SUCCESS,

@@ -7,20 +7,29 @@ on:
       - "electron/native/wgc-capture/**"
       - "scripts/build-windows-wgc-helper.mjs"
       - "scripts/fetch-ffmpeg.mjs"
+      - "scripts/package-windows-preview*"
+      - "scripts/windows-preview/**"
+      - "src/i18n/locales/**"
       - ".github/workflows/native-windows.yml"
   push:
     branches:
       - "main"
+      - "codex/rc3-native-integration"
+      - "release/v3.0.0"
     paths:
       - "crates/**"
       - "electron/native/wgc-capture/**"
       - "scripts/build-windows-wgc-helper.mjs"
       - "scripts/fetch-ffmpeg.mjs"
+      - "scripts/package-windows-preview*"
+      - "scripts/windows-preview/**"
+      - "src/i18n/locales/**"
       - ".github/workflows/native-windows.yml"
   workflow_dispatch:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -38,6 +47,9 @@ jobs:
         with:
           node-version-file: .nvmrc
 
+      - name: Install packaging dependencies
+        run: npm ci --ignore-scripts
+
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -50,11 +62,11 @@ jobs:
 
       - name: Clippy (-D warnings, zero-FFmpeg crates)
         shell: pwsh
-        run: cargo clippy --manifest-path crates/Cargo.toml -p openscreen-core -p openscreen-mcp -p openscreen-cli -p openscreen-eval -p openscreen-win --all-targets -- -D warnings
+        run: cargo clippy --locked --manifest-path crates/Cargo.toml -p openscreen-app -p openscreen-core -p openscreen-mcp -p openscreen-cli -p openscreen-eval -p openscreen-win --all-targets -- -D warnings
 
       - name: Unit & integration tests (zero-FFmpeg crates)
         shell: pwsh
-        run: cargo test --manifest-path crates/Cargo.toml -p openscreen-core -p openscreen-mcp -p openscreen-cli -p openscreen-eval -p openscreen-win
+        run: cargo test --locked --manifest-path crates/Cargo.toml -p openscreen-app -p openscreen-core -p openscreen-mcp -p openscreen-cli -p openscreen-eval -p openscreen-win
 
       - name: Run headless AI eval harness
         shell: pwsh
@@ -85,6 +97,37 @@ jobs:
       - name: Build Windows capture and cursor helpers
         run: npm run build:native:win
 
-      - name: Smoke package Windows native bundle
+      - name: Stage ONNX Runtime
+        run: npm run fetch:onnxruntime
+
+      - name: Stage Whisper matching this revision
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/stage-whisper-stt.sh win32-x64
+
+      - name: Build native editor and headless tools
         shell: pwsh
-        run: ./crates/openscreen-win/scripts/package-windows-native.ps1 -Profile release -Smoke
+        working-directory: crates
+        run: |
+          $env:CARGO_ENCODED_RUSTFLAGS = @(
+            '-C', 'target-feature=+crt-static',
+            "--remap-path-prefix=$env:USERPROFILE=build",
+            "--remap-path-prefix=$env:GITHUB_WORKSPACE=openscreen",
+            '-C', 'link-arg=/PDBALTPATH:%_PDB%'
+          ) -join [char]31
+          cargo build --locked --release -p openscreen-win -p openscreen-cli --features openscreen-win/compositor-bridge,openscreen-cli/compositor-bridge
+
+      - name: Validate the standalone ZIP and extracted executables
+        shell: pwsh
+        run: node scripts/package-windows-preview.mjs --output release/native-windows
+
+      - name: Upload the verified native archive
+        uses: actions/upload-artifact@v7
+        with:
+          name: OpenScreen-Windows-x64
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            release/native-windows/*.zip
+            release/native-windows/*.sha256

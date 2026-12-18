@@ -76,6 +76,7 @@
 		"smartZoomsAndCuts": "スマートカット",
 		"smartZoomsAndCutsHint": "AIを使用",
 		"timelineTools": "タイムラインツール",
+		"splitAtPlayhead": "再生ヘッドで分割",
 		"arrangeClips": "クリップを配置",
 		"arrangeClipsHint": "下のクリップをドラッグして並べ替えるか、新しいクリップをドロップします",
 		"newAnnotation": "注釈",

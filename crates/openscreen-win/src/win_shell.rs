@@ -88,7 +88,7 @@ use openscreen_core::audio_live::{
 };
 use openscreen_core::commands::DocumentCommand;
 use openscreen_core::document::{
-    create_empty_document, AnnotationType, AssetKind, AudioTrackKind, AxcutAsset,
+    create_empty_document, AnnotationType, AssetKind, AxcutAsset,
     AxcutAudioTrack, AxcutClip, AxcutDocument, AxcutRange, AxcutTranscript,
     AxcutTranscriptSegment, RegionOrigin, TranscriptSegmentKind,
 };
@@ -130,7 +130,7 @@ use crate::ui_model::{
     PendingUnsavedAction, SettingsTab,
     HudSourceTab, InputFocusTarget, InspectorControlAction, InspectorFacet, MediaDeviceOption,
     NativeCursorKind,
-    PanelControlKind, PillEdge, SttPhase, TimelinePillKind, TimelineToolKind, UiControlHit,
+    PanelControlKind, SttPhase, TimelinePillKind, TimelineToolKind, UiControlHit,
     WallpaperMotionKind, WindowCaptionAction,
 };
 use crate::vault::{open_native_vault, run_safestorage_migration_to_vault};
@@ -495,6 +495,31 @@ fn primary_work_area() -> (f32, f32, f32, f32) {
     }
 }
 
+/// Keep the title bar and every edge reachable, including after a resolution change.
+fn editor_open_bounds(
+    work: (f32,f32,f32,f32),
+    preferred: (i32,i32),
+    saved: Option<crate::settings_store::EditorWindowBounds>,
+) -> (i32,i32,i32,i32,bool) {
+    let (left,top)=(work.0 as i32,work.1 as i32);
+    let (width,height)=((work.2 as i32).max(1),(work.3 as i32).max(1));
+    let (x,y,w,h,maximized)=saved.map_or(
+        (left+60,top+40,preferred.0,preferred.1,false),
+        |s|(s.x,s.y,s.width,s.height,s.maximized)
+    );
+    let w=w.max(640).min(width);
+    let h=h.max(480).min(height);
+    (x.clamp(left,left+width-w),y.clamp(top,top+height-h),w,h,maximized)
+}
+
+#[test]
+fn editor_stays_inside_small_or_resized_work_area() {
+    let work=(0.,0.,1024.,720.);
+    assert_eq!(editor_open_bounds(work,(1440,900),None),(0,0,1024,720,false));
+    let old=crate::settings_store::EditorWindowBounds{x:1400,y:-70,width:900,height:650,maximized:true};
+    assert_eq!(editor_open_bounds((24.,30.,1024.,720.),(1440,900),Some(old)),(148,30,900,650,true));
+}
+
 fn remove_tray_icon(hwnd: HWND) {
     let nid = NOTIFYICONDATAW {
         cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
@@ -644,9 +669,7 @@ enum InsertedSpeechJobResult {
         provider: String,
         voice_id: String,
         mode: openscreen_core::document::InsertedSpeechMode,
-        webcam_mode: openscreen_core::document::InsertedWebcamMode,
         clip_media_path: String,
-        animated_webcam_path: Option<String>,
         duration_sec: f64,
         completion_notice: Option<String>,
     },
@@ -676,7 +699,15 @@ struct CompletedCaptureStop {
 
 type DeviceRefreshPayload = (Vec<MediaDeviceOption>, Vec<MediaDeviceOption>);
 
+mod avatar_video;
+mod narration_mic;
+mod narration_generate;
+mod narration_input;
+
 struct EditorWindowCtx {
+    narration_mic: Option<narration_mic::Mic>,
+    narration_generation: Option<narration_generate::Generation>,
+    narration_input: narration_input::Input,
     editor_hwnd: HWND,
     state: EditorPilotState,
     hud: HudPilotState,
@@ -728,10 +759,9 @@ struct EditorWindowCtx {
     stt_cancel: Arc<AtomicBool>,
     stt_queue: VecDeque<String>,
     tts_cancel: Arc<AtomicBool>,
-    voiceover_rec: Option<crate::audio_wasapi::wasapi::VoiceoverRecorder>,
-    voiceover_prev_mute_recording: Option<bool>,
-    avatar_rec: Option<crate::audio_wasapi::wasapi::VoiceoverRecorder>,
+    avatar_rec: Option<crate::audio_wasapi::wasapi::MicrophoneRecorder>,
     avatar_rec_started: Option<Instant>,
+    avatar_video: Option<avatar_video::Capture>,
     avatar_best_frame: Option<crate::camera_preview::LiveCameraFrame>,
     rec_countdown_pending: Option<(RecTargetMode, bool, Instant)>,
     notes_hwnd: Option<HWND>,
@@ -943,7 +973,7 @@ fn sync_live_camera_stream(ctx: &mut EditorWindowCtx) {
     let hud_dev_open = hud_vis && matches!(ctx.hud.open_popover, HudPopoverKind::DeviceSettings);
     let avatar_studio_live = editor_vis
         && ctx.state.dialog == ActiveDialog::Settings
-        && ctx.state.settings_tab == SettingsTab::Avatars
+        && ctx.state.settings_tab == SettingsTab::VoiceLipSync
         && ctx.state.avatar_capture_recording;
     let want_stream = ctx.capture.is_none()
         && !ctx.hud.saving
@@ -1559,17 +1589,10 @@ impl Win32PilotSession {
             RegisterClassExW(&wc_cd);
         }
 
-        let (init_x, init_y, init_w, init_h, init_max) =
-            if let Some(b) = crate::settings_store::load_editor_window_bounds(&state.settings_dir) {
-                let (wx, wy, ww, wh) = primary_work_area();
-                let w_clamped = b.width.clamp(640, (ww as i32).max(1280));
-                let h_clamped = b.height.clamp(480, (wh as i32).max(720));
-                let x_clamped = b.x.clamp(wx as i32 - w_clamped + 120, (wx + ww) as i32 - 120);
-                let y_clamped = b.y.clamp(wy as i32, (wy + wh) as i32 - 80);
-                (x_clamped, y_clamped, w_clamped, h_clamped, b.maximized)
-            } else {
-                (60, 40, width as i32, height as i32, false)
-            };
+        let saved=crate::settings_store::load_editor_window_bounds(&state.settings_dir);
+        let (init_x,init_y,init_w,init_h,init_max)=editor_open_bounds(
+            primary_work_area(),(width as i32,height as i32),saved,
+        );
         state.window_maximized = init_max;
         let editor_hwnd = unsafe {
             CreateWindowExW(
@@ -1795,6 +1818,9 @@ impl Win32PilotSession {
         let settings_dir_hash = settings_dir_instance_hash(&state.settings_dir);
         let restore_instance_msg = single_instance_restore_msg();
         let mut ctx = Box::new(EditorWindowCtx {
+            narration_mic: None,
+            narration_generation: None,
+            narration_input: Default::default(),
             editor_hwnd,
             state,
             hud,
@@ -1846,10 +1872,9 @@ impl Win32PilotSession {
             stt_cancel: Arc::new(AtomicBool::new(false)),
             stt_queue: VecDeque::new(),
             tts_cancel: Arc::new(AtomicBool::new(false)),
-            voiceover_rec: None,
-            voiceover_prev_mute_recording: None,
             avatar_rec: None,
             avatar_rec_started: None,
+            avatar_video: None,
             avatar_best_frame: None,
             rec_countdown_pending: None,
             notes_hwnd: None,
@@ -1985,6 +2010,7 @@ impl Win32PilotSession {
             }
         }
 
+        narration_input::tick(&mut self.ctx);
         // Real click-through & live OS hover polling on the transparent `906×694` HUD window:
         // empty reserve pixels stay `WS_EX_LAYERED | WS_EX_TRANSPARENT` so desktop clicks pass
         // right through; hovering the painted bar or open popover lifts click-through immediately!
@@ -2268,7 +2294,7 @@ impl Win32PilotSession {
                 }
             }
             let mut tr_batches: Vec<(String, String, BTreeMap<String, String>)> =
-                ai.pending_caption_translations.drain(..).collect();
+                std::mem::take(&mut ai.pending_caption_translations);
             if let Some(single) = ai.pending_caption_translation.take() {
                 tr_batches.push(single);
             }
@@ -2478,9 +2504,7 @@ impl Win32PilotSession {
                         provider,
                         voice_id,
                         mode,
-                        webcam_mode,
                         clip_media_path,
-                        animated_webcam_path,
                         duration_sec,
                         completion_notice,
                     } => {
@@ -2491,9 +2515,9 @@ impl Win32PilotSession {
                             &provider,
                             &voice_id,
                             mode,
-                            webcam_mode,
+                            openscreen_core::document::InsertedWebcamMode::HideWebcam,
                             Some(&clip_media_path),
-                            animated_webcam_path,
+                            None,
                             duration_sec,
                         ) {
                             Ok(outcome) => {
@@ -2728,12 +2752,6 @@ impl Win32PilotSession {
                 self.ctx.needs_render = true;
                 self.ctx.uia_deferred = true;
             }
-            if !ai.running && self.ctx.state.tts_running {
-                self.ctx.state.tts_running = false;
-                self.ctx.layout_dirty = true;
-                self.ctx.needs_render = true;
-                self.ctx.uia_deferred = true;
-            }
         }
 
         // Drain pending AccessKit UIA Invoke/Click actions cleanly on main UI thread.
@@ -2776,7 +2794,7 @@ impl Win32PilotSession {
         {
             apply_enumerated_devices(&mut self.ctx.state, cams, mics);
             if self.ctx.state.dialog == ActiveDialog::Settings
-                && self.ctx.state.settings_tab == SettingsTab::Avatars
+                && self.ctx.state.settings_tab == SettingsTab::VoiceLipSync
             {
                 let state = &mut self.ctx.state;
                 if let Some(menu) = &state.open_dropdown {
@@ -2890,17 +2908,11 @@ impl Win32PilotSession {
         let editor_vis = unsafe { IsWindowVisible(self.editor_hwnd) }.as_bool();
 
         // Persistent event-driven WASAPI VU meter bound to the exact SELECTED microphone device
-        // (Rec stage, HUD Device Settings, AND Edit-mode floating Voiceover bar when armed!).
-        let vo_armed_in_edit = editor_vis
-            && self.ctx.state.mode == EditorWorkspaceMode::Edit
-            && self.ctx.state.voiceover_bar_open
-            && !self.ctx.state.voiceover_recording;
         let want_mic_meter = self.ctx.capture.is_none()
             && !self.ctx.hud.saving
             && ((editor_vis
                 && self.ctx.state.mode == EditorWorkspaceMode::Rec
                 && self.ctx.state.rec_mic)
-                || vo_armed_in_edit
                 || (hud_dev_open && !self.ctx.state.rec_mic_devices.is_empty()));
         if want_mic_meter {
             let selected_ep = self
@@ -2916,7 +2928,7 @@ impl Win32PilotSession {
                 self.ctx.state.rec_mic_level = sampled_lvl;
                 self.ctx.hud.mic_level = sampled_lvl;
                 if editor_vis
-                    && (self.ctx.state.mode == EditorWorkspaceMode::Rec || vo_armed_in_edit)
+                    && self.ctx.state.mode == EditorWorkspaceMode::Rec
                 {
                     self.ctx.needs_render = true;
                 }
@@ -2926,7 +2938,8 @@ impl Win32PilotSession {
             }
         } else {
             self.ctx.mic_ctrl.set_desired(None);
-            if !self.ctx.state.voiceover_recording && self.ctx.state.rec_mic_level > 0.0 {
+            if !self.ctx.state.narration.recording
+                && self.ctx.state.rec_mic_level > 0.0 {
                 self.ctx.state.rec_mic_level = 0.0;
                 self.ctx.hud.mic_level = 0.0;
             }
@@ -2981,7 +2994,7 @@ impl Win32PilotSession {
             }
             if editor_vis
                 && self.ctx.state.dialog == ActiveDialog::Settings
-                && self.ctx.state.settings_tab == SettingsTab::Avatars
+                && self.ctx.state.settings_tab == SettingsTab::VoiceLipSync
                 && self.ctx.state.avatar_capture_recording
             {
                 let elapsed = self
@@ -2989,6 +3002,9 @@ impl Win32PilotSession {
                     .avatar_rec_started
                     .map(|t| t.elapsed().as_secs_f32())
                     .unwrap_or(0.0);
+                if let Some(video) = self.ctx.avatar_video.as_mut() {
+                    video.push(elapsed, &frame);
+                }
                 // Grab a sharp settled frame around 0.8–4.0s (or first available frame).
                 if self.ctx.avatar_best_frame.is_none() || (0.8..=4.0).contains(&elapsed) {
                     self.ctx.avatar_best_frame = Some(frame);
@@ -3013,11 +3029,11 @@ impl Win32PilotSession {
                 spawn_async_device_refresh(&self.ctx);
                 self.ctx.state.avatar_capture_error = false;
                 self.ctx.state.dialog = ActiveDialog::Settings;
-                self.ctx.state.settings_tab = SettingsTab::Avatars;
+                self.ctx.state.settings_tab = SettingsTab::VoiceLipSync;
                 self.ctx.state.dialog_scroll_y = 0.0;
                 self.ctx.state.open_dropdown = None;
                 self.ctx.state.avatar_status_msg =
-                    "Ready to record — click Record Avatar (15s) or import a photo & voice."
+                    "Ready to record a 10s video and voice sample."
                         .into();
                 unsafe {
                     let _ = ShowWindow(self.editor_hwnd, SW_SHOW);
@@ -3061,10 +3077,10 @@ impl Win32PilotSession {
                 self.ctx.needs_render = true;
             }
         }
-        // Avatar guided 15s capture timer + safety auto-cancel if modal/tab closed.
+        // Guided capture timer + safety auto-cancel if modal/tab closed.
         if self.ctx.state.avatar_capture_recording || self.ctx.avatar_rec.is_some() {
             let still_on_avatar_tab = self.ctx.state.dialog == ActiveDialog::Settings
-                && self.ctx.state.settings_tab == SettingsTab::Avatars;
+                && self.ctx.state.settings_tab == SettingsTab::VoiceLipSync;
             if !still_on_avatar_tab || !self.ctx.state.avatar_capture_recording {
                 cancel_avatar_guided_capture(&mut self.ctx);
             } else if let Some(started) = self.ctx.avatar_rec_started {
@@ -3140,26 +3156,6 @@ impl Win32PilotSession {
                         .insert(aid.clone(), peaks.clone());
                     self.ctx.needs_render = true;
                 }
-            }
-        }
-
-        // Live Mic Voiceover take timer, VU level & auto-stop at timeline end (`AUD-3`).
-        if self.ctx.state.voiceover_recording {
-            if let Some(ref rec) = self.ctx.voiceover_rec {
-                self.ctx.state.rec_mic_level = rec.level();
-            }
-            if !self.ctx.state.voiceover_paused && dt > 0.0 {
-                self.ctx.state.voiceover_elapsed_sec += dt;
-            }
-            self.ctx.needs_render = true;
-            let raw_dur = raw_timeline_duration_sec(&self.ctx.state.doc);
-            if !self.ctx.state.voiceover_paused
-                && raw_dur > 0.25
-                && !self.ctx.state.doc.timeline.clips.is_empty()
-                && self.ctx.state.timeline_sec >= raw_dur - 0.02
-                && self.ctx.state.voiceover_elapsed_sec >= 0.25
-            {
-                stop_and_commit_voiceover_take(&mut self.ctx);
             }
         }
 
@@ -3277,8 +3273,10 @@ impl Win32PilotSession {
             }
         }
 
-        // Smooth 60fps animation tick for the engaging AI Avatar progress card (spinner, shimmer, timer).
-        if self.ctx.state.layout_avatar_busy && self.ctx.state.facet == InspectorFacet::Layout {
+        // Animate visible progress indicators without rebuilding the layout.
+        if (self.ctx.state.layout_avatar_busy && self.ctx.state.facet == InspectorFacet::Layout)
+            || (self.ctx.state.narration.generating() && self.ctx.state.narration_panel())
+        {
             self.ctx.needs_render = true;
         }
 
@@ -3399,6 +3397,7 @@ impl Win32PilotSession {
                 && self.ctx.state.mode == EditorWorkspaceMode::Edit
                 && self.ctx.state.facet == InspectorFacet::Transcript
                 && self.ctx.state.transcript_subtab == crate::ui_model::TranscriptSubtab::Transcript
+                && !self.ctx.state.narration_panel()
                 && self.ctx.state.active_drag.is_none()
                 && self
                     .ctx
@@ -3464,7 +3463,8 @@ impl Win32PilotSession {
                 m2p,
             );
             self.ctx.state.scene_dirty = false;
-            self.ctx.needs_render = false;
+            self.ctx.needs_render = matches!(&self.ctx.state.active_drag,
+                Some(ActiveDrag::ClipReorder(drag)) if drag.animating());
             let force_uia = self.ctx.uia_deferred && self.ctx.state.active_drag.is_none();
             maybe_sync_editor_uia(&mut self.ctx, self.editor_hwnd, &layout, dpi, force_uia);
         } else if self.ctx.uia_deferred
@@ -3483,6 +3483,7 @@ impl Win32PilotSession {
             let hud_vis = unsafe { IsWindowVisible(self.hud_hwnd) }.as_bool();
             let active_editor = editor_vis
                 && (self.ctx.needs_render
+                    || self.ctx.state.narration.recording
                     || self.ctx.state.playing
                     || self.ctx.state.active_drag.is_some()
                     || self.ctx.state.scene_dirty
@@ -3568,7 +3569,6 @@ impl Drop for Win32PilotSession {
                 let _ = DestroyWindow(nh);
             }
         }
-        let _ = self.ctx.voiceover_rec.take();
         self.ctx.mcp_runtime.stop();
         if let Some(mut child) = self.ctx.whisper_child.take() {
             let _ = child.kill();
@@ -3613,6 +3613,10 @@ fn ensure_cached_layout(
     if need_recompute {
         let scale = (dpi / 96.0).max(1.0);
         let lay = compute_editor_layout(&ctx.state, w as f32 / scale, h as f32 / scale);
+        if ctx.state.mode == EditorWorkspaceMode::Media {
+            // A resized window, new filter or removed asset can shorten the list.
+            ctx.state.media_scroll_y = lay.media_grid.offset;
+        }
         ctx.cached_layout = Some((w, h, dpi_tenths, lay));
         ctx.layout_dirty = false;
     } else if let Some((_, _, _, ref mut lay)) = ctx.cached_layout {
@@ -3707,9 +3711,11 @@ fn seek_timeline_lock_free(ctx: &mut EditorWindowCtx, sec: f64) {
 /// Unified drag completion used by `WM_LBUTTONUP`, `WM_CAPTURECHANGED`, `WM_CANCELMODE`,
 /// and the `WM_MOUSEMOVE` (`MK_LBUTTON == 0`) safety guard so `active_drag` can NEVER
 /// remain stuck and deferred post-scrub UIA (`timeline.scrub`) always syncs immediately.
-fn finish_active_drag(ctx: &mut EditorWindowCtx, hwnd: HWND, release_capture: bool) {
+fn finish_active_drag(ctx: &mut EditorWindowCtx, hwnd: HWND, release_capture: bool, release_x: Option<f32>) {
     if let Some(drag) = ctx.state.active_drag.take() {
-        if let ActiveDrag::MediaCardDrag {
+        if let ActiveDrag::PanelResize(_) = drag {
+            let _ = ctx.state.panel_sizes.save(&ctx.state.settings_dir);
+        } else if let ActiveDrag::MediaCardDrag {
             asset_id,
             cur_x,
             cur_y,
@@ -3746,23 +3752,15 @@ fn finish_active_drag(ctx: &mut EditorWindowCtx, hwnd: HWND, release_capture: bo
                     sync_audio_settings_to_mixer(&ctx.state, &ctx.audio);
                 }
             }
-        } else if let ActiveDrag::ClipReorder {
-            clip_id,
-            orig_index,
-            target_index,
-            ..
-        } = drag
-        {
-            let clip_count = ctx.state.doc.timeline.clips.len();
-            if clip_count > 1 && target_index != orig_index && target_index != orig_index + 1 {
-                let to_index = if target_index > orig_index {
-                    (target_index - 1).min(clip_count - 1)
-                } else {
-                    target_index.min(clip_count - 1)
-                };
-                if to_index != orig_index {
+        } else if let ActiveDrag::ClipReorder(mut reorder) = drag {
+            // Capture loss, cancellation and Escape discard the visual preview.
+            if let Some(x) = release_x {
+                reorder.update(x, Instant::now());
+                if reorder.click() {
+                    narration_input::select_clip(ctx, &reorder.clip_id, false);
+                } else if let Some(to_index) = reorder.destination() {
                     if let Err(err) = ctx.state.apply_command(DocumentCommand::ReorderClip {
-                        clip_id,
+                        clip_id: reorder.clip_id,
                         to_index,
                     }) {
                         eprintln!("[win_shell] ReorderClip failed: {err:#}");
@@ -3806,10 +3804,13 @@ fn finish_active_drag(ctx: &mut EditorWindowCtx, hwnd: HWND, release_capture: bo
             }
         } else if let Some((label, orig_doc)) = ctx.drag_undo_snapshot.take() {
             if ctx.state.doc != orig_doc {
-                ctx.state.history.push_snapshot(label, orig_doc);
-                if let Ok(mut g) = ctx.audio.lock() {
-                    g.doc = ctx.state.doc.clone();
+                if ctx.state.doc.timeline.trim_ranges != orig_doc.timeline.trim_ranges
+                    || ctx.state.doc.timeline.speed_ranges != orig_doc.timeline.speed_ranges
+                {
+                    ctx.gpu.reset_compositor_session();
                 }
+                ctx.state.history.push_snapshot(label, orig_doc);
+                sync_audio_settings_to_mixer(&ctx.state, &ctx.audio);
             }
         }
         if release_capture {
@@ -3952,6 +3953,7 @@ unsafe extern "system" fn editor_wnd_proc(
                 }
             }
             WM_CLOSE => {
+                narration_mic::cancel(ctx);
                 // CHK-1: Never silently drop unsaved changes or an active export on window close!
                 guard_or_run_destructive_action(hwnd, ctx, PendingUnsavedAction::Close);
                 return LRESULT(0);
@@ -4136,6 +4138,7 @@ unsafe extern "system" fn editor_wnd_proc(
             }
             WM_CHAR => {
                 ctx.layout_dirty = true;
+                if narration_input::character(ctx,wparam.0 as u16) { return LRESULT(0); }
                 if let Some(ch) = char::from_u32(wparam.0 as u32) {
                     if ctx.state.open_dropdown.is_some() && (ch == '\r' || ch == '\n') {
                         return LRESULT(0);
@@ -4312,6 +4315,7 @@ unsafe extern "system" fn editor_wnd_proc(
                             }
                         }
                         Some(InputFocusTarget::MediaSearch) => {
+                            ctx.state.media_scroll_y = 0.0;
                             if ch == '\x08' {
                                 if ctx.input_all_selected {
                                     ctx.state.media_search_query.clear();
@@ -4532,25 +4536,6 @@ unsafe extern "system" fn editor_wnd_proc(
                                 ctx.state.sync_stt_vocabulary_to_doc();
                             }
                         }
-                        Some(InputFocusTarget::TtsScriptInput) => {
-                            if ch == '\x08' {
-                                if ctx.input_all_selected {
-                                    ctx.state.tts_script_draft.clear();
-                                    ctx.input_all_selected = false;
-                                } else {
-                                    ctx.state.tts_script_draft.pop();
-                                }
-                            } else if ch == '\r' || ch == '\n' {
-                                ctx.input_all_selected = false;
-                                ctx.state.focused_input = None;
-                            } else if !ch.is_control() {
-                                if ctx.input_all_selected {
-                                    ctx.state.tts_script_draft.clear();
-                                    ctx.input_all_selected = false;
-                                }
-                                ctx.state.tts_script_draft.push(ch);
-                            }
-                        }
                         Some(InputFocusTarget::LayoutAvatarScript) => {
                             if ch == '\x08' {
                                 if ctx.input_all_selected {
@@ -4767,7 +4752,8 @@ unsafe extern "system" fn editor_wnd_proc(
                                 ctx.state.ime.push_char(ch);
                             }
                         }
-                        None if ctx.state.transcript_caret_ready_for_inline_typing()
+                        None if !ctx.state.narration_panel()
+                            && ctx.state.transcript_caret_ready_for_inline_typing()
                             && !ch.is_control()
                             && ch != ' ' =>
                         {
@@ -4806,6 +4792,8 @@ unsafe extern "system" fn editor_wnd_proc(
                 let alt = unsafe { GetKeyState(VK_MENU.0 as i32) } < 0;
                 let vk = wparam.0 as u16;
                 ctx.needs_render = true;
+                let repeat = lparam.0 & (1 << 30) != 0;
+                if narration_input::key(ctx,vk,ctrl,shift,alt,repeat) { return LRESULT(0); }
                 if ctx.state.dialog == ActiveDialog::Shortcuts {
                     if let Some(cap_act) = ctx.state.capturing_shortcut {
                         if matches!(vk, 0x10 | 0x11 | 0x12 | 0x5B | 0x5C) {
@@ -5241,6 +5229,7 @@ unsafe extern "system" fn editor_wnd_proc(
                                     ctx.state.dirty = true;
                                 }
                                 Some(InputFocusTarget::MediaSearch) => {
+                                    ctx.state.media_scroll_y = 0.0;
                                     if replace_all {
                                         ctx.state.media_search_query.clear();
                                     }
@@ -5306,12 +5295,6 @@ unsafe extern "system" fn editor_wnd_proc(
                                     }
                                     ctx.state.stt_vocabulary.push_str(clean);
                                     ctx.state.sync_stt_vocabulary_to_doc();
-                                }
-                                Some(InputFocusTarget::TtsScriptInput) => {
-                                    if replace_all {
-                                        ctx.state.tts_script_draft.clear();
-                                    }
-                                    ctx.state.tts_script_draft.push_str(&pasted);
                                 }
                                 Some(InputFocusTarget::LayoutAvatarScript) => {
                                     if replace_all {
@@ -5388,7 +5371,8 @@ unsafe extern "system" fn editor_wnd_proc(
                                     }
                                     ctx.state.ime.committed.push_str(&pasted);
                                 }
-                                None if ctx.state.transcript_caret_ready_for_inline_typing() => {
+                                None if !ctx.state.narration_panel()
+                                    && ctx.state.transcript_caret_ready_for_inline_typing() => {
                                     if ctx.state.playing {
                                         toggle_play_pause(ctx);
                                     }
@@ -5429,9 +5413,6 @@ unsafe extern "system" fn editor_wnd_proc(
                             | Some(InputFocusTarget::SettingsTtsApiKey) => String::new(),
                             Some(InputFocusTarget::SttVocabulary) => {
                                 ctx.state.stt_vocabulary.clone()
-                            }
-                            Some(InputFocusTarget::TtsScriptInput) => {
-                                ctx.state.tts_script_draft.clone()
                             }
                             Some(InputFocusTarget::LayoutAvatarScript) => {
                                 ctx.state.layout_avatar_script.clone()
@@ -5478,8 +5459,8 @@ unsafe extern "system" fn editor_wnd_proc(
                     }
                     return LRESULT(0);
                 }
-                // Transcript hybrid text selection shortcuts (`Ctrl+A` select all, `Ctrl+C` clipboard copy — `#230` Fix 3.7).
-                if !text_editing_active
+                // Legacy inline drafts have their own selection shortcuts.
+                if !text_editing_active && !ctx.state.narration_panel()
                     && ctx.state.dialog == ActiveDialog::None
                     && ctx.state.mode == EditorWorkspaceMode::Edit
                     && ctx.state.facet == InspectorFacet::Transcript
@@ -5514,6 +5495,7 @@ unsafe extern "system" fn editor_wnd_proc(
                     && !alt
                     && !shift
                     && vk == 0x49 /* Ctrl+I */
+                    && !ctx.state.narration.generating()
                     && ctx.state.dialog == ActiveDialog::None
                     && ctx.state.facet == InspectorFacet::Transcript
                     && !ctx.state.doc.timeline.clips.is_empty()
@@ -5521,8 +5503,12 @@ unsafe extern "system" fn editor_wnd_proc(
                     if ctx.state.playing {
                         toggle_play_pause(ctx);
                     }
-                    ctx.state.begin_inline_transcript_insert(None);
-                    spawn_fetch_elevenlabs_voices(ctx, false);
+                    if ctx.state.narration_panel() {
+                        narration_input::action(ctx, crate::narration::Action::Mode(crate::narration::Mode::Insert));
+                    } else {
+                        ctx.state.begin_inline_transcript_insert(None);
+                        spawn_fetch_elevenlabs_voices(ctx, false);
+                    }
                     ctx.input_all_selected = false;
                     ctx.layout_dirty = true;
                     ctx.needs_render = true;
@@ -5532,7 +5518,7 @@ unsafe extern "system" fn editor_wnd_proc(
                 // Pure Descript (`#295`): while the Transcript caret is active, prevent bare single-key
                 // timeline shortcuts (`C`, `S`, `Z`, `V`, `A`, `I`, `M`, etc.) from hijacking typing so
                 // Windows delivers the character (including Shift/AltGr/accents) cleanly to `WM_CHAR`.
-                let block_transcript_single_key = ctx
+                let block_transcript_single_key = !ctx.state.narration_panel() && ctx
                     .state
                     .should_block_single_key_shortcut_for_transcript(vk, ctrl, alt);
                 // User-configurable shortcuts take precedence over hardcoded timeline bindings
@@ -5577,7 +5563,7 @@ unsafe extern "system" fn editor_wnd_proc(
                                 return LRESULT(0);
                             }
                             ShortcutActionId::RecordVoiceover => {
-                                open_or_stop_voiceover_bar(ctx);
+                                narration_input::open_at_playhead(ctx);
                                 return LRESULT(0);
                             }
                             ShortcutActionId::Duplicate => {
@@ -5719,6 +5705,10 @@ unsafe extern "system" fn editor_wnd_proc(
                     ctx.uia_deferred = true;
                     return LRESULT(0);
                 } else if vk == VK_ESCAPE.0 {
+                    if matches!(ctx.state.active_drag, Some(ActiveDrag::ClipReorder(_))) {
+                        finish_active_drag(ctx, hwnd, true, None);
+                        return LRESULT(0);
+                    }
                     let _ = ctx.state.dismiss_hover_tooltip(Instant::now(), false);
                     if let Some(ActiveDrag::LayoutBoundary { orig_doc, .. }) =
                         ctx.state.active_drag.take()
@@ -5735,16 +5725,6 @@ unsafe extern "system" fn editor_wnd_proc(
                     }
                     if ctx.rec_countdown_pending.is_some() {
                         cancel_countdown(ctx);
-                        return LRESULT(0);
-                    }
-                    if ctx.state.voiceover_recording {
-                        cancel_voiceover_take(ctx);
-                        ctx.needs_render = true;
-                        return LRESULT(0);
-                    }
-                    if ctx.state.voiceover_bar_open {
-                        ctx.state.voiceover_bar_open = false;
-                        ctx.needs_render = true;
                         return LRESULT(0);
                     }
                     if ctx.state.focused_input == Some(InputFocusTarget::InsertedClipEditText) {
@@ -5797,11 +5777,6 @@ unsafe extern "system" fn editor_wnd_proc(
                     }
                     if ctx.state.layout_change_popover_open {
                         ctx.state.layout_change_popover_open = false;
-                        ctx.needs_render = true;
-                        return LRESULT(0);
-                    }
-                    if ctx.state.audio_popover_open {
-                        ctx.state.audio_popover_open = false;
                         ctx.needs_render = true;
                         return LRESULT(0);
                     }
@@ -5886,6 +5861,7 @@ unsafe extern "system" fn editor_wnd_proc(
                         ctx.state
                             .apply_panel_action(InspectorControlAction::RemoveLayoutChange(seg_id));
                     } else if ctx.state.facet == InspectorFacet::Transcript
+                        && !ctx.state.narration.generating()
                         && (!ctx.state.transcript_prose_selected_ids.is_empty()
                             || ctx.state.selected_transcript_word_id.is_some())
                     {
@@ -5965,6 +5941,15 @@ unsafe extern "system" fn editor_wnd_proc(
                 }
             }
             WM_MOUSEMOVE => {
+                if ctx.state.narration.dragging {
+                    if wparam.0 & 1 != 0 {
+                        let (x,y) = logical_coords(hwnd,lparam);
+                        let layout = current_layout(ctx,hwnd);
+                        narration_input::drag(ctx,&layout,x,y);
+                        return LRESULT(0);
+                    }
+                    ctx.state.narration.dragging = false;
+                }
                 if !ctx.editor_tracking_mouse {
                     let mut tme = TRACKMOUSEEVENT {
                         cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
@@ -5981,7 +5966,7 @@ unsafe extern "system" fn editor_wnd_proc(
                 // steal or synthesized mouse sequence) and `MK_LBUTTON` (`0x0001`) is no longer
                 // held, finalize the drag immediately so `active_drag` never stays wedged.
                 if ctx.state.active_drag.is_some() && (wparam.0 & 0x0001) == 0 {
-                    finish_active_drag(ctx, hwnd, true);
+                    finish_active_drag(ctx, hwnd, true, None);
                 }
                 let (x, y) = logical_coords(hwnd, lparam);
                 ctx.state.hover_point = Some((x, y));
@@ -5994,6 +5979,7 @@ unsafe extern "system" fn editor_wnd_proc(
                     )
                 };
                 if next_cur != ctx.current_cursor {
+                    ctx.needs_render = true;
                     ctx.current_cursor = next_cur;
                     apply_native_cursor(next_cur);
                 }
@@ -6012,6 +5998,11 @@ unsafe extern "system" fn editor_wnd_proc(
                             ctx.needs_render = true;
                         }
                     }
+                    return LRESULT(0);
+                }
+                if let Some(ActiveDrag::ClipReorder(reorder)) = &mut ctx.state.active_drag {
+                    reorder.update(x, Instant::now());
+                    ctx.needs_render = true;
                     return LRESULT(0);
                 }
                 // Ultra-fast zero-allocation path for timeline scrubbing (0 clones, 0 layout rebuilds, 0 mutex locks!).
@@ -6104,20 +6095,7 @@ unsafe extern "system" fn editor_wnd_proc(
                             }
                         }
                         ActiveDrag::Slider { index } => {
-                            if let Some(ctrl) = layout.inspector_controls.get(index) {
-                                if let Some(act) =
-                                    slider_action_for_state(&ctx.state, ctrl.rect, x, &ctrl.action)
-                                {
-                                    ctx.state.apply_panel_action(act.clone());
-                                    ctx.layout_dirty = true;
-                                    if matches!(act, InspectorControlAction::SetOutputGain(_)) {
-                                        if let Ok(mut g) = ctx.audio.try_lock() {
-                                            g.output_gain_linear =
-                                                (ctx.state.output_gain_pct / 100.0).clamp(0.0, 4.0);
-                                        }
-                                    }
-                                }
-                            }
+                            update_inspector_slider(ctx, &layout, index, x);
                         }
                         ActiveDrag::DialogSlider { index } => {
                             if let Some(ctrl) = layout.dialog_controls.get(index) {
@@ -6129,41 +6107,15 @@ unsafe extern "system" fn editor_wnd_proc(
                                 }
                             }
                         }
-                        ActiveDrag::TimelinePillMove {
-                            ref id,
-                            kind,
-                            anchor_x,
-                            orig_start_sec,
-                            orig_end_sec,
-                        } => {
-                            let dt = ((x - anchor_x) as f64 / track_w as f64) * vis_span * dir;
-                            let span = (orig_end_sec - orig_start_sec).max(0.2);
-                            let new_s = (orig_start_sec + dt).clamp(0.0, (dur - span).max(0.0));
-                            apply_pill_span(&mut ctx.state, id, kind, new_s, new_s + span);
-                            ctx.layout_dirty = true;
-                        }
-                        ActiveDrag::TimelinePillResizeLeft {
-                            ref id,
-                            kind,
-                            orig_start_sec,
-                            orig_end_sec,
-                        } => {
-                            let sec = scrub_sec_from_x(&ctx.state, &layout, x);
-                            let _ = orig_start_sec;
-                            let new_s = sec.clamp(0.0, (orig_end_sec - 0.2).max(0.0));
-                            apply_pill_span(&mut ctx.state, id, kind, new_s, orig_end_sec);
-                        }
-                        ActiveDrag::TimelinePillResizeRight {
-                            ref id,
-                            kind,
-                            orig_start_sec,
-                            orig_end_sec,
-                        } => {
-                            let sec = scrub_sec_from_x(&ctx.state, &layout, x);
-                            let _ = orig_end_sec;
-                            let min_e = orig_start_sec + 0.2;
-                            let new_e = sec.clamp(min_e, dur.max(min_e));
-                            apply_pill_span(&mut ctx.state, id, kind, orig_start_sec, new_e);
+                        ActiveDrag::TimelinePillMove { .. }
+                        | ActiveDrag::TimelinePillResizeLeft { .. }
+                        | ActiveDrag::TimelinePillResizeRight { .. } => {
+                            if let Some((_, original)) = ctx.drag_undo_snapshot.as_ref() {
+                                crate::pill_ops::drag_to(
+                                    &mut ctx.state, original, &drag, x, vis_span * dir / f64::from(track_w), dur,
+                                );
+                                ctx.layout_dirty = true;
+                            }
                         }
                         ActiveDrag::TimelineAudioSlip {
                             ref id,
@@ -6283,14 +6235,17 @@ unsafe extern "system" fn editor_wnd_proc(
                                 .clamp(0.05, 0.95) as f64;
                             let cy = ((y - viewport_rect.y) / viewport_rect.height.max(1.0))
                                 .clamp(0.05, 0.95) as f64;
-                            if let Some(z) =
-                                ctx.state.doc.zoom_ranges.iter_mut().find(|z| z.id == *id)
-                            {
+                            if crate::pill_ops::edit_zoom(&mut ctx.state.doc, id, |z| {
                                 z.focus.cx = cx;
                                 z.focus.cy = cy;
+                            }) {
                                 ctx.state.dirty = true;
                                 ctx.state.scene_dirty = true;
                             }
+                        }
+                        ActiveDrag::MediaScroll { grab_y } => {
+                            ctx.state.media_scroll_y = layout.media_grid.drag(y, grab_y);
+                            ctx.layout_dirty = true;
                         }
                         ActiveDrag::MediaCardDrag {
                             ref asset_id,
@@ -6386,9 +6341,8 @@ unsafe extern "system" fn editor_wnd_proc(
                             );
                             ctx.state.text_set_caret(cidx, true);
                         }
-                        ActiveDrag::ChatResize => {
-                            let new_w = if layout.rtl { layout.width - x } else { x };
-                            ctx.state.chat_panel_width = new_w.clamp(280.0, 560.0);
+                        ActiveDrag::PanelResize(grip) => {
+                            grip.update(&mut ctx.state, &layout, x, y);
                             ctx.layout_dirty = true;
                         }
                         ActiveDrag::ColorPickerSv => {
@@ -6414,47 +6368,7 @@ unsafe extern "system" fn editor_wnd_proc(
                                 ctx.layout_dirty = true;
                             }
                         }
-                        ActiveDrag::ClipReorder {
-                            ref clip_id,
-                            orig_index,
-                            ..
-                        } => {
-                            let mut clip_pills: Vec<_> = layout
-                                .pills
-                                .iter()
-                                .filter(|p| p.kind == TimelinePillKind::Clip)
-                                .collect();
-                            if layout.rtl {
-                                clip_pills.sort_by(|a, b| {
-                                    b.rect
-                                        .x
-                                        .partial_cmp(&a.rect.x)
-                                        .unwrap_or(std::cmp::Ordering::Equal)
-                                });
-                            } else {
-                                clip_pills.sort_by(|a, b| {
-                                    a.rect
-                                        .x
-                                        .partial_cmp(&b.rect.x)
-                                        .unwrap_or(std::cmp::Ordering::Equal)
-                                });
-                            }
-                            let mut target_index = clip_pills.len();
-                            for (i, cp) in clip_pills.iter().enumerate() {
-                                let mid = cp.rect.x + cp.rect.width * 0.5;
-                                let before = if layout.rtl { x > mid } else { x < mid };
-                                if before {
-                                    target_index = i;
-                                    break;
-                                }
-                            }
-                            ctx.state.active_drag = Some(ActiveDrag::ClipReorder {
-                                clip_id: clip_id.clone(),
-                                orig_index,
-                                target_index,
-                                cur_x: x,
-                            });
-                        }
+                        ActiveDrag::ClipReorder(_) => unreachable!("handled before layout cloning"),
                     }
                     ctx.needs_render = true;
                 } else if ctx.state.mode == EditorWorkspaceMode::Edit
@@ -6496,6 +6410,7 @@ unsafe extern "system" fn editor_wnd_proc(
             WM_MOUSELEAVE => {
                 ctx.editor_tracking_mouse = false;
                 ctx.state.hover_point = None;
+                ctx.needs_render = true;
                 if ctx.state.dismiss_hover_tooltip(Instant::now(), false) {
                     ctx.needs_render = true;
                 }
@@ -6552,6 +6467,16 @@ unsafe extern "system" fn editor_wnd_proc(
                         ctx.state.app_menu_lang_scroll = next;
                         mutated = true;
                     }
+                } else if ctx.state.mode == EditorWorkspaceMode::Media
+                    && ctx.state.dialog == ActiveDialog::None
+                    && !ctx.state.has_blocking_tooltip_overlay()
+                    && layout.media_grid.viewport.contains(x, y)
+                {
+                    let next = layout.media_grid.wheel(delta_lines);
+                    if (next - ctx.state.media_scroll_y).abs() > 0.01 {
+                        ctx.state.media_scroll_y = next;
+                        mutated = true;
+                    }
                 } else if layout.chat_panel.is_some_and(|r| r.contains(x, y)) {
                     let max_scroll =
                         (layout.chat_content_height - layout.chat_messages_rect.height).max(0.0);
@@ -6581,6 +6506,13 @@ unsafe extern "system" fn editor_wnd_proc(
                         let vis_span = dur / (ctx.state.timeline_zoom as f64);
                         let max_s = (dur - vis_span).max(0.0) as f32;
                         ctx.state.timeline_scroll_x = ctx.state.timeline_scroll_x.clamp(0.0, max_s);
+                        mutated = true;
+                    } else if !shift_down && layout.max_track_scroll > 0.0
+                        && layout.track_viewport.contains(x, y)
+                    {
+                        let current = ctx.state.timeline_scroll_y.min(layout.max_track_scroll);
+                        ctx.state.timeline_scroll_y =
+                            (current + delta_lines * 34.0).clamp(0.0, layout.max_track_scroll);
                         mutated = true;
                     } else if shift_down || ctx.state.timeline_zoom > 1.01 {
                         let vis_span = dur / (ctx.state.timeline_zoom.max(1.0) as f64);
@@ -6638,7 +6570,18 @@ unsafe extern "system" fn editor_wnd_proc(
                 return LRESULT(0);
             }
             WM_LBUTTONUP => {
-                finish_active_drag(ctx, hwnd, true);
+                if std::mem::take(&mut ctx.state.narration.dragging) {
+                    ctx.state.narration.follow = true;
+                    ctx.layout_dirty = true;
+                    ctx.needs_render = true;
+                    unsafe { let _ = ReleaseCapture(); }
+                    return LRESULT(0);
+                }
+                if let Some((_, original)) = ctx.drag_undo_snapshot.as_ref() {
+                    let (x, y) = logical_coords(hwnd, lparam);
+                    crate::pill_ops::activate_body_on_release(&mut ctx.state, original, x, y);
+                }
+                finish_active_drag(ctx, hwnd, true, Some(logical_coords(hwnd, lparam).0));
                 return LRESULT(0);
             }
             WM_RBUTTONUP => {
@@ -6653,13 +6596,9 @@ unsafe extern "system" fn editor_wnd_proc(
                     ctx.state.clip_picker_open = false;
                     ctx.state.layout_change_popover_open = false;
                     if ctx.state.mode == EditorWorkspaceMode::Media {
-                        if let Some((asset_id, _, _)) = layout
-                            .media_cards
-                            .iter()
-                            .find(|(_, _, r)| r.contains(x, y))
-                        {
+                        if let Some(asset_id) = layout.media_card_at(x, y) {
                             ctx.state
-                                .open_media_card_context_menu(asset_id.clone(), x, y);
+                                .open_media_card_context_menu(asset_id.to_owned(), x, y);
                         } else {
                             ctx.state.open_dropdown = None;
                         }
@@ -6667,7 +6606,7 @@ unsafe extern "system" fn editor_wnd_proc(
                         .pills
                         .iter()
                         .rev()
-                        .find(|p| pill_expanded_hit(p.rect, p.kind, x, y))
+                        .find(|p| layout.track_viewport.contains(x, y) && pill_expanded_hit(p.rect, p.kind, x, y))
                     {
                         ctx.state
                             .open_timeline_context_menu(pill.id.clone(), pill.kind, x, y);
@@ -6679,17 +6618,29 @@ unsafe extern "system" fn editor_wnd_proc(
                 return LRESULT(0);
             }
             WM_CAPTURECHANGED => {
-                finish_active_drag(ctx, hwnd, false);
+                ctx.state.narration.dragging=false;
+                finish_active_drag(ctx, hwnd, false, None);
                 return LRESULT(0);
             }
             WM_CANCELMODE => {
-                finish_active_drag(ctx, hwnd, true);
+                ctx.state.narration.dragging=false;
+                finish_active_drag(ctx, hwnd, true, None);
                 return LRESULT(0);
             }
             WM_LBUTTONDBLCLK => {
                 let (x, y) = logical_coords(hwnd, lparam);
                 ctx.layout_dirty = true;
                 let layout = current_layout(ctx, hwnd);
+                if let Some(panel) = ctx.state.divider_at(&layout, x, y) {
+                    ctx.state.panel_sizes.reset(panel);
+                    let _ = ctx.state.panel_sizes.save(&ctx.state.settings_dir);
+                    ctx.layout_dirty = true;
+                    ctx.needs_render = true;
+                    return LRESULT(0);
+                }
+                if ctx.state.narration_panel() && narration_input::click(ctx, &layout, x, y, true) {
+                    return LRESULT(0);
+                }
                 // Double-click inside ANY unified `<input>` / `<textarea>` selects the clicked word!
                 if let Some(geom) =
                     crate::ui_model::find_editable_text_box_at(&ctx.state, &layout, x, y)
@@ -6736,7 +6687,6 @@ unsafe extern "system" fn editor_wnd_proc(
                     && ctx.state.open_dropdown.is_none()
                     && !ctx.state.app_menu_open
                     && !ctx.state.presets_menu_open
-                    && !ctx.state.audio_popover_open
                     && !ctx.state.auto_enhance_popover_open
                     && !ctx.state.layout_change_popover_open
                     && !ctx.state.clip_picker_open
@@ -6849,17 +6799,17 @@ unsafe extern "system" fn editor_wnd_proc(
                             }
                         }
                     }
-                    // 2. Timeline Clip pill double-click (outside delete badge) -> Open Edit Clip modal
-                    //    (or Inserted Speech Inspector for atomic inserted-speech clips).
+                    // Double-clicking an insertion places the text caret in the same sheet.
                     if let Some(pill) = layout.pills.iter().rev().find(|p| {
-                        p.kind == TimelinePillKind::Clip
+                        layout.track_viewport.contains(x, y)
+                            && p.kind == TimelinePillKind::Clip
                             && pill_expanded_hit(p.rect, p.kind, x, y)
                             && !clip_edit_badge_rect(p.rect).is_some_and(|b| b.contains(x, y))
                             && !clip_delete_badge_rect(p.rect, p.selected || p.is_synth_speech)
                                 .is_some_and(|b| b.contains(x, y))
                     }) {
                         if pill.is_synth_speech {
-                            let _ = ctx.state.begin_inline_edit_inserted_clip(&pill.id);
+                            narration_input::select_clip(ctx, &pill.id, true);
                         } else {
                             handle_ui_hit(
                                 hwnd,
@@ -6898,6 +6848,8 @@ unsafe extern "system" fn editor_wnd_proc(
                 }
             }
             WM_DESTROY => {
+                narration_mic::cancel(ctx);
+                narration_generate::cancel(ctx);
                 // F3-1: Gracefully stop/cancel any live WGC recording + cursor sampler so wgc-capture never orphans.
                 if let Some(cap) = ctx.capture.take() {
                     if let Some(cs) = cap.cursor_sampler {
@@ -6912,7 +6864,6 @@ unsafe extern "system" fn editor_wnd_proc(
                         let _ = DestroyWindow(nh);
                     }
                 }
-                let _ = ctx.voiceover_rec.take();
                 ctx.mcp_runtime.stop();
                 if let Some(mut child) = ctx.whisper_child.take() {
                     let _ = child.kill();
@@ -7016,12 +6967,44 @@ fn spawn_refresh_llm_models(ctx: &mut EditorWindowCtx) {
     });
 }
 
+fn update_inspector_slider(
+    ctx: &mut EditorWindowCtx,
+    layout: &crate::ui_model::EditorLayout,
+    index: usize,
+    x: f32,
+) {
+    let Some(ctrl) = layout.inspector_controls.get(index) else { return };
+    let Some(action) = slider_action_for_state(&ctx.state, ctrl.rect, x, &ctrl.action) else { return };
+    let update_gain = matches!(action, InspectorControlAction::SetOutputGain(_));
+    ctx.state.apply_panel_action(action);
+    ctx.layout_dirty = true;
+    if update_gain {
+        if let Ok(mut mixer) = ctx.audio.try_lock() {
+            mixer.output_gain_linear = (ctx.state.output_gain_pct / 100.0).clamp(0.0, 4.0);
+        }
+    }
+}
+
 fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPARAM) -> LRESULT {
     let _ = ctx.state.dismiss_hover_tooltip(Instant::now(), false);
     ctx.last_synth_word_click = None;
     let (x, y) = logical_coords(hwnd, lparam);
     ctx.layout_dirty = true;
     let layout = current_layout(ctx, hwnd);
+
+    if let Some(panel) = ctx.state.divider_at(&layout, x, y) {
+        ctx.state.active_drag = Some(ActiveDrag::PanelResize(panel.start(&layout, x, y)));
+        unsafe { SetCapture(hwnd) };
+        ctx.needs_render = true;
+        return LRESULT(0);
+    }
+
+    // An edge gesture must not dismiss an open Transcript range or generation
+    // chooser. Only an active recording owns the pointer outside the panel.
+    let resizing_pill = layout.track_viewport.contains(x, y)
+        && ctx.narration_mic.is_none()
+        && layout.pills.iter().any(|p| pill_resize_edge_hit(p.rect, p.kind, x, y).is_some());
+    if !resizing_pill && narration_input::click(ctx,&layout,x,y,false) { return LRESULT(0); }
 
     // Non-blocking dismiss for inspector `?` help popover: clicking outside closes it
     // and passes the click straight through to the underlying control.
@@ -7128,7 +7111,6 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
     let mut started_direct_drag = false;
     let no_overlay_popover = !ctx.state.app_menu_open
         && !ctx.state.presets_menu_open
-        && !ctx.state.audio_popover_open
         && !ctx.state.auto_enhance_popover_open
         && !ctx.state.layout_change_popover_open
         && !ctx.state.clip_picker_open
@@ -7305,13 +7287,6 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
             }
         }
     } else if no_overlay_popover {
-        if layout.chat_resize_handle_rect.width > 0.0
-            && layout.chat_resize_handle_rect.contains(x, y)
-        {
-            ctx.state.active_drag = Some(ActiveDrag::ChatResize);
-            unsafe { SetCapture(hwnd) };
-            started_direct_drag = true;
-        }
         if !started_direct_drag && layout.inspector_body_rect.contains(x, y) {
             if let (Some(box_r), Some(crop_r)) = (
                 layout.webcam_framing_box_rect,
@@ -7349,11 +7324,10 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
                     let prev_doc = ctx.state.doc.clone();
                     let cx = ((x - vp_rect.x) / vp_rect.width.max(1.0)).clamp(0.05, 0.95) as f64;
                     let cy = ((y - vp_rect.y) / vp_rect.height.max(1.0)).clamp(0.05, 0.95) as f64;
-                    if let Some(z) =
-                        ctx.state.doc.zoom_ranges.iter_mut().find(|z| z.id == sel_id)
-                    {
+                    if crate::pill_ops::edit_zoom(&mut ctx.state.doc, &sel_id, |z| {
                         z.focus.cx = cx;
                         z.focus.cy = cy;
+                    }) {
                         ctx.drag_undo_snapshot = Some(("Move zoom focus", prev_doc));
                         ctx.state.dirty = true;
                         ctx.state.scene_dirty = true;
@@ -7365,6 +7339,14 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
                         started_direct_drag = true;
                     }
                 }
+            }
+        }
+        if !started_direct_drag {
+            if let Some(index) = ctx.state.begin_inspector_slider_drag(&layout, x, y) {
+                ctx.drag_undo_snapshot = Some(("Adjust setting", ctx.state.doc.clone()));
+                update_inspector_slider(ctx, &layout, index, x);
+                unsafe { SetCapture(hwnd) };
+                started_direct_drag = true;
             }
         }
         // Bottom timeline pan/zoom navigator bar (`nav_left_grip`, `nav_right_grip`, `nav_thumb_rect`, track groove)
@@ -7449,14 +7431,16 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
             && ctx.state.mode == EditorWorkspaceMode::Media
             && !layout.media_detail_panel.is_some_and(|dp| dp.contains(x, y))
         {
-            if let Some((asset_id, _, _)) = layout
-                .media_cards
-                .iter()
-                .find(|(_, _, r)| r.contains(x, y))
-            {
-                ctx.state.media_selected_asset_id = Some(asset_id.clone());
+            if let Some(grab_y) = layout.media_grid.grab(x, y) {
+                ctx.state.media_scroll_y = layout.media_grid.drag(y, grab_y);
+                ctx.state.active_drag = Some(ActiveDrag::MediaScroll { grab_y });
+                unsafe { SetCapture(hwnd) };
+                started_direct_drag = true;
+                ctx.uia_deferred = true;
+            } else if let Some(asset_id) = layout.media_card_at(x, y) {
+                ctx.state.media_selected_asset_id = Some(asset_id.to_owned());
                 ctx.state.active_drag = Some(ActiveDrag::MediaCardDrag {
-                    asset_id: asset_id.clone(),
+                    asset_id: asset_id.to_owned(),
                     anchor_x: x,
                     anchor_y: y,
                     cur_x: x,
@@ -7467,130 +7451,59 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
                 ctx.uia_deferred = true;
             }
         } else if !started_direct_drag {
-            // LayoutLane draggable boundary handles take priority over pill hits
-            if let Some((seg_id, orig_start_sec)) = layout.layout_segments.iter().find_map(|s| {
-                s.boundary_handle
-                    .filter(|bh| bh.contains(x, y))
-                    .map(|_| (s.id.clone(), s.start_sec))
-            }) {
-                ctx.state.active_drag = Some(ActiveDrag::LayoutBoundary {
-                    segment_id: seg_id,
-                    orig_start_sec,
-                    orig_doc: Box::new(ctx.state.doc.clone()),
-                });
-                unsafe { SetCapture(hwnd) };
-                started_direct_drag = true;
-            } else if let Some(pill) = layout
-                .pills
-                .iter()
-                .rev()
-                .find(|p| pill_expanded_hit(p.rect, p.kind, x, y))
-            {
-                let on_clip_badge = pill.kind == TimelinePillKind::Clip
-                    && (clip_edit_badge_rect(pill.rect).is_some_and(|b| b.contains(x, y))
-                        || clip_delete_badge_rect(pill.rect, pill.selected || pill.is_synth_speech)
-                            .is_some_and(|b| b.contains(x, y)));
-                if !on_clip_badge && pill.kind == TimelinePillKind::Clip {
-                    if pill.is_synth_speech {
-                        // Atomic inserted-speech clips are non-draggable so voice/text/layout
-                        // can never slide out of sync — clicking selects & opens their inspector!
-                        ctx.state.select_inserted_speech_clip(&pill.id);
-                        ctx.layout_dirty = true;
-                        ctx.needs_render = true;
-                    } else if ctx.state.doc.timeline.clips.len() > 1 {
-                        if let Some(orig_index) = ctx
-                            .state
-                            .doc
-                            .timeline
-                            .clips
-                            .iter()
-                            .position(|c| c.id == pill.id)
-                        {
-                            ctx.state.selected_id = Some(pill.id.clone());
-                            ctx.state.inspector_open = true;
-                            ctx.state.active_drag = Some(ActiveDrag::ClipReorder {
-                                clip_id: pill.id.clone(),
-                                orig_index,
-                                target_index: orig_index,
-                                cur_x: x,
-                            });
+            if layout.track_viewport.contains(x, y) {
+                // LayoutLane draggable boundary handles take priority over pill hits
+                if let Some((seg_id, orig_start_sec)) = layout.layout_segments.iter().find_map(|s| {
+                    s.boundary_handle
+                        .filter(|bh| bh.contains(x, y))
+                        .map(|_| (s.id.clone(), s.start_sec))
+                }) {
+                    ctx.state.active_drag = Some(ActiveDrag::LayoutBoundary {
+                        segment_id: seg_id,
+                        orig_start_sec,
+                        orig_doc: Box::new(ctx.state.doc.clone()),
+                    });
+                    unsafe { SetCapture(hwnd) };
+                    started_direct_drag = true;
+                } else if let Some(pill) = layout
+                    .pills
+                    .iter()
+                    .rev()
+                    .find(|p| pill_expanded_hit(p.rect, p.kind, x, y))
+                {
+                    let on_clip_badge = pill.kind == TimelinePillKind::Clip
+                        && (clip_edit_badge_rect(pill.rect).is_some_and(|b| b.contains(x, y))
+                            || clip_delete_badge_rect(pill.rect, pill.selected || pill.is_synth_speech)
+                                .is_some_and(|b| b.contains(x, y)));
+                    if !on_clip_badge && pill.kind == TimelinePillKind::Clip {
+                        // Defer selection until release so dragging cannot seek the playhead
+                        // or open a different inspector under the pointer.
+                        if !pill.is_synth_speech && ctx.state.doc.timeline.clips.len() > 1 {
+                            if let Some(orig_index) = ctx
+                                .state
+                                .doc
+                                .timeline
+                                .clips
+                                .iter()
+                                .position(|c| c.id == pill.id)
+                            {
+                                ctx.state.active_drag = Some(ActiveDrag::ClipReorder(
+                                    crate::clip_reorder::ClipReorder::new(&ctx.state, &layout, orig_index, x),
+                                ));
+                                started_direct_drag = true;
+                                unsafe { SetCapture(hwnd) };
+                            }
+                        }
+                    } else if !on_clip_badge && pill.kind != TimelinePillKind::Clip {
+                        let alt = unsafe { GetKeyState(VK_MENU.0 as i32) } < 0;
+                        if let Some(drag) = crate::pill_ops::begin_pointer(&ctx.state.doc, pill, x, y, layout.rtl, alt) {
+                            ctx.drag_undo_snapshot = Some(("Edit timeline region", ctx.state.doc.clone()));
+                            ctx.state.active_drag = Some(drag);
+                            // Do not dispatch TimelinePill on press as well. Opening
+                            // the inspector here moves the timeline under the pointer.
+                            started_direct_drag = true;
                             unsafe { SetCapture(hwnd) };
                         }
-                    }
-                } else if !on_clip_badge && pill.kind != TimelinePillKind::Clip {
-                    if let Some((orig_s, orig_e)) =
-                        lookup_pill_span(&ctx.state, &pill.id, pill.kind)
-                    {
-                        let edge_hit = pill_resize_edge_hit(pill.rect, pill.kind, x, y);
-                        let drag = match edge_hit {
-                            Some(PillEdge::Left) if !layout.rtl => {
-                                ActiveDrag::TimelinePillResizeLeft {
-                                    id: pill.id.clone(),
-                                    kind: pill.kind,
-                                    orig_start_sec: orig_s,
-                                    orig_end_sec: orig_e,
-                                }
-                            }
-                            Some(PillEdge::Left) => ActiveDrag::TimelinePillResizeRight {
-                                id: pill.id.clone(),
-                                kind: pill.kind,
-                                orig_start_sec: orig_s,
-                                orig_end_sec: orig_e,
-                            },
-                            Some(PillEdge::Right) if !layout.rtl => {
-                                ActiveDrag::TimelinePillResizeRight {
-                                    id: pill.id.clone(),
-                                    kind: pill.kind,
-                                    orig_start_sec: orig_s,
-                                    orig_end_sec: orig_e,
-                                }
-                            }
-                            Some(PillEdge::Right) => ActiveDrag::TimelinePillResizeLeft {
-                                id: pill.id.clone(),
-                                kind: pill.kind,
-                                orig_start_sec: orig_s,
-                                orig_end_sec: orig_e,
-                            },
-                            None => {
-                                let alt_down = unsafe { GetKeyState(VK_MENU.0 as i32) } < 0;
-                                if pill.kind == TimelinePillKind::Audio && alt_down {
-                                    if let Some(tr) = ctx
-                                        .state
-                                        .doc
-                                        .audio_tracks
-                                        .iter()
-                                        .find(|a| a.id == pill.id)
-                                    {
-                                        ActiveDrag::TimelineAudioSlip {
-                                            id: pill.id.clone(),
-                                            anchor_x: x,
-                                            orig_offset_ms: tr.offset_ms as i64,
-                                            duration_sec: tr.duration_sec,
-                                        }
-                                    } else {
-                                        ActiveDrag::TimelinePillMove {
-                                            id: pill.id.clone(),
-                                            kind: pill.kind,
-                                            anchor_x: x,
-                                            orig_start_sec: orig_s,
-                                            orig_end_sec: orig_e,
-                                        }
-                                    }
-                                } else {
-                                    ActiveDrag::TimelinePillMove {
-                                        id: pill.id.clone(),
-                                        kind: pill.kind,
-                                        anchor_x: x,
-                                        orig_start_sec: orig_s,
-                                        orig_end_sec: orig_e,
-                                    }
-                                }
-                            }
-                        };
-                        ctx.drag_undo_snapshot =
-                            Some(("Edit timeline region", ctx.state.doc.clone()));
-                        ctx.state.active_drag = Some(drag);
-                        unsafe { SetCapture(hwnd) };
                     }
                 }
             } else {
@@ -7600,25 +7513,6 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
                     for (idx, ctrl) in layout.inspector_controls.iter().enumerate().rev() {
                         if !ctrl.rect.contains(x, y) {
                             continue;
-                        }
-                        if ctrl.kind == PanelControlKind::Slider {
-                            ctx.drag_undo_snapshot =
-                                Some(("Adjust setting", ctx.state.doc.clone()));
-                            if let Some(updated) =
-                                slider_action_for_state(&ctx.state, ctrl.rect, x, &ctrl.action)
-                            {
-                                ctx.state.apply_panel_action(updated.clone());
-                                if matches!(updated, InspectorControlAction::SetOutputGain(_)) {
-                                    if let Ok(mut g) = ctx.audio.try_lock() {
-                                        g.output_gain_linear =
-                                            (ctx.state.output_gain_pct / 100.0).clamp(0.0, 4.0);
-                                    }
-                                }
-                            }
-                            ctx.state.active_drag = Some(ActiveDrag::Slider { index: idx });
-                            unsafe { SetCapture(hwnd) };
-                            started_direct_drag = true;
-                            break;
                         }
                         if layout.inspector_body_rect.contains(x, y)
                             && ctrl.action != InspectorControlAction::None
@@ -7931,7 +7825,8 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     ctx.state.settings_provider_detail_open = false;
                     ctx.state.clip_picker_open = false;
                     spawn_fetch_elevenlabs_voices(ctx, false);
-                    if ctx.state.settings_tab == SettingsTab::TtsHeygen {
+                    if ctx.state.settings_tab == SettingsTab::VoiceLipSync {
+                        spawn_async_device_refresh(ctx);
                         spawn_probe_elevenlabs_caps(ctx, false);
                     }
                 }
@@ -8098,11 +7993,6 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
             ctx.layout_dirty = true;
             ctx.uia_deferred = true;
         }
-        UiControlHit::DismissAudioPopover => {
-            ctx.state.audio_popover_open = false;
-            ctx.layout_dirty = true;
-            ctx.uia_deferred = true;
-        }
         UiControlHit::DismissAutoEnhancePopover => {
             ctx.state.auto_enhance_popover_open = false;
             ctx.layout_dirty = true;
@@ -8192,6 +8082,9 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
             ctx.uia_deferred = true;
         }
         UiControlHit::MediaRegenerateTranscript => {
+            if ctx.state.narration.generating() {
+                return;
+            }
             ctx.state.stt_language = ctx.state.media_transcript_lang.clone();
             let target_asset = ctx.state.media_selected_asset_id.clone();
             spawn_stt_transcription(ctx, target_asset.as_deref(), false);
@@ -8214,7 +8107,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                 } else if ctx.state.inspector_open {
                     match ctx.state.facet {
                         InspectorFacet::Audio => {
-                            ctx.state.settings_tab = SettingsTab::TtsHeygen;
+                            ctx.state.settings_tab = SettingsTab::VoiceLipSync;
                         }
                         InspectorFacet::Transcript => {
                             if ctx.state.transcript_subtab == crate::ui_model::TranscriptSubtab::Captions {
@@ -8222,7 +8115,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                             } else if ctx.state.transcript_insert_open
                                 || ctx.state.selected_inserted_clip_id.is_some()
                             {
-                                ctx.state.settings_tab = SettingsTab::TtsHeygen;
+                                ctx.state.settings_tab = SettingsTab::VoiceLipSync;
                             }
                         }
                         _ => {}
@@ -8235,7 +8128,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     crate::avatar_store::load_avatar_profile(&ctx.state.settings_dir);
                 ctx.state.avatar_status_msg.clear();
                 ctx.state.avatar_capture_error = false;
-                if ctx.state.settings_tab == SettingsTab::Avatars {
+                if ctx.state.settings_tab == SettingsTab::VoiceLipSync {
                     spawn_async_device_refresh(ctx);
                 }
             }
@@ -8243,7 +8136,6 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
             ctx.state.dialog_scroll_y = 0.0;
             ctx.state.settings_provider_detail_open = false;
             ctx.state.clip_picker_open = false;
-            ctx.state.audio_popover_open = false;
             ctx.state.app_menu_open = false;
             ctx.state.presets_menu_open = false;
             ctx.uia_deferred = true;
@@ -8267,16 +8159,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
             }
         },
         UiControlHit::SelectFacet(f) => {
-            let had_selection = ctx.state.selected_id.take().is_some();
-            ctx.state.commit_and_close_color_picker();
-            ctx.state.help_popover_open = false;
-            ctx.state.inspector_scroll_y = 0.0;
-            if !had_selection && ctx.state.facet == f {
-                ctx.state.inspector_open = !ctx.state.inspector_open;
-            } else {
-                ctx.state.facet = f;
-                ctx.state.inspector_open = true;
-            }
+            ctx.state.select_inspector_facet(f);
             if ctx.state.inspector_open
                 && matches!(f, InspectorFacet::Transcript | InspectorFacet::Audio)
             {
@@ -8292,6 +8175,10 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
             ctx.state.help_popover_open = false;
         }
         UiControlHit::PanelControl(act) => {
+            if let InspectorControlAction::Narration(a) = act {
+                narration_input::action(ctx,a);
+                return;
+            }
             match act {
                 InspectorControlAction::UploadCustomWallpaper => {
                     if let Some(path) = rfd::FileDialog::new()
@@ -8932,10 +8819,8 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     ctx.state.refresh_credential_statuses(vault.as_ref());
                     ctx.state.settings_status_line = format!("Cleared {label} key");
                 }
-                InspectorControlAction::GenerateVoiceover => {
-                    spawn_tts_synthesis(ctx);
-                }
-                InspectorControlAction::OpenVoiceSettings => {
+                InspectorControlAction::OpenAvatarStudioSettings | InspectorControlAction::OpenVoiceSettings => {
+                    refresh_voice_settings(ctx);
                     ctx.state
                         .apply_panel_action(InspectorControlAction::OpenVoiceSettings);
                     if crate::settings_store::CLOUD_TTS_ELEVENLABS_ENABLED {
@@ -8973,16 +8858,12 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                 InspectorControlAction::DialogSettingsTab(tab) => {
                     ctx.state
                         .apply_panel_action(InspectorControlAction::DialogSettingsTab(tab));
-                    if tab == SettingsTab::Avatars {
-                        spawn_async_device_refresh(ctx);
-                        ctx.state.avatar_capture_error = false;
-                        ctx.state.avatar_profile =
-                            crate::avatar_store::load_avatar_profile(&ctx.state.settings_dir);
-                        ctx.state.avatar_status_msg.clear();
+                    if tab == SettingsTab::VoiceLipSync {
+                        refresh_voice_settings(ctx);
                     } else if ctx.state.avatar_capture_recording {
                         cancel_avatar_guided_capture(ctx);
                     }
-                    if tab == SettingsTab::TtsHeygen
+                    if tab == SettingsTab::VoiceLipSync
                         && crate::settings_store::CLOUD_TTS_ELEVENLABS_ENABLED
                     {
                         spawn_fetch_elevenlabs_voices(ctx, false);
@@ -9150,28 +9031,6 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     ctx.needs_render = true;
                     ctx.uia_deferred = true;
                 }
-                InspectorControlAction::OpenAvatarStudioSettings => {
-                    spawn_async_device_refresh(ctx);
-                    ctx.state.avatar_capture_error = false;
-                    ctx.state.avatar_status_msg.clear();
-                    ctx.state.avatar_profile =
-                        crate::avatar_store::load_avatar_profile(&ctx.state.settings_dir);
-                    ctx.state
-                        .apply_panel_action(InspectorControlAction::OpenAvatarStudioSettings);
-                    ctx.layout_dirty = true;
-                    ctx.needs_render = true;
-                    ctx.uia_deferred = true;
-                }
-                InspectorControlAction::SwitchClipCameraSource(_) => {
-                    ctx.state.apply_panel_action(act);
-                    ctx.gpu.reset_compositor_session();
-                    ctx.cam_sidebar_path = None;
-                    spawn_decode_audio_for_doc_opts(&ctx.state.doc, &ctx.audio, false);
-                    sync_audio_settings_to_mixer(&ctx.state, &ctx.audio);
-                    ctx.layout_dirty = true;
-                    ctx.needs_render = true;
-                    ctx.uia_deferred = true;
-                }
                 InspectorControlAction::GenerateLayoutAvatarFromAudio => {
                     spawn_layout_avatar_job(ctx, true);
                     ctx.layout_dirty = true;
@@ -9265,12 +9124,10 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     ctx.needs_render = true;
                     ctx.uia_deferred = true;
                 }
-                InspectorControlAction::CancelTtsSynthesis => {
-                    ctx.tts_cancel.store(true, Ordering::Relaxed);
-                    ctx.state.tts_running = false;
-                    ctx.state.status_banner = Some("Cancelled AI Speech generation".into());
-                }
                 InspectorControlAction::TranscribeActiveClip => {
+                    if ctx.state.narration.generating() {
+                        return;
+                    }
                     let target_asset = if ctx.state.mode == EditorWorkspaceMode::Media {
                         ctx.state.media_selected_asset_id.clone()
                     } else {
@@ -9288,7 +9145,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                 }
                 InspectorControlAction::OpenDropdown(kind) => {
                     if ctx.state.dialog == ActiveDialog::Settings
-                        && ctx.state.settings_tab == SettingsTab::Avatars
+                        && ctx.state.settings_tab == SettingsTab::VoiceLipSync
                         && matches!(kind, DropdownKind::RecMicDevice | DropdownKind::RecCamDevice)
                     {
                         // A microphone may have just been connected after a failed take.
@@ -9360,27 +9217,6 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                             .apply_panel_action(InspectorControlAction::SetCamCustomBg(s));
                         ctx.state.status_banner = Some("Updated camera custom background".into());
                     }
-                }
-                InspectorControlAction::RecordVoiceoverToggle => {
-                    ctx.state.audio_popover_open = false;
-                    open_or_stop_voiceover_bar(ctx);
-                }
-                InspectorControlAction::VoiceoverBarStart => {
-                    start_voiceover_take(ctx);
-                }
-                InspectorControlAction::VoiceoverBarPauseResume => {
-                    toggle_voiceover_pause(ctx);
-                }
-                InspectorControlAction::VoiceoverBarStop => {
-                    stop_and_commit_voiceover_take(ctx);
-                }
-                InspectorControlAction::VoiceoverBarCancel => {
-                    cancel_voiceover_take(ctx);
-                }
-                InspectorControlAction::VoiceoverBarImportFile
-                | InspectorControlAction::ImportAudioTrack => {
-                    ctx.state.audio_popover_open = false;
-                    import_audio_track_dialog(ctx);
                 }
                 InspectorControlAction::SetAudioTrackGainDb(_)
                 | InspectorControlAction::SetAudioTrackFadeInMs(_)
@@ -10070,7 +9906,6 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                             | InspectorControlAction::SelectMediaTranscriptLang(_)
                             | InspectorControlAction::ToggleVoiceEnhance
                             | InspectorControlAction::SelectTtsProvider(_)
-                            | InspectorControlAction::ToggleTranscriptInsertAnimatePip
                             | InspectorControlAction::ToggleMuteRecording
                             | InspectorControlAction::ToggleMcpServer
                             | InspectorControlAction::ToggleMcpAllowEdits
@@ -10200,7 +10035,6 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
             match tool {
                 TimelineToolKind::AutoEnhance => {
                     ctx.state.auto_enhance_popover_open = !ctx.state.auto_enhance_popover_open;
-                    ctx.state.audio_popover_open = false;
                     ctx.state.layout_change_popover_open = false;
                     ctx.state.clip_picker_open = false;
                     ctx.state.app_menu_open = false;
@@ -10208,25 +10042,14 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     ctx.uia_deferred = true;
                 }
                 TimelineToolKind::AddZoom => {
-                    let t_sec = ctx.state.timeline_sec.max(0.0);
-                    let total_ms = (raw_timeline_duration_sec(&ctx.state.doc).max(1.0) * 1000.0).max(t_ms + 400.0);
-                    let end_ms = (t_ms + 2400.0).min(total_ms);
-                    let clip_id = ctx
-                        .state
-                        .doc
-                        .timeline
-                        .clips
-                        .iter()
-                        .find(|c| t_sec >= c.timeline_start_sec - 0.01 && t_sec <= c.timeline_end_sec + 0.01)
-                        .or_else(|| ctx.state.doc.timeline.clips.first())
-                        .map(|c| c.id.clone());
+                    let end_ms = (t_ms + 2400.0).min(raw_timeline_duration_sec(&ctx.state.doc) * 1000.0);
                     match ctx.state.apply_command(DocumentCommand::AddZoomRegion {
                         start_ms: t_ms,
                         end_ms,
                         depth: 2,
                         cx: 0.5,
                         cy: 0.5,
-                        clip_id,
+                        clip_id: None,
                     }) {
                         Ok(outcome) => {
                             if let Some(new_id) = outcome.created_id {
@@ -10244,35 +10067,18 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     }
                 }
                 TimelineToolKind::AddTrim => {
-                    let raw_start = ctx.state.timeline_sec;
-                    let raw_end = raw_start + 1.2;
-                    let (clip_id, asset_id, src_start, src_end) =
-                        if let Some((cid, aid, ss, se)) = crate::ui_model::raw_span_to_clip_source_anchor(
-                            &ctx.state.doc.timeline.clips,
-                            raw_start,
-                            raw_end,
-                        ) {
-                            (Some(cid), Some(aid), ss, se)
-                        } else {
-                            let active_clip = ctx.state.active_clip_for_edit().cloned();
-                            (
-                                active_clip.as_ref().map(|c| c.id.clone()),
-                                active_clip
-                                    .as_ref()
-                                    .map(|c| c.asset_id.clone())
-                                    .or_else(|| ctx.state.doc.assets.first().map(|a| a.id.clone())),
-                                raw_start,
-                                raw_end,
-                            )
-                        };
+                    let start_sec = ctx.state.timeline_sec.max(0.0);
                     if let Err(err) = ctx.state.apply_command(DocumentCommand::TrimClip {
-                        asset_id,
-                        clip_id,
-                        start_sec: src_start,
-                        end_sec: src_end,
+                        asset_id: None,
+                        clip_id: None,
+                        start_sec,
+                        end_sec: start_sec + 1.2,
                         reason: Some("Trim".into()),
                     }) {
                         eprintln!("[win_shell] TrimClip failed: {err:#}");
+                    } else {
+                        sync_audio_settings_to_mixer(&ctx.state, &ctx.audio);
+                        ctx.gpu.reset_compositor_session();
                     }
                 }
                 TimelineToolKind::AddAnnotation => {
@@ -10291,9 +10097,13 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                 }
                 TimelineToolKind::AddSpeed => {
                     let prev = ctx.state.doc.clone();
+                    let end_sec = (ctx.state.timeline_sec + 1.5).min(raw_timeline_duration_sec(&ctx.state.doc));
+                    if end_sec <= ctx.state.timeline_sec {
+                        return;
+                    }
                     ctx.state.doc.timeline.speed_ranges.push(AxcutRange {
                         start_sec: ctx.state.timeline_sec,
-                        end_sec: ctx.state.timeline_sec + 1.5,
+                        end_sec,
                         reason: "1.50×".into(),
                     });
                     ctx.state.sync_legacy_speed_regions();
@@ -10302,7 +10112,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     ctx.state.scene_dirty = true;
                 }
                 TimelineToolKind::AddAudio => {
-                    ctx.state.audio_popover_open = !ctx.state.audio_popover_open;
+                    import_audio_track_dialog(ctx);
                     ctx.state.auto_enhance_popover_open = false;
                     ctx.state.layout_change_popover_open = false;
                     ctx.state.clip_picker_open = false;
@@ -10335,7 +10145,6 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     if over_clip {
                         ctx.state.layout_change_popover_open =
                             !ctx.state.layout_change_popover_open;
-                        ctx.state.audio_popover_open = false;
                         ctx.state.auto_enhance_popover_open = false;
                         ctx.state.clip_picker_open = false;
                         ctx.state.app_menu_open = false;
@@ -10539,16 +10348,8 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
             }
         }
         UiControlHit::TimelinePill { id, kind } => {
-            if kind == TimelinePillKind::Clip
-                && ctx
-                    .state
-                    .doc
-                    .timeline
-                    .clips
-                    .iter()
-                    .any(|c| c.id == id && c.is_synth_speech())
-            {
-                ctx.state.select_inserted_speech_clip(&id);
+            if kind == TimelinePillKind::Clip {
+                narration_input::select_clip(ctx, &id, false);
             } else {
                 ctx.state.selected_id = Some(id);
                 ctx.state.inspector_open = true;
@@ -11010,6 +10811,8 @@ fn run_vault_migration_into_ui(ctx: &mut EditorWindowCtx, dry_run: bool) {
     }
 }
 
+// Legacy speech inserts only prepare audio and the still frame. Camera work
+// belongs to the confirmed narration plan, including on an inserted clip.
 fn spawn_inserted_speech_job(ctx: &mut EditorWindowCtx, regenerate_clip_id: Option<String>) {
     if ctx.state.transcript_insert_busy {
         return;
@@ -11086,7 +10889,7 @@ fn spawn_inserted_speech_job(ctx: &mut EditorWindowCtx, regenerate_clip_id: Opti
         crate::transcript_ops::InsertSpeechSide::Before
     };
 
-    let (host_asset_id, host_video_path, host_webcam_info, cut_source_sec, vid_w, vid_h, vid_fps) =
+    let (host_asset_id, host_video_path, cut_source_sec, vid_w, vid_h, vid_fps) =
         if let Some(cid) = regenerate_clip_id.as_deref() {
             let meta = ctx
                 .state
@@ -11100,20 +10903,11 @@ fn spawn_inserted_speech_job(ctx: &mut EditorWindowCtx, regenerate_clip_id: Opti
             let cut_sec = meta.map(|m| m.split_source_sec).unwrap_or(0.0);
             let parent_asset = ctx.state.doc.assets.iter().find(|a| a.id == parent_id);
             let path = parent_asset.map(|a| PathBuf::from(&a.original_path));
-            let cam_info = parent_asset.and_then(|a| a.camera_track.as_ref()).and_then(|ct| {
-                (ct.visible && !ct.source_path.trim().is_empty()).then(|| {
-                    (
-                        PathBuf::from(&ct.source_path),
-                        ct.width.unwrap_or(1280),
-                        ct.height.unwrap_or(720),
-                    )
-                })
-            });
             let (w, h, fps) = parent_asset
                 .and_then(|a| a.video.as_ref())
                 .map(|v| (v.width.max(320), v.height.max(180), v.fps.clamp(15.0, 60.0)))
                 .unwrap_or((1920, 1080, 30.0));
-            (Some(parent_id), path, cam_info, cut_sec, w, h, fps)
+            (Some(parent_id), path, cut_sec, w, h, fps)
         } else {
             let words = crate::transcript_ops::build_transcript_words(&ctx.state.doc, &caption_lane);
             let anchor = anchor_word_id
@@ -11144,26 +10938,14 @@ fn spawn_inserted_speech_job(ctx: &mut EditorWindowCtx, regenerate_clip_id: Opti
                 .as_deref()
                 .and_then(|id| ctx.state.doc.assets.iter().find(|a| a.id == id));
             let path = asset.map(|a| PathBuf::from(&a.original_path));
-            let cam_info = asset.and_then(|a| a.camera_track.as_ref()).and_then(|ct| {
-                (ct.visible && !ct.source_path.trim().is_empty()).then(|| {
-                    (
-                        PathBuf::from(&ct.source_path),
-                        ct.width.unwrap_or(1280),
-                        ct.height.unwrap_or(720),
-                    )
-                })
-            });
             let (w, h, fps) = asset
                 .and_then(|a| a.video.as_ref())
                 .map(|v| (v.width.max(320), v.height.max(180), v.fps.clamp(15.0, 60.0)))
                 .unwrap_or((1920, 1080, 30.0));
-            (aid, path, cam_info, cut_sec, w, h, fps)
+            (aid, path, cut_sec, w, h, fps)
         };
 
     let fal_voice_model = ctx.state.fal_voice_model.clone();
-    let fal_video_model = ctx.state.fal_video_model.clone();
-    let fal_video_resolution = ctx.state.fal_video_resolution.clone();
-    let fal_lipsync_mode = ctx.state.fal_lipsync_mode.clone();
     let cached_clone_id = if provider == "fal" {
         match fal_voice_model.as_str() {
             "minimax-2.8-hd" => ctx.state.fal_minimax_voice_id.clone(),
@@ -11180,19 +10962,6 @@ fn spawn_inserted_speech_job(ctx: &mut EditorWindowCtx, regenerate_clip_id: Opti
             && (voice.trim().is_empty() || voice == crate::settings_store::AUTO_CLONE_VOICE_ID))
             || (provider == "elevenlabs" && voice == crate::settings_store::AUTO_CLONE_VOICE_ID));
     let need_clone_now = wants_auto_clone && cached_clone_id.is_none();
-    // Atomic voice + lip-sync SSOT: BOTH initial insertion AND regeneration generate voice + lip-sync
-    // together in a single pass so voice and webcam lip movement can NEVER desynchronize!
-    let wants_animate_pip = !subtitle_only
-        && caption_lane != "voiceover"
-        && matches!(provider.as_str(), "fal" | "elevenlabs")
-        && ctx.state.transcript_insert_animate_pip
-        && host_webcam_info.as_ref().is_some_and(|(p, _, _)| p.is_file());
-    let total_steps: u8 = match (need_clone_now, wants_animate_pip) {
-        (true, true) => 3,
-        (true, false) | (false, true) => 2,
-        (false, false) => 1,
-    };
-
     let transcript_words =
         crate::transcript_ops::build_transcript_words(&ctx.state.doc, &caption_lane);
     let first_speech_sec = transcript_words
@@ -11226,9 +10995,7 @@ fn spawn_inserted_speech_job(ctx: &mut EditorWindowCtx, regenerate_clip_id: Opti
     let status_msg = if subtitle_only {
         "Building subtitle-only clip…".to_owned()
     } else if need_clone_now {
-        format!("Step 1/{total_steps} · Cloning speaker voice from recording…")
-    } else if wants_animate_pip {
-        "Step 1/2 · Generating speech…".to_owned()
+        "Step 1/2 · Cloning speaker voice from recording…".to_owned()
     } else {
         format!("Generating {provider} speech…")
     };
@@ -11258,9 +11025,7 @@ fn spawn_inserted_speech_job(ctx: &mut EditorWindowCtx, regenerate_clip_id: Opti
             if let Some(cid) = cached_clone_id {
                 effective_voice = cid;
             } else if provider == "fal" {
-                push_progress(format!(
-                    "Step 1/{total_steps} · Cloning speaker voice from recording…"
-                ));
+                push_progress("Step 1/2 · Cloning speaker voice from recording…".to_owned());
                 let Some(media_path) = host_video_path.as_deref().filter(|p| p.is_file()) else {
                     if let Ok(mut j) = ai_arc.lock() {
                         j.pending_inserted_speech_error = Some(
@@ -11288,7 +11053,7 @@ fn spawn_inserted_speech_job(ctx: &mut EditorWindowCtx, regenerate_clip_id: Opti
                         &sample_wav,
                         ref_txt_opt,
                         &cancel_flag,
-                        &mut |p| push_progress(format!("Step 1/{total_steps} · {p}")),
+                        &mut |p| push_progress(format!("Step 1/2 · {p}")),
                     )
                 });
                 let _ = std::fs::remove_file(&sample_wav);
@@ -11311,9 +11076,7 @@ fn spawn_inserted_speech_job(ctx: &mut EditorWindowCtx, regenerate_clip_id: Opti
                     }
                 }
             } else {
-                push_progress(format!(
-                    "Step 1/{total_steps} · Cloning speaker voice from recording…"
-                ));
+                push_progress("Step 1/2 · Cloning speaker voice from recording…".to_owned());
                 let Some(media_path) = host_video_path.as_deref().filter(|p| p.is_file()) else {
                     if let Ok(mut j) = ai_arc.lock() {
                         j.pending_inserted_speech_error = Some(
@@ -11369,12 +11132,8 @@ fn spawn_inserted_speech_job(ctx: &mut EditorWindowCtx, regenerate_clip_id: Opti
             let est = ((spoken_text.split_whitespace().count() as f64) * 0.42).clamp(1.2, 12.0);
             (None, est)
         } else {
-            let step_msg = if total_steps == 3 {
-                "Step 2/3 · Generating speech with cloned voice…".to_owned()
-            } else if total_steps == 2 && need_clone_now {
+            let step_msg = if need_clone_now {
                 "Step 2/2 · Generating speech with cloned voice…".to_owned()
-            } else if total_steps == 2 {
-                "Step 1/2 · Generating speech…".to_owned()
             } else if wants_auto_clone {
                 "Generating speech with cloned voice…".to_owned()
             } else {
@@ -11436,63 +11195,7 @@ fn spawn_inserted_speech_job(ctx: &mut EditorWindowCtx, regenerate_clip_id: Opti
             return;
         }
 
-        // Step 3 (optional single-pass PiP webcam lip-sync / avatar)
-        let mut final_webcam_mode = openscreen_core::document::InsertedWebcamMode::HideWebcam;
-        let mut final_animated_webcam_path: Option<String> = None;
-        let mut completion_notice: Option<String> = no_key_subtitle_notice;
-
-        if wants_animate_pip {
-            if let Some((cam_path, cam_w, cam_h)) = host_webcam_info.as_ref() {
-                push_progress(format!(
-                    "Step {total_steps}/{total_steps} · Animating webcam lip-sync…"
-                ));
-                match crate::settings_store::generate_webcam_continuity_clip_with_options(
-                    &config_dir,
-                    &provider,
-                    &api_key,
-                    &spoken_text,
-                    cam_path,
-                    cut_source_sec,
-                    audio_wav.as_deref(),
-                    dur_sec,
-                    *cam_w,
-                    *cam_h,
-                    vid_fps,
-                    (provider == "fal").then_some(fal_video_model.as_str()),
-                    (provider == "fal").then_some(fal_video_resolution.as_str()),
-                    (provider == "fal").then_some(fal_lipsync_mode.as_str()),
-                    &cancel_flag,
-                ) {
-                    Ok(crate::settings_store::ContinuityVideoOutcome::Ready {
-                        webcam_mp4_path,
-                        ..
-                    }) => {
-                        final_webcam_mode =
-                            openscreen_core::document::InsertedWebcamMode::AnimatePip;
-                        final_animated_webcam_path =
-                            Some(webcam_mp4_path.to_string_lossy().into_owned());
-                    }
-                    Ok(crate::settings_store::ContinuityVideoOutcome::FallbackToHideWebcam {
-                        reason,
-                    }) => {
-                        // Keep the generated voice cleanly with webcam hidden (`NoWebcam`)!
-                        completion_notice = Some(reason);
-                    }
-                    Err(err) => {
-                        if cancel_flag.load(Ordering::Relaxed) {
-                            return;
-                        }
-                        completion_notice =
-                            Some(format!("Webcam avatar skipped ({err:#}) — kept voice clip"));
-                    }
-                }
-            }
-        }
-
-        if cancel_flag.load(Ordering::Relaxed) {
-            return;
-        }
-
+        let completion_notice = no_key_subtitle_notice;
         let clip_media_str = if caption_lane == "voiceover" {
             audio_wav
                 .as_ref()
@@ -11511,9 +11214,7 @@ fn spawn_inserted_speech_job(ctx: &mut EditorWindowCtx, regenerate_clip_id: Opti
                     provider,
                     voice_id: effective_voice,
                     mode,
-                    webcam_mode: final_webcam_mode,
                     clip_media_path: clip_media_str,
-                    animated_webcam_path: final_animated_webcam_path,
                     duration_sec: dur_sec,
                     completion_notice,
                 });
@@ -11524,10 +11225,10 @@ fn spawn_inserted_speech_job(ctx: &mut EditorWindowCtx, regenerate_clip_id: Opti
                         provider,
                         voice_id: effective_voice,
                         mode,
-                        webcam_mode: final_webcam_mode,
+                        webcam_mode: openscreen_core::document::InsertedWebcamMode::HideWebcam,
                         clip_media_path: clip_media_str,
                         audio_path: audio_path_str,
-                        animated_webcam_path: final_animated_webcam_path,
+                        animated_webcam_path: None,
                         duration_sec: dur_sec,
                         host_asset_id,
                         anchor_word_id,
@@ -11537,163 +11238,6 @@ fn spawn_inserted_speech_job(ctx: &mut EditorWindowCtx, regenerate_clip_id: Opti
                     },
                     completion_notice,
                 });
-            }
-        }
-    });
-}
-
-fn spawn_tts_synthesis(ctx: &mut EditorWindowCtx) {
-    if ctx.state.tts_running {
-        return;
-    }
-    let (tts_id, label, _, is_local) =
-        TTS_PROVIDER_SPECS[ctx.state.tts_provider_idx % TTS_PROVIDER_SPECS.len()];
-    let vault = open_native_vault();
-    let api_key = if is_local {
-        let (ok, msg) = probe_local_tts_runtime(tts_id);
-        if !ok {
-            ctx.state.settings_status_line = msg.clone();
-            ctx.state.status_banner = Some(msg);
-            return;
-        }
-        String::new()
-    } else {
-        match resolve_tts_api_key(vault.as_ref(), tts_id) {
-            Ok((Some(sec), _)) => sec.expose().to_string(),
-            _ => {
-                let msg = format!(
-                    "Missing API key for {label} — configure in Settings -> Voice & TTS"
-                );
-                ctx.state.settings_status_line = msg.clone();
-                ctx.state.status_banner = Some(msg);
-                return;
-            }
-        }
-    };
-
-    let spoken_text = if !ctx.state.tts_script_draft.trim().is_empty() {
-        ctx.state.tts_script_draft.trim().to_string()
-    } else {
-        ctx.state
-            .doc
-            .transcript
-            .as_ref()
-            .map(|tr| {
-                tr.words
-                    .iter()
-                    .map(|w| w.text.as_str())
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            })
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| {
-                if ctx.state.locale.starts_with("fr") {
-                    "Bonjour depuis OpenScreen Studio.".to_string()
-                } else {
-                    "Hello from OpenScreen Studio.".to_string()
-                }
-            })
-    };
-
-    ctx.tts_cancel.store(false, Ordering::Relaxed);
-    let cancel_flag = Arc::clone(&ctx.tts_cancel);
-    ctx.state.tts_running = true;
-    let ai_arc = Arc::clone(&ctx.ai_job);
-    if let Ok(mut j) = ai_arc.lock() {
-        j.running = true;
-    }
-    let config_dir = ctx.state.settings_dir.clone();
-    let tts_id_owned = tts_id.to_string();
-    let label_owned = label.to_string();
-    let voice = if tts_id == "fal" {
-        if ctx.state.fal_voice_model == "minimax-2.8-hd" {
-            ctx.state.fal_minimax_voice_id.clone().unwrap_or_default()
-        } else {
-            String::new()
-        }
-    } else {
-        ctx.state.tts_voice.clone()
-    };
-    let chosen_model_id = if tts_id == "fal" {
-        ctx.state.fal_voice_model.clone()
-    } else {
-        ctx.state.elevenlabs_model_id.clone()
-    };
-    let stt_language = ctx.state.stt_language.clone();
-    let start_sec = ctx.state.timeline_sec.max(0.0);
-    let clip_id = ctx.state.active_clip_for_edit().map(|c| c.id.clone());
-    ctx.state.settings_status_line = format!("Generating {label_owned} AI Speech…");
-    ctx.state.status_banner = Some(format!("Generating {label_owned} AI Speech…"));
-
-    std::thread::spawn(move || {
-        let res = crate::settings_store::synthesize_tts_take_with_options(
-            &config_dir,
-            &tts_id_owned,
-            &voice,
-            &spoken_text,
-            &api_key,
-            Some(&chosen_model_id),
-            Some(&stt_language),
-            &cancel_flag,
-        );
-        if cancel_flag.load(Ordering::Relaxed) {
-            if let Ok(mut j) = ai_arc.lock() {
-                j.running = false;
-            }
-            return;
-        }
-        if let Ok(mut j) = ai_arc.lock() {
-            j.running = false;
-            match res {
-                Ok(out) => {
-                    let dur = out.duration_sec.max(0.5);
-                    let asset_id = next_unique_id("tts_asset");
-                    let track_id = next_unique_id("tts_track");
-                    let path_str = out.file_path.to_string_lossy().into_owned();
-                    let asset = AxcutAsset {
-                        id: asset_id.clone(),
-                        kind: AssetKind::Audio,
-                        label: format!("AI Speech · {label_owned}"),
-                        original_path: path_str,
-                        proxy_path: None,
-                        waveform_path: None,
-                        duration_sec: Some(dur),
-                        size_bytes: std::fs::metadata(&out.file_path).ok().map(|m| m.len()),
-                        video: None,
-                        audio: None,
-                        transcription_failure: None,
-                        camera_track: None,
-                    };
-                    let track = AxcutAudioTrack {
-                        id: track_id.clone(),
-                        track_id: Some(track_id),
-                        start_ms: start_sec * 1000.0,
-                        end_ms: (start_sec + dur) * 1000.0,
-                        clip_id,
-                        source_start_sec: Some(0.0),
-                        source_end_sec: Some(dur),
-                        asset_id,
-                        kind: AudioTrackKind::Voiceover,
-                        duration_sec: dur,
-                        offset_ms: 0,
-                        gain_db: 0.0,
-                        loop_enabled: false,
-                        fade_in_ms: 0,
-                        fade_out_ms: 0,
-                        end_overflow_ms: None,
-                        muted: false,
-                        label: format!("AI Speech · {label_owned}"),
-                        origin: RegionOrigin::Agent,
-                    };
-                    j.pending_audio_track = Some((asset, track));
-                    j.pending_settings_status = Some(out.summary.clone());
-                    j.pending_status = Some(out.summary);
-                }
-                Err(err) => {
-                    let msg = format!("{label_owned} AI Speech error: {err:#}");
-                    j.pending_settings_status = Some(msg.clone());
-                    j.pending_status = Some(msg);
-                }
             }
         }
     });
@@ -11780,7 +11324,7 @@ fn enqueue_auto_transcribe_for_doc(ctx: &mut EditorWindowCtx) {
         }
     }
     for tr in &ctx.state.doc.audio_tracks {
-        if tr.kind == AudioTrackKind::Voiceover
+        if openscreen_core::audio_live::is_legacy_voiceover(tr)
             && !candidate_ids.iter().any(|id| id == &tr.asset_id)
         {
             candidate_ids.push(tr.asset_id.clone());
@@ -12022,6 +11566,8 @@ fn spawn_stt_transcription(
                     let wid = format!("w_{ci}_{si}_{wi}");
                     word_ids.push(wid.clone());
                     all_words.push(openscreen_core::document::AxcutWord {
+                        keep_voice: false,
+                        camera_requested: None,
                         id: wid,
                         segment_id: seg_id.clone(),
                         text: w.text.clone(),
@@ -12145,8 +11691,6 @@ fn map_uia_action_to_hit(
                     .chain(layout.dialog_controls)
                     .chain(layout.presets_controls)
                     .chain(layout.clip_picker_controls)
-                    .chain(layout.audio_popover_controls)
-                    .chain(layout.voiceover_bar_controls)
                     .chain(layout.chat_controls)
                     .find(|ctrl| ctrl.id == rest)
                     .map(|ctrl| UiControlHit::PanelControl(ctrl.action))
@@ -12164,140 +11708,6 @@ fn map_uia_action_to_hit(
                 None
             }
         }
-    }
-}
-
-fn lookup_pill_span(state: &EditorPilotState, id: &str, kind: TimelinePillKind) -> Option<(f64, f64)> {
-    match kind {
-        TimelinePillKind::Clip => None,
-        TimelinePillKind::Zoom => state
-            .doc
-            .zoom_ranges
-            .iter()
-            .find(|z| z.id == id)
-            .map(|z| (z.start_ms / 1000.0, z.end_ms / 1000.0)),
-        TimelinePillKind::Annotation => state
-            .doc
-            .annotations
-            .iter()
-            .find(|a| a.id == id)
-            .map(|a| (a.start_ms / 1000.0, a.end_ms / 1000.0)),
-        TimelinePillKind::Trim => state
-            .doc
-            .timeline
-            .trim_ranges
-            .iter()
-            .find(|t| t.id == id)
-            .map(|t| {
-                openscreen_core::timeline::trim_to_timeline_span(t, &state.doc.timeline.clips)
-                    .map_or((t.start_sec, t.end_sec), |iv| (iv.start_sec, iv.end_sec))
-            }),
-        TimelinePillKind::Speed => id
-            .strip_prefix("speed_")
-            .and_then(|s| s.parse::<usize>().ok())
-            .and_then(|idx| state.doc.timeline.speed_ranges.get(idx))
-            .map(|s| (s.start_sec, s.end_sec)),
-        TimelinePillKind::Audio => state
-            .doc
-            .audio_tracks
-            .iter()
-            .find(|a| a.id == id)
-            .map(|a| (a.start_ms / 1000.0, a.end_ms / 1000.0)),
-        TimelinePillKind::Layout => None,
-    }
-}
-
-fn apply_pill_span(
-    state: &mut EditorPilotState,
-    id: &str,
-    kind: TimelinePillKind,
-    start_sec: f64,
-    end_sec: f64,
-) {
-    match kind {
-        TimelinePillKind::Clip => {}
-        TimelinePillKind::Zoom => {
-            let anchor = crate::ui_model::raw_span_to_clip_source_anchor(
-                &state.doc.timeline.clips,
-                start_sec,
-                end_sec,
-            );
-            if let Some(z) = state.doc.zoom_ranges.iter_mut().find(|z| z.id == id) {
-                z.start_ms = start_sec * 1000.0;
-                z.end_ms = end_sec * 1000.0;
-                if let Some((cid, _, ss, se)) = anchor {
-                    z.clip_id = Some(cid);
-                    z.source_start_sec = Some(ss);
-                    z.source_end_sec = Some(se);
-                } else {
-                    z.source_start_sec = Some(start_sec);
-                    z.source_end_sec = Some(end_sec);
-                }
-                state.dirty = true;
-                state.scene_dirty = true;
-            }
-        }
-        TimelinePillKind::Annotation => {
-            let anchor = crate::ui_model::raw_span_to_clip_source_anchor(
-                &state.doc.timeline.clips,
-                start_sec,
-                end_sec,
-            );
-            if let Some(a) = state.doc.annotations.iter_mut().find(|a| a.id == id) {
-                a.start_ms = start_sec * 1000.0;
-                a.end_ms = end_sec * 1000.0;
-                if let Some((cid, _, ss, se)) = anchor {
-                    a.clip_id = Some(cid);
-                    a.source_start_sec = Some(ss);
-                    a.source_end_sec = Some(se);
-                } else {
-                    a.source_start_sec = Some(start_sec);
-                    a.source_end_sec = Some(end_sec);
-                }
-                state.dirty = true;
-                state.scene_dirty = true;
-            }
-        }
-        TimelinePillKind::Trim => {
-            let anchor = crate::ui_model::raw_span_to_clip_source_anchor(
-                &state.doc.timeline.clips,
-                start_sec,
-                end_sec,
-            );
-            if let Some(t) = state.doc.timeline.trim_ranges.iter_mut().find(|t| t.id == id) {
-                if let Some((cid, aid, ss, se)) = anchor {
-                    t.clip_id = Some(cid);
-                    t.asset_id = aid;
-                    t.start_sec = ss;
-                    t.end_sec = se;
-                } else {
-                    t.start_sec = start_sec;
-                    t.end_sec = end_sec;
-                }
-                state.dirty = true;
-                state.scene_dirty = true;
-            }
-        }
-        TimelinePillKind::Speed => {
-            if let Some(idx) = id.strip_prefix("speed_").and_then(|s| s.parse::<usize>().ok()) {
-                if let Some(s) = state.doc.timeline.speed_ranges.get_mut(idx) {
-                    s.start_sec = start_sec;
-                    s.end_sec = end_sec;
-                    state.dirty = true;
-                    state.scene_dirty = true;
-                }
-            }
-        }
-        TimelinePillKind::Audio => {
-            if let Some(a) = state.doc.audio_tracks.iter_mut().find(|a| a.id == id) {
-                a.start_ms = start_sec * 1000.0;
-                a.end_ms = end_sec * 1000.0;
-                a.duration_sec = (end_sec - start_sec).max(0.1);
-                state.dirty = true;
-                state.scene_dirty = true;
-            }
-        }
-        TimelinePillKind::Layout => {}
     }
 }
 
@@ -13778,6 +13188,8 @@ fn open_project_file_path(ctx: &mut EditorWindowCtx, path: PathBuf) {
             fresh.project_path = Some(path);
             fresh.scene_dirty = true;
             fresh.status_banner = Some(format!("Opened: {}", fresh.doc.project.title));
+            // Discard the old receiver even for Save As copies with identical IDs.
+            ctx.narration_generation = None;
             ctx.state = fresh;
             ctx.gpu.reset_compositor_session();
             spawn_decode_audio_for_doc(&doc, &ctx.audio);
@@ -13927,109 +13339,15 @@ fn import_audio_track_dialog(ctx: &mut EditorWindowCtx) {
         .add_filter("Audio Files", &["mp3", "wav", "m4a", "aac", "ogg", "flac"])
         .pick_file()
     {
-        ctx.state.voiceover_bar_open = false;
         import_media_file_path(ctx, path);
     }
 }
 
-fn open_or_stop_voiceover_bar(ctx: &mut EditorWindowCtx) {
-    if ctx.state.voiceover_recording {
-        stop_and_commit_voiceover_take(ctx);
-    } else {
-        ctx.state.voiceover_bar_open = !ctx.state.voiceover_bar_open;
-        ctx.state.voiceover_paused = false;
-        ctx.state.voiceover_elapsed_sec = 0.0;
-        ctx.layout_dirty = true;
-        ctx.needs_render = true;
-    }
-}
-
-fn start_voiceover_take(ctx: &mut EditorWindowCtx) {
-    if ctx.state.voiceover_recording {
-        return;
-    }
-    if let Err(msg) = preflight_recording_dir(&ctx.state.effective_recordings_dir()) {
-        ctx.state.status_banner = Some(msg);
-        return;
-    }
-    // Release preview VU meter first so WASAPI capture opens cleanly without contention.
-    let _ = ctx
-        .mic_ctrl
-        .wait_until_released(std::time::Duration::from_millis(250));
-    let selected_mic_ep = ctx
-        .state
-        .rec_mic_device_ids
-        .get(ctx.state.rec_mic_device_idx)
-        .map(String::as_str);
-    match crate::audio_wasapi::wasapi::VoiceoverRecorder::start(selected_mic_ep) {
-        Ok(rec) => {
-            ctx.voiceover_rec = Some(rec);
-            ctx.state.voiceover_bar_open = true;
-            ctx.state.voiceover_recording = true;
-            ctx.state.voiceover_paused = false;
-            ctx.state.voiceover_elapsed_sec = 0.0;
-            ctx.state.voiceover_start_timeline_sec = ctx.state.timeline_sec.max(0.0);
-            // Mute primary recording audio during live take so it never bleeds into the mic (`AUD-3`).
-            if ctx.state.voiceover_mute_recording_during_take {
-                ctx.voiceover_prev_mute_recording = Some(ctx.state.mute_recording);
-                ctx.state.mute_recording = true;
-                sync_audio_settings_to_mixer(&ctx.state, &ctx.audio);
-            }
-            // Start synced timeline playback so the speaker watches the video while narrating!
-            if !ctx.state.playing && !ctx.state.doc.timeline.clips.is_empty() {
-                toggle_play_pause(ctx);
-            }
-            ctx.state.status_banner = Some("Recording mic voiceover (Esc to cancel)…".into());
-            ctx.layout_dirty = true;
-            ctx.needs_render = true;
-        }
-        Err(err) => {
-            ctx.state.status_banner = Some(format!("Mic capture failed: {err:#}"));
-        }
-    }
-}
-
-fn toggle_voiceover_pause(ctx: &mut EditorWindowCtx) {
-    if !ctx.state.voiceover_recording {
-        return;
-    }
-    let next_paused = !ctx.state.voiceover_paused;
-    ctx.state.voiceover_paused = next_paused;
-    if let Some(ref rec) = ctx.voiceover_rec {
-        rec.set_paused(next_paused);
-    }
-    if (next_paused && ctx.state.playing)
-        || (!next_paused && !ctx.state.playing && !ctx.state.doc.timeline.clips.is_empty())
-    {
-        toggle_play_pause(ctx);
-    }
-    ctx.layout_dirty = true;
-    ctx.needs_render = true;
-}
-
-fn restore_voiceover_playback_and_mute(ctx: &mut EditorWindowCtx) {
-    if ctx.state.playing {
-        toggle_play_pause(ctx);
-    }
-    if let Some(prev_mute) = ctx.voiceover_prev_mute_recording.take() {
-        ctx.state.mute_recording = prev_mute;
-        sync_audio_settings_to_mixer(&ctx.state, &ctx.audio);
-    }
-    ctx.state.voiceover_recording = false;
-    ctx.state.voiceover_paused = false;
-    ctx.state.voiceover_elapsed_sec = 0.0;
-    ctx.state.rec_mic_level = 0.0;
-}
-
-fn cancel_voiceover_take(ctx: &mut EditorWindowCtx) {
-    if let Some(rec) = ctx.voiceover_rec.take() {
-        rec.cancel();
-    }
-    restore_voiceover_playback_and_mute(ctx);
-    ctx.state.voiceover_bar_open = false;
-    ctx.state.status_banner = Some("Voiceover take cancelled".into());
-    ctx.layout_dirty = true;
-    ctx.needs_render = true;
+fn refresh_voice_settings(ctx: &mut EditorWindowCtx) {
+    spawn_async_device_refresh(ctx);
+    ctx.state.avatar_capture_error = false;
+    ctx.state.avatar_profile = crate::avatar_store::load_avatar_profile(&ctx.state.settings_dir);
+    ctx.state.avatar_status_msg.clear();
 }
 
 fn start_avatar_guided_capture(ctx: &mut EditorWindowCtx) {
@@ -14065,12 +13383,25 @@ fn start_avatar_guided_capture(ctx: &mut EditorWindowCtx) {
         .into();
         return;
     }
+    let video = match avatar_video::Capture::start(&ctx.state.settings_dir) {
+        Ok(video) => video,
+        Err(err) => {
+            ctx.state.avatar_capture_error = true;
+            ctx.state.avatar_status_msg = if is_fr {
+                format!("Impossible de préparer la vidéo de référence. {err:#}")
+            } else {
+                format!("Cannot prepare the video reference. {err:#}")
+            };
+            return;
+        }
+    };
     // Release preview VU meter first so WASAPI capture opens cleanly without contention.
     let _ = ctx
         .mic_ctrl
         .wait_until_released(std::time::Duration::from_millis(250));
-    match crate::audio_wasapi::wasapi::VoiceoverRecorder::start_avatar(selected_mic_ep) {
+    match crate::audio_wasapi::wasapi::MicrophoneRecorder::start_avatar(selected_mic_ep) {
         Ok(rec) => {
+            ctx.avatar_video = Some(video);
             ctx.avatar_rec = Some(rec);
             ctx.state.avatar_capture_error = false;
             ctx.avatar_rec_started = Some(Instant::now());
@@ -14078,9 +13409,9 @@ fn start_avatar_guided_capture(ctx: &mut EditorWindowCtx) {
             ctx.state.avatar_capture_recording = true;
             ctx.state.avatar_capture_elapsed_sec = 0.0;
             ctx.state.avatar_status_msg = if is_fr {
-                "Enregistrement en cours (15 s). Lisez le texte à voix haute…"
+                "Enregistrement en cours (10 s). Lisez le texte à voix haute…"
             } else {
-                "Recording avatar (15s) — read the prompt aloud…"
+                "Recording reference (10s) — read the prompt aloud…"
             }
             .into();
         }
@@ -14096,6 +13427,7 @@ fn start_avatar_guided_capture(ctx: &mut EditorWindowCtx) {
 }
 
 fn cancel_avatar_guided_capture(ctx: &mut EditorWindowCtx) {
+    ctx.avatar_video = None;
     if let Some(rec) = ctx.avatar_rec.take() {
         rec.cancel();
     }
@@ -14111,6 +13443,7 @@ fn cancel_avatar_guided_capture(ctx: &mut EditorWindowCtx) {
 }
 
 fn finish_avatar_guided_capture(ctx: &mut EditorWindowCtx) {
+    let video = ctx.avatar_video.take();
     let Some(rec) = ctx.avatar_rec.take() else {
         ctx.state.avatar_capture_recording = false;
         ctx.avatar_rec_started = None;
@@ -14124,7 +13457,7 @@ fn finish_avatar_guided_capture(ctx: &mut EditorWindowCtx) {
     let _ = std::fs::create_dir_all(crate::avatar_store::avatar_dir(&ctx.state.settings_dir));
     ctx.state.avatar_capture_error = true;
     ctx.state.dialog_scroll_y = 0.0;
-    if let Err(err) = save_guided_avatar(ctx, rec, &tmp_wav) {
+    if let Err(err) = save_guided_avatar(ctx, rec, video, &tmp_wav) {
         ctx.state.avatar_status_msg = format!("{err:#}");
     } else {
         ctx.state.avatar_capture_error = false;
@@ -14138,7 +13471,8 @@ fn finish_avatar_guided_capture(ctx: &mut EditorWindowCtx) {
 
 fn save_guided_avatar(
     ctx: &mut EditorWindowCtx,
-    rec: crate::audio_wasapi::wasapi::VoiceoverRecorder,
+    rec: crate::audio_wasapi::wasapi::MicrophoneRecorder,
+    video: Option<avatar_video::Capture>,
     tmp_wav: &std::path::Path,
 ) -> anyhow::Result<()> {
     let dur = rec.stop_to_wav_localized(tmp_wav, &ctx.state.locale)?;
@@ -14151,7 +13485,6 @@ fn save_guided_avatar(
     let frame = ctx
         .avatar_best_frame
         .take()
-        .or_else(|| ctx.cam_ctrl.latest_frame())
         .ok_or_else(|| {
             if ctx.state.locale.starts_with("fr") {
                 anyhow::anyhow!(
@@ -14163,6 +13496,14 @@ fn save_guided_avatar(
                 )
             }
         })?;
+    let video = video
+        .ok_or_else(|| anyhow::anyhow!("Missing camera capture"))?
+        .finish()
+        .map_err(|err| if ctx.state.locale.starts_with("fr") {
+            anyhow::anyhow!("Vidéo de référence incomplète. Vérifiez la caméra et réessayez. ({err:#})")
+        } else {
+            anyhow::anyhow!("Incomplete reference video. Check your camera and try again. ({err:#})")
+        })?;
     let png = crate::avatar_store::encode_bgra_to_png(frame.width, frame.height, &frame.bgra)?;
     let script = crate::avatar_store::avatar_capture_script_for_locale(&ctx.state.locale);
     let profile = crate::avatar_store::save_avatar_capture_bundle(
@@ -14170,16 +13511,16 @@ fn save_guided_avatar(
         Some(&png),
         tmp_wav,
         script,
-        None,
+        Some(&video.0),
     )?;
     if let Some(path) = profile.portrait_path.as_deref() {
         ctx.gpu.invalidate_file_bitmap(path);
     }
     ctx.state.avatar_profile = profile;
     ctx.state.avatar_status_msg = if ctx.state.locale.starts_with("fr") {
-        format!("Avatar enregistré avec portrait et échantillon vocal de {dur:.1} s.")
+        format!("Vidéo et voix enregistrées sur cet appareil ({dur:.1} s).")
     } else {
-        format!("My Avatar saved — portrait + {dur:.1}s voice ready")
+        format!("Video and voice saved on this device ({dur:.1}s).")
     };
     Ok(())
 }
@@ -14476,88 +13817,6 @@ fn spawn_layout_avatar_timeline_job(ctx: &mut EditorWindowCtx) {
             j.pending_layout_avatar = Some(res);
         }
     });
-}
-
-fn stop_and_commit_voiceover_take(ctx: &mut EditorWindowCtx) {
-    let Some(rec) = ctx.voiceover_rec.take() else {
-        ctx.state.voiceover_recording = false;
-        return;
-    };
-    let start_sec = ctx.state.voiceover_start_timeline_sec.max(0.0);
-    restore_voiceover_playback_and_mute(ctx);
-    ctx.state.voiceover_bar_open = false;
-    let dir = ctx.state.effective_recordings_dir();
-    let out_path = dir.join(format!("{}.wav", next_unique_id("voiceover")));
-    match rec.stop_to_wav(&out_path) {
-        Ok(dur) => {
-            let dur = dur.max(0.1);
-            let prev = ctx.state.doc.clone();
-            let asset_id = next_unique_id("vo_asset");
-            let track_id = next_unique_id("vo_track");
-            let clip_id = ctx
-                .state
-                .doc
-                .timeline
-                .clips
-                .iter()
-                .find(|c| start_sec >= c.timeline_start_sec - 0.02 && start_sec <= c.timeline_end_sec + 0.02)
-                .or_else(|| ctx.state.doc.timeline.clips.first())
-                .map(|c| c.id.clone());
-            ctx.state.doc.assets.push(AxcutAsset {
-                id: asset_id.clone(),
-                kind: AssetKind::Audio,
-                label: "Mic voiceover".into(),
-                original_path: out_path.to_string_lossy().into_owned(),
-                proxy_path: None,
-                waveform_path: None,
-                duration_sec: Some(dur),
-                size_bytes: std::fs::metadata(&out_path).ok().map(|m| m.len()),
-                video: None,
-                audio: Some(openscreen_core::document::AxcutAssetAudio {
-                    codec: "pcm".into(),
-                    sample_rate: 48_000,
-                    channels: 1,
-                }),
-                transcription_failure: None,
-                camera_track: None,
-            });
-            ctx.state.doc.audio_tracks.push(AxcutAudioTrack {
-                id: track_id.clone(),
-                track_id: Some(track_id.clone()),
-                start_ms: start_sec * 1000.0,
-                end_ms: (start_sec + dur) * 1000.0,
-                clip_id,
-                source_start_sec: Some(0.0),
-                source_end_sec: Some(dur),
-                asset_id: asset_id.clone(),
-                kind: AudioTrackKind::Voiceover,
-                duration_sec: dur,
-                offset_ms: 0,
-                gain_db: 0.0,
-                loop_enabled: false,
-                fade_in_ms: 0,
-                fade_out_ms: 0,
-                end_overflow_ms: None,
-                muted: false,
-                label: "Mic voiceover".into(),
-                origin: RegionOrigin::User,
-            });
-            ctx.state.history.push_snapshot("Mic voiceover WAV", prev);
-            ctx.state.selected_id = Some(track_id);
-            ctx.state.inspector_open = true;
-            ctx.state.dirty = true;
-            ctx.state.scene_dirty = true;
-            ctx.state.status_banner = Some(format!("Saved voiceover ({dur:.1}s WAV)"));
-            spawn_decode_audio_for_doc_opts(&ctx.state.doc, &ctx.audio, false);
-            sync_audio_settings_to_mixer(&ctx.state, &ctx.audio);
-            enqueue_auto_transcribe_asset(ctx, asset_id);
-            ctx.layout_dirty = true;
-            ctx.needs_render = true;
-        }
-        Err(err) => {
-            ctx.state.status_banner = Some(format!("Voiceover save failed: {err:#}"));
-        }
-    }
 }
 
 fn notes_file_path(settings_dir: &std::path::Path) -> PathBuf {

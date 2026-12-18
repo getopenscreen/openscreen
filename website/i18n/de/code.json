@@ -1130,5 +1130,114 @@
   },
   "home.hero.stars": {
     "message": "{count} Sterne auf GitHub"
+  },
+  "v3.download": {
+    "message": "Vorschau für Windows x64 herunterladen"
+  },
+  "v3.details": {
+    "message": "Vorschau für Windows x64"
+  },
+  "v3.workflow.title": {
+    "message": "Ein Transkript für alle Clips."
+  },
+  "v3.workflow.summary": {
+    "message": "Whisper transkribiert deine Aufnahme auf deinem PC. Der Text folgt dem Abspielkopf von Clip zu Clip. Deine Änderungen werden auch in die Untertitel übernommen."
+  },
+  "v3.record.title": {
+    "message": "Tippe oder sprich einen neuen Satz"
+  },
+  "v3.record.body": {
+    "message": "„Insert“ hält das Bild für den neuen Kommentar an. „Overtype“ nutzt die vorhandene Zeit. Beim Diktieren kannst du nur den Text oder auch deine Aufnahme behalten."
+  },
+  "v3.trim.title": {
+    "message": "Entferne einen Versprecher"
+  },
+  "v3.trim.body": {
+    "message": "Markiere ein Wort. Die Rücktaste schaltet es stumm, ohne die Länge zu ändern. Strg + Rücktaste schneidet auch die zugehörigen Videobilder heraus."
+  },
+  "v3.voice.title": {
+    "message": "Stimme behalten oder neu erzeugen"
+  },
+  "v3.voice.body": {
+    "message": "Das Neuerzeugen der Stimme und die Lippensynchronisation im Kamerabild sind optional. OpenScreen fragt nach deiner Bestätigung, bevor es Text, Audio oder Video an den kostenpflichtigen Dienst fal.ai sendet."
+  },
+  "v3.ready": {
+    "message": "Portables ZIP-Archiv mit einer unsignierten Programmdatei. Keine Installation erforderlich."
+  },
+  "v3.pending": {
+    "message": "Die ZIP-Datei der Vorschau ist hier derzeit nicht verfügbar. Probiere die interaktive Demo auf dieser Seite aus und sieh auf GitHub nach neuen Versionen."
+  },
+  "v3.notes": {
+    "message": "Versionshinweise"
+  },
+  "v3.releases": {
+    "message": "Alle Versionen auf GitHub"
+  },
+  "v3.before": {
+    "message": "Vor dem Test"
+  },
+  "v3.requirements": {
+    "message": "Nutze einen PC mit Windows 11 x64, Direct3D 11, Media Foundation und aktuellen Grafiktreibern. Für die lokale Transkription mit Whisper brauchst du AVX2, den Vulkan-Loader und ein Modell, das du in der App herunterlädst."
+  },
+  "v3.install": {
+    "message": "Entpacke die gesamte ZIP-Datei und starte {exe} aus dem entpackten Ordner. Erstelle eine neue Aufnahme oder arbeite mit einer Kopie deines Projekts."
+  },
+  "v3.feedback": {
+    "message": "Feedback auf GitHub geben"
+  },
+  "v3.screenshot": {
+    "message": "Der Editor von OpenScreen 3 zeigt die am Abspielkopf markierte Transkriptzeile über einer Zeitleiste mit sechs Clips."
+  },
+  "v3.meta.title": {
+    "message": "Vorschau auf OpenScreen 3 — Bildschirmaufnahmen als Text bearbeiten"
+  },
+  "v3.meta.description": {
+    "message": "Teste die Bearbeitung per Transkript im kostenlosen Open-Source-Bildschirmrekorder und Videoeditor OpenScreen 3. Interaktive Demo und native Vorschau für Windows x64."
+  },
+  "v3.badge": {
+    "message": "Vorschau"
+  },
+  "v3.title": {
+    "message": "Bearbeite Demos"
+  },
+  "v3.emphasis": {
+    "message": "wie einen Text."
+  },
+  "v3.summary": {
+    "message": "Nimm deinen Bildschirm auf und korrigiere dann einen Satz oder kürze eine Pause direkt im Transkript. Eine zweite Aufnahme ist nicht nötig."
+  },
+  "v3.stable": {
+    "message": "Stabile Version"
+  },
+  "v3.free": {
+    "message": "Kostenlos und quelloffen. Nativ in Rust entwickelt."
+  },
+  "v3.demo.muted": {
+    "message": "Eine Sekunde Stille. Das Video dauert weiterhin fünf Sekunden."
+  },
+  "v3.demo.cut": {
+    "message": "Stimme und Bild zusammen gekürzt. Die Demo dauert jetzt vier Sekunden."
+  },
+  "v3.demo.prompt": {
+    "message": "Probiere beide Aktionen am markierten Wort aus."
+  },
+  "v3.demo.title": {
+    "message": "Interaktive Demo"
+  },
+  "v3.demo.reset": {
+    "message": "Zurücksetzen"
+  },
+  "v3.demo.line": {
+    "message": "Klicke auf Teilen und {word} kopiere dann den Link.",
+    "description": "{word} is a hesitation that disappears after editing. Keep the sentence grammatical with or without it."
+  },
+  "v3.demo.word": {
+    "message": "äh,"
+  },
+  "v3.demo.muteButton": {
+    "message": "Stimme löschen"
+  },
+  "v3.demo.cutButton": {
+    "message": "Auch Video kürzen"
   }
 }

@@ -130,7 +130,7 @@ pub unsafe fn try_read_shm_frame(
             }
         }
         // Guarantee opaque alpha (255) for premultiplied DirectComposition / D2D blits.
-        for px in bgra.chunks_exact_mut(4) {
+        for px in bgra.as_chunks_mut::<4>().0 {
             px[3] = 255;
         }
 
@@ -436,7 +436,7 @@ pub fn normalize_rgb32_to_preview_bgra(
             let srow = &src[sy * abs_stride..sy * abs_stride + dst_row_bytes];
             let drow = &mut out[y * dst_row_bytes..(y + 1) * dst_row_bytes];
             drow.copy_from_slice(srow);
-            for px in drow.chunks_exact_mut(4) {
+            for px in drow.as_chunks_mut::<4>().0 {
                 px[3] = 255;
             }
         }
@@ -1891,7 +1891,7 @@ mod tests {
             let h = 2_u32;
             let stride = w * 4;
             let slot0 = std::slice::from_raw_parts_mut(base.add(WEBCAM_SHM_SLOT0_OFFSET), (stride * h) as usize);
-            for px in slot0.chunks_exact_mut(4) {
+            for px in slot0.as_chunks_mut::<4>().0 {
                 px.copy_from_slice(&[200, 100, 50, 0]);
             }
             hdr.slots[0] = WebcamPreviewSlotMeta {
@@ -1922,7 +1922,7 @@ mod tests {
             let h2 = 4_u32;
             let stride2 = w2 * 4;
             let slot1 = std::slice::from_raw_parts_mut(base.add(WEBCAM_SHM_SLOT1_OFFSET), (stride2 * h2) as usize);
-            for px in slot1.chunks_exact_mut(4) {
+            for px in slot1.as_chunks_mut::<4>().0 {
                 px.copy_from_slice(&[10, 240, 20, 255]);
             }
             hdr.slots[1] = WebcamPreviewSlotMeta {
@@ -1990,7 +1990,7 @@ mod tests {
         let mut src = vec![0_u8; stride * (src_h as usize)];
         // Bottom row in memory = top visual row when stride < 0
         let last_row = (src_h as usize - 1) * stride;
-        for px in src[last_row..last_row + stride].chunks_exact_mut(4) {
+        for px in src[last_row..last_row + stride].as_chunks_mut::<4>().0 {
             px.copy_from_slice(&[11, 22, 33, 0]);
         }
         let (dw, dh, out) =

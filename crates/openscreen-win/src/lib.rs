@@ -17,6 +17,15 @@ pub mod capture;
 pub mod dialogs_layout;
 pub mod icons;
 pub mod inspector_layout;
+#[cfg(target_os = "macos")]
+pub mod mac_bridge;
+pub mod media_grid;
+pub mod narration;
+pub mod narration_media;
+pub mod narration_view;
+pub mod panel_resize;
+pub mod clip_reorder;
+mod pill_ops;
 pub mod presets_store;
 pub mod recordings_store;
 pub mod uia;
@@ -25,6 +34,8 @@ pub mod vault;
 
 #[cfg(all(windows, feature = "compositor-bridge"))]
 pub mod compositor_bridge;
+#[cfg(feature = "compositor-bridge")]
+pub use openscreen_app::native_export;
 #[cfg(windows)]
 pub mod fonts;
 #[cfg(windows)]
@@ -51,6 +62,37 @@ mod tests {
         EditorWorkspaceMode, HudPilotState, ImeCompositionState, InputFocusTarget,
         InspectorControlAction, InspectorFacet, TimelinePillKind, UiControlHit, UiaRole,
     };
+
+    #[cfg(windows)]
+    #[test]
+    fn localized_record_buttons_fit_their_labels_and_share_hit_bounds() {
+        use crate::win_gpu::{FontFamilyKind, ZeroCopyGpuPipeline};
+        use windows::Win32::Graphics::DirectWrite::{DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_MEDIUM};
+
+        let gpu = ZeroCopyGpuPipeline::new().unwrap();
+        for &locale in SUPPORTED_LOCALES {
+            let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, locale);
+            state.mode = EditorWorkspaceMode::Rec;
+            let start = state.tr("editor.rec.startRecording", "");
+            let cancel = state.tr("editor.rec.cancel", "");
+            assert!(!state.tr("editor.rec.startRecordingHint", "").is_empty(), "{locale}");
+            assert!(!start.is_empty() && !cancel.is_empty(), "{locale}");
+            let width = |s, size, weight| gpu.measure_text_width(s, size, weight, FontFamilyKind::Ui, locale);
+            for w in [760., 1024., 1802.] {
+                let view = compute_editor_layout(&state, w, 768.);
+                let c = view.rec_cancel_btn;
+                let b = view.rec_new_recording_btn;
+                assert!(c.x >= view.stage.x && c.x + c.width + 10. <= b.x);
+                assert!(b.x + b.width <= view.stage.x + view.stage.width);
+                assert!(c.width >= width(cancel, 13.5, DWRITE_FONT_WEIGHT_MEDIUM) + 12., "{locale}: {cancel}");
+                assert!(b.width >= width(start, 14., DWRITE_FONT_WEIGHT_BOLD) + 40., "{locale}: {start}");
+                assert_eq!(
+                    hit_test_editor_ui(&state, &view, b.x + b.width - 4., b.y + 26.),
+                    Some(UiControlHit::RecNewRecording)
+                );
+            }
+        }
+    }
 
     fn pilot_sample_doc() -> openscreen_core::document::AxcutDocument {
         let mut doc = create_empty_document("win_pilot", "Win32 Pilot Demo", "2026-01-01T00:00:00Z");
@@ -336,9 +378,9 @@ mod tests {
         assert!(state.doc.legacy_editor.as_ref().unwrap().get("wallpaperGradient").is_some());
 
         // Slice 4B parity checks: audio hint placeholders resolved, 5 TTS providers incl. HeyGen,
-        // Style Presets, and GenerateVoiceover adding a real timeline Lane 5 pill
+        // Studio presets and clip-based narration.
         let aud_hint = state.tr_audio_hint();
-        assert!(aud_hint.contains('M') && aud_hint.contains('V'));
+        assert!(aud_hint.contains('M') && !aud_hint.contains('V'));
         assert!(!aud_hint.contains("{{"));
         assert!(crate::ui_model::TTS_PROVIDERS.contains(&"HeyGen"));
         assert!(crate::ui_model::TTS_PROVIDERS.contains(&"fal.ai"));
@@ -349,16 +391,7 @@ mod tests {
         assert_eq!(state.padding_pct, 48.0);
         assert!(!state.presets_menu_open);
 
-        // D-8: GenerateVoiceover in ui_model must NOT fabricate a placeholder fake audio track;
-        // real voiceover synthesis runs asynchronously via win_shell::spawn_tts_synthesis.
-        assert_eq!(state.doc.audio_tracks.len(), 0);
-        state.apply_panel_action(InspectorControlAction::GenerateVoiceover);
-        assert_eq!(
-            state.doc.audio_tracks.len(),
-            0,
-            "D-8: ui_model must not inject fake placeholder audio tracks"
-        );
-        // Adding a genuine synthesized AxcutAudioTrack renders on Lane 5 as TimelinePillKind::Audio.
+        // Existing voice takes are never independently draggable, even in old projects.
         state.doc.audio_tracks.push(openscreen_core::document::AxcutAudioTrack {
             id: "vo_real_1".into(),
             track_id: Some("voiceover".into()),
@@ -381,7 +414,7 @@ mod tests {
             origin: openscreen_core::document::RegionOrigin::Agent,
         });
         let lay_after = compute_editor_layout(&state, 1440.0, 900.0);
-        assert!(lay_after
+        assert!(!lay_after
             .pills
             .iter()
             .any(|p| p.kind == crate::ui_model::TimelinePillKind::Audio));
@@ -430,7 +463,8 @@ mod tests {
         ];
         doc.timeline.trim_ranges.push(openscreen_core::document::AxcutTrimRange {
             id: "tr1".into(),
-            asset_id: "asset_screen_1".into(),
+            // The trail must reflect a real cut on the fixture's footage.
+            asset_id: doc.timeline.clips[0].asset_id.clone(),
             clip_id: None,
             start_sec: 7.2,
             end_sec: 8.5,
@@ -519,6 +553,7 @@ mod tests {
 
         // Active resize forces ResizeEw regardless of coordinate
         state.active_drag = Some(ActiveDrag::TimelinePillResizeRight {
+            anchor_x: 0.0,
             id: "z1".into(),
             kind: TimelinePillKind::Zoom,
             orig_start_sec: 2.0,
@@ -806,7 +841,7 @@ mod tests {
         assert_eq!(fal_llm_key.unwrap().expose(), "fal-roundtrip-key");
 
         reloaded.dialog = ActiveDialog::Settings;
-        reloaded.settings_tab = SettingsTab::TtsHeygen;
+        reloaded.settings_tab = SettingsTab::VoiceLipSync;
         let dlg_layout = compute_editor_layout(&reloaded, 1440.0, 900.0);
         assert!(dlg_layout
             .dialog_controls
@@ -1044,9 +1079,9 @@ mod tests {
                 word_ids: vec!["w1".into(), "w2".into(), "w3".into()],
             }],
             words: vec![
-                AxcutWord { id: "w1".into(), segment_id: "s1".into(), start_sec: 0.4, end_sec: 0.9, text: "Welcome".into(), original_text: None, source: Some(WordSource::Asr) },
-                AxcutWord { id: "w2".into(), segment_id: "s1".into(), start_sec: 1.0, end_sec: 1.3, text: "to".into(), original_text: None, source: Some(WordSource::Asr) },
-                AxcutWord { id: "w3".into(), segment_id: "s1".into(), start_sec: 2.2, end_sec: 2.8, text: "OpenScreen".into(), original_text: None, source: Some(WordSource::Asr) },
+                AxcutWord { keep_voice: false, camera_requested: None, id: "w1".into(), segment_id: "s1".into(), start_sec: 0.4, end_sec: 0.9, text: "Welcome".into(), original_text: None, source: Some(WordSource::Asr) },
+                AxcutWord { keep_voice: false, camera_requested: None, id: "w2".into(), segment_id: "s1".into(), start_sec: 1.0, end_sec: 1.3, text: "to".into(), original_text: None, source: Some(WordSource::Asr) },
+                AxcutWord { keep_voice: false, camera_requested: None, id: "w3".into(), segment_id: "s1".into(), start_sec: 2.2, end_sec: 2.8, text: "OpenScreen".into(), original_text: None, source: Some(WordSource::Asr) },
             ],
         });
         let mut state = EditorPilotState::new(doc, ThemeMode::Dark, "en");
@@ -1103,6 +1138,8 @@ mod tests {
                 word_ids: vec!["w1".into()],
             }],
             words: vec![AxcutWord {
+                keep_voice: false,
+                camera_requested: None,
                 id: "w1".into(),
                 segment_id: "s1".into(),
                 start_sec: 0.5,
@@ -1124,13 +1161,15 @@ mod tests {
             layout_empty
                 .inspector_controls
                 .iter()
-                .any(|c| matches!(c.visual, ControlVisual::EmptyTranscriptHero)),
-            "v9 doc without transcripts[] must render EmptyTranscriptHero"
+                .any(|c| matches!(c.action, InspectorControlAction::TranscribeActiveClip)),
+            "The blank sheet must offer local transcription"
         );
         assert!(
-            (layout_empty.inspector.height - 308.0).abs() <= 6.0,
-            "empty transcript card should auto-shrink to ~308px, got {}",
-            layout_empty.inspector.height
+            layout_empty.inspector_controls.iter().any(|c|
+                matches!(c.visual,ControlVisual::SilencePill{trimmed:false}))
+            && !layout_empty.inspector_controls.iter().any(|c|
+                matches!(c.visual,ControlVisual::ProseWord{..})),
+            "A v9 project with no transcripts[] must expose the footage as editable silence"
         );
 
         // Switching to Captions view shows disabled toggle + dashed notice + close X button (no ?)
@@ -1163,9 +1202,9 @@ mod tests {
                 word_ids: vec!["w1".into(), "w2".into(), "w3".into()],
             }],
             words: vec![
-                AxcutWord { id: "w1".into(), segment_id: "seg1".into(), start_sec: 0.5, end_sec: 1.0, text: "Welcome".into(), original_text: None, source: Some(WordSource::Asr) },
-                AxcutWord { id: "w2".into(), segment_id: "seg1".into(), start_sec: 1.4, end_sec: 1.8, text: "to".into(), original_text: None, source: Some(WordSource::Asr) },
-                AxcutWord { id: "w3".into(), segment_id: "seg1".into(), start_sec: 2.0, end_sec: 2.8, text: "OpenScreen".into(), original_text: None, source: Some(WordSource::Asr) },
+                AxcutWord { keep_voice: false, camera_requested: None, id: "w1".into(), segment_id: "seg1".into(), start_sec: 0.5, end_sec: 1.0, text: "Welcome".into(), original_text: None, source: Some(WordSource::Asr) },
+                AxcutWord { keep_voice: false, camera_requested: None, id: "w2".into(), segment_id: "seg1".into(), start_sec: 1.4, end_sec: 1.8, text: "to".into(), original_text: None, source: Some(WordSource::Asr) },
+                AxcutWord { keep_voice: false, camera_requested: None, id: "w3".into(), segment_id: "seg1".into(), start_sec: 2.0, end_sec: 2.8, text: "OpenScreen".into(), original_text: None, source: Some(WordSource::Asr) },
             ],
         });
         state.transcript_subtab = TranscriptSubtab::Transcript;
@@ -1451,9 +1490,7 @@ mod tests {
         assert!(exp_gif.dialog_controls.iter().any(|c| c.id == "dlg.fps.20"));
         assert!(exp_gif.dialog_controls.iter().any(|c| c.id == "dlg.fps.30"));
 
-        // 3. Round 15.5 (`#271`) -> Round 22: Clean 5-tab compartmentalized AI Settings modal
-        // (~696×660 centered: `MCP | Chat AI | Transcription | Voice & Lip-Sync | Avatars`),
-        // scroll reset on tab change.
+        // Four settings tabs share one scrollable body. Switching resets the scroll position.
         state.dialog = ActiveDialog::Settings;
         state.settings_tab = crate::ui_model::SettingsTab::Llm;
         state.settings_provider_detail_open = false;
@@ -1466,7 +1503,6 @@ mod tests {
             "dlg.set.tab.chat",
             "dlg.set.tab.transcription",
             "dlg.set.tab.voice",
-            "dlg.set.tab.avatars",
         ] {
             assert!(
                 set_lay.dialog_controls.iter().any(|c| c.id == tab_id),
@@ -1484,7 +1520,7 @@ mod tests {
         );
         assert!(
             !set_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.hdr"),
-            "Voice & Avatar controls must stay compartmentalized off the Chat AI tab"
+            "Voice & Lip-Sync controls must stay compartmentalized off the Chat AI tab"
         );
         state.apply_panel_action(InspectorControlAction::SettingsOpenProvider(2));
         assert!(state.settings_provider_detail_open);
@@ -1496,7 +1532,7 @@ mod tests {
         // Switching tabs resets scroll and shows each compartment cleanly
         state.dialog_scroll_y = 120.0;
         state.apply_panel_action(InspectorControlAction::DialogSettingsTab(
-            crate::ui_model::SettingsTab::TtsHeygen,
+            crate::ui_model::SettingsTab::VoiceLipSync,
         ));
         assert_eq!(state.dialog_scroll_y, 0.0);
         let voice_lay = compute_editor_layout(&state, 1440.0, 900.0);
@@ -2351,7 +2387,7 @@ mod tests {
         );
         state.mode = EditorWorkspaceMode::Edit;
 
-        // B-3, B-4: Round 16 removes duplicate TTS from Audio tab; Voice & Avatar settings + Captions emit OpenDropdown.
+        // B-3, B-4: Round 16 removes duplicate TTS from Audio tab; Voice & Lip-Sync settings + Captions emit OpenDropdown.
         state.facet = InspectorFacet::Audio;
         state.audio_tts_expanded = true;
         let aud_lay = compute_editor_layout(&state, 1440.0, 900.0);
@@ -2372,9 +2408,9 @@ mod tests {
             .iter()
             .any(|c| c.action == InspectorControlAction::OpenDropdown(DropdownKind::CaptionTargetLang)));
 
-        // B-6, B-8: Settings Voice & Avatar, Whisper Model, LLM Model List & Reasoning Effort emit OpenDropdown.
+        // B-6, B-8: Settings Voice & Lip-Sync, Whisper Model, LLM Model List & Reasoning Effort emit OpenDropdown.
         state.dialog = ActiveDialog::Settings;
-        state.settings_tab = crate::ui_model::SettingsTab::TtsHeygen;
+        state.settings_tab = crate::ui_model::SettingsTab::VoiceLipSync;
         let voice_lay = compute_editor_layout(&state, 1440.0, 900.0);
         assert!(voice_lay.dialog_controls.iter().any(|c| {
             c.action == InspectorControlAction::OpenDropdown(DropdownKind::SettingsFalVoiceModel)
@@ -2612,6 +2648,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "windows")]
     fn round13a_stt_export_lifecycle_voiceover_tts_separation_and_audio_track_pane() {
         use crate::ui_model::{
             compute_editor_layout, hit_test_editor_ui, ActiveDialog, DropdownKind,
@@ -2742,6 +2779,16 @@ mod tests {
             label: "Mic voiceover".into(),
             origin: RegionOrigin::User,
         });
+        let audio_layout = compute_editor_layout(&state, 1440.0, 900.0);
+        let original = audio_layout.inspector_controls.iter()
+            .find(|c| c.id == "aud.take.vo_track_1").unwrap();
+        state.apply_panel_action(original.action.clone());
+        assert_eq!(state.selected_id.as_deref(), Some("vo_track_1"));
+        assert_eq!(audio_layout.pills.iter().filter(|p| p.kind == TimelinePillKind::Audio).count(), 1);
+        let mut effect = state.doc.audio_tracks[0].clone();
+        effect.id = "aud_track_2".into();
+        effect.track_id = Some(effect.id.clone());
+        state.doc.audio_tracks.push(effect);
         state.selected_id = Some("aud_track_1".into());
         let lay_track = compute_editor_layout(&state, 1440.0, 900.0);
         assert!(lay_track.inspector_controls.iter().any(|c| c.id == "sel.aud.gain"));
@@ -2784,24 +2831,7 @@ mod tests {
             assert!(!tr.muted && !tr.loop_enabled);
         }
 
-        // 5. Wave 1B: Audio Popover & non-modal floating Voiceover bar (`AUD-3`) + D2D GPU render check
-        state.audio_popover_open = true;
-        state.voiceover_bar_open = true;
-        state.voiceover_recording = true;
-        state.voiceover_elapsed_sec = 3.2;
-        state.rec_mic_level = 0.65;
-        let lay_vo = compute_editor_layout(&state, 1440.0, 900.0);
-        assert!(lay_vo.audio_popover_panel.is_some());
-        assert_eq!(lay_vo.audio_popover_controls.len(), 2);
-        assert!(lay_vo.voiceover_bar_rect.is_some());
-        assert_eq!(lay_vo.voiceover_bar_controls.len(), 3);
-        // Click outside popover dismisses popover
-        assert_eq!(
-            hit_test_editor_ui(&state, &lay_vo, 10.0, 10.0),
-            Some(UiControlHit::DismissAudioPopover)
-        );
-        // With popover closed, floating voiceover bar stays non-modal (clicks outside reach Play button!)
-        state.audio_popover_open = false;
+        // Imported music and sound effects leave the transport accessible.
         let lay_vo2 = compute_editor_layout(&state, 1440.0, 900.0);
         let play_cx = lay_vo2.transport_play_btn.x + lay_vo2.transport_play_btn.width * 0.5;
         let play_cy = lay_vo2.transport_play_btn.y + lay_vo2.transport_play_btn.height * 0.5;
@@ -2814,7 +2844,7 @@ mod tests {
             .expect("D3D11 + D2D + DirectWrite init failed");
         let _ = pipeline
             .render_to_bgra_pixels(1440, 900, 96.0, &state)
-            .expect("Voiceover bar + multi-row audio + AudioTrackPane render");
+            .expect("Multi-row imports and audio inspector render");
         state.dialog = ActiveDialog::Export;
         state.export_phase = ExportPhase::Done;
         state.export_star_prompt_visible = true;
@@ -2824,6 +2854,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "windows")]
     fn round13b_wave2_and_wave3_edit_clip_ripple_cursor_sfx_gating_and_dialogs() {
         use crate::audio_wasapi::SharedAudioMixerState;
         use crate::ui_model::{
@@ -3162,6 +3193,8 @@ mod tests {
                 source_json_path: None,
                 segments: Vec::new(),
                 words: vec![AxcutWord {
+                    keep_voice: false,
+                    camera_requested: None,
                     id: "w_fr_1".into(),
                     segment_id: "seg_fr_1".into(),
                     start_sec: 1.0,
@@ -3178,6 +3211,8 @@ mod tests {
                 source_json_path: None,
                 segments: Vec::new(),
                 words: vec![AxcutWord {
+                    keep_voice: false,
+                    camera_requested: None,
                     id: "w_en_1".into(),
                     segment_id: "seg_en_1".into(),
                     start_sec: 1.0,
@@ -3336,6 +3371,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "windows")]
     fn round14a_slider_endpoints_camera_defaults_sidebar_cutout_and_seg_teardown() {
         use crate::bitmap_cache::WebcamSidebarAssets;
         use crate::ui_model::{
@@ -3446,6 +3482,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "windows")]
     fn round14b_change_layout_lane_hints_and_global_editor_tooltips() {
         use std::time::{Duration, Instant};
         use crate::shortcuts_store::{ShortcutActionId, ShortcutBinding};
@@ -3609,7 +3646,7 @@ mod tests {
         assert_eq!(state.tr_zoom_hint(), "Press Z to add zoom");
         assert_eq!(
             state.tr_audio_hint(),
-            "Press M to add audio, V to record a voiceover"
+            "Press M to import music or sound effects"
         );
         state.shortcuts.rebind(
             ShortcutActionId::AddZoom,
@@ -3630,7 +3667,7 @@ mod tests {
             },
         );
         assert_eq!(state.tr_zoom_hint(), "Press Q to add zoom");
-        assert!(state.tr_audio_hint().contains("Press B to add audio"));
+        assert!(state.tr_audio_hint().contains("Press B to import music or sound effects"));
 
         // 3. Global Editor Hover Tooltips (`#198.2`, `tooltips.md` parity)
         let tip_lay = compute_editor_layout(&state, 1440.0, 900.0);
@@ -3778,6 +3815,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "windows")]
     fn round14_5_sidebar_gaussian_blur_scales_dynamically_with_zero_sharp_bleed() {
         use crate::bitmap_cache::WebcamSidebarAssets;
         use crate::ui_model::{
@@ -4148,6 +4186,8 @@ mod tests {
             }],
             words: vec![
                 AxcutWord {
+                    keep_voice: false,
+                    camera_requested: None,
                     id: "w1".into(),
                     segment_id: "seg_1".into(),
                     text: "Hello".into(),
@@ -4157,6 +4197,8 @@ mod tests {
                     source: Some(WordSource::Asr),
                 },
                 AxcutWord {
+                    keep_voice: false,
+                    camera_requested: None,
                     id: "w2".into(),
                     segment_id: "seg_1".into(),
                     text: "wonderful".into(),
@@ -4166,6 +4208,8 @@ mod tests {
                     source: Some(WordSource::Asr),
                 },
                 AxcutWord {
+                    keep_voice: false,
+                    camera_requested: None,
                     id: "w3".into(),
                     segment_id: "seg_1".into(),
                     text: "world".into(),
@@ -4175,6 +4219,8 @@ mod tests {
                     source: Some(WordSource::Asr),
                 },
                 AxcutWord {
+                    keep_voice: false,
+                    camera_requested: None,
                     id: "w4".into(),
                     segment_id: "seg_1".into(),
                     text: "today".into(),
@@ -4249,18 +4295,16 @@ mod tests {
         });
         assert_eq!(state.doc.timeline.trim_ranges.len(), 1);
 
-        // Hovering cut word `w2` exposes 2px-overlapping `Trash2` restore badge!
-        state.transcript_hovered_word_id = Some("w2".into());
+        // A collapsed cut is accessible in the time rail without requiring
+        // a caret inside the removed text.
+        let sheet = crate::narration::Sheet::new(&state.doc);
+        assert!(sheet.pieces.iter().all(|p| p.word.as_deref() != Some("w2")));
         let cut_layout = compute_editor_layout(&state, 1440.0, 900.0);
         let restore_badge = cut_layout
             .inspector_controls
             .iter()
-            .find(|c| matches!(&c.action, InspectorControlAction::RestoreTrimmedWord(id) if id == "w2"))
-            .expect("hovered cut word must expose restore chip");
-        assert!(matches!(
-            restore_badge.visual,
-            ControlVisual::InlineActionBadge(crate::lucide_data::VectorIcon::Trash2)
-        ));
+            .find(|c| matches!(c.action, InspectorControlAction::Narration(crate::narration::Action::RestoreCut { .. })))
+            .expect("the active cut must expose the restore action");
         assert_eq!(
             resolve_editor_cursor(
                 &state,
@@ -4281,7 +4325,7 @@ mod tests {
             .iter()
             .find(|c| matches!(&c.action, InspectorControlAction::SelectTranscriptWord(id, _) if id == "w4"))
             .expect("blanked w4 must still render");
-        assert_eq!(w4_ctrl.label, "[removed]");
+        assert!(w4_ctrl.label.is_empty());
         assert!(matches!(
             w4_ctrl.visual,
             ControlVisual::ProseWord { blanked: true, edited: true, .. }
@@ -4393,6 +4437,8 @@ mod tests {
             }],
             words: vec![
                 openscreen_core::document::AxcutWord {
+                    keep_voice: false,
+                    camera_requested: None,
                     id: "w1".into(),
                     segment_id: "seg1".into(),
                     start_sec: 0.5,
@@ -4402,6 +4448,8 @@ mod tests {
                     source: Some(openscreen_core::document::WordSource::Asr),
                 },
                 openscreen_core::document::AxcutWord {
+                    keep_voice: false,
+                    camera_requested: None,
                     id: "w2".into(),
                     segment_id: "seg1".into(),
                     start_sec: 2.0,
@@ -4427,7 +4475,6 @@ mod tests {
             state.fal_video_model,
             crate::settings_store::DEFAULT_FAL_VIDEO_MODEL_ID
         );
-        assert!(!state.transcript_insert_animate_pip);
         assert_eq!(
             crate::settings_store::TTS_PROVIDER_SPECS[state.tts_provider_idx].0,
             "fal"
@@ -4450,11 +4497,11 @@ mod tests {
                 tab_voice_ctrl.rect.y + tab_voice_ctrl.rect.height * 0.5,
             ),
             Some(crate::ui_model::UiControlHit::PanelControl(
-                InspectorControlAction::DialogSettingsTab(crate::ui_model::SettingsTab::TtsHeygen)
+                InspectorControlAction::DialogSettingsTab(crate::ui_model::SettingsTab::VoiceLipSync)
             ))
         );
         state.apply_panel_action(InspectorControlAction::DialogSettingsTab(
-            crate::ui_model::SettingsTab::TtsHeygen,
+            crate::ui_model::SettingsTab::VoiceLipSync,
         ));
         let lay_set = compute_editor_layout(&state, 1440.0, 900.0);
         let uia_set = crate::ui_model::build_uia_tree(&state, &lay_set);
@@ -4467,7 +4514,7 @@ mod tests {
             n.automation_id == "ctrl.dlg.set.tts.falVoiceModel"
                 && n.value.as_deref().is_some_and(|v| v.contains("MiniMax Speech 2.8 HD"))
         }));
-        // Round 18: Clean `fal.ai`-only Voice & Avatar hides ElevenLabs/Kokoro/Piper & SetupGuide clutter
+        // Round 18: Clean `fal.ai`-only Voice & Lip-Sync hides ElevenLabs/Kokoro/Piper & SetupGuide clutter
         assert!(!lay_set.dialog_controls.iter().any(|c| c.id == "dlg.set.div.ttsEngines"));
         assert!(!lay_set.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.enginesHdr"));
         assert!(!lay_set.dialog_controls.iter().any(|c| c.id.starts_with("dlg.set.tts.prov.")));
@@ -4486,13 +4533,8 @@ mod tests {
                 && c.value_label.contains("Sync Lipsync v2 (Default)")
         }));
         assert!(lay_set.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.disclosure"));
-        assert!(lay_set.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.animatePip" && !c.active));
+        assert!(!lay_set.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.animatePip"));
         assert!(!lay_set.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.resetClone"));
-        state.apply_panel_action(InspectorControlAction::ToggleTranscriptInsertAnimatePip);
-        assert!(state.transcript_insert_animate_pip);
-        assert!(state.to_persisted_settings().tts_audio_config.animate_webcam_on_insert);
-        state.apply_panel_action(InspectorControlAction::ToggleTranscriptInsertAnimatePip);
-        assert!(!state.transcript_insert_animate_pip);
         state.apply_panel_action(InspectorControlAction::SelectFalVoiceModel(
             "chatterbox-multilingual".into(),
         ));
@@ -4510,10 +4552,15 @@ mod tests {
         // calm Descript hint, seamless caret navigation, no shortcut hijacks, pure inline typing, and clean error banner!
         state.facet = crate::ui_model::InspectorFacet::Transcript;
         state.selected_id = None;
+        let sheet = crate::narration::Sheet::new(&state.doc);
+        state.narration_place(&sheet, 0, false);
         let lay_tr = compute_editor_layout(&state, 1440.0, 900.0);
         assert!(!lay_tr.inspector_controls.iter().any(|c| c.id == "tr.insertSpeechBtn"));
         assert!(!lay_tr.inspector_controls.iter().any(|c| c.id.starts_with("tr.insertCard.")));
-        assert!(lay_tr.inspector_controls.iter().any(|c| c.id == "tr.hint" && c.label.contains("place cursor & type")));
+        for mode in [crate::narration::Mode::Insert, crate::narration::Mode::Overtype] {
+            assert!(lay_tr.inspector_controls.iter().any(|c|
+                c.action == InspectorControlAction::Narration(crate::narration::Action::Mode(mode))));
+        }
 
         // Verify Audio tab has 0 `aud.tts.*` controls
         state.facet = crate::ui_model::InspectorFacet::Audio;
@@ -4590,14 +4637,22 @@ mod tests {
         state.transcript_insert_status = "Step 1/2 · Cloning speaker voice from recording…".into();
         state.inserted_clip_status = "Step 1/2 · Cloning speaker voice from recording…".into();
         state.transcript_insert_error = Some(err_msg.into());
+        // Exercise the same three-line wrap as before the wider Transcript
+        // default. At the new width the same error fits on two lines.
+        let wide = compute_editor_layout(&state, 1440.0, 900.0);
+        let wide_box = wide.inspector_controls.iter().find(|c| c.id == "tr.inlineErr.box").unwrap();
+        assert_eq!(wide_box.label, err_msg);
+        assert!(wide_box.rect.height >= 48.);
+        state.panel_sizes.inspector_width = Some(316.);
         let layout_err = compute_editor_layout(&state, 1440.0, 900.0);
+        state.panel_sizes.inspector_width = None;
         let err_box = layout_err
             .inspector_controls
             .iter()
             .find(|c| c.id == "tr.inlineErr.box")
             .expect("clean error banner must render");
         assert!(
-            err_box.rect.height >= 64.0,
+            err_box.rect.height >= 64.0 && err_box.rect.height >= wide_box.rect.height,
             "multi-line error banner must allocate >= 64px height so nothing clips (got {})",
             err_box.rect.height
         );
@@ -4816,18 +4871,18 @@ mod tests {
         assert!(fal_det.dialog_controls.iter().any(|c| c.id == "dlg.set.llmModelMenu"));
         assert!(fal_det.dialog_controls.iter().any(|c| c.id == "dlg.set.reasoningEffort"));
 
-        // Saving fal key in shared vault updates BOTH Chat AI and Voice & Avatar statuses
+        // Saving fal key in shared vault updates BOTH Chat AI and Voice & Lip-Sync statuses
         let vault = InMemorySecretStore::new();
         vault
             .set_secret(&llm_secret_account("fal"), &SecretString::new("fal-live-demo-9999"))
             .unwrap();
         state.refresh_credential_statuses(&vault);
         assert!(state.settings_api_key_status.starts_with("Vault ("));
-        assert!(state.settings_tts_key_status.starts_with("Vault ("));
+        assert!(state.settings_tts_key_status.as_ref().is_ok_and(|s| s.starts_with("Vault (")));
 
-        // 2. Voice & Avatar tab renders clean `fal.ai` controls with ZERO ElevenLabs/Kokoro/Piper/SetupGuide clutter
+        // 2. Voice & Lip-Sync tab renders clean `fal.ai` controls with ZERO ElevenLabs/Kokoro/Piper/SetupGuide clutter
         state.apply_panel_action(InspectorControlAction::DialogSettingsTab(
-            crate::ui_model::SettingsTab::TtsHeygen,
+            crate::ui_model::SettingsTab::VoiceLipSync,
         ));
         let set_lay = compute_editor_layout(&state, 1440.0, 900.0);
         assert!(!set_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.div.ttsEngines"));
@@ -4861,9 +4916,9 @@ mod tests {
         }));
         assert!(set_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.falVoiceModel"));
         assert!(set_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.falVideoModel"));
-        assert!(set_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.animatePip"));
+        assert!(!set_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.animatePip"));
 
-        // Pairwise non-overlap across all Voice & Avatar body controls
+        // Pairwise non-overlap across all Voice & Lip-Sync body controls
         let fal_body: Vec<_> = set_lay
             .dialog_controls
             .iter()
@@ -4877,7 +4932,7 @@ mod tests {
                 let overlap_y = a.y < b.y + b.height - 0.5 && b.y < a.y + a.height - 0.5;
                 assert!(
                     !(overlap_x && overlap_y),
-                    "Voice & Avatar controls {} and {} must not overlap: {:?} vs {:?}",
+                    "Voice & Lip-Sync controls {} and {} must not overlap: {:?} vs {:?}",
                     fal_body[i].id,
                     fal_body[j].id,
                     a,
@@ -4937,7 +4992,7 @@ mod tests {
         // 5. DEF-R18-2: Switching AI Settings tab clears stale status line
         state.settings_status_line = "Type or paste an API key first".into();
         state.apply_panel_action(InspectorControlAction::DialogSettingsTab(
-            crate::ui_model::SettingsTab::TtsHeygen,
+            crate::ui_model::SettingsTab::VoiceLipSync,
         ));
         assert!(state.settings_status_line.is_empty());
 
@@ -4989,6 +5044,8 @@ mod tests {
             }],
             words: vec![
                 openscreen_core::document::AxcutWord {
+                    keep_voice: false,
+                    camera_requested: None,
                     id: "w1".into(),
                     segment_id: "seg1".into(),
                     start_sec: 0.0,
@@ -4998,6 +5055,8 @@ mod tests {
                     source: None,
                 },
                 openscreen_core::document::AxcutWord {
+                    keep_voice: false,
+                    camera_requested: None,
                     id: "w2".into(),
                     segment_id: "seg1".into(),
                     start_sec: 1.5, // 0.7s silence gap -> SilencePill
@@ -5007,6 +5066,8 @@ mod tests {
                     source: None,
                 },
                 openscreen_core::document::AxcutWord {
+                    keep_voice: false,
+                    camera_requested: None,
                     id: "w3".into(),
                     segment_id: "seg1".into(),
                     start_sec: 2.3,
@@ -5016,6 +5077,8 @@ mod tests {
                     source: None,
                 },
                 openscreen_core::document::AxcutWord {
+                    keep_voice: false,
+                    camera_requested: None,
                     id: "w4".into(),
                     segment_id: "seg1".into(),
                     start_sec: 2.9,
@@ -5266,6 +5329,10 @@ mod tests {
             ))
         );
 
+        // Old jobs have an explicit inline editor. Selecting the clip alone now
+        // keeps the full sheet and never opens a generation draft.
+        assert!(state.narration_panel());
+        assert!(state.begin_inline_edit_inserted_clip(&outcome.clip_id));
         // Updating/regenerating an existing inserted clip renders the EXACT SAME inline AI badge
         // right inside the prose (`tr.inline.busy` + `tr.inline.cancel`) even when `focused_input` is None,
         // and Step 1/2 Generating NEVER falsely shows "Cloning voice…"
@@ -5296,9 +5363,9 @@ mod tests {
         state.transcript_insert_status.clear();
         let _ = std::fs::remove_file(&tmp_cam);
 
-        // 5. Voice & Avatar dialog renders clear Webcam Lip-Sync section, Resolution, & Sync Mode controls
+        // 5. Voice & Lip-Sync dialog renders clear Webcam Lip-Sync section, Resolution, & Sync Mode controls
         state.dialog = ActiveDialog::Settings;
-        state.settings_tab = crate::ui_model::SettingsTab::TtsHeygen;
+        state.settings_tab = crate::ui_model::SettingsTab::VoiceLipSync;
         let dlg_lay = compute_editor_layout(&state, 1440.0, 900.0);
         assert!(dlg_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.div.webcam"));
         assert!(dlg_lay
@@ -5397,7 +5464,7 @@ mod tests {
 
         let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "fr");
         state.dialog = ActiveDialog::Settings;
-        state.settings_tab = SettingsTab::Avatars;
+        state.settings_tab = SettingsTab::VoiceLipSync;
         state.rec_cam_devices = vec!["Camera A".into(), "Camera B".into()];
         state.rec_cam_device_ids = vec!["cam-a".into(), "cam-b".into()];
         state.rec_mic_devices = vec!["Default".into(), "USB Mic".into()];
@@ -5432,19 +5499,23 @@ mod tests {
     }
 
     #[test]
-    fn round22_five_tab_ai_settings_order_and_personal_avatar_studio_ui() {
+    #[cfg(target_os = "windows")]
+    fn voice_lipsync_settings_include_local_reference_and_preserve_legacy_profiles() {
         let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "en");
         state.dialog = ActiveDialog::Settings;
-        state.settings_tab = crate::ui_model::SettingsTab::Avatars;
+        state.settings_tab = crate::ui_model::SettingsTab::VoiceLipSync;
         let lay = compute_editor_layout(&state, 1440.0, 900.0);
 
-        // 1. Exact 5-tab bar order: MCP | Chat AI | Transcription | Voice & Lip-Sync | Avatars
+        assert_eq!(lay.dialog_controls.iter().filter(|c| c.id.starts_with("dlg.set.tab.")).count(), 4);
+        for old in ["avatars", "tts-heygen"] {
+            let tab: crate::ui_model::SettingsTab = serde_json::from_value(serde_json::json!(old)).unwrap();
+            assert_eq!(tab, state.settings_tab);
+        }
         let expected_tabs = [
             ("dlg.set.tab.mcp", "MCP"),
             ("dlg.set.tab.chat", "Chat AI"),
             ("dlg.set.tab.transcription", "Transcription"),
             ("dlg.set.tab.voice", "Voice & Lip-Sync"),
-            ("dlg.set.tab.avatars", "Avatars"),
         ];
         let mut prev_right = -1.0_f32;
         for (tid, lbl) in expected_tabs {
@@ -5462,24 +5533,22 @@ mod tests {
             prev_right = tab.rect.x + tab.rect.width;
         }
 
-        // 2. Single personal Avatar Studio controls & quality-first defaults (OmniHuman v1.5 @ 1080p)
-        assert!(lay.dialog_controls.iter().any(|c| c.id == "dlg.set.av.hdr" && c.label == "My Avatar"));
-        assert!(lay.dialog_controls.iter().any(|c| c.id == "dlg.set.av.preview"));
-        assert!(lay.dialog_controls.iter().any(|c| c.id == "dlg.set.av.script"));
-        assert!(lay.dialog_controls.iter().any(|c| c.id == "dlg.set.av.rec"));
-        assert!(lay.dialog_controls.iter().any(|c| c.id == "dlg.set.av.importPhoto"));
-        assert!(lay.dialog_controls.iter().any(|c| c.id == "dlg.set.av.importVoice"));
-        assert!(lay.dialog_controls.iter().any(|c| {
-            c.id == "dlg.set.av.model" && c.value_label.contains("OmniHuman v1.5")
-        }));
-        assert!(lay.dialog_controls.iter().any(|c| c.id == "dlg.set.av.res.1080p" && c.active));
-        assert!(lay.dialog_controls.iter().any(|c| c.id == "dlg.set.av.mcpHint"));
+        for name in [
+            "av.preview", "av.rec", "av.importVoice", "av.camera", "av.mic",
+            "tts.falVoiceModel", "tts.falVideoModel", "tts.res.720p",
+        ] {
+            assert!(lay.dialog_controls.iter().any(|c| c.id == format!("dlg.set.{name}")));
+        }
+        assert!(!lay.dialog_controls.iter().any(|c|
+            matches!(c.id.as_str(),"dlg.set.av.importPhoto" | "dlg.set.av.model" | "dlg.set.av.genHdr" | "dlg.set.tab.avatars")
+            || c.id.starts_with("dlg.set.av.res.")));
+        assert!(lay.dialog_controls.iter().any(|c| c.id == "dlg.set.av.rec" && c.label.contains("10s")));
 
-        // Pairwise non-overlap inside Avatars body
+        // All controls in the combined view must be disjoint.
         let av_ctrls: Vec<_> = lay
             .dialog_controls
             .iter()
-            .filter(|c| c.id.starts_with("dlg.set.av."))
+            .filter(|c| c.id.starts_with("dlg.set.av.") || c.id.starts_with("dlg.set.tts."))
             .collect();
         for i in 0..av_ctrls.len() {
             for j in (i + 1)..av_ctrls.len() {
@@ -5496,7 +5565,7 @@ mod tests {
             }
         }
 
-        // Hovering Record button & 1080p pill resolves crisp tooltips
+        // The recording duration is also visible in the tooltip.
         let rec_c = lay.dialog_controls.iter().find(|c| c.id == "dlg.set.av.rec").unwrap();
         let rec_tip = crate::ui_model::resolve_editor_tooltip(
             &state,
@@ -5505,7 +5574,7 @@ mod tests {
             rec_c.rect.y + 12.0,
         )
         .expect("Record Avatar button must expose tooltip");
-        assert!(rec_tip.text.contains("15s"));
+        assert!(rec_tip.text.contains("10s"));
 
         // 3. Guided recording state swaps Record -> Stop & Save + Cancel, hides imports, renders on D2D
         state.avatar_capture_recording = true;
@@ -5521,8 +5590,7 @@ mod tests {
             .render_to_bgra_pixels(1440, 900, 96.0, &state)
             .expect("Direct2D render of Avatars Studio recording frame failed");
 
-        // 4. Clean Ready state (portrait + voice saved): hides Read Aloud script & ALL import buttons,
-        //    exposes crisp Ready confirmation + calm Re-record / Delete Avatar actions without overlap!
+        // A legacy portrait and voice alone do not provide motion for lip-sync.
         state.avatar_capture_recording = false;
         let tmp_dir = std::env::temp_dir().join(format!("os_av_ready_ui_{}", std::process::id()));
         let _ = std::fs::create_dir_all(&tmp_dir);
@@ -5535,8 +5603,13 @@ mod tests {
         state.avatar_profile.voice_sample_path = Some(p_wav.to_string_lossy().into_owned());
         state.avatar_profile.voice_duration_sec = Some(15.0);
 
+        let legacy = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(legacy.dialog_controls.iter().any(|c| c.id == "dlg.set.av.hdr" && !c.active && c.value_label == "Video missing"));
+        let video = tmp_dir.join("sample.mp4");
+        std::fs::write(&video, [7;100]).unwrap();
+        state.avatar_profile.video_sample_path = Some(video.to_string_lossy().into_owned());
         let lay_ready = compute_editor_layout(&state, 1440.0, 900.0);
-        assert!(lay_ready.dialog_controls.iter().any(|c| c.id == "dlg.set.av.readyTitle"));
+        assert!(lay_ready.dialog_controls.iter().any(|c| c.id == "dlg.set.av.hdr" && c.active));
         assert!(lay_ready.dialog_controls.iter().any(|c| c.id == "dlg.set.av.rec" && !c.active));
         assert!(lay_ready.dialog_controls.iter().any(|c| c.id == "dlg.set.av.clear"));
         assert!(!lay_ready.dialog_controls.iter().any(|c| c.id == "dlg.set.av.script"));
@@ -5568,7 +5641,8 @@ mod tests {
     }
 
     #[test]
-    fn round23_camera_layout_ai_avatar_card_modes_and_non_overlap() {
+    #[cfg(target_os = "windows")]
+    fn camera_layout_keeps_existing_sources_and_moves_generation_to_transcript() {
         let mut state = EditorPilotState::new(
             crate::ui_model::create_demo_project_document(),
             crate::theme::ThemeMode::Dark,
@@ -5577,17 +5651,14 @@ mod tests {
         state.facet = crate::ui_model::InspectorFacet::Layout;
         state.cam_layout_preset = crate::ui_model::CamLayoutPreset::NoWebcam;
 
-        // 1. Unconfigured avatar shows clean setup CTA opening AI Settings -> Avatars
         let lay_empty = compute_editor_layout(&state, 1440.0, 900.0);
-        assert!(lay_empty.inspector_controls.iter().any(|c| c.id == "lay.av.hdr"));
-        assert!(lay_empty.inspector_controls.iter().any(|c| c.id == "lay.av.setup"));
-        assert!(!lay_empty.inspector_controls.iter().any(|c| c.id == "lay.av.mode.audio"));
+        assert!(!lay_empty.inspector_controls.iter().any(|c| c.id.starts_with("lay.av.")));
         state.apply_panel_action(InspectorControlAction::OpenAvatarStudioSettings);
         assert_eq!(state.dialog, ActiveDialog::Settings);
-        assert_eq!(state.settings_tab, crate::ui_model::SettingsTab::Avatars);
+        assert_eq!(state.settings_tab, crate::ui_model::SettingsTab::VoiceLipSync);
         state.dialog = ActiveDialog::None;
 
-        // 2. Configured avatar unlocks both `Clip audio` and `From script` modes with zero overlap
+        // Having a profile should not revive the old paid generation buttons.
         let tmp_dir = std::env::temp_dir().join(format!("os_lay_av_{}", std::process::id()));
         let _ = std::fs::create_dir_all(&tmp_dir);
         let p_png = tmp_dir.join("portrait.png");
@@ -5596,22 +5667,14 @@ mod tests {
         state.avatar_profile.portrait_path = Some(p_png.to_string_lossy().into_owned());
 
         let lay_audio = compute_editor_layout(&state, 1440.0, 900.0);
-        assert!(lay_audio.inspector_controls.iter().any(|c| c.id == "lay.av.mode.audio" && c.active));
-        assert!(lay_audio.inspector_controls.iter().any(|c| c.id == "lay.av.genAudio"));
+        assert!(!lay_audio.inspector_controls.iter().any(|c| c.id.starts_with("lay.av.")));
+        state.facet = crate::ui_model::InspectorFacet::Transcript;
+        let sheet = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(sheet.inspector_controls.iter().any(|c|
+            c.action == InspectorControlAction::Narration(crate::narration::Action::Generate)));
+        state.facet = crate::ui_model::InspectorFacet::Layout;
 
-        state.apply_panel_action(InspectorControlAction::SelectLayoutAvatarMode(1));
-        assert_eq!(state.layout_avatar_mode, 1);
-        let lay_script = compute_editor_layout(&state, 1440.0, 900.0);
-        assert!(
-            lay_script.inspector_controls.iter().any(|c| c.id == "lay.av.openStudio" && c.active),
-            "From script mode must expose the spacious Avatar Script Timeline modal launcher"
-        );
-        assert!(
-            !lay_script.inspector_controls.iter().any(|c| c.id == "lay.av.place.pip" || c.id == "lay.av.place.clip"),
-            "Camera layout must NOT expose PiP Overlay | New Clip placement toggles"
-        );
-
-        // 3. Round 24: Pure SSOT Camera Source switch (Recorded cam <-> AI Avatar) when both exist!
+        // Even old projects with two sources have a single camera workflow in Transcript.
         if let Some(asset) = state.doc.assets.first_mut() {
             let mut cam = openscreen_core::document::AxcutCameraTrack {
                 source_path: "filmed_cam.mp4".into(),
@@ -5626,55 +5689,9 @@ mod tests {
             );
             asset.camera_track = Some(cam);
         }
-        let lay_switch = compute_editor_layout(&state, 1440.0, 900.0);
-        assert!(lay_switch.inspector_controls.iter().any(|c| c.id == "lay.av.src.recorded" && !c.active));
-        assert!(lay_switch.inspector_controls.iter().any(|c| c.id == "lay.av.src.avatar" && c.active));
-        assert!(lay_switch.inspector_controls.iter().any(|c| c.id == "lay.av.src.audioNote"));
+        let both = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(!both.inspector_controls.iter().any(|c| c.id.starts_with("lay.av.")));
         assert_eq!(state.doc.assets[0].effective_audio_source_path(), "avatar_voice.wav");
-
-        state.apply_panel_action(InspectorControlAction::SwitchClipCameraSource(
-            openscreen_core::document::CameraTrackSource::Recorded,
-        ));
-        assert_eq!(
-            state.active_camera_track().map(|c| c.source_path.as_str()),
-            Some("filmed_cam.mp4")
-        );
-        assert_eq!(
-            state.doc.assets[0].effective_audio_source_path(),
-            state.doc.assets[0].original_path.as_str()
-        );
-        let lay_rec = compute_editor_layout(&state, 1440.0, 900.0);
-        assert!(lay_rec.inspector_controls.iter().any(|c| c.id == "lay.av.src.recorded" && c.active));
-        assert!(lay_rec.inspector_controls.iter().any(|c| c.id == "lay.av.src.avatar" && !c.active));
-
-        // Undo restores AI Avatar source + narration override cleanly
-        assert!(state.undo().is_some());
-        assert_eq!(
-            state.active_camera_track().map(|c| c.source_path.as_str()),
-            Some("avatar_cam.mp4")
-        );
-        assert_eq!(state.doc.assets[0].effective_audio_source_path(), "avatar_voice.wav");
-
-        // Pairwise non-overlap across all `lay.av.*` controls (with source switch visible!)
-        let av_ctrls: Vec<_> = lay_switch
-            .inspector_controls
-            .iter()
-            .filter(|c| c.id.starts_with("lay.av."))
-            .collect();
-        for i in 0..av_ctrls.len() {
-            for j in (i + 1)..av_ctrls.len() {
-                let a = av_ctrls[i].rect;
-                let b = av_ctrls[j].rect;
-                let ox = (a.x + a.width).min(b.x + b.width) - a.x.max(b.x);
-                let oy = (a.y + a.height).min(b.y + b.height) - a.y.max(b.y);
-                assert!(
-                    ox <= 0.5 || oy <= 0.5,
-                    "Camera layout AI Avatar controls `{}` and `{}` overlap ({ox:.1}x{oy:.1})",
-                    av_ctrls[i].id,
-                    av_ctrls[j].id
-                );
-            }
-        }
 
         // 4. Round 24: Stage parser + engaging Studio Progress Card rendering & non-overlap
         assert_eq!(
@@ -5720,6 +5737,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "windows")]
     fn round23b_native_textarea_ibeam_caret_selection_and_directwrite_hit_test() {
         let mut state = EditorPilotState::new(
             crate::ui_model::create_demo_project_document(),
@@ -5894,17 +5912,20 @@ mod tests {
             c2_pill.rect.x,
             tr_pill.rect.x
         );
-        // Raw-to-source helper round-trips clip 2 accurately
-        let (cid, aid, ss, se) =
-            crate::ui_model::raw_span_to_clip_source_anchor(&state.doc.timeline.clips, 5.0, 6.5)
-                .expect("clip 2 anchor");
-        assert_eq!(cid, "c2");
-        assert_eq!(aid, "asset_screen_2");
-        assert!((ss - 1.0).abs() < 1e-6);
-        assert!((se - 2.5).abs() < 1e-6);
+        let parts = openscreen_core::timeline::pills::trim_fragments(
+            &state.doc.timeline.clips,
+            &state.doc.timeline.trim_ranges[0],
+            openscreen_core::timeline::SpanBounds { start: 5.0, end: 6.5 },
+        );
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0].clip_id.as_deref(), Some("c2"));
+        assert_eq!(parts[0].asset_id, "asset_screen_2");
+        assert!((parts[0].start_sec - 1.0).abs() < 1e-6);
+        assert!((parts[0].end_sec - 2.5).abs() < 1e-6);
     }
 
     #[test]
+    #[cfg(target_os = "windows")]
     fn round26_avatar_script_studio_modal_pills_dynamic_resize_drag_and_transcript_per_clip_headers()
     {
         let mut state = EditorPilotState::new(

@@ -50,7 +50,12 @@ const TARGET_ARCH = resolveTargetArch({
 	envArch: process.env.OPENSCREEN_WIN_HELPER_ARCH,
 	hostArch: process.arch,
 });
-const binDir = (arch) => path.join(ROOT, "electron", "native", "bin", winBinDirName(arch));
+// A portable preview stages into a private directory and must leave all build trees alone.
+const binRoot = process.argv
+	.find((arg) => arg.startsWith("--bin-root="))
+	?.slice("--bin-root=".length);
+const binDir = (arch) =>
+	path.join(binRoot || path.join(ROOT, "electron", "native", "bin"), winBinDirName(arch));
 // Lower-case, because that is how they are compared against `readdirSync` names.
 // vcomp140 lives in Microsoft.VC<nnn>.OpenMP, the other four in Microsoft.VC<nnn>.CRT —
 // sibling directories under the same Redist tree, so one walk finds them all.

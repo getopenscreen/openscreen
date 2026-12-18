@@ -17,6 +17,8 @@ on:
       # prerelease. Only the Discord announcement still fires, which is noise
       # rather than a wrong publication.
       - "!v0.0.0-*"
+      # Native v3 candidates have their own build and distribution channel.
+      - "!v3.0.0-rc.*"
   workflow_dispatch:
     inputs:
       arch:

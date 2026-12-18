@@ -3,16 +3,15 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let stdout = io::stdout();
-    let stderr = io::stderr();
-    let mut out_lock = stdout.lock();
-    let mut err_lock = stderr.lock();
-
-    match openscreen_cli::run_cli(&args, &mut out_lock, &mut err_lock) {
+    // Never hold stderr across a whole export. Decoder and audio workers
+    // write diagnostics from other threads while the main thread joins them.
+    let mut stdout = io::stdout();
+    let mut stderr = io::stderr();
+    match openscreen_cli::run_cli(&args, &mut stdout, &mut stderr) {
         Ok(0) => ExitCode::SUCCESS,
         Ok(code) => ExitCode::from(code.clamp(1, 255) as u8),
         Err(err) => {
-            let _ = std::io::Write::write_fmt(&mut err_lock, format_args!("error: {err:#}\n"));
+            let _ = std::io::Write::write_fmt(&mut stderr, format_args!("error: {err:#}\n"));
             ExitCode::FAILURE
         }
     }

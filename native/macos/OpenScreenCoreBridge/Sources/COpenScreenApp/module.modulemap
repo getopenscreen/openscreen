@@ -1,4 +1,5 @@
 module COpenScreenApp {
     header "../../../../../crates/openscreen-app/include/openscreen_app.h"
+    header "mac_bridge.h"
     export *
 }

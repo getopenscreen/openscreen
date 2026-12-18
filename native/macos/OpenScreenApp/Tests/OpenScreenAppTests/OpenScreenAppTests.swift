@@ -1,3 +1,6 @@
+import AVFoundation
+import ImageIO
+import Metal
 import AppKit
 import Network
 import OpenScreenCoreBridge
@@ -5,6 +8,95 @@ import XCTest
 @testable import OpenScreenAppKit
 
 final class OpenScreenAppTests: XCTestCase {
+    @MainActor
+    func testModeTabsFitEveryLocalizedLabelAndMediaSearchFiltersByName() {
+        let font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+        for locale in LocalizationManager.supportedLocales {
+            let i18n = LocalizationManager(locale: locale.code)
+            let width = EditorTopBar.modeTabWidth(i18n)
+            for mode in EditorMode.allCases {
+                let label = i18n.modeLabel(mode) as NSString
+                XCTAssertGreaterThanOrEqual(width, label.size(withAttributes: [.font: font]).width + 24)
+            }
+        }
+        let assets = AppDocumentController.makeSampleDemoDocument().assets
+        XCTAssertEqual(EditorShellView.filteredMedia(assets, query: " display "), assets)
+        XCTAssertEqual(EditorShellView.filteredMedia(assets, query: " "), assets)
+        XCTAssertTrue(EditorShellView.filteredMedia(assets, query: "missing").isEmpty)
+    }
+
+    @MainActor
+    func testDemoTranscriptUsesCurrentCollectionAndSeeksDuplicateOccurrence() {
+        var doc = AppDocumentController.makeSampleDemoDocument()
+        var duplicate = doc.timeline.clips[0]
+        duplicate.id = "copy"
+        duplicate.timelineStartSec += 24
+        duplicate.timelineEndSec += 24
+        doc.timeline.clips.append(duplicate)
+        let controller = AppDocumentController(document: doc)
+        let words = controller.transcriptWordsFromCore()
+        XCTAssertEqual(words.count, 12)
+        let copy = words.first { $0.clipId == "copy" }
+        XCTAssertEqual(copy?.text, "Welcome")
+        XCTAssertEqual(copy?.timelineStartSec ?? -1, 24.4, accuracy: 0.001)
+        XCTAssertNotEqual(copy?.id, words.first?.id)
+    }
+
+    @MainActor
+    func testSwiftEditsPreserveNativeNarrationMetadata() throws {
+        var doc = AppDocumentController.makeSampleDemoDocument()
+        let clip = doc.timeline.clips[0]
+        doc.transcripts[0].words[0].source = .retake
+        doc.transcripts[0].words[0].cameraRequested = false
+        doc.transcripts[0].words[1].keepVoice = true
+        doc.transcripts[0].sourceDslPath = "words.dsl"
+        doc.timeline.clips[0].insertedSpeech = .object([
+            "text": .string("Welcome"), "provider": .string("test"),
+            "parentSourceAssetId": .string(clip.assetId), "splitSourceSec": .double(1.5),
+            "animatedWebcamPath": .string("generated.mov"),
+        ])
+        doc.timeline.erasedNarration = [.object([
+            "clipId": .string(clip.id), "groupId": .string("erase-1"), "word": .object([
+                "id": .string("prior"), "segmentId": .string("seg_1"),
+                "startSec": .double(5.5), "endSec": .double(6.5), "text": .string("before"),
+            ]),
+        ])]
+        doc.assets[0].cameraTrack = AxcutCameraTrackModel(
+            sourcePath: "generated.mov", startMs: 0, offsetMs: 0, visible: true,
+            activeSource: "avatar", recordedSourcePath: "original.mov",
+            avatarSourcePath: "generated.mov", narrationCamera: .object([
+                "originalVisible": .bool(true), "originalOffsetMs": .int(0), "passages": .array([]),
+            ])
+        )
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".openscreen")
+        defer { try? FileManager.default.removeItem(at: path) }
+        try JSONEncoder().encode(doc).write(to: path)
+        let controller = AppDocumentController(document: AppDocumentController.makeEmptyFallbackDocument(title: "Test"))
+        XCTAssertTrue(controller.loadProjectFile(url: path), controller.lastError ?? "")
+        controller.mutate { $0.project.title = "Updated" }
+        controller.saveProject()
+        let saved = try JSONDecoder().decode(AxcutDocumentModel.self, from: Data(contentsOf: path))
+        XCTAssertEqual(saved.project.title, "Updated")
+        XCTAssertEqual(saved.transcripts, doc.transcripts)
+        XCTAssertEqual(saved.timeline.erasedNarration, doc.timeline.erasedNarration)
+        guard case let .object(inserted) = saved.timeline.clips[0].insertedSpeech else {
+            return XCTFail("Missing inserted speech")
+        }
+        XCTAssertEqual(inserted["animatedWebcamPath"], .string("generated.mov"))
+        XCTAssertEqual(saved.assets[0].cameraTrack?.recordedSourcePath, "original.mov")
+        XCTAssertNotNil(saved.assets[0].cameraTrack?.narrationCamera)
+    }
+
+    func testCandidateVersionUsesTheFullPackagedLabel() {
+        XCTAssertEqual(AppVersion.label(in: [
+            "OpenScreenVersion": "3.0.0-rc.2",
+            "CFBundleShortVersionString": "3.0.0",
+            "CFBundleVersion": "2",
+        ]), "3.0.0-rc.2")
+        XCTAssertEqual(AppVersion.label(in: ["CFBundleShortVersionString": "3.0.0"]), "3.0.0")
+        XCTAssertEqual(AppVersion.label(in: [:]), "development")
+    }
+
     func testEighteenLocalesAndRTLSupport() {
         XCTAssertEqual(LocalizationManager.supportedLocales.count, 18)
 
@@ -296,21 +388,88 @@ final class OpenScreenAppTests: XCTestCase {
     }
 
     @MainActor
-    func testNativeExportCoordinatorGIF() async throws {
-        let tmpDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("openscreen_export_test_\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tmpDir) }
+    func testNativeExportRendersDuplicatedFootageWithSoundAndGIF() async throws {
+        guard MTLCreateSystemDefaultDevice() != nil else {
+            throw XCTSkip("A Metal device is needed for compositor integration")
+        }
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("openscreen-export-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let src = tmp.appendingPathComponent("source.mp4")
+        let ffmpeg = try XCTUnwrap(ProcessInfo.processInfo.environment["OPENSCREEN_FFMPEG_BIN"]
+            ?? Bundle.main.url(forAuxiliaryExecutable: "ffmpeg")?.path)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: ffmpeg)
+        process.arguments = ["-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=320x240:r=15",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", "1",
+            "-c:v", "h264_videotoolbox", "-allow_sw", "1", "-c:a", "aac", src.path]
+        try process.run()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0)
+        var doc = AppDocumentController.makeSampleDemoDocument()
+        doc.assets[0].originalPath = src.path
+        doc.assets[0].durationSec = 1
+        doc.assets[0].video = AxcutAssetVideoModel(codec: "h264", width: 320, height: 240, fps: 15)
+        doc.transcripts = []
+        doc.transcript = nil
+        doc.zoomRanges = []
+        doc.layoutRegions = []
+        doc.annotations = []
+        var clip = doc.timeline.clips[0]
+        clip.timelineEndSec = 1
+        clip.sourceEndSec = 1
+        clip.wordRefs = []
+        var other = clip
+        other.id = "duplicate"
+        other.timelineStartSec = 1
+        other.timelineEndSec = 2
+        doc.timeline = AxcutTimelineModel(clips: [clip, other])
+        let controller = AppDocumentController(document: doc)
+        for format in NativeExportFormat.allCases {
+            let url = tmp.appendingPathComponent(format == .gif ? "out.gif" : "out.mp4")
+            let coordinator = NativeExportCoordinator()
+            coordinator.startExport(controller: controller, format: format, quality: .matchRecording,
+                fps: 15, gifLoop: true, destinationURL: url)
+            for _ in 0..<900 where coordinator.isExporting {
+                try await Task.sleep(nanoseconds: 50_000_000)
+            }
+            defer { coordinator.cancel() }
+            XCTAssertNil(coordinator.errorMessage)
+            XCTAssertEqual(coordinator.exportedURL, url)
+            XCTAssertEqual(coordinator.lastExportPlan?.totalFrames, 30)
+            if format == .gif {
+                let gif = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
+                XCTAssertGreaterThan(CGImageSourceGetCount(gif), 15)
+            } else {
+                let video = AVURLAsset(url: url)
+                let duration = try await video.load(.duration)
+                let tracks = try await video.loadTracks(withMediaType: .audio)
+                XCTAssertEqual(duration.seconds, 2, accuracy: 0.1)
+                XCTAssertEqual(tracks.count, 1)
+            }
+        }
+    }
 
-        let gifURL = tmpDir.appendingPathComponent("out.gif")
+    @MainActor
+    func testMissingVideoFailsInsteadOfCreatingPlaceholder() async throws {
+        var doc = AppDocumentController.makeSampleDemoDocument()
+        doc.assets[0].originalPath = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
+        let controller = AppDocumentController(document: doc)
         let coordinator = NativeExportCoordinator()
-        try await coordinator.exportGIF(sourcePath: nil, destinationURL: gifURL, fps: 15, loop: true)
-        let gifData = try Data(contentsOf: gifURL)
-        XCTAssertGreaterThan(gifData.count, 100)
-        XCTAssertTrue(
-            gifData.starts(with: Data("GIF89a".utf8)) || gifData.starts(with: Data("GIF87a".utf8)),
-            "Expected valid GIF header"
-        )
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).mp4")
+        let before = Data("unchanged".utf8)
+        try before.write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        coordinator.startExport(controller: controller, format: .mp4, quality: .p720, fps: 30,
+            gifLoop: true, destinationURL: url)
+        for _ in 0..<400 where coordinator.isExporting {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertFalse(coordinator.isExporting)
+        XCTAssertNotNil(coordinator.errorMessage)
+        XCTAssertNil(coordinator.exportedURL)
+        XCTAssertEqual(try Data(contentsOf: url), before)
     }
 
     @MainActor

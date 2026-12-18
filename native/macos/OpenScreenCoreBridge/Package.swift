@@ -11,28 +11,12 @@ let cratesDir = repoRoot.appendingPathComponent("crates")
 let cratesTargetDir = cratesDir.appendingPathComponent("target")
 let coreIncludeDir = cratesDir.appendingPathComponent("openscreen-core/include").path
 
-let releaseAppArchive = cratesTargetDir.appendingPathComponent("release/libopenscreen_app.a").path
-let debugAppArchive = cratesTargetDir.appendingPathComponent("debug/libopenscreen_app.a").path
-let releaseCoreArchive = cratesTargetDir.appendingPathComponent("release/libopenscreen_core.a").path
-let debugCoreArchive = cratesTargetDir.appendingPathComponent("debug/libopenscreen_core.a").path
+// One Rust staticlib includes the portable narration editor, openscreen-app and
+// openscreen-core. Linking separate archives here risks duplicate Rust runtimes.
+let staticLibFlags = [cratesTargetDir.appendingPathComponent("release/libopenscreen_win.a").path]
 
-var staticLibFlags: [String] = []
-if FileManager.default.fileExists(atPath: releaseAppArchive) {
-    staticLibFlags.append(releaseAppArchive)
-} else if FileManager.default.fileExists(atPath: debugAppArchive) {
-    staticLibFlags.append(debugAppArchive)
-} else {
-    staticLibFlags.append(contentsOf: ["-L\(cratesTargetDir.appendingPathComponent("release").path)", "-lopenscreen_app"])
-}
-
-if FileManager.default.fileExists(atPath: releaseCoreArchive) {
-    staticLibFlags.append(releaseCoreArchive)
-} else if FileManager.default.fileExists(atPath: debugCoreArchive) {
-    staticLibFlags.append(debugCoreArchive)
-} else {
-    staticLibFlags.append(contentsOf: ["-L\(cratesTargetDir.appendingPathComponent("release").path)", "-lopenscreen_core"])
-}
-
+let ffmpegDir = ProcessInfo.processInfo.environment["MAC_FFMPEG_DIR"]
+    ?? cratesDir.appendingPathComponent("thirdparty/ffmpeg-n8.1.2-macos64-lgpl-shared").path
 let package = Package(
     name: "OpenScreenCoreBridge",
     platforms: [
@@ -61,7 +45,19 @@ let package = Package(
                 .unsafeFlags(["-Xcc", "-I\(coreIncludeDir)"]),
             ],
             linkerSettings: [
-                .unsafeFlags(staticLibFlags),
+                .unsafeFlags(staticLibFlags + ["-L" + ffmpegDir + "/lib", "-Xlinker", "-headerpad_max_install_names"]),
+                .linkedLibrary("avformat"),
+                .linkedLibrary("avcodec"),
+                .linkedLibrary("avutil"),
+                .linkedLibrary("swscale"),
+                .linkedLibrary("swresample"),
+                .linkedLibrary("avfilter"),
+                .linkedLibrary("c++"),
+                .linkedFramework("VideoToolbox"),
+                .linkedFramework("CoreMedia"),
+                .linkedFramework("CoreText"),
+                .linkedFramework("CoreGraphics"),
+                .linkedFramework("IOSurface"),
                 .linkedFramework("AppKit"),
                 .linkedFramework("Metal"),
                 .linkedFramework("QuartzCore"),

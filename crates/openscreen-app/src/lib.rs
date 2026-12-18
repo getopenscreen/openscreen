@@ -21,6 +21,11 @@ pub mod chat_store;
 pub mod ffi;
 pub mod lucide_data;
 pub mod mcp_runtime;
+pub mod narration_generate;
+pub mod narration_media;
+pub mod narration_clips;
+#[cfg(feature = "compositor-bridge")]
+pub mod native_export;
 pub mod presets_store;
 pub mod recordings_store;
 pub mod scene_assets;

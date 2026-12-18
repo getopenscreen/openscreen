@@ -1,538 +1,910 @@
-//! `TranscriptPane` backed directly by `openscreen_app::transcript_ops`:
-//! - Main / Voiceover lane selector (`has_voiceover_lane`)
-//! - Word-by-word Pango editor with active playhead cue highlight (`active_cue_word_id`)
-//! - Inline edit (`set_word_text`) & revert (`revert_word_text`)
-//! - Click-to-seek, cut/restore toggle (`toggle_trim_for_word`)
-//! - One-click `Cut Fillers` (`cut_fillers`) & `Cut Silences` (`cut_silences`)
-//! - Whisper STT transcription (`ensure_whisper_server_running` + `TcpWhisperTransport`).
-
-use std::cell::RefCell;
+//! GTK presentation of the core narration sheet. TextBuffer offsets and Sheet
+//! offsets both count Unicode scalar values. Gutter labels, silence dots and
+//! restore buttons are painted separately and never enter the editable text.
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::mpsc;
 use std::time::Duration;
 
-use gtk4::prelude::*;
-use openscreen_app::lucide_data::VectorIcon;
-use openscreen_app::transcript_ops::{
-    active_cue_word_id, build_transcript_words, cut_fillers, cut_silences,
-    ensure_whisper_server_running, has_voiceover_lane, revert_word_text, set_word_text,
-    toggle_trim_for_word, TranscriptWordItem as AppWordItem,
+use gtk4::{gdk, glib, prelude::*};
+use openscreen_app::narration_clips::pending_hold;
+use openscreen_core::{
+    commands::CommandHistory,
+    document::AxcutDocument,
+    narration::{source, Action, Editor, Mode, Session, Sheet, EPS},
 };
-use openscreen_core::commands::CommandHistory;
-use openscreen_core::document::{AxcutDocument, AxcutTranscript};
 
-use crate::i18n::{configure_widget_pango_locale, LocaleCatalog};
-use crate::icons::lucide_image;
-use crate::stt_client::{default_whisper_transport, transcribe_wav_to_axcut};
+use crate::{
+    audio::LiveAudioWorker, i18n::LocaleCatalog, secrets_linux::LinuxSecretServiceStore,
+    ui_state::set_legacy_editor_field,
+};
+
+mod media;
+mod recording;
+pub(super) mod setup;
+
+const GUTTER: i32 = 110;
 
 pub struct TranscriptPaneWidget {
     pub root: gtk4::Box,
-    pub content_stack: gtk4::Stack,
-    pub lane_dropdown: gtk4::DropDown,
-    pub preview_label: gtk4::Label,
-    pub stt_status_label: gtk4::Label,
-    pub transcribe_btn: gtk4::Button,
-    pub cut_fillers_btn: gtk4::Button,
-    pub cut_silences_btn: gtk4::Button,
-    pub words_flow: gtk4::FlowBox,
-    pub edit_entry: gtk4::Entry,
-    pub selected_word: Rc<RefCell<Option<AppWordItem>>>,
-    pub active_lane: Rc<RefCell<String>>,
-    pub playhead_sec: Rc<RefCell<f64>>,
+    ui: Rc<Pane>,
+}
+
+struct Pane {
+    doc: Rc<RefCell<AxcutDocument>>,
+    history: Rc<RefCell<CommandHistory>>,
+    catalog: Rc<RefCell<LocaleCatalog>>,
+    settings: PathBuf,
+    vault: Rc<LinuxSecretServiceStore>,
+    audio: Rc<LiveAudioWorker>,
+    open_preferences: Rc<dyn Fn()>,
+    seek: Rc<dyn Fn(f64)>,
+    changed: Rc<dyn Fn()>,
+    sheet: RefCell<Rc<Sheet>>,
+    cursor: RefCell<Editor>,
+    view: gtk4::TextView,
+    gutter: gtk4::DrawingArea,
+    markers: RefCell<Vec<Marker>>,
+    menu: gtk4::Box,
+    insert: gtk4::ToggleButton,
+    overtype: gtk4::ToggleButton,
+    voice: gtk4::Button,
+    camera: gtk4::Button,
+    erase: gtk4::Button,
+    extend: gtk4::Button,
+    captions: gtk4::ToggleButton,
+    status: gtk4::Label,
+    spinner: gtk4::Spinner,
+    generate: gtk4::Button,
+    mic: gtk4::Button,
+    transcribe: gtk4::Button,
+    edit_controls: gtk4::Box,
+    programmatic: Cell<bool>,
+    placement_queued: Cell<bool>,
+    own_change: Cell<bool>,
+    rendered: Cell<u64>,
+    recording: RefCell<Option<recording::Take>>,
+    cancel: RefCell<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>>,
+}
+
+#[derive(Clone)]
+struct Marker {
+    x: f64,
+    y: f64,
+    action: Action,
+    label: &'static str,
+}
+
+fn button(label: &str, tip: &str) -> gtk4::Button {
+    let b = gtk4::Button::with_label(label);
+    b.add_css_class("flat");
+    b.add_css_class("compact");
+    b.set_tooltip_text(Some(tip));
+    b.set_focus_on_click(false);
+    b
+}
+
+fn new_toggle(label: &str) -> gtk4::ToggleButton {
+    let b = gtk4::ToggleButton::with_label(label);
+    b.set_focus_on_click(false);
+    b.add_css_class("openscreen-seg-btn");
+    b
 }
 
 impl TranscriptPaneWidget {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         doc: Rc<RefCell<AxcutDocument>>,
-        _history: Rc<RefCell<CommandHistory>>,
+        history: Rc<RefCell<CommandHistory>>,
         catalog: Rc<RefCell<LocaleCatalog>>,
         config_dir: PathBuf,
         on_seek: Rc<dyn Fn(f64)>,
         on_doc_changed: Rc<dyn Fn()>,
+        vault: Rc<LinuxSecretServiceStore>,
+        audio: Rc<LiveAudioWorker>,
+        open_preferences: Rc<dyn Fn()>,
     ) -> Self {
-        let root = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+        let fr = catalog.borrow().locale.starts_with("fr");
+        let root = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
         root.set_vexpand(true);
-
-        // Header matching 15_inspector_transcript.png: [FileText] Transcript | [Captions] Captions | [?] [>]
-        let top_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-        top_row.append(&lucide_image(
-            VectorIcon::FileText,
-            15,
-            "#8b95a3",
-            "text-x-generic-symbolic",
-        ));
-        let title = gtk4::Label::new(Some("Transcript"));
-        title.add_css_class("heading");
+        let header = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+        let title = gtk4::Label::new(Some(if fr { "Transcription" } else { "Transcript" }));
         title.set_xalign(0.0);
         title.set_hexpand(true);
-        top_row.append(&title);
-
-        let captions_pill = gtk4::Box::new(gtk4::Orientation::Horizontal, 5);
-        captions_pill.add_css_class("openscreen-seg-btn");
-        captions_pill.append(&lucide_image(
-            VectorIcon::Captions,
-            14,
-            "#cbd5e1",
-            "media-view-subtitles-symbolic",
-        ));
-        captions_pill.append(&gtk4::Label::new(Some("Captions")));
-        top_row.append(&captions_pill);
-        top_row.append(&lucide_image(
-            VectorIcon::HelpCircle,
-            15,
-            "#64748b",
-            "help-about-symbolic",
-        ));
-        top_row.append(&lucide_image(
-            VectorIcon::ChevronRight,
-            15,
-            "#64748b",
-            "go-next-symbolic",
-        ));
-        root.append(&top_row);
-        root.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
-
-        let content_stack = gtk4::Stack::new();
-        content_stack.set_vexpand(true);
-        content_stack.set_hexpand(true);
-
-        // Empty state matching 15_inspector_transcript.png
-        let empty_box = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
-        empty_box.set_valign(gtk4::Align::Center);
-        empty_box.set_halign(gtk4::Align::Center);
-        empty_box.set_margin_top(24);
-        empty_box.set_margin_bottom(20);
-        empty_box.set_margin_start(12);
-        empty_box.set_margin_end(12);
-        empty_box.append(&lucide_image(
-            VectorIcon::FileText,
-            24,
-            "#64748b",
-            "text-x-generic-symbolic",
-        ));
-        let empty_title = gtk4::Label::new(Some("No transcript yet"));
-        empty_title.add_css_class("heading");
-        let empty_sub = gtk4::Label::new(Some(
-            "Transcribe uses local Whisper — runs on your computer, no data leaves the device.",
-        ));
-        empty_sub.add_css_class("caption");
-        empty_sub.add_css_class("openscreen-muted");
-        empty_sub.set_wrap(true);
-        empty_sub.set_justify(gtk4::Justification::Center);
-        let transcribe_btn = gtk4::Button::with_label("Transcribe now");
-        transcribe_btn.add_css_class("openscreen-export-btn");
-        transcribe_btn.set_halign(gtk4::Align::Center);
-        transcribe_btn.set_tooltip_text(Some("Transcribe primary media via whisper-stt-server"));
-        empty_box.append(&empty_title);
-        empty_box.append(&empty_sub);
-        empty_box.append(&transcribe_btn);
-        content_stack.add_named(&empty_box, Some("empty"));
-
-        // Filled transcript editor box
-        let filled_box = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
-        let tools_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
-        let cut_fillers_btn = gtk4::Button::with_label("Cut fillers");
-        cut_fillers_btn.add_css_class("flat");
-        let cut_silences_btn = gtk4::Button::with_label("Cut silences");
-        cut_silences_btn.add_css_class("flat");
-        let lane_dropdown = gtk4::DropDown::from_strings(&["Main", "Voiceover"]);
-        lane_dropdown.set_visible(has_voiceover_lane(&doc.borrow()));
-        tools_row.append(&cut_fillers_btn);
-        tools_row.append(&cut_silences_btn);
-        tools_row.append(&lane_dropdown);
-        filled_box.append(&tools_row);
-
-        let stt_status_label = gtk4::Label::new(None);
-        stt_status_label.add_css_class("caption");
-        stt_status_label.add_css_class("openscreen-muted");
-        stt_status_label.set_xalign(0.0);
-        stt_status_label.set_wrap(true);
-        filled_box.append(&stt_status_label);
-
-        let preview_label = gtk4::Label::new(None);
-        preview_label.set_wrap(true);
-        preview_label.set_xalign(0.0);
-        preview_label.set_selectable(true);
-        configure_widget_pango_locale(&preview_label, &catalog.borrow());
-        filled_box.append(&preview_label);
-
-        let scroller = gtk4::ScrolledWindow::new();
-        scroller.set_vexpand(true);
-        let words_flow = gtk4::FlowBox::new();
-        words_flow.set_selection_mode(gtk4::SelectionMode::Single);
-        words_flow.set_max_children_per_line(8);
-        words_flow.set_row_spacing(4);
-        words_flow.set_column_spacing(4);
-        scroller.set_child(Some(&words_flow));
-        filled_box.append(&scroller);
-
-        // Word edit + revert + cut bar
-        let edit_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
-        let edit_entry = gtk4::Entry::new();
-        edit_entry.set_placeholder_text(Some("Edit selected word…"));
-        edit_entry.set_hexpand(true);
-        let apply_btn = gtk4::Button::with_label("Apply");
-        let revert_btn = gtk4::Button::with_label("Revert");
-        let cut_btn = gtk4::Button::with_label("Cut");
-        edit_row.append(&edit_entry);
-        edit_row.append(&apply_btn);
-        edit_row.append(&revert_btn);
-        edit_row.append(&cut_btn);
-        filled_box.append(&edit_row);
-
-        content_stack.add_named(&filled_box, Some("filled"));
-        root.append(&content_stack);
-
-        let selected_word: Rc<RefCell<Option<AppWordItem>>> = Rc::new(RefCell::new(None));
-        let active_lane = Rc::new(RefCell::new("main".to_string()));
-        let playhead_sec = Rc::new(RefCell::new(0.0_f64));
-
-        let pane = Self {
-            root,
-            content_stack,
-            lane_dropdown,
-            preview_label,
-            stt_status_label,
-            transcribe_btn,
-            cut_fillers_btn,
-            cut_silences_btn,
-            words_flow,
-            edit_entry: edit_entry.clone(),
-            selected_word: Rc::clone(&selected_word),
-            active_lane: Rc::clone(&active_lane),
-            playhead_sec: Rc::clone(&playhead_sec),
-        };
-
-        // Lane switcher
-        {
-            let doc_ref = Rc::clone(&doc);
-            let cat_ref = Rc::clone(&catalog);
-            let sel_ref = Rc::clone(&selected_word);
-            let lane_ref = Rc::clone(&active_lane);
-            let ph_ref = Rc::clone(&playhead_sec);
-            let entry_ref = pane.edit_entry.clone();
-            let flow_ref = pane.words_flow.clone();
-            let preview_ref = pane.preview_label.clone();
-            let seek_cb = Rc::clone(&on_seek);
-            pane.lane_dropdown.connect_selected_notify(move |dd| {
-                *lane_ref.borrow_mut() = if dd.selected() == 1 {
-                    "voiceover".to_string()
-                } else {
-                    "main".to_string()
-                };
-                rebuild_word_widgets(
-                    &flow_ref,
-                    &preview_ref,
-                    &doc_ref,
-                    &cat_ref.borrow(),
-                    &lane_ref.borrow(),
-                    *ph_ref.borrow(),
-                    &sel_ref,
-                    &entry_ref,
-                    &seek_cb,
-                );
-            });
-        }
-
-        // One-click Cut Fillers (`openscreen_app::transcript_ops::cut_fillers`)
-        {
-            let doc_ref = Rc::clone(&doc);
-            let st_ref = pane.stt_status_label.clone();
-            let changed_cb = Rc::clone(&on_doc_changed);
-            pane.cut_fillers_btn.connect_clicked(move |_| {
-                let n = cut_fillers(&mut doc_ref.borrow_mut());
-                st_ref.set_text(&format!("Cut {n} filler word(s)."));
-                if n > 0 {
-                    changed_cb();
-                }
-            });
-        }
-
-        // One-click Cut Silences (`openscreen_app::transcript_ops::cut_silences`)
-        {
-            let doc_ref = Rc::clone(&doc);
-            let st_ref = pane.stt_status_label.clone();
-            let changed_cb = Rc::clone(&on_doc_changed);
-            pane.cut_silences_btn.connect_clicked(move |_| {
-                let n = cut_silences(&mut doc_ref.borrow_mut(), 0.75);
-                st_ref.set_text(&format!("Cut {n} silence span(s) (>= 0.75s)."));
-                if n > 0 {
-                    changed_cb();
-                }
-            });
-        }
-
-        // Whisper STT transcription via `ensure_whisper_server_running` + `TcpWhisperTransport`
-        {
-            let doc_ref = Rc::clone(&doc);
-            let cat_ref = Rc::clone(&catalog);
-            let sel_ref = Rc::clone(&selected_word);
-            let lane_ref = Rc::clone(&active_lane);
-            let ph_ref = Rc::clone(&playhead_sec);
-            let entry_ref = pane.edit_entry.clone();
-            let flow_ref = pane.words_flow.clone();
-            let preview_ref = pane.preview_label.clone();
-            let st_ref = pane.stt_status_label.clone();
-            let btn_ref = pane.transcribe_btn.clone();
-            let seek_cb = Rc::clone(&on_seek);
-            let changed_cb = Rc::clone(&on_doc_changed);
-            let models_dir = config_dir.join("models");
-
-            pane.transcribe_btn.connect_clicked(move |_| {
-                let (asset_id, media_path, duration_sec, vocab) = {
-                    let d = doc_ref.borrow();
-                    let Some(asset) = d.assets.first() else {
-                        st_ref.set_text("No media asset in project to transcribe.");
-                        return;
-                    };
-                    (
-                        asset.id.clone(),
-                        asset.original_path.clone(),
-                        asset.duration_sec,
-                        d.project.vocabulary.clone(),
-                    )
-                };
-                let wav_bytes = std::fs::read(&media_path).unwrap_or_default();
-                let lang = cat_ref.borrow().locale.clone();
-                btn_ref.set_sensitive(false);
-                st_ref.set_text("Starting whisper-stt-server…");
-
-                let m_dir = models_dir.clone();
-                let (tx, rx) = mpsc::channel::<anyhow::Result<AxcutTranscript>>();
-                std::thread::spawn(move || {
-                    let mut managed_whisper = None;
-                    let _ = ensure_whisper_server_running(&m_dir, &mut managed_whisper);
-                    let transport = default_whisper_transport();
-                    let res = transcribe_wav_to_axcut(
-                        &transport,
-                        &asset_id,
-                        &wav_bytes,
-                        &media_path,
-                        Some(&lang),
-                        vocab.as_deref(),
-                        duration_sec,
-                    );
-                    let _ = tx.send(res);
-                });
-
-                let doc_poll = Rc::clone(&doc_ref);
-                let cat_poll = Rc::clone(&cat_ref);
-                let sel_poll = Rc::clone(&sel_ref);
-                let lane_poll = Rc::clone(&lane_ref);
-                let ph_poll = Rc::clone(&ph_ref);
-                let entry_poll = entry_ref.clone();
-                let flow_poll = flow_ref.clone();
-                let preview_poll = preview_ref.clone();
-                let st_poll = st_ref.clone();
-                let btn_poll = btn_ref.clone();
-                let seek_poll = Rc::clone(&seek_cb);
-                let changed_poll = Rc::clone(&changed_cb);
-
-                gtk4::glib::timeout_add_local(Duration::from_millis(50), move || {
-                    match rx.try_recv() {
-                        Ok(Ok(transcript)) => {
-                            let count = transcript.words.len();
-                            doc_poll.borrow_mut().transcript = Some(transcript);
-                            rebuild_word_widgets(
-                                &flow_poll,
-                                &preview_poll,
-                                &doc_poll,
-                                &cat_poll.borrow(),
-                                &lane_poll.borrow(),
-                                *ph_poll.borrow(),
-                                &sel_poll,
-                                &entry_poll,
-                                &seek_poll,
-                            );
-                            st_poll.set_text(&format!("Transcribed {count} words via Whisper + VAD."));
-                            changed_poll();
-                            btn_poll.set_sensitive(true);
-                            gtk4::glib::ControlFlow::Break
-                        }
-                        Ok(Err(err)) => {
-                            st_poll.set_text(&format!("Whisper STT unavailable: {err}"));
-                            btn_poll.set_sensitive(true);
-                            gtk4::glib::ControlFlow::Break
-                        }
-                        Err(mpsc::TryRecvError::Empty) => gtk4::glib::ControlFlow::Continue,
-                        Err(mpsc::TryRecvError::Disconnected) => {
-                            btn_poll.set_sensitive(true);
-                            gtk4::glib::ControlFlow::Break
-                        }
-                    }
-                });
-            });
-        }
-
-        // Apply inline word edit (`openscreen_app::transcript_ops::set_word_text`)
-        {
-            let doc_ref = Rc::clone(&doc);
-            let sel_ref = Rc::clone(&selected_word);
-            let entry_ref = edit_entry.clone();
-            let changed_cb = Rc::clone(&on_doc_changed);
-            apply_btn.connect_clicked(move |_| {
-                let Some(word) = sel_ref.borrow().clone() else {
-                    return;
-                };
-                let text = entry_ref.text().to_string();
-                if set_word_text(&mut doc_ref.borrow_mut(), &word.asset_id, &word.word_id, &text) {
-                    changed_cb();
-                }
-            });
-        }
-
-        // Revert edited word (`openscreen_app::transcript_ops::revert_word_text`)
-        {
-            let doc_ref = Rc::clone(&doc);
-            let sel_ref = Rc::clone(&selected_word);
-            let changed_cb = Rc::clone(&on_doc_changed);
-            revert_btn.connect_clicked(move |_| {
-                let Some(word) = sel_ref.borrow().clone() else {
-                    return;
-                };
-                if revert_word_text(&mut doc_ref.borrow_mut(), &word.asset_id, &word.word_id) {
-                    changed_cb();
-                }
-            });
-        }
-
-        // Cut / Restore word (`openscreen_app::transcript_ops::toggle_trim_for_word`)
-        {
-            let doc_ref = Rc::clone(&doc);
-            let sel_ref = Rc::clone(&selected_word);
-            let changed_cb = Rc::clone(&on_doc_changed);
-            cut_btn.connect_clicked(move |_| {
-                let Some(word) = sel_ref.borrow().clone() else {
-                    return;
-                };
-                if toggle_trim_for_word(&mut doc_ref.borrow_mut(), &word) {
-                    changed_cb();
-                }
-            });
-        }
-
-        pane.refresh(&doc, &catalog.borrow(), &on_seek);
-        pane
-    }
-
-    pub fn set_playhead_sec(&self, sec: f64) {
-        *self.playhead_sec.borrow_mut() = sec;
-    }
-
-    pub fn refresh(
-        &self,
-        doc: &Rc<RefCell<AxcutDocument>>,
-        catalog: &LocaleCatalog,
-        on_seek: &Rc<dyn Fn(f64)>,
-    ) {
-        self.lane_dropdown
-            .set_visible(has_voiceover_lane(&doc.borrow()));
-        let words = build_transcript_words(&doc.borrow(), &self.active_lane.borrow());
-        self.content_stack
-            .set_visible_child_name(if words.is_empty() { "empty" } else { "filled" });
-        rebuild_word_widgets(
-            &self.words_flow,
-            &self.preview_label,
-            doc,
-            catalog,
-            &self.active_lane.borrow(),
-            *self.playhead_sec.borrow(),
-            &self.selected_word,
-            &self.edit_entry,
-            on_seek,
+        title.add_css_class("heading");
+        header.append(&title);
+        let captions = new_toggle(if fr { "Sous-titres" } else { "Captions" });
+        header.append(&captions);
+        let transcribe = button(
+            if fr { "Transcrire" } else { "Transcribe" },
+            if fr {
+                "Transcrire le clip au curseur"
+            } else {
+                "Transcribe clip at caret"
+            },
         );
+        header.append(&transcribe);
+        let preferences = gtk4::Button::from_icon_name("emblem-system-symbolic");
+        preferences.add_css_class("flat");
+        preferences.set_tooltip_text(Some(if fr {
+            "Voix et synchronisation labiale"
+        } else {
+            "Voice & Lip-Sync"
+        }));
+        let on_settings = Rc::clone(&open_preferences);
+        preferences.connect_clicked(move |_| on_settings());
+        header.append(&preferences);
+        root.append(&header);
+        let overlay = gtk4::Overlay::new();
+        overlay.set_vexpand(true);
+        let view = gtk4::TextView::builder()
+            .wrap_mode(gtk4::WrapMode::WordChar)
+            .left_margin(GUTTER)
+            .top_margin(10)
+            .bottom_margin(20)
+            .right_margin(8)
+            .pixels_above_lines(6)
+            .pixels_below_lines(6)
+            .pixels_inside_wrap(9)
+            .editable(false)
+            .cursor_visible(true)
+            .accepts_tab(false)
+            .build();
+        view.set_tooltip_text(Some(if fr {
+            "Retour arrière efface la voix · Ctrl+Retour arrière coupe la vidéo"
+        } else {
+            "Backspace erases speech · Ctrl+Backspace cuts video"
+        }));
+        let buf = view.buffer();
+        buf.set_enable_undo(false);
+        for (name, color) in [
+            ("speech", "#c0a3ff"),
+            ("edit", "#67dbbd"),
+            ("camera", "#74bbff"),
+        ] {
+            let tag = gtk4::TextTag::builder().name(name).build();
+            if name == "camera" {
+                tag.set_underline(gtk4::pango::Underline::Single);
+                tag.set_underline_rgba(gtk4::gdk::RGBA::parse(color).ok().as_ref());
+            } else {
+                tag.set_foreground(Some(color));
+            }
+            buf.tag_table().add(&tag);
+        }
+        let scroll = gtk4::ScrolledWindow::builder()
+            .vexpand(true)
+            .hexpand(true)
+            .hscrollbar_policy(gtk4::PolicyType::Never)
+            .child(&view)
+            .build();
+        overlay.set_child(Some(&scroll));
+        let gutter = gtk4::DrawingArea::new();
+        gutter.set_can_target(false);
+        overlay.add_overlay(&gutter);
+        let menu = gtk4::Box::new(gtk4::Orientation::Horizontal, 1);
+        menu.add_css_class("toolbar");
+        menu.add_css_class("background");
+        menu.set_valign(gtk4::Align::Start);
+        menu.set_halign(gtk4::Align::Start);
+        menu.set_visible(false);
+        let insert = new_toggle(if fr { "Insertion" } else { "Insert" });
+        let overtype = new_toggle(if fr { "Refrappe" } else { "Overtype" });
+        overtype.set_group(Some(&insert));
+        let voice = button(
+            if fr { "Voix" } else { "Voice" },
+            if fr {
+                "Refaire la voix"
+            } else {
+                "Regenerate voice"
+            },
+        );
+        let camera = button(
+            "◉",
+            if fr {
+                "Refaire la caméra"
+            } else {
+                "Regenerate camera"
+            },
+        );
+        let erase = button(
+            "⌫",
+            if fr {
+                "Effacer la voix · Retour arrière"
+            } else {
+                "Erase speech · Backspace"
+            },
+        );
+        let cut = button(
+            "✂",
+            if fr {
+                "Couper la vidéo · Ctrl+Retour arrière"
+            } else {
+                "Cut video · Ctrl+Backspace"
+            },
+        );
+        menu.append(&insert);
+        menu.append(&overtype);
+        menu.append(&voice);
+        menu.append(&camera);
+        menu.append(&erase);
+        menu.append(&cut);
+        overlay.add_overlay(&menu);
+        root.append(&overlay);
+        let status = gtk4::Label::new(None);
+        status.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        status.set_xalign(0.);
+        status.add_css_class("caption");
+        status.set_visible(false);
+        let progress = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        let spinner = gtk4::Spinner::new();
+        spinner.set_visible(false);
+        progress.append(&spinner);
+        progress.append(&status);
+        root.append(&progress);
+        let footer = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+        let edit_controls = gtk4::Box::new(gtk4::Orientation::Horizontal, 2);
+        edit_controls.set_hexpand(true);
+        let fill_voice = button(
+            if fr { "+ Voix" } else { "+ Voice" },
+            if fr {
+                "Compléter la voix manquante"
+            } else {
+                "Fill missing voice"
+            },
+        );
+        let fill_cam = button(
+            if fr { "+ Caméra" } else { "+ Camera" },
+            if fr {
+                "Compléter la caméra manquante"
+            } else {
+                "Fill missing camera"
+            },
+        );
+        let extend = button(
+            if fr { "Prolonger" } else { "Extend" },
+            if fr {
+                "Prolonger la vidéo sur une image fixe"
+            } else {
+                "Extend the video with a still frame"
+            },
+        );
+        edit_controls.append(&fill_voice);
+        edit_controls.append(&fill_cam);
+        edit_controls.append(&extend);
+        let mic = button(
+            "",
+            if fr {
+                "Enregistrer la voix · Ctrl+M"
+            } else {
+                "Record voice · Ctrl+M"
+            },
+        );
+        mic.set_icon_name("audio-input-microphone-symbolic");
+        let generate = button(
+            if fr { "Générer" } else { "Generate" },
+            if fr {
+                "Vérifier les médias à générer"
+            } else {
+                "Review media to generate"
+            },
+        );
+        generate.remove_css_class("flat");
+        generate.add_css_class("openscreen-export-btn");
+        footer.append(&edit_controls);
+        footer.append(&mic);
+        footer.append(&generate);
+        root.append(&footer);
+        let pane = Rc::new(Pane {
+            doc,
+            history,
+            catalog,
+            settings: config_dir,
+            vault,
+            audio,
+            open_preferences,
+            seek: on_seek,
+            changed: on_doc_changed,
+            sheet: RefCell::new(Rc::new(Sheet::default())),
+            cursor: RefCell::default(),
+            view,
+            menu,
+            gutter,
+            markers: RefCell::default(),
+            insert,
+            overtype,
+            voice,
+            camera,
+            erase,
+            extend,
+            captions,
+            status,
+            spinner,
+            generate,
+            mic,
+            transcribe,
+            edit_controls,
+            programmatic: Cell::new(false),
+            placement_queued: Cell::new(false),
+            own_change: Cell::new(false),
+            rendered: Cell::new(0),
+            recording: RefCell::default(),
+            cancel: RefCell::default(),
+        });
+        for (b, action) in [
+            (&pane.voice, Action::Retake),
+            (&pane.camera, Action::RetakeCamera),
+            (&fill_voice, Action::CompleteVoice),
+            (&fill_cam, Action::CompleteCamera),
+            (&pane.extend, Action::Extend),
+            (&pane.erase, Action::Erase),
+            (&cut, Action::Cut),
+        ] {
+            let weak = Rc::downgrade(&pane);
+            b.connect_clicked(move |_| {
+                if let Some(p) = weak.upgrade() {
+                    p.action(action.clone());
+                }
+            });
+        }
+        for (b, m) in [
+            (&pane.insert, Mode::Insert),
+            (&pane.overtype, Mode::Overtype),
+        ] {
+            let weak = Rc::downgrade(&pane);
+            b.connect_clicked(move |_| {
+                if let Some(p) = weak.upgrade() {
+                    p.cursor.borrow_mut().switch(m);
+                    p.show_menu();
+                    p.view.grab_focus();
+                }
+            });
+        }
+        let weak = Rc::downgrade(&pane);
+        pane.captions.connect_toggled(move |b| {
+            if let Some(p) = weak.upgrade() {
+                if p.programmatic.get() {
+                    return;
+                }
+                let mut d = p.doc.borrow_mut();
+                p.history.borrow_mut().push_snapshot("Captions", d.clone());
+                set_legacy_editor_field(
+                    &mut d,
+                    "captionsEnabled",
+                    serde_json::json!(b.is_active()),
+                );
+                drop(d);
+                (p.changed)();
+            }
+        });
+        let weak = Rc::downgrade(&pane);
+        pane.generate.connect_clicked(move |_| {
+            if let Some(p) = weak.upgrade() {
+                media::generate(&p)
+            }
+        });
+        let weak = Rc::downgrade(&pane);
+        pane.transcribe.connect_clicked(move |_| {
+            if let Some(p) = weak.upgrade() {
+                recording::transcribe(&p)
+            }
+        });
+        let weak = Rc::downgrade(&pane);
+        pane.mic.connect_clicked(move |_| {
+            if let Some(p) = weak.upgrade() {
+                recording::toggle(&p)
+            }
+        });
+        pane.connect_input();
+        let weak = Rc::downgrade(&pane);
+        pane.gutter.set_draw_func(move |_, ctx, width, _| {
+            if let Some(p) = weak.upgrade() {
+                p.draw(ctx, width)
+            }
+        });
+        let weak = Rc::downgrade(&pane);
+        scroll.vadjustment().connect_value_changed(move |_| {
+            if let Some(p) = weak.upgrade() {
+                p.gutter.queue_draw();
+                p.menu.set_visible(false);
+            }
+        });
+        let weak = Rc::downgrade(&pane);
+        pane.view.connect_map(move |_| {
+            if let Some(p) = weak.upgrade() {
+                p.refresh(false);
+            }
+        });
+        pane.refresh(false);
+        Self { root, ui: pane }
+    }
+    pub fn refresh(&self) {
+        if !self.ui.own_change.get() {
+            self.ui.refresh(false);
+        }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn rebuild_word_widgets(
-    flow: &gtk4::FlowBox,
-    preview_label: &gtk4::Label,
-    doc: &Rc<RefCell<AxcutDocument>>,
-    catalog: &LocaleCatalog,
-    lane: &str,
-    playhead_sec: f64,
-    selected_word: &Rc<RefCell<Option<AppWordItem>>>,
-    edit_entry: &gtk4::Entry,
-    on_seek: &Rc<dyn Fn(f64)>,
-) {
-    while let Some(child) = flow.first_child() {
-        flow.remove(&child);
+impl Pane {
+    fn fr(&self) -> bool {
+        self.catalog.borrow().locale.starts_with("fr")
     }
-    let mut words = build_transcript_words(&doc.borrow(), lane);
-    if words.is_empty() && lane == "main" {
-        let d = doc.borrow();
-        if let Some(tr) = &d.transcript {
-            for w in &tr.words {
-                let mid = (w.start_sec + w.end_sec) * 0.5;
-                let trimmed = d
-                    .timeline
-                    .trim_ranges
-                    .iter()
-                    .any(|r| mid >= r.start_sec && mid <= r.end_sec);
-                words.push(AppWordItem {
-                    word_id: w.id.clone(),
-                    segment_id: w.segment_id.clone(),
-                    asset_id: tr.asset_id.clone(),
-                    clip_id: None,
-                    text: w.text.clone(),
-                    start_sec: w.start_sec,
-                    end_sec: w.end_sec,
-                    timeline_start_sec: w.start_sec,
-                    timeline_end_sec: w.end_sec,
-                    trimmed,
-                    edited: w.original_text.as_deref().is_some_and(|o| o != w.text),
-                    is_filler: false,
-                    is_synth: false,
+    fn message(&self, text: &str) {
+        self.status.set_text(text);
+        self.status.set_tooltip_text(Some(text));
+        self.status.set_visible(!text.is_empty());
+    }
+    fn snapshot(&self) -> Rc<Sheet> {
+        self.sheet.borrow().clone()
+    }
+    fn refresh(self: &Rc<Self>, local: bool) {
+        self.programmatic.set(true);
+        let d = self.doc.borrow();
+        self.captions.set_active(
+            d.legacy_editor
+                .as_ref()
+                .and_then(|v| v.get("captionsEnabled"))
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or_default(),
+        );
+        let s = Rc::new(Sheet::new(&d));
+        drop(d);
+        let b = self.view.buffer();
+        let mut n = self.cursor.borrow_mut();
+        if !local {
+            n.after_history();
+        }
+        n.caret = n.caret.min(s.text.len());
+        n.anchor = n.anchor.min(s.text.len());
+        let to_iter = |i| b.iter_at_offset(i as i32);
+        b.set_text(&s.text.iter().collect::<String>());
+        for p in &s.pieces {
+            let tag = if p.generated || p.synth {
+                Some("speech")
+            } else if p.edited {
+                Some("edit")
+            } else {
+                None
+            };
+            if let Some(t) = tag {
+                b.apply_tag_by_name(t, &to_iter(p.range.start), &to_iter(p.range.end));
+            }
+            if p.camera {
+                b.apply_tag_by_name("camera", &to_iter(p.range.start), &to_iter(p.range.end));
+            }
+        }
+        b.select_range(&to_iter(n.caret), &to_iter(n.anchor));
+        self.extend
+            .set_visible(openscreen_core::narration::shortage(&self.doc.borrow(), &n) > EPS);
+        drop(n);
+        self.sheet.replace(s);
+        self.gutter.queue_draw();
+        self.menu.set_visible(false);
+        self.programmatic.set(false);
+        if local {
+            self.view.scroll_mark_onscreen(&b.get_insert());
+        }
+    }
+    fn position(&self, offset: usize) -> (i32, i32, i32) {
+        let rect = self
+            .view
+            .iter_location(&self.view.buffer().iter_at_offset(offset as i32));
+        let (x, y) =
+            self.view
+                .buffer_to_window_coords(gtk4::TextWindowType::Widget, rect.x(), rect.y());
+        (x, y, rect.height())
+    }
+    fn draw(&self, cr: &gtk4::cairo::Context, width: i32) {
+        let s = self.snapshot();
+        let doc = self.doc.borrow();
+        let mut markers = self.markers.borrow_mut();
+        markers.clear();
+        cr.set_font_size(10.);
+        let mut last_y = i32::MIN;
+        let mut clip = None;
+        let mut add_marker =
+            |i: usize, x: f64, action: Action, label: &'static str, colour: (f64, f64, f64)| {
+                let (_, y, h) = self.position(i);
+                let cy = (y + h / 2) as f64;
+                if markers.iter().any(|m| m.y == cy && m.x == x) {
+                    return;
+                }
+                cr.set_source_rgb(colour.0, colour.1, colour.2);
+                cr.arc(x, cy, 6., 0., std::f64::consts::TAU);
+                let _ = cr.fill();
+                cr.set_source_rgb(0.08, 0.09, 0.12);
+                cr.move_to(x - 4., cy + 3.);
+                let _ = cr.show_text("↶");
+                markers.push(Marker {
+                    x,
+                    y: cy,
+                    action,
+                    label,
                 });
+            };
+        let mut row = 0;
+        for (idx, p) in s.pieces.iter().enumerate() {
+            let (_, y, h) = self.position(p.range.start);
+            if y != last_y {
+                row = idx;
+                last_y = y;
+                cr.set_source_rgb(0.59, 0.63, 0.70);
+                cr.move_to(52., (y + h - 2) as f64);
+                if clip != Some(p.clip) {
+                    let _ = cr.show_text(&(p.clip + 1).to_string());
+                    clip = Some(p.clip);
+                }
+                cr.move_to(69., (y + h - 2) as f64);
+                let elapsed = p.time.start
+                    - s.cuts
+                        .iter()
+                        .map(|r| (p.time.start.min(r.end) - r.start).max(0.))
+                        .sum::<f64>();
+                let _ = cr.show_text(&format!("{elapsed:.1}s"));
+            }
+            if p.gap() {
+                cr.set_source_rgb(0.40, 0.45, 0.52);
+                for x in (GUTTER + 4..width - 10).step_by(10) {
+                    cr.arc(x as f64, (y + h / 2) as f64, 0.8, 0., std::f64::consts::TAU);
+                    let _ = cr.fill();
+                }
+            }
+            if p.edited || p.erased.is_some() || p.generated {
+                let c = &doc.timeline.clips[p.clip];
+                let end = s.pieces[idx + 1..]
+                    .iter()
+                    .take_while(|q| q.clip == p.clip && self.position(q.range.start).1 == y)
+                    .last()
+                    .unwrap_or(p);
+                let span = source(c, s.pieces[row].time.start)..source(c, end.time.end);
+                add_marker(
+                    p.range.start,
+                    10.,
+                    Action::RestoreRow {
+                        clip_id: c.id.clone(),
+                        span: span.clone(),
+                    },
+                    if self.fr() {
+                        "Rétablir la voix"
+                    } else {
+                        "Restore voice"
+                    },
+                    (0.78, 0.62, 1.),
+                );
+            }
+        }
+        for c in &doc.timeline.clips {
+            for span in openscreen_core::narration_dsl::camera_spans(&doc, c) {
+                let t = openscreen_core::narration::raw(c, span.start);
+                add_marker(
+                    s.at_time(t),
+                    26.,
+                    Action::RestoreCamera {
+                        clip_id: c.id.clone(),
+                        span,
+                    },
+                    if self.fr() {
+                        "Rétablir la caméra"
+                    } else {
+                        "Restore camera"
+                    },
+                    (0.3, 0.76, 1.),
+                );
+            }
+        }
+        for cut in &s.cuts {
+            add_marker(
+                s.at_time(cut.end),
+                41.,
+                Action::RestoreCut { start: cut.start },
+                if self.fr() {
+                    "Rétablir la coupure"
+                } else {
+                    "Restore cut"
+                },
+                (1., 0.42, 0.42),
+            );
+        }
+    }
+
+    fn locked(&self) -> bool {
+        let n = self.cursor.borrow();
+        n.recording || n.transcribing || n.generating()
+    }
+    fn update_controls(&self) {
+        let n = self.cursor.borrow();
+        self.edit_controls.set_sensitive(!self.locked());
+        self.spinner.set_visible(n.generating() || n.transcribing);
+        self.spinner.set_spinning(n.generating() || n.transcribing);
+        self.transcribe.set_sensitive(!self.locked());
+        self.captions.set_sensitive(!n.generating());
+        self.mic.set_sensitive(!n.generating() && !n.transcribing);
+        self.generate.set_sensitive(!n.recording && !n.transcribing);
+        self.view.set_sensitive(!n.generating());
+        self.menu.set_visible(false);
+    }
+    fn show_menu(&self) {
+        let n = self.cursor.borrow();
+        if self.locked() || n.menu_dismissed || !n.focused || !self.view.is_mapped() {
+            self.menu.set_visible(false);
+            return;
+        }
+        let s = self.snapshot();
+        if s.pieces.is_empty() {
+            return;
+        }
+        let range = n.selection();
+        let speech = s.selected_words(range.clone()).next().is_some();
+        let redo = s.voice_choice(range.clone()).unwrap_or_default();
+        self.voice.set_label(match (redo, self.fr()) {
+            (true, true) => "✓ Voix",
+            (false, true) => "Voix",
+            (true, false) => "✓ Voice",
+            (false, false) => "Voice",
+        });
+        self.voice.set_visible(speech);
+        self.camera.set_visible(speech);
+        self.camera.set_label(
+            if s.selected_words(s.camera_target(range)).all(|p| p.camera) {
+                "✓ ◉"
+            } else {
+                "◉"
+            },
+        );
+        self.erase.set_visible(speech);
+        self.insert.set_active(n.mode == Mode::Insert);
+        self.overtype.set_active(n.mode == Mode::Overtype);
+        let (_, y, h) = self.position(n.caret);
+        self.menu.set_margin_start(3);
+        self.menu
+            .set_margin_top(if y + h + 52 < self.view.height() {
+                (y + h + 5).max(0)
+            } else {
+                (y - 49).max(0)
+            });
+        self.menu.set_visible(y + h >= 0 && y < self.view.height());
+    }
+    fn place_from_buffer(&self) {
+        if self.locked() || self.programmatic.get() {
+            return;
+        }
+        let b = self.view.buffer();
+        let caret = b.iter_at_mark(&b.get_insert()).offset() as usize;
+        let anchor = b.iter_at_mark(&b.selection_bound()).offset() as usize;
+        let s = self.snapshot();
+        let mut n = self.cursor.borrow_mut();
+        n.anchor = anchor;
+        let at = n.place(&s, caret, true);
+        drop(n);
+        self.audio.set_playing(false, at);
+        (self.seek)(at);
+        self.show_menu();
+    }
+    fn queue_place(self: &Rc<Self>) {
+        if self.programmatic.get() || self.placement_queued.replace(true) {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        glib::idle_add_local_once(move || {
+            if let Some(p) = weak.upgrade() {
+                if p.placement_queued.replace(false) {
+                    p.place_from_buffer();
+                }
+            }
+        });
+    }
+    fn commit(self: &Rc<Self>) {
+        self.own_change.set(true);
+        self.refresh(true);
+        (self.changed)();
+        self.own_change.set(false);
+        self.schedule_holds();
+    }
+    fn schedule_holds(self: &Rc<Self>) {
+        let rev = self.rendered.get().wrapping_add(1);
+        self.rendered.set(rev);
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local_once(Duration::from_millis(350), move || {
+            let Some(p) = weak.upgrade().filter(|p| p.rendered.get() == rev) else {
+                return;
+            };
+            let jobs: Vec<_> = {
+                let d = p.doc.borrow();
+                d.timeline
+                    .clips
+                    .iter()
+                    .filter_map(|c| pending_hold(&d, &c.id))
+                    .collect()
+            };
+            if jobs.is_empty() {
+                return;
+            }
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(jobs.into_iter().try_for_each(|j| j.render()));
+            });
+            glib::timeout_add_local(Duration::from_millis(80), move || {
+                if let Some(p) = weak.upgrade().filter(|p| p.rendered.get() == rev) {
+                    match rx.try_recv() {
+                        Ok(Ok(())) => {
+                            p.own_change.set(true);
+                            (p.changed)();
+                            p.own_change.set(false);
+                        }
+                        Ok(Err(err)) => p.message(&err.to_string()),
+                        Err(std::sync::mpsc::TryRecvError::Empty) => {
+                            return glib::ControlFlow::Continue
+                        }
+                        Err(_) => p.message("Still frame rendering interrupted"),
+                    }
+                }
+                glib::ControlFlow::Break
+            });
+        });
+    }
+    fn edit(self: &Rc<Self>, run: impl FnOnce(&mut Session, &Sheet) -> anyhow::Result<()>) {
+        if self.locked() {
+            return;
+        }
+        if self.placement_queued.replace(false) {
+            self.place_from_buffer();
+        }
+        let sheet = self.snapshot();
+        let (res, changed, at, status) = {
+            let mut d = self.doc.borrow_mut();
+            let mut n = self.cursor.borrow_mut();
+            let mut h = self.history.borrow_mut();
+            let locale = self.catalog.borrow();
+            let mut tx = Session::new(&mut d, &mut n, &locale.locale);
+            tx.timeline_sec = sheet.at(tx.narration.caret);
+            tx.history = Some(&mut h);
+            let result = run(&mut tx, &sheet);
+            (
+                result,
+                tx.changed,
+                tx.timeline_sec,
+                tx.narration.media_status.clone(),
+            )
+        };
+        match res {
+            Err(e) => self.message(&e.to_string()),
+            Ok(()) => {
+                if changed {
+                    self.commit();
+                    (self.seek)(at);
+                }
+                self.message(&status);
             }
         }
     }
-    let active_id = active_cue_word_id(&words, playhead_sec).map(str::to_string);
-
-    let mut markup = String::new();
-    for (idx, w) in words.iter().enumerate() {
-        if idx > 0 {
-            markup.push(' ');
-        }
-        let esc = gtk4::glib::markup_escape_text(&w.text);
-        if w.trimmed {
-            markup.push_str("<span strikethrough=\"true\" alpha=\"45%\">");
-            markup.push_str(&esc);
-            markup.push_str("</span>");
-        } else if active_id.as_deref() == Some(w.word_id.as_str()) {
-            markup.push_str("<span weight=\"bold\" foreground=\"#10b981\">");
-            markup.push_str(&esc);
-            markup.push_str("</span>");
-        } else if w.edited {
-            markup.push_str("<span underline=\"single\" foreground=\"#34d399\">");
-            markup.push_str(&esc);
-            markup.push_str("</span>");
-        } else {
-            markup.push_str(&esc);
-        }
-    }
-    preview_label.set_markup(&markup);
-    configure_widget_pango_locale(preview_label, catalog);
-
-    for w in words {
-        let btn = gtk4::Button::with_label(&w.text);
-        if w.trimmed {
-            btn.add_css_class("destructive-action");
-        } else if w.edited || active_id.as_deref() == Some(w.word_id.as_str()) {
-            btn.add_css_class("suggested-action");
-        }
-        let word_clone = w.clone();
-        let sel_ref = Rc::clone(selected_word);
-        let entry_ref = edit_entry.clone();
-        let seek_cb = Rc::clone(on_seek);
-        btn.connect_clicked(move |_| {
-            let start = word_clone.start_sec;
-            entry_ref.set_text(&word_clone.text);
-            *sel_ref.borrow_mut() = Some(word_clone.clone());
-            seek_cb(start);
+    fn action(self: &Rc<Self>, a: Action) {
+        self.edit(|tx, s| {
+            if matches!(a, Action::Erase | Action::Cut) {
+                if tx.narration.selection().is_empty() {
+                    let Some(word) = s.piece(tx.narration.caret) else {
+                        return Ok(());
+                    };
+                    tx.narration.anchor = word.range.start;
+                    tx.narration.caret = word.range.end;
+                }
+                tx.narration_erase(true, a == Action::Cut)
+            } else {
+                tx.apply(s, a)
+            }
         });
-        flow.insert(&btn, -1);
+        self.view.grab_focus();
+    }
+    fn type_text(self: &Rc<Self>, text: &str) {
+        self.edit(|tx, _| tx.narration_type(text));
+    }
+    fn marker(&self, x: f64, y: f64) -> Option<Marker> {
+        self.markers
+            .borrow()
+            .iter()
+            .find(|m| (x - m.x).abs() <= 7. && (y - m.y).abs() <= 8.)
+            .cloned()
+    }
+    fn connect_input(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.view.buffer().connect_mark_set(move |b, _, mark| {
+            if mark == &b.get_insert() || mark == &b.selection_bound() {
+                if let Some(p) = weak.upgrade() {
+                    p.queue_place();
+                }
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.view.connect_query_tooltip(move |_, x, y, _, tip| {
+            if let Some(m) = weak.upgrade().and_then(|p| p.marker(x as f64, y as f64)) {
+                tip.set_text(Some(m.label));
+                true
+            } else {
+                false
+            }
+        });
+        let gesture = gtk4::GestureClick::new();
+        gesture.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let weak = Rc::downgrade(self);
+        gesture.connect_pressed(move |g, _, x, y| {
+            if let Some(p) = weak.upgrade() {
+                if let Some(m) = p.marker(x, y) {
+                    g.set_state(gtk4::EventSequenceState::Claimed);
+                    p.action(m.action);
+                } else {
+                    p.menu.set_visible(false);
+                }
+            }
+        });
+        let weak = Rc::downgrade(self);
+        gesture.connect_released(move |g, _, x, y| {
+            if let Some(p) = weak.upgrade() {
+                if p.marker(x, y).is_none() && g.current_button() == 1 {
+                    p.queue_place();
+                }
+            }
+        });
+        self.view.add_controller(gesture);
+
+        // IM commits cover composed accents and multi-codepoint input. GTK
+        // still owns native movement, drag selection, clipboard copy and IME.
+        let key = gtk4::EventControllerKey::new();
+        let im = gtk4::IMMulticontext::new();
+        im.set_client_widget(Some(&self.view));
+        let weak = Rc::downgrade(self);
+        im.connect_commit(move |_, value| {
+            if let Some(p) = weak.upgrade() {
+                p.type_text(value)
+            }
+        });
+        key.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        key.set_im_context(Some(&im));
+        let weak = Rc::downgrade(self);
+        key.connect_key_pressed(move |_, k, _, mods| {
+            use gdk::Key;
+            use glib::Propagation::{Proceed, Stop};
+            let Some(p) = weak.upgrade() else {
+                return Proceed;
+            };
+            let ctrl = mods.contains(gdk::ModifierType::CONTROL_MASK);
+            match k {
+                Key::BackSpace | Key::Delete | Key::KP_Delete => p.edit(|tx, s| {
+                    let cut = ctrl
+                        || (k == Key::BackSpace
+                            && s.backspace_on_silence(tx.narration.selection()));
+                    tx.narration_erase(k == Key::BackSpace, cut)
+                }),
+                Key::Insert if !ctrl => {
+                    let mode = p.cursor.borrow().mode;
+                    p.cursor.borrow_mut().switch(if mode == Mode::Insert {
+                        Mode::Overtype
+                    } else {
+                        Mode::Insert
+                    });
+                    p.show_menu();
+                }
+                Key::v | Key::V if ctrl => {
+                    let weak = Rc::downgrade(&p);
+                    p.view
+                        .clipboard()
+                        .read_text_async(gtk4::gio::Cancellable::NONE, move |res| {
+                            if let (Ok(Some(t)), Some(p)) = (res, weak.upgrade()) {
+                                p.type_text(&t);
+                            }
+                        });
+                }
+                Key::x | Key::X if ctrl => {
+                    let r = p.cursor.borrow().selection();
+                    if !r.is_empty() {
+                        p.view.clipboard().set_text(&p.snapshot().slice(r));
+                        p.edit(|tx, _| tx.narration_erase(true, false));
+                    }
+                }
+                Key::m | Key::M if ctrl => recording::toggle(&p),
+                Key::Escape if p.locked() => recording::cancel(&p),
+                Key::Escape => p.menu.set_visible(false),
+                _ => return Proceed,
+            }
+            Stop
+        });
+        self.view.add_controller(key);
     }
 }

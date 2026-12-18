@@ -2030,8 +2030,8 @@ pub fn capture_source_thumbnails(
             let _ = DeleteObject(hbm);
             if drew && bgra.iter().any(|&b| b != 0) {
                 // Ensure premultiplied RGB <= alpha for D2D1_ALPHA_MODE_PREMULTIPLIED.
-                let has_alpha = bgra.chunks_exact(4).any(|p| p[3] != 0);
-                for px in bgra.chunks_exact_mut(4) {
+                let has_alpha = bgra.as_chunks::<4>().0.iter().any(|p| p[3] != 0);
+                for px in bgra.as_chunks_mut::<4>().0 {
                     if !has_alpha {
                         if px[0] != 0 || px[1] != 0 || px[2] != 0 {
                             px[3] = 255;
@@ -2089,7 +2089,7 @@ pub fn capture_source_thumbnails(
                     {
                         let mut bgra = vec![0_u8; thumb_bytes];
                         std::ptr::copy_nonoverlapping(dst_bits, bgra.as_mut_ptr(), thumb_bytes);
-                        for px in bgra.chunks_exact_mut(4) {
+                        for px in bgra.as_chunks_mut::<4>().0 {
                             px[3] = 255;
                         }
                         map.insert(
@@ -2143,7 +2143,7 @@ pub fn capture_source_thumbnails(
                             let non_zero = bgra.iter().take(4096).any(|&b| b != 0)
                                 || bgra.iter().skip(thumb_bytes / 2).take(4096).any(|&b| b != 0);
                             if non_zero {
-                                for px in bgra.chunks_exact_mut(4) {
+                                for px in bgra.as_chunks_mut::<4>().0 {
                                     px[3] = 255;
                                 }
                                 map.insert(

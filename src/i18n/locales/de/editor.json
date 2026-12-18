@@ -118,6 +118,7 @@
 		"camera": "Kamera",
 		"editableCursor": "Bearbeitbarer Cursor",
 		"editableCursorTip": "An: bearbeitbarer Cursor, mit Stiländerung und Auto-Zoom. Aus: System-Cursor, im Video aufgenommen.",
+		"countdown": "Countdown",
 		"autoZoom": "Auto-Zoom nach der Aufnahme",
 		"hideDesktopIcons": "Schreibtischsymbole ausblenden",
 		"hideDesktopIconsHintMac": "Lässt die Schreibtischsymbole in Bildschirmaufnahmen weg. Auf deinem Schreibtisch bleiben sie.",

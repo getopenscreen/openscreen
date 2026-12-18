@@ -8,6 +8,7 @@ import type { Config } from "@docusaurus/types";
 import { themes as prismThemes } from "prism-react-renderer";
 
 import { BLOG_PATH } from "./src/lib/locale-routes";
+import { NATIVE_PREVIEW_TAG, nativePreviewUrl } from "./src/lib/native-preview";
 import {
 	type AppLanguage,
 	ASSET_PATTERNS,
@@ -181,6 +182,20 @@ async function fetchLatestRelease(): Promise<Omit<NonNullable<LatestRelease>, "p
 	}
 }
 
+// /v3/ stays a working interactive demo before publication and during API outages.
+async function fetchNativePreview(): Promise<string | null> {
+	try {
+		const res = await fetch(
+			`https://api.github.com/repos/${REPO_SLUG}/releases/tags/${NATIVE_PREVIEW_TAG}`,
+			{ headers: GITHUB_HEADERS, signal: AbortSignal.timeout(5000) },
+		);
+		if (!res.ok) return null;
+		return nativePreviewUrl(await res.json(), REPO_URL);
+	} catch {
+		return null;
+	}
+}
+
 /**
  * The interface languages of the release /download/ serves, each under the name
  * it gives itself in the app's language picker.
@@ -237,6 +252,7 @@ type RspackMinimizers = {
 type BuildLookups = {
 	starCount: number | null;
 	release: Awaited<ReturnType<typeof fetchLatestRelease>>;
+	previewUrl: string | null;
 	appLanguages: AppLanguage[];
 };
 
@@ -250,13 +266,16 @@ const cache = globalThis as typeof globalThis & {
 };
 
 function buildLookups(): Promise<BuildLookups> {
-	cache.__openscreenBuildLookups ??= Promise.all([fetchStarCount(), fetchLatestRelease()]).then(
-		([starCount, release]) => ({
-			starCount,
-			release,
-			appLanguages: readAppLanguages(release?.tag),
-		}),
-	);
+	cache.__openscreenBuildLookups ??= Promise.all([
+		fetchStarCount(),
+		fetchLatestRelease(),
+		fetchNativePreview(),
+	]).then(([starCount, release, previewUrl]) => ({
+		starCount,
+		release,
+		previewUrl,
+		appLanguages: readAppLanguages(release?.tag),
+	}));
 	return cache.__openscreenBuildLookups;
 }
 
@@ -291,7 +310,7 @@ function checkTranslations(): void {
 
 export default async function createConfig(): Promise<Config> {
 	checkTranslations();
-	const { starCount, release, appLanguages } = await buildLookups();
+	const { starCount, release, previewUrl, appLanguages } = await buildLookups();
 	// Formatted here rather than in the component: toLocaleDateString would
 	// resolve against the visitor's locale and time zone on hydration and
 	// mismatch the server-rendered string. UTC, because the ISO date is UTC.
@@ -355,7 +374,7 @@ export default async function createConfig(): Promise<Config> {
 		// Serialized into the client bundle, so it stays plain JSON.
 		// `starCount` rides along with the navbar badge's own build-time lookup, so the
 		// /download star CTA can show a real number without a runtime call to the API.
-		customFields: { latestRelease, appLanguages, starCount },
+		customFields: { latestRelease, appLanguages, starCount, previewUrl },
 
 		// Translated: the landing page, /download/, the docs and the theme. The
 		// blog and the marketing pages stay English (src/lib/locale-routes.ts).

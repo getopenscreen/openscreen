@@ -1,0 +1,168 @@
+//! Project-level API shared with the native editors and MCP.
+//! A command edits a scratch document and only publishes a valid result.
+use super::*;
+use crate::narration_dsl::{NarrationEdit, NarrationLayer, NarrationMode, NarrationTarget};
+use anyhow::{ensure, Context, Result};
+use serde_json::{json, Value};
+
+pub fn inspect(doc: &AxcutDocument) -> Result<Value> {
+    let sheet = Sheet::new(doc);
+    let pieces: Vec<_> = sheet
+        .pieces
+        .iter()
+        .map(|p| {
+            let c = &doc.timeline.clips[p.clip];
+            json!({
+               "clipId":c.id, "wordId":p.word, "start":p.range.start,"end":p.range.end,
+               "startSec":p.time.start,"endSec":p.time.end,
+               "sourceStartSec":source(c,p.time.start),"sourceEndSec":source(c,p.time.end),
+               "silence":p.gap(),"edited":p.edited,"erased":p.erased.is_some(),
+               "voiceRequested":p.synth,"cameraRequested":p.camera,"generatedVoice":p.generated,
+               "hasVoice":p.has_voice,"hasCamera":p.has_camera
+            })
+        })
+        .collect();
+    let cuts:Vec<_>=sheet.cuts.iter().filter_map(|t| {
+        let c=doc.timeline.clips.iter().find(|c|c.timeline_start_sec<=t.start+EPS && c.timeline_end_sec>t.start+EPS)?;
+        Some(json!({"clipId":c.id,"sourceSec":source(c,t.start),"startSec":t.start,"endSec":t.end}))
+    }).collect();
+    Ok(json!({
+        "text":sheet.text.iter().collect::<String>(), "pieces":pieces, "cuts":cuts,
+        "cameraPassages": crate::narration_dsl::camera_passages(doc),
+        "requests": requests_for_sheet(doc,&sheet)
+    }))
+}
+
+fn select(session: &mut Session<'_>, sheet: &Sheet, target: NarrationTarget) -> Result<()> {
+    ensure!(
+        target.start <= target.end && target.end <= sheet.text.len(),
+        "Selection is outside the transcript"
+    );
+    session.narration.place(sheet, target.start, false);
+    session.narration.caret = target.end;
+    Ok(())
+}
+
+pub fn edit(doc: &mut AxcutDocument, command: NarrationEdit) -> Result<Value> {
+    use NarrationEdit::*;
+    let sheet = Sheet::new(doc);
+    let mut candidate = doc.clone();
+    let mut editor = Editor::default();
+    let mut s = Session::new(&mut candidate, &mut editor, "en");
+    match command {
+        Take {
+            at_sec,
+            mode,
+            duration_sec,
+            text,
+            voice_path,
+        } => {
+            s.narration_accept_take(
+                at_sec,
+                mode == NarrationMode::Insert,
+                duration_sec,
+                &text,
+                voice_path.as_deref(),
+            )?;
+        }
+        Write { target, mode, text } => {
+            ensure!(!text.is_empty(), "Use erase or cut for deletion");
+            select(&mut s, &sheet, target)?;
+            s.narration.mode = match mode {
+                NarrationMode::Insert => Mode::Insert,
+                NarrationMode::Overtype => Mode::Overtype,
+            };
+            s.narration_type(&text)?;
+        }
+        Erase { target } | Cut { target } => {
+            select(&mut s, &sheet, target)?;
+            s.narration_erase(true, matches!(command, Cut { .. }))?;
+        }
+        SetMedia {
+            target,
+            voice,
+            camera,
+        } => {
+            ensure!(
+                voice.is_some() || camera.is_some(),
+                "Specify voice or camera"
+            );
+            select(&mut s, &sheet, target)?;
+            s.set_media(&sheet, voice, camera)?;
+        }
+        Fill { voice, camera } => {
+            ensure!(voice || camera, "Specify voice or camera");
+            if voice {
+                s.apply(&sheet, Action::CompleteVoice)?;
+            }
+            if camera {
+                let next = Sheet::new(s.doc);
+                s.apply(&next, Action::CompleteCamera)?;
+            }
+        }
+        Duplicate { clip_id } => {
+            crate::narration_clips::duplicate_clip(s.doc, &clip_id)?;
+        }
+        Restore {
+            clip_id,
+            source_sec,
+            layer,
+        } => {
+            let c = doc
+                .timeline
+                .clips
+                .iter()
+                .find(|c| c.id == clip_id)
+                .context("Unknown clip")?;
+            ensure!(
+                source_sec.is_finite()
+                    && source_sec >= c.source_start_sec
+                    && source_sec < c.resolved_source_end_sec(),
+                "Time outside the source range"
+            );
+            let at = raw(c, source_sec);
+            let action = match layer {
+                NarrationLayer::Cut => {
+                    let cut = sheet
+                        .cuts
+                        .iter()
+                        .find(|t| t.start <= at + EPS && at < t.end)
+                        .context("No cut at this position")?;
+                    Action::RestoreCut { start: cut.start }
+                }
+                NarrationLayer::Camera => {
+                    // A rendered passage can span words, pauses and cuts. Resolve
+                    // that source range directly, independent of text boundaries.
+                    let span = crate::narration_dsl::camera_spans(doc, c)
+                        .into_iter()
+                        .find(|range| range.contains(&source_sec))
+                        .context("No generated camera at this position")?;
+                    Action::RestoreCamera { clip_id, span }
+                }
+                NarrationLayer::Voice => {
+                    let piece = sheet
+                        .pieces
+                        .iter()
+                        .find(|p| {
+                            doc.timeline.clips[p.clip].id == clip_id
+                                && p.time.start <= at + EPS
+                                && at < p.time.end
+                        })
+                        .context("No transcript at this position")?;
+                    let span = source(c, piece.time.start)..source(c, piece.time.end);
+                    Action::RestoreRow { clip_id, span }
+                }
+            };
+            s.apply(&sheet, action)?;
+            ensure!(s.changed, "Nothing to restore");
+        }
+    }
+    let missing = s.narration_shortage();
+    let caret = s.narration.caret;
+    validate_document(&candidate)?;
+    let mut result = inspect(&candidate)?;
+    result["caret"] = json!(caret);
+    result["shortageSec"] = json!(missing);
+    *doc = candidate;
+    Ok(result)
+}

@@ -32,7 +32,7 @@ import {
 	statSync,
 	writeFileSync,
 } from "node:fs";
-import { join, relative } from "node:path";
+import { join, relative, sep } from "node:path";
 import { argv } from "node:process";
 
 const FULL = /<!-- full-plugin -->([\s\S]*?)<!-- \/full-plugin -->\n?/g;
@@ -70,7 +70,7 @@ const DANGLING = [
 function walk(dir, root = dir) {
 	return readdirSync(dir).flatMap((name) => {
 		const path = join(dir, name);
-		return statSync(path).isDirectory() ? walk(path, root) : [relative(root, path)];
+		return statSync(path).isDirectory() ? walk(path, root) : [relative(root, path).split(sep).join("/")];
 	});
 }
 

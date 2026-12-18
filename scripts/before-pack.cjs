@@ -524,6 +524,10 @@ function checkWinShippedRedist(binDir) {
 	}
 }
 
+// The standalone Windows preview uses the same PE checks without invoking electron-builder.
+exports.checkWinNoRedistDependency = checkWinNoRedistDependency;
+exports.importedDlls = importedDlls;
+
 function checkWinNativePayload(context) {
 	const dir = path.join(ROOT, "electron", "native", "bin", `win32-${archTagFor(context)}`);
 	checkNativePayload({

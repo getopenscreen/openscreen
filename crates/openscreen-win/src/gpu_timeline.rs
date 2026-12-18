@@ -256,8 +256,12 @@ impl ZeroCopyGpuPipeline {
             );
 
             // Split `<current> / <total>` in 13px Inter tabular-nums matching v2.5.0 `.timeReadout` (`x=660..789`)
-            let total_dur = raw_timeline_duration_sec(&state.doc).max(1.0);
-            let cur_str = format_timecode(state.timeline_sec);
+            // The ruler and the Transcript retain their raw anchors so cuts
+            // can be restored. Transport follows the actual playback clock.
+            let total_dur = openscreen_core::audio_live::total_programme_duration_sec_for_doc(&state.doc);
+            let cur_str = format_timecode(openscreen_core::audio_live::project_doc_raw_to_programme_sec(
+                &state.doc, state.timeline_sec,
+            ));
             let tot_str = format_timecode(total_dur);
             let cur_w = self.measure_text_width(
                 &cur_str,
@@ -441,7 +445,7 @@ impl ZeroCopyGpuPipeline {
             )?;
             self.draw_text(
                 state.tr(
-                    "timeline.toolbar.arrangeClipsSubtitle",
+                    "timeline.toolbar.arrangeClipsHint",
                     "Drag clips below to reorder or drop new ones in",
                 ),
                 RectF {
@@ -547,6 +551,23 @@ impl ZeroCopyGpuPipeline {
             }
         }
 
+        // A short dock scrolls underneath the fixed ruler and navigator. Always
+        // pop the clip, including on an early return from DirectWrite or D2D.
+        struct TrackClip<'a>(&'a windows::Win32::Graphics::Direct2D::ID2D1DeviceContext);
+        impl Drop for TrackClip<'_> {
+            fn drop(&mut self) {
+                unsafe { self.0.PopAxisAlignedClip() };
+            }
+        }
+        self.d2d_context.PushAxisAlignedClip(
+            &d2d_rect(layout.track_viewport),
+            D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+        );
+        let track_clip = TrackClip(&self.d2d_context);
+        let reorder = crate::clip_reorder::Preview::render(state, layout, std::time::Instant::now());
+        let segments = reorder.as_ref().map_or(&layout.layout_segments, |p| &p.layouts);
+        let pills = reorder.as_ref().map_or(&layout.pills, |p| &p.pills);
+
         // ── Lane Strips & Dynamic Empty Hints (Edit Mode, `#198.1`) ─────────
         if state.mode == EditorWorkspaceMode::Edit {
             let ann_hint = state.tr_annotation_hint();
@@ -578,11 +599,12 @@ impl ZeroCopyGpuPipeline {
                 (
                     layout.lane_audio_rect,
                     Some(aud_hint.as_str()),
-                    !state.doc.audio_tracks.is_empty(),
+                    layout.pills.iter().any(|p| p.kind == TimelinePillKind::Audio),
                 ),
             ] {
+                if lane_r.height <= 0.0 { continue; }
                 self.fill_round(lane_r, 8.0, &s1_b);
-                if !has_items {
+                if !has_items && layout.visible_track_rect(lane_r) == Some(lane_r) {
                     if let Some(hint) = hint_text {
                         // Centered strictly in the visible viewport span `[scrub_track.x .. +width]`
                         let vis_r = RectF {
@@ -623,7 +645,7 @@ impl ZeroCopyGpuPipeline {
                 let seg_sel_b = self.make_brush(tokens.brand)?;
                 let bound_b = self.make_brush(tokens.brand.with_alpha(0.85))?;
                 let bound_hot_b = self.make_brush(tokens.fg_emphasis)?;
-                for seg in &layout.layout_segments {
+                for seg in segments {
                     let hov_seg = is_hov(seg.rect);
                     self.fill_round(seg.rect, 5.0, if hov_seg { &seg_hov_b } else { &seg_bg_b });
                     self.stroke_round(
@@ -682,7 +704,7 @@ impl ZeroCopyGpuPipeline {
                     }
                 }
                 // Draw draggable boundary handles on top of adjacent segment edges
-                for seg in &layout.layout_segments {
+                for seg in segments {
                     if let Some(bh) = seg.boundary_handle {
                         let dragging_this = matches!(
                             &state.active_drag,
@@ -709,7 +731,8 @@ impl ZeroCopyGpuPipeline {
         // ── Optical Zoom Transition & Chained-Pan Trails (`.zoomTrail`) ─────
         let cut_fill_b = self.make_brush(tokens.danger.with_alpha(0.28))?;
         let cut_hatch_b = self.make_brush(tokens.danger.with_alpha(0.55))?;
-        for trail in &layout.zoom_trails {
+        // Transition links between clips are not valid during a reorder.
+        for trail in layout.zoom_trails.iter().filter(|_| reorder.is_none()) {
             let bar_h = 14.0_f32.min((trail.rect.height).max(4.0));
             let bar_r = RectF {
                 x: trail.rect.x,
@@ -810,7 +833,10 @@ impl ZeroCopyGpuPipeline {
         let output_gain = (state.output_gain_pct / 100.0).clamp(0.0, 4.0);
         let total_doc_dur = raw_timeline_duration_sec(&state.doc).max(0.001);
 
-        for pill in &layout.pills {
+        for pill in pills {
+            if layout.visible_track_rect(pill.rect).is_none() {
+                continue;
+            }
             let synth_violet = match tokens.mode {
                 ThemeMode::Dark => RgbaColor::from_hex(0x8b5cf6, 1.0),
                 ThemeMode::Light => RgbaColor::from_hex(0x7c3aed, 1.0),
@@ -857,6 +883,19 @@ impl ZeroCopyGpuPipeline {
                 8.0
             };
 
+            let held = pill.kind == TimelinePillKind::Clip
+                && reorder.as_ref().is_some_and(|p| p.dragged_id == pill.id);
+            if held {
+                for (spread, dy, alpha) in [(9., 7., 0.10), (5., 5., 0.14), (2., 3., 0.16)] {
+                    let shadow = self.make_brush(RgbaColor::from_hex(0x000000, alpha))?;
+                    self.fill_round(RectF {
+                        x: pill.rect.x - spread,
+                        y: pill.rect.y - spread + dy,
+                        width: pill.rect.width + spread * 2.,
+                        height: pill.rect.height + spread * 2.,
+                    }, radius + spread, &shadow);
+                }
+            }
             // Soft colored drop glow matching CSS `--candy-glow` (`0 2px 12px rgba(16,185,129,0.25)`):
             // 2-layer emerald halo extends through the 6px inter-clip gap and 5px beneath clip cards.
             if pill.kind == TimelinePillKind::Clip {
@@ -908,8 +947,8 @@ impl ZeroCopyGpuPipeline {
                     x: pill.rect.x,
                     y: pill.rect.y + pill.rect.height,
                 },
-                top_col,
-                bot_col,
+                if held { top_col.with_alpha(0.90) } else { top_col },
+                if held { bot_col.with_alpha(0.90) } else { bot_col },
             ) {
                 self.d2d_context.FillRoundedRectangle(
                     &D2D1_ROUNDED_RECT {
@@ -1043,25 +1082,29 @@ impl ZeroCopyGpuPipeline {
                             } else {
                                 0.0
                             };
-                        self.draw_text(
-                            &pill.label,
-                            RectF {
-                                x: badge_rect.x + badge_rect.width + 8.0,
-                                y: badge_rect.y,
-                                width: (pill.rect.width - 54.0 - del_reserve).max(16.0),
-                                height: badge_rect.height,
-                            },
-                            12.0,
-                            DWRITE_FONT_WEIGHT_MEDIUM,
-                            FontFamilyKind::UiTabular,
-                            TextAlignKind::Natural,
-                            if pill.is_synth_speech {
-                                RgbaColor::from_hex(0xf8fafc, 1.0)
-                            } else {
-                                dark_ink
-                            },
-                            &state.locale,
-                        )?;
+                        // A partial timecode changes the apparent duration.
+                        let room = pill.rect.width - 54.0 - del_reserve;
+                        if self.measure_text_width(&pill.label, 12., DWRITE_FONT_WEIGHT_MEDIUM, FontFamilyKind::UiTabular, &state.locale) + 2. <= room {
+                            self.draw_text(
+                                &pill.label,
+                                RectF {
+                                    x: badge_rect.x + badge_rect.width + 8.0,
+                                    y: badge_rect.y,
+                                    width: room,
+                                    height: badge_rect.height,
+                                },
+                                12.0,
+                                DWRITE_FONT_WEIGHT_MEDIUM,
+                                FontFamilyKind::UiTabular,
+                                TextAlignKind::Natural,
+                                if pill.is_synth_speech {
+                                    RgbaColor::from_hex(0xf8fafc, 1.0)
+                                } else {
+                                    dark_ink
+                                },
+                                &state.locale,
+                            )?;
+                        }
                     }
                 }
                 // 30x30 circular raised Trash2 badge on selected clip card or atomic synth speech clip
@@ -1218,20 +1261,7 @@ impl ZeroCopyGpuPipeline {
                     }
                 }
                 if pill.rect.width >= 34.0 {
-                    let is_tts = track_opt.is_some_and(|t| {
-                        t.id.starts_with("tts_track")
-                            || t.origin == openscreen_core::document::RegionOrigin::Agent
-                    });
-                    let is_vo = track_opt.is_some_and(|t| {
-                        t.kind == openscreen_core::document::AudioTrackKind::Voiceover
-                    });
-                    let icon = if is_tts {
-                        VectorIcon::Sparkles
-                    } else if is_vo {
-                        VectorIcon::Mic
-                    } else {
-                        VectorIcon::Music
-                    };
+                    let icon = VectorIcon::Music;
                     self.draw_vec_icon(
                         icon,
                         pill.rect.x + 13.0,
@@ -1245,7 +1275,7 @@ impl ZeroCopyGpuPipeline {
                         ""
                     };
                     let lbl = format!("{muted_prefix}{}", pill.label);
-                    self.draw_text(
+                    self.draw_text_ellipsized(
                         &lbl,
                         RectF {
                             x: pill.rect.x + 24.0,
@@ -1283,25 +1313,28 @@ impl ZeroCopyGpuPipeline {
                     pill.kind,
                     TimelinePillKind::Zoom | TimelinePillKind::Trim | TimelinePillKind::Speed
                 );
-                self.draw_text(
-                    &pill.label,
-                    RectF {
-                        x: pill.rect.x + 24.0,
-                        y: pill.rect.y,
-                        width: (pill.rect.width - 30.0).max(12.0),
-                        height: pill.rect.height,
-                    },
-                    12.0,
-                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                    if use_tabular {
-                        FontFamilyKind::UiTabular
-                    } else {
-                        FontFamilyKind::Ui
-                    },
-                    TextAlignKind::Natural,
-                    dark_ink,
-                    &state.locale,
-                )?;
+                let family = if use_tabular { FontFamilyKind::UiTabular } else { FontFamilyKind::Ui };
+                let room = pill.rect.width - 30.0;
+                let measured = self.measure_text_width(
+                    &pill.label, 12., DWRITE_FONT_WEIGHT_SEMI_BOLD, family, &state.locale,
+                );
+                if room >= 16. && (!use_tabular || measured + 2. <= room) {
+                    self.draw_text_ellipsized(
+                        &pill.label,
+                        RectF {
+                            x: pill.rect.x + 24.0,
+                            y: pill.rect.y,
+                            width: room,
+                            height: pill.rect.height,
+                        },
+                        12.0,
+                        DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                        family,
+                        TextAlignKind::Natural,
+                        dark_ink,
+                        &state.locale,
+                    )?;
+                }
             }
 
             // Resize handles: ONLY visibly drawn when hovered or actively resized (matches v2.5.0 clean idle pills!)
@@ -1383,57 +1416,7 @@ impl ZeroCopyGpuPipeline {
             }
         }
 
-        // ── Clip Reorder Drop Insertion Bar (`D-6`) ─────────────────────────────
-        if let Some(ActiveDrag::ClipReorder { target_index, .. }) = &state.active_drag {
-            let clip_pills: Vec<&crate::ui_model::TimelinePillRect> = layout
-                .pills
-                .iter()
-                .filter(|p| p.kind == TimelinePillKind::Clip)
-                .collect();
-            if !clip_pills.is_empty() {
-                let ins_x = if *target_index == 0 {
-                    clip_pills[0].rect.x
-                } else if *target_index >= clip_pills.len() {
-                    let last = clip_pills[clip_pills.len() - 1];
-                    last.rect.x + last.rect.width
-                } else {
-                    clip_pills[*target_index].rect.x
-                };
-                let bar_b = self.make_brush(tokens.brand)?;
-                self.fill_round(
-                    RectF {
-                        x: ins_x - 1.5,
-                        y: layout.lane_clip_rect.y - 3.0,
-                        width: 3.0,
-                        height: layout.lane_clip_rect.height + 6.0,
-                    },
-                    1.5,
-                    &bar_b,
-                );
-                self.d2d_context.FillEllipse(
-                    &D2D1_ELLIPSE {
-                        point: D2D_POINT_2F {
-                            x: ins_x,
-                            y: layout.lane_clip_rect.y - 3.0,
-                        },
-                        radiusX: 4.5,
-                        radiusY: 4.5,
-                    },
-                    &bar_b,
-                );
-                self.d2d_context.FillEllipse(
-                    &D2D1_ELLIPSE {
-                        point: D2D_POINT_2F {
-                            x: ins_x,
-                            y: layout.lane_clip_rect.y + layout.lane_clip_rect.height + 3.0,
-                        },
-                        radiusX: 4.5,
-                        radiusY: 4.5,
-                    },
-                    &bar_b,
-                );
-            }
-        }
+        drop(track_clip);
 
         // ── Violet Playhead (`#6c55ff`) + 16×18 Map-Pin Head Overshooting Toolbar ─
         if state.mode == EditorWorkspaceMode::Edit {

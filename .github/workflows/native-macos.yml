@@ -4,17 +4,23 @@ on:
   pull_request:
     paths:
       - "native/macos/**"
-      - "crates/openscreen-core/**"
+      - "crates/**"
+      - "public/guides/**"
+      - "public/wallpapers/**"
+      - "src/assets/openscreen-mark.png"
+      - "src/i18n/locales/**"
       - ".github/workflows/native-macos.yml"
   push:
     branches:
       - main
       - "feat/native-*"
-    paths:
-      - "native/macos/**"
-      - "crates/openscreen-core/**"
-      - ".github/workflows/native-macos.yml"
+      - codex/rc3-native-integration
+      - release/v3.0.0
   workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
 
 jobs:
   native-macos-swift:
@@ -45,15 +51,30 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             crates/target
-          key: cargo-macos-15-core-${{ hashFiles('crates/Cargo.lock', 'crates/openscreen-core/**') }}
+          key: cargo-macos-editor-${{ runner.arch }}-${{ hashFiles('crates/Cargo.lock', 'crates/**/Cargo.toml') }}
           restore-keys: |
-            cargo-macos-15-core-
+            cargo-macos-editor-${{ runner.arch }}-
 
-      - name: Build openscreen-core staticlib
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - uses: actions/cache@v6
+        with:
+          path: crates/thirdparty/ffmpeg-n8.1.2-macos64-lgpl-shared
+          key: ffmpeg-macos-${{ runner.arch }}-${{ hashFiles('scripts/fetch-ffmpeg-macos.mjs') }}
+      - name: Build and verify LGPL FFmpeg
+        run: node scripts/fetch-ffmpeg-macos.mjs
+      - name: Stage Whisper STT for the native editor
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/stage-whisper-stt.sh darwin-${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}
+      - name: Test the macOS narration bridge and build the shared editor
         run: |
           cd crates
-          cargo build --release -p openscreen-core
-          ls -lh target/release/libopenscreen_core.a
+          cargo build --locked --release -p openscreen-cli --features compositor-bridge
+          cargo test --locked --release -p openscreen-win --lib --features compositor-bridge mac_bridge::
+          cargo rustc --locked --release -p openscreen-win --lib --features compositor-bridge --crate-type staticlib
+          test -s target/release/libopenscreen_win.a
 
       - name: Build & test OpenScreenCoreBridge
         run: |
@@ -65,7 +86,7 @@ jobs:
         run: |
           cd native/macos/OpenScreenApp
           swift build
-          swift test
+          OPENSCREEN_FFMPEG_BIN="$GITHUB_WORKSPACE/crates/thirdparty/ffmpeg-n8.1.2-macos64-lgpl-shared/bin/ffmpeg" swift test
 
       - name: Smoke package OpenScreen.app and .dmg
         run: |
@@ -75,3 +96,17 @@ jobs:
           test -f "${RUNNER_TEMP}/macos-native-dist/OpenScreen.app/Contents/Info.plist"
           test -f "${RUNNER_TEMP}/macos-native-dist/OpenScreen.app/Contents/Resources/AppIcon.icns"
           hdiutil verify "${RUNNER_TEMP}/macos-native-dist/OpenScreen-macOS-native.dmg"
+          cd "${RUNNER_TEMP}/macos-native-dist"
+          VERSION="$(OpenScreen.app/Contents/MacOS/OpenScreenApp --version)"
+          echo "MAC_VERSION=$VERSION" >> "$GITHUB_ENV"
+          shasum -a 256 OpenScreen-macOS-native.dmg > OpenScreen-macOS-native.dmg.sha256
+
+      - name: Upload the tested native macOS image
+        uses: actions/upload-artifact@v7
+        with:
+          name: OpenScreen-${{ env.MAC_VERSION }}-macOS-${{ runner.arch }}
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            ${{ runner.temp }}/macos-native-dist/OpenScreen-macOS-native.dmg
+            ${{ runner.temp }}/macos-native-dist/OpenScreen-macOS-native.dmg.sha256

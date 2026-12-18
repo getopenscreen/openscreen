@@ -111,6 +111,8 @@ fn end_to_end_linux_headless_contracts() {
             text: "Bonjour".into(),
             original_text: None,
             source: Some(WordSource::Asr),
+            camera_requested: None,
+            keep_voice: false,
         }],
     });
     doc = store.save_project(doc).unwrap();

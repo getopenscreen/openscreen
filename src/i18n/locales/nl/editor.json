@@ -118,6 +118,7 @@
 		"camera": "Camera",
 		"editableCursor": "Bewerkbare cursor",
 		"editableCursorTip": "Aan: bewerkbare cursor, met aanpassen en automatisch inzoomen. Uit: systeemcursor, opgenomen in de video.",
+		"countdown": "Aftellen",
 		"autoZoom": "Automatisch inzoomen na opname",
 		"hideDesktopIcons": "Bureaubladpictogrammen verbergen",
 		"hideDesktopIconsHintMac": "Laat de bureaubladpictogrammen weg uit schermopnames. Ze blijven op je bureaublad staan.",

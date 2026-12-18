@@ -1,0 +1,561 @@
+//! C ABI used only by the Swift shell. The mutable document and the typing
+//! session stay on the UI thread. Export owns a separate document snapshot.
+use anyhow::{ensure, Context, Result};
+use openscreen_core::{
+    ffi_abi::{OsDocument, OsOwnedStr, OsStatus, OsStatusCode},
+    narration::{self, Editor, Mode, Session, Sheet},
+    narration_dsl::{NarrationEdit, NarrationMode},
+};
+use serde_json::{json, Value};
+use std::ffi::c_char;
+
+fn status(result: Result<()>) -> OsStatus {
+    match result {
+        Ok(()) => OsStatus::ok(),
+        Err(e) => OsStatus::err(OsStatusCode::ValidationError, format!("{e:#}")),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn os_mac_cursor_create() -> *mut Editor {
+    Box::into_raw(Box::default())
+}
+
+/// # Safety
+/// The pointer must be null or a live cursor returned by os_mac_cursor_create.
+#[no_mangle]
+pub unsafe extern "C" fn os_mac_cursor_destroy(cursor: *mut Editor) {
+    if !cursor.is_null() {
+        drop(unsafe { Box::from_raw(cursor) });
+    }
+}
+
+/// Grouped trim pills are a derived projection. Never persist a ruler
+/// coordinate as the media timestamp of a duplicated occurrence.
+fn ruler(doc: &mut openscreen_core::document::AxcutDocument, request: &Value) -> Result<Value> {
+    use openscreen_core::timeline::{pills, SpanBounds};
+    let mut scoped = doc.clone();
+    if scoped
+        .timeline
+        .trim_ranges
+        .iter()
+        .any(|t| t.clip_id.is_none())
+    {
+        pills::prepare_clip_edit(&mut scoped);
+    }
+    let groups = pills::trim_pills(&scoped);
+    let Some(index) = request["index"].as_u64() else {
+        return Ok(Value::Array(
+            groups
+                .iter()
+                .map(|g| {
+                    json!({
+                        "id":g.ids.first(),"startSec":g.start,"endSec":g.end
+                    })
+                })
+                .collect(),
+        ));
+    };
+    let group = groups
+        .get(index as usize)
+        .context("The trim no longer exists")?;
+    let original = scoped
+        .timeline
+        .trim_ranges
+        .iter()
+        .find(|t| group.ids.contains(&t.id))
+        .cloned()
+        .context("Missing trim")?;
+    scoped
+        .timeline
+        .trim_ranges
+        .retain(|t| !group.ids.contains(&t.id));
+    if request["remove"] != true {
+        let start = request["startSec"].as_f64().context("Missing trim start")?;
+        let end = request["endSec"].as_f64().context("Missing trim end")?;
+        ensure!(start >= 0. && end > start, "Invalid trim interval");
+        let span = openscreen_core::timeline::clamp_span_against_neighbours(
+            SpanBounds { start, end },
+            &groups
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i != index as usize)
+                .map(|(_, g)| SpanBounds {
+                    start: g.start,
+                    end: g.end,
+                })
+                .collect::<Vec<_>>(),
+            SpanBounds {
+                start: group.start,
+                end: group.end,
+            },
+        );
+        let parts = pills::trim_fragments(&scoped.timeline.clips, &original, span);
+        ensure!(!parts.is_empty(), "This cut lies outside the timeline");
+        scoped.timeline.trim_ranges.extend(parts);
+    }
+    openscreen_core::document::validate_document(&scoped)?;
+    *doc = scoped;
+    Ok(Value::Null)
+}
+
+/// # Safety
+/// Caller retains an immutable live document for the duration of this call.
+#[no_mangle]
+pub unsafe extern "C" fn os_mac_programme_time(doc: *const OsDocument, raw: f64) -> f64 {
+    unsafe { doc.as_ref() }.map_or(raw, |d| {
+        openscreen_core::audio_live::project_doc_raw_to_programme_sec(d.doc(), raw)
+    })
+}
+
+fn step(
+    doc: &mut openscreen_core::document::AxcutDocument,
+    cursor: &mut Editor,
+    input: Value,
+) -> Result<Value> {
+    if let Some(request) = input.get("ruler") {
+        return ruler(doc, request);
+    }
+    if let Some(take) = input.get("take") {
+        let start = take["start"].as_f64().context("Missing start")?;
+        let duration = take["duration"].as_f64().context("Missing duration")?;
+        let mut s = Session::new(doc, cursor, "en");
+        if let Some(wav) = take["keep"].as_str() {
+            s.keep_recorded_voice(start, duration, std::path::Path::new(wav))?;
+        } else {
+            s.narration_accept_take(
+                start,
+                take["insert"].as_bool().unwrap_or(false),
+                duration,
+                take["text"].as_str().context("Missing transcript")?,
+                None,
+            )?;
+        }
+        let mut view = narration::inspect(s.doc)?;
+        view["caret"] = json!(s.narration.caret);
+        return Ok(view);
+    }
+    if input["extend"] == true {
+        let sheet = Sheet::new(doc);
+        let mut s = Session::new(doc, cursor, "en");
+        s.apply(&sheet, narration::Action::Extend)?;
+        let mut view = narration::inspect(s.doc)?;
+        view["caret"] = json!(s.narration.caret);
+        return Ok(view);
+    }
+    if input["renderHolds"] == true {
+        for clip in &doc.timeline.clips {
+            if let Some(job) = openscreen_app::narration_clips::pending_hold(doc, &clip.id) {
+                job.render()?;
+            }
+        }
+        return Ok(json!({}));
+    }
+    if let Some(path) = input["transcribe"].as_str() {
+        return recognize(
+            path,
+            input["language"].as_str(),
+            input["prompt"].as_str(),
+            input["duration"].as_f64(),
+        );
+    }
+    let Some(command) = input.get("edit") else {
+        cursor.blur();
+        return narration::inspect(doc);
+    };
+    let command = serde_json::from_value::<NarrationEdit>(command.clone())?;
+    let sheet = Sheet::new(doc);
+    let mut s = Session::new(doc, cursor, "en");
+    match &command {
+        NarrationEdit::Write { target, .. }
+        | NarrationEdit::Erase { target }
+        | NarrationEdit::Cut { target } => {
+            ensure!(
+                target.start <= target.end && target.end <= sheet.text.len(),
+                "Invalid transcript selection"
+            );
+            if !s.narration.focused
+                || !input["continue"].as_bool().unwrap_or(false)
+                || s.narration.selection() != (target.start..target.end)
+            {
+                s.narration.place(&sheet, target.start, false);
+                s.narration.caret = target.end;
+            }
+            if let NarrationEdit::Write { mode, text, .. } = &command {
+                let next = if *mode == NarrationMode::Insert {
+                    Mode::Insert
+                } else {
+                    Mode::Overtype
+                };
+                if s.narration.mode != next {
+                    s.narration.switch(next);
+                }
+                s.narration_type(text)?;
+            } else {
+                s.narration_erase(
+                    !input["forward"].as_bool().unwrap_or(false),
+                    matches!(&command, NarrationEdit::Cut { .. }),
+                )?;
+            }
+            let mut view = narration::inspect(s.doc)?;
+            view["caret"] = json!(s.narration.caret);
+            view["positionSec"] = json!(s.timeline_sec);
+            view["shortageSec"] = json!(s.narration_shortage());
+            Ok(view)
+        }
+        _ => {
+            s.narration.blur();
+            narration::edit(s.doc, command)?;
+            narration::inspect(s.doc)
+        }
+    }
+}
+
+/// # Safety
+/// Document, cursor, input bytes and result storage must remain valid and
+/// exclusively borrowed for the call. On success free the result with os_str_free.
+#[no_mangle]
+pub unsafe extern "C" fn os_mac_narration_step(
+    doc: *mut OsDocument,
+    cursor: *mut Editor,
+    ptr: *const c_char,
+    len: usize,
+    out: *mut OsOwnedStr,
+) -> OsStatus {
+    status((|| {
+        let doc = unsafe { doc.as_mut() }.context("Missing document")?;
+        let cursor = unsafe { cursor.as_mut() }.context("Missing editor")?;
+        let out = unsafe { out.as_mut() }.context("Missing output")?;
+        ensure!(!ptr.is_null(), "Missing request");
+        let req =
+            serde_json::from_slice(unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), len) })?;
+        let view = step(doc.doc_mut(), cursor, req)?;
+        *out = OsOwnedStr::from_string(serde_json::to_string(&view)?);
+        Ok(())
+    })())
+}
+
+#[cfg(feature = "compositor-bridge")]
+mod export {
+    use super::*;
+    use crate::native_export::{export_project_native_cancellable, NativeExportRequest};
+    use openscreen_compositor::export_control::ExportControl;
+    use openscreen_core::export::{ExportConfig, ExportFormat, ExportQuality};
+    use std::{
+        ffi::c_void,
+        sync::{atomic::AtomicBool, Arc},
+    };
+
+    #[no_mangle]
+    pub extern "C" fn os_mac_export_create() -> *mut ExportControl {
+        Box::into_raw(Box::default())
+    }
+
+    /// # Safety
+    /// Pass a live export control returned by os_mac_export_create.
+    #[no_mangle]
+    pub unsafe extern "C" fn os_mac_export_cancel(control: *const ExportControl) {
+        if let Some(ctrl) = unsafe { control.as_ref() } {
+            ctrl.cancel();
+        }
+    }
+
+    /// # Safety
+    /// The control must be unused and previously created by os_mac_export_create.
+    #[no_mangle]
+    pub unsafe extern "C" fn os_mac_export_destroy(control: *mut ExportControl) {
+        if !control.is_null() {
+            drop(unsafe { Box::from_raw(control) });
+        }
+    }
+
+    /// # Safety
+    /// All pointers must remain valid until this synchronous call returns.
+    /// The callback and context are never retained after this call.
+    #[no_mangle]
+    pub unsafe extern "C" fn os_mac_export_run(
+        control: *const ExportControl,
+        doc: *const OsDocument,
+        cfg: *const c_char,
+        len: usize,
+        loop_gif: bool,
+        context: *mut c_void,
+        progress: extern "C" fn(*mut c_void, u64),
+    ) -> OsStatus {
+        status((|| {
+            let ctrl = unsafe { control.as_ref() }.context("Missing export control")?;
+            ctrl.check()?;
+            let doc = unsafe { doc.as_ref() }.context("Missing document")?.doc();
+            ensure!(!cfg.is_null(), "Missing export config");
+            let cfg: ExportConfig = serde_json::from_slice(unsafe {
+                std::slice::from_raw_parts(cfg.cast::<u8>(), len)
+            })?;
+            ensure!(
+                (1.0..=120.).contains(&cfg.fps)
+                    && (1..=8192).contains(&cfg.width)
+                    && (1..=8192).contains(&cfg.height),
+                "Invalid export dimensions or frame rate"
+            );
+            ensure!(
+                !doc.assets
+                    .iter()
+                    .any(|a| std::path::Path::new(&a.original_path) == cfg.output_path),
+                "Choose a destination other than the original media"
+            );
+            let result = export_project_native_cancellable(
+                NativeExportRequest {
+                    doc,
+                    format: if cfg.format == ExportFormat::Gif {
+                        "gif"
+                    } else {
+                        "mp4"
+                    },
+                    width: cfg.width,
+                    height: cfg.height,
+                    fps: cfg.fps.round() as u32,
+                    quality_tier: if matches!(
+                        cfg.quality,
+                        ExportQuality::High | ExportQuality::Master
+                    ) {
+                        "high"
+                    } else {
+                        "balanced"
+                    },
+                    gif_loop: loop_gif,
+                    mute_recording: cfg.mute_recording,
+                    out_path: &cfg.output_path,
+                },
+                Arc::new(AtomicBool::new(false)),
+                ctrl.clone(),
+                |frames| progress(context, frames),
+            )?;
+            ensure!(!result.cancelled, "Cancelled");
+            ensure!(
+                result.frames > 0 && result.output_bytes > 0,
+                "Export contains no frames"
+            );
+            Ok(())
+        })())
+    }
+}
+
+/// A fresh, private loopback server keeps raw media local. FFmpeg works in
+/// bounded chunks, including when a long screen recording is imported.
+fn recognize(
+    path: &str,
+    language: Option<&str>,
+    prompt: Option<&str>,
+    duration: Option<f64>,
+) -> Result<Value> {
+    use openscreen_app::{settings_store as cfg, transcript_ops};
+    use openscreen_core::stt::{self, SttBackend, SttTransport};
+    use std::{process::Command, sync::atomic::AtomicBool};
+    ensure!(
+        std::path::Path::new(path).is_file(),
+        "Recording unavailable"
+    );
+    let ffmpeg = cfg::find_ffmpeg_binary().context("FFmpeg unavailable")?;
+    let server = transcript_ops::spawn_managed_whisper_server(
+        &cfg::default_app_config_dir(),
+        None,
+        &AtomicBool::new(false),
+    )?;
+    let transport = stt::TcpWhisperTransport::new("127.0.0.1", server.port);
+    let mut segments = Vec::new();
+    let mut detected = None;
+    let duration = duration
+        .filter(|v| v.is_finite() && *v > 0.)
+        .context("Unknown audio duration")?;
+    for (n, span) in stt::plan_audio_chunks(duration, 90.).iter().enumerate() {
+        let dt = span.end_sec - span.start_sec;
+        let output = Command::new(&ffmpeg)
+            .args([
+                "-hide_banner",
+                "-nostdin",
+                "-loglevel",
+                "error",
+                "-ss",
+                &span.start_sec.to_string(),
+                "-i",
+                path,
+                "-t",
+                &dt.to_string(),
+                "-vn",
+                "-ac",
+                "1",
+                "-ar",
+                "16000",
+                "-acodec",
+                "pcm_s16le",
+                "-f",
+                "wav",
+                "pipe:1",
+            ])
+            .output()?;
+        ensure!(
+            output.status.success() && output.stdout.len() > 80,
+            "Audio unavailable: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let raw = transport.infer(&output.stdout, "audio.wav", language, prompt)?;
+        let inferred = stt::normalize_whisper_inference(
+            path.into(),
+            if server.cpu_fallback {
+                SttBackend::WhispercppCpu
+            } else {
+                SttBackend::WhispercppMetal
+            },
+            raw,
+            None,
+            Some(dt),
+            Default::default(),
+        );
+        if detected.is_none() {
+            detected = inferred.detected_language;
+        }
+        for (i, mut seg) in inferred.segments.into_iter().enumerate() {
+            seg.id = format!("seg_{n}_{i}");
+            seg.start_sec += span.start_sec;
+            seg.end_sec += span.start_sec;
+            for (j, word) in seg.words.iter_mut().enumerate() {
+                word.id = format!("word_{n}_{i}_{j}");
+                word.start_sec += span.start_sec;
+                word.end_sec += span.start_sec;
+            }
+            segments.push(seg);
+        }
+    }
+    ensure!(!segments.is_empty(), "No speech detected");
+    Ok(json!({"assetPath":path,"detectedLanguage":detected,"segments":segments}))
+}
+
+/// Review and generation use the exact same plan, consent and stale-cache checks
+/// as MCP. The secret passes separately from JSON, never through an edit or log.
+///
+/// # Safety
+/// Caller retains the document, optional C strings and result storage for the
+/// duration of the call. Free the result with os_str_free.
+#[no_mangle]
+pub unsafe extern "C" fn os_mac_narration_media(
+    doc: *mut OsDocument,
+    key: *const c_char,
+    review: *const c_char,
+    allow_paid: bool,
+    out: *mut OsOwnedStr,
+) -> OsStatus {
+    use openscreen_app::{mcp_runtime::narration_backend, settings_store as cfg};
+    use openscreen_core::secrets::{InMemorySecretStore, SecretStore, SecretString};
+    use std::{ffi::CStr, sync::Arc};
+    status((|| {
+        let doc = unsafe { doc.as_mut() }.context("Missing document")?;
+        let out = unsafe { out.as_mut() }.context("Missing result storage")?;
+        let vault = Arc::new(InMemorySecretStore::new());
+        if !key.is_null() {
+            let key = unsafe { CStr::from_ptr(key) }.to_str()?.trim();
+            if !key.is_empty() {
+                vault.set_secret(
+                    &cfg::tts_secret_account("fal"),
+                    &SecretString::new(key.to_owned()),
+                )?;
+            }
+        }
+        let backend = narration_backend(cfg::default_app_config_dir(), Some(vault));
+        let result = if review.is_null() {
+            backend.review_narration(doc.doc())?
+        } else {
+            let review_id = unsafe { CStr::from_ptr(review) }.to_str()?;
+            backend.generate_narration(doc.doc_mut(), allow_paid, Some(review_id))?
+        };
+        *out = OsOwnedStr::from_string(serde_json::to_string(&result)?);
+        Ok(())
+    })())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openscreen_core::document::*;
+
+    fn fixture() -> AxcutDocument {
+        let mut doc = create_empty_document("mac", "Editing", "2026-01-01T00:00:00Z");
+        doc.assets.push(AxcutAsset {
+            id: "a".into(),
+            kind: AssetKind::Video,
+            label: "A".into(),
+            original_path: "screen.mp4".into(),
+            proxy_path: None,
+            waveform_path: None,
+            duration_sec: Some(10.),
+            size_bytes: None,
+            video: None,
+            audio: None,
+            transcription_failure: None,
+            camera_track: None,
+        });
+        doc.project.primary_asset_id = Some("a".into());
+        for i in 0..2 {
+            doc.timeline.clips.push(AxcutClip {
+                id: format!("clip{i}"),
+                asset_id: "a".into(),
+                source_start_sec: 0.,
+                source_end_sec: Some(10.),
+                timeline_start_sec: i as f64 * 10.,
+                timeline_end_sec: (i + 1) as f64 * 10.,
+                word_refs: vec![],
+                origin: RegionOrigin::System,
+                reason: "test".into(),
+                crop_region: None,
+                rotation: None,
+                inserted_speech: None,
+            });
+        }
+        doc
+    }
+
+    #[test]
+    fn mac_trim_on_duplicate_moves_across_join_and_is_restored_as_one_pill() {
+        let mut doc = fixture();
+        doc.timeline.trim_ranges.push(AxcutTrimRange {
+            id: "trim1".into(),
+            asset_id: "a".into(),
+            clip_id: Some("clip1".into()),
+            start_sec: 1.,
+            end_sec: 2.,
+            reason: "cut".into(),
+            origin: RegionOrigin::User,
+        });
+        let pills = ruler(&mut doc, &json!({})).unwrap();
+        assert_eq!(pills[0]["startSec"], json!(11.0));
+        ruler(&mut doc, &json!({"index":0,"startSec":9.0,"endSec":12.0})).unwrap();
+        assert_eq!(doc.timeline.trim_ranges.len(), 2);
+        let pills = ruler(&mut doc, &json!({})).unwrap();
+        assert_eq!(pills.as_array().unwrap().len(), 1);
+        assert_eq!(pills[0]["startSec"], json!(9.0));
+        assert_eq!(pills[0]["endSec"], json!(12.0));
+        ruler(&mut doc, &json!({"index":0,"remove":true})).unwrap();
+        assert!(doc.timeline.trim_ranges.is_empty());
+    }
+
+    #[test]
+    fn mac_failed_edit_is_non_destructive_and_an_insertion_extends_the_same_clip() {
+        let mut doc = fixture();
+        let initial = doc.clone();
+        let mut cursor = Editor::default();
+        let write = |pos: usize, text: &str| json!({"edit":{"op":"write","mode":"insert","target":{"start":pos,"end":pos},"text":text},"continue":true});
+        assert!(step(&mut doc, &mut cursor, write(100000, "outside")).is_err());
+        assert_eq!(doc, initial);
+        let first = step(&mut doc, &mut cursor, write(1, "é")).unwrap();
+        let end = first["caret"].as_u64().unwrap() as usize;
+        let next = step(&mut doc, &mut cursor, write(end, "cole")).unwrap();
+        assert!(next["text"].as_str().unwrap().contains("école"));
+        assert_eq!(
+            doc.timeline
+                .clips
+                .iter()
+                .filter(|c| c.inserted_speech.is_some())
+                .count(),
+            1
+        );
+        assert!(doc.timeline.clips.last().unwrap().timeline_end_sec > 20.);
+    }
+}

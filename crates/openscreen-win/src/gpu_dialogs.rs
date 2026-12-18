@@ -49,24 +49,27 @@ impl ZeroCopyGpuPipeline {
                         state.tr("editor.topbar.export", "Export"),
                         Some(
                             state
-                                .tr("dialogs.export.subtitle", "Save your edit as a video or a GIF")
+                                .tr("editor.exportDialog.subtitle", "Save your edit as a video or a GIF")
                                 .to_string(),
                         ),
                         None,
                     ),
                     ActiveDialog::Settings => (
-                        "AI Settings",
+                        if state.locale.starts_with("fr") { "Paramètres IA" } else { "AI Settings" },
                         Some(
                             match state.settings_tab {
                                 crate::ui_model::SettingsTab::Llm
                                 | crate::ui_model::SettingsTab::SafeStorageMigration => {
                                     "Choose your AI chat provider and model. Keys stay encrypted on this device."
                                 }
-                                crate::ui_model::SettingsTab::TtsHeygen => {
-                                    "fal.ai voice cloning, speech synthesis, and webcam lip-sync."
-                                }
-                                crate::ui_model::SettingsTab::Avatars => {
-                                    "Your personal AI presenter — capture once (15s), reuse across projects and MCP."
+                                crate::ui_model::SettingsTab::VoiceLipSync => {
+                                    if let Some(need) = crate::narration_media::setup_needed(state) {
+                                        crate::narration_media::hint(need, state)
+                                    } else if state.locale.starts_with("fr") {
+                                        "Le lip-sync utilise la caméra du clip ou, si elle manque, votre vidéo de référence."
+                                    } else {
+                                        "Lip-sync uses the clip’s camera first, then your reference video if the clip has no camera."
+                                    }
                                 }
                                 crate::ui_model::SettingsTab::AudioStt => {
                                     "Local Whisper speech-to-text models, default language, and custom terms."
@@ -116,6 +119,9 @@ impl ZeroCopyGpuPipeline {
                         None,
                     ),
                     ActiveDialog::ChatHistory => ("Chat history", None, Some(VectorIcon::Clock)),
+                    ActiveDialog::NarrationVoice => (
+                        crate::narration_view::voice_title(state), None, Some(VectorIcon::Mic),
+                    ),
                     ActiveDialog::UnsavedChanges => ("Unsaved changes", None, None),
                     ActiveDialog::OpenProject => ("Open project", None, Some(VectorIcon::FolderOpen)),
                     ActiveDialog::NewProject => ("New project", None, None),
@@ -499,13 +505,13 @@ impl ZeroCopyGpuPipeline {
                 };
                 let elapsed_str = openscreen_core::export::format_elapsed_short(state.export_elapsed_sec);
                 let meta_str = if size_str.is_empty() {
-                    format!("Exported in {elapsed_str}")
+                    elapsed_str
                 } else {
-                    format!("{size_str} · Exported in {elapsed_str}")
+                    format!("{size_str} · {elapsed_str}")
                 };
 
                 self.draw_text(
-                    "Export complete",
+                    if is_gif {state.tr("editor.exportDialog.exportedGif","GIF exported")} else {state.tr("editor.exportDialog.exportedVideo","Video exported")},
                     RectF { x: card.x + 16.0, y: card.y + 10.0, width: card.width * 0.5, height: 18.0 },
                     13.0,
                     DWRITE_FONT_WEIGHT_SEMI_BOLD,
@@ -525,7 +531,7 @@ impl ZeroCopyGpuPipeline {
                     &state.locale,
                 )?;
                 self.draw_text(
-                    &format!("Saved to {path_str}"),
+                    &format!("{} {path_str}",state.tr("editor.exportDialog.savedTo","Saved to")),
                     RectF { x: card.x + 16.0, y: card.y + 30.0, width: card.width - 32.0, height: 16.0 },
                     11.5,
                     DWRITE_FONT_WEIGHT_NORMAL,
@@ -542,7 +548,7 @@ impl ZeroCopyGpuPipeline {
                     self.fill_round(star_card, 10.0, &sbg);
                     self.stroke_round(star_card, 10.0, &sbrd, 1.0);
                     self.draw_text(
-                        "OpenScreen is free and MIT licensed. A star on GitHub helps other people find it.",
+                        state.tr("editor.exportDialog.starPrompt","OpenScreen is free and MIT licensed. A star on GitHub helps other people find it."),
                         RectF { x: star_card.x + 16.0, y: star_card.y + 10.0, width: star_card.width - 32.0, height: 18.0 },
                         12.0,
                         DWRITE_FONT_WEIGHT_MEDIUM,

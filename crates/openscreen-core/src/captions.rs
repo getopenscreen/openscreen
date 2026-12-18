@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::document::{AudioTrackKind, AxcutDocument, AxcutTranscript, AxcutTrimRange};
+use crate::document::{AxcutClip, AxcutDocument, AxcutTranscript, AxcutTrimRange};
 use crate::scene::{SceneAnnotation, SceneAnnotationText};
 
 pub const CAPTION_FONT_SIZE_MIN: f32 = 16.0;
@@ -434,7 +434,7 @@ fn word_is_trimmed(trims: &[AxcutTrimRange], asset_id: &str, start_sec: f64, end
     let mid = (start_sec + end_sec) * 0.5;
     trims
         .iter()
-        .any(|t| t.asset_id == asset_id && mid >= t.start_sec && mid <= t.end_sec)
+        .any(|t| t.asset_id == asset_id && mid >= t.start_sec && mid < t.end_sec)
 }
 
 fn collect_transcript_map(doc: &AxcutDocument) -> HashMap<&str, &AxcutTranscript> {
@@ -465,6 +465,29 @@ fn transcript_tokens_for_window(
         .and_then(|code| translations.get(code))
         .and_then(|tr| tr.by_asset.get(&transcript.asset_id));
 
+    // Same half-open midpoint rule as Transcript. A word straddling a split
+    // or an edge of a trim can only belong to one visible window.
+    let visible = |a: f64, b: f64| {
+        let mid = 0.5 * (a + b);
+        mid >= win_start_sec && mid < win_end_sec
+            && !word_is_trimmed(trims, &transcript.asset_id, a, b)
+    };
+    let tokens_for_segment = |out: &mut Vec<TimedToken>, text: &str, a: f64, b: f64| {
+        let count = text.split_whitespace().count().max(1) as f64;
+        let step = (b - a).max(0.05) / count;
+        for (i, word) in text.split_whitespace().enumerate() {
+            let start = a + i as f64 * step;
+            let end = start + step;
+            if visible(start, end) {
+                out.push(TimedToken {
+                    clip_index,
+                    start_sec: start.max(win_start_sec) + timeline_offset_sec,
+                    end_sec: end.min(win_end_sec) + timeline_offset_sec,
+                    text: word.to_owned(),
+                });
+            }
+        }
+    };
     let mut out = Vec::new();
     if let Some(tr_map) = translated_segs {
         // Emit translated segments where available, falling back word-by-word otherwise.
@@ -475,26 +498,11 @@ fn transcript_tokens_for_window(
                 if text.is_empty()
                     || seg.end_sec <= win_start_sec
                     || seg.start_sec >= win_end_sec
-                    || word_is_trimmed(trims, &transcript.asset_id, seg.start_sec, seg.end_sec)
                 {
                     continue;
                 }
                 covered_segments.insert(seg.id.as_str());
-                let words: Vec<&str> = text.split_whitespace().collect();
-                let count = words.len().max(1);
-                let s0 = seg.start_sec.max(win_start_sec) + timeline_offset_sec;
-                let s1 = seg.end_sec.min(win_end_sec) + timeline_offset_sec;
-                let span = (s1 - s0).max(0.05);
-                for (idx, w) in words.into_iter().enumerate() {
-                    let f0 = idx as f64 / count as f64;
-                    let f1 = (idx + 1) as f64 / count as f64;
-                    out.push(TimedToken {
-                        clip_index,
-                        start_sec: s0 + span * f0,
-                        end_sec: s0 + span * f1,
-                        text: w.to_owned(),
-                    });
-                }
+                tokens_for_segment(&mut out, text, seg.start_sec, seg.end_sec);
             }
         }
         for word in &transcript.words {
@@ -502,11 +510,7 @@ fn transcript_tokens_for_window(
                 continue;
             }
             let text = word.text.trim();
-            if text.is_empty()
-                || word.end_sec <= win_start_sec
-                || word.start_sec >= win_end_sec
-                || word_is_trimmed(trims, &transcript.asset_id, word.start_sec, word.end_sec)
-            {
+            if text.is_empty() || !visible(word.start_sec, word.end_sec) {
                 continue;
             }
             out.push(TimedToken {
@@ -523,11 +527,7 @@ fn transcript_tokens_for_window(
     if !transcript.words.is_empty() {
         for word in &transcript.words {
             let text = word.text.trim();
-            if text.is_empty()
-                || word.end_sec <= win_start_sec
-                || word.start_sec >= win_end_sec
-                || word_is_trimmed(trims, &transcript.asset_id, word.start_sec, word.end_sec)
-            {
+            if text.is_empty() || !visible(word.start_sec, word.end_sec) {
                 continue;
             }
             out.push(TimedToken {
@@ -543,29 +543,25 @@ fn transcript_tokens_for_window(
             if text.is_empty()
                 || seg.end_sec <= win_start_sec
                 || seg.start_sec >= win_end_sec
-                || word_is_trimmed(trims, &transcript.asset_id, seg.start_sec, seg.end_sec)
             {
                 continue;
             }
-            let words: Vec<&str> = text.split_whitespace().collect();
-            let count = words.len().max(1);
-            let s0 = seg.start_sec.max(win_start_sec) + timeline_offset_sec;
-            let s1 = seg.end_sec.min(win_end_sec) + timeline_offset_sec;
-            let span = (s1 - s0).max(0.05);
-            for (idx, w) in words.into_iter().enumerate() {
-                let f0 = idx as f64 / count as f64;
-                let f1 = (idx + 1) as f64 / count as f64;
-                out.push(TimedToken {
-                    clip_index,
-                    start_sec: s0 + span * f0,
-                    end_sec: s0 + span * f1,
-                    text: w.to_owned(),
-                });
-            }
+            tokens_for_segment(&mut out, text, seg.start_sec, seg.end_sec);
         }
     }
     out.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
     out
+}
+
+fn caption_clips(doc: &AxcutDocument) -> Vec<AxcutClip> {
+    let clips = crate::scene::resolve_visible_clips(doc);
+    if clips.is_empty() {
+        // A transcript-only document may have no video on disk. A fully
+        // trimmed clip must still stay hidden.
+        crate::timeline::resolve_playback_segments(&doc.timeline.clips, &doc.timeline.trim_ranges)
+    } else {
+        clips
+    }
 }
 
 pub fn derive_caption_cues(doc: &AxcutDocument, settings: &CaptionSettings) -> Vec<CaptionCue> {
@@ -582,7 +578,7 @@ pub fn derive_caption_cues(doc: &AxcutDocument, settings: &CaptionSettings) -> V
         let vo_tracks: Vec<_> = doc
             .audio_tracks
             .iter()
-            .filter(|t| t.kind == AudioTrackKind::Voiceover && !t.muted)
+            .filter(|t| crate::audio_live::is_legacy_voiceover(t) && !t.muted)
             .collect();
         if !vo_tracks.is_empty() {
             for track in vo_tracks {
@@ -590,9 +586,13 @@ pub fn derive_caption_cues(doc: &AxcutDocument, settings: &CaptionSettings) -> V
                     let s0 = track.source_start_sec.unwrap_or(0.0);
                     let s1 = track.source_end_sec.unwrap_or(s0 + track.duration_sec.max(3600.0));
                     let offset = (track.start_ms / 1000.0) - s0;
+                    let trims: Vec<_> = doc.timeline.trim_ranges.iter()
+                        .filter(|t| t.clip_id.as_ref().is_none_or(|id| id == &track.id))
+                        .cloned()
+                        .collect();
                     tokens.extend(transcript_tokens_for_window(
                         tr,
-                        &doc.timeline.trim_ranges,
+                        &trims,
                         &translations,
                         lang,
                         s0,
@@ -606,18 +606,7 @@ pub fn derive_caption_cues(doc: &AxcutDocument, settings: &CaptionSettings) -> V
     }
 
     if tokens.is_empty() {
-        let mut clips = crate::scene::resolve_visible_clips(doc);
-        if clips.is_empty() {
-            clips = crate::timeline::resolve_playback_segments(
-                &doc.timeline.clips,
-                &doc.timeline.trim_ranges,
-            );
-            clips.sort_by(|a, b| a.timeline_start_sec.total_cmp(&b.timeline_start_sec));
-        }
-        if clips.is_empty() {
-            clips = doc.timeline.clips.clone();
-            clips.sort_by(|a, b| a.timeline_start_sec.total_cmp(&b.timeline_start_sec));
-        }
+        let clips = caption_clips(doc);
         for (idx, clip) in clips.iter().enumerate() {
             if let Some(tr) = transcripts.get(clip.asset_id.as_str()) {
                 let s0 = clip.source_start_sec;
@@ -626,7 +615,9 @@ pub fn derive_caption_cues(doc: &AxcutDocument, settings: &CaptionSettings) -> V
                     .unwrap_or(s0 + (clip.timeline_end_sec - clip.timeline_start_sec).max(0.1));
                 tokens.extend(transcript_tokens_for_window(
                     tr,
-                    &doc.timeline.trim_ranges,
+                    // Already clipped by occurrence. Reapplying source-wide
+                    // trims would also hide that word on every duplicate.
+                    &[],
                     &translations,
                     lang,
                     s0,
@@ -783,8 +774,7 @@ pub fn format_subtitle_file(doc: &AxcutDocument, lang: Option<&str>, fmt: Subtit
     }
     let cues = derive_caption_cues(doc, &settings);
 
-    let mut clips = doc.timeline.clips.clone();
-    clips.sort_by(|a, b| a.timeline_start_sec.total_cmp(&b.timeline_start_sec));
+    let clips = caption_clips(doc);
 
     let mut out = String::new();
     if fmt == SubtitleFormat::Vtt {
@@ -866,11 +856,11 @@ mod tests {
                 word_ids: vec!["w1".into(), "w2".into(), "w3".into(), "w4".into(), "w5".into()],
             }],
             words: vec![
-                AxcutWord { id: "w1".into(), segment_id: "seg1".into(), start_sec: 0.5, end_sec: 0.9, text: "Hello".into(), original_text: None, source: None },
-                AxcutWord { id: "w2".into(), segment_id: "seg1".into(), start_sec: 0.95, end_sec: 1.3, text: "world".into(), original_text: None, source: None },
-                AxcutWord { id: "w3".into(), segment_id: "seg1".into(), start_sec: 1.35, end_sec: 1.7, text: "from".into(), original_text: None, source: None },
-                AxcutWord { id: "w4".into(), segment_id: "seg1".into(), start_sec: 1.75, end_sec: 2.2, text: "native".into(), original_text: None, source: None },
-                AxcutWord { id: "w5".into(), segment_id: "seg1".into(), start_sec: 2.25, end_sec: 2.9, text: "captions".into(), original_text: None, source: None },
+                AxcutWord { keep_voice: false, camera_requested: None, id: "w1".into(), segment_id: "seg1".into(), start_sec: 0.5, end_sec: 0.9, text: "Hello".into(), original_text: None, source: None },
+                AxcutWord { keep_voice: false, camera_requested: None, id: "w2".into(), segment_id: "seg1".into(), start_sec: 0.95, end_sec: 1.3, text: "world".into(), original_text: None, source: None },
+                AxcutWord { keep_voice: false, camera_requested: None, id: "w3".into(), segment_id: "seg1".into(), start_sec: 1.35, end_sec: 1.7, text: "from".into(), original_text: None, source: None },
+                AxcutWord { keep_voice: false, camera_requested: None, id: "w4".into(), segment_id: "seg1".into(), start_sec: 1.75, end_sec: 2.2, text: "native".into(), original_text: None, source: None },
+                AxcutWord { keep_voice: false, camera_requested: None, id: "w5".into(), segment_id: "seg1".into(), start_sec: 2.25, end_sec: 2.9, text: "captions".into(), original_text: None, source: None },
             ],
         });
         doc
@@ -907,6 +897,32 @@ mod tests {
         assert_eq!(anns[0].space.as_deref(), Some("frame"));
         assert_eq!(anns[0].kind, "text");
         assert_eq!(anns[0].text.as_ref().unwrap().content, "Bonjour monde entier");
+    }
+
+    #[test]
+    fn captions_and_srt_follow_the_trimmed_occurrence_and_compressed_clock() {
+        let mut doc = sample_doc_with_transcript();
+        let mut copy = doc.timeline.clips[0].clone();
+        copy.id = "c2".into();
+        copy.timeline_start_sec = 10.;
+        copy.timeline_end_sec = 20.;
+        doc.timeline.clips.push(copy);
+        doc.timeline.trim_ranges.push(crate::document::AxcutTrimRange {
+            id: "trim1".into(),
+            asset_id: "a1".into(),
+            clip_id: Some(doc.timeline.clips[0].id.clone()),
+            start_sec: 0.,
+            end_sec: 1.35,
+            reason: "cut".into(),
+            origin: RegionOrigin::User,
+        });
+        let srt = format_subtitle_file(&doc, None, SubtitleFormat::Srt);
+        assert_eq!(srt.matches("Hello").count(), 1);
+        assert!(srt.contains("00:00:09,150 -->"), "{srt}");
+        doc.timeline.trim_ranges[0].clip_id = None;
+        doc.timeline.trim_ranges[0].end_sec = 10.;
+        assert!(derive_caption_cues(&doc, &CaptionSettings::default()).is_empty());
+        assert!(format_subtitle_file(&doc, None, SubtitleFormat::Srt).is_empty());
     }
 
     #[test]

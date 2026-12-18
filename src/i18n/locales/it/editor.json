@@ -118,6 +118,7 @@
 		"camera": "Fotocamera",
 		"editableCursor": "Cursore modificabile",
 		"editableCursorTip": "Attivo: cursore modificabile, con cambio di stile e zoom automatico. Disattivo: cursore di sistema, registrato nel video.",
+		"countdown": "Conto alla rovescia",
 		"autoZoom": "Zoom automatico dopo la registrazione",
 		"hideDesktopIcons": "Nascondi icone della scrivania",
 		"hideDesktopIconsHintMac": "Esclude le icone della scrivania dalle registrazioni dello schermo. Restano sulla tua scrivania.",

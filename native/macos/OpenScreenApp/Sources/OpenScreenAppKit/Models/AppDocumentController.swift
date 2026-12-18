@@ -213,7 +213,7 @@ public final class AppDocumentController: ObservableObject {
                     cameraTrack: nil
                 ),
             ],
-            transcript: AxcutTranscriptModel(
+            transcripts: [AxcutTranscriptModel(
                 assetId: assetId,
                 language: "en",
                 segments: [
@@ -234,7 +234,7 @@ public final class AppDocumentController: ObservableObject {
                     AxcutWordModel(id: "w_5", segmentId: "seg_1", startSec: 2.65, endSec: 3.3, text: "macOS", originalText: nil, source: .asr),
                     AxcutWordModel(id: "w_6", segmentId: "seg_1", startSec: 3.35, endSec: 4.2, text: "studio.", originalText: nil, source: .asr),
                 ]
-            ),
+            )],
             timeline: AxcutTimelineModel(
                 clips: [
                     AxcutClipModel(
@@ -303,6 +303,20 @@ public final class AppDocumentController: ObservableObject {
     }
 
     // MARK: - Core Sync & Persistence
+
+    var sourceDimensions: (width: UInt32, height: UInt32) {
+        if let sourceID = document.timeline.clips.first?.assetId,
+           let video = document.assets.first(where: { $0.id == sourceID })?.video,
+           video.width > 0, video.height > 0 {
+            return (video.width, video.height)
+        }
+        return NativeExportQuality.p1080.dimensions
+    }
+
+    func makeSnapshot() throws -> String {
+        let data = try JSONEncoder().encode(document)
+        return String(decoding: data, as: UTF8.self)
+    }
 
     public func syncCoreDocumentFromModel() {
         do {

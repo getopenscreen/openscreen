@@ -484,9 +484,6 @@ pub struct NativeTtsAudioConfig {
     pub auto_transcribe_import: bool,
     pub voice_enhance_enabled: bool,
     pub mute_recording: bool,
-    /// Opt-in PiP webcam animation when inserting transcript speech (`#295`).
-    #[serde(default)]
-    pub animate_webcam_on_insert: bool,
 }
 
 impl Default for NativeTtsAudioConfig {
@@ -505,7 +502,6 @@ impl Default for NativeTtsAudioConfig {
             auto_transcribe_import: true,
             voice_enhance_enabled: true,
             mute_recording: false,
-            animate_webcam_on_insert: false,
         }
     }
 }
@@ -754,39 +750,7 @@ pub fn normalize_llm_provider_id(raw: &str) -> &'static str {
     }
 }
 
-pub fn default_app_config_dir() -> PathBuf {
-    #[cfg(target_os = "macos")]
-    {
-        if let Ok(home) = std::env::var("HOME") {
-            let trimmed = home.trim();
-            if !trimmed.is_empty() {
-                return PathBuf::from(trimmed)
-                    .join("Library")
-                    .join("Application Support")
-                    .join("OpenScreen");
-            }
-        }
-    }
-    if let Ok(appdata) = std::env::var("APPDATA") {
-        let trimmed = appdata.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed).join("OpenScreen");
-        }
-    }
-    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
-        let trimmed = xdg.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed).join("openscreen");
-        }
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        let trimmed = home.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed).join(".config").join("openscreen");
-        }
-    }
-    std::env::temp_dir().join("openscreen-native")
-}
+pub use openscreen_core::narration_clips::default_app_config_dir;
 
 pub fn default_electron_user_data_dir() -> PathBuf {
     #[cfg(target_os = "macos")]
@@ -2261,7 +2225,7 @@ pub fn format_fal_http_error(operation: &str, status: u16, body: &[u8]) -> Strin
     }
     if status == 401 || status == 403 {
         return format!(
-            "fal.ai rejected your API key (HTTP {status}). Check your key in AI Settings -> Voice & Avatar."
+            "fal.ai rejected your API key (HTTP {status}). Check your key in AI Settings -> Voice & Lip-Sync."
         );
     }
     if status == 429 {
@@ -2398,6 +2362,44 @@ pub fn fal_upload_bytes(
     }
 }
 
+/// Events from a single request. Never pass credentials, URLs or provider logs to the UI.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FalProgress {
+    Uploading,
+    Submitting,
+    Queued(Option<u64>),
+    Processing,
+    Waiting,
+    Downloading,
+    Converting,
+}
+
+impl FalProgress {
+    fn from_status(value: &serde_json::Value) -> Self {
+        let status = value["status"].as_str().unwrap_or_default();
+        if status.eq_ignore_ascii_case("IN_QUEUE") {
+            Self::Queued(value["queue_position"].as_u64())
+        } else if status.eq_ignore_ascii_case("IN_PROGRESS") {
+            Self::Processing
+        } else {
+            Self::Waiting
+        }
+    }
+
+    fn message(self) -> String {
+        match self {
+            Self::Uploading => "Uploading to fal.ai…".into(),
+            Self::Submitting => "Sending request to fal.ai…".into(),
+            Self::Queued(Some(position)) => format!("Queued on fal.ai (#{position})…"),
+            Self::Queued(None) => "Queued on fal.ai…".into(),
+            Self::Processing => "Processing on fal.ai…".into(),
+            Self::Waiting => "Waiting for fal.ai…".into(),
+            Self::Downloading => "Downloading result…".into(),
+            Self::Converting => "Converting media…".into(),
+        }
+    }
+}
+
 /// Submit a request to `https://queue.fal.run/{model_path}`, poll `status_url` every 1.5 s
 /// (cancellable) until `COMPLETED`, and return the final JSON result from `response_url` (or
 /// return immediately if `fal.ai` responds synchronously).
@@ -2407,6 +2409,22 @@ pub fn fal_queue_run(
     payload: &serde_json::Value,
     cancel: &std::sync::atomic::AtomicBool,
     on_progress: &mut dyn FnMut(&str),
+) -> Result<serde_json::Value> {
+    fal_queue_run_with_progress(
+        api_key,
+        model_path,
+        payload,
+        cancel,
+        &mut |event| on_progress(&event.message()),
+    )
+}
+
+pub fn fal_queue_run_with_progress(
+    api_key: &str,
+    model_path: &str,
+    payload: &serde_json::Value,
+    cancel: &std::sync::atomic::AtomicBool,
+    on_progress: &mut dyn FnMut(FalProgress),
 ) -> Result<serde_json::Value> {
     fal_queue_run_with_base(
         "https://queue.fal.run",
@@ -2424,7 +2442,7 @@ fn fal_queue_run_with_base(
     model_path: &str,
     payload: &serde_json::Value,
     cancel: &std::sync::atomic::AtomicBool,
-    on_progress: &mut dyn FnMut(&str),
+    on_progress: &mut dyn FnMut(FalProgress),
 ) -> Result<serde_json::Value> {
     use std::sync::atomic::Ordering;
     use std::time::Duration;
@@ -2441,6 +2459,7 @@ fn fal_queue_run_with_base(
     let auth_hdr = format!("Key {}", api_key.trim());
     let body_bytes = serde_json::to_vec(payload)?;
 
+    on_progress(FalProgress::Submitting);
     let (status, resp) = http_request_bytes(
         "POST",
         &submit_url,
@@ -2485,6 +2504,7 @@ fn fal_queue_run_with_base(
         return Ok(val);
     }
 
+    on_progress(FalProgress::from_status(&val));
     let status_url = status_url_opt.unwrap_or_else(|| {
         let rid = req_id_opt.as_deref().unwrap_or_default();
         format!("{clean_base}/{clean_path}/requests/{rid}/status")
@@ -2531,16 +2551,13 @@ fn fal_queue_run_with_base(
                 .unwrap_or(st_str);
             anyhow::bail!("fal.ai `{clean_path}` failed: {detail}");
         }
-        if let Some(pos) = sv["queue_position"].as_u64() {
-            on_progress(&format!("Queued on fal.ai (#{pos})…"));
-        } else {
-            on_progress("Processing on fal.ai…");
-        }
+        on_progress(FalProgress::from_status(&sv));
         if sleep_cancellable(cancel, Duration::from_millis(1500)) {
             anyhow::bail!("fal.ai request cancelled");
         }
     }
 
+    on_progress(FalProgress::Downloading);
     let (rst, rbody) = http_request_bytes(
         "GET",
         &response_url,
@@ -2559,9 +2576,12 @@ fn fal_queue_run_with_base(
     Ok(result_val)
 }
 
-/// Extract a clean H.264 real webcam segment right before/around `cut_source_sec`
-/// (`target_dur_sec.clamp(2.5, 8.0)` s) scaled to `max_height` (`480` / `720` / `1080`, even dims)
-/// for `fal.ai` Video-to-Video Sync Lipsync.
+/// Shared between timeline source selection and the actual lip-sync extraction.
+pub fn lipsync_segment_duration(target_dur_sec: f64) -> f64 {
+    target_dur_sec.clamp(2.5, 8.0)
+}
+
+/// Extract a clean H.264 camera segment scaled to the requested resolution.
 pub fn extract_webcam_segment_mp4_with_resolution(
     ffmpeg: &Path,
     webcam_path: &Path,
@@ -2579,7 +2599,7 @@ pub fn extract_webcam_segment_mp4_with_resolution(
     if let Some(parent) = out_mp4.parent() {
         fs::create_dir_all(parent)?;
     }
-    let seg_dur = target_dur_sec.clamp(2.5, 8.0);
+    let seg_dur = lipsync_segment_duration(target_dur_sec);
     let start_sec = (cut_source_sec - seg_dur).max(0.0);
     let h_cap = max_height.clamp(240, 2160) & !1;
     let vf = format!("scale=-2:'min({h_cap},trunc(ih/2)*2)',format=yuv420p");
@@ -2880,6 +2900,24 @@ pub fn fal_clone_voice_from_recording(
     cancel: &std::sync::atomic::AtomicBool,
     on_progress: &mut dyn FnMut(&str),
 ) -> Result<String> {
+    fal_clone_voice_with_progress(
+        api_key,
+        voice_model,
+        wav_path,
+        reference_text,
+        cancel,
+        &mut |event| on_progress(&event.message()),
+    )
+}
+
+pub fn fal_clone_voice_with_progress(
+    api_key: &str,
+    voice_model: &str,
+    wav_path: &Path,
+    reference_text: Option<&str>,
+    cancel: &std::sync::atomic::AtomicBool,
+    on_progress: &mut dyn FnMut(FalProgress),
+) -> Result<String> {
     let trimmed_model = voice_model.trim();
     if matches!(trimmed_model, "elevenlabs-v4-turbo" | "elevenlabs-v4") {
         return Ok(String::new());
@@ -2915,18 +2953,17 @@ pub fn fal_clone_voice_from_recording(
     if wav_bytes.len() < 1024 {
         anyhow::bail!("voice sample WAV is empty or invalid");
     }
-    on_progress("Uploading speaker sample to fal.ai…");
+    on_progress(FalProgress::Uploading);
     let audio_url = fal_upload_bytes(api_key, "recording_sample.wav", "audio/wav", &wav_bytes)?;
 
     match trimmed_model {
         "chatterbox-multilingual" => Ok(audio_url),
         "qwen3-tts-1.7b" => {
-            on_progress("Extracting Qwen3-TTS speaker embedding on fal.ai…");
             let mut payload = serde_json::json!({ "audio_url": audio_url });
             if let Some(ref_txt) = reference_text.map(str::trim).filter(|s| !s.is_empty()) {
                 payload["reference_text"] = serde_json::Value::String(ref_txt.to_owned());
             }
-            let res = fal_queue_run(
+            let res = fal_queue_run_with_progress(
                 api_key,
                 "fal-ai/qwen-3-tts/clone-voice/1.7b",
                 &payload,
@@ -2944,9 +2981,8 @@ pub fn fal_clone_voice_from_recording(
             Ok(emb_url.to_owned())
         }
         _ => {
-            on_progress("Cloning MiniMax speaker voice on fal.ai…");
             let payload = serde_json::json!({ "audio_url": audio_url });
-            let res = fal_queue_run(
+            let res = fal_queue_run_with_progress(
                 api_key,
                 "fal-ai/minimax/voice-clone",
                 &payload,
@@ -3064,7 +3100,7 @@ pub fn format_elevenlabs_http_error(operation: &str, status: u16, body: &[u8]) -
         return "ElevenLabs credit balance exhausted (HTTP 402). Check your credits on elevenlabs.io.".to_owned();
     }
     if status == 401 {
-        return "ElevenLabs rejected your API key (HTTP 401). Check your key in AI Settings -> Voice & Avatar, or open Setup Guide.".to_owned();
+        return "ElevenLabs rejected your API key (HTTP 401). Check your key in AI Settings -> Voice & Lip-Sync, or open Setup Guide.".to_owned();
     }
     if status == 402 || combined_lower.contains("payment_required") {
         return "ElevenLabs plan or billing limit reached (HTTP 402). Check your plan on elevenlabs.io.".to_owned();
@@ -3187,7 +3223,7 @@ pub fn parse_elevenlabs_subscription_payload(
 }
 
 impl ElevenLabsKeyCapabilities {
-    /// Crisp 1-line status string displayed in `AI Settings -> Voice & Avatar`.
+    /// Crisp 1-line status string displayed in `AI Settings -> Voice & Lip-Sync`.
     pub fn summary_line(&self) -> String {
         if !self.valid_key {
             return self
@@ -4205,6 +4241,67 @@ pub fn generate_webcam_continuity_clip_with_options(
     lipsync_mode: Option<&str>,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<ContinuityVideoOutcome> {
+    generate_webcam_continuity_clip_with_progress(
+        config_dir,
+        provider_id,
+        api_key,
+        spoken_text,
+        host_webcam_path,
+        cut_source_sec,
+        audio_wav_path,
+        duration_sec,
+        cam_w,
+        cam_h,
+        fps,
+        video_model,
+        video_resolution,
+        lipsync_mode,
+        cancel,
+        WebcamReference::Insertion,
+        &mut |_| {},
+    )
+}
+
+/// A filmed passage already has its own motion. An insertion uses a
+/// neighbouring sample. Both are assembled by Transcript after lip-sync.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum WebcamReference {
+    Insertion,
+    FilmedPassage,
+    Presenter,
+}
+
+impl WebcamReference {
+    fn sample_end(self, at: f64, duration: f64) -> f64 {
+        // The extractor takes a window ending at its input position.
+        if self == Self::FilmedPassage {
+            at + lipsync_segment_duration(duration)
+        } else {
+            at
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn generate_webcam_continuity_clip_with_progress(
+    config_dir: &Path,
+    provider_id: &str,
+    api_key: &str,
+    spoken_text: &str,
+    host_webcam_path: &Path,
+    cut_source_sec: f64,
+    audio_wav_path: Option<&Path>,
+    duration_sec: f64,
+    cam_w: u32,
+    cam_h: u32,
+    fps: f64,
+    video_model: Option<&str>,
+    video_resolution: Option<&str>,
+    lipsync_mode: Option<&str>,
+    cancel: &std::sync::atomic::AtomicBool,
+    reference: WebcamReference,
+    on_progress: &mut dyn FnMut(FalProgress),
+) -> Result<ContinuityVideoOutcome> {
     use std::sync::atomic::Ordering;
     use std::time::Duration;
 
@@ -4260,6 +4357,7 @@ pub fn generate_webcam_continuity_clip_with_options(
                 .unwrap_or(DEFAULT_FAL_VIDEO_MODEL_ID);
             let (endpoint, is_real_webcam) = fal_video_model_endpoint(chosen_model);
             let audio_bytes = fs::read(wav_path)?;
+            on_progress(FalProgress::Uploading);
             let audio_url = match fal_upload_bytes(api_key, "speech.wav", "audio/wav", &audio_bytes) {
                 Ok(u) => u,
                 Err(err) => {
@@ -4279,7 +4377,7 @@ pub fn generate_webcam_continuity_clip_with_options(
                 if let Err(err) = extract_webcam_segment_mp4_with_resolution(
                     &ffmpeg,
                     host_webcam_path,
-                    cut_source_sec,
+                    reference.sample_end(cut_source_sec, duration_sec),
                     duration_sec,
                     max_h,
                     &seg_mp4,
@@ -4342,7 +4440,7 @@ pub fn generate_webcam_continuity_clip_with_options(
                 )
             };
 
-            let run_res = fal_queue_run(api_key, endpoint, &payload, cancel, &mut |_| {});
+            let run_res = fal_queue_run_with_progress(api_key, endpoint, &payload, cancel, on_progress);
             let val = match run_res {
                 Ok(v) => v,
                 Err(err) => {
@@ -4368,6 +4466,7 @@ pub fn generate_webcam_continuity_clip_with_options(
                     reason: "fal.ai PiP video response missing video.url — kept audio with webcam hidden.".into(),
                 });
             };
+            on_progress(FalProgress::Downloading);
             let (dl_st, dl_bytes) =
                 http_request_bytes("GET", out_url, &[], None, Duration::from_secs(120))?;
             if !(200..300).contains(&dl_st) || dl_bytes.is_empty() {
@@ -4381,10 +4480,14 @@ pub fn generate_webcam_continuity_clip_with_options(
                 });
             }
             fs::write(&raw_mp4, &dl_bytes)?;
+            on_progress(FalProgress::Converting);
             conform_continuity_webcam_clip(
                 &ffmpeg,
                 &raw_mp4,
-                Some(&end_png),
+                // Only a legacy bridge returns to a frozen cut frame. Forcing
+                // this on every cue jumps back to its first pose before the
+                // compositor performs its own transition.
+                (reference == WebcamReference::Insertion).then_some(end_png.as_path()),
                 duration_sec,
                 cam_w,
                 cam_h,
@@ -4882,6 +4985,31 @@ pub fn synthesize_tts_take_with_options(
     language_hint: Option<&str>,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<TtsSynthesisResult> {
+    synthesize_tts_take_with_progress(
+        config_dir,
+        tts_id,
+        voice,
+        text,
+        api_key,
+        model_id_override,
+        language_hint,
+        cancel,
+        &mut |_| {},
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn synthesize_tts_take_with_progress(
+    config_dir: &Path,
+    tts_id: &str,
+    voice: &str,
+    text: &str,
+    api_key: &str,
+    model_id_override: Option<&str>,
+    language_hint: Option<&str>,
+    cancel: &std::sync::atomic::AtomicBool,
+    on_progress: &mut dyn FnMut(FalProgress),
+) -> Result<TtsSynthesisResult> {
     use anyhow::bail;
     use std::io::Write;
     use std::process::{Command, Stdio};
@@ -4899,7 +5027,7 @@ pub fn synthesize_tts_take_with_options(
     match tts_id {
         "fal" => {
             if api_key.trim().is_empty() {
-                bail!("fal.ai API key is not configured (go to AI Settings -> Voice & Avatar or run scripts/set-openscreen-tts-keys.ps1)");
+                bail!("fal.ai API key is not configured (go to AI Settings -> Voice & Lip-Sync or run scripts/set-openscreen-tts-keys.ps1)");
             }
             let model_id = model_id_override
                 .map(str::trim)
@@ -4932,13 +5060,14 @@ pub fn synthesize_tts_take_with_options(
                     "mp3",
                 ),
             };
-            let val = fal_queue_run(api_key, endpoint, &payload, cancel, &mut |_| {})?;
+            let val = fal_queue_run_with_progress(api_key, endpoint, &payload, cancel, on_progress)?;
             let audio_url = val["audio"]["url"]
                 .as_str()
                 .or_else(|| val["audio_url"].as_str())
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| anyhow::anyhow!("fal.ai `{endpoint}` response missing audio.url"))?;
+            on_progress(FalProgress::Downloading);
             let (dl_status, audio_bytes) =
                 http_request_bytes("GET", audio_url, &[], None, Duration::from_secs(120))?;
             if !(200..300).contains(&dl_status) || audio_bytes.is_empty() {
@@ -4947,6 +5076,7 @@ pub fn synthesize_tts_take_with_options(
                     format_fal_http_error("fal.ai audio download", dl_status, &audio_bytes)
                 );
             }
+            on_progress(FalProgress::Converting);
             let tmp_raw = out_dir.join(format!("{take_id}.{ext}"));
             let out_wav = out_dir.join(format!("{take_id}.wav"));
             fs::write(&tmp_raw, &audio_bytes)?;
@@ -5239,6 +5369,8 @@ pub fn resolve_bundled_asset_path(raw: &str) -> String {
             roots.push(anc.to_path_buf());
         }
     }
+    // The compile-time checkout is a developer fallback, never a portable runtime root.
+    #[cfg(any(debug_assertions, test))]
     for anc in Path::new(env!("CARGO_MANIFEST_DIR")).ancestors() {
         roots.push(anc.to_path_buf());
     }
@@ -5296,6 +5428,7 @@ pub fn resolve_onnx_runtime_dll() -> Option<PathBuf> {
             roots.push(anc.to_path_buf());
         }
     }
+    #[cfg(any(debug_assertions, test))]
     for anc in Path::new(env!("CARGO_MANIFEST_DIR")).ancestors() {
         roots.push(anc.to_path_buf());
     }
@@ -5482,22 +5615,25 @@ pub fn resolve_ffmpeg_executable() -> Option<PathBuf> {
             }
         }
     }
-    let plat_dir = platform_bin_dir();
-    let bin_names: &[&str] = if cfg!(windows) {
-        &["ffmpeg-shared.exe", "ffmpeg.exe"]
-    } else {
-        &["ffmpeg-shared", "ffmpeg"]
-    };
-    for anc in Path::new(env!("CARGO_MANIFEST_DIR")).ancestors() {
-        for name in bin_names {
-            let cand = anc
-                .join("electron")
-                .join("native")
-                .join("bin")
-                .join(plat_dir)
-                .join(name);
-            if cand.is_file() {
-                return Some(cand);
+    #[cfg(any(debug_assertions, test))]
+    {
+        let plat_dir = platform_bin_dir();
+        let bin_names: &[&str] = if cfg!(windows) {
+            &["ffmpeg-shared.exe", "ffmpeg.exe"]
+        } else {
+            &["ffmpeg-shared", "ffmpeg"]
+        };
+        for anc in Path::new(env!("CARGO_MANIFEST_DIR")).ancestors() {
+            for name in bin_names {
+                let cand = anc
+                    .join("electron")
+                    .join("native")
+                    .join("bin")
+                    .join(plat_dir)
+                    .join(name);
+                if cand.is_file() {
+                    return Some(cand);
+                }
             }
         }
     }
@@ -5956,7 +6092,7 @@ mod tests {
     }
 
     #[test]
-    fn round16_format_elevenlabs_http_error_sanitizes_json_and_persists_animate_pip() {
+    fn round16_format_elevenlabs_http_error_sanitizes_json() {
         let voices_write_json = br#"{"detail":{"type":"authentication_error","code":"missing_permissions","message":"The API key you used is missing the permission voices_write to execute this operation.","status":"missing_permissions","request_id":"ee6bb4cb-1234-5678"}}"#;
         let msg_perm = format_elevenlabs_http_error("Auto-clone voice", 401, voices_write_json);
         assert!(msg_perm.contains("Voices -> Write"), "got: {msg_perm}");
@@ -5967,7 +6103,7 @@ mod tests {
             401,
             br#"{"detail":{"status":"invalid_api_key","message":"Invalid API key","request_id":"abc123"}}"#,
         );
-        assert!(msg_401.contains("HTTP 401") && msg_401.contains("Voice & Avatar"), "got: {msg_401}");
+        assert!(msg_401.contains("HTTP 401") && msg_401.contains("Voice & Lip-Sync"), "got: {msg_401}");
         assert!(!msg_401.contains('{') && !msg_401.contains("request_id"));
 
         let msg_402 = format_elevenlabs_http_error(
@@ -6072,14 +6208,80 @@ mod tests {
         let msg_gen = format_elevenlabs_http_error("ElevenLabs speech", 500, generic_body.as_bytes());
         assert!(msg_gen.chars().count() <= 160, "len={}", msg_gen.chars().count());
         assert!(!msg_gen.contains('{') && !msg_gen.contains("detail") && !msg_gen.contains("request_id"));
+    }
 
-        // Persisted `animate_webcam_on_insert` defaults false and round-trips true cleanly
-        let mut cfg = NativeTtsAudioConfig::default();
-        assert!(!cfg.animate_webcam_on_insert);
-        cfg.animate_webcam_on_insert = true;
-        let json = serde_json::to_string(&cfg).unwrap();
-        let back: NativeTtsAudioConfig = serde_json::from_str(&json).unwrap();
-        assert!(back.animate_webcam_on_insert);
+    #[test]
+    fn filmed_lipsync_uses_the_current_motion_instead_of_the_previous_phrase() {
+        for duration in [1.0, 7.04, 12.0] {
+            let end = WebcamReference::FilmedPassage.sample_end(4.0, duration);
+            assert!((end - lipsync_segment_duration(duration) - 4.0).abs() < 1e-6);
+            assert_eq!(WebcamReference::Presenter.sample_end(4.0, duration), 4.0);
+            assert_eq!(WebcamReference::Insertion.sample_end(4.0, duration), 4.0);
+        }
+    }
+
+    #[test]
+    fn fal_progress_follows_queue_then_processing_then_download() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::AtomicBool;
+
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", server.local_addr().unwrap());
+        let worker = std::thread::spawn(move || {
+            for body in [
+                r#"{"request_id":"test","status":"IN_QUEUE","queue_position":3}"#,
+                r#"{"status":"IN_PROGRESS","queue_position":0}"#,
+                r#"{"status":"COMPLETED"}"#,
+                r#"{"ok":true}"#,
+            ] {
+                let (mut client, _) = server.accept().unwrap();
+                let mut reader = BufReader::new(&client);
+                let mut len = 0;
+                for line in reader.by_ref().lines() {
+                    let line = line.unwrap();
+                    if line.is_empty() {
+                        break;
+                    }
+                    if let Some(size) = line.to_lowercase().strip_prefix("content-length:") {
+                        len = size.trim().parse::<usize>().unwrap();
+                    }
+                }
+                reader.read_exact(&mut vec![0; len]).unwrap();
+                write!(client, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+        });
+        let mut states = vec![];
+        let result = fal_queue_run_with_base(
+            &base, "local-test", "example", &serde_json::json!({}),
+            &AtomicBool::new(false), &mut |s| states.push(s),
+        ).unwrap();
+        worker.join().unwrap();
+        assert_eq!(result["ok"], true);
+        assert_eq!(states, [
+            FalProgress::Submitting, FalProgress::Queued(Some(3)),
+            FalProgress::Processing, FalProgress::Downloading,
+        ]);
+        assert_eq!(FalProgress::from_status(&serde_json::json!({"status":"IN_QUEUE"})),
+            FalProgress::Queued(None));
+    }
+
+    #[test]
+    fn legacy_camera_switch_is_ignored_without_losing_lip_sync_settings() {
+        let config = NativeTtsAudioConfig {
+            fal_video_model: "sync-lipsync-v2-pro".into(),
+            fal_video_resolution: "1080p".into(),
+            fal_lipsync_mode: "loop".into(),
+            ..Default::default()
+        };
+        let current = serde_json::to_value(&config).unwrap();
+        assert!(current.get("animateWebcamOnInsert").is_none());
+        for enabled in [true, false] {
+            let mut legacy = current.clone();
+            legacy["animateWebcamOnInsert"] = serde_json::json!(enabled);
+            let restored: NativeTtsAudioConfig = serde_json::from_value(legacy).unwrap();
+            assert_eq!(restored, config);
+        }
     }
 
     #[test]
@@ -6160,7 +6362,7 @@ mod tests {
             401,
             br#"{"detail":"Invalid API key","request_id":"req_abc"}"#,
         );
-        assert!(e401.contains("HTTP 401") && e401.contains("Voice & Avatar"), "got: {e401}");
+        assert!(e401.contains("HTTP 401") && e401.contains("Voice & Lip-Sync"), "got: {e401}");
         assert!(!e401.contains('{') && !e401.contains("detail") && !e401.contains("request_id"));
 
         let e402 = format_fal_http_error(

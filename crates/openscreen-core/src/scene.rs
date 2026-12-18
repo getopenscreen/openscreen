@@ -22,7 +22,10 @@ use crate::layout_regions::{
     resolve_webcam_layout_preset, resolve_webcam_reactive_zoom, LAYOUT_TRANSITION_SECONDS,
 };
 use crate::store::next_unique_id;
-use crate::timeline::{project_regions_to_source, resolve_playback_segments, RulerRegion};
+use crate::timeline::{
+    project_regions_to_source, resolve_playback_segments, segment_raw_span_sec, subtract_interval,
+    Interval,
+};
 
 /// Reference short-side pixels for `roundnessFrac` (`paramUnits.ts`).
 pub const ROUNDNESS_REFERENCE_PX: f32 = 1080.0;
@@ -508,6 +511,9 @@ pub struct SceneAudioTrack {
     pub trim_start_sec: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trim_end_sec: Option<f64>,
+    /// Only clip-bound takes follow speed edits. Independent beds stay at native speed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playback_rate: Option<f64>,
     #[serde(default)]
     pub fade_in_sec: f64,
     #[serde(default)]
@@ -583,6 +589,9 @@ pub struct SceneDescription {
     pub audio: SceneAudio,
     #[serde(default)]
     pub audio_tracks: Vec<SceneAudioTrack>,
+    /// Half-open output intervals in seconds. Silence the recording before adding takes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub primary_mutes: Vec<[f64; 2]>,
     #[serde(default)]
     pub click_sound: SceneClickSound,
     #[serde(default)]
@@ -611,14 +620,62 @@ pub fn resolve_visible_clips(doc: &AxcutDocument) -> Vec<AxcutClip> {
         doc.assets.iter().map(|a| (a.id.as_str(), a)).collect();
     let mut segments = resolve_playback_segments(&doc.timeline.clips, &doc.timeline.trim_ranges);
     segments.sort_by(|a, b| a.timeline_start_sec.total_cmp(&b.timeline_start_sec));
-    segments
-        .into_iter()
-        .filter(|clip| {
-            assets
-                .get(clip.asset_id.as_str())
-                .is_some_and(|a| !a.original_path.is_empty())
-        })
-        .collect()
+    let mut visible = Vec::new();
+    for segment in segments {
+        let Some(asset) = assets.get(segment.asset_id.as_str()).filter(|a| !a.original_path.is_empty()) else {
+            continue;
+        };
+        let Some(track) = asset.camera_track.as_ref() else {
+            visible.push(segment);
+            continue;
+        };
+        // Camera edits only split the renderer's projection. Never cut the
+        // source clip, move narration, or change the project's duration.
+        let Some(layer) = track.narration_camera.as_ref() else {
+            visible.push(segment);
+            continue;
+        };
+        let mut start = segment.source_start_sec;
+        let end = segment.resolved_source_end_sec();
+        for boundary in layer.passages.iter().flat_map(|p| [p.span.start,p.span.end]) {
+            if boundary <= start + 1e-6 || boundary >= end - 1e-6
+                || track.camera_at(start) == track.camera_at(boundary)
+            {
+                continue;
+            }
+            visible.push(camera_window(&segment, start, boundary));
+            start = boundary;
+        }
+        visible.push(camera_window(&segment, start, end));
+    }
+    visible
+}
+
+fn camera_window(segment: &AxcutClip, start: f64, end: f64) -> AxcutClip {
+    let mut part = segment.clone();
+    part.source_start_sec = start;
+    part.source_end_sec = Some(end);
+    part.timeline_start_sec = segment.timeline_start_sec + (start - segment.source_start_sec);
+    part.timeline_end_sec = part.timeline_start_sec + (end - start);
+    part
+}
+
+/// Resolve the same camera for layout, export and both preview paths.
+/// Old insertions may store the video only in InsertedSpeechMeta.
+pub fn clip_camera<'a>(asset: &'a AxcutAsset, clip: &'a AxcutClip) -> Option<crate::camera::CameraView<'a>> {
+    let track = asset.camera_track.as_ref();
+    if track.is_none_or(|t| t.narration_camera.is_none()) {
+        if let Some(path) = clip.inserted_speech.as_ref()
+            .and_then(|m| m.animated_webcam_path.as_deref())
+            .filter(|s| !s.trim().is_empty())
+        {
+            return Some(crate::camera::CameraView {
+                path, offset_ms: 0,
+                width: track.and_then(|t| t.width), height: track.and_then(|t| t.height),
+            });
+        }
+    }
+    track?.camera_at(clip.source_start_sec)
 }
 
 /// Build the native multiclip stream (`buildNativeClipList` in `src/native/sceneDescription.ts`).
@@ -638,31 +695,9 @@ pub fn build_native_clip_list(doc: &AxcutDocument) -> Vec<SceneClip> {
         .into_iter()
         .filter_map(|clip| {
             let asset = assets.get(clip.asset_id.as_str())?;
-            let (webcam_path, webcam_offset_sec) = if let Some(meta) = &clip.inserted_speech {
-                // Pure SSOT: camera stream exists iff a generated webcam video exists on this clip.
-                if let Some(p) = meta
-                    .animated_webcam_path
-                    .as_deref()
-                    .filter(|s| !s.trim().is_empty())
-                {
-                    (p.to_owned(), 0.0)
-                } else if let Some(cam) = asset
-                    .camera_track
-                    .as_ref()
-                    .filter(|c| c.visible && !c.source_path.trim().is_empty())
-                {
-                    (cam.source_path.clone(), cam.offset_ms as f64 / 1000.0)
-                } else {
-                    (String::new(), 0.0)
-                }
-            } else {
-                match &asset.camera_track {
-                    Some(cam) if cam.visible && !cam.source_path.is_empty() => {
-                        (cam.source_path.clone(), cam.offset_ms as f64 / 1000.0)
-                    }
-                    _ => (String::new(), 0.0),
-                }
-            };
+            let (webcam_path, webcam_offset_sec) = clip_camera(asset, &clip)
+                .map(|c| (c.path.to_owned(), c.offset_ms as f64 / 1000.))
+                .unwrap_or_default();
             let has_avatar_audio_override = asset
                 .camera_track
                 .as_ref()
@@ -692,61 +727,6 @@ pub fn build_native_clip_list(doc: &AxcutDocument) -> Vec<SceneClip> {
             })
         })
         .collect()
-}
-
-impl RulerRegion for crate::document::AxcutZoomRegion {
-    fn region_id(&self) -> &str {
-        &self.id
-    }
-    fn start_ms(&self) -> f64 {
-        self.start_ms
-    }
-    fn end_ms(&self) -> f64 {
-        self.end_ms
-    }
-    fn clip_id(&self) -> Option<&str> {
-        self.clip_id.as_deref()
-    }
-    fn source_start_sec(&self) -> Option<f64> {
-        self.source_start_sec
-    }
-    fn source_end_sec(&self) -> Option<f64> {
-        self.source_end_sec
-    }
-    fn identity_key(&self) -> String {
-        let mut map = Map::new();
-        map.insert("depth".to_owned(), Value::from(self.depth));
-        map.insert(
-            "focus".to_owned(),
-            serde_json::json!({ "cx": self.focus.cx, "cy": self.focus.cy }),
-        );
-        if let Some(fm) = self.focus_mode {
-            map.insert(
-                "focusMode".to_owned(),
-                Value::String(match fm {
-                    ZoomFocusMode::Manual => "manual".to_owned(),
-                    ZoomFocusMode::Auto => "auto".to_owned(),
-                }),
-            );
-        }
-        if let Some(rp) = self.rotation_preset {
-            map.insert(
-                "rotationPreset".to_owned(),
-                Value::String(match rp {
-                    Rotation3DPreset::Left => "left".to_owned(),
-                    Rotation3DPreset::Right => "right".to_owned(),
-                    Rotation3DPreset::Orbit => "orbit".to_owned(),
-                }),
-            );
-        }
-        if let Some(cs) = self.custom_scale {
-            map.insert("customScale".to_owned(), Value::from(cs));
-        }
-        if let Some(hc) = self.hide_cursor {
-            map.insert("hideCursor".to_owned(), Value::Bool(hc));
-        }
-        crate::timeline::region_identity_key(&map)
-    }
 }
 
 fn parse_background_value(
@@ -894,6 +874,118 @@ fn parse_webcam_crop(val: Option<&Value>) -> Option<SceneCrop> {
         width,
         height,
     })
+}
+
+/// Preserve video segment indices (which also address crops, layouts and captions).
+/// Only audio is split at narration edits, trim edges and speed changes.
+fn project_recording_audio(
+    doc: &AxcutDocument,
+    visible: &[AxcutClip],
+    assets: &HashMap<&str, &AxcutAsset>,
+    mute_recording: bool,
+    tracks: &mut Vec<SceneAudioTrack>,
+) -> Vec<[f64; 2]> {
+    use crate::audio_live::{audible_narration, doc_speed_spans, project_doc_raw_to_programme_sec};
+
+    let speeds = doc_speed_spans(doc);
+    let mut mutes: Vec<Interval> = doc.timeline.mute_ranges.iter().map(|m| Interval {
+        start_sec: m.start_sec,
+        end_sec: m.end_sec,
+    }).collect();
+    let mut emit = |part: Interval, host: Interval, wav_start: f64, track: &SceneAudioTrack| {
+        let mut edges = vec![part.start_sec, part.end_sec];
+        for speed in &speeds {
+            for edge in [speed.start_sec, speed.end_sec] {
+                if part.start_sec < edge && edge < part.end_sec {
+                    edges.push(edge);
+                }
+            }
+        }
+        edges.sort_by(f64::total_cmp);
+        edges.dedup();
+        let mut start_sec = project_doc_raw_to_programme_sec(doc, part.start_sec);
+        for pair in edges.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            let rate = speeds.iter().find(|r| a >= r.start_sec && a < r.end_sec)
+                .map_or(1.0, |r| r.speed);
+            tracks.push(SceneAudioTrack {
+                start_sec,
+                trim_start_sec: wav_start + (a - host.start_sec),
+                trim_end_sec: Some(wav_start + (b - host.start_sec)),
+                playback_rate: (rate != 1.0).then_some(rate),
+                fade_in_sec: if a == host.start_sec { track.fade_in_sec } else { 0.0 },
+                fade_out_sec: if b == host.end_sec { track.fade_out_sec } else { 0.0 },
+                ..track.clone()
+            });
+            start_sec += (b - a) / rate;
+        }
+    };
+
+    let segments: Vec<_> = visible.iter().map(|clip| {
+        (clip, segment_raw_span_sec(clip, &doc.timeline.clips))
+    }).collect();
+    for (t, window) in audible_narration(doc, None) {
+        mutes.push(window.raw);
+        let Some(asset) = assets.get(t.asset_id.as_str()) else { continue };
+        let take = SceneAudioTrack {
+            path: asset.original_path.clone(),
+            gain_db: t.gain_db as f32,
+            fade_in_sec: t.fade_in_ms as f64 / 1000.0,
+            fade_out_sec: t.fade_out_ms as f64 / 1000.0,
+            kind: SceneAudioTrackKind::Voiceover,
+            ..Default::default()
+        };
+        for (_, seg) in &segments {
+            let part = Interval {
+                start_sec: window.raw.start_sec.max(seg.start_sec),
+                end_sec: window.raw.end_sec.min(seg.end_sec),
+            };
+            if part.end_sec > part.start_sec {
+                emit(part, window.raw, window.wav_offset_sec, &take);
+            }
+        }
+    }
+
+    // An avatar voice is a replacement for the recording. Its external WAV must
+    // obey the same silences, even when an erasure leaves no replacement take.
+    if !mute_recording {
+        for (clip, raw) in segments {
+            let Some(path) = assets.get(clip.asset_id.as_str())
+                .and_then(|a| a.camera_track.as_ref())
+                .and_then(|c| c.active_override_audio_path())
+            else { continue };
+            let mut kept = vec![raw];
+            for mute in &mutes {
+                kept = subtract_interval(&kept, *mute);
+            }
+            let avatar = SceneAudioTrack {
+                path: path.to_owned(),
+                fade_in_sec: 0.02,
+                fade_out_sec: 0.04,
+                kind: SceneAudioTrackKind::Voiceover,
+                ..Default::default()
+            };
+            for part in kept {
+                emit(part, raw, clip.source_start_sec, &avatar);
+            }
+        }
+    }
+
+    mutes.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
+    let mut projected: Vec<[f64; 2]> = Vec::new();
+    for mute in mutes {
+        let a = project_doc_raw_to_programme_sec(doc, mute.start_sec);
+        let b = project_doc_raw_to_programme_sec(doc, mute.end_sec);
+        if b <= a {
+            continue;
+        }
+        if let Some(last) = projected.last_mut().filter(|last| a <= last[1]) {
+            last[1] = last[1].max(b);
+        } else {
+            projected.push([a, b]);
+        }
+    }
+    projected
 }
 
 /// Foundational `AxcutDocument -> SceneDescription` builder covering visible clips,
@@ -1258,7 +1350,7 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
     let mut audio_tracks: Vec<SceneAudioTrack> = doc
         .audio_tracks
         .iter()
-        .filter(|t| !t.muted)
+        .filter(|t| !t.muted && !crate::audio_live::is_narration(t))
         .filter_map(|t| {
             let asset = assets_by_id.get(t.asset_id.as_str())?;
             let prog_start = crate::audio_live::project_doc_raw_to_programme_sec(
@@ -1271,6 +1363,7 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
                 gain_db: t.gain_db as f32,
                 trim_start_sec: t.source_start_sec.unwrap_or(0.0).max(0.0),
                 trim_end_sec: t.source_end_sec,
+                playback_rate: None,
                 fade_in_sec: (t.fade_in_ms as f64 / 1000.0).max(0.0),
                 fade_out_sec: (t.fade_out_ms as f64 / 1000.0).max(0.0),
                 kind: match t.kind {
@@ -1280,40 +1373,13 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
             })
         })
         .collect();
-    // SSOT camera-source audio override: when a clip's active camera source is `Avatar` and
-    // carries a generated voice WAV (`avatar_audio_path`), that narration cleanly replaces the
-    // clip's recorded mic audio (already muted via `SceneClip.has_audio = false`) without
-    // creating any orphan voiceover pill on the timeline!
-    if !mute_recording {
-        for clip in &visible {
-            if let Some(asset) = assets_by_id.get(clip.asset_id.as_str()) {
-                if let Some(ap) = asset
-                    .camera_track
-                    .as_ref()
-                    .and_then(|c| c.active_override_audio_path())
-                {
-                    let prog_start = crate::audio_live::project_doc_raw_to_programme_sec(
-                        doc,
-                        clip.timeline_start_sec.max(0.0),
-                    );
-                    let src_end = clip
-                        .source_end_sec
-                        .or(asset.duration_sec)
-                        .unwrap_or(clip.source_start_sec + (clip.timeline_end_sec - clip.timeline_start_sec));
-                    audio_tracks.push(SceneAudioTrack {
-                        path: ap.to_owned(),
-                        start_sec: prog_start.max(0.0),
-                        gain_db: 0.0,
-                        trim_start_sec: clip.source_start_sec.max(0.0),
-                        trim_end_sec: Some(src_end),
-                        fade_in_sec: 0.02,
-                        fade_out_sec: 0.04,
-                        kind: SceneAudioTrackKind::Voiceover,
-                    });
-                }
-            }
-        }
-    }
+    // Visual seams do not split a WAV or add new audio fades.
+    let audio_windows = doc.assets.iter().any(|a| a.camera_track.as_ref()
+        .is_some_and(|t| t.narration_camera.is_some()))
+        .then(|| resolve_playback_segments(&doc.timeline.clips, &doc.timeline.trim_ranges));
+    let primary_mutes = project_recording_audio(
+        doc, audio_windows.as_deref().unwrap_or(&visible), &assets_by_id, mute_recording, &mut audio_tracks,
+    );
 
     let aspect_ratio_str = legacy
         .and_then(|m| m.get("aspectRatio"))
@@ -1381,29 +1447,13 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
                 * crop.map_or(1.0, |cr| cr.height))
             .round()
             .max(1.0);
-            let cam_track = asset
-                .and_then(|a| a.camera_track.as_ref())
-                .filter(|ct| ct.visible && !ct.source_path.trim().is_empty());
-            let has_cam = if let Some(meta) = &clip.inserted_speech {
-                meta.has_generated_webcam() || cam_track.is_some()
-            } else {
-                cam_track.is_some()
-            };
-            let cam_dims = if has_cam {
-                Some(cam_track.map_or(
-                    (
-                        (960.0 * webcam_crop_box.0).round().max(1.0),
-                        (720.0 * webcam_crop_box.1).round().max(1.0),
-                    ),
-                    |ct| {
-                        let cw = ct.width.unwrap_or(960).max(1) as f32 * webcam_crop_box.0;
-                        let ch = ct.height.unwrap_or(720).max(1) as f32 * webcam_crop_box.1;
-                        (cw.round().max(1.0), ch.round().max(1.0))
-                    },
-                ))
-            } else {
-                None
-            };
+            let cam_track = asset.and_then(|a| clip_camera(a, clip));
+            let has_cam = cam_track.is_some();
+            let cam_dims = cam_track.map(|ct| {
+                let cw = ct.width.unwrap_or(960).max(1) as f32 * webcam_crop_box.0;
+                let ch = ct.height.unwrap_or(720).max(1) as f32 * webcam_crop_box.1;
+                (cw.round().max(1.0), ch.round().max(1.0))
+            });
             ClipGeom {
                 sw,
                 sh,
@@ -1812,47 +1862,13 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
             voice_enhance,
         },
         audio_tracks,
+        primary_mutes,
         click_sound: SceneClickSound::default(),
         crop_by_clip,
         rotation_by_clip,
         webcam_effect,
         shader_effects: Vec::new(),
         output,
-    }
-}
-
-impl RulerRegion for AxcutAnnotationRegion {
-    fn region_id(&self) -> &str {
-        &self.id
-    }
-    fn start_ms(&self) -> f64 {
-        self.start_ms
-    }
-    fn end_ms(&self) -> f64 {
-        self.end_ms
-    }
-    fn clip_id(&self) -> Option<&str> {
-        self.clip_id.as_deref()
-    }
-    fn source_start_sec(&self) -> Option<f64> {
-        self.source_start_sec
-    }
-    fn source_end_sec(&self) -> Option<f64> {
-        self.source_end_sec
-    }
-    fn identity_key(&self) -> String {
-        let mut map = Map::new();
-        map.insert(
-            "kind".to_owned(),
-            Value::String(match self.kind {
-                AnnotationType::Text => "text".to_owned(),
-                AnnotationType::Image => "image".to_owned(),
-                AnnotationType::Figure => "figure".to_owned(),
-                AnnotationType::Blur => "blur".to_owned(),
-            }),
-        );
-        map.insert("content".to_owned(), Value::String(self.content.clone()));
-        crate::timeline::region_identity_key(&map)
     }
 }
 
@@ -2646,6 +2662,137 @@ mod tests {
     use super::*;
     use crate::document::create_empty_document;
 
+    fn narration_fixture() -> AxcutDocument {
+        use crate::document::{AxcutRange, AxcutTrimRange, RegionOrigin};
+        use serde_json::json;
+
+        let mut doc = create_empty_document("narration", "Narration", "2026-12-17T00:00:00Z");
+        doc.assets = serde_json::from_value(json!([
+            {"id":"screen","label":"Screen","originalPath":"film.mp4","durationSec":26.0},
+            {"id":"voice","kind":"audio","label":"Voice","originalPath":"take.wav","durationSec":4.25}
+        ])).unwrap();
+        for (id, at) in [("first", 0.0), ("copy", 6.0)] {
+            doc.timeline.clips.push(AxcutClip {
+                id: id.into(),
+                asset_id: "screen".into(),
+                source_start_sec: 20.0,
+                source_end_sec: Some(26.0),
+                timeline_start_sec: at,
+                timeline_end_sec: at + 6.0,
+                origin: RegionOrigin::User,
+                reason: String::new(),
+                word_refs: vec![],
+                crop_region: None,
+                rotation: None,
+                inserted_speech: None,
+            });
+        }
+        doc.audio_tracks = serde_json::from_value(json!([{
+            "id":"v1","trackId":"narration","clipId":"copy","assetId":"voice","kind":"voiceover",
+            "sourceStartSec":21.0,"sourceEndSec":25.0,"startMs":7000,"endMs":11000,
+            "offsetMs":250,"durationSec":4.25
+        }])).unwrap();
+        doc.timeline.trim_ranges.push(AxcutTrimRange {
+            id: "cut".into(),
+            asset_id: "screen".into(),
+            clip_id: Some("copy".into()),
+            start_sec: 22.0,
+            end_sec: 23.0,
+            reason: "cut".into(),
+            origin: RegionOrigin::User,
+        });
+        doc.timeline.speed_ranges.push(AxcutRange {
+            start_sec: 9.0,
+            end_sec: 10.0,
+            reason: "2x".into(),
+        });
+        doc.timeline.mute_ranges.push(AxcutRange {
+            start_sec: 11.5,
+            end_sec: 12.0,
+            reason: "narration".into(),
+        });
+        doc
+    }
+
+    #[test]
+    fn narration_camera_projection_keeps_the_audio_clock_through_a_cut() {
+        use crate::camera::CameraPassage;
+        let mut doc = narration_fixture();
+        let output = SceneOutput { width:1280, height:720, fps:Some(25.) };
+        let base = build_scene_description(&doc, output);
+        let mut camera = crate::document::AxcutCameraTrack {
+            source_path: "recording.mp4".into(),
+            offset_ms: 100,
+            ..Default::default()
+        };
+        let take = |span| CameraPassage { span, path: "sync.mp4".into(), offset_ms: 500 };
+        camera.apply_camera_passages(20.0..26.0, vec![take(20.0..22.0), take(22.0..25.0)], 640, 480);
+        assert!(camera.restore_camera_passage(20.0..26.0, &(20.0..22.0)));
+        doc.assets[0].camera_track = Some(camera);
+        let scene = build_scene_description(&doc, output);
+        let clips = &scene.clips;
+        assert_eq!(clips.len(), 6);
+        for (i,c) in clips.iter().enumerate() {
+            if matches!(i,1|4) {
+                assert_eq!(c.webcam_path,"sync.mp4");
+                assert_eq!(c.webcam_offset_sec,0.5);
+            } else {
+                assert_eq!(c.webcam_path,"recording.mp4");
+                assert_eq!(c.webcam_offset_sec,0.1);
+            }
+        }
+        assert_eq!(clips[4].source_start_sec,23.);
+        assert_eq!(clips[4].source_end_sec,25.);
+        assert_eq!(clips.iter().map(|c| c.source_end_sec-c.source_start_sec).sum::<f64>(),11.);
+        assert_eq!(doc.timeline.clips.len(),2);
+        assert_eq!(base.audio_tracks, scene.audio_tracks);
+    }
+
+    #[test]
+    fn narration_preview_and_export_share_clip_offsets_after_a_trim() {
+        use crate::audio_live::{next_playback_boundary_dt_sec, resolve_audio_mix};
+        let doc = narration_fixture();
+        let mix = |raw| resolve_audio_mix(&doc, raw, false);
+        assert!(mix(1.5).tracks.is_empty() && !mix(1.5).primary_muted);
+        assert_eq!(next_playback_boundary_dt_sec(&doc, 6.9, 1.0), Some(7.0 - 6.9));
+        assert!(mix(7.5).primary_muted);
+        assert_eq!(mix(7.5).tracks[0].source_time_sec, 0.75);
+        assert!(mix(8.5).primary_muted && mix(8.5).tracks.is_empty());
+        assert_eq!(mix(9.5).tracks[0].source_time_sec, 2.75);
+        assert_eq!(mix(9.5).tracks[0].playback_rate, 2.0);
+        assert_eq!(mix(10.5).tracks[0].source_time_sec, 3.75);
+        assert!(!mix(11.25).primary_muted && mix(11.25).tracks.is_empty());
+        assert_eq!(next_playback_boundary_dt_sec(&doc, 11.25, 1.0), Some(0.25));
+        assert!(mix(11.75).primary_muted && mix(11.75).tracks.is_empty());
+
+        let out = SceneOutput { width: 1280, height: 720, fps: Some(30.0) };
+        let scene = build_scene_description(&doc, out);
+        assert_eq!(scene.clips.len(), 3); // one original and the two kept video segments
+        assert_eq!(scene.primary_mutes, [[7.0, 9.5], [10.0, 10.5]]);
+        let windows: Vec<_> = scene.audio_tracks.iter().map(|t| {
+            (t.start_sec, t.trim_start_sec, t.trim_end_sec.unwrap(), t.playback_rate)
+        }).collect();
+        assert_eq!(windows, [
+            (7.0, 0.25, 1.25, None),
+            (8.0, 2.25, 3.25, Some(2.0)),
+            (8.5, 3.25, 4.25, None),
+        ]);
+    }
+
+    #[test]
+    fn narration_replaces_avatar_audio_only_on_the_edited_occurrence() {
+        use crate::document::AxcutCameraTrack;
+        let mut doc = narration_fixture();
+        let mut camera = AxcutCameraTrack::default();
+        camera.set_avatar_source("face.mp4".into(), Some("old.wav".into()), None, None);
+        doc.assets[0].camera_track = Some(camera);
+        let out = SceneOutput { width: 1280, height: 720, fps: Some(30.0) };
+        let scene = build_scene_description(&doc, out);
+        let old: Vec<_> = scene.audio_tracks.iter().filter(|t| t.path == "old.wav")
+            .map(|t| (t.start_sec, t.trim_start_sec, t.trim_end_sec.unwrap())).collect();
+        assert_eq!(old, [(0.0, 20.0, 26.0), (6.0, 20.0, 21.0), (9.5, 25.0, 25.5)]);
+    }
+
     #[test]
     fn build_scene_serializes_camera_framing_and_webcam_effect() {
         let mut doc = create_empty_document("cam_fx", "Camera Effects", "2026-12-12T00:00:00Z");
@@ -2832,8 +2979,8 @@ mod tests {
                 word_ids: vec!["w1".into(), "w2".into()],
             }],
             words: vec![
-                AxcutWord { id: "w1".into(), segment_id: "s1".into(), start_sec: 0.5, end_sec: 0.9, text: "Caption".into(), original_text: None, source: None },
-                AxcutWord { id: "w2".into(), segment_id: "s1".into(), start_sec: 1.0, end_sec: 1.5, text: "text".into(), original_text: None, source: None },
+                AxcutWord { keep_voice: false, camera_requested: None, id: "w1".into(), segment_id: "s1".into(), start_sec: 0.5, end_sec: 0.9, text: "Caption".into(), original_text: None, source: None },
+                AxcutWord { keep_voice: false, camera_requested: None, id: "w2".into(), segment_id: "s1".into(), start_sec: 1.0, end_sec: 1.5, text: "text".into(), original_text: None, source: None },
             ],
         });
         doc.legacy_editor = Some(serde_json::json!({

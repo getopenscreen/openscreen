@@ -457,11 +457,84 @@ fn push_inline_draft_flow(
     *cx += 27.5;
 }
 
+pub(crate) fn push_transcript_status(
+    state: &EditorPilotState,
+    ix: f32,
+    iw: f32,
+    mut y: f32,
+    controls: &mut Vec<PanelControl>,
+) -> f32 {
+    // Live STT progress & Cancel bar (`STT-7`)
+    if state.stt_phase != SttPhase::Idle {
+        let stt_lbl = if state.stt_progress_label.is_empty() {
+            match state.stt_phase {
+                SttPhase::Downloading => "Downloading Whisper model…".to_string(),
+                SttPhase::Starting => "Starting Whisper…".to_string(),
+                SttPhase::Transcribing => "Transcribing…".to_string(),
+                SttPhase::Error => state.stt_status.clone(),
+                SttPhase::Idle => String::new(),
+            }
+        } else {
+            state.stt_progress_label.clone()
+        };
+        let pct_lbl = if state.stt_phase == SttPhase::Error {
+            String::new()
+        } else if !state.stt_backend_label.is_empty() {
+            format!("{:.0}% · {}", state.stt_progress_pct.clamp(0.0, 100.0), state.stt_backend_label)
+        } else {
+            format!("{:.0}%", state.stt_progress_pct.clamp(0.0, 100.0))
+        };
+        controls.push(PanelControl {
+            id: "tr.stt.progress".into(),
+            rect: RectF { x: ix, y, width: iw, height: 20.0 },
+            kind: PanelControlKind::SectionHeader,
+            label: stt_lbl,
+            value_label: pct_lbl,
+            active: state.stt_phase != SttPhase::Error,
+            slider_frac: (state.stt_progress_pct / 100.0).clamp(0.0, 1.0),
+            swatch_colors: None,
+            visual: ControlVisual::InlineSectionHeader,
+            action: InspectorControlAction::None,
+        });
+        y += 24.0;
+        if state.stt_phase != SttPhase::Error {
+            controls.push(PanelControl {
+                id: "tr.stt.cancel".into(),
+                rect: RectF { x: ix, y, width: iw, height: 28.0 },
+                kind: PanelControlKind::ActionButton,
+                label: state.tr("common.actions.cancel", "Cancel").to_string(),
+                value_label: String::new(),
+                active: true,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::DangerOutline,
+                action: InspectorControlAction::CancelSttTranscription,
+            });
+            y += 36.0;
+        } else {
+            y += 6.0;
+        }
+    }
+
+    // Clean, human-readable, never-clipped error / actionable warning banner only.
+    // All inserted-speech editing, progress badges, and deletion live directly in prose.
+    if let Some(err) = state.transcript_insert_error.as_deref() {
+        push_inline_transcript_banner(err, true, ix, iw, &mut y, controls);
+    } else if let Some(notice) = state.transcript_insert_notice.as_deref() {
+        push_inline_transcript_banner(notice, false, ix, iw, &mut y, controls);
+    }
+
+    y
+}
+
 pub(crate) fn build_inspector_controls(
     state: &EditorPilotState,
     panel: RectF,
     body_rect: RectF,
 ) -> (Vec<PanelControl>, f32) {
+    if state.narration_panel() {
+        return crate::narration_view::controls(state, body_rect);
+    }
     let mut controls = Vec::new();
     let ix = panel.x + 14.0;
     let iw = (panel.width - 28.0).max(160.0);
@@ -1001,11 +1074,7 @@ pub(crate) fn build_inspector_controls(
             y += 40.0;
         }
 
-        let del_lbl = if sel_audio.is_some() {
-            state.tr("common.actions.remove", "Remove")
-        } else {
-            state.tr("settings.inspector.deleteRegion", "Delete")
-        };
+        let del_lbl = state.tr("common.actions.delete", "Delete");
         let del_h = if sel_audio.is_some() { 30.0 } else { 34.0 };
         controls.push(PanelControl {
             id: "sel.delete".into(),
@@ -2454,181 +2523,8 @@ pub(crate) fn build_inspector_controls(
                 y += 34.0;
             }
 
-            // Round 23 — AI Avatar (Pipeline B From-Scratch & From-Clip-Audio) right inside Camera layout!
-            controls.push(PanelControl {
-                id: "lay.av.div".into(),
-                rect: RectF { x: ix, y, width: iw, height: 1.0 },
-                kind: PanelControlKind::SectionHeader,
-                label: String::new(),
-                value_label: String::new(),
-                active: false,
-                slider_frac: 0.0,
-                swatch_colors: None,
-                visual: ControlVisual::DividerLine,
-                action: InspectorControlAction::None,
-            });
-            y += 14.0;
-
-            let has_avatar = state.avatar_profile.has_portrait();
-            let is_fr = state.locale.to_ascii_lowercase().starts_with("fr");
-            controls.push(PanelControl {
-                id: "lay.av.hdr".into(),
-                rect: RectF { x: ix, y, width: (iw - 30.0).max(120.0), height: 22.0 },
-                kind: PanelControlKind::SectionHeader,
-                label: "AI Avatar".into(),
-                value_label: if has_avatar {
-                    if is_fr { "Prêt ✓" } else { "Ready ✓" }
-                } else if is_fr {
-                    "Non configuré"
-                } else {
-                    "Not set"
-                }
-                .into(),
-                active: has_avatar,
-                slider_frac: 0.0,
-                swatch_colors: None,
-                visual: ControlVisual::InlineSectionHeader,
-                action: InspectorControlAction::None,
-            });
-            controls.push(PanelControl {
-                id: "lay.av.settings".into(),
-                rect: RectF { x: ix + iw - 24.0, y: y - 2.0, width: 24.0, height: 24.0 },
-                kind: PanelControlKind::PillButton,
-                label: "⚙".into(),
-                value_label: String::new(),
-                active: false,
-                slider_frac: 0.0,
-                swatch_colors: None,
-                visual: ControlVisual::Default,
-                action: InspectorControlAction::OpenAvatarStudioSettings,
-            });
-            y += 30.0;
-
-            // Round 24 — Pure SSOT Camera Source Switch (Recorded cam <-> AI Avatar) whenever
-            // both sources exist on the active clip's `camera_track` (video + mic/avatar audio).
-            let active_ct = state.active_camera_track();
-            let has_avatar_on_clip = active_ct.is_some_and(|ct| ct.avatar_path().is_some());
-            if let Some(ct) = active_ct.filter(|ct| ct.has_both_sources()) {
-                let is_avatar =
-                    ct.active_source == openscreen_core::document::CameraTrackSource::Avatar;
-                controls.push(PanelControl {
-                    id: "lay.av.src.hdr".into(),
-                    rect: RectF { x: ix, y, width: iw, height: 18.0 },
-                    kind: PanelControlKind::SectionHeader,
-                    label: if is_fr { "Source caméra" } else { "Camera source" }.into(),
-                    value_label: if is_avatar {
-                        if is_fr { "Avatar IA" } else { "AI Avatar" }
-                    } else if is_fr {
-                        "Caméra filmée"
-                    } else {
-                        "Recorded cam"
-                    }
-                    .into(),
-                    active: is_avatar,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: InspectorControlAction::None,
-                });
-                y += 22.0;
-                let bw2 = (iw - 6.0) / 2.0;
-                controls.push(PanelControl {
-                    id: "lay.av.src.recorded".into(),
-                    rect: RectF { x: ix, y, width: bw2, height: 28.0 },
-                    kind: PanelControlKind::SegmentedTab,
-                    label: if is_fr { "Caméra filmée" } else { "Recorded cam" }.into(),
-                    value_label: String::new(),
-                    active: !is_avatar,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: InspectorControlAction::SwitchClipCameraSource(
-                        openscreen_core::document::CameraTrackSource::Recorded,
-                    ),
-                });
-                controls.push(PanelControl {
-                    id: "lay.av.src.avatar".into(),
-                    rect: RectF { x: ix + bw2 + 6.0, y, width: bw2, height: 28.0 },
-                    kind: PanelControlKind::SegmentedTab,
-                    label: if is_fr { "Avatar IA" } else { "AI Avatar" }.into(),
-                    value_label: String::new(),
-                    active: is_avatar,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: InspectorControlAction::SwitchClipCameraSource(
-                        openscreen_core::document::CameraTrackSource::Avatar,
-                    ),
-                });
-                y += 34.0;
-                if ct.avatar_audio_path.is_some() {
-                    controls.push(PanelControl {
-                        id: "lay.av.src.audioNote".into(),
-                        rect: RectF { x: ix, y, width: iw, height: 28.0 },
-                        kind: PanelControlKind::SectionHeader,
-                        label: if is_avatar {
-                            if is_fr {
-                                "Remplace la caméra et le micro sur ce clip."
-                            } else {
-                                "Replaces recorded webcam & mic on this clip."
-                            }
-                        } else if is_fr {
-                            "Caméra filmée et micro d'origine actifs."
-                        } else {
-                            "Filmed webcam & original mic active."
-                        }
-                        .into(),
-                        value_label: String::new(),
-                        active: false,
-                        slider_frac: 0.0,
-                        swatch_colors: None,
-                        visual: ControlVisual::Default,
-                        action: InspectorControlAction::None,
-                    });
-                    y += 30.0;
-                } else {
-                    y += 4.0;
-                }
-            }
-
-            if !has_avatar {
-                controls.push(PanelControl {
-                    id: "lay.av.empty".into(),
-                    rect: RectF { x: ix, y, width: iw, height: 52.0 },
-                    kind: PanelControlKind::SectionHeader,
-                    label: if is_fr {
-                        "Enregistrez votre avatar (15 s) pour ajouter un présentateur parlant sans filmer votre webcam."
-                    } else {
-                        "Record your personal avatar once (15s) to add a talking presenter without filming a webcam."
-                    }
-                    .into(),
-                    value_label: String::new(),
-                    active: false,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::DashedNotice,
-                    action: InspectorControlAction::None,
-                });
-                y += 60.0;
-                controls.push(PanelControl {
-                    id: "lay.av.setup".into(),
-                    rect: RectF { x: ix, y, width: iw, height: 34.0 },
-                    kind: PanelControlKind::ActionButton,
-                    label: if is_fr {
-                        "Configurer mon avatar…"
-                    } else {
-                        "Set up My Avatar…"
-                    }
-                    .into(),
-                    value_label: String::new(),
-                    active: true,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: InspectorControlAction::OpenAvatarStudioSettings,
-                });
-                y += 42.0;
-            } else if state.layout_avatar_busy {
+            let is_fr = state.locale.starts_with("fr");
+            if state.layout_avatar_busy {
                 // Engaging studio progress card: 60fps rotating spinner + live timer + real fal.ai steps
                 let total_steps = state.layout_avatar_total_steps.clamp(3, 5);
                 let step_index = state.layout_avatar_step.clamp(1, total_steps);
@@ -2669,152 +2565,6 @@ pub(crate) fn build_inspector_controls(
                     action: InspectorControlAction::CancelLayoutAvatarGen,
                 });
                 y += 40.0;
-            } else {
-                let bw2 = (iw - 6.0) / 2.0;
-                controls.push(PanelControl {
-                    id: "lay.av.mode.audio".into(),
-                    rect: RectF { x: ix, y, width: bw2, height: 28.0 },
-                    kind: PanelControlKind::SegmentedTab,
-                    label: if is_fr { "Audio du clip" } else { "Clip audio" }.into(),
-                    value_label: String::new(),
-                    active: state.layout_avatar_mode == 0,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: InspectorControlAction::SelectLayoutAvatarMode(0),
-                });
-                controls.push(PanelControl {
-                    id: "lay.av.mode.script".into(),
-                    rect: RectF { x: ix + bw2 + 6.0, y, width: bw2, height: 28.0 },
-                    kind: PanelControlKind::SegmentedTab,
-                    label: if is_fr { "Depuis texte" } else { "From script" }.into(),
-                    value_label: String::new(),
-                    active: state.layout_avatar_mode == 1,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: InspectorControlAction::SelectLayoutAvatarMode(1),
-                });
-                y += 36.0;
-
-                let has_clips = !state.doc.timeline.clips.is_empty();
-                if state.layout_avatar_mode == 0 {
-                    controls.push(PanelControl {
-                        id: "lay.av.audioHint".into(),
-                        rect: RectF { x: ix, y, width: iw, height: 36.0 },
-                        kind: PanelControlKind::SectionHeader,
-                        label: if is_fr {
-                            "Anime votre avatar sur la voix enregistrée du clip actif comme piste caméra."
-                        } else {
-                            "Animates your avatar to match the active clip's recorded voice as its camera track."
-                        }
-                        .into(),
-                        value_label: String::new(),
-                        active: false,
-                        slider_frac: 0.0,
-                        swatch_colors: None,
-                        visual: ControlVisual::Default,
-                        action: InspectorControlAction::None,
-                    });
-                    y += 42.0;
-                    controls.push(PanelControl {
-                        id: "lay.av.genAudio".into(),
-                        rect: RectF { x: ix, y, width: iw, height: 34.0 },
-                        kind: PanelControlKind::ActionButton,
-                        label: if has_avatar_on_clip {
-                            if is_fr {
-                                "✨ Régénérer caméra avatar"
-                            } else {
-                                "✨ Regenerate Avatar Cam"
-                            }
-                        } else if is_fr {
-                            "✨ Générer caméra avatar"
-                        } else {
-                            "✨ Generate Avatar Cam"
-                        }
-                        .into(),
-                        value_label: String::new(),
-                        active: has_clips,
-                        slider_frac: 0.0,
-                        swatch_colors: None,
-                        visual: ControlVisual::Default,
-                        action: if has_clips {
-                            InspectorControlAction::GenerateLayoutAvatarFromAudio
-                        } else {
-                            InspectorControlAction::None
-                        },
-                    });
-                    y += 42.0;
-                } else {
-                    let stored_cues = active_ct.map(|ct| ct.avatar_cues.len()).unwrap_or(0);
-                    let hint_txt = if stored_cues > 0 {
-                        if is_fr {
-                            format!(
-                                "{stored_cues} bloc(s) de parole placés sur ce clip · ouvrez la timeline pour ajuster ou régénérer."
-                            )
-                        } else {
-                            format!(
-                                "{stored_cues} timed speech cue(s) on this clip · open the Script Timeline to adjust or regenerate."
-                            )
-                        }
-                    } else if is_fr {
-                        "Placez vos pilules de texte sur ce clip — des boucles Idle comblent automatiquement les pauses.".to_owned()
-                    } else {
-                        "Place timed speech pills on this clip — reusable Idle Loops fill pauses automatically.".to_owned()
-                    };
-                    controls.push(PanelControl {
-                        id: "lay.av.scriptHint".into(),
-                        rect: RectF { x: ix, y, width: iw, height: 48.0 },
-                        kind: PanelControlKind::SectionHeader,
-                        label: hint_txt,
-                        value_label: String::new(),
-                        active: false,
-                        slider_frac: 0.0,
-                        swatch_colors: None,
-                        visual: ControlVisual::DashedNotice,
-                        action: InspectorControlAction::None,
-                    });
-                    y += 56.0;
-
-                    controls.push(PanelControl {
-                        id: "lay.av.openStudio".into(),
-                        rect: RectF { x: ix, y, width: iw, height: 34.0 },
-                        kind: PanelControlKind::ActionButton,
-                        label: if is_fr {
-                            "✨ Ouvrir la timeline script…"
-                        } else {
-                            "✨ Open Script Timeline…"
-                        }
-                        .into(),
-                        value_label: String::new(),
-                        active: has_clips,
-                        slider_frac: 0.0,
-                        swatch_colors: None,
-                        visual: ControlVisual::Default,
-                        action: if has_clips {
-                            InspectorControlAction::OpenAvatarScriptStudio
-                        } else {
-                            InspectorControlAction::None
-                        },
-                    });
-                    y += 42.0;
-                }
-
-                if !state.layout_avatar_error.is_empty() {
-                    controls.push(PanelControl {
-                        id: "lay.av.err".into(),
-                        rect: RectF { x: ix, y, width: iw, height: 52.0 },
-                        kind: PanelControlKind::SectionHeader,
-                        label: state.layout_avatar_error.clone(),
-                        value_label: String::new(),
-                        active: false,
-                        slider_frac: 0.0,
-                        swatch_colors: None,
-                        visual: ControlVisual::DashedNotice,
-                        action: InspectorControlAction::None,
-                    });
-                    y += 60.0;
-                }
             }
         }
         InspectorFacet::Audio => {
@@ -2877,7 +2627,7 @@ pub(crate) fn build_inspector_controls(
             });
             y += 48.0;
 
-            // T-002 Studio AI Voice Enhance & collapsible Voiceover/TTS section (Coordinator #10)
+            // Studio voice enhancement.
             controls.push(PanelControl {
                 id: "aud.div".into(),
                 rect: RectF { x: ix, y, width: iw, height: 1.0 },
@@ -2906,6 +2656,25 @@ pub(crate) fn build_inspector_controls(
                 action: InspectorControlAction::ToggleVoiceEnhance,
             });
             y += 38.0;
+            // Legacy standalone recordings keep their original programme clock and mix controls.
+            for take in state.doc.audio_tracks.iter().filter(|t| {
+                openscreen_core::audio_live::is_legacy_voiceover(t)
+            }) {
+                let name = state.tr_bi("settings.audio.legacyTake", "Existing take", "Ancienne prise");
+                controls.push(PanelControl {
+                    id: format!("aud.take.{}", take.id),
+                    rect: RectF { x: ix, y, width: iw, height: 30.0 },
+                    kind: PanelControlKind::ActionButton,
+                    label: format!("{name} · {:.1} s", take.start_ms / 1000.0),
+                    value_label: String::new(),
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::InspectLegacyTake(take.id.clone()),
+                });
+                y += 36.0;
+            }
         }
         InspectorFacet::Cursor => {
             // Exact v2.5.0 `14_inspector_cursor.png` (x=[1070..1314], y_top=160, 5-col 43×43 tiles)
@@ -3193,70 +2962,11 @@ pub(crate) fn build_inspector_controls(
                         y += 36.0;
                     }
 
-                    // Live STT progress & Cancel bar (`STT-7`)
-                    if state.stt_phase != SttPhase::Idle {
-                        let stt_lbl = if state.stt_progress_label.is_empty() {
-                            match state.stt_phase {
-                                SttPhase::Downloading => "Downloading Whisper model…".to_string(),
-                                SttPhase::Starting => "Starting Whisper…".to_string(),
-                                SttPhase::Transcribing => "Transcribing…".to_string(),
-                                SttPhase::Error => state.stt_status.clone(),
-                                SttPhase::Idle => String::new(),
-                            }
-                        } else {
-                            state.stt_progress_label.clone()
-                        };
-                        let pct_lbl = if state.stt_phase == SttPhase::Error {
-                            String::new()
-                        } else if !state.stt_backend_label.is_empty() {
-                            format!("{:.0}% · {}", state.stt_progress_pct.clamp(0.0, 100.0), state.stt_backend_label)
-                        } else {
-                            format!("{:.0}%", state.stt_progress_pct.clamp(0.0, 100.0))
-                        };
-                        controls.push(PanelControl {
-                            id: "tr.stt.progress".into(),
-                            rect: RectF { x: ix, y, width: iw, height: 20.0 },
-                            kind: PanelControlKind::SectionHeader,
-                            label: stt_lbl,
-                            value_label: pct_lbl,
-                            active: state.stt_phase != SttPhase::Error,
-                            slider_frac: (state.stt_progress_pct / 100.0).clamp(0.0, 1.0),
-                            swatch_colors: None,
-                            visual: ControlVisual::InlineSectionHeader,
-                            action: InspectorControlAction::None,
-                        });
-                        y += 24.0;
-                        if state.stt_phase != SttPhase::Error {
-                            controls.push(PanelControl {
-                                id: "tr.stt.cancel".into(),
-                                rect: RectF { x: ix, y, width: iw, height: 28.0 },
-                                kind: PanelControlKind::ActionButton,
-                                label: state.tr("common.actions.cancel", "Cancel").to_string(),
-                                value_label: String::new(),
-                                active: true,
-                                slider_frac: 0.0,
-                                swatch_colors: None,
-                                visual: ControlVisual::DangerOutline,
-                                action: InspectorControlAction::CancelSttTranscription,
-                            });
-                            y += 36.0;
-                        } else {
-                            y += 6.0;
-                        }
-                    }
-
+                    y = push_transcript_status(state, ix, iw, y, &mut controls);
                     let words = crate::transcript_ops::build_transcript_words(
                         &state.doc,
                         &state.caption_settings.caption_lane,
                     );
-
-                    // Clean, human-readable, never-clipped error / actionable warning banner only.
-                    // All inserted-speech editing, progress badges, and deletion live directly in prose.
-                    if let Some(err) = state.transcript_insert_error.as_deref() {
-                        push_inline_transcript_banner(err, true, ix, iw, &mut y, &mut controls);
-                    } else if let Some(notice) = state.transcript_insert_notice.as_deref() {
-                        push_inline_transcript_banner(notice, false, ix, iw, &mut y, &mut controls);
-                    }
 
                     if words.is_empty() {
                         // Exact v2.5.0 empty state (`15_inspector_transcript.png`, card height 308px)
@@ -3641,12 +3351,14 @@ pub(crate) fn build_inspector_controls(
                                     slider_frac: 0.0,
                                     swatch_colors: None,
                                     visual: ControlVisual::ProseWord {
+                                        offset: None,
                                         active_playhead: is_now,
                                         trimmed: w.trimmed,
                                         edited: w.edited,
                                         editing: is_editing,
                                         blanked: is_blanked,
                                         synth: w.is_synth,
+                                        pending_camera: false,
                                     },
                                     action: if let Some(scid) = synth_clip_id_opt.clone() {
                                         InspectorControlAction::SelectInsertedSpeechClip(scid)

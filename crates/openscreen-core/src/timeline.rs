@@ -286,6 +286,51 @@ pub fn scope_asset_trims(doc: &mut AxcutDocument, asset_id: &str) {
     doc.timeline.trim_ranges.extend(additional);
 }
 
+/// Add the entire source, not a copy of an edited occurrence. The media
+/// library and new recordings use the raw end even when the tail is trimmed.
+pub fn append_video_asset(doc: &mut AxcutDocument, asset_id: &str) -> Option<String> {
+    use crate::document::{AssetKind, RegionOrigin};
+
+    let asset = doc
+        .assets
+        .iter()
+        .find(|a| a.id == asset_id && a.kind == AssetKind::Video)?;
+    let duration = asset
+        .duration_sec
+        .filter(|t| t.is_finite() && *t > 0.0)
+        .unwrap_or(6.0);
+    let start = crate::audio_live::raw_timeline_duration_sec(doc);
+    let id = next_unique_id("clip");
+    let mut clip = AxcutClip {
+        id: id.clone(),
+        asset_id: asset.id.clone(),
+        source_start_sec: 0.0,
+        source_end_sec: Some(duration),
+        timeline_start_sec: start,
+        timeline_end_sec: start + duration,
+        word_refs: Vec::new(),
+        origin: RegionOrigin::User,
+        reason: asset.label.clone(),
+        crop_region: None,
+        rotation: None,
+        inserted_speech: None,
+    };
+    if let Some(tr) = doc
+        .transcripts
+        .iter()
+        .chain(doc.transcript.iter())
+        .find(|tr| tr.asset_id == asset_id)
+    {
+        sync_clip_words(&mut clip, tr);
+    }
+    scope_asset_trims(doc, asset_id);
+    if doc.project.primary_asset_id.is_none() {
+        doc.project.primary_asset_id = Some(asset_id.to_owned());
+    }
+    doc.timeline.clips.push(clip);
+    Some(id)
+}
+
 /// Keep both halves in the transcript. Each occurrence only references the
 /// words in its half-open source window, including after a nested hold.
 pub fn sync_clip_words(clip: &mut AxcutClip, tr: &AxcutTranscript) {

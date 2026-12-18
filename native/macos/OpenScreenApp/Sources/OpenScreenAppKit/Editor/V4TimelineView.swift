@@ -456,8 +456,8 @@ public struct V4TimelineView: View {
                 let x = trackInsetLeft + CGFloat(spd.startSec * pixelsPerSecond)
                 let dur = max(0.1, spd.endSec - spd.startSec)
                 let w = max(32, CGFloat(dur * pixelsPerSecond))
-                let effectiveDur = dur / 1.5
-                let label = "\(spd.reason.isEmpty ? "1.5×" : spd.reason.replacingOccurrences(of: "x", with: "×")) · \(formatDetailedTimecode(effectiveDur))"
+                let speed = spd.playbackSpeed
+                let label = "\(AxcutRangeModel.speedLabel(speed)) · \(formatDetailedTimecode(dur / speed))"
                 candyPill(
                     icon: "clock",
                     fallback: "clock",

@@ -804,6 +804,7 @@ struct PreviewStageLayout {
     let camera: CGRect
     let screenOrigin: CGPoint
     let screenVisible: Bool
+    let screenCover: Bool
     let cameraVisible: Bool
     let cameraCornerRadius: CGFloat
 
@@ -813,13 +814,26 @@ struct PreviewStageLayout {
         clip: TimelinePreview.Clip? = nil,
         hasCamera: Bool? = nil
     ) {
+        let ratioLower = comp.aspectRatio.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let isOriginalRatio = (ratioLower == "auto" || ratioLower == "original" || ratioLower == "native")
         let videoAspect: CGFloat = {
-            switch comp.aspectRatio {
+            if isOriginalRatio {
+                return max(0.2, clip?.croppedAspect ?? (16.0 / 9.0))
+            }
+            switch ratioLower {
             case "16:10": return 16.0 / 10.0
             case "9:16": return 9.0 / 16.0
             case "1:1": return 1.0
             case "4:3": return 4.0 / 3.0
-            default: return 16.0 / 9.0
+            case "4:5": return 4.0 / 5.0
+            case "3:4": return 3.0 / 4.0
+            case "21:9": return 21.0 / 9.0
+            default:
+                let parts = ratioLower.split(separator: ":")
+                if parts.count == 2, let w = Double(parts[0]), let h = Double(parts[1]), w > 0, h > 0 {
+                    return CGFloat(w / h)
+                }
+                return 16.0 / 9.0
             }
         }()
         // Even border ratio relative to video width (at padding=45, border ≈ 0.0626 * videoW -> 683x417 around 607x342)
@@ -853,6 +867,7 @@ struct PreviewStageLayout {
             screen = CGRect(x: canvasOrigin.x + sOrigin.x, y: canvasOrigin.y + sOrigin.y, width: videoW, height: videoH)
             camera = CGRect(x: 0, y: 0, width: canvasW, height: canvasH)
             screenVisible = false
+            screenCover = false
             cameraVisible = true
             cameraCornerRadius = 0
 
@@ -888,16 +903,23 @@ struct PreviewStageLayout {
             screen = CGRect(x: canvasOrigin.x + ox, y: canvasOrigin.y + oy, width: sw, height: sh)
             camera = CGRect(x: cx, y: cy, width: cw, height: ch)
             screenVisible = true
+            screenCover = false
             cameraVisible = true
             let minR: CGFloat = isRow ? 12 : 8
             cameraCornerRadius = min(24, max(minR, (min(cw, ch) * 0.06).rounded()))
 
         case .noWebcam, .pictureInPicture:
+            let useCover: Bool = {
+                guard comp.formatFollowCursor, !isOriginalRatio, comp.framePreset == .none,
+                      let aspect = clip?.croppedAspect else { return false }
+                return abs((aspect / videoAspect) - 1.0) >= 0.01
+            }()
+            screenCover = useCover
             var videoW = baseVideoW
             var videoH = baseVideoH
             // Fit the source or its crop inside the original slot without
-            // stretching it or changing the background and camera frames.
-            if let aspect = clip?.croppedAspect {
+            // stretching it unless Recording Fill (formatFollowCursor) fills the frame.
+            if !useCover, let aspect = clip?.croppedAspect {
                 videoW = min(videoW, videoH * aspect)
                 videoH = videoW / aspect
             }
@@ -973,9 +995,13 @@ public enum MetalSceneParamsBuilder {
         if let crop = controller.previewClip?.cropRegion {
             params.screenCrop = SIMD4(Float(crop.x), Float(crop.y), Float(crop.width), Float(crop.height))
         }
-        if !controller.isEmptyProject && comp.editableCursorEnabled && controller.hasRecordedCursor {
+        if !controller.isEmptyProject
+            && comp.editableCursorEnabled
+            && controller.hasRecordedCursor
+            && (activeZoom?.hideCursor != true) {
             let hasCamera = controller.previewClip?.camera != nil
-            if !(comp.layoutPreset == .cameraOnly && hasCamera) {
+            let activeLayout = controller.activeLayoutPreset(at: controller.timelineSec)
+            if !(activeLayout == .cameraOnly && hasCamera) {
                 let sample = controller.cursorSample(at: controller.timelineSec)
                 if sample.visible {
                     let point = SIMD2<Float>(Float(sample.x), Float(sample.y))
@@ -1019,9 +1045,11 @@ public enum MetalSceneParamsBuilder {
         params.shadowIntensity = Float(comp.shadowIntensity)
 
         let hasCamera = controller.previewClip?.camera != nil
+        var effectiveComp = comp
+        effectiveComp.layoutPreset = controller.activeLayoutPreset(at: controller.timelineSec)
         let stageLayout = PreviewStageLayout(
             size: stageSize,
-            composition: comp,
+            composition: effectiveComp,
             clip: controller.previewClip,
             hasCamera: hasCamera
         )
@@ -1034,13 +1062,13 @@ public enum MetalSceneParamsBuilder {
         }
         params.webcamShape = {
             if hasCamera {
-                switch comp.layoutPreset {
+                switch effectiveComp.layoutPreset {
                 case .cameraOnly: return 4
                 case .dualFrame, .verticalStack: return 3
                 case .pictureInPicture, .noWebcam: break
                 }
             }
-            switch comp.webcamShape {
+            switch effectiveComp.webcamShape {
             case .circle: return 0
             case .rounded: return 1
             case .square: return 2
@@ -1182,9 +1210,11 @@ public struct MetalZeroCopyCanvasRepresentable: NSViewRepresentable {
             }
         }
         host.stageViewport = { size in
-            PreviewStageLayout(
+            var effectiveComp = controller.composition
+            effectiveComp.layoutPreset = controller.activeLayoutPreset(at: controller.timelineSec)
+            return PreviewStageLayout(
                 size: size,
-                composition: controller.composition,
+                composition: effectiveComp,
                 clip: controller.previewClip,
                 hasCamera: controller.previewClip?.camera != nil
             ).viewport
@@ -1333,9 +1363,14 @@ public struct MetalPreviewContainerView: View {
     public var body: some View {
         GeometryReader { geo in
             let hasCamera = controller.previewClip?.camera != nil
+            let effectiveComp: EditorCompositionSettings = {
+                var c = controller.composition
+                c.layoutPreset = controller.activeLayoutPreset(at: controller.timelineSec)
+                return c
+            }()
             let layout = PreviewStageLayout(
                 size: geo.size,
-                composition: controller.composition,
+                composition: effectiveComp,
                 clip: controller.previewClip,
                 hasCamera: hasCamera
             )
@@ -1371,17 +1406,47 @@ public struct MetalPreviewContainerView: View {
 
                     if let plan = controller.previewPlan, let words = plan.caption(at: controller.timelineSec) {
                         let style = plan.style
+                        let isTop = style.anchorV.lowercased() == "top"
+                        let hAlign: HorizontalAlignment = {
+                            switch style.anchorH.lowercased() {
+                            case "left": return .leading
+                            case "right": return .trailing
+                            default: return .center
+                            }
+                        }()
+                        let textAlign: TextAlignment = {
+                            switch style.anchorH.lowercased() {
+                            case "left": return .leading
+                            case "right": return .trailing
+                            default: return .center
+                            }
+                        }()
+                        let boxAlignment = Alignment(
+                            horizontal: hAlign,
+                            vertical: isTop ? .top : .bottom
+                        )
+                        let fontSizePx = max(11, geo.size.height * style.fontSize / 1080.0)
+                        let captionFont: Font = {
+                            let weight: Font.Weight = style.fontWeight.lowercased() == "bold" ? .bold : .regular
+                            if style.fontFamily.isEmpty || style.fontFamily.caseInsensitiveCompare("Inter") == .orderedSame || style.fontFamily.caseInsensitiveCompare("SF Pro") == .orderedSame {
+                                return .system(size: fontSizePx, weight: weight)
+                            }
+                            return .custom(style.fontFamily, size: fontSizePx).weight(weight)
+                        }()
+                        let hInsetPx = max(12, geo.size.width * CGFloat(max(0, min(25, style.insetX)) / 100.0))
+                        let vInsetPx = max(12, geo.size.height * CGFloat(max(0, min(50, style.insetY)) / 100.0))
                         Text(words)
-                            .font(.system(size: max(11, geo.size.height * style.fontSize / 1080),
-                                          weight: style.fontWeight == "bold" ? .bold : .regular))
-                            .multilineTextAlignment(.center)
+                            .font(captionFont)
+                            .multilineTextAlignment(textAlign)
                             .foregroundStyle(Color(hex: style.color))
                             .padding(.horizontal, 12).padding(.vertical, 5)
-                            .background(Color(hex: style.backgroundColor).opacity(style.backgroundEnabled ? style.backgroundOpacity : 0),
-                                        in: RoundedRectangle(cornerRadius: 6))
-                            .padding(.horizontal, 36)
-                            .padding(.bottom, geo.size.height * 0.095)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                            .background(
+                                Color(hex: style.backgroundColor).opacity(style.backgroundEnabled ? style.backgroundOpacity : 0),
+                                in: RoundedRectangle(cornerRadius: 6)
+                            )
+                            .padding(.horizontal, hInsetPx)
+                            .padding(isTop ? .top : .bottom, vInsetPx)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: boxAlignment)
                             .allowsHitTesting(false)
                     }
 
@@ -1460,14 +1525,30 @@ public struct MetalPreviewContainerView: View {
 
                 // 2. Screen recording frame (hidden when Camera Only has an active camera)
                 if layout.screenVisible {
+                    let activeZoomTilt = controller.activeZoom(at: controller.timelineSec)?.rotationPreset?.lowercased()
+                    let tiltAngleDeg: Double = {
+                        switch activeZoomTilt {
+                        case "left": return -10.0
+                        case "right": return 10.0
+                        case "orbit": return 8.0
+                        default: return 0.0
+                        }
+                    }()
+                    let tiltAxis: (x: CGFloat, y: CGFloat, z: CGFloat) = activeZoomTilt == "orbit"
+                        ? (x: 0.35, y: 1.0, z: 0.0)
+                        : (x: 0.0, y: 1.0, z: 0.0)
                     ZStack(alignment: .topLeading) {
                         if let frameImg = previewPlayer.pausedImage(path: controller.previewClip?.path) {
                             Image(nsImage: frameImg)
                                 .resizable()
-                                .aspectRatio(controller.previewClip?.cropRegion == nil ? nil : videoW / videoH, contentMode: .fill)
+                                .aspectRatio(
+                                    (layout.screenCover || controller.previewClip?.cropRegion == nil) ? nil : videoW / videoH,
+                                    contentMode: .fill
+                                )
                                 .frame(width: videoW, height: videoH)
                                 .scaleEffect(transform.scale)
                                 .offset(transform.offset)
+                                .clipped()
                                 .clipShape(RoundedRectangle(cornerRadius: radius))
                                 .shadow(
                                     color: Color.black.opacity(min(0.65, max(0.0, comp.shadowIntensity * 0.85))),
@@ -1538,6 +1619,7 @@ public struct MetalPreviewContainerView: View {
                                 )
                         }
                     }
+                    .rotation3DEffect(.degrees(tiltAngleDeg), axis: tiltAxis, perspective: 0.55)
                     .offset(x: layout.screenOrigin.x, y: layout.screenOrigin.y)
                 }
 
@@ -1563,12 +1645,16 @@ public struct MetalPreviewContainerView: View {
                     }()
                     let camW = layout.camera.width
                     let camH = layout.camera.height
+                    let cropZ = CGFloat(min(3.0, max(1.0, comp.webcamCropZoom)))
+                    let cropPanX = CGFloat(min(1.0, max(-1.0, comp.webcamCropX))) * camW * (cropZ - 1.0) * 0.5 * (comp.webcamMirror ? 1.0 : -1.0)
+                    let cropPanY = CGFloat(min(1.0, max(-1.0, comp.webcamCropY))) * camH * (cropZ - 1.0) * -0.5
                     Group {
                         if let cutoutImg, camBgMode == .cutout {
                             Image(nsImage: cutoutImg)
                                 .resizable()
                                 .scaledToFill()
-                                .scaleEffect(x: comp.webcamMirror ? -1 : 1, y: 1)
+                                .scaleEffect(x: (comp.webcamMirror ? -1 : 1) * cropZ, y: cropZ)
+                                .offset(x: cropPanX, y: cropPanY)
                                 .frame(width: camW, height: camH)
                                 .clipped()
                         } else if let cutoutImg, camBgMode == .blur {
@@ -1576,7 +1662,8 @@ public struct MetalPreviewContainerView: View {
                                 Image(nsImage: camImg)
                                     .resizable()
                                     .scaledToFill()
-                                    .scaleEffect(x: comp.webcamMirror ? -1 : 1, y: 1)
+                                    .scaleEffect(x: (comp.webcamMirror ? -1 : 1) * cropZ, y: cropZ)
+                                    .offset(x: cropPanX, y: cropPanY)
                                     .frame(width: camW, height: camH)
                                     .clipped()
                                     .blur(
@@ -1586,7 +1673,8 @@ public struct MetalPreviewContainerView: View {
                                 Image(nsImage: cutoutImg)
                                     .resizable()
                                     .scaledToFill()
-                                    .scaleEffect(x: comp.webcamMirror ? -1 : 1, y: 1)
+                                    .scaleEffect(x: (comp.webcamMirror ? -1 : 1) * cropZ, y: cropZ)
+                                    .offset(x: cropPanX, y: cropPanY)
                                     .frame(width: camW, height: camH)
                                     .clipped()
                             }
@@ -1600,7 +1688,8 @@ public struct MetalPreviewContainerView: View {
                                 Image(nsImage: cutoutImg)
                                     .resizable()
                                     .scaledToFill()
-                                    .scaleEffect(x: comp.webcamMirror ? -1 : 1, y: 1)
+                                    .scaleEffect(x: (comp.webcamMirror ? -1 : 1) * cropZ, y: cropZ)
+                                    .offset(x: cropPanX, y: cropPanY)
                                     .frame(width: camW, height: camH)
                                     .clipped()
                             }
@@ -1608,7 +1697,8 @@ public struct MetalPreviewContainerView: View {
                             Image(nsImage: camImg)
                                 .resizable()
                                 .scaledToFill()
-                                .scaleEffect(x: comp.webcamMirror ? -1 : 1, y: 1)
+                                .scaleEffect(x: (comp.webcamMirror ? -1 : 1) * cropZ, y: cropZ)
+                                .offset(x: cropPanX, y: cropPanY)
                                 .frame(width: camW, height: camH)
                                 .clipped()
                         }

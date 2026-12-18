@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import CoreTransferable
 import Foundation
 import OpenScreenCoreBridge
@@ -12,6 +13,8 @@ public enum EditorModalKind: Equatable, Sendable {
     case shortcuts
     case manageRecordings
     case openProject
+    case newProject
+    case avatarStudio
     case editClip(String, dragged: Bool)
 }
 
@@ -150,11 +153,17 @@ public struct EditorShellView: View {
     @State private var keyMonitor: Any?
     @State private var inspectorScrollBottom: Bool
     @State private var showCaptionsSubpane: Bool
-    @State private var recAutoZoom: Bool = true
-    @State private var recHideDesktopIcons: Bool = false
     @State private var recAppendToCurrentProject: Bool = false
     @State private var recCountdownSec: Int = 0
     @State private var showRecSourcePicker: Bool = false
+    @State private var selectedMediaAssetId: String? = nil
+    @State private var mediaVocabDraft: String = ""
+    @State private var mediaRegenLanguage: String = "auto"
+    @State private var mediaTranscribingAssetId: String? = nil
+    @State private var mediaTranscribeError: String? = nil
+    @State private var assetPendingDelete: AxcutAssetModel? = nil
+    @State private var mediaThumbnails: [String: NSImage] = [:]
+    @FocusState private var mediaVocabFocused: Bool
     @State private var shellSize = CGSize(width: 1438, height: 898)
     @State private var transcriptWidth: CGFloat = 434
     @State private var regularWidth: CGFloat?
@@ -335,6 +344,7 @@ public struct EditorShellView: View {
                         services: services,
                         highlightedIndex: $wordmarkHighlightIndex,
                         activateHighlightNonce: $wordmarkActivateNonce,
+                        onNewProjectModal: { activeModal = .newProject },
                         onOpenProjectModal: { activeModal = .openProject },
                         onOpenRecordings: { activeModal = .manageRecordings },
                         onOpenShortcuts: { activeModal = .shortcuts },
@@ -411,6 +421,29 @@ public struct EditorShellView: View {
         } message: {
             Text(controller.mediaError ?? "")
         }
+        .alert(
+            i18n.currentLocale.hasPrefix("fr") ? "Supprimer du projet ?" : "Delete from project?",
+            isPresented: Binding(
+                get: { assetPendingDelete != nil },
+                set: { if !$0 { assetPendingDelete = nil } }
+            ),
+            presenting: assetPendingDelete
+        ) { target in
+            Button(i18n.string("settings.cancel"), role: .cancel) {
+                assetPendingDelete = nil
+            }
+            Button(i18n.string("presets.delete"), role: .destructive) {
+                if selectedMediaAssetId == target.id {
+                    selectedMediaAssetId = nil
+                }
+                controller.deleteAssetFromProject(assetId: target.id)
+                assetPendingDelete = nil
+            }
+        } message: { target in
+            Text(i18n.currentLocale.hasPrefix("fr")
+                ? "Retirer « \(target.label) » du projet et de la timeline ? Le fichier d’origine sur le disque est conservé."
+                : "Remove \"\(target.label)\" from this project and timeline? The original file on disk will not be deleted.")
+        }
     }
 
     private func installKeyboardMonitor() {
@@ -444,15 +477,23 @@ public struct EditorShellView: View {
             }
 
             if openMenu == .wordmark {
+                let menuCount = WordmarkAppMenuView.visibleItemCount(
+                    isManagedChannel: NativeUpdateController.isManagedChannel,
+                    isRecording: capture.isRecording || capture.isSaving
+                )
                 switch event.keyCode {
                 case 125: // Down arrow
-                    wordmarkHighlightIndex = (wordmarkHighlightIndex + 1 + WordmarkAppMenuView.itemCount) % WordmarkAppMenuView.itemCount
+                    if menuCount > 0 {
+                        wordmarkHighlightIndex = (wordmarkHighlightIndex + 1 + menuCount) % menuCount
+                    }
                     return nil
                 case 126: // Up arrow
-                    if wordmarkHighlightIndex <= 0 {
-                        wordmarkHighlightIndex = WordmarkAppMenuView.itemCount - 1
-                    } else {
-                        wordmarkHighlightIndex -= 1
+                    if menuCount > 0 {
+                        if wordmarkHighlightIndex <= 0 {
+                            wordmarkHighlightIndex = menuCount - 1
+                        } else {
+                            wordmarkHighlightIndex -= 1
+                        }
                     }
                     return nil
                 case 36, 76: // Return / Enter
@@ -514,13 +555,36 @@ public struct EditorShellView: View {
         case .export:
             ExportSheetView(controller: controller, i18n: i18n, services: services, onClose: { activeModal = .none })
         case .aiSettings:
-            SettingsView(i18n: i18n, services: services, initialTab: aiSettingsInitialTab, onClose: { activeModal = .none })
+            SettingsView(
+                i18n: i18n,
+                services: services,
+                initialTab: aiSettingsInitialTab,
+                controller: controller,
+                onOpenAvatarStudio: { activeModal = .avatarStudio },
+                onClose: { activeModal = .none }
+            )
         case .shortcuts:
             ShortcutsModalView(i18n: i18n, services: services, onClose: { activeModal = .none })
         case .manageRecordings:
             ManageRecordingsModalView(controller: controller, i18n: i18n, services: services, onClose: { activeModal = .none })
         case .openProject:
             OpenProjectModalView(controller: controller, i18n: i18n, services: services, onClose: { activeModal = .none })
+        case .newProject:
+            NewProjectModalView(
+                controller: controller,
+                i18n: i18n,
+                services: services,
+                onImportMedia: openVideoPanel,
+                onStartRecording: { controller.mode = .rec },
+                onClose: { activeModal = .none }
+            )
+        case .avatarStudio:
+            AvatarScriptStudioSheet(
+                controller: controller,
+                i18n: i18n,
+                services: services,
+                onClose: { activeModal = .none }
+            )
         case let .editClip(clipId, dragged):
             EditClipModalView(
                 controller: controller,
@@ -566,17 +630,45 @@ public struct EditorShellView: View {
         return term.isEmpty ? assets : assets.filter { $0.label.localizedStandardContains(term) }
     }
 
-    private func mediaCard(_ asset: AxcutAssetModel) -> some View {
+    private static let mediaTranscriptionLanguages: [(code: String, label: String)] = [
+        ("auto", "Auto"),
+        ("en", "English"),
+        ("fr", "Français"),
+        ("es", "Español"),
+        ("de", "Deutsch"),
+        ("it", "Italiano"),
+        ("pt", "Português"),
+        ("nl", "Nederlands"),
+        ("pl", "Polski"),
+        ("ru", "Русский"),
+        ("ja", "日本語"),
+        ("ko", "한국어"),
+        ("zh", "中文"),
+        ("ar", "العربية"),
+        ("tr", "Türkçe"),
+        ("vi", "Tiếng Việt"),
+        ("cs", "Čeština"),
+        ("fa", "فارسی"),
+    ]
+
+    private func mediaCard(_ asset: AxcutAssetModel, selected: Bool) -> some View {
         let p = services.palette
+        let hasTranscript = controller.transcript(forAssetId: asset.id).map { !$0.words.isEmpty || !$0.segments.isEmpty } ?? false
         return VStack(alignment: .leading, spacing: 8) {
             ZStack {
-                LinearGradient(
-                    colors: [Color(hex: "#fb7185"), Color(hex: "#f97316")],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-                LucideIconView("film", size: 22, strokeWidth: 2.0, fallback: "film")
-                    .foregroundStyle(.white)
+                if let thumb = mediaThumbnails[asset.id] {
+                    Image(nsImage: thumb)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    LinearGradient(
+                        colors: [Color(hex: "#fb7185"), Color(hex: "#f97316")],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                    LucideIconView("film", size: 22, strokeWidth: 2.0, fallback: "film")
+                        .foregroundStyle(.white)
+                }
             }
             .frame(height: 100)
             .clipShape(RoundedRectangle(cornerRadius: 9))
@@ -587,7 +679,7 @@ public struct EditorShellView: View {
                     .foregroundStyle(p.fgEmphasis)
                     .lineLimit(1)
                 HStack {
-                    Text(String(format: "0:%04.1f", asset.durationSec ?? 0))
+                    Text(formatMediaDuration(asset.durationSec ?? 0))
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(p.muted)
                     Spacer()
@@ -597,7 +689,7 @@ public struct EditorShellView: View {
                             .foregroundStyle(p.muted)
                     }
                     Circle()
-                        .fill(p.brand)
+                        .fill(hasTranscript ? p.brand : p.muted.opacity(0.4))
                         .frame(width: 6, height: 6)
                 }
             }
@@ -605,48 +697,600 @@ public struct EditorShellView: View {
             .padding(.bottom, 4)
         }
         .padding(6)
-        .background(p.surface1, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(p.border, lineWidth: 1))
+        .background(selected ? p.accentSoft : p.surface1, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(selected ? p.brand : p.border, lineWidth: selected ? 2 : 1)
+        )
+        .onAppear { loadMediaThumbnailIfNeeded(for: asset) }
+    }
+
+    private func formatMediaDuration(_ sec: Double) -> String {
+        let clamped = max(0, sec)
+        let mins = Int(clamped) / 60
+        let rem = clamped - Double(mins * 60)
+        return String(format: "%d:%04.1f", mins, rem)
+    }
+
+    private func loadMediaThumbnailIfNeeded(for asset: AxcutAssetModel) {
+        guard asset.kind == .video,
+              mediaThumbnails[asset.id] == nil,
+              !asset.originalPath.isEmpty,
+              FileManager.default.fileExists(atPath: asset.originalPath) else { return }
+        let assetId = asset.id
+        let path = asset.originalPath
+        Task { @MainActor in
+            let cgImage: CGImage? = await Task.detached(priority: .utility) {
+                let avAsset = AVURLAsset(url: URL(fileURLWithPath: path))
+                let gen = AVAssetImageGenerator(asset: avAsset)
+                gen.appliesPreferredTrackTransform = true
+                gen.maximumSize = CGSize(width: 480, height: 270)
+                return try? gen.copyCGImage(at: CMTime(seconds: 0.2, preferredTimescale: 600), actualTime: nil)
+            }.value
+            if let cgImage {
+                mediaThumbnails[assetId] = NSImage(
+                    cgImage: cgImage,
+                    size: NSSize(width: cgImage.width, height: cgImage.height)
+                )
+            }
+        }
+    }
+
+    private func regenerateTranscript(for asset: AxcutAssetModel) {
+        guard mediaTranscribingAssetId == nil else { return }
+        controller.updateProjectVocabulary(mediaVocabDraft)
+        mediaTranscribeError = nil
+
+        let isFr = i18n.currentLocale.hasPrefix("fr")
+        let path = asset.originalPath
+        guard !path.isEmpty, FileManager.default.fileExists(atPath: path) else {
+            mediaTranscribeError = isFr
+                ? "Le fichier source est introuvable sur le disque."
+                : "Source media file was not found on disk."
+            return
+        }
+
+        mediaTranscribingAssetId = asset.id
+
+        let projectId = controller.document.project.id
+        let assetId = asset.id
+        let duration = asset.durationSec
+        let language = mediaRegenLanguage
+        let vocab = controller.document.project.vocabulary ?? ""
+
+        guard let snapshot = try? controller.makeSnapshot() else {
+            mediaTranscribingAssetId = nil
+            mediaTranscribeError = isFr ? "Impossible de préparer le projet." : "Could not prepare project snapshot."
+            return
+        }
+
+        Task { @MainActor in
+            defer { mediaTranscribingAssetId = nil }
+            do {
+                let rawResult = try await Task.detached(priority: .userInitiated) {
+                    let doc = try OpenScreenDocument(json: snapshot)
+                    var request: [String: Any] = [
+                        "transcribe": path,
+                        "language": language,
+                        "prompt": vocab,
+                    ]
+                    if let duration, duration > 0 {
+                        request["duration"] = duration
+                    }
+                    return try NarrationCursor().step(document: doc, request: request)
+                }.value
+
+                guard controller.document.project.id == projectId else { return }
+                let response = try JSONDecoder().decode(SttTranscribeResponseDTO.self, from: Data(rawResult.utf8))
+                let built = Self.transcriptModel(
+                    from: response,
+                    assetId: assetId,
+                    fallbackLanguage: language == "auto" ? "en" : language
+                )
+                controller.replaceTranscript(built, forAssetId: assetId)
+            } catch {
+                mediaTranscribeError = error.localizedDescription
+            }
+        }
+    }
+
+    static func transcriptModel(
+        from response: SttTranscribeResponseDTO,
+        assetId: String,
+        fallbackLanguage: String
+    ) -> AxcutTranscriptModel {
+        let lang = response.detectedLanguage ?? fallbackLanguage
+        var segments: [AxcutTranscriptSegmentModel] = []
+        var words: [AxcutWordModel] = []
+        var wordCounter = 0
+        for (idx, seg) in response.segments.enumerated() {
+            let rawSegId = seg.id.isEmpty ? "seg_\(idx + 1)" : seg.id
+            let segId = rawSegId.hasPrefix("\(assetId)_") ? rawSegId : "\(assetId)_\(rawSegId)"
+            var segWordIds: [String] = []
+            for w in seg.words {
+                let clean = w.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !clean.isEmpty else { continue }
+                wordCounter += 1
+                let rawWid = w.id.isEmpty ? "w_\(wordCounter)" : w.id
+                let wid = rawWid.hasPrefix("\(assetId)_") ? rawWid : "\(assetId)_\(rawWid)"
+                segWordIds.append(wid)
+                words.append(
+                    AxcutWordModel(
+                        id: wid,
+                        segmentId: segId,
+                        startSec: w.startSec,
+                        endSec: max(w.startSec + 0.02, w.endSec),
+                        text: clean,
+                        originalText: nil,
+                        source: .asr
+                    )
+                )
+            }
+            segments.append(
+                AxcutTranscriptSegmentModel(
+                    id: segId,
+                    kind: .speech,
+                    startSec: seg.startSec,
+                    endSec: max(seg.startSec + 0.02, seg.endSec),
+                    text: seg.text.trimmingCharacters(in: .whitespacesAndNewlines),
+                    wordIds: segWordIds
+                )
+            )
+        }
+        return AxcutTranscriptModel(assetId: assetId, language: lang, segments: segments, words: words)
+    }
+
+    private func mediaDetailDrawer(_ asset: AxcutAssetModel, palette p: ResolvedThemePalette) -> some View {
+        let isFr = i18n.currentLocale.hasPrefix("fr")
+        let transcript = controller.transcript(forAssetId: asset.id)
+        let isGenerating = mediaTranscribingAssetId == asset.id
+        let isTranscribed = transcript.map { !$0.words.isEmpty || !$0.segments.isEmpty } ?? false
+        let hasFailure = asset.transcriptionFailure != nil
+        let fileExists = !asset.originalPath.isEmpty && FileManager.default.fileExists(atPath: asset.originalPath)
+
+        return VStack(alignment: .leading, spacing: 0) {
+            // Drawer Header
+            HStack(spacing: 8) {
+                LucideIconView("film", size: 15, strokeWidth: 2.0, fallback: "film")
+                    .foregroundStyle(p.brand)
+                Text(asset.label)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(p.fgEmphasis)
+                    .lineLimit(1)
+                Spacer()
+                Button {
+                    selectedMediaAssetId = nil
+                } label: {
+                    LucideIconView("close", size: 14, strokeWidth: 2.0, fallback: "xmark")
+                        .foregroundStyle(p.muted)
+                        .frame(width: 24, height: 24)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+
+            Divider().overlay(p.borderSoft)
+
+            ScrollView(.vertical, showsIndicators: true) {
+                VStack(alignment: .leading, spacing: 14) {
+                    // Thumbnail preview
+                    ZStack {
+                        if let thumb = mediaThumbnails[asset.id] {
+                            Image(nsImage: thumb)
+                                .resizable()
+                                .scaledToFill()
+                        } else {
+                            LinearGradient(
+                                colors: [Color(hex: "#fb7185"), Color(hex: "#f97316")],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                            LucideIconView("film", size: 28, strokeWidth: 1.9, fallback: "film")
+                                .foregroundStyle(.white)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 148)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border, lineWidth: 1))
+
+                    // Metadata chips (Resolution, Duration, FPS, File Size)
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                        if let v = asset.video {
+                            mediaMetaTile(title: isFr ? "Résolution" : "Resolution", value: "\(v.width) × \(v.height)", palette: p)
+                            mediaMetaTile(title: "FPS", value: String(format: "%.0f fps", v.fps), palette: p)
+                        }
+                        mediaMetaTile(title: isFr ? "Durée" : "Duration", value: formatMediaDuration(asset.durationSec ?? 0), palette: p)
+                        if let sz = asset.sizeBytes {
+                            mediaMetaTile(
+                                title: isFr ? "Taille" : "Size",
+                                value: ByteCountFormatter.string(fromByteCount: Int64(clamping: sz), countStyle: .file),
+                                palette: p
+                            )
+                        }
+                    }
+
+                    // Primary & Secondary Actions (Add to Timeline, Reveal in Finder, Delete from Project)
+                    VStack(spacing: 8) {
+                        if asset.kind == .video {
+                            Button {
+                                controller.appendVideoAsset(asset.id)
+                            } label: {
+                                HStack(spacing: 6) {
+                                    LucideIconView("plus", size: 14, strokeWidth: 2.1, fallback: "plus")
+                                    Text(isFr ? "Ajouter au montage" : "Add to Timeline")
+                                }
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(p.accentOn)
+                                .frame(maxWidth: .infinity, minHeight: 34)
+                                .background(p.brand, in: RoundedRectangle(cornerRadius: 9))
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        HStack(spacing: 8) {
+                            Button {
+                                guard fileExists else { return }
+                                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: asset.originalPath)])
+                            } label: {
+                                HStack(spacing: 5) {
+                                    LucideIconView("folder-open", size: 13, strokeWidth: 2.0, fallback: "folder")
+                                    Text(isFr ? "Afficher dans le Finder" : "Reveal in Finder")
+                                        .lineLimit(1)
+                                }
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(fileExists ? p.fg : p.muted)
+                                .frame(maxWidth: .infinity, minHeight: 30)
+                                .background(p.surface2, in: RoundedRectangle(cornerRadius: 8))
+                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border, lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(!fileExists)
+
+                            Button {
+                                assetPendingDelete = asset
+                            } label: {
+                                HStack(spacing: 5) {
+                                    LucideIconView("trash-2", size: 13, strokeWidth: 2.0, fallback: "trash")
+                                    Text(isFr ? "Supprimer" : "Delete")
+                                        .lineLimit(1)
+                                }
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(p.danger)
+                                .padding(.horizontal, 10)
+                                .frame(minHeight: 30)
+                                .background(p.danger.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.danger.opacity(0.35), lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                            .help(isFr ? "Supprimer du projet" : "Delete from Project")
+                        }
+                    }
+
+                    Divider().overlay(p.borderSoft)
+
+                    // Transcription Status, Vocabulary ("Names & terms") & Regenerate
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 6) {
+                            Text(isFr ? "Transcription" : "Transcription")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(p.fg2)
+                            Spacer()
+                            if isGenerating {
+                                HStack(spacing: 5) {
+                                    ProgressView().controlSize(.mini)
+                                    Text(isFr ? "Génération…" : "Generating…")
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundStyle(p.warn)
+                                }
+                            } else if isTranscribed {
+                                HStack(spacing: 5) {
+                                    Circle().fill(p.brand).frame(width: 6, height: 6)
+                                    Text(isFr ? "Transcrit" : "Transcribed")
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundStyle(p.brand)
+                                    if let lang = transcript?.language, !lang.isEmpty {
+                                        Text(lang.uppercased())
+                                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                            .foregroundStyle(p.muted)
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1)
+                                            .background(p.surface2, in: RoundedRectangle(cornerRadius: 4))
+                                    }
+                                }
+                            } else if hasFailure {
+                                HStack(spacing: 5) {
+                                    Circle().fill(p.danger).frame(width: 6, height: 6)
+                                    Text(isFr ? "Échec" : "Failed")
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundStyle(p.danger)
+                                }
+                            } else {
+                                HStack(spacing: 5) {
+                                    Circle().fill(p.muted.opacity(0.6)).frame(width: 6, height: 6)
+                                    Text(isFr ? "Non transcrit" : "Not transcribed")
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundStyle(p.muted)
+                                }
+                            }
+                        }
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(isFr ? "Noms et termes" : "Names & terms")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(p.muted)
+                            TextField(
+                                isFr ? "ex. OpenScreen, Metal, Whisper…" : "e.g. OpenScreen, Metal, Whisper…",
+                                text: $mediaVocabDraft
+                            )
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 12))
+                            .foregroundStyle(p.fg)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 7)
+                            .background(p.surface2, in: RoundedRectangle(cornerRadius: 8))
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border, lineWidth: 1))
+                            .focused($mediaVocabFocused)
+                            .onSubmit {
+                                mediaVocabFocused = false
+                                controller.updateProjectVocabulary(mediaVocabDraft)
+                            }
+                            .onChange(of: mediaVocabFocused) { focused in
+                                if !focused {
+                                    controller.updateProjectVocabulary(mediaVocabDraft)
+                                }
+                            }
+                        }
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(isFr ? "Régénérer en" : "Regenerate as")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(p.muted)
+                            HStack(spacing: 8) {
+                                Picker("", selection: $mediaRegenLanguage) {
+                                    ForEach(Self.mediaTranscriptionLanguages, id: \.code) { item in
+                                        Text(item.label).tag(item.code)
+                                    }
+                                }
+                                .labelsHidden()
+                                .pickerStyle(.menu)
+                                .frame(maxWidth: .infinity)
+
+                                Button {
+                                    regenerateTranscript(for: asset)
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        if isGenerating {
+                                            ProgressView().controlSize(.mini)
+                                        } else {
+                                            LucideIconView("refresh-cw", size: 12, strokeWidth: 2.0, fallback: "arrow.clockwise")
+                                        }
+                                        Text(isFr ? "Régénérer" : "Regenerate")
+                                    }
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(isGenerating ? p.muted : p.fgEmphasis)
+                                    .padding(.horizontal, 11)
+                                    .frame(height: 30)
+                                    .background(p.surface2, in: RoundedRectangle(cornerRadius: 8))
+                                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border, lineWidth: 1))
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(!fileExists || isGenerating || mediaTranscribingAssetId != nil)
+                            }
+                        }
+
+                        if let err = mediaTranscribeError {
+                            Text(err)
+                                .font(.system(size: 11))
+                                .foregroundStyle(p.danger)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+
+                    Divider().overlay(p.borderSoft)
+
+                    // Read-only Source Transcript Preview
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text(isFr ? "Aperçu de la transcription" : "Transcript preview")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(p.fg2)
+                            Spacer()
+                            if let tr = transcript, !tr.words.isEmpty {
+                                Text("\(tr.words.count) " + (isFr ? "mots" : "words"))
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .foregroundStyle(p.muted)
+                            }
+                        }
+
+                        if isGenerating {
+                            HStack(spacing: 8) {
+                                ProgressView().controlSize(.small)
+                                Text(isFr ? "Transcription locale en cours…" : "Transcribing locally…")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(p.muted)
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 80, alignment: .center)
+                            .background(p.surface2.opacity(0.65), in: RoundedRectangle(cornerRadius: 8))
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.borderSoft, lineWidth: 1))
+                        } else if let tr = transcript, !tr.segments.isEmpty {
+                            ScrollView(.vertical, showsIndicators: true) {
+                                LazyVStack(alignment: .leading, spacing: 8) {
+                                    ForEach(tr.segments.filter { $0.kind == .speech && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) { seg in
+                                        HStack(alignment: .top, spacing: 8) {
+                                            Text(formatMediaDuration(seg.startSec))
+                                                .font(.system(size: 10.5, design: .monospaced))
+                                                .foregroundStyle(p.muted)
+                                                .frame(width: 42, alignment: .leading)
+                                            Text(seg.text)
+                                                .font(.system(size: 12))
+                                                .foregroundStyle(p.fg)
+                                                .textSelection(.enabled)
+                                                .frame(maxWidth: .infinity, alignment: .leading)
+                                        }
+                                    }
+                                }
+                                .padding(10)
+                            }
+                            .frame(minHeight: 110, maxHeight: 200)
+                            .background(p.surface2.opacity(0.65), in: RoundedRectangle(cornerRadius: 8))
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.borderSoft, lineWidth: 1))
+                        } else if let tr = transcript, !tr.words.isEmpty {
+                            ScrollView(.vertical, showsIndicators: true) {
+                                Text(tr.words.map(\.text).joined(separator: " "))
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(p.fg)
+                                    .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(10)
+                            }
+                            .frame(minHeight: 110, maxHeight: 200)
+                            .background(p.surface2.opacity(0.65), in: RoundedRectangle(cornerRadius: 8))
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.borderSoft, lineWidth: 1))
+                        } else {
+                            Text(isFr
+                                ? "Aucune transcription disponible. Cliquez sur Régénérer pour transcrire cette source."
+                                : "No transcript yet. Click Regenerate to transcribe this source.")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(p.muted)
+                                .padding(12)
+                                .frame(maxWidth: .infinity, minHeight: 72, alignment: .leading)
+                                .background(p.surface2.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8)
+                                        .strokeBorder(p.border, style: StrokeStyle(lineWidth: 1, dash: [4]))
+                                )
+                        }
+                    }
+                }
+                .padding(14)
+            }
+        }
+        .frame(width: 344)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(p.surface1, in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(p.border, lineWidth: 1))
+        .onAppear {
+            mediaVocabDraft = controller.document.project.vocabulary ?? ""
+            if let lang = transcript?.language, !lang.isEmpty {
+                mediaRegenLanguage = lang
+            } else {
+                mediaRegenLanguage = services.settings.ttsAudioConfig.sttLanguage.isEmpty ? "auto" : services.settings.ttsAudioConfig.sttLanguage
+            }
+        }
+        .onChange(of: asset.id) { newAssetId in
+            mediaTranscribeError = nil
+            mediaVocabDraft = controller.document.project.vocabulary ?? ""
+            if let lang = controller.transcript(forAssetId: newAssetId)?.language, !lang.isEmpty {
+                mediaRegenLanguage = lang
+            } else {
+                mediaRegenLanguage = services.settings.ttsAudioConfig.sttLanguage.isEmpty ? "auto" : services.settings.ttsAudioConfig.sttLanguage
+            }
+        }
+    }
+
+    private func mediaMetaTile(title: String, value: String, palette p: ResolvedThemePalette) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.system(size: 10.5))
+                .foregroundStyle(p.muted)
+            Text(value)
+                .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                .foregroundStyle(p.fg)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(p.surface2, in: RoundedRectangle(cornerRadius: 7))
     }
 
     private var mediaStage: some View {
         let p = services.palette
-        let media = Self.filteredMedia(controller.document.assets, query: mediaQuery)
-        return VStack(spacing: 18) {
-            HStack(spacing: 8) {
-                LucideIconView("search", size: 14, strokeWidth: 2.0, fallback: "magnifyingglass")
-                    .foregroundStyle(p.muted)
-                TextField(i18n.string("media.search"), text: $mediaQuery)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 13))
-                    .foregroundStyle(p.fg)
-                if !mediaQuery.isEmpty {
-                    Button { mediaQuery = "" } label: {
-                        Image(systemName: "xmark.circle.fill")
+        let isFr = i18n.currentLocale.hasPrefix("fr")
+        let videoAssets = controller.document.assets.filter { $0.kind == .video }
+        let media = Self.filteredMedia(videoAssets, query: mediaQuery)
+        let selectedAsset = selectedMediaAssetId.flatMap { id in
+            controller.document.assets.first(where: { $0.id == id })
+        }
+
+        return HStack(alignment: .top, spacing: 18) {
+            VStack(spacing: 16) {
+                // Toolbar: Search + Import + New Recording CTA
+                HStack(spacing: 10) {
+                    HStack(spacing: 8) {
+                        LucideIconView("search", size: 14, strokeWidth: 2.0, fallback: "magnifyingglass")
+                            .foregroundStyle(p.muted)
+                        TextField(i18n.string("media.search"), text: $mediaQuery)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 13))
+                            .foregroundStyle(p.fg)
+                        if !mediaQuery.isEmpty {
+                            Button { mediaQuery = "" } label: {
+                                Image(systemName: "xmark.circle.fill")
+                            }
+                            .buttonStyle(.plain)
+                            .help(i18n.string("export.cancel"))
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .frame(height: 38)
+                    .background(p.surface1, in: RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border, lineWidth: 1))
+
+                    Button(action: openVideoPanel) {
+                        HStack(spacing: 6) {
+                            LucideIconView("plus", size: 14, strokeWidth: 2.0, fallback: "plus")
+                            Text(i18n.string("media.import"))
+                                .lineLimit(1)
+                        }
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(p.fg2)
+                        .padding(.horizontal, 12)
+                        .frame(height: 38)
+                        .background(p.surface1, in: RoundedRectangle(cornerRadius: 10))
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border, lineWidth: 1))
                     }
                     .buttonStyle(.plain)
-                    .help(i18n.string("export.cancel"))
-                }
-            }
-            .padding(.horizontal, 14)
-            .frame(height: 38)
-            .background(p.surface1, in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border, lineWidth: 1))
 
-            if media.isEmpty {
-                VStack(spacing: 10) {
-                    LucideIconView("film", size: 34, strokeWidth: 1.8, fallback: "film.stack")
-                        .foregroundStyle(p.brand)
-                    Text(controller.document.assets.isEmpty ? i18n.string("media.empty") : i18n.string("media.noMatch"))
-                        .foregroundStyle(p.muted)
+                    Button {
+                        controller.mode = .rec
+                    } label: {
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(Color.white)
+                                .frame(width: 7, height: 7)
+                            Text(isFr ? "Nouvel enregistrement" : "New recording")
+                                .lineLimit(1)
+                        }
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(p.accentOn)
+                        .padding(.horizontal, 13)
+                        .frame(height: 38)
+                        .background(p.brand, in: RoundedRectangle(cornerRadius: 10))
+                    }
+                    .buttonStyle(.plain)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                ScrollView(.vertical) {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 248, maximum: 310), spacing: 14, alignment: .leading)], alignment: .leading, spacing: 14) {
-                        ForEach(media) { asset in
-                            if asset.kind == .video {
-                                mediaCard(asset)
+
+                if media.isEmpty {
+                    VStack(spacing: 10) {
+                        LucideIconView("film", size: 34, strokeWidth: 1.8, fallback: "film.stack")
+                            .foregroundStyle(p.brand)
+                        Text(videoAssets.isEmpty ? i18n.string("media.empty") : i18n.string("media.noMatch"))
+                            .foregroundStyle(p.muted)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ScrollView(.vertical) {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 220, maximum: 290), spacing: 14, alignment: .leading)], alignment: .leading, spacing: 14) {
+                            ForEach(media) { asset in
+                                let isSelected = selectedMediaAssetId == asset.id
+                                mediaCard(asset, selected: isSelected)
+                                    .contentShape(RoundedRectangle(cornerRadius: 12))
+                                    .onTapGesture {
+                                        selectedMediaAssetId = (selectedMediaAssetId == asset.id) ? nil : asset.id
+                                    }
                                     .draggable(LibraryVideo(projectId: controller.document.project.id, assetId: asset.id))
                                     .overlay(alignment: .topTrailing) {
                                         Button { controller.appendVideoAsset(asset.id) } label: {
@@ -656,36 +1300,24 @@ public struct EditorShellView: View {
                                                 .background(.black.opacity(0.65), in: Circle())
                                         }
                                         .buttonStyle(.plain)
-                                        .help(i18n.currentLocale.hasPrefix("fr") ? "Ajouter au montage" : "Add to timeline")
-                                        .accessibilityLabel(i18n.currentLocale.hasPrefix("fr") ? "Ajouter au montage" : "Add to timeline")
+                                        .help(isFr ? "Ajouter au montage" : "Add to timeline")
+                                        .accessibilityLabel(isFr ? "Ajouter au montage" : "Add to timeline")
                                         .padding(12)
                                     }
-                            } else {
-                                mediaCard(asset)
                             }
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(2)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(2)
                 }
             }
+            .frame(maxWidth: selectedAsset == nil ? 960 : .infinity, maxHeight: .infinity)
 
-            Button(action: openVideoPanel) {
-                HStack(spacing: 6) {
-                    LucideIconView("plus", size: 14, strokeWidth: 2.0, fallback: "plus")
-                    Text(i18n.string("media.import"))
-                }
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(p.fg2)
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10)
-                        .strokeBorder(p.borderHi, style: StrokeStyle(lineWidth: 1, dash: [4]))
-                )
+            if let selectedAsset {
+                mediaDetailDrawer(selectedAsset, palette: p)
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
             }
-            .buttonStyle(.plain)
         }
-        .frame(maxWidth: 960)
         .padding(.vertical, 20)
         .padding(.horizontal, 24)
     }
@@ -700,7 +1332,7 @@ public struct EditorShellView: View {
                 // Left 16:9 Preview Card (`max-w=720`, centered vertically)
                 VStack {
                     Spacer(minLength: 0)
-                    ZStack(alignment: .topLeading) {
+                    ZStack {
                         RoundedRectangle(cornerRadius: 16)
                             .fill(
                                 LinearGradient(
@@ -709,26 +1341,6 @@ public struct EditorShellView: View {
                                     endPoint: .bottomTrailing
                                 )
                             )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 16)
-                                    .stroke(Color.white.opacity(0.08), lineWidth: 1)
-                            )
-                            .shadow(color: .black.opacity(0.55), radius: 34, y: 16)
-
-                        // Top-left red-dot source pill
-                        HStack(spacing: 7) {
-                            Circle()
-                                .fill(p.danger)
-                                .frame(width: 7, height: 7)
-                            Text(sourceTitle)
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(.white)
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(Color.black.opacity(0.45), in: Capsule())
-                        .overlay(Capsule().stroke(Color.white.opacity(0.12), lineWidth: 1))
-                        .padding(16)
 
                         // Center camera live preview when camera is enabled, else clean source placeholder
                         if capture.captureWebcam && webcam.isRunning {
@@ -748,6 +1360,54 @@ public struct EditorShellView: View {
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
                     }
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                    .overlay(alignment: .topLeading) {
+                        // Top-left red-dot source pill (rendered above live camera preview)
+                        HStack(spacing: 7) {
+                            Circle()
+                                .fill(p.danger)
+                                .frame(width: 7, height: 7)
+                            Text(sourceTitle)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(.white)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .background(Color.black.opacity(0.45), in: Capsule())
+                        .overlay(Capsule().stroke(Color.white.opacity(0.12), lineWidth: 1))
+                        .padding(16)
+                    }
+                    .overlay(alignment: .bottomLeading) {
+                        // Frosted mic VU overlay pill (`rec.preview_mic_vu_pill`)
+                        if capture.captureMicrophone {
+                            HStack(spacing: 8) {
+                                LucideIconView("mic", size: 12.5, strokeWidth: 2.1, fallback: "mic.fill")
+                                    .foregroundStyle(p.brand)
+                                HStack(spacing: 3) {
+                                    ForEach(0..<12, id: \.self) { idx in
+                                        let threshold = Float(idx + 1) / 12.0
+                                        let lit = webcam.micInputLevel >= threshold * 0.85
+                                        RoundedRectangle(cornerRadius: 2)
+                                            .fill(lit ? (idx >= 10 ? p.warn : p.brand) : Color.white.opacity(0.22))
+                                            .frame(width: 6, height: 10)
+                                    }
+                                }
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(.ultraThinMaterial, in: Capsule())
+                            .background(Color.black.opacity(0.42), in: Capsule())
+                            .overlay(Capsule().stroke(Color.white.opacity(0.14), lineWidth: 1))
+                            .padding(16)
+                            .accessibilityLabel(i18n.string("hud.inputLevel"))
+                        }
+                    }
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16)
+                            .stroke(Color.white.opacity(0.08), lineWidth: 1)
+                    )
+                    .shadow(color: .black.opacity(0.55), radius: 34, y: 16)
                     .aspectRatio(16.0 / 9.0, contentMode: .fit)
                     .frame(maxWidth: 720)
                     Spacer(minLength: 0)
@@ -845,20 +1505,28 @@ public struct EditorShellView: View {
                         )
                         Divider().overlay(p.borderSoft)
 
-                        recToggleRow(
-                            icon: "zoom-in",
-                            fallback: "plus.magnifyingglass",
-                            title: i18n.string("rec.autoZoom"),
-                            isOn: $recAutoZoom,
-                            palette: p
-                        )
-                        Divider().overlay(p.borderSoft)
+                        if capture.captureEditableCursor {
+                            recToggleRow(
+                                icon: "zoom-in",
+                                fallback: "plus.magnifyingglass",
+                                title: i18n.string("rec.autoZoom"),
+                                isOn: $services.autoZoomAfterRecording,
+                                palette: p
+                            )
+                            Divider().overlay(p.borderSoft)
+                        }
 
                         recToggleRow(
                             icon: "layout-grid",
                             fallback: "square.grid.2x2",
                             title: i18n.string("rec.hideDesktop"),
-                            isOn: $recHideDesktopIcons,
+                            isOn: Binding(
+                                get: { capture.hideDesktopIcons },
+                                set: { enabled in
+                                    capture.hideDesktopIcons = enabled
+                                    services.hideDesktopIconsDuringRecording = enabled
+                                }
+                            ),
                             palette: p
                         )
                         Divider().overlay(p.borderSoft)
@@ -876,21 +1544,55 @@ public struct EditorShellView: View {
                         }
                         Divider().overlay(p.borderSoft)
 
-                        recPickerRow(
-                            icon: "folder-open",
-                            fallback: "folder",
-                            title: i18n.string("rec.folder"),
-                            value: services.recordingsDirectory.lastPathComponent,
-                            palette: p
-                        ) {
-                            let panel = NSOpenPanel()
-                            panel.canChooseDirectories = true
-                            panel.canChooseFiles = false
-                            if panel.runModal() == .OK, let dir = panel.url {
-                                services.settings.recordingsDir = dir.path
-                                services.saveSettings()
+                        HStack(spacing: 8) {
+                            LucideIconView("folder-open", size: 15, strokeWidth: 1.9, fallback: "folder")
+                                .foregroundStyle(p.muted)
+                            Text(i18n.string("rec.folder"))
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(p.fg2)
+                            Spacer()
+                            Button {
+                                let panel = NSOpenPanel()
+                                panel.canChooseDirectories = true
+                                panel.canChooseFiles = false
+                                if panel.runModal() == .OK, let dir = panel.url {
+                                    services.settings.recordingsDir = dir.path
+                                    services.saveSettings()
+                                    services.refreshRecordings()
+                                }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Text(services.recordingsDirectory.lastPathComponent)
+                                        .font(.system(size: 12.5, weight: .medium))
+                                        .foregroundStyle(p.fg2)
+                                        .lineLimit(1)
+                                    LucideIconView("chevron-down", size: 13, strokeWidth: 2.0, fallback: "chevron.down")
+                                        .foregroundStyle(p.muted)
+                                }
+                                .padding(.horizontal, 10)
+                                .frame(height: 30)
+                                .background(p.surface2, in: RoundedRectangle(cornerRadius: 8))
                             }
+                            .buttonStyle(.plain)
+                            .help(services.recordingsDirectory.path)
+
+                            let hasCustomFolder = !(services.settings.recordingsDir?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+                            Button {
+                                services.settings.recordingsDir = nil
+                                services.saveSettings()
+                                services.refreshRecordings()
+                            } label: {
+                                LucideIconView("rotate-ccw", size: 13, strokeWidth: 2.0, fallback: "arrow.counterclockwise")
+                                    .foregroundStyle(hasCustomFolder ? p.fg2 : p.muted.opacity(0.45))
+                                    .frame(width: 30, height: 30)
+                                    .background(p.surface2, in: RoundedRectangle(cornerRadius: 8))
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(!hasCustomFolder)
+                            .help(i18n.currentLocale.hasPrefix("fr") ? "Réinitialiser le dossier des enregistrements" : "Reset recordings folder")
                         }
+                        .padding(.horizontal, 16)
+                        .frame(height: 54)
                         Divider().overlay(p.borderSoft)
 
                         recToggleRow(
@@ -1143,6 +1845,32 @@ public final class EditorMainWindowController: NSObject, NSWindowDelegate {
 
     public func hide() {
         window?.orderOut(nil)
+    }
+
+    public func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard controller.dirty else { return true }
+        let i18n = LocalizationManager.shared
+        let isFr = i18n.currentLocale.hasPrefix("fr")
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = isFr
+            ? "Enregistrer les modifications de « \(controller.document.project.title) » ?"
+            : "Save changes to \"\(controller.document.project.title)\"?"
+        alert.informativeText = isFr
+            ? "Vos modifications non enregistrées seront perdues si vous fermez sans enregistrer."
+            : "Your unsaved changes will be lost if you close without saving."
+        alert.addButton(withTitle: isFr ? "Enregistrer et fermer" : "Save & Close")
+        alert.addButton(withTitle: isFr ? "Ne pas enregistrer" : "Discard")
+        alert.addButton(withTitle: i18n.string("settings.cancel"))
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            controller.saveProject()
+            return true
+        case .alertSecondButtonReturn:
+            return true
+        default:
+            return false
+        }
     }
 
     public func windowWillClose(_ notification: Notification) {

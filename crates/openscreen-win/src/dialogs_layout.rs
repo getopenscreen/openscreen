@@ -258,7 +258,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                 y += 67.0;
             }
 
-            // Row 3: Frame rate (`24 | 30 | 60` for MP4, `10 | 15 | 20 | 30` for GIF)
+            // Row 3: Frame rate (`24 | 30 | 60` for MP4, `15 | 20 | 25 | 30` for GIF)
             ctrls.push(PanelControl {
                 id: "dlg.fps.hdr".into(),
                 rect: RectF { x: ix, y, width: iw, height: 18.0 },
@@ -273,7 +273,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
             });
             y += 23.0;
             let fps_opts: &[u32] = if is_gif {
-                &[10, 15, 20, 30]
+                &[15, 20, 25, 30]
             } else {
                 &[24, 30, 60]
             };
@@ -2250,10 +2250,78 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                 visual: ControlVisual::GhostButton,
                 action: InspectorControlAction::DialogCancel,
             });
+            let multi_clip = state.doc.timeline.clips.len() > 1;
             let mut y = panel.y + 92.0;
 
-            // Exact v2.5.0 16:9 Clip Preview Frame (`636×356` at y=144..500)
-            let avail_preview_h = (panel_h - 468.0).clamp(72.0, 356.0);
+            // Multi-clip switcher pill bar when the project has > 1 clip (`dlg.edit_clip.full`).
+            // Single-clip projects preserve the exact `y = panel.y + 92.0` (144px) preview layout.
+            if multi_clip {
+                let clips = &state.doc.timeline.clips;
+                let switcher_y = panel.y + 80.0;
+                let pill_h = 28.0_f32;
+                let gap = 6.0_f32;
+                let min_pill_w = 78.0_f32;
+                let max_visible = (((iw + gap) / (min_pill_w + gap)).floor() as usize)
+                    .max(1)
+                    .min(clips.len());
+                let active_idx = state
+                    .editing_clip_id
+                    .as_deref()
+                    .and_then(|cid| clips.iter().position(|c| c.id == cid))
+                    .unwrap_or(0);
+                let start_idx = if clips.len() <= max_visible {
+                    0
+                } else {
+                    active_idx
+                        .saturating_sub(max_visible / 2)
+                        .min(clips.len() - max_visible)
+                };
+                let end_idx = (start_idx + max_visible).min(clips.len());
+                let vis_count = (end_idx - start_idx).max(1) as f32;
+                let pill_w = ((iw - gap * (vis_count - 1.0)) / vis_count).clamp(min_pill_w, 168.0);
+                for (slot, clip_idx) in (start_idx..end_idx).enumerate() {
+                    let clip = &clips[clip_idx];
+                    let is_active = state.editing_clip_id.as_deref() == Some(clip.id.as_str())
+                        || (state.editing_clip_id.is_none() && clip_idx == 0);
+                    let asset_label = state
+                        .doc
+                        .assets
+                        .iter()
+                        .find(|a| a.id == clip.asset_id)
+                        .map(|a| a.label.as_str())
+                        .unwrap_or("");
+                    let label = if pill_w >= 116.0 && !asset_label.trim().is_empty() {
+                        format!("Clip {} · {}", clip_idx + 1, asset_label.trim())
+                    } else {
+                        format!("Clip {}", clip_idx + 1)
+                    };
+                    ctrls.push(PanelControl {
+                        id: format!("dlg.clip.switch.{clip_idx}"),
+                        rect: RectF {
+                            x: ix + (slot as f32) * (pill_w + gap),
+                            y: switcher_y,
+                            width: pill_w,
+                            height: pill_h,
+                        },
+                        kind: PanelControlKind::PillButton,
+                        label,
+                        value_label: String::new(),
+                        active: is_active,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::EditClipSelectClip(clip.id.clone()),
+                    });
+                }
+                y = panel.y + 116.0;
+            }
+
+            // Exact v2.5.0 16:9 Clip Preview Frame (`636×356` at y=144..500; shifts cleanly when multi-clip bar shows)
+            let avail_preview_h = if multi_clip {
+                (panel_h - 492.0).clamp(72.0, 332.0)
+            } else {
+                (panel_h - 468.0).clamp(72.0, 356.0)
+            };
             let raw_vw = state.edit_clip_video_w.max(1) as f32;
             let raw_vh = state.edit_clip_video_h.max(1) as f32;
             let eff_aspect =

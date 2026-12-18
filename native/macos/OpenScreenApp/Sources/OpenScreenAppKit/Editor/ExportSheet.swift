@@ -144,6 +144,9 @@ public final class NativeExportCoordinator: ObservableObject {
 }
 
 public struct ExportSheetView: View {
+    public static let canonicalMp4FrameRates: [Int] = [24, 30, 60]
+    public static let canonicalGifFrameRates: [Int] = [15, 20, 25, 30]
+
     @ObservedObject var controller: AppDocumentController
     @ObservedObject var i18n: LocalizationManager
     @ObservedObject var services: AppServicesStore
@@ -226,7 +229,7 @@ public struct ExportSheetView: View {
                     active: format == .gif,
                     height: 44,
                     palette: p
-                ) { format = .gif; fps = 24 }
+                ) { format = .gif; fps = 20 }
             }
 
             if format == .mp4 {
@@ -292,14 +295,14 @@ public struct ExportSheetView: View {
                 }
             }
 
-            // Frame rate row (`24 | 30 | 60` for MP4, `15 | 24 | 30` for GIF)
+            // Frame rate row (`24 | 30 | 60` for MP4, `15 | 20 | 25 | 30` for GIF)
             VStack(alignment: .leading, spacing: 8) {
                 Text(i18n.string("export.frameRate"))
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(p.fg)
 
                 HStack(spacing: 10) {
-                    ForEach(format == .mp4 ? [24, 30, 60] : [15, 24, 30], id: \.self) { rate in
+                    ForEach(format == .mp4 ? Self.canonicalMp4FrameRates : Self.canonicalGifFrameRates, id: \.self) { rate in
                         exportChoiceButton(
                             icon: nil,
                             fallback: "",
@@ -333,10 +336,12 @@ public struct ExportSheetView: View {
                     Text(coordinator.statusText).font(.caption).foregroundStyle(p.muted)
                 }
             } else if let url = coordinator.exportedURL {
-                HStack {
+                HStack(spacing: 8) {
                     Image(systemName: "checkmark.circle.fill").foregroundStyle(p.brand)
                     Text(url.lastPathComponent).font(.caption).foregroundStyle(p.fg).lineLimit(1)
                     Spacer()
+                    Button(i18n.string("recordings.open")) { NSWorkspace.shared.open(url) }
+                        .buttonStyle(.bordered)
                     Button(i18n.string("export.revealFinder")) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
                         .buttonStyle(.bordered)
                 }

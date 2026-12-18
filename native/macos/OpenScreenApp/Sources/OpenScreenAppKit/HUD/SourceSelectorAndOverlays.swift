@@ -425,43 +425,94 @@ public struct NotesTeleprompterState: Equatable, Sendable {
     public var scrollSpeedPxPerSec: Double
     public var scrollOffset: Double
     public var isAutoScrolling: Bool
+    public var isMirrored: Bool
 
     public init(
         text: String = "Welcome! Introduce the key workflow and press Record when ready.",
         fontSize: Double = 18,
         scrollSpeedPxPerSec: Double = 28,
         scrollOffset: Double = 0,
-        isAutoScrolling: Bool = false
+        isAutoScrolling: Bool = false,
+        isMirrored: Bool = false
     ) {
         self.text = text
         self.fontSize = fontSize
         self.scrollSpeedPxPerSec = scrollSpeedPxPerSec
         self.scrollOffset = scrollOffset
         self.isAutoScrolling = isAutoScrolling
+        self.isMirrored = isMirrored
     }
 
     public mutating func step(deltaSec: Double) {
         guard isAutoScrolling, deltaSec > 0 else { return }
         scrollOffset = max(0, scrollOffset + scrollSpeedPxPerSec * deltaSec)
     }
+
+    public mutating func step(deltaSec: Double, maxOffset: Double) {
+        guard isAutoScrolling, deltaSec > 0 else { return }
+        let limit = max(0, maxOffset)
+        let next = scrollOffset + scrollSpeedPxPerSec * deltaSec
+        if limit > 0, next >= limit {
+            scrollOffset = limit
+            isAutoScrolling = false
+        } else {
+            scrollOffset = max(0, next)
+        }
+    }
+
+    public mutating func resetScroll() {
+        isAutoScrolling = false
+        scrollOffset = 0
+    }
+
+    public mutating func adjustFontSize(by delta: Double) {
+        fontSize = min(48, max(12, fontSize + delta))
+    }
+
+    public mutating func adjustSpeed(by delta: Double) {
+        scrollSpeedPxPerSec = min(120, max(10, scrollSpeedPxPerSec + delta))
+    }
+}
+
+public enum NotesRichTextCommand: Equatable, Sendable {
+    case toggleBold
+    case toggleItalic
+    case toggleBulletList
+    case clearAll
+    case resetScroll
 }
 
 @MainActor
-public final class NotesWindowController: ObservableObject {
+public final class NotesWindowController: NSObject, ObservableObject, NSWindowDelegate {
     public static let shared = NotesWindowController()
     @Published public var state: NotesTeleprompterState
     @Published public var isVisible: Bool = false
+    @Published public var isSelectionBold: Bool = false
+    @Published public var isSelectionItalic: Bool = false
+    @Published public private(set) var commandNonce: UInt64 = 0
+    @Published public private(set) var pendingCommand: NotesRichTextCommand?
     public private(set) var panel: NSPanel?
 
     private var notesFileURL: URL {
         AppServicesStore.shared.configDir.appendingPathComponent("notes.txt")
     }
 
-    public init() {
+    private var notesRTFURL: URL {
+        AppServicesStore.shared.configDir.appendingPathComponent("notes.rtf")
+    }
+
+    public override init() {
         let url = AppServicesStore.shared.configDir.appendingPathComponent("notes.txt")
         let saved = (try? String(contentsOf: url, encoding: .utf8))
             ?? "Welcome! Introduce the key workflow and press Record when ready."
         self.state = NotesTeleprompterState(text: saved)
+        super.init()
+    }
+
+    public func windowWillClose(_ notification: Notification) {
+        state.isAutoScrolling = false
+        persistNotes()
+        isVisible = false
     }
 
     public var excludedWindowNumber: UInt32? {
@@ -469,8 +520,37 @@ public final class NotesWindowController: ObservableObject {
         return UInt32(num)
     }
 
+    public func dispatchCommand(_ command: NotesRichTextCommand) {
+        if command == .resetScroll {
+            state.resetScroll()
+        } else if command == .clearAll {
+            state.resetScroll()
+            state.text = ""
+            persistNotes()
+        }
+        pendingCommand = command
+        commandNonce &+= 1
+    }
+
     public func persistNotes() {
         try? state.text.write(to: notesFileURL, atomically: true, encoding: .utf8)
+    }
+
+    public func persistAttributedNotes(_ attributed: NSAttributedString) {
+        state.text = attributed.string
+        persistNotes()
+        let fullRange = NSRange(location: 0, length: attributed.length)
+        if let rtfData = attributed.rtf(from: fullRange, documentAttributes: [:]) {
+            try? rtfData.write(to: notesRTFURL, options: .atomic)
+        }
+    }
+
+    public func loadSavedAttributedNotes() -> NSAttributedString? {
+        guard FileManager.default.fileExists(atPath: notesRTFURL.path),
+              let data = try? Data(contentsOf: notesRTFURL) else {
+            return nil
+        }
+        return NSAttributedString(rtf: data, documentAttributes: nil)
     }
 
     public func toggle() {
@@ -483,16 +563,18 @@ public final class NotesWindowController: ObservableObject {
         if panel == nil {
             let hosting = NSHostingController(rootView: NotesTeleprompterView(controller: self))
             let p = FloatingHUDPanel(
-                contentRect: NSRect(x: 100, y: 180, width: 380, height: 280),
+                contentRect: NSRect(x: 100, y: 180, width: 472, height: 348),
                 styleMask: [.titled, .closable, .resizable, .utilityWindow, .nonactivatingPanel],
                 backing: .buffered,
                 defer: false
             )
+            p.minSize = NSSize(width: 390, height: 260)
             p.title = "OpenScreen Notes"
             p.level = .floating
             p.appearance = NSAppearance(named: .darkAqua)
             p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
             p.isReleasedWhenClosed = false
+            p.delegate = self
             p.contentViewController = hosting
             self.panel = p
         }
@@ -501,45 +583,518 @@ public final class NotesWindowController: ObservableObject {
     }
 }
 
+private struct TeleprompterTextView: NSViewRepresentable {
+    @ObservedObject var controller: NotesWindowController
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(controller: controller)
+    }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scrollView = NSTextView.scrollableTextView()
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.autohidesScrollers = true
+        scrollView.borderType = .noBorder
+        scrollView.drawsBackground = true
+        scrollView.backgroundColor = NSColor(srgbRed: 0x14 / 255.0, green: 0x18 / 255.0, blue: 0x1f / 255.0, alpha: 1.0)
+
+        let textView = (scrollView.documentView as? NSTextView) ?? NSTextView(frame: scrollView.contentView.bounds)
+        textView.minSize = NSSize(width: 0, height: 0)
+        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.autoresizingMask = [.width]
+        textView.textContainer?.widthTracksTextView = true
+        textView.textContainer?.containerSize = NSSize(width: 420, height: CGFloat.greatestFiniteMagnitude)
+        textView.textContainerInset = NSSize(width: 14, height: 14)
+
+        textView.isRichText = true
+        textView.isEditable = true
+        textView.isSelectable = true
+        textView.allowsUndo = true
+        textView.usesFontPanel = true
+        textView.isAutomaticQuoteSubstitutionEnabled = false
+        textView.isAutomaticDashSubstitutionEnabled = false
+        textView.drawsBackground = true
+        textView.backgroundColor = NSColor(srgbRed: 0x14 / 255.0, green: 0x18 / 255.0, blue: 0x1f / 255.0, alpha: 1.0)
+        textView.insertionPointColor = .white
+
+        let defaultFont = NSFont.systemFont(ofSize: CGFloat(controller.state.fontSize))
+        let defaultColor = NSColor(srgbRed: 0xe6 / 255.0, green: 0xe9 / 255.0, blue: 0xef / 255.0, alpha: 1.0)
+        textView.typingAttributes = [
+            .font: defaultFont,
+            .foregroundColor: defaultColor,
+        ]
+
+        if let savedRTF = controller.loadSavedAttributedNotes(), savedRTF.length > 0 {
+            let mutable = NSMutableAttributedString(attributedString: savedRTF)
+            let full = NSRange(location: 0, length: mutable.length)
+            mutable.addAttribute(.foregroundColor, value: defaultColor, range: full)
+            textView.textStorage?.setAttributedString(mutable)
+        } else {
+            let initial = NSAttributedString(
+                string: controller.state.text,
+                attributes: [.font: defaultFont, .foregroundColor: defaultColor]
+            )
+            textView.textStorage?.setAttributedString(initial)
+        }
+
+        textView.delegate = context.coordinator
+        scrollView.documentView = textView
+        scrollView.contentView.postsBoundsChangedNotifications = true
+        context.coordinator.attach(scrollView: scrollView, textView: textView)
+        context.coordinator.lastAppliedFontSize = controller.state.fontSize
+        context.coordinator.lastCommandNonce = controller.commandNonce
+        return scrollView
+    }
+
+    func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        let coord = context.coordinator
+        guard let textView = coord.textView else { return }
+
+        if coord.lastCommandNonce != controller.commandNonce {
+            coord.lastCommandNonce = controller.commandNonce
+            if let cmd = controller.pendingCommand {
+                coord.execute(command: cmd)
+            }
+        }
+
+        if abs(coord.lastAppliedFontSize - controller.state.fontSize) > 0.05 {
+            coord.lastAppliedFontSize = controller.state.fontSize
+            coord.applyFontSize(controller.state.fontSize)
+        }
+
+        let clipView = scrollView.contentView
+        let docHeight = textView.bounds.height
+        let clipHeight = clipView.bounds.height
+        let maxY = max(0, docHeight - clipHeight)
+        let targetY = min(maxY, max(0, CGFloat(controller.state.scrollOffset)))
+        let currentY = clipView.bounds.origin.y
+
+        if abs(currentY - targetY) > 0.4 {
+            coord.isProgrammaticScroll = true
+            clipView.scroll(to: NSPoint(x: 0, y: targetY))
+            scrollView.reflectScrolledClipView(clipView)
+            coord.isProgrammaticScroll = false
+        }
+
+        if controller.state.isAutoScrolling && clipHeight > 10 && targetY >= maxY - 0.5 {
+            Task { @MainActor in
+                controller.state.scrollOffset = Double(maxY)
+                controller.state.isAutoScrolling = false
+            }
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        let controller: NotesWindowController
+        weak var scrollView: NSScrollView?
+        weak var textView: NSTextView?
+        var isProgrammaticScroll: Bool = false
+        var lastAppliedFontSize: Double = 18
+        var lastCommandNonce: UInt64 = 0
+
+        init(controller: NotesWindowController) {
+            self.controller = controller
+            super.init()
+        }
+
+        deinit {
+            NotificationCenter.default.removeObserver(self)
+        }
+
+        func attach(scrollView: NSScrollView, textView: NSTextView) {
+            self.scrollView = scrollView
+            self.textView = textView
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(clipViewBoundsDidChange(_:)),
+                name: NSView.boundsDidChangeNotification,
+                object: scrollView.contentView
+            )
+            syncSelectionTraits()
+        }
+
+        @objc func clipViewBoundsDidChange(_ notification: Notification) {
+            guard !isProgrammaticScroll, let scrollView else { return }
+            let y = Double(max(0, scrollView.contentView.bounds.origin.y))
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if self.controller.state.isAutoScrolling {
+                    self.controller.state.isAutoScrolling = false
+                }
+                if abs(self.controller.state.scrollOffset - y) > 0.5 {
+                    self.controller.state.scrollOffset = y
+                }
+            }
+        }
+
+        func textDidChange(_ notification: Notification) {
+            guard let textView else { return }
+            if controller.state.isAutoScrolling {
+                controller.state.isAutoScrolling = false
+            }
+            controller.persistAttributedNotes(textView.attributedString())
+        }
+
+        func textViewDidChangeSelection(_ notification: Notification) {
+            syncSelectionTraits()
+        }
+
+        private func syncSelectionTraits() {
+            guard let textView else { return }
+            let font: NSFont
+            let range = textView.selectedRange()
+            if range.length > 0, let storage = textView.textStorage, range.location < storage.length,
+               let existing = storage.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont {
+                font = existing
+            } else if let typingFont = textView.typingAttributes[.font] as? NSFont {
+                font = typingFont
+            } else {
+                font = NSFont.systemFont(ofSize: CGFloat(controller.state.fontSize))
+            }
+            let traits = NSFontManager.shared.traits(of: font)
+            let symbolic = font.fontDescriptor.symbolicTraits
+            let bold = traits.contains(.boldFontMask) || symbolic.contains(.bold)
+            let italic = traits.contains(.italicFontMask) || symbolic.contains(.italic)
+            if controller.isSelectionBold != bold { controller.isSelectionBold = bold }
+            if controller.isSelectionItalic != italic { controller.isSelectionItalic = italic }
+        }
+
+        func applyFontSize(_ newSize: Double) {
+            guard let textView, let storage = textView.textStorage else { return }
+            let size = CGFloat(min(48, max(12, newSize)))
+            let fullRange = NSRange(location: 0, length: storage.length)
+            storage.beginEditing()
+            storage.enumerateAttribute(.font, in: fullRange, options: []) { value, range, _ in
+                let baseFont = (value as? NSFont) ?? NSFont.systemFont(ofSize: size)
+                let resized = NSFontManager.shared.convert(baseFont, toSize: size)
+                storage.addAttribute(.font, value: resized, range: range)
+            }
+            storage.endEditing()
+            let curTyping = (textView.typingAttributes[.font] as? NSFont) ?? NSFont.systemFont(ofSize: size)
+            textView.typingAttributes[.font] = NSFontManager.shared.convert(curTyping, toSize: size)
+            controller.persistAttributedNotes(textView.attributedString())
+        }
+
+        func execute(command: NotesRichTextCommand) {
+            guard let textView, let storage = textView.textStorage else { return }
+            switch command {
+            case .toggleBold:
+                toggleFontTrait(.boldFontMask)
+            case .toggleItalic:
+                toggleFontTrait(.italicFontMask)
+            case .toggleBulletList:
+                toggleBulletPrefix()
+            case .clearAll:
+                let defaultFont = NSFont.systemFont(ofSize: CGFloat(controller.state.fontSize))
+                let defaultColor = NSColor(srgbRed: 0xe6 / 255.0, green: 0xe9 / 255.0, blue: 0xef / 255.0, alpha: 1.0)
+                storage.setAttributedString(NSAttributedString(string: "", attributes: [.font: defaultFont, .foregroundColor: defaultColor]))
+                textView.typingAttributes = [.font: defaultFont, .foregroundColor: defaultColor]
+                scrollToTop()
+                controller.persistAttributedNotes(textView.attributedString())
+                syncSelectionTraits()
+            case .resetScroll:
+                scrollToTop()
+            }
+        }
+
+        private func scrollToTop() {
+            guard let scrollView else { return }
+            isProgrammaticScroll = true
+            scrollView.contentView.scroll(to: NSPoint(x: 0, y: 0))
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+            isProgrammaticScroll = false
+        }
+
+        private func convertFont(_ base: NSFont, trait: NSFontTraitMask, removing: Bool) -> NSFont {
+            let converted = removing
+                ? NSFontManager.shared.convert(base, toNotHaveTrait: trait)
+                : NSFontManager.shared.convert(base, toHaveTrait: trait)
+            if converted != base {
+                return converted
+            }
+            var symbolic = base.fontDescriptor.symbolicTraits
+            let symTrait: NSFontDescriptor.SymbolicTraits = (trait == .boldFontMask) ? .bold : .italic
+            if removing {
+                symbolic.remove(symTrait)
+            } else {
+                symbolic.insert(symTrait)
+            }
+            let descriptor = base.fontDescriptor.withSymbolicTraits(symbolic)
+            return NSFont(descriptor: descriptor, size: base.pointSize) ?? converted
+        }
+
+        private func hasTrait(_ trait: NSFontTraitMask, on font: NSFont) -> Bool {
+            let fmTraits = NSFontManager.shared.traits(of: font)
+            let symTraits = font.fontDescriptor.symbolicTraits
+            if trait == .boldFontMask {
+                return fmTraits.contains(.boldFontMask) || symTraits.contains(.bold)
+            }
+            if trait == .italicFontMask {
+                return fmTraits.contains(.italicFontMask) || symTraits.contains(.italic)
+            }
+            return fmTraits.contains(trait)
+        }
+
+        private func toggleFontTrait(_ trait: NSFontTraitMask) {
+            guard let textView, let storage = textView.textStorage else { return }
+            let range = textView.selectedRange()
+            let fallbackFont = NSFont.systemFont(ofSize: CGFloat(controller.state.fontSize))
+            if range.length > 0, range.location < storage.length {
+                let safeLen = min(range.length, storage.length - range.location)
+                let safeRange = NSRange(location: range.location, length: safeLen)
+                let firstFont = (storage.attribute(.font, at: safeRange.location, effectiveRange: nil) as? NSFont) ?? fallbackFont
+                let alreadyHas = hasTrait(trait, on: firstFont)
+                storage.beginEditing()
+                storage.enumerateAttribute(.font, in: safeRange, options: []) { value, subRange, _ in
+                    let base = (value as? NSFont) ?? fallbackFont
+                    let converted = convertFont(base, trait: trait, removing: alreadyHas)
+                    storage.addAttribute(.font, value: converted, range: subRange)
+                }
+                storage.endEditing()
+                controller.persistAttributedNotes(textView.attributedString())
+            } else {
+                let cur = (textView.typingAttributes[.font] as? NSFont) ?? fallbackFont
+                let alreadyHas = hasTrait(trait, on: cur)
+                textView.typingAttributes[.font] = convertFont(cur, trait: trait, removing: alreadyHas)
+            }
+            syncSelectionTraits()
+        }
+
+        private func toggleBulletPrefix() {
+            guard let textView, let storage = textView.textStorage else { return }
+            let nsString = storage.string as NSString
+            let sel = textView.selectedRange()
+            let lineRange = nsString.lineRange(for: sel)
+            let chunk = nsString.substring(with: lineRange)
+            let lines = chunk.components(separatedBy: "\n")
+            let nonEmptyLines = lines.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+            let allBulleted = !nonEmptyLines.isEmpty && nonEmptyLines.allSatisfy { $0.hasPrefix("• ") }
+
+            let transformed = lines.map { line -> String in
+                if line.isEmpty { return line }
+                if allBulleted {
+                    return line.hasPrefix("• ") ? String(line.dropFirst(2)) : line
+                } else {
+                    return line.hasPrefix("• ") ? line : "• " + line
+                }
+            }.joined(separator: "\n")
+
+            if textView.shouldChangeText(in: lineRange, replacementString: transformed) {
+                let attrs = textView.typingAttributes
+                storage.replaceCharacters(in: lineRange, with: NSAttributedString(string: transformed, attributes: attrs))
+                textView.didChangeText()
+                let newRange = NSRange(location: lineRange.location, length: (transformed as NSString).length)
+                textView.setSelectedRange(newRange)
+                controller.persistAttributedNotes(textView.attributedString())
+            }
+        }
+    }
+}
+
 private struct NotesTeleprompterView: View {
     @ObservedObject var controller: NotesWindowController
     private let timer = Timer.publish(every: 1.0 / 30.0, on: .main, in: .common).autoconnect()
 
-    var body: some View {
-        VStack(spacing: 8) {
-            HStack {
-                Button {
-                    controller.state.isAutoScrolling.toggle()
-                } label: {
-                    Label(
-                        controller.state.isAutoScrolling ? "Pause" : "Teleprompter",
-                        systemImage: controller.state.isAutoScrolling ? "pause.fill" : "play.fill"
-                    )
-                }
-                .buttonStyle(.bordered)
+    private let mint = Color(hex: "#10b981")
+    private let surface = Color(hex: "#14181f")
+    private let surface2 = Color(hex: "#1c2029")
+    private let border = Color(hex: "#252a35")
+    private let muted = Color(hex: "#8b95a3")
 
-                Slider(value: $controller.state.scrollSpeedPxPerSec, in: 10...90)
-                    .frame(width: 90)
-                Stepper("Aa \(Int(controller.state.fontSize))", value: $controller.state.fontSize, in: 12...36, step: 2)
-                    .font(.caption)
+    var body: some View {
+        VStack(spacing: 0) {
+            // Row 1: Rich-text formatting toolbar + Font size -/+ + Mirror + Clear
+            HStack(spacing: 5) {
+                toolbarIconButton(
+                    label: "B",
+                    isBoldText: true,
+                    active: controller.isSelectionBold,
+                    help: "Bold"
+                ) {
+                    controller.dispatchCommand(.toggleBold)
+                }
+
+                toolbarIconButton(
+                    label: "I",
+                    isItalicText: true,
+                    active: controller.isSelectionItalic,
+                    help: "Italic"
+                ) {
+                    controller.dispatchCommand(.toggleItalic)
+                }
+
+                toolbarSymbolButton(
+                    systemName: "list.bullet",
+                    active: false,
+                    help: "Bullet list"
+                ) {
+                    controller.dispatchCommand(.toggleBulletList)
+                }
+
+                Divider().frame(height: 16).overlay(border).padding(.horizontal, 2)
+
+                // Font Size - / label / +
+                HStack(spacing: 2) {
+                    toolbarIconButton(label: "A−", active: false, width: 28, help: "Decrease font size") {
+                        controller.state.adjustFontSize(by: -2)
+                    }
+                    Text("\(Int(controller.state.fontSize))")
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(Color(hex: "#e6e9ef"))
+                        .frame(width: 24)
+                    toolbarIconButton(label: "A+", active: false, width: 28, help: "Increase font size") {
+                        controller.state.adjustFontSize(by: 2)
+                    }
+                }
+
+                Spacer()
+
+                // Mirror toggle (teleprompter glass flip)
+                Button {
+                    controller.state.isMirrored.toggle()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.left.and.right.righttriangle.left.righttriangle.right")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text("Mirror")
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .foregroundStyle(controller.state.isMirrored ? Color(hex: "#0a0d12") : Color(hex: "#e6e9ef"))
+                    .padding(.horizontal, 8)
+                    .frame(height: 24)
+                    .background(controller.state.isMirrored ? mint : surface2, in: RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(controller.state.isMirrored ? mint : border, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .help("Mirror text horizontally for teleprompter glass")
+
+                toolbarSymbolButton(
+                    systemName: "trash",
+                    active: false,
+                    tint: Color(hex: "#f87171"),
+                    help: "Clear notes"
+                ) {
+                    controller.dispatchCommand(.clearAll)
+                }
             }
             .padding(.horizontal, 10)
             .padding(.top, 8)
+            .padding(.bottom, 6)
 
-            TextEditor(text: $controller.state.text)
-                .font(.system(size: controller.state.fontSize))
-                .scrollContentBackground(.hidden)
-                .background(Color(hex: "#14181f"))
-                .foregroundStyle(Color(hex: "#e6e9ef"))
-                .padding(8)
-                .onChange(of: controller.state.text) { _ in
-                    controller.persistNotes()
+            // Row 2: Teleprompter Play/Pause + Speed -/+ & slider + Reset scroll
+            HStack(spacing: 6) {
+                Button {
+                    controller.state.isAutoScrolling.toggle()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: controller.state.isAutoScrolling ? "pause.fill" : "play.fill")
+                            .font(.system(size: 11, weight: .bold))
+                        Text(controller.state.isAutoScrolling ? "Pause" : "Teleprompter")
+                            .font(.system(size: 11.5, weight: .semibold))
+                    }
+                    .foregroundStyle(controller.state.isAutoScrolling ? Color(hex: "#0a0d12") : .white)
+                    .padding(.horizontal, 10)
+                    .frame(height: 26)
+                    .background(controller.state.isAutoScrolling ? mint : surface2, in: RoundedRectangle(cornerRadius: 7))
+                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(controller.state.isAutoScrolling ? mint : border, lineWidth: 1))
                 }
+                .buttonStyle(.plain)
+
+                HStack(spacing: 4) {
+                    toolbarIconButton(label: "−", active: false, width: 22, help: "Slower scroll") {
+                        controller.state.adjustSpeed(by: -6)
+                    }
+                    Slider(value: $controller.state.scrollSpeedPxPerSec, in: 10...120)
+                        .frame(width: 82)
+                        .tint(mint)
+                    toolbarIconButton(label: "+", active: false, width: 22, help: "Faster scroll") {
+                        controller.state.adjustSpeed(by: 6)
+                    }
+                    Text("\(Int(controller.state.scrollSpeedPxPerSec))px/s")
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(muted)
+                        .frame(width: 44, alignment: .trailing)
+                }
+
+                Spacer()
+
+                Button {
+                    controller.dispatchCommand(.resetScroll)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.counterclockwise")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text("Top")
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .foregroundStyle(Color(hex: "#e6e9ef"))
+                    .padding(.horizontal, 8)
+                    .frame(height: 24)
+                    .background(surface2, in: RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(border, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .help("Reset teleprompter scroll to top")
+            }
+            .padding(.horizontal, 10)
+            .padding(.bottom, 8)
+
+            Divider().overlay(border)
+
+            TeleprompterTextView(controller: controller)
+                .scaleEffect(x: controller.state.isMirrored ? -1 : 1, y: 1)
+                .background(surface)
         }
         .background(Color(hex: "#0a0d12"))
         .preferredColorScheme(.dark)
         .onReceive(timer) { _ in
+            guard controller.state.isAutoScrolling else { return }
             controller.state.step(deltaSec: 1.0 / 30.0)
         }
+    }
+
+    private func toolbarIconButton(
+        label: String,
+        isBoldText: Bool = false,
+        isItalicText: Bool = false,
+        active: Bool,
+        width: CGFloat = 26,
+        help: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        let base = Font.system(size: 12, weight: isBoldText ? .bold : .semibold)
+        return Button(action: action) {
+            Text(label)
+                .font(isItalicText ? base.italic() : base)
+                .foregroundStyle(active ? Color(hex: "#0a0d12") : Color(hex: "#e6e9ef"))
+                .frame(width: width, height: 24)
+                .background(active ? mint : surface2, in: RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(active ? mint : border, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .help(help)
+    }
+
+    private func toolbarSymbolButton(
+        systemName: String,
+        active: Bool,
+        tint: Color? = nil,
+        help: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(active ? Color(hex: "#0a0d12") : (tint ?? Color(hex: "#e6e9ef")))
+                .frame(width: 26, height: 24)
+                .background(active ? mint : surface2, in: RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(active ? mint : border, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .help(help)
     }
 }

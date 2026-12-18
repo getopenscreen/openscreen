@@ -194,9 +194,15 @@ impl ZeroCopyGpuPipeline {
                         && state.timeline_sec <= c.timeline_end_sec + 0.05
                 });
                 let disabled = kind == TimelineToolKind::ChangeLayout && !over_clip;
+                let voiceover_rec = kind == TimelineToolKind::AddAudio && state.voiceover_recording;
                 let active = (kind == TimelineToolKind::AutoFocusAll && state.auto_focus_all)
+                    || (kind == TimelineToolKind::AutoEnhance && state.auto_enhance_popover_open)
+                    || (kind == TimelineToolKind::AddAudio && state.add_audio_popover_open)
                     || (kind == TimelineToolKind::ChangeLayout && state.layout_change_popover_open);
-                if active {
+                if voiceover_rec {
+                    let rec_soft = self.make_brush(RgbaColor::from_hex(0xef4444, 0.20))?;
+                    self.fill_round(rect, 8.0, &rec_soft);
+                } else if active {
                     let soft = self.make_brush(tokens.accent_soft)?;
                     self.fill_round(rect, 8.0, &soft);
                 } else if !disabled && is_hov(rect) {
@@ -206,7 +212,13 @@ impl ZeroCopyGpuPipeline {
                     TimelineToolKind::AutoEnhance => VectorIcon::Wand2,
                     TimelineToolKind::AddTrim => VectorIcon::Scissors,
                     TimelineToolKind::AddAnnotation => VectorIcon::MessageSquare,
-                    TimelineToolKind::AddAudio => VectorIcon::AudioLines,
+                    TimelineToolKind::AddAudio => {
+                        if voiceover_rec {
+                            VectorIcon::Mic
+                        } else {
+                            VectorIcon::AudioLines
+                        }
+                    }
                     TimelineToolKind::AddSpeed => VectorIcon::Clock,
                     TimelineToolKind::AddZoom => VectorIcon::ZoomIn,
                     TimelineToolKind::AutoFocusAll => VectorIcon::Crosshair,
@@ -220,6 +232,8 @@ impl ZeroCopyGpuPipeline {
                     15.5,
                     if disabled {
                         tokens.muted.with_alpha(0.38)
+                    } else if voiceover_rec {
+                        RgbaColor::from_hex(0xef4444, 1.0)
                     } else if active {
                         tokens.brand
                     } else {

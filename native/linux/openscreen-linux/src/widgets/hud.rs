@@ -8,7 +8,7 @@
 //! - Floating 3..2..1 Countdown overlay (`Escape` cancels) & floating Camera Preview window
 //! - Real `openscreen-pipewire-helper` recording saving real `.openscreen` project + `auto_zoom` + T-001.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -19,7 +19,8 @@ use gtk4::prelude::*;
 use openscreen_app::lucide_data::VectorIcon;
 use openscreen_app::recordings_store::default_recordings_dir;
 use openscreen_app::settings_store::{
-    default_app_config_dir, load_persisted_settings, save_persisted_settings,
+    default_app_config_dir, load_persisted_settings, sanitize_camera_quality,
+    save_persisted_settings,
 };
 
 use crate::capture::{
@@ -48,7 +49,27 @@ pub struct HudOptions {
     pub on_toggle_record: Rc<dyn Fn(bool)>,
     pub on_recording_finished: OnRecordingFinished,
     pub on_locale_changed: Rc<dyn Fn(String)>,
+    pub on_update_ready: Rc<dyn Fn(openscreen_app::updater::PreparedUpdate)>,
     pub on_quit: Rc<dyn Fn()>,
+}
+
+const CAMERA_BUBBLE_SIZES: [(i32, i32); 4] = [(180, 135), (240, 180), (320, 240), (400, 300)];
+const DEFAULT_CAMERA_BUBBLE_SIZE_IDX: usize = 1;
+
+fn camera_quality_to_index(raw: &str) -> u32 {
+    match sanitize_camera_quality(raw).as_str() {
+        "1080p" => 0,
+        "1440p" => 1,
+        _ => 2,
+    }
+}
+
+fn camera_quality_from_index(idx: u32) -> &'static str {
+    match idx {
+        0 => "1080p",
+        1 => "1440p",
+        _ => "2160p",
+    }
 }
 
 struct HudRuntimeState {
@@ -57,7 +78,9 @@ struct HudRuntimeState {
     mic_enabled: bool,
     selected_mic: Option<String>,
     selected_camera: Option<PathBuf>,
+    camera_quality: String,
     camera_preview_visible: bool,
+    camera_bubble_size_idx: usize,
     editable_cursor: bool,
     countdown_enabled: bool,
     auto_zoom: bool,
@@ -68,6 +91,7 @@ struct HudRuntimeState {
     countdown_active: bool,
     countdown_remaining: u8,
     mic_meter: Option<LiveMicLevelMeter>,
+    mic_level: f32,
     cam_stream: Option<LiveCameraPreviewStream>,
 }
 
@@ -82,6 +106,9 @@ pub struct HudWindowWidget {
     pub countdown_switch: gtk4::Switch,
     pub rec_dir_label: gtk4::Label,
     pub mic_btn: gtk4::ToggleButton,
+    pub mic_vu_area: gtk4::DrawingArea,
+    pub cam_quality_dropdown: gtk4::DropDown,
+    pub check_updates_btn: gtk4::Button,
     pub camera_toggle_btn: gtk4::ToggleButton,
     pub cam_eye_btn: gtk4::ToggleButton,
     pub settings_btn: gtk4::MenuButton,
@@ -98,9 +125,18 @@ pub struct HudWindowWidget {
     pub quit_btn: gtk4::Button,
     pub camera_preview: gtk4::DrawingArea,
     pub floating_camera_win: gtk4::Window,
+    pub cam_bubble_controls: gtk4::Box,
+    pub cam_bubble_smaller_btn: gtk4::Button,
+    pub cam_bubble_larger_btn: gtk4::Button,
+    pub cam_bubble_close_btn: gtk4::Button,
     pub countdown_win: gtk4::Window,
     pub countdown_label: gtk4::Label,
     pub notes_win: gtk4::Window,
+    pub notes_toolbar: gtk4::Box,
+    pub notes_play_btn: gtk4::ToggleButton,
+    pub notes_mirror_btn: gtk4::ToggleButton,
+    pub notes_scroll: gtk4::ScrolledWindow,
+    pub prepared_update: Rc<RefCell<Option<openscreen_app::updater::PreparedUpdate>>>,
     pub status_notice: gtk4::Label,
     mic_dropdown: gtk4::DropDown,
     cam_dropdown: gtk4::DropDown,
@@ -129,6 +165,7 @@ impl HudWindowWidget {
                 on_toggle_record,
                 on_recording_finished: Rc::new(|_, _| {}),
                 on_locale_changed: Rc::new(|_| {}),
+                on_update_ready: Rc::new(|_| {}),
                 on_quit: Rc::new(|| {}),
             },
         )
@@ -147,6 +184,9 @@ impl HudWindowWidget {
             .clone()
             .or_else(|| persisted.recording_prefs.recordings_dir.clone())
             .map(PathBuf::from);
+        let initial_cam_quality =
+            sanitize_camera_quality(&persisted.recording_prefs.camera_quality);
+        let hud_install_channel = openscreen_app::updater::probe_install_channel();
         let real_mics = enumerate_linux_microphones();
         let real_cams = enumerate_v4l2_devices();
 
@@ -156,7 +196,9 @@ impl HudWindowWidget {
             mic_enabled: false,
             selected_mic: real_mics.first().map(|m| m.node_name.clone()),
             selected_camera: real_cams.first().map(|c| c.path.clone()),
+            camera_quality: initial_cam_quality.clone(),
             camera_preview_visible: true,
+            camera_bubble_size_idx: DEFAULT_CAMERA_BUBBLE_SIZE_IDX,
             editable_cursor: true,
             countdown_enabled: initial_countdown,
             auto_zoom: true,
@@ -167,6 +209,7 @@ impl HudWindowWidget {
             countdown_active: false,
             countdown_remaining: 0,
             mic_meter: None,
+            mic_level: 0.0,
             cam_stream: None,
         }));
 
@@ -424,15 +467,32 @@ impl HudWindowWidget {
         pop_box.append(&mic_dd);
         pop_box.append(&hud_mic_muted_row);
 
-        // Live 12-segment green Mic VU meter
-        let vu_bar = gtk4::ProgressBar::new();
-        vu_bar.add_css_class("openscreen-vu-bar");
-        vu_bar.set_fraction(0.0);
-        let vu_hint = gtk4::Label::new(Some(&catalog.t_or("launch.deviceSettings.micHint", "Live microphone input level")));
+        // Live 12-segment green Mic VU equalizer (`hud.dev.mic_vu_meter`)
+        let vu_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        vu_row.append(&lucide_image(
+            VectorIcon::AudioLines,
+            14,
+            "#10b981",
+            "audio-input-microphone-symbolic",
+        ));
+        let mic_vu_area = gtk4::DrawingArea::new();
+        mic_vu_area.set_content_height(18);
+        mic_vu_area.set_hexpand(true);
+        mic_vu_area.set_valign(gtk4::Align::Center);
+        {
+            let rt_ref = Rc::clone(&runtime);
+            mic_vu_area.set_draw_func(move |_area, cr, w, h| {
+                draw_hud_mic_equalizer(cr, w as f64, h as f64, rt_ref.borrow().mic_level);
+            });
+        }
+        vu_row.append(&mic_vu_area);
+        let vu_hint = gtk4::Label::new(Some(
+            &catalog.t_or("launch.deviceSettings.micHint", "Live microphone input level"),
+        ));
         vu_hint.add_css_class("caption");
         vu_hint.add_css_class("openscreen-muted");
         vu_hint.set_xalign(0.0);
-        pop_box.append(&vu_bar);
+        pop_box.append(&vu_row);
         pop_box.append(&vu_hint);
 
         // Camera section
@@ -466,6 +526,30 @@ impl HudWindowWidget {
             });
         }
         pop_box.append(&cam_dd);
+
+        // Camera quality selector (`hud.dev.cam_quality`: 1080p / 1440p / 4K)
+        let cam_q_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        let cam_q_lbl = gtk4::Label::new(Some(
+            &catalog.t_or("launch.deviceSettings.cameraQuality", "Camera quality"),
+        ));
+        cam_q_lbl.set_hexpand(true);
+        cam_q_lbl.set_xalign(0.0);
+        let cam_quality_dropdown = gtk4::DropDown::from_strings(&["1080p", "1440p", "4K"]);
+        cam_quality_dropdown.set_selected(camera_quality_to_index(&initial_cam_quality));
+        {
+            let rt_ref = Rc::clone(&runtime);
+            let cfg_dir = opts.config_dir.clone();
+            cam_quality_dropdown.connect_selected_notify(move |dd| {
+                let quality = camera_quality_from_index(dd.selected());
+                rt_ref.borrow_mut().camera_quality = quality.to_string();
+                let mut s = load_persisted_settings(&cfg_dir);
+                s.recording_prefs.camera_quality = quality.to_string();
+                let _ = save_persisted_settings(&cfg_dir, &s);
+            });
+        }
+        cam_q_row.append(&cam_q_lbl);
+        cam_q_row.append(&cam_quality_dropdown);
+        pop_box.append(&cam_q_row);
 
         // 16:9 Live mirrored Camera preview inside Device Settings
         let popover_cam_area = gtk4::DrawingArea::new();
@@ -533,41 +617,82 @@ impl HudWindowWidget {
         rec_dir_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::Middle);
         pop_box.append(&rec_dir_lbl);
 
+        // Check for Updates button (`hud.dev.check_updates_btn`: hidden on managed channels & while recording)
+        let check_updates_sep = gtk4::Separator::new(gtk4::Orientation::Horizontal);
+        let check_updates_btn = gtk4::Button::new();
+        check_updates_btn.add_css_class("openscreen-seg-btn");
+        let upd_inner = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        upd_inner.set_halign(gtk4::Align::Center);
+        upd_inner.append(&lucide_image(
+            VectorIcon::RefreshCw,
+            14,
+            "#8b95a3",
+            "software-update-available-symbolic",
+        ));
+        upd_inner.append(&gtk4::Label::new(Some(
+            &catalog.t_or("common.actions.checkForUpdates", "Check for Updates"),
+        )));
+        check_updates_btn.set_child(Some(&upd_inner));
+        let show_update_check = !hud_install_channel.platform_owns_updates();
+        check_updates_sep.set_visible(show_update_check);
+        check_updates_btn.set_visible(show_update_check);
+        {
+            let pop_ref = settings_popover.clone();
+            let win_weak = window.downgrade();
+            let rt_ref = Rc::clone(&runtime);
+            check_updates_btn.connect_clicked(move |_| {
+                pop_ref.popdown();
+                if let Some(w) = win_weak.upgrade() {
+                    let cat = LocaleCatalog::load_default(&rt_ref.borrow().locale);
+                    super::header_bar::present_update_check_dialog(
+                        &w,
+                        &cat,
+                        hud_install_channel,
+                    );
+                }
+            });
+        }
+        pop_box.append(&check_updates_sep);
+        pop_box.append(&check_updates_btn);
+
         settings_popover.set_child(Some(&pop_box));
         settings_btn.set_popover(Some(&settings_popover));
 
         // Start/stop live Mic VU meter & V4L2 camera preview when popover opens/closes
         {
             let rt_ref = Rc::clone(&runtime);
-            let vu_ref = vu_bar.clone();
+            let vu_ref = mic_vu_area.clone();
             let cam_area_ref = popover_cam_area.clone();
             settings_popover.connect_show(move |_| {
-                let (mic_dev, cam_dev) = {
+                {
                     let mut st = rt_ref.borrow_mut();
                     let m = st.selected_mic.clone();
                     let c = st.selected_camera.clone();
                     if st.mic_meter.is_none() {
-                        st.mic_meter = Some(LiveMicLevelMeter::start(m.clone()));
+                        st.mic_meter = Some(LiveMicLevelMeter::start(m));
                     }
                     if st.cam_stream.is_none() {
-                        if let Some(ref p) = c {
-                            st.cam_stream = Some(LiveCameraPreviewStream::start(p.clone(), 320, 180));
+                        if let Some(p) = c {
+                            st.cam_stream = Some(LiveCameraPreviewStream::start(p, 320, 180));
                         }
                     }
-                    (m, c)
-                };
-                let _ = (mic_dev, cam_dev);
+                }
                 let rt_poll = Rc::clone(&rt_ref);
                 let vu_poll = vu_ref.clone();
                 let cam_poll = cam_area_ref.clone();
                 glib::timeout_add_local(Duration::from_millis(50), move || {
-                    let st = rt_poll.borrow();
-                    if st.mic_meter.is_none() && st.cam_stream.is_none() {
-                        return glib::ControlFlow::Break;
+                    {
+                        let mut st = rt_poll.borrow_mut();
+                        if st.mic_meter.is_none() && st.cam_stream.is_none() {
+                            return glib::ControlFlow::Break;
+                        }
+                        st.mic_level = st
+                            .mic_meter
+                            .as_ref()
+                            .map(LiveMicLevelMeter::current_level)
+                            .unwrap_or(0.0);
                     }
-                    if let Some(meter) = &st.mic_meter {
-                        vu_poll.set_fraction(meter.current_level() as f64);
-                    }
+                    vu_poll.queue_draw();
                     cam_poll.queue_draw();
                     glib::ControlFlow::Continue
                 });
@@ -576,12 +701,17 @@ impl HudWindowWidget {
         {
             let rt_ref = Rc::clone(&runtime);
             let pol_ref = Rc::clone(&policy);
+            let vu_ref = mic_vu_area.clone();
             settings_popover.connect_closed(move |_| {
-                let mut st = rt_ref.borrow_mut();
-                st.mic_meter = None;
-                if !pol_ref.borrow().camera_active {
-                    st.cam_stream = None;
+                {
+                    let mut st = rt_ref.borrow_mut();
+                    st.mic_meter = None;
+                    st.mic_level = 0.0;
+                    if !pol_ref.borrow().camera_active {
+                        st.cam_stream = None;
+                    }
                 }
+                vu_ref.queue_draw();
             });
         }
 
@@ -663,38 +793,443 @@ impl HudWindowWidget {
         )));
         studio_btn.set_tooltip_text(Some(&catalog.t("launch.openStudio")));
 
-        // 10. Floating Persistent Notes Window (`notes.txt`)
+        // 10. Floating Persistent Notes & Teleprompter Window (`notes.txt`)
         let notes_path = opts.config_dir.join("notes.txt");
         let notes_win = gtk4::Window::builder()
             .application(app)
             .title("Speaker Notes")
-            .default_width(340)
-            .default_height(260)
+            .default_width(440)
+            .default_height(340)
             .build();
         notes_win.add_css_class("openscreen-root");
         notes_win.set_hide_on_close(true);
+
+        let notes_root = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        let notes_toolbar = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+        notes_toolbar.set_margin_top(6);
+        notes_toolbar.set_margin_bottom(6);
+        notes_toolbar.set_margin_start(8);
+        notes_toolbar.set_margin_end(8);
+
+        let notes_fmt_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+        let notes_bold_btn = gtk4::Button::with_label("B");
+        notes_bold_btn.add_css_class("openscreen-seg-btn");
+        notes_bold_btn.set_tooltip_text(Some("Bold"));
+        let notes_italic_btn = gtk4::Button::with_label("I");
+        notes_italic_btn.add_css_class("openscreen-seg-btn");
+        notes_italic_btn.set_tooltip_text(Some("Italic"));
+        let notes_bullet_btn = gtk4::Button::with_label("•");
+        notes_bullet_btn.add_css_class("openscreen-seg-btn");
+        notes_bullet_btn.set_tooltip_text(Some("Bullet list"));
+
+        let notes_font_dec_btn = gtk4::Button::with_label("A-");
+        notes_font_dec_btn.add_css_class("openscreen-seg-btn");
+        notes_font_dec_btn.set_tooltip_text(Some("Decrease font size"));
+        let notes_font_lbl = gtk4::Label::new(Some("15px"));
+        notes_font_lbl.add_css_class("caption");
+        notes_font_lbl.add_css_class("monospace");
+        let notes_font_inc_btn = gtk4::Button::with_label("A+");
+        notes_font_inc_btn.add_css_class("openscreen-seg-btn");
+        notes_font_inc_btn.set_tooltip_text(Some("Increase font size"));
+
+        let notes_fmt_spacer = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+        notes_fmt_spacer.set_hexpand(true);
+        let notes_clear_btn = gtk4::Button::with_label("Clear");
+        notes_clear_btn.add_css_class("flat");
+        notes_clear_btn.set_tooltip_text(Some("Clear speaker notes"));
+
+        notes_fmt_row.append(&notes_bold_btn);
+        notes_fmt_row.append(&notes_italic_btn);
+        notes_fmt_row.append(&notes_bullet_btn);
+        notes_fmt_row.append(&notes_font_dec_btn);
+        notes_fmt_row.append(&notes_font_lbl);
+        notes_fmt_row.append(&notes_font_inc_btn);
+        notes_fmt_row.append(&notes_fmt_spacer);
+        notes_fmt_row.append(&notes_clear_btn);
+        notes_toolbar.append(&notes_fmt_row);
+
+        let notes_tp_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+        let notes_play_btn = gtk4::ToggleButton::with_label("▶ Play");
+        notes_play_btn.add_css_class("openscreen-seg-btn");
+        notes_play_btn.set_tooltip_text(Some("Start / pause teleprompter scroll"));
+
+        let notes_speed_dec_btn = gtk4::Button::with_label("−");
+        notes_speed_dec_btn.add_css_class("openscreen-seg-btn");
+        notes_speed_dec_btn.set_tooltip_text(Some("Slower teleprompter"));
+        let notes_speed_lbl = gtk4::Label::new(Some("40 px/s"));
+        notes_speed_lbl.add_css_class("caption");
+        notes_speed_lbl.add_css_class("monospace");
+        let notes_speed_inc_btn = gtk4::Button::with_label("+");
+        notes_speed_inc_btn.add_css_class("openscreen-seg-btn");
+        notes_speed_inc_btn.set_tooltip_text(Some("Faster teleprompter"));
+
+        let notes_tp_spacer = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+        notes_tp_spacer.set_hexpand(true);
+
+        let notes_mirror_btn = gtk4::ToggleButton::with_label("Mirror");
+        notes_mirror_btn.add_css_class("openscreen-seg-btn");
+        notes_mirror_btn.set_tooltip_text(Some("Mirror text horizontally for teleprompter"));
+
+        let notes_reset_btn = gtk4::Button::with_label("Top");
+        notes_reset_btn.add_css_class("openscreen-seg-btn");
+        notes_reset_btn.set_tooltip_text(Some("Reset teleprompter to top"));
+
+        notes_tp_row.append(&notes_play_btn);
+        notes_tp_row.append(&notes_speed_dec_btn);
+        notes_tp_row.append(&notes_speed_lbl);
+        notes_tp_row.append(&notes_speed_inc_btn);
+        notes_tp_row.append(&notes_tp_spacer);
+        notes_tp_row.append(&notes_mirror_btn);
+        notes_tp_row.append(&notes_reset_btn);
+        notes_toolbar.append(&notes_tp_row);
+
         let notes_view = gtk4::TextView::new();
+        notes_view.add_css_class("openscreen-notes-view");
         notes_view.set_wrap_mode(gtk4::WrapMode::WordChar);
         notes_view.set_margin_top(10);
         notes_view.set_margin_bottom(10);
         notes_view.set_margin_start(10);
         notes_view.set_margin_end(10);
+
+        let notes_buf = notes_view.buffer();
+        let bold_tag = gtk4::TextTag::builder()
+            .name("notes-bold")
+            .weight(700)
+            .build();
+        let italic_tag = gtk4::TextTag::builder()
+            .name("notes-italic")
+            .style(gtk4::pango::Style::Italic)
+            .build();
+        let _ = notes_buf.tag_table().add(&bold_tag);
+        let _ = notes_buf.tag_table().add(&italic_tag);
+
         if let Ok(existing) = std::fs::read_to_string(&notes_path) {
-            notes_view.buffer().set_text(&existing);
+            notes_buf.set_text(&existing);
+        }
+
+        let notes_font_px = Rc::new(Cell::new(15i32));
+        let notes_speed_px_s = Rc::new(Cell::new(40i32));
+        let notes_playing = Rc::new(Cell::new(false));
+        let notes_mirrored = Rc::new(Cell::new(false));
+        let notes_mirror_scroll_y = Rc::new(Cell::new(0.0_f64));
+        let notes_mirror_max_y = Rc::new(Cell::new(0.0_f64));
+        let notes_mirror_measured = Rc::new(Cell::new(false));
+
+        let notes_css = gtk4::CssProvider::new();
+        notes_css.load_from_string("textview.openscreen-notes-view { font-size: 15px; }");
+        if let Some(display) = gdk::Display::default() {
+            gtk4::style_context_add_provider_for_display(
+                &display,
+                &notes_css,
+                gtk4::STYLE_PROVIDER_PRIORITY_USER,
+            );
+        }
+
+        let notes_scroll = gtk4::ScrolledWindow::new();
+        notes_scroll.set_vexpand(true);
+        notes_scroll.set_hexpand(true);
+        notes_scroll.set_child(Some(&notes_view));
+
+        let mirror_canvas = gtk4::DrawingArea::new();
+        mirror_canvas.set_vexpand(true);
+        mirror_canvas.set_hexpand(true);
+        {
+            let buf_ref = notes_buf.clone();
+            let font_ref = Rc::clone(&notes_font_px);
+            let scroll_y_ref = Rc::clone(&notes_mirror_scroll_y);
+            let max_y_ref = Rc::clone(&notes_mirror_max_y);
+            let measured_ref = Rc::clone(&notes_mirror_measured);
+            let bold_ref = bold_tag.clone();
+            let italic_ref = italic_tag.clone();
+            mirror_canvas.set_draw_func(move |_area, cr, w, h| {
+                draw_mirrored_teleprompter(
+                    cr,
+                    w as f64,
+                    h as f64,
+                    &buf_ref,
+                    &bold_ref,
+                    &italic_ref,
+                    font_ref.get() as f64,
+                    scroll_y_ref.get(),
+                    &max_y_ref,
+                );
+                measured_ref.set(true);
+            });
         }
         {
+            let scroll_ctrl = gtk4::EventControllerScroll::new(
+                gtk4::EventControllerScrollFlags::VERTICAL,
+            );
+            let scroll_y_ref = Rc::clone(&notes_mirror_scroll_y);
+            let max_y_ref = Rc::clone(&notes_mirror_max_y);
+            let canvas_ref = mirror_canvas.clone();
+            scroll_ctrl.connect_scroll(move |_, _dx, dy| {
+                let next = (scroll_y_ref.get() + dy * 28.0).clamp(0.0, max_y_ref.get().max(0.0));
+                scroll_y_ref.set(next);
+                canvas_ref.queue_draw();
+                glib::Propagation::Stop
+            });
+            mirror_canvas.add_controller(scroll_ctrl);
+        }
+
+        let notes_stack = gtk4::Stack::new();
+        notes_stack.set_vexpand(true);
+        notes_stack.set_hexpand(true);
+        notes_stack.add_named(&notes_scroll, Some("edit"));
+        notes_stack.add_named(&mirror_canvas, Some("mirror"));
+        notes_stack.set_visible_child_name("edit");
+
+        // Persist edits and pause teleprompter when user edits text
+        {
             let np = notes_path.clone();
-            notes_view.buffer().connect_changed(move |buf| {
+            let playing_ref = Rc::clone(&notes_playing);
+            let play_btn_ref = notes_play_btn.clone();
+            let mirror_ref = mirror_canvas.clone();
+            notes_buf.connect_changed(move |buf| {
                 let text = buf.text(&buf.start_iter(), &buf.end_iter(), false);
                 if let Some(p) = np.parent() {
                     let _ = std::fs::create_dir_all(p);
                 }
                 let _ = std::fs::write(&np, text.as_str());
+                if playing_ref.get() {
+                    playing_ref.set(false);
+                    play_btn_ref.set_active(false);
+                }
+                mirror_ref.queue_draw();
             });
         }
-        let notes_scroll = gtk4::ScrolledWindow::new();
-        notes_scroll.set_child(Some(&notes_view));
-        notes_win.set_child(Some(&notes_scroll));
+
+        // Bold & Italic TextTag toggles
+        let wire_tag_toggle = |btn: &gtk4::Button, tag: gtk4::TextTag| {
+            let buf_ref = notes_buf.clone();
+            let mirror_ref = mirror_canvas.clone();
+            btn.connect_clicked(move |_| {
+                let range = buf_ref.selection_bounds().or_else(|| {
+                    let ins = buf_ref.iter_at_mark(&buf_ref.get_insert());
+                    let line = ins.line();
+                    let start = buf_ref.iter_at_line(line)?;
+                    let mut end = start.clone();
+                    if !end.ends_line() {
+                        end.forward_to_line_end();
+                    }
+                    (start != end).then_some((start, end))
+                });
+                if let Some((start, end)) = range {
+                    if start.has_tag(&tag) {
+                        buf_ref.remove_tag(&tag, &start, &end);
+                    } else {
+                        buf_ref.apply_tag(&tag, &start, &end);
+                    }
+                    mirror_ref.queue_draw();
+                }
+            });
+        };
+        wire_tag_toggle(&notes_bold_btn, bold_tag.clone());
+        wire_tag_toggle(&notes_italic_btn, italic_tag.clone());
+
+        // Bullet list toggle on selected lines (or current line)
+        {
+            let buf_ref = notes_buf.clone();
+            notes_bullet_btn.connect_clicked(move |_| {
+                let (first_line, last_line) = if let Some((s, e)) = buf_ref.selection_bounds() {
+                    (s.line().min(e.line()), s.line().max(e.line()))
+                } else {
+                    let line = buf_ref.iter_at_mark(&buf_ref.get_insert()).line();
+                    (line, line)
+                };
+                for line in (first_line..=last_line).rev() {
+                    let Some(mut start) = buf_ref.iter_at_line(line) else {
+                        continue;
+                    };
+                    let mut line_end = start.clone();
+                    if !line_end.ends_line() {
+                        line_end.forward_to_line_end();
+                    }
+                    let text = buf_ref.text(&start, &line_end, false);
+                    if text.starts_with("• ") {
+                        let mut after = start.clone();
+                        after.forward_chars(2);
+                        buf_ref.delete(&mut start, &mut after);
+                    } else {
+                        buf_ref.insert(&mut start, "• ");
+                    }
+                }
+            });
+        }
+
+        // Font size - / +
+        let apply_notes_font = {
+            let font_ref = Rc::clone(&notes_font_px);
+            let lbl_ref = notes_font_lbl.clone();
+            let css_ref = notes_css.clone();
+            let mirror_ref = mirror_canvas.clone();
+            Rc::new(move |delta: i32| {
+                let next = (font_ref.get() + delta).clamp(11, 36);
+                font_ref.set(next);
+                lbl_ref.set_text(&format!("{next}px"));
+                css_ref.load_from_string(&format!(
+                    "textview.openscreen-notes-view {{ font-size: {next}px; }}"
+                ));
+                mirror_ref.queue_draw();
+            })
+        };
+        {
+            let f = Rc::clone(&apply_notes_font);
+            notes_font_dec_btn.connect_clicked(move |_| f(-2));
+        }
+        {
+            let f = Rc::clone(&apply_notes_font);
+            notes_font_inc_btn.connect_clicked(move |_| f(2));
+        }
+
+        // Clear notes
+        {
+            let buf_ref = notes_buf.clone();
+            let scroll_ref = notes_scroll.clone();
+            let mirror_y = Rc::clone(&notes_mirror_scroll_y);
+            let mirror_ref = mirror_canvas.clone();
+            notes_clear_btn.connect_clicked(move |_| {
+                buf_ref.set_text("");
+                scroll_ref.vadjustment().set_value(0.0);
+                mirror_y.set(0.0);
+                mirror_ref.queue_draw();
+            });
+        }
+
+        // Speed - / +
+        let apply_notes_speed = {
+            let spd_ref = Rc::clone(&notes_speed_px_s);
+            let lbl_ref = notes_speed_lbl.clone();
+            Rc::new(move |delta: i32| {
+                let next = (spd_ref.get() + delta).clamp(10, 200);
+                spd_ref.set(next);
+                lbl_ref.set_text(&format!("{next} px/s"));
+            })
+        };
+        {
+            let f = Rc::clone(&apply_notes_speed);
+            notes_speed_dec_btn.connect_clicked(move |_| f(-10));
+        }
+        {
+            let f = Rc::clone(&apply_notes_speed);
+            notes_speed_inc_btn.connect_clicked(move |_| f(10));
+        }
+
+        // Mirror toggle
+        {
+            let mir_flag = Rc::clone(&notes_mirrored);
+            let stack_ref = notes_stack.clone();
+            let scroll_ref = notes_scroll.clone();
+            let mirror_y = Rc::clone(&notes_mirror_scroll_y);
+            let mirror_ref = mirror_canvas.clone();
+            notes_mirror_btn.connect_toggled(move |btn| {
+                let on = btn.is_active();
+                mir_flag.set(on);
+                if on {
+                    mirror_y.set(scroll_ref.vadjustment().value());
+                    stack_ref.set_visible_child_name("mirror");
+                    mirror_ref.queue_draw();
+                } else {
+                    scroll_ref.vadjustment().set_value(mirror_y.get());
+                    stack_ref.set_visible_child_name("edit");
+                }
+            });
+        }
+
+        // Reset to top
+        {
+            let scroll_ref = notes_scroll.clone();
+            let mirror_y = Rc::clone(&notes_mirror_scroll_y);
+            let mirror_ref = mirror_canvas.clone();
+            notes_reset_btn.connect_clicked(move |_| {
+                scroll_ref.vadjustment().set_value(0.0);
+                mirror_y.set(0.0);
+                mirror_ref.queue_draw();
+            });
+        }
+
+        // Smooth teleprompter auto-scroll loop (~30 FPS) driven by `notes_play_btn`
+        {
+            let playing_ref = Rc::clone(&notes_playing);
+            let speed_ref = Rc::clone(&notes_speed_px_s);
+            let mir_flag = Rc::clone(&notes_mirrored);
+            let scroll_ref = notes_scroll.clone();
+            let mirror_y = Rc::clone(&notes_mirror_scroll_y);
+            let mirror_max = Rc::clone(&notes_mirror_max_y);
+            let mirror_measured = Rc::clone(&notes_mirror_measured);
+            let mirror_ref = mirror_canvas.clone();
+            let win_weak = notes_win.downgrade();
+            notes_play_btn.connect_toggled(move |btn| {
+                let active = btn.is_active();
+                btn.set_label(if active { "⏸ Pause" } else { "▶ Play" });
+                let was_playing = playing_ref.replace(active);
+                if !active || was_playing {
+                    return;
+                }
+                let p_flag = Rc::clone(&playing_ref);
+                let spd = Rc::clone(&speed_ref);
+                let mir = Rc::clone(&mir_flag);
+                let sc = scroll_ref.clone();
+                let my = Rc::clone(&mirror_y);
+                let mmax = Rc::clone(&mirror_max);
+                let mmeas = Rc::clone(&mirror_measured);
+                let mcanv = mirror_ref.clone();
+                let btn_weak = btn.downgrade();
+                let nw = win_weak.clone();
+                glib::timeout_add_local(Duration::from_millis(33), move || {
+                    if !p_flag.get() || nw.upgrade().is_none() {
+                        return glib::ControlFlow::Break;
+                    }
+                    let step = f64::from(spd.get()) * 0.033;
+                    if mir.get() {
+                        let max_v = mmax.get().max(0.0);
+                        let next = my.get() + step;
+                        if next >= max_v && (max_v > 0.0 || mmeas.get()) {
+                            my.set(max_v);
+                            mcanv.queue_draw();
+                            p_flag.set(false);
+                            if let Some(b) = btn_weak.upgrade() {
+                                b.set_active(false);
+                            }
+                            return glib::ControlFlow::Break;
+                        }
+                        my.set(next.min(max_v));
+                        mcanv.queue_draw();
+                    } else {
+                        let vadj = sc.vadjustment();
+                        let max_v = (vadj.upper() - vadj.page_size()).max(0.0);
+                        let next = vadj.value() + step;
+                        if next >= max_v {
+                            vadj.set_value(max_v);
+                            p_flag.set(false);
+                            if let Some(b) = btn_weak.upgrade() {
+                                b.set_active(false);
+                            }
+                            return glib::ControlFlow::Break;
+                        }
+                        vadj.set_value(next);
+                    }
+                    glib::ControlFlow::Continue
+                });
+            });
+        }
+
+        // Pause teleprompter cleanly when Notes window hides
+        {
+            let playing_ref = Rc::clone(&notes_playing);
+            let play_btn_ref = notes_play_btn.clone();
+            notes_win.connect_hide(move |_| {
+                if playing_ref.get() {
+                    playing_ref.set(false);
+                    play_btn_ref.set_active(false);
+                }
+            });
+        }
+
+        notes_root.append(&notes_toolbar);
+        notes_root.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+        notes_root.append(&notes_stack);
+        notes_win.set_child(Some(&notes_root));
 
         let notes_btn = gtk4::Button::new();
         notes_btn.add_css_class("openscreen-hud-btn");
@@ -784,7 +1319,7 @@ impl HudWindowWidget {
         )));
         quit_btn.set_tooltip_text(Some("Quit OpenScreen"));
 
-        // Floating Camera Preview Window (Wayland-safe 1x1 shrink!)
+        // Floating Camera Preview Window (Wayland-safe 1x1 shrink + hover controls + drag move!)
         let camera_preview = gtk4::DrawingArea::new();
         camera_preview.set_content_width(0);
         camera_preview.set_content_height(0);
@@ -802,7 +1337,125 @@ impl HudWindowWidget {
             .resizable(false)
             .build();
         floating_camera_win.add_css_class("openscreen-panel");
-        floating_camera_win.set_child(Some(&camera_preview));
+
+        // Drag anywhere on the camera bubble surface to move it (Wayland + X11 safe)
+        {
+            let cam_drag = gtk4::GestureClick::new();
+            let cam_win_drag = floating_camera_win.clone();
+            cam_drag.connect_pressed(move |gesture, _n, x, y| {
+                if let (Some(surface), Some(device)) = (
+                    cam_win_drag.surface().and_downcast::<gdk::Toplevel>(),
+                    gesture.current_event_device(),
+                ) {
+                    let ts = gesture.current_event_time();
+                    surface.begin_move(&device, 1, x, y, ts);
+                }
+            });
+            camera_preview.add_controller(cam_drag);
+        }
+
+        // Hover overlay controls (`hud.cam_bubble.controls`: resize -/+, close X)
+        let cam_bubble_controls = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+        cam_bubble_controls.add_css_class("openscreen-rec-badge");
+        cam_bubble_controls.set_halign(gtk4::Align::End);
+        cam_bubble_controls.set_valign(gtk4::Align::Start);
+        cam_bubble_controls.set_margin_top(8);
+        cam_bubble_controls.set_margin_end(8);
+        cam_bubble_controls.set_visible(false);
+
+        let cam_bubble_smaller_btn = gtk4::Button::new();
+        cam_bubble_smaller_btn.add_css_class("flat");
+        cam_bubble_smaller_btn.set_tooltip_text(Some("Smaller camera preview"));
+        cam_bubble_smaller_btn.set_child(Some(&lucide_image(
+            VectorIcon::Minus,
+            13,
+            "#f5f7fa",
+            "zoom-out-symbolic",
+        )));
+
+        let cam_bubble_larger_btn = gtk4::Button::new();
+        cam_bubble_larger_btn.add_css_class("flat");
+        cam_bubble_larger_btn.set_tooltip_text(Some("Larger camera preview"));
+        cam_bubble_larger_btn.set_child(Some(&lucide_image(
+            VectorIcon::Plus,
+            13,
+            "#f5f7fa",
+            "zoom-in-symbolic",
+        )));
+
+        let cam_bubble_close_btn = gtk4::Button::new();
+        cam_bubble_close_btn.add_css_class("flat");
+        cam_bubble_close_btn.add_css_class("openscreen-hud-quit");
+        cam_bubble_close_btn.set_tooltip_text(Some("Hide camera preview"));
+        cam_bubble_close_btn.set_child(Some(&lucide_image(
+            VectorIcon::Close,
+            13,
+            "#f87171",
+            "window-close-symbolic",
+        )));
+
+        cam_bubble_controls.append(&cam_bubble_smaller_btn);
+        cam_bubble_controls.append(&cam_bubble_larger_btn);
+        cam_bubble_controls.append(&cam_bubble_close_btn);
+
+        let apply_cam_bubble_resize: Rc<dyn Fn(isize)> = {
+            let rt_ref = Rc::clone(&runtime);
+            let pol_ref = Rc::clone(&policy);
+            let cam_ref = camera_preview.clone();
+            let win_ref = floating_camera_win.clone();
+            Rc::new(move |delta: isize| {
+                let (w, h) = {
+                    let mut st = rt_ref.borrow_mut();
+                    let max_idx = CAMERA_BUBBLE_SIZES.len() - 1;
+                    let next = if delta < 0 {
+                        st.camera_bubble_size_idx.saturating_sub(delta.unsigned_abs())
+                    } else {
+                        st.camera_bubble_size_idx
+                            .saturating_add(delta as usize)
+                            .min(max_idx)
+                    };
+                    st.camera_bubble_size_idx = next;
+                    CAMERA_BUBBLE_SIZES[next]
+                };
+                let (pw, ph) = pol_ref.borrow().camera_preview_dimensions();
+                if pw > 1 && ph > 1 {
+                    cam_ref.set_content_width(w);
+                    cam_ref.set_content_height(h);
+                    win_ref.set_default_size(w, h);
+                }
+            })
+        };
+        {
+            let resize = Rc::clone(&apply_cam_bubble_resize);
+            cam_bubble_smaller_btn.connect_clicked(move |_| resize(-1));
+        }
+        {
+            let resize = Rc::clone(&apply_cam_bubble_resize);
+            cam_bubble_larger_btn.connect_clicked(move |_| resize(1));
+        }
+        {
+            let eye_ref = cam_eye_btn.clone();
+            cam_bubble_close_btn.connect_clicked(move |_| {
+                eye_ref.set_active(false);
+            });
+        }
+
+        let cam_overlay = gtk4::Overlay::new();
+        cam_overlay.set_child(Some(&camera_preview));
+        cam_overlay.add_overlay(&cam_bubble_controls);
+        {
+            let hover_ctrl = gtk4::EventControllerMotion::new();
+            let ctrls_enter = cam_bubble_controls.clone();
+            hover_ctrl.connect_enter(move |_, _, _| {
+                ctrls_enter.set_visible(true);
+            });
+            let ctrls_leave = cam_bubble_controls.clone();
+            hover_ctrl.connect_leave(move |_| {
+                ctrls_leave.set_visible(false);
+            });
+            cam_overlay.add_controller(hover_ctrl);
+        }
+        floating_camera_win.set_child(Some(&cam_overlay));
 
         // Floating 3..2..1 Countdown Overlay (`Escape` cancels)
         let countdown_win = gtk4::Window::builder()
@@ -861,7 +1514,6 @@ impl HudWindowWidget {
         bar_box.append(&studio_btn);
         bar_box.append(&notes_btn);
         // Blue self-update pill right before Language when idle (`manual-e2e-checklist.md:987-988`)
-        let hud_install_channel = openscreen_app::updater::probe_install_channel();
         let hud_update_btn = gtk4::Button::new();
         hud_update_btn.add_css_class("openscreen-update-btn");
         hud_update_btn.set_valign(gtk4::Align::Center);
@@ -920,6 +1572,7 @@ impl HudWindowWidget {
             let btn_weak = hud_update_btn.downgrade();
             let slot_ref = Rc::clone(&hud_prepared_update);
             let rt_ref = Rc::clone(&runtime);
+            let on_upd_cb = Rc::clone(&opts.on_update_ready);
             glib::timeout_add_local(Duration::from_millis(500), move || {
                 let Some(btn) = btn_weak.upgrade() else {
                     return glib::ControlFlow::Break;
@@ -936,7 +1589,8 @@ impl HudWindowWidget {
                     inner.append(&gtk4::Label::new(Some(&label)));
                     btn.set_child(Some(&inner));
                     btn.set_tooltip_text(Some(&format!("Update to v{}", prepared.version)));
-                    *slot_ref.borrow_mut() = Some(prepared);
+                    *slot_ref.borrow_mut() = Some(prepared.clone());
+                    on_upd_cb(prepared);
                 }
                 let has_update = slot_ref.borrow().is_some();
                 let is_recording = rt_ref.borrow().capture.is_some();
@@ -1100,15 +1754,24 @@ impl HudWindowWidget {
                 )));
                 eye_ref.set_visible(active);
 
-                let (w, h) = {
+                let (pw, ph) = {
                     let mut p = pol_ref.borrow_mut();
                     p.camera_active = active;
                     p.camera_collapsed = false;
                     p.camera_preview_dimensions()
                 };
+                let (w, h) = if pw > 1 && ph > 1 {
+                    let idx = rt_ref.borrow().camera_bubble_size_idx;
+                    CAMERA_BUBBLE_SIZES[idx.min(CAMERA_BUBBLE_SIZES.len() - 1)]
+                } else {
+                    (pw, ph)
+                };
                 cam_ref.set_visible(w > 0 && h > 0);
                 cam_ref.set_content_width(w);
                 cam_ref.set_content_height(h);
+                if w > 1 && h > 1 {
+                    cam_win_ref.set_default_size(w, h);
+                }
 
                 if active {
                     let mut st = rt_ref.borrow_mut();
@@ -1153,14 +1816,23 @@ impl HudWindowWidget {
                     if show { "#10b981" } else { "#828c99" },
                     "view-reveal-symbolic",
                 )));
-                let (w, h) = {
+                let (pw, ph) = {
                     let mut p = pol_ref.borrow_mut();
                     p.camera_collapsed = !show;
                     p.camera_preview_dimensions()
                 };
+                let (w, h) = if pw > 1 && ph > 1 {
+                    let idx = rt_ref.borrow().camera_bubble_size_idx;
+                    CAMERA_BUBBLE_SIZES[idx.min(CAMERA_BUBBLE_SIZES.len() - 1)]
+                } else {
+                    (pw, ph)
+                };
                 if w > 0 && h > 0 {
                     cam_ref.set_content_width(w);
                     cam_ref.set_content_height(h);
+                    if w > 1 && h > 1 {
+                        cam_win_ref.set_default_size(w, h);
+                    }
                 }
                 if show && pol_ref.borrow().camera_active {
                     cam_win_ref.present();
@@ -1189,6 +1861,9 @@ impl HudWindowWidget {
             let studio_ref = studio_btn.clone();
             let upd_btn_ref = hud_update_btn.clone();
             let upd_slot_ref = Rc::clone(&hud_prepared_update);
+            let dev_upd_btn_ref = check_updates_btn.clone();
+            let dev_upd_sep_ref = check_updates_sep.clone();
+            let allow_upd_check = !hud_install_channel.platform_owns_updates();
             let locked = pre_take_widgets.clone();
             Rc::new(move |recording: bool, paused: bool| {
                 for w in &locked {
@@ -1200,6 +1875,8 @@ impl HudWindowWidget {
                 cancel_ref.set_visible(recording);
                 studio_ref.set_visible(!recording);
                 upd_btn_ref.set_visible(!recording && upd_slot_ref.borrow().is_some());
+                dev_upd_btn_ref.set_visible(!recording && allow_upd_check);
+                dev_upd_sep_ref.set_visible(!recording && allow_upd_check);
                 rec_lbl_ref.set_visible(recording);
 
                 rec_btn_ref.remove_css_class("openscreen-record-btn");
@@ -1697,6 +2374,9 @@ impl HudWindowWidget {
             countdown_switch,
             rec_dir_label: rec_dir_lbl,
             mic_btn,
+            mic_vu_area,
+            cam_quality_dropdown,
+            check_updates_btn,
             camera_toggle_btn,
             cam_eye_btn,
             settings_btn,
@@ -1713,9 +2393,18 @@ impl HudWindowWidget {
             quit_btn,
             camera_preview,
             floating_camera_win,
+            cam_bubble_controls,
+            cam_bubble_smaller_btn,
+            cam_bubble_larger_btn,
+            cam_bubble_close_btn,
             countdown_win,
             countdown_label,
             notes_win,
+            notes_toolbar,
+            notes_play_btn,
+            notes_mirror_btn,
+            notes_scroll,
+            prepared_update: hud_prepared_update,
             status_notice,
             mic_dropdown: mic_dd,
             cam_dropdown: cam_dd,
@@ -1840,8 +2529,21 @@ impl HudWindowWidget {
         self.runtime.borrow().vertical
     }
 
+    pub fn current_locale(&self) -> String {
+        self.runtime.borrow().locale.clone()
+    }
+
+    pub fn camera_quality(&self) -> String {
+        self.runtime.borrow().camera_quality.clone()
+    }
+
+    pub fn camera_bubble_size(&self) -> (i32, i32) {
+        let idx = self.runtime.borrow().camera_bubble_size_idx;
+        CAMERA_BUBBLE_SIZES[idx.min(CAMERA_BUBBLE_SIZES.len() - 1)]
+    }
+
     pub fn restore_wayland_safe(&self) {
-        let (cmd, (w, h)) = {
+        let (cmd, (pw, ph)) = {
             let mut p = self.policy.borrow_mut();
             let cmd = p.show_bar();
             (cmd, p.camera_preview_dimensions())
@@ -1850,9 +2552,17 @@ impl HudWindowWidget {
             self.window.set_visible(true);
             self.window.present();
         }
+        let (w, h) = if pw > 1 && ph > 1 {
+            self.camera_bubble_size()
+        } else {
+            (pw, ph)
+        };
         if w > 0 && h > 0 {
             self.camera_preview.set_content_width(w);
             self.camera_preview.set_content_height(h);
+            if w > 1 && h > 1 {
+                self.floating_camera_win.set_default_size(w, h);
+            }
         }
     }
 }
@@ -1919,4 +2629,162 @@ fn draw_live_camera_frame(cr: &gtk4::cairo::Context, w: f64, h: f64, st: &HudRun
     };
     cr.move_to(14.0, h * 0.5 + 4.0);
     let _ = cr.show_text(msg);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_mirrored_teleprompter(
+    cr: &gtk4::cairo::Context,
+    w: f64,
+    h: f64,
+    buf: &gtk4::TextBuffer,
+    bold_tag: &gtk4::TextTag,
+    italic_tag: &gtk4::TextTag,
+    font_px: f64,
+    scroll_y: f64,
+    max_y_out: &Cell<f64>,
+) {
+    cr.set_source_rgb(0.075, 0.086, 0.114);
+    cr.rectangle(0.0, 0.0, w, h);
+    let _ = cr.fill();
+
+    let pad = 14.0;
+    let max_line_w = (w - pad * 2.0).max(60.0);
+    let line_h = (font_px * 1.48).max(18.0);
+
+    let _ = cr.save();
+    // Horizontally mirror around canvas center for beam-splitter teleprompters
+    cr.translate(w, 0.0);
+    cr.scale(-1.0, 1.0);
+    cr.set_source_rgb(0.94, 0.96, 0.98);
+
+    let line_count = buf.line_count();
+    let mut y = pad + font_px - scroll_y;
+    let mut total_h = pad * 2.0;
+
+    for line_idx in 0..line_count {
+        let Some(start) = buf.iter_at_line(line_idx) else {
+            continue;
+        };
+        let mut end = start.clone();
+        if !end.ends_line() {
+            end.forward_to_line_end();
+        }
+        let is_bold = start.has_tag(bold_tag);
+        let is_italic = start.has_tag(italic_tag);
+        cr.select_font_face(
+            "Sans",
+            if is_italic {
+                gtk4::cairo::FontSlant::Italic
+            } else {
+                gtk4::cairo::FontSlant::Normal
+            },
+            if is_bold {
+                gtk4::cairo::FontWeight::Bold
+            } else {
+                gtk4::cairo::FontWeight::Normal
+            },
+        );
+        cr.set_font_size(font_px);
+
+        let raw = buf.text(&start, &end, false);
+        if raw.is_empty() {
+            y += line_h;
+            total_h += line_h;
+            continue;
+        }
+        let mut current = String::new();
+        for word in raw.split_whitespace() {
+            let candidate = if current.is_empty() {
+                word.to_string()
+            } else {
+                format!("{current} {word}")
+            };
+            let fits = cr
+                .text_extents(&candidate)
+                .map(|e| e.width() <= max_line_w)
+                .unwrap_or(true);
+            if !fits && !current.is_empty() {
+                if y + line_h >= 0.0 && y - line_h <= h {
+                    cr.move_to(pad, y);
+                    let _ = cr.show_text(&current);
+                }
+                y += line_h;
+                total_h += line_h;
+                current = word.to_string();
+            } else {
+                current = candidate;
+            }
+        }
+        if !current.is_empty() {
+            if y + line_h >= 0.0 && y - line_h <= h {
+                cr.move_to(pad, y);
+                let _ = cr.show_text(&current);
+            }
+            y += line_h;
+            total_h += line_h;
+        }
+    }
+    let _ = cr.restore();
+    max_y_out.set((total_h - h).max(0.0));
+}
+
+/// Draw a live 12-segment microphone equalizer (emerald -> amber -> red peak).
+fn draw_hud_mic_equalizer(cr: &gtk4::cairo::Context, w: f64, h: f64, level: f32) {
+    let bars = 12usize;
+    let gap = 3.0;
+    let total_gap = gap * (bars as f64 - 1.0);
+    let bar_w = ((w - total_gap) / bars as f64).max(2.0);
+    let clamped = if level.is_finite() {
+        level.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let lit = (clamped * bars as f32).round() as usize;
+    let deg = std::f64::consts::PI / 180.0;
+    for i in 0..bars {
+        let x = (i as f64) * (bar_w + gap);
+        let frac = (i + 1) as f64 / bars as f64;
+        let bh = if h <= 4.0 {
+            h.max(1.0)
+        } else {
+            (h * (0.55 + 0.45 * frac)).clamp(4.0, h)
+        };
+        let y = (h - bh) * 0.5;
+        let r = (bar_w * 0.4).min(2.5);
+        if i < lit {
+            if i >= 10 {
+                cr.set_source_rgba(0.937, 0.267, 0.267, 0.95);
+            } else if i >= 8 {
+                cr.set_source_rgba(0.961, 0.620, 0.043, 0.95);
+            } else {
+                cr.set_source_rgba(0.063, 0.725, 0.506, 0.95);
+            }
+        } else {
+            cr.set_source_rgba(0.55, 0.60, 0.68, 0.26);
+        }
+        cr.new_sub_path();
+        cr.arc(x + bar_w - r, y + r, r, -90.0 * deg, 0.0);
+        cr.arc(x + bar_w - r, y + bh - r, r, 0.0, 90.0 * deg);
+        cr.arc(x + r, y + bh - r, r, 90.0 * deg, 180.0 * deg);
+        cr.arc(x + r, y + r, r, 180.0 * deg, 270.0 * deg);
+        cr.close_path();
+        let _ = cr.fill();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hud_camera_quality_mapping_and_bubble_sizes_match_spec() {
+        assert_eq!(camera_quality_to_index("1080p"), 0);
+        assert_eq!(camera_quality_to_index("1440p"), 1);
+        assert_eq!(camera_quality_to_index("2160p"), 2);
+        assert_eq!(camera_quality_to_index("4K"), 2);
+        assert_eq!(camera_quality_from_index(0), "1080p");
+        assert_eq!(camera_quality_from_index(1), "1440p");
+        assert_eq!(camera_quality_from_index(2), "2160p");
+        assert_eq!(CAMERA_BUBBLE_SIZES[DEFAULT_CAMERA_BUBBLE_SIZE_IDX], (240, 180));
+    }
 }

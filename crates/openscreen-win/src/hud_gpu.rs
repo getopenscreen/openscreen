@@ -92,27 +92,6 @@ impl ZeroCopyGpuPipeline {
         };
 
         // ── 1. Painted Pill Bar (`666×54` idle at `(120, 620)` matching `01_hud.png`) ──
-        if hud.update_btn.width > 0.0 {
-            let ub = local(hud.update_btn);
-            let blue_fill = self.make_brush(RgbaColor::from_hex(0x2563eb, 0.96))?;
-            let blue_brd = self.make_brush(RgbaColor::from_hex(0x60a5fa, 0.7))?;
-            self.fill_round(ub, 12.0, &blue_fill);
-            self.stroke_round_crisp(ub, 12.0, &blue_brd);
-            let lbl = format!(
-                "Update to v{}",
-                hud.available_update_version.as_deref().unwrap_or("")
-            );
-            self.draw_text(
-                &lbl,
-                ub,
-                11.5,
-                DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                FontFamilyKind::Ui,
-                TextAlignKind::Center,
-                RgbaColor::from_hex(0xffffff, 1.0),
-                &hud.active_locale,
-            )?;
-        }
         let bar = local(hud.bar_rect);
         // Subtle drop shadow strictly matching LaunchWindow.module.css `0 2px 6px -2px rgba(0,0,0,0.35)`
         self.fill_round(
@@ -522,6 +501,57 @@ impl ZeroCopyGpuPipeline {
             },
         );
 
+        // 9b. Inline Update Available Pill (when idle + update ready + not managed channel, before Language)
+        if hud.update_btn.width > 0.0 {
+            let ub = local(hud.update_btn);
+            let ub_hov = is_hov(&HudHitAction::UpdateAvailable);
+            let blue_fill = self.make_brush(if ub_hov {
+                RgbaColor::from_hex(0x1d4ed8, 1.0)
+            } else {
+                RgbaColor::from_hex(0x2563eb, 0.96)
+            })?;
+            let blue_brd = self.make_brush(RgbaColor::from_hex(0x60a5fa, 0.55))?;
+            self.fill_round(ub, 10.0, &blue_fill);
+            self.stroke_round_crisp(ub, 10.0, &blue_brd);
+            if hud.vertical_layout {
+                self.draw_vec_icon(
+                    VectorIcon::CircleArrowDown,
+                    ub.x + ub.width * 0.5,
+                    ub.y + ub.height * 0.5,
+                    15.0,
+                    RgbaColor::from_hex(0xffffff, 1.0),
+                );
+            } else {
+                self.draw_vec_icon(
+                    VectorIcon::CircleArrowDown,
+                    ub.x + 15.0,
+                    ub.y + ub.height * 0.5,
+                    14.0,
+                    RgbaColor::from_hex(0xffffff, 1.0),
+                );
+                let lbl = if hud.active_locale.starts_with("fr") {
+                    "Mettre à jour"
+                } else {
+                    "Update"
+                };
+                self.draw_text_ellipsized(
+                    lbl,
+                    RectF {
+                        x: ub.x + 26.0,
+                        y: ub.y,
+                        width: (ub.width - 32.0).max(20.0),
+                        height: ub.height,
+                    },
+                    11.5,
+                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                    FontFamilyKind::Ui,
+                    TextAlignKind::Natural,
+                    RgbaColor::from_hex(0xffffff, 1.0),
+                    &hud.active_locale,
+                )?;
+            }
+        }
+
         // 10. Language Selector (`Languages` + `"EN"` in H mode, icon-only in V mode)
         let loc_r = local(hud.locale_btn);
         let loc_open = matches!(hud.open_popover, HudPopoverKind::LanguageMenu);
@@ -745,12 +775,15 @@ impl ZeroCopyGpuPipeline {
                     &hud.active_locale,
                 )?;
                 // Clip scrollable DeviceSettings body between sticky header and footer (`B-11`)
+                let show_check_updates =
+                    !hud.recording && !hud.saving && !hud.managed_install_channel;
+                let footer_h = if show_check_updates { 100.0 } else { 72.0 };
                 self.d2d_context.PushAxisAlignedClip(
                     &d2d_rect(RectF {
                         x: pr.x + 2.0,
                         y: pr.y + 38.0,
                         width: (pr.width - 4.0).max(2.0),
-                        height: (pr.height - 72.0).max(2.0),
+                        height: (pr.height - footer_h).max(2.0),
                     }),
                     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                 );
@@ -925,18 +958,49 @@ impl ZeroCopyGpuPipeline {
             HudPopoverKind::LanguageMenu | HudPopoverKind::None => {}
         }
 
-        // Clip item list strictly inside popover bounds
-        self.d2d_context.PushAxisAlignedClip(
-            &d2d_rect(RectF {
+        // Clip item list strictly inside popover bounds; for DeviceSettings, clip scrollable body
+        // items strictly between sticky header and sticky footer so rows never bleed into footer buttons.
+        let device_body_clip = if matches!(hud.open_popover, HudPopoverKind::DeviceSettings) {
+            let show_check_updates = !hud.recording && !hud.saving && !hud.managed_install_channel;
+            let footer_h = if show_check_updates { 100.0 } else { 72.0 };
+            Some(RectF {
                 x: pr.x + 2.0,
-                y: pr.y + 2.0,
+                y: pr.y + 38.0,
                 width: (pr.width - 4.0).max(2.0),
-                height: (pr.height - 4.0).max(2.0),
-            }),
+                height: (pr.height - footer_h).max(2.0),
+            })
+        } else {
+            None
+        };
+        let outer_clip = RectF {
+            x: pr.x + 2.0,
+            y: pr.y + 2.0,
+            width: (pr.width - 4.0).max(2.0),
+            height: (pr.height - 4.0).max(2.0),
+        };
+        self.d2d_context.PushAxisAlignedClip(
+            &d2d_rect(outer_clip),
             D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
         );
 
         for item in &hud.popover_items {
+            let is_sticky_device_item = matches!(
+                item.action,
+                HudPopoverAction::Close
+                    | HudPopoverAction::CheckForUpdates
+                    | HudPopoverAction::ToggleCountdown
+            );
+            let pushed_body_clip = if !is_sticky_device_item {
+                if let Some(bc) = device_body_clip {
+                    self.d2d_context
+                        .PushAxisAlignedClip(&d2d_rect(bc), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
             let r = local(item.rect);
             let hov = hud
                 .hover_action
@@ -1147,14 +1211,64 @@ impl ZeroCopyGpuPipeline {
                         );
                     }
                 }
+                HudPopoverItemKind::ToggleRow => {
+                    if hov {
+                        self.fill_round(r, 8.0, &row_hov_b);
+                    }
+                    self.draw_text_ellipsized(
+                        &item.label,
+                        RectF {
+                            x: r.x + 10.0,
+                            y: r.y,
+                            width: (r.width - 54.0).max(40.0),
+                            height: r.height,
+                        },
+                        12.0,
+                        if item.active {
+                            DWRITE_FONT_WEIGHT_SEMI_BOLD
+                        } else {
+                            DWRITE_FONT_WEIGHT_NORMAL
+                        },
+                        FontFamilyKind::Ui,
+                        TextAlignKind::Natural,
+                        if item.active || hov { fg_hi } else { fg_2 },
+                        &hud.active_locale,
+                    )?;
+                    let track = RectF {
+                        x: r.x + r.width - 38.0,
+                        y: r.y + (r.height - 18.0) * 0.5,
+                        width: 32.0,
+                        height: 18.0,
+                    };
+                    self.fill_round(track, 9.0, if item.active { &brand_b } else { &seg_off_b });
+                    let knob_x = if item.active {
+                        track.x + track.width - 9.0
+                    } else {
+                        track.x + 9.0
+                    };
+                    let knob_b = self.make_brush(RgbaColor::from_hex(0xffffff, 1.0))?;
+                    self.d2d_context.FillEllipse(
+                        &D2D1_ELLIPSE {
+                            point: D2D_POINT_2F {
+                                x: knob_x,
+                                y: track.y + track.height * 0.5,
+                            },
+                            radiusX: 6.5,
+                            radiusY: 6.5,
+                        },
+                        &knob_b,
+                    );
+                }
                 HudPopoverItemKind::QualityChip => {
                     if item.active {
                         self.fill_round(r, 7.0, &row_act_b);
                         self.stroke_round_crisp(r, 7.0, &brand_b);
                     } else if hov {
                         self.fill_round(r, 7.0, &row_hov_b);
+                        self.stroke_round_crisp(r, 7.0, &card_brd);
                     } else {
                         self.fill_round(r, 7.0, &card_bg);
+                        self.stroke_round_crisp(r, 7.0, &card_brd);
                     }
                     self.draw_text(
                         &item.label,
@@ -1167,10 +1281,13 @@ impl ZeroCopyGpuPipeline {
                         },
                         FontFamilyKind::Ui,
                         TextAlignKind::Center,
-                        if item.active { fg_hi } else { muted },
-                        "en",
+                        if item.active || hov { fg_hi } else { muted },
+                        &hud.active_locale,
                     )?;
                 }
+            }
+            if pushed_body_clip {
+                self.d2d_context.PopAxisAlignedClip();
             }
         }
 

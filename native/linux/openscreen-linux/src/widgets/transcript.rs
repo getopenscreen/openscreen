@@ -385,7 +385,11 @@ impl TranscriptPaneWidget {
         let choose =
             |french: &'static str, english: &'static str| if fr { french } else { english };
         p.title.set_text(choose("Transcription", "Transcript"));
-        p.captions.set_label(choose("Sous-titres", "Captions"));
+        p.captions.set_label("CC");
+        p.captions.set_tooltip_text(Some(choose(
+            "Afficher les sous-titres dans la vidéo",
+            "Show captions on video",
+        )));
         p.transcribe.set_label(choose("Transcrire", "Transcribe"));
         p.insert.set_label(choose("Insertion", "Insert"));
         p.overtype.set_label(choose("Refrappe", "Overtype"));

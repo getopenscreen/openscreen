@@ -23,6 +23,7 @@ pub mod media_grid;
 pub mod narration;
 pub mod narration_media;
 pub mod narration_view;
+pub mod notes_teleprompter;
 pub mod panel_resize;
 pub mod clip_reorder;
 mod pill_ops;
@@ -1411,7 +1412,11 @@ mod tests {
         assert!((pop.x - 80.0).abs() <= 0.5, "pop.x={}", pop.x);
         assert!((pop.y - 51.0).abs() <= 0.5, "pop.y={}", pop.y);
         assert!(pop.width >= 230.0 && pop.x + pop.width <= 1440.0, "pop.w={}", pop.width);
-        assert!((pop.height - 435.0).abs() <= 6.0, "pop.h={}", pop.height);
+        assert!((pop.height - 474.0).abs() <= 6.0, "pop.h={}", pop.height);
+        assert_eq!(
+            lay_pop.app_menu_items.last().map(|(a, _, _, _)| *a),
+            Some(crate::ui_model::AppMenuAction::Quit)
+        );
         state.app_menu_open = false;
 
         // 2. Wave C: Record mode exact 8 rows, defaults, T-001 button & SourceModal flow
@@ -1562,7 +1567,7 @@ mod tests {
         assert_eq!(base.viewport.height.fract(), 0.0);
         assert!((base.scrub_track.x - 21.0).abs() < 0.01);
 
-        // 2. Export modal: 960×392 compact card + GIF FPS ladder switch (10/15/20/30)
+        // 2. Export modal: 960×392 compact card + canonical GIF FPS ladder switch (15/20/25/30)
         state.dialog = ActiveDialog::Export;
         let exp_mp4 = compute_editor_layout(&state, 1440.0, 900.0);
         let ep = exp_mp4.dialog_panel.expect("export dialog");
@@ -1571,9 +1576,10 @@ mod tests {
         state.apply_panel_action(InspectorControlAction::DialogSelectFormat("gif"));
         assert_eq!(state.export_fps, 15);
         let exp_gif = compute_editor_layout(&state, 1440.0, 900.0);
-        assert!(exp_gif.dialog_controls.iter().any(|c| c.id == "dlg.fps.10"));
+        assert!(!exp_gif.dialog_controls.iter().any(|c| c.id == "dlg.fps.10"));
         assert!(exp_gif.dialog_controls.iter().any(|c| c.id == "dlg.fps.15" && c.active));
         assert!(exp_gif.dialog_controls.iter().any(|c| c.id == "dlg.fps.20"));
+        assert!(exp_gif.dialog_controls.iter().any(|c| c.id == "dlg.fps.25"));
         assert!(exp_gif.dialog_controls.iter().any(|c| c.id == "dlg.fps.30"));
 
         // Four settings tabs share one scrollable body. Switching resets the scroll position.
@@ -6612,5 +6618,341 @@ mod tests {
             let _ = windows::Win32::UI::WindowsAndMessaging::DestroyIcon(idle);
             let _ = windows::Win32::UI::WindowsAndMessaging::DestroyIcon(rec);
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn win_iso_all_11_ui_parity_gaps_geometry_interactions_and_gpu_render() {
+        use crate::ui_model::{
+            build_uia_tree, hit_test_editor_ui, AppMenuAction, DropdownKind, HudHitAction,
+            HudPilotState, HudPopoverAction, HudPopoverKind, TimelinePillKind, TimelineToolKind,
+            UiControlHit, TIMELINE_VOICEOVER_TRACK_ID,
+        };
+        use openscreen_core::document::{
+            AxcutTranscript, AxcutTranscriptSegment, AxcutWord, TranscriptSegmentKind, WordSource,
+        };
+
+        // 1. HUD inline update pill (`hud.update_btn`) in horizontal & vertical modes + gating
+        let mut hud = HudPilotState::bottom_centered(1920.0, 1080.0, false);
+        hud.available_update_version = Some("3.1.0".into());
+        hud.managed_install_channel = false;
+        hud.recompute_layout();
+        assert!(hud.update_btn.width > 60.0 && hud.update_btn.height > 20.0);
+        assert!(
+            hud.update_btn.x >= hud.bar_rect.x
+                && hud.update_btn.x + hud.update_btn.width <= hud.bar_rect.x + hud.bar_rect.width
+                && hud.update_btn.y >= hud.bar_rect.y
+                && hud.update_btn.y + hud.update_btn.height <= hud.bar_rect.y + hud.bar_rect.height,
+            "HUD update pill must sit inline inside bar_rect: {:?} vs {:?}",
+            hud.update_btn,
+            hud.bar_rect
+        );
+        assert!(
+            hud.notes_btn.x + hud.notes_btn.width < hud.update_btn.x
+                && hud.update_btn.x + hud.update_btn.width < hud.locale_btn.x,
+            "HUD update pill must sit between Notes and Language"
+        );
+        assert_eq!(
+            hud.hit_screen(
+                hud.update_btn.x + hud.update_btn.width * 0.5,
+                hud.update_btn.y + hud.update_btn.height * 0.5
+            )
+            .map(|(a, _)| a),
+            Some(HudHitAction::UpdateAvailable)
+        );
+        hud.vertical_layout = true;
+        hud.recompute_layout();
+        assert!(hud.update_btn.width > 0.0);
+        assert!(hud.notes_btn.y + hud.notes_btn.height < hud.update_btn.y);
+        assert!(hud.update_btn.y + hud.update_btn.height < hud.locale_btn.y);
+        hud.vertical_layout = false;
+        hud.recording = true;
+        hud.recompute_layout();
+        assert_eq!(hud.update_btn.width, 0.0, "HUD update pill hidden while recording");
+        hud.recording = false;
+        hud.managed_install_channel = true;
+        hud.recompute_layout();
+        assert_eq!(hud.update_btn.width, 0.0, "HUD update pill hidden on managed channel");
+
+        // 2. HUD Device Settings (`hud.dev.auto_zoom_toggle`, `hud.dev.check_updates_btn`)
+        hud.managed_install_channel = false;
+        hud.editable_cursor = true;
+        hud.auto_zoom_enabled = true;
+        hud.open_popover = HudPopoverKind::DeviceSettings;
+        hud.sync_popover_layout(
+            &[],
+            0,
+            &["Studio Mic".into()],
+            0,
+            &["HD Webcam".into()],
+            0,
+        );
+        let az = hud
+            .popover_items
+            .iter()
+            .find(|it| it.action == HudPopoverAction::ToggleAutoZoom)
+            .expect("Auto-zoom toggle present when editable cursor is on");
+        let cu = hud
+            .popover_items
+            .iter()
+            .find(|it| it.action == HudPopoverAction::CheckForUpdates)
+            .expect("Check for updates button present when idle & unmanaged");
+        let cd = hud
+            .popover_items
+            .iter()
+            .find(|it| it.action == HudPopoverAction::ToggleCountdown)
+            .expect("Countdown button present");
+        assert!(az.rect.y + az.rect.height < cu.rect.y, "Auto-zoom must not overlap Check for updates");
+        assert!(cu.rect.y + cu.rect.height < cd.rect.y, "Check for updates must not overlap Countdown");
+        hud.editable_cursor = false;
+        hud.managed_install_channel = true;
+        hud.sync_popover_layout(&[], 0, &["Studio Mic".into()], 0, &["HD Webcam".into()], 0);
+        assert!(!hud.popover_items.iter().any(|it| it.action == HudPopoverAction::ToggleAutoZoom));
+        assert!(!hud.popover_items.iter().any(|it| it.action == HudPopoverAction::CheckForUpdates));
+
+        // 3. TopBar update pill (`topbar.update_btn`) between Presets and Export (LTR & RTL) + Wordmark Quit (`menu.quit`)
+        let mut doc = pilot_sample_doc();
+        doc.assets.push(AxcutAsset {
+            id: "a2".into(),
+            kind: AssetKind::Video,
+            label: "Demo Take 2".into(),
+            original_path: "take2.mp4".into(),
+            proxy_path: None,
+            waveform_path: None,
+            duration_sec: Some(12.0),
+            size_bytes: Some(4_200_000),
+            video: Some(openscreen_core::document::AxcutAssetVideo {
+                codec: "h264".into(),
+                width: 1920,
+                height: 1080,
+                fps: 60.0,
+            }),
+            audio: None,
+            transcription_failure: None,
+            camera_track: None,
+        });
+        doc.timeline.clips.push(AxcutClip {
+            id: "clip_2".into(),
+            asset_id: "a2".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(12.0),
+            timeline_start_sec: 20.0,
+            timeline_end_sec: 32.0,
+            word_refs: Vec::new(),
+            origin: RegionOrigin::User,
+            reason: "Demo Take 2".into(),
+            crop_region: None,
+            rotation: None,
+            inserted_speech: None,
+        });
+        doc.transcripts.push(AxcutTranscript {
+            asset_id: "a1".into(),
+            language: "en".into(),
+            source_dsl_path: None,
+            source_json_path: None,
+            segments: (0..18)
+                .map(|i| AxcutTranscriptSegment {
+                    id: format!("seg_{i}"),
+                    kind: TranscriptSegmentKind::Speech,
+                    start_sec: i as f64 * 1.1,
+                    end_sec: (i + 1) as f64 * 1.1,
+                    text: format!(
+                        "Segment {i}: OpenScreen renders deterministic cross-platform UI parity previews."
+                    ),
+                    word_ids: Vec::new(),
+                })
+                .collect(),
+            words: vec![AxcutWord {
+                fragment_of: None,
+                keep_voice: false,
+                camera_requested: None,
+                id: "w1".into(),
+                segment_id: "seg_0".into(),
+                text: "OpenScreen".into(),
+                original_text: None,
+                start_sec: 0.0,
+                end_sec: 0.5,
+                source: Some(WordSource::Asr),
+            }],
+        });
+
+        let mut state = EditorPilotState::new(doc, ThemeMode::Dark, "en");
+        state.available_update_version = Some("3.1.0".into());
+        state.available_update_url = Some("https://example.com/openscreen.exe".into());
+        state.app_menu_open = true;
+        let lay_ltr = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay_ltr.topbar_update_btn.width > 100.0);
+        assert!(
+            lay_ltr.presets_btn.x + lay_ltr.presets_btn.width < lay_ltr.topbar_update_btn.x
+                && lay_ltr.topbar_update_btn.x + lay_ltr.topbar_update_btn.width < lay_ltr.export_btn.x,
+            "TopBar update pill must sit between Presets and Export: presets={:?}, upd={:?}, export={:?}",
+            lay_ltr.presets_btn,
+            lay_ltr.topbar_update_btn,
+            lay_ltr.export_btn
+        );
+        assert!(lay_ltr.undo_btn.x < lay_ltr.redo_btn.x && lay_ltr.redo_btn.x < lay_ltr.presets_btn.x);
+        assert_eq!(
+            lay_ltr.app_menu_items.last().map(|(a, _, _, _)| *a),
+            Some(AppMenuAction::Quit)
+        );
+        state.app_menu_open = false;
+
+        // RTL ordering check
+        state.set_locale("ar");
+        let lay_rtl = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(
+            lay_rtl.export_btn.x + lay_rtl.export_btn.width < lay_rtl.topbar_update_btn.x
+                && lay_rtl.topbar_update_btn.x + lay_rtl.topbar_update_btn.width < lay_rtl.presets_btn.x
+        );
+        state.set_locale("en");
+
+        // 4. Media detail drawer transcript preview & interactive regen language dropdown (`media.drawer.transcript_preview`)
+        state.mode = EditorWorkspaceMode::Media;
+        state.media_selected_asset_id = Some("a1".into());
+        let lay_media = compute_editor_layout(&state, 1440.0, 900.0);
+        let dp = lay_media.media_detail_panel.expect("media detail panel");
+        let lang_ctrl = lay_media
+            .media_detail_controls
+            .iter()
+            .find(|c| c.id == "media.detail.regenLang")
+            .expect("interactive regen lang dropdown");
+        assert_eq!(
+            lang_ctrl.action,
+            InspectorControlAction::OpenDropdown(DropdownKind::MediaTranscriptLang)
+        );
+        let regen_ctrl = lay_media
+            .media_detail_controls
+            .iter()
+            .find(|c| c.id == "media.detail.regen")
+            .expect("regenerate button");
+        assert!(lang_ctrl.rect.x + lang_ctrl.rect.width < regen_ctrl.rect.x);
+        let tr_rect = lay_media
+            .media_detail_transcript_rect
+            .expect("media detail transcript preview rect");
+        assert!(
+            tr_rect.y > regen_ctrl.rect.y + regen_ctrl.rect.height
+                && tr_rect.y + tr_rect.height <= dp.y + dp.height
+        );
+        assert!(
+            lay_media.media_detail_transcript_content_h > tr_rect.height,
+            "18-segment transcript must scroll inside preview box"
+        );
+        state.media_detail_transcript_scroll_y = 9999.0;
+        let lay_scrolled = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay_scrolled.media_detail_transcript_scroll_y > 0.0);
+        let uia_media = build_uia_tree(&state, &lay_media);
+        let uia_json = serde_json::to_string(&uia_media).unwrap();
+        assert!(uia_json.contains("media.detail.transcriptPreview"));
+        assert!(uia_json.contains("media.detail.regenLang"));
+
+        // 5. Timeline Add Audio menu (`tl.add_audio_menu`) + voiceover commit onto audio lane
+        state.mode = EditorWorkspaceMode::Edit;
+        state.add_audio_popover_open = true;
+        let lay_aa = compute_editor_layout(&state, 1440.0, 900.0);
+        let aa_panel = lay_aa.add_audio_popover_panel.expect("add audio popover panel");
+        let imp_ctrl = lay_aa
+            .add_audio_popover_controls
+            .iter()
+            .find(|c| c.action == InspectorControlAction::TimelineImportAudioFile)
+            .expect("Import Audio File item");
+        let vo_ctrl = lay_aa
+            .add_audio_popover_controls
+            .iter()
+            .find(|c| c.action == InspectorControlAction::TimelineToggleVoiceoverRecord)
+            .expect("Record Voiceover item");
+        assert!(imp_ctrl.rect.y + imp_ctrl.rect.height <= vo_ctrl.rect.y);
+        assert_eq!(
+            hit_test_editor_ui(
+                &state,
+                &lay_aa,
+                vo_ctrl.rect.x + 12.0,
+                vo_ctrl.rect.y + 12.0
+            ),
+            Some(UiControlHit::PanelControl(
+                InspectorControlAction::TimelineToggleVoiceoverRecord
+            ))
+        );
+        assert_eq!(
+            hit_test_editor_ui(&state, &lay_aa, aa_panel.x - 20.0, aa_panel.y - 20.0),
+            Some(UiControlHit::DismissAddAudioPopover)
+        );
+        let vo_id = state.commit_recorded_voiceover(3.0, 4.2, std::path::Path::new("vo_test.wav"));
+        assert!(!state.add_audio_popover_open);
+        assert_eq!(state.selected_id.as_deref(), Some(vo_id.as_str()));
+        let vo_track = state
+            .doc
+            .audio_tracks
+            .iter()
+            .find(|t| t.id == vo_id)
+            .expect("committed voiceover track");
+        assert_eq!(vo_track.track_id.as_deref(), Some(TIMELINE_VOICEOVER_TRACK_ID));
+        let lay_after_vo = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(
+            lay_after_vo
+                .pills
+                .iter()
+                .any(|p| p.kind == TimelinePillKind::Audio && p.id == vo_id),
+            "Recorded timeline voiceover must appear on timeline audio lane"
+        );
+        let _ = lay_after_vo
+            .timeline_tools
+            .iter()
+            .find(|(k, _)| *k == TimelineToolKind::AddAudio)
+            .expect("AddAudio tool present");
+
+        // 6. Export GIF canonical FPS (`dlg.export.gif_options`: 15/20/25/30)
+        state.dialog = ActiveDialog::Export;
+        state.apply_panel_action(InspectorControlAction::DialogSelectFormat("gif"));
+        state.apply_panel_action(InspectorControlAction::DialogSelectFps(25));
+        assert_eq!(state.export_fps, 25);
+        let lay_gif = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay_gif.dialog_controls.iter().any(|c| c.id == "dlg.fps.25" && c.active));
+        assert!(!lay_gif.dialog_controls.iter().any(|c| c.id == "dlg.fps.10"));
+
+        // 7. Edit Clip multi-clip switcher (`dlg.edit_clip.full`)
+        state.open_edit_clip(Some("clip_1"));
+        let lay_ec = compute_editor_layout(&state, 1440.0, 900.0);
+        let sw0 = lay_ec
+            .dialog_controls
+            .iter()
+            .find(|c| c.id == "dlg.clip.switch.0")
+            .expect("Clip 1 switcher pill");
+        let sw1 = lay_ec
+            .dialog_controls
+            .iter()
+            .find(|c| c.id == "dlg.clip.switch.1")
+            .expect("Clip 2 switcher pill");
+        assert!(sw0.active && !sw1.active);
+        assert!(sw0.rect.x + sw0.rect.width < sw1.rect.x);
+        let pv = lay_ec.edit_clip_preview_rect.expect("edit clip preview rect");
+        assert!(sw0.rect.y + sw0.rect.height < pv.y);
+        state.apply_panel_action(InspectorControlAction::EditClipSelectClip("clip_2".into()));
+        assert_eq!(state.editing_clip_id.as_deref(), Some("clip_2"));
+        let lay_ec2 = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay_ec2
+            .dialog_controls
+            .iter()
+            .any(|c| c.id == "dlg.clip.switch.1" && c.active));
+
+        // 8. Offscreen D2D GPU render smoke pass across every newly implemented UI surface
+        let pipeline = crate::win_gpu::ZeroCopyGpuPipeline::new()
+            .expect("D3D11 + D2D + DirectWrite init failed");
+        pipeline
+            .render_to_bgra_pixels(1440, 900, 96.0, &state)
+            .expect("Multi-clip Edit Clip D2D render failed");
+        state.dialog = ActiveDialog::None;
+        state.add_audio_popover_open = true;
+        state.voiceover_recording = true;
+        state.voiceover_elapsed_sec = 2.4;
+        pipeline
+            .render_to_bgra_pixels(1440, 900, 96.0, &state)
+            .expect("Add Audio popover (recording) D2D render failed");
+        state.add_audio_popover_open = false;
+        state.voiceover_recording = false;
+        state.mode = EditorWorkspaceMode::Media;
+        state.media_selected_asset_id = Some("a1".into());
+        pipeline
+            .render_to_bgra_pixels(1440, 900, 96.0, &state)
+            .expect("Media detail transcript preview D2D render failed");
     }
 }

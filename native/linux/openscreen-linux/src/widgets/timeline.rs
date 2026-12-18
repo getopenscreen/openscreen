@@ -1,10 +1,13 @@
 //! Multi-track `V4Timeline` matching v2.5.0 (`02_editor_dark.png`):
-//! - Top toolbar: Left editing tools (Auto-zoom, Split, Add Text, Add Audio, Add Speed, Add Zoom,
-//!   Add Trim, Mute) | Center circular Play/Pause + `M:SS.d / M:SS.d` timecode | Right Pan/Zoom hint
-//! - Multi-lane `GtkDrawingArea` with rounded track pills, labels, ruler ticks, and `#6c55ff` playhead
-//! - Mouse click-to-select pill / click-to-seek / continuous drag scrubbing with zero main-thread stalls.
+//! - Top toolbar: Left editing tools (Auto-enhance menu, Add Trim [scissors], Add Annotation,
+//!   Add Audio menu [Import + Voiceover], Add Speed, Add Zoom, Auto-focus, Change Layout,
+//!   Split Clip, Clear Timeline [eraser], Mute) | Center circular Play/Pause + timecode |
+//!   Right interactive Zoom controls (`-` / slider / `+` / scale / Fit)
+//! - Scrollable multi-lane `GtkDrawingArea` with rounded track pills, labels, ruler ticks, and
+//!   `#6c55ff` playhead supporting `1.0×..=12.0×` zoom and `Ctrl+Scroll` / `Shift+Scroll`
+//! - Interactive bottom Navigator bar (`DrawingArea` + `GestureDrag`) to pan & resize viewport zoom.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gtk4::prelude::*;
@@ -20,8 +23,12 @@ use crate::ui_state::{
 mod edit;
 mod tools;
 pub use edit::TimelineEdit;
-pub use tools::{tool_callback, Tool, ToolCallback};
 pub(super) use tools::attach_audio;
+pub use tools::{tool_callback, Tool, ToolCallback};
+
+const ZOOM_MIN: f64 = 1.0;
+const ZOOM_MAX: f64 = 12.0;
+const NAV_MARGIN_X: f64 = 20.0;
 
 pub struct TimelineCallbacks {
     pub on_tool: ToolCallback,
@@ -38,16 +45,47 @@ pub struct TimelineCallbacks {
     pub on_add_annotation: Rc<dyn Fn(f64)>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NavDragMode {
+    Pan,
+    ResizeLeft,
+    ResizeRight,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct NavDragState {
+    mode: NavDragMode,
+    start_view_start: f64,
+    start_view_end: f64,
+}
+
 pub struct V4TimelineWidget {
     pub root: gtk4::Box,
+    pub timeline_scroll: gtk4::ScrolledWindow,
     pub drawing_area: gtk4::DrawingArea,
+    pub navigator_area: gtk4::DrawingArea,
     pub timecode_label: gtk4::Label,
     pub play_btn: gtk4::Button,
     pub mute_btn: gtk4::ToggleButton,
+    pub auto_enhance_btn: gtk4::MenuButton,
+    pub auto_zoom_item: gtk4::Button,
+    pub smart_cuts_item: gtk4::Button,
+    pub add_audio_btn: gtk4::MenuButton,
+    pub import_audio_item: gtk4::Button,
+    pub record_voiceover_item: gtk4::Button,
     pub split_btn: gtk4::Button,
     pub trim_btn: gtk4::Button,
     pub zoom_btn: gtk4::Button,
     pub annotate_btn: gtk4::Button,
+    pub clear_timeline_btn: gtk4::Button,
+    pub zoom_out_btn: gtk4::Button,
+    pub zoom_scale: gtk4::Scale,
+    pub zoom_in_btn: gtk4::Button,
+    pub zoom_fit_btn: gtk4::Button,
+    pub zoom_label: gtk4::Label,
+    pub zoom_level: Rc<Cell<f64>>,
+    scroll_frac: Rc<Cell<f64>>,
+    apply_viewport: Rc<dyn Fn(f64, Option<f64>)>,
     doc: Rc<RefCell<AxcutDocument>>,
 }
 
@@ -92,16 +130,106 @@ impl V4TimelineWidget {
             b
         };
 
-        let auto_zoom_btn = make_tool_btn(VectorIcon::Wand2, "tools-wizard-symbolic", "Auto-zoom");
-        let split_btn = make_tool_btn(
-            VectorIcon::Scissors,
-            "edit-cut-symbolic",
-            "Split clip at playhead",
+        let make_menu_item =
+            |icon: VectorIcon, fallback: &str, title: &str, subtitle: &str| -> gtk4::Button {
+                let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+                row.set_margin_top(4);
+                row.set_margin_bottom(4);
+                row.set_margin_start(4);
+                row.set_margin_end(4);
+                row.append(&lucide_image(icon, 15, "#8b95a3", fallback));
+                let text_col = gtk4::Box::new(gtk4::Orientation::Vertical, 1);
+                let title_lbl = gtk4::Label::new(Some(title));
+                title_lbl.set_xalign(0.0);
+                title_lbl.add_css_class("heading");
+                let sub_lbl = gtk4::Label::new(Some(subtitle));
+                sub_lbl.set_xalign(0.0);
+                sub_lbl.add_css_class("caption");
+                sub_lbl.add_css_class("openscreen-muted");
+                text_col.append(&title_lbl);
+                text_col.append(&sub_lbl);
+                row.append(&text_col);
+
+                let btn = gtk4::Button::new();
+                btn.add_css_class("flat");
+                btn.set_child(Some(&row));
+                btn
+            };
+
+        // 1. Auto-enhance MenuButton/Popover (`tl.auto_enhance_menu`: Auto-zoom + Smart cuts)
+        let auto_enhance_btn = gtk4::MenuButton::new();
+        auto_enhance_btn.add_css_class("flat");
+        auto_enhance_btn.add_css_class("openscreen-timeline-btn");
+        auto_enhance_btn.set_child(Some(&lucide_image(
+            VectorIcon::Wand2,
+            16,
+            "#8b95a3",
+            "tools-wizard-symbolic",
+        )));
+        auto_enhance_btn.set_tooltip_text(Some("Auto-enhance (Auto-zoom & Smart cuts)"));
+        let auto_enhance_popover = gtk4::Popover::new();
+        let auto_enhance_list = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+        auto_enhance_list.set_margin_top(8);
+        auto_enhance_list.set_margin_bottom(8);
+        auto_enhance_list.set_margin_start(8);
+        auto_enhance_list.set_margin_end(8);
+        auto_enhance_list.set_width_request(242);
+        let ae_hdr = gtk4::Label::new(Some("Auto-enhance"));
+        ae_hdr.add_css_class("caption");
+        ae_hdr.add_css_class("openscreen-muted");
+        ae_hdr.set_xalign(0.0);
+        ae_hdr.set_margin_start(4);
+        auto_enhance_list.append(&ae_hdr);
+
+        let auto_zoom_item = make_menu_item(
+            VectorIcon::ZoomIn,
+            "zoom-in-symbolic",
+            "Auto-zoom (clicks)",
+            "Add zooms from recorded cursor clicks",
         );
         {
             let sec_ref = Rc::clone(&timeline_sec);
-            let cb = Rc::clone(&on_split_at);
-            split_btn.connect_clicked(move |_| cb(*sec_ref.borrow()));
+            let dispatch = Rc::clone(&callbacks.on_tool);
+            let pop = auto_enhance_popover.downgrade();
+            auto_zoom_item.connect_clicked(move |_| {
+                if let Some(p) = pop.upgrade() {
+                    p.popdown();
+                }
+                dispatch(Tool::AutoZoom, *sec_ref.borrow());
+            });
+        }
+        let smart_cuts_item = make_menu_item(
+            VectorIcon::Scissors,
+            "edit-cut-symbolic",
+            "Smart cuts (silences/fillers)",
+            "Trim pauses & filler words from transcript",
+        );
+        {
+            let sec_ref = Rc::clone(&timeline_sec);
+            let dispatch = Rc::clone(&callbacks.on_tool);
+            let pop = auto_enhance_popover.downgrade();
+            smart_cuts_item.connect_clicked(move |_| {
+                if let Some(p) = pop.upgrade() {
+                    p.popdown();
+                }
+                dispatch(Tool::SmartCuts, *sec_ref.borrow());
+            });
+        }
+        auto_enhance_list.append(&auto_zoom_item);
+        auto_enhance_list.append(&smart_cuts_item);
+        auto_enhance_popover.set_child(Some(&auto_enhance_list));
+        auto_enhance_btn.set_popover(Some(&auto_enhance_popover));
+
+        // 2. Add Trim button (`tl.add_trim` — Scissors icon -> Add Trim, NOT Split!)
+        let trim_btn = make_tool_btn(
+            VectorIcon::Scissors,
+            "edit-cut-symbolic",
+            "Add trim cut (T)",
+        );
+        {
+            let sec_ref = Rc::clone(&timeline_sec);
+            let cb = Rc::clone(&on_add_trim);
+            trim_btn.connect_clicked(move |_| cb(*sec_ref.borrow()));
         }
 
         let annotate_btn = make_tool_btn(
@@ -115,11 +243,70 @@ impl V4TimelineWidget {
             annotate_btn.connect_clicked(move |_| cb(*sec_ref.borrow()));
         }
 
-        let audio_btn = make_tool_btn(
+        // 3. Add Audio MenuButton/Popover (`tl.add_audio_menu`: Import Audio + Record Voiceover)
+        let add_audio_btn = gtk4::MenuButton::new();
+        add_audio_btn.add_css_class("flat");
+        add_audio_btn.add_css_class("openscreen-timeline-btn");
+        add_audio_btn.set_child(Some(&lucide_image(
             VectorIcon::AudioLines,
+            16,
+            "#8b95a3",
             "audio-x-generic-symbolic",
-            "Import music or a sound effect (M)",
+        )));
+        add_audio_btn.set_tooltip_text(Some("Add audio (Import file or Record voiceover)"));
+        let add_audio_popover = gtk4::Popover::new();
+        let add_audio_list = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+        add_audio_list.set_margin_top(8);
+        add_audio_list.set_margin_bottom(8);
+        add_audio_list.set_margin_start(8);
+        add_audio_list.set_margin_end(8);
+        add_audio_list.set_width_request(242);
+        let audio_hdr = gtk4::Label::new(Some("Add audio"));
+        audio_hdr.add_css_class("caption");
+        audio_hdr.add_css_class("openscreen-muted");
+        audio_hdr.set_xalign(0.0);
+        audio_hdr.set_margin_start(4);
+        add_audio_list.append(&audio_hdr);
+
+        let import_audio_item = make_menu_item(
+            VectorIcon::Music,
+            "audio-x-generic-symbolic",
+            "Import Audio File",
+            "Bring in music or a sound effect (M)",
         );
+        {
+            let sec_ref = Rc::clone(&timeline_sec);
+            let dispatch = Rc::clone(&callbacks.on_tool);
+            let pop = add_audio_popover.downgrade();
+            import_audio_item.connect_clicked(move |_| {
+                if let Some(p) = pop.upgrade() {
+                    p.popdown();
+                }
+                dispatch(Tool::Audio, *sec_ref.borrow());
+            });
+        }
+        let record_voiceover_item = make_menu_item(
+            VectorIcon::Mic,
+            "audio-input-microphone-symbolic",
+            "Record Voiceover",
+            "Record microphone narration onto timeline",
+        );
+        {
+            let sec_ref = Rc::clone(&timeline_sec);
+            let dispatch = Rc::clone(&callbacks.on_tool);
+            let pop = add_audio_popover.downgrade();
+            record_voiceover_item.connect_clicked(move |_| {
+                if let Some(p) = pop.upgrade() {
+                    p.popdown();
+                }
+                dispatch(Tool::RecordVoiceover, *sec_ref.borrow());
+            });
+        }
+        add_audio_list.append(&import_audio_item);
+        add_audio_list.append(&record_voiceover_item);
+        add_audio_popover.set_child(Some(&add_audio_list));
+        add_audio_btn.set_popover(Some(&add_audio_popover));
+
         let speed_btn = make_tool_btn(
             VectorIcon::Clock,
             "preferences-system-time-symbolic",
@@ -148,12 +335,31 @@ impl V4TimelineWidget {
             "Change layout here (C)",
         );
 
+        // Dedicated Split Clip button (kept separate from Scissors / Add Trim)
+        let split_btn = make_tool_btn(
+            VectorIcon::SlidersVertical,
+            "view-dual-symbolic",
+            "Split clip at playhead",
+        );
+        {
+            let sec_ref = Rc::clone(&timeline_sec);
+            let cb = Rc::clone(&on_split_at);
+            split_btn.connect_clicked(move |_| cb(*sec_ref.borrow()));
+        }
+
+        // 4. Clear Timeline button (`tl.clear_timeline` — Eraser icon + confirmation + Undo!)
+        let clear_timeline_btn = make_tool_btn(
+            VectorIcon::Eraser,
+            "edit-clear-all-symbolic",
+            "Clear timeline — remove all zooms, trims, speeds, annotations and layout changes",
+        );
+        clear_timeline_btn.set_sensitive(tools::has_clearable_timeline_regions(&doc.borrow()));
+
         for (button, tool) in [
-            (&auto_zoom_btn, Tool::AutoZoom),
-            (&audio_btn, Tool::Audio),
             (&speed_btn, Tool::Speed),
             (&focus_btn, Tool::AutoFocus),
             (&layout_btn, Tool::Layout),
+            (&clear_timeline_btn, Tool::ClearTimeline),
         ] {
             let sec_ref = Rc::clone(&timeline_sec);
             let dispatch = Rc::clone(&callbacks.on_tool);
@@ -161,17 +367,6 @@ impl V4TimelineWidget {
                 let sec = *sec_ref.borrow();
                 dispatch(tool, sec);
             });
-        }
-
-        let trim_btn = make_tool_btn(
-            VectorIcon::Eraser,
-            "edit-delete-symbolic",
-            "Add trim cut (T)",
-        );
-        {
-            let sec_ref = Rc::clone(&timeline_sec);
-            let cb = Rc::clone(&on_add_trim);
-            trim_btn.connect_clicked(move |_| cb(*sec_ref.borrow()));
         }
 
         let mute_btn = gtk4::ToggleButton::new();
@@ -194,17 +389,18 @@ impl V4TimelineWidget {
         let sep2 = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         sep2.add_css_class("openscreen-hud-divider");
 
-        left_tools.append(&auto_zoom_btn);
+        left_tools.append(&auto_enhance_btn);
         left_tools.append(&sep1);
-        left_tools.append(&split_btn);
+        left_tools.append(&trim_btn);
         left_tools.append(&annotate_btn);
-        left_tools.append(&audio_btn);
+        left_tools.append(&add_audio_btn);
         left_tools.append(&speed_btn);
         left_tools.append(&zoom_btn);
         left_tools.append(&focus_btn);
         left_tools.append(&layout_btn);
+        left_tools.append(&split_btn);
         left_tools.append(&sep2);
-        left_tools.append(&trim_btn);
+        left_tools.append(&clear_timeline_btn);
         left_tools.append(&mute_btn);
         transport.set_start_widget(Some(&left_tools));
 
@@ -231,22 +427,262 @@ impl V4TimelineWidget {
         center_box.append(&timecode_label);
         transport.set_center_widget(Some(&center_box));
 
-        // Right: Pan/Zoom hint matching 02_editor_dark.png
-        let hint = gtk4::Label::new(None);
-        hint.set_markup(
-            "<b>Shift+Scroll</b> <span alpha='65%'>Pan</span>   <b>Ctrl+Scroll</b> <span alpha='65%'>Zoom</span>",
+        // 5. Right: Interactive timeline zoom controls (`-` / slider / `+` / scale / Fit)
+        let zoom_controls = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+        zoom_controls.set_valign(gtk4::Align::Center);
+
+        let zoom_out_btn = make_tool_btn(
+            VectorIcon::Minus,
+            "zoom-out-symbolic",
+            "Zoom out timeline (Ctrl+Scroll)",
         );
-        hint.add_css_class("caption");
-        hint.set_valign(gtk4::Align::Center);
-        transport.set_end_widget(Some(&hint));
+        let zoom_scale =
+            gtk4::Scale::with_range(gtk4::Orientation::Horizontal, ZOOM_MIN, ZOOM_MAX, 0.1);
+        zoom_scale.set_value(ZOOM_MIN);
+        zoom_scale.set_draw_value(false);
+        zoom_scale.set_width_request(92);
+        zoom_scale.set_tooltip_text(Some("Timeline zoom (1× – 12×)"));
+        let zoom_in_btn = make_tool_btn(
+            VectorIcon::Plus,
+            "zoom-in-symbolic",
+            "Zoom in timeline (Ctrl+Scroll)",
+        );
+        let zoom_label = gtk4::Label::new(Some("1.0×"));
+        zoom_label.add_css_class("caption");
+        zoom_label.add_css_class("monospace");
+        zoom_label.add_css_class("openscreen-muted");
+        zoom_label.set_width_chars(5);
+        let zoom_fit_btn = gtk4::Button::with_label("Fit");
+        zoom_fit_btn.add_css_class("openscreen-seg-btn");
+        zoom_fit_btn.set_tooltip_text(Some("Fit entire timeline to view"));
+
+        zoom_controls.append(&zoom_out_btn);
+        zoom_controls.append(&zoom_scale);
+        zoom_controls.append(&zoom_in_btn);
+        zoom_controls.append(&zoom_label);
+        zoom_controls.append(&zoom_fit_btn);
+        transport.set_end_widget(Some(&zoom_controls));
 
         root.append(&transport);
+
+        // Stateful zoom & viewport scroll tracking
+        let zoom_level = Rc::new(Cell::new(ZOOM_MIN));
+        let scroll_frac = Rc::new(Cell::new(0.0_f64));
+        let viewport_width = Rc::new(Cell::new(800.0_f64));
+        let syncing_zoom = Rc::new(Cell::new(false));
+        let syncing_scroll = Rc::new(Cell::new(false));
 
         let drawing_area = gtk4::DrawingArea::new();
         drawing_area.set_hexpand(true);
         drawing_area.set_vexpand(true);
-        drawing_area.set_content_height(177);
+        drawing_area.set_content_height(153);
         drawing_area.set_focusable(true);
+
+        let timeline_scroll = gtk4::ScrolledWindow::new();
+        timeline_scroll.set_hexpand(true);
+        timeline_scroll.set_vexpand(true);
+        timeline_scroll.set_min_content_width(240);
+        timeline_scroll.set_propagate_natural_width(false);
+        timeline_scroll.set_hscrollbar_policy(gtk4::PolicyType::External);
+        timeline_scroll.set_vscrollbar_policy(gtk4::PolicyType::Never);
+        timeline_scroll.set_child(Some(&drawing_area));
+
+        let navigator_area = gtk4::DrawingArea::new();
+        navigator_area.set_hexpand(true);
+        navigator_area.set_vexpand(false);
+        navigator_area.set_content_height(24);
+        navigator_area.set_tooltip_text(Some(
+            "Drag thumb to pan · Drag edges to zoom · Double-click to fit",
+        ));
+
+        let apply_viewport: Rc<dyn Fn(f64, Option<f64>)> = {
+            let zoom_ref = Rc::clone(&zoom_level);
+            let scroll_ref = Rc::clone(&scroll_frac);
+            let vp_ref = Rc::clone(&viewport_width);
+            let sync_z = Rc::clone(&syncing_zoom);
+            let sync_s = Rc::clone(&syncing_scroll);
+            let area_ref = drawing_area.clone();
+            let nav_ref = navigator_area.clone();
+            let sc_ref = timeline_scroll.clone();
+            let scale_ref = zoom_scale.clone();
+            let lbl_ref = zoom_label.clone();
+            Rc::new(move |target_zoom: f64, explicit_start: Option<f64>| {
+                let old_zoom = zoom_ref.get().clamp(ZOOM_MIN, ZOOM_MAX);
+                let (next_zoom, next_start) = compute_zoom_viewport(
+                    old_zoom,
+                    scroll_ref.get(),
+                    target_zoom,
+                    explicit_start,
+                );
+                zoom_ref.set(next_zoom);
+                scroll_ref.set(next_start);
+
+                sync_z.set(true);
+                scale_ref.set_value(next_zoom);
+                sync_z.set(false);
+                lbl_ref.set_text(&format!("{next_zoom:.1}×"));
+
+                let vp = vp_ref.get().max(320.0);
+                let content_w = (vp * next_zoom).round().max(vp) as i32;
+                if area_ref.content_width() != content_w {
+                    area_ref.set_content_width(content_w);
+                }
+
+                let hadj = sc_ref.hadjustment();
+                let target_upper = f64::from(content_w).max(hadj.upper());
+                let max_px = (target_upper - hadj.page_size()).max(0.0);
+                sync_s.set(true);
+                hadj.set_value((next_start * target_upper).clamp(0.0, max_px));
+                sync_s.set(false);
+
+                let sc_idle = sc_ref.clone();
+                let scroll_idle = Rc::clone(&scroll_ref);
+                let sync_idle = Rc::clone(&sync_s);
+                let nav_idle = nav_ref.clone();
+                gtk4::glib::idle_add_local_once(move || {
+                    let adj = sc_idle.hadjustment();
+                    let upper = adj.upper().max(1.0);
+                    let max_v = (upper - adj.page_size()).max(0.0);
+                    let target_px = (scroll_idle.get() * upper).clamp(0.0, max_v);
+                    sync_idle.set(true);
+                    adj.set_value(target_px);
+                    sync_idle.set(false);
+                    nav_idle.queue_draw();
+                });
+
+                area_ref.queue_draw();
+                nav_ref.queue_draw();
+            })
+        };
+
+        // Wire `-`, `+`, `Fit`, and zoom slider
+        {
+            let zoom_ref = Rc::clone(&zoom_level);
+            let apply_vp = Rc::clone(&apply_viewport);
+            zoom_out_btn.connect_clicked(move |_| {
+                apply_vp(zoom_ref.get() / 1.25, None);
+            });
+        }
+        {
+            let zoom_ref = Rc::clone(&zoom_level);
+            let apply_vp = Rc::clone(&apply_viewport);
+            zoom_in_btn.connect_clicked(move |_| {
+                apply_vp(zoom_ref.get() * 1.25, None);
+            });
+        }
+        {
+            let apply_vp = Rc::clone(&apply_viewport);
+            zoom_fit_btn.connect_clicked(move |_| {
+                apply_vp(ZOOM_MIN, Some(0.0));
+            });
+        }
+        {
+            let sync_z = Rc::clone(&syncing_zoom);
+            let apply_vp = Rc::clone(&apply_viewport);
+            zoom_scale.connect_value_changed(move |sc| {
+                if sync_z.get() {
+                    return;
+                }
+                apply_vp(sc.value(), None);
+            });
+        }
+
+        // Sync viewport width on resize of the fixed-width bottom navigator bar
+        {
+            let vp_ref = Rc::clone(&viewport_width);
+            let zoom_ref = Rc::clone(&zoom_level);
+            let scroll_ref = Rc::clone(&scroll_frac);
+            let sync_s = Rc::clone(&syncing_scroll);
+            let area_ref = drawing_area.clone();
+            let sc_ref = timeline_scroll.clone();
+            navigator_area.connect_resize(move |nav, width, _height| {
+                let vp = f64::from(width.max(320));
+                if (vp_ref.get() - vp).abs() < 0.5 {
+                    return;
+                }
+                vp_ref.set(vp);
+                let content_w = (vp * zoom_ref.get().clamp(ZOOM_MIN, ZOOM_MAX))
+                    .round()
+                    .max(vp) as i32;
+                if area_ref.content_width() != content_w {
+                    area_ref.set_content_width(content_w);
+                }
+                let hadj = sc_ref.hadjustment();
+                let upper = hadj.upper().max(f64::from(content_w));
+                let max_v = (upper - hadj.page_size()).max(0.0);
+                sync_s.set(true);
+                hadj.set_value((scroll_ref.get() * upper).clamp(0.0, max_v));
+                sync_s.set(false);
+                nav.queue_draw();
+            });
+        }
+
+        // Keep navigator bar synced when timeline scrolls horizontally
+        {
+            let zoom_ref = Rc::clone(&zoom_level);
+            let scroll_ref = Rc::clone(&scroll_frac);
+            let sync_s = Rc::clone(&syncing_scroll);
+            let nav_ref = navigator_area.clone();
+            timeline_scroll
+                .hadjustment()
+                .connect_value_changed(move |adj| {
+                    if sync_s.get() {
+                        return;
+                    }
+                    let upper = adj.upper().max(1.0);
+                    let max_v = (upper - adj.page_size()).max(0.0);
+                    if max_v > 0.5 {
+                        let max_start = (1.0 - 1.0 / zoom_ref.get().max(ZOOM_MIN)).max(0.0);
+                        scroll_ref.set((adj.value() / upper).clamp(0.0, max_start));
+                    } else {
+                        scroll_ref.set(0.0);
+                    }
+                    nav_ref.queue_draw();
+                });
+        }
+
+        // Ctrl+Scroll zooms the timeline; Shift+Scroll / horizontal wheel pans the viewport
+        {
+            let scroll_ctrl =
+                gtk4::EventControllerScroll::new(gtk4::EventControllerScrollFlags::BOTH_AXES);
+            scroll_ctrl.set_propagation_phase(gtk4::PropagationPhase::Capture);
+            let zoom_ref = Rc::clone(&zoom_level);
+            let scroll_ref = Rc::clone(&scroll_frac);
+            let sync_s = Rc::clone(&syncing_scroll);
+            let apply_vp = Rc::clone(&apply_viewport);
+            let sc_ref = timeline_scroll.clone();
+            let nav_ref = navigator_area.clone();
+            scroll_ctrl.connect_scroll(move |ctrl, dx, dy| {
+                let mods = ctrl.current_event_state();
+                if mods.contains(gtk4::gdk::ModifierType::CONTROL_MASK) {
+                    let delta = if dy.abs() > 0.001 { dy } else { dx };
+                    if delta.abs() > 0.001 {
+                        let factor = if delta < 0.0 { 1.18 } else { 1.0 / 1.18 };
+                        apply_vp(zoom_ref.get() * factor, None);
+                    }
+                    return gtk4::glib::Propagation::Stop;
+                }
+                if mods.contains(gtk4::gdk::ModifierType::SHIFT_MASK) || dx.abs() > 0.001 {
+                    let delta = if dx.abs() > 0.001 { dx } else { dy };
+                    let hadj = sc_ref.hadjustment();
+                    let upper = hadj.upper().max(1.0);
+                    let max_v = (upper - hadj.page_size()).max(0.0);
+                    if max_v > 0.5 {
+                        let next_px = (hadj.value() + delta * 56.0).clamp(0.0, max_v);
+                        let max_start = (1.0 - 1.0 / zoom_ref.get().max(ZOOM_MIN)).max(0.0);
+                        scroll_ref.set((next_px / upper).clamp(0.0, max_start));
+                        sync_s.set(true);
+                        hadj.set_value(next_px);
+                        sync_s.set(false);
+                        nav_ref.queue_draw();
+                    }
+                    return gtk4::glib::Propagation::Stop;
+                }
+                gtk4::glib::Propagation::Proceed
+            });
+            timeline_scroll.add_controller(scroll_ctrl);
+        }
+
         let movement = Rc::new(RefCell::new(None::<edit::Drag>));
         let clip_selection = Rc::new(RefCell::new(None::<String>));
 
@@ -255,6 +691,7 @@ impl V4TimelineWidget {
             let sec_ref = Rc::clone(&timeline_sec);
             let rtl_ref = Rc::clone(&rtl);
             let tok_ref = Rc::clone(&tokens);
+            let zoom_ref = Rc::clone(&zoom_level);
             let movement = Rc::clone(&movement);
             drawing_area.set_draw_func(move |_area, cr, width, height| {
                 let tok = *tok_ref.borrow();
@@ -263,7 +700,7 @@ impl V4TimelineWidget {
                     *sec_ref.borrow(),
                     width as f64,
                     *rtl_ref.borrow(),
-                    1.0,
+                    zoom_ref.get(),
                 );
                 draw_timeline_cairo(cr, width as f64, height as f64, &model, &tok);
                 if let Some(drag) = movement.borrow().as_ref() {
@@ -278,7 +715,9 @@ impl V4TimelineWidget {
             let doc_ref = Rc::clone(&doc);
             let sec_ref = Rc::clone(&timeline_sec);
             let rtl_ref = Rc::clone(&rtl);
+            let zoom_ref = Rc::clone(&zoom_level);
             let area_ref = drawing_area.clone();
+            let nav_ref = navigator_area.clone();
             let tc_ref = timecode_label.clone();
             let seek_cb = Rc::clone(&on_seek);
             let edit_clip_cb = Rc::clone(&on_edit_clip);
@@ -293,7 +732,7 @@ impl V4TimelineWidget {
                     *sec_ref.borrow(),
                     width,
                     *rtl_ref.borrow(),
-                    1.0,
+                    zoom_ref.get(),
                 );
                 fit_lanes(&mut model, f64::from(area_ref.height()));
                 if let Some(pill) = model.hit_test_pill(x, y) {
@@ -339,9 +778,11 @@ impl V4TimelineWidget {
                     seek_cb(next_sec);
                 }
                 area_ref.queue_draw();
+                nav_ref.queue_draw();
             });
         }
         drawing_area.add_controller(click);
+
         let key = gtk4::EventControllerKey::new();
         {
             let selected = Rc::clone(&clip_selection);
@@ -365,6 +806,7 @@ impl V4TimelineWidget {
             });
         }
         drawing_area.add_controller(key);
+
         let context = gtk4::GestureClick::new();
         context.set_button(3);
         {
@@ -373,13 +815,14 @@ impl V4TimelineWidget {
             let edit_clip_ctx = Rc::clone(&on_edit_clip);
             let doc = Rc::clone(&doc);
             let rtl = Rc::clone(&rtl);
+            let zoom_ref = Rc::clone(&zoom_level);
             context.connect_pressed(move |_, _, x, y| {
                 let mut model = V4TimelineModel::build(
                     &doc.borrow(),
                     0.,
                     area.width() as f64,
                     *rtl.borrow(),
-                    1.,
+                    zoom_ref.get(),
                 );
                 fit_lanes(&mut model, area.height() as f64);
                 let Some(p) = model
@@ -431,7 +874,7 @@ impl V4TimelineWidget {
         }
         drawing_area.add_controller(context);
 
-        // Drag gesture for continuous 60+ FPS playhead scrubbing (zero a11y/tree rebuilds!)
+        // Drag gesture for continuous 60+ FPS playhead scrubbing & pill resize/reorder
         let drag = gtk4::GestureDrag::new();
         let drag_start_x = Rc::new(RefCell::new(0.0_f64));
         {
@@ -440,6 +883,7 @@ impl V4TimelineWidget {
             let movement = Rc::clone(&movement);
             let doc = Rc::clone(&doc);
             let rtl = Rc::clone(&rtl);
+            let zoom_ref = Rc::clone(&zoom_level);
             let area = drawing_area.clone();
             drag.connect_drag_begin(move |_g, start_x, start_y| {
                 *sx.borrow_mut() = start_x;
@@ -448,7 +892,7 @@ impl V4TimelineWidget {
                     0.,
                     area.width() as f64,
                     *rtl.borrow(),
-                    1.,
+                    zoom_ref.get(),
                 );
                 fit_lanes(&mut model, area.height() as f64);
                 movement.replace(
@@ -464,7 +908,9 @@ impl V4TimelineWidget {
             let doc_ref = Rc::clone(&doc);
             let sec_ref = Rc::clone(&timeline_sec);
             let rtl_ref = Rc::clone(&rtl);
+            let zoom_ref = Rc::clone(&zoom_level);
             let area_ref = drawing_area.clone();
+            let nav_ref = navigator_area.clone();
             let tc_ref = timecode_label.clone();
             let seek_cb = Rc::clone(&on_seek);
             let movement = Rc::clone(&movement);
@@ -478,33 +924,40 @@ impl V4TimelineWidget {
                 let cur_x = *sx.borrow() + offset_x;
                 let next_sec = {
                     let d = doc_ref.borrow();
-                    let dur = timeline_span_duration_sec(&d).max(1.0);
-                    let usable_w = (width - 36.0).max(120.0);
-                    let raw_frac = ((cur_x - 18.0) / usable_w).clamp(0.0, 1.0);
-                    let frac = if *rtl_ref.borrow() {
-                        1.0 - raw_frac
-                    } else {
-                        raw_frac
-                    };
-                    frac * dur
+                    let model = V4TimelineModel::build(
+                        &d,
+                        *sec_ref.borrow(),
+                        width,
+                        *rtl_ref.borrow(),
+                        zoom_ref.get(),
+                    );
+                    model.sec_from_x(cur_x, width)
                 };
                 *sec_ref.borrow_mut() = next_sec;
                 tc_ref.set_text(&playback_label(&doc_ref.borrow(), next_sec));
                 seek_cb(next_sec);
                 area_ref.queue_draw();
+                nav_ref.queue_draw();
             });
         }
         {
             let scrub_cb = Rc::clone(&on_scrub_state);
             let doc = Rc::clone(&doc);
             let rtl = Rc::clone(&rtl);
+            let zoom_ref = Rc::clone(&zoom_level);
             let area = drawing_area.clone();
             let on_edit = callbacks.on_edit;
             drag.connect_drag_end(move |_g, ox, _oy| {
                 scrub_cb(false);
                 if let Some(mut action) = movement.take() {
                     let width = area.width() as f64;
-                    let model = V4TimelineModel::build(&doc.borrow(), 0., width, *rtl.borrow(), 1.);
+                    let model = V4TimelineModel::build(
+                        &doc.borrow(),
+                        0.,
+                        width,
+                        *rtl.borrow(),
+                        zoom_ref.get(),
+                    );
                     action.delta = ox;
                     if let Some(op) = action.apply(&model, width) {
                         on_edit(op);
@@ -515,20 +968,153 @@ impl V4TimelineWidget {
         }
         drawing_area.add_controller(drag);
 
-        root.append(&drawing_area);
+        // Interactive bottom Navigator bar (`DrawingArea` + `GestureDrag` + double-click Fit)
+        {
+            let doc_ref = Rc::clone(&doc);
+            let sec_ref = Rc::clone(&timeline_sec);
+            let rtl_ref = Rc::clone(&rtl);
+            let tok_ref = Rc::clone(&tokens);
+            let zoom_ref = Rc::clone(&zoom_level);
+            let scroll_ref = Rc::clone(&scroll_frac);
+            navigator_area.set_draw_func(move |_area, cr, width, height| {
+                draw_navigator_cairo(
+                    cr,
+                    f64::from(width),
+                    f64::from(height),
+                    &doc_ref.borrow(),
+                    *sec_ref.borrow(),
+                    *rtl_ref.borrow(),
+                    zoom_ref.get(),
+                    scroll_ref.get(),
+                    &tok_ref.borrow(),
+                );
+            });
+        }
+        {
+            let nav_drag = gtk4::GestureDrag::new();
+            let drag_state: Rc<Cell<Option<NavDragState>>> = Rc::new(Cell::new(None));
+            {
+                let state_ref = Rc::clone(&drag_state);
+                let zoom_ref = Rc::clone(&zoom_level);
+                let scroll_ref = Rc::clone(&scroll_frac);
+                let apply_vp = Rc::clone(&apply_viewport);
+                let nav_ref = navigator_area.clone();
+                nav_drag.connect_drag_begin(move |_g, start_x, _start_y| {
+                    let width = f64::from(nav_ref.width().max(1));
+                    let usable_w = (width - NAV_MARGIN_X * 2.0).max(120.0);
+                    let zoom = zoom_ref.get().clamp(ZOOM_MIN, ZOOM_MAX);
+                    let span = 1.0 / zoom;
+                    let start = scroll_ref.get().clamp(0.0, (1.0 - span).max(0.0));
+                    let end = (start + span).min(1.0);
+                    let (thumb_x, thumb_w) = nav_thumb_rect(usable_w, zoom, start);
+                    let edge = 10.0_f64.min(thumb_w * 0.3);
+
+                    let mode = if start_x >= thumb_x - 6.0 && start_x <= thumb_x + edge {
+                        NavDragMode::ResizeLeft
+                    } else if start_x >= thumb_x + thumb_w - edge
+                        && start_x <= thumb_x + thumb_w + 6.0
+                    {
+                        NavDragMode::ResizeRight
+                    } else if start_x > thumb_x + edge && start_x < thumb_x + thumb_w - edge {
+                        NavDragMode::Pan
+                    } else {
+                        // Click outside thumb jumps viewport centered on click, then pans.
+                        let click_frac = ((start_x - NAV_MARGIN_X) / usable_w).clamp(0.0, 1.0);
+                        let jumped = (click_frac - span * 0.5).clamp(0.0, (1.0 - span).max(0.0));
+                        apply_vp(zoom, Some(jumped));
+                        state_ref.set(Some(NavDragState {
+                            mode: NavDragMode::Pan,
+                            start_view_start: jumped,
+                            start_view_end: (jumped + span).min(1.0),
+                        }));
+                        return;
+                    };
+
+                    state_ref.set(Some(NavDragState {
+                        mode,
+                        start_view_start: start,
+                        start_view_end: end,
+                    }));
+                });
+            }
+            {
+                let state_ref = Rc::clone(&drag_state);
+                let apply_vp = Rc::clone(&apply_viewport);
+                let nav_ref = navigator_area.clone();
+                nav_drag.connect_drag_update(move |_g, offset_x, _offset_y| {
+                    let Some(st) = state_ref.get() else {
+                        return;
+                    };
+                    let width = f64::from(nav_ref.width().max(1));
+                    let usable_w = (width - NAV_MARGIN_X * 2.0).max(120.0);
+                    let df = offset_x / usable_w;
+                    let (next_zoom, next_start) = apply_navigator_drag(st, df);
+                    apply_vp(next_zoom, Some(next_start));
+                });
+            }
+            {
+                let state_ref = Rc::clone(&drag_state);
+                nav_drag.connect_drag_end(move |_g, _ox, _oy| {
+                    state_ref.set(None);
+                });
+            }
+            navigator_area.add_controller(nav_drag);
+        }
+        {
+            let nav_click = gtk4::GestureClick::new();
+            let apply_vp = Rc::clone(&apply_viewport);
+            nav_click.connect_pressed(move |_g, n_press, _x, _y| {
+                if n_press == 2 {
+                    apply_vp(ZOOM_MIN, Some(0.0));
+                }
+            });
+            navigator_area.add_controller(nav_click);
+        }
+
+        root.append(&timeline_scroll);
+        root.append(&navigator_area);
 
         Self {
             root,
+            timeline_scroll,
             drawing_area,
+            navigator_area,
             timecode_label,
             play_btn,
             mute_btn,
+            auto_enhance_btn,
+            auto_zoom_item,
+            smart_cuts_item,
+            add_audio_btn,
+            import_audio_item,
+            record_voiceover_item,
             split_btn,
             trim_btn,
             zoom_btn,
             annotate_btn,
+            clear_timeline_btn,
+            zoom_out_btn,
+            zoom_scale,
+            zoom_in_btn,
+            zoom_fit_btn,
+            zoom_label,
+            zoom_level,
+            scroll_frac,
+            apply_viewport,
             doc,
         }
+    }
+
+    pub fn zoom_level(&self) -> f64 {
+        self.zoom_level.get()
+    }
+
+    pub fn set_zoom_level(&self, zoom: f64) {
+        (self.apply_viewport)(zoom, None);
+    }
+
+    pub fn scroll_fraction(&self) -> f64 {
+        self.scroll_frac.get()
     }
 
     pub fn set_play_button_icon(&self, playing: bool, dark: bool) {
@@ -550,11 +1136,15 @@ impl V4TimelineWidget {
     }
 
     pub fn refresh(&self, sec: f64, playing: bool) {
-        self.timecode_label
-            .set_text(&playback_label(&self.doc.borrow(), sec));
+        let doc = self.doc.borrow();
+        self.timecode_label.set_text(&playback_label(&doc, sec));
+        self.clear_timeline_btn
+            .set_sensitive(tools::has_clearable_timeline_regions(&doc));
+        drop(doc);
         let dark = libadwaita::StyleManager::default().is_dark();
         self.set_play_button_icon(playing, dark);
         self.drawing_area.queue_draw();
+        self.navigator_area.queue_draw();
     }
 
     /// Lightweight playhead-only redraw used during live 60fps playback / scrub without touching buttons.
@@ -562,7 +1152,177 @@ impl V4TimelineWidget {
         self.timecode_label
             .set_text(&playback_label(&self.doc.borrow(), sec));
         self.drawing_area.queue_draw();
+        self.navigator_area.queue_draw();
     }
+}
+
+fn compute_zoom_viewport(
+    old_zoom: f64,
+    old_start: f64,
+    target_zoom: f64,
+    explicit_start: Option<f64>,
+) -> (f64, f64) {
+    let old_z = old_zoom.clamp(ZOOM_MIN, ZOOM_MAX);
+    let next_z = target_zoom.clamp(ZOOM_MIN, ZOOM_MAX);
+    let next_span = 1.0 / next_z;
+    let max_start = (1.0 - next_span).max(0.0);
+    let next_start = match explicit_start {
+        Some(s) => s.clamp(0.0, max_start),
+        None => {
+            let old_span = 1.0 / old_z;
+            let center = (old_start + old_span * 0.5).clamp(0.0, 1.0);
+            (center - next_span * 0.5).clamp(0.0, max_start)
+        }
+    };
+    (next_z, next_start)
+}
+
+fn apply_navigator_drag(state: NavDragState, df: f64) -> (f64, f64) {
+    let min_span = 1.0 / ZOOM_MAX;
+    match state.mode {
+        NavDragMode::Pan => {
+            let span = (state.start_view_end - state.start_view_start).clamp(min_span, 1.0);
+            let next_start = (state.start_view_start + df).clamp(0.0, (1.0 - span).max(0.0));
+            let zoom = (1.0 / span).clamp(ZOOM_MIN, ZOOM_MAX);
+            (zoom, next_start)
+        }
+        NavDragMode::ResizeLeft => {
+            let next_start = (state.start_view_start + df)
+                .clamp(0.0, (state.start_view_end - min_span).max(0.0));
+            let next_span = (state.start_view_end - next_start).clamp(min_span, 1.0);
+            let next_zoom = (1.0 / next_span).clamp(ZOOM_MIN, ZOOM_MAX);
+            (next_zoom, next_start)
+        }
+        NavDragMode::ResizeRight => {
+            let next_end = (state.start_view_end + df)
+                .clamp((state.start_view_start + min_span).min(1.0), 1.0);
+            let next_span = (next_end - state.start_view_start).clamp(min_span, 1.0);
+            let next_zoom = (1.0 / next_span).clamp(ZOOM_MIN, ZOOM_MAX);
+            (next_zoom, state.start_view_start.clamp(0.0, (1.0 - next_span).max(0.0)))
+        }
+    }
+}
+
+fn nav_thumb_rect(usable_w: f64, zoom: f64, scroll_frac: f64) -> (f64, f64) {
+    let z = zoom.clamp(ZOOM_MIN, ZOOM_MAX);
+    let span = 1.0 / z;
+    let start = scroll_frac.clamp(0.0, (1.0 - span).max(0.0));
+    let thumb_w = (span * usable_w).clamp(24.0, usable_w);
+    let thumb_x = if span >= 0.999 {
+        NAV_MARGIN_X
+    } else {
+        (NAV_MARGIN_X + start * (usable_w - thumb_w) / (1.0 - span))
+            .clamp(NAV_MARGIN_X, NAV_MARGIN_X + usable_w - thumb_w)
+    };
+    (thumb_x, thumb_w)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_navigator_cairo(
+    cr: &gtk4::cairo::Context,
+    width: f64,
+    height: f64,
+    doc: &AxcutDocument,
+    timeline_sec: f64,
+    rtl: bool,
+    zoom: f64,
+    scroll_frac: f64,
+    tok: &ThemeTokens,
+) {
+    let is_light = tok.bg.r > 0.5;
+    if is_light {
+        cr.set_source_rgba(0.965, 0.972, 0.984, 1.0);
+    } else {
+        cr.set_source_rgba(0.055, 0.066, 0.092, 1.0);
+    }
+    cr.rectangle(0.0, 0.0, width, height);
+    let _ = cr.fill();
+
+    let (rr, rg, rb, ra) = tok.shell_rule.to_cairo_tuple();
+    cr.set_source_rgba(rr, rg, rb, ra);
+    cr.set_line_width(1.0);
+    cr.move_to(0.0, 0.5);
+    cr.line_to(width, 0.5);
+    let _ = cr.stroke();
+
+    let usable_w = (width - NAV_MARGIN_X * 2.0).max(120.0);
+    let trough_y = 4.0;
+    let trough_h = (height - 8.0).max(10.0);
+    if is_light {
+        cr.set_source_rgba(0.89, 0.91, 0.94, 0.95);
+    } else {
+        cr.set_source_rgba(0.11, 0.13, 0.17, 0.95);
+    }
+    rounded_rect_path(cr, NAV_MARGIN_X, trough_y, usable_w, trough_h, 4.0);
+    let _ = cr.fill();
+
+    // Minimap indicators for clips, zooms, and trims
+    let dur = timeline_span_duration_sec(doc).max(1.0);
+    let to_nav_x = |sec: f64| -> f64 {
+        let f = (sec / dur).clamp(0.0, 1.0);
+        let mapped = if rtl { 1.0 - f } else { f };
+        NAV_MARGIN_X + mapped * usable_w
+    };
+    for clip in &doc.timeline.clips {
+        let x1 = to_nav_x(clip.timeline_start_sec);
+        let x2 = to_nav_x(clip.timeline_end_sec);
+        let left = x1.min(x2);
+        let w = (x1 - x2).abs().max(2.0);
+        cr.set_source_rgba(0.16, 0.72, 0.50, 0.28);
+        cr.rectangle(left, trough_y + trough_h - 4.0, w, 3.0);
+        let _ = cr.fill();
+    }
+    for z in &doc.zoom_ranges {
+        let x1 = to_nav_x(z.start_ms / 1000.0);
+        let x2 = to_nav_x(z.end_ms / 1000.0);
+        let left = x1.min(x2);
+        let w = (x1 - x2).abs().max(2.0);
+        cr.set_source_rgba(0.35, 0.58, 0.98, 0.45);
+        cr.rectangle(left, trough_y + 2.0, w, 3.0);
+        let _ = cr.fill();
+    }
+    for tr in &doc.timeline.trim_ranges {
+        let x1 = to_nav_x(tr.start_sec);
+        let x2 = to_nav_x(tr.end_sec);
+        let left = x1.min(x2);
+        let w = (x1 - x2).abs().max(2.0);
+        cr.set_source_rgba(0.95, 0.42, 0.42, 0.50);
+        cr.rectangle(left, trough_y + 6.0, w, 3.0);
+        let _ = cr.fill();
+    }
+
+    // Interactive lilac viewport thumb with left/right resize grips
+    let (thumb_x, thumb_w) = nav_thumb_rect(usable_w, zoom, scroll_frac);
+
+    let sg = gtk4::cairo::LinearGradient::new(thumb_x, trough_y, thumb_x, trough_y + trough_h);
+    sg.add_color_stop_rgba(0.0, 0.553, 0.545, 0.761, 0.88);
+    sg.add_color_stop_rgba(1.0, 0.439, 0.408, 0.690, 0.88);
+    let _ = cr.set_source(&sg);
+    rounded_rect_path(cr, thumb_x, trough_y, thumb_w, trough_h, 4.0);
+    let _ = cr.fill_preserve();
+    cr.set_source_rgba(0.84, 0.82, 0.98, 0.55);
+    cr.set_line_width(1.0);
+    let _ = cr.stroke();
+
+    // Left & right resize grip ticks inside thumb
+    if thumb_w >= 26.0 {
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.72);
+        cr.set_line_width(1.4);
+        for gx in [thumb_x + 5.0, thumb_x + thumb_w - 5.0] {
+            cr.move_to(gx, trough_y + 3.5);
+            cr.line_to(gx, trough_y + trough_h - 3.5);
+            let _ = cr.stroke();
+        }
+    }
+
+    // Playhead indicator tick on navigator bar
+    let px = to_nav_x(timeline_sec);
+    let (pr, pg, pb, pa) = tok.playhead.to_cairo_tuple();
+    cr.set_source_rgba(pr, pg, pb, pa);
+    cr.set_line_width(1.8);
+    cr.move_to(px, trough_y - 1.0);
+    cr.line_to(px, trough_y + trough_h + 1.0);
+    let _ = cr.stroke();
 }
 
 // Keep Cairo drawing and pointer hit testing in the same lane coordinates.
@@ -580,18 +1340,18 @@ fn lane_count(model: &V4TimelineModel) -> u32 {
 }
 
 fn fit_lanes(model: &mut V4TimelineModel, height: f64) -> (f64, f64) {
-    let scale = ((height - 177.) / (342. - 177.)).clamp(0., 1.);
+    let scale = ((height - 153.) / (318. - 153.)).clamp(0., 1.);
     let count = f64::from(lane_count(model));
-    let top = 38. + 52. * scale;
-    let step = (18. + 11. * scale) * 5. / count;
+    let top = 38. + 42. * scale;
+    let step = (16. + 11. * scale) * 5. / count;
     for pill in &mut model.pills {
         if pill.lane == TimelineTrackLane::Clip {
-            pill.y = top + step * count + scale * 5.;
-            pill.height = 34. + 32. * scale;
+            pill.y = top + step * count + scale * 4.;
+            pill.height = 30. + 30. * scale;
         } else {
             let lane = ((pill.y - 90.) / 29.).round();
             pill.y = top + lane * step;
-            pill.height = (16. + 6. * scale).min(step - 1.);
+            pill.height = (14. + 6. * scale).min(step - 1.);
         }
     }
     (top, step)
@@ -622,11 +1382,16 @@ pub fn draw_timeline_cairo(
     cr.line_to(width, 0.5);
     let _ = cr.stroke();
 
-    // Ruler ticks (major every 1s + 5 minor sub-ticks per major interval) matching 02_editor_dark.png
+    // Ruler ticks (scales cleanly when zoomed from 1x to 12x)
     let (mr, mg, mb, ma) = tok.muted.to_cairo_tuple();
     let margin_x = 20.0;
     let usable_w = (width - margin_x * 2.0).max(120.0);
-    let major_ticks = (model.duration_sec.round() as usize).clamp(4, 24);
+    let target_ticks = ((usable_w / 84.0).floor() as usize).clamp(4, 160);
+    let major_ticks = if usable_w > 1400.0 {
+        target_ticks
+    } else {
+        (model.duration_sec.round() as usize).clamp(4, target_ticks.max(4))
+    };
     let minor_per_major = 5usize;
 
     cr.set_line_width(1.0);
@@ -651,7 +1416,7 @@ pub fn draw_timeline_cairo(
         }
     }
 
-    // Ruler timestamp labels (`0:00` .. `0:12`)
+    // Ruler timestamp labels (`0:00` .. `0:12`, or tenth-second precision when zoomed in)
     cr.select_font_face(
         "Monospace",
         gtk4::cairo::FontSlant::Normal,
@@ -659,19 +1424,23 @@ pub fn draw_timeline_cairo(
     );
     cr.set_font_size(10.5);
     cr.set_source_rgba(mr, mg, mb, ma * 0.80);
+    let sub_second = (model.duration_sec / major_ticks as f64) < 0.9;
     for i in 0..=major_ticks {
         let frac = i as f64 / major_ticks as f64;
         let tx = margin_x + frac * usable_w;
         let sec = (if model.rtl { 1.0 - frac } else { frac }) * model.duration_sec;
-        let mins = (sec / 60.0).floor() as u64;
-        let rem = (sec % 60.0).round() as u64;
-        let lbl = format!("{mins}:{rem:02}");
+        let lbl = if sub_second {
+            format_timecode(sec)
+        } else {
+            let total = sec.max(0.0).round() as u64;
+            format!("{}:{:02}", total / 60, total % 60)
+        };
         let lx = if i == 0 {
             (tx - 10.0).max(4.0)
         } else if i == major_ticks {
-            (tx - 24.0).min(width - 28.0)
+            (tx - 28.0).min(width - 34.0)
         } else {
-            tx - 12.0
+            tx - 14.0
         };
         cr.move_to(lx, 32.0);
         let _ = cr.show_text(&lbl);
@@ -723,7 +1492,7 @@ pub fn draw_timeline_cairo(
     for pill in &model.pills {
         if pill.lane == TimelineTrackLane::Zoom {
             // Soft feathered blue ramp tails on left & right of Zoom pill
-            let tail = 88.0_f64.min(pill.x - margin_x).max(0.0);
+            let tail = (pill.x - margin_x).clamp(0.0, 88.0);
             if tail > 4.0 {
                 let lg = gtk4::cairo::LinearGradient::new(pill.x - tail, 0.0, pill.x, 0.0);
                 lg.add_color_stop_rgba(0.0, 0.23, 0.51, 0.96, 0.0);
@@ -732,9 +1501,7 @@ pub fn draw_timeline_cairo(
                 cr.rectangle(pill.x - tail, pill.y + 4.0, tail, pill.height - 8.0);
                 let _ = cr.fill();
             }
-            let rtail = 88.0_f64
-                .min((width - margin_x) - (pill.x + pill.width))
-                .max(0.0);
+            let rtail = ((width - margin_x) - (pill.x + pill.width)).clamp(0.0, 88.0);
             if rtail > 4.0 {
                 let rg = gtk4::cairo::LinearGradient::new(
                     pill.x + pill.width,
@@ -840,22 +1607,6 @@ pub fn draw_timeline_cairo(
         }
     }
 
-    // Bottom horizontal scrollbar track (vertical lilac gradient matching 02_editor_dark.png y=876..889)
-    let sb_y = height - (height * 0.07).clamp(12.0, 23.0);
-    let sg = gtk4::cairo::LinearGradient::new(margin_x, sb_y, margin_x, sb_y + 13.0);
-    sg.add_color_stop_rgb(0.0, 0.553, 0.545, 0.761);
-    sg.add_color_stop_rgb(1.0, 0.439, 0.408, 0.690);
-    let _ = cr.set_source(&sg);
-    rounded_rect_path(
-        cr,
-        margin_x,
-        sb_y,
-        usable_w,
-        (height * 0.038).min(13.0),
-        3.0,
-    );
-    let _ = cr.fill();
-
     // Playhead (#6c55ff) with rounded top cap handle
     let px = model.playhead_x(width);
     let (pr, pg, pb, pa) = tok.playhead.to_cairo_tuple();
@@ -864,7 +1615,7 @@ pub fn draw_timeline_cairo(
     let _ = cr.fill();
     cr.set_line_width(1.6);
     cr.move_to(px, 14.0);
-    cr.line_to(px, height - 18.0);
+    cr.line_to(px, height - 4.0);
     let _ = cr.stroke();
 }
 
@@ -904,4 +1655,53 @@ fn format_timecode(sec: f64) -> String {
     let mins = (s / 60.0).floor() as u64;
     let rem = s - (mins as f64) * 60.0;
     format!("{mins}:{rem:04.1}")
+}
+
+#[cfg(test)]
+mod zoom_navigator_tests {
+    use super::*;
+
+    #[test]
+    fn zoom_viewport_clamps_and_preserves_center_and_navigator_drags() {
+        let (z, start) = compute_zoom_viewport(1.0, 0.0, 4.0, None);
+        assert!((z - 4.0).abs() < 1e-6);
+        assert!((start - 0.375).abs() < 1e-6, "center 0.5 with span 0.25 starts at 0.375");
+
+        let (z_max, _) = compute_zoom_viewport(4.0, 0.375, 50.0, None);
+        assert!((z_max - ZOOM_MAX).abs() < 1e-6);
+
+        let (z_fit, s_fit) = compute_zoom_viewport(4.0, 0.375, 0.2, Some(0.0));
+        assert!((z_fit - ZOOM_MIN).abs() < 1e-6);
+        assert!(s_fit.abs() < 1e-6);
+
+        // Navigator pan shifts viewport cleanly within [0, 1 - span]
+        let pan_state = NavDragState {
+            mode: NavDragMode::Pan,
+            start_view_start: 0.25,
+            start_view_end: 0.50,
+        };
+        let (pz, ps) = apply_navigator_drag(pan_state, 0.40);
+        assert!((pz - 4.0).abs() < 1e-6);
+        assert!((ps - 0.65).abs() < 1e-6);
+
+        // Navigator left edge drag shrinks span -> increases zoom
+        let left_state = NavDragState {
+            mode: NavDragMode::ResizeLeft,
+            start_view_start: 0.0,
+            start_view_end: 0.50,
+        };
+        let (lz, ls) = apply_navigator_drag(left_state, 0.25);
+        assert!((lz - 4.0).abs() < 1e-6);
+        assert!((ls - 0.25).abs() < 1e-6);
+
+        // Navigator right edge drag widens span -> decreases zoom
+        let right_state = NavDragState {
+            mode: NavDragMode::ResizeRight,
+            start_view_start: 0.25,
+            start_view_end: 0.50,
+        };
+        let (rz, rs) = apply_navigator_drag(right_state, 0.25);
+        assert!((rz - 2.0).abs() < 1e-6);
+        assert!((rs - 0.25).abs() < 1e-6);
+    }
 }

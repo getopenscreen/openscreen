@@ -67,7 +67,11 @@ public final class MenuBarStatusController: NSObject {
         statusItem.menu = buildContextMenu(isRecording: isRecording, i18n: .shared)
     }
 
-    public func buildContextMenu(isRecording: Bool, i18n: LocalizationManager = .shared) -> NSMenu {
+    public func buildContextMenu(
+        isRecording: Bool,
+        i18n: LocalizationManager = .shared,
+        isManagedChannel: Bool = NativeUpdateController.isManagedChannel
+    ) -> NSMenu {
         let menu = NSMenu()
         if isRecording {
             let stopItem = NSMenuItem(title: i18n.string("tray.stopRecording"), action: #selector(handleToggleRecording), keyEquivalent: "")
@@ -101,18 +105,20 @@ public final class MenuBarStatusController: NSObject {
 
         menu.addItem(.separator())
 
-        if let prepared = NativeUpdateController.shared.preparedUpdate {
-            let title = i18n.currentLocale.hasPrefix("fr")
-                ? "Mettre à jour vers v\(prepared.version)"
-                : "Update to v\(prepared.version)"
-            let updateItem = NSMenuItem(title: title, action: #selector(handleInstallUpdate), keyEquivalent: "")
-            updateItem.target = self
-            menu.addItem(updateItem)
-        }
+        if !isManagedChannel {
+            if let prepared = NativeUpdateController.shared.preparedUpdate {
+                let title = i18n.currentLocale.hasPrefix("fr")
+                    ? "Mettre à jour vers v\(prepared.version)"
+                    : "Update to v\(prepared.version)"
+                let updateItem = NSMenuItem(title: title, action: #selector(handleInstallUpdate), keyEquivalent: "")
+                updateItem.target = self
+                menu.addItem(updateItem)
+            }
 
-        let updatesItem = NSMenuItem(title: i18n.string("menu.checkUpdates"), action: #selector(handleCheckForUpdates), keyEquivalent: "")
-        updatesItem.target = self
-        menu.addItem(updatesItem)
+            let updatesItem = NSMenuItem(title: i18n.string("menu.checkUpdates"), action: #selector(handleCheckForUpdates), keyEquivalent: "")
+            updatesItem.target = self
+            menu.addItem(updatesItem)
+        }
 
         let aboutItem = NSMenuItem(title: i18n.string("menu.about"), action: #selector(handleAbout), keyEquivalent: "")
         aboutItem.target = self

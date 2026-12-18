@@ -1,26 +1,38 @@
 //! Native Libadwaita Dialogs matching v2.5.0 / V3 parity:
-//! - V3 4-Tab **AI Settings** dialog (`MCP` | `Chat AI` | `Transcription` | `Voice & Lip-Sync`)
-//!   with fixed header, Escape-to-close, `fal.ai` Voice & Lip-Sync controls, and legacy removed
-//!   providers (`Gemini TTS`, `ElevenLabs`, `Kokoro`, `Piper`, `HeyGen`, `Electron safeStorage
-//!   Migration`) completely removed from the UI.
-//! - **Export Dialog** with separate MP4 & GIF option views, native Save file picker, and Escape close.
-//! - **Edit Clip Dialog** with multi-clip switcher, interactive crop frame drag, aspect ratio
-//!   presets, instant `0°`/`180°` preview flip, live trim range controls, and Undo history.
-//! - **Keyboard Shortcuts** dialog backed by `ShortcutMap` (`Ctrl` keycaps).
-//! - **Recordings Manager & Diagnostics ZIP** dialog backed by `openscreen_app::recordings_store`.
+//! - V3 4-Tab **AI Settings** dialog (`MCP` | `Chat AI` | `Transcription` | `Voice & Lip-Sync`):
+//!   - **MCP**: Enable, Allow edits, Port + Apply, Reveal/Copy/Regenerate token, Copy Claude & Codex snippets.
+//!   - **Chat AI**: 9-provider grid, curated Model picker + live Refresh, custom Model ID, Base URL,
+//!     Reasoning Effort dropdown, async Test Connection probe, Save & use, Clear Key.
+//!   - **Transcription**: Auto-transcribe switch, full Whisper Model Manager (`tiny`, `base`, `small`,
+//!     `medium`, `large-v3-turbo`) with installed state & disk size, background Download + live progress
+//!     + Cancel, Activate, Delete, 102-language Whisper dropdown, Custom Vocabulary input, runtime probe.
+//!   - **Voice & Lip-Sync**: `fal.ai` key Save/Clear, Voice model, Lip-Sync video model, Resolution
+//!     (`480p`/`720p`/`1080p`), Sync Mode (`Bounce`/`Loop`/`Cut off`), Reset Cloned Voice, 10 s reference
+//!     capture, and **Avatar Script Studio** launcher.
+//! - **Export Dialog** with separate MP4 & GIF option views, native Save picker, Escape close, and
+//!   post-export **Reveal in Folder** + **Open File** buttons (`xdg-open`).
+//! - **Edit Clip Dialog** with multi-clip switcher, interactive crop frame drag, aspect ratio presets,
+//!   instant `0°`/`180°` preview flip, live preview **Play / Pause** playback & scrubber, trim In/Out
+//!   controls, and Undo history.
+//! - **Keyboard Shortcuts** dialog backed by `ShortcutMap` with draft Cancel/Save, fixed-shortcut
+//!   guard, configurable conflict **Swap** banner, per-row Reset button, and full `FIXED_SHORTCUTS`.
+//! - **Manage Recordings & Diagnostics ZIP** dialog backed by `scan_managed_recordings` with Change /
+//!   Reset / Open folder, Refresh, Select Unused, Select All, and Trash confirmation dialog.
 
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use adw::prelude::*;
 use gtk4::gdk;
 use libadwaita as adw;
 use openscreen_app::avatar_store;
-use openscreen_app::chat_store::curated_models_for_provider;
+use openscreen_app::chat_store::{curated_models_for_provider, list_provider_models};
 use openscreen_app::lucide_data::VectorIcon;
 use openscreen_app::mcp_runtime::{
     claude_code_command, codex_command, load_or_create_mcp_token, mask_token, regenerate_mcp_token,
@@ -28,34 +40,63 @@ use openscreen_app::mcp_runtime::{
 };
 use openscreen_app::recordings_store::{
     build_diagnostics_zip_from_snapshot, default_recordings_dir, format_bytes_human,
-    move_to_trash, scan_recordings_dir, DiagnosticsSnapshot,
+    move_to_trash, scan_managed_recordings, DiagnosticsSnapshot, ManagedRecordingBundle,
 };
 use openscreen_app::settings_store::{
-    self, probe_stt_runtime, save_persisted_settings, tts_secret_account, PersistedNativeSettings,
-    FAL_LIPSYNC_MODES, FAL_VIDEO_MODELS, FAL_VIDEO_RESOLUTIONS, FAL_VOICE_MODELS,
-    LLM_PROVIDER_SPECS, STT_LANGUAGE_CODES,
+    self, default_stt_models_dir, delete_whisper_model_by_index, download_whisper_model_by_index,
+    probe_stt_runtime, provider_supports_reasoning, save_persisted_settings, tts_secret_account,
+    PersistedNativeSettings, FAL_LIPSYNC_MODES, FAL_VIDEO_MODELS, FAL_VIDEO_RESOLUTIONS,
+    FAL_VOICE_MODELS, LLM_PROVIDER_SPECS, REASONING_EFFORTS,
 };
-use openscreen_app::shortcuts_store::{KeyCode, ShortcutActionId, ShortcutBinding, ShortcutMap};
+use openscreen_app::shortcuts_store::{
+    fixed_shortcut_conflict_label, KeyCode, ShortcutActionId, ShortcutBinding, ShortcutMap,
+    FIXED_SHORTCUTS,
+};
+use openscreen_core::ai::{get_provider_definition, run_agent_loop, AgentLoopConfig};
+use openscreen_core::ai_http::{HttpsSseTransport, HttpsTransportConfig};
 use openscreen_core::commands::CommandHistory;
 use openscreen_core::document::{AxcutClipCropRegion, AxcutDocument};
-use openscreen_core::secrets::{llm_secret_account, SecretStore, SecretString};
+use openscreen_core::secrets::{
+    llm_secret_account, resolve_provider_api_key, SecretStore, SecretString,
+};
+use openscreen_core::stt::{SILERO_VAD_MODEL, WHISPER_LANGUAGES, WHISPER_MODEL};
 
+use crate::audio::LiveAudioWorker;
+use crate::capture::resolve_effective_recordings_dir;
 use crate::exporter::{dimensions_for, execute_native_export, gif_dimensions_for, ExportFormat};
 use crate::gpu_surface::paint_clip_frame;
 use crate::i18n::LocaleCatalog;
 use crate::icons::lucide_image;
 use crate::secrets_linux::{LinuxPreferencesBundle, LinuxSecretServiceStore};
 use crate::ui_state::{
-    apply_clip_edit_with_history, display_crop, ExportDialogState, UiExportQuality, UiGifSize,
-    FULL_FRAME,
+    apply_clip_edit_with_history, display_crop, remove_legacy_editor_field,
+    set_legacy_editor_field, ExportDialogState, UiExportQuality, UiGifSize, FULL_FRAME,
 };
-use crate::video_player::DecodedFrame;
+use crate::video_player::{AsyncVideoDecodeWorker, DecodedFrame};
 
 /// Keep out-of-order frame callbacks from moving the bar backwards.
 /// Only the worker's successful completion can report 100%.
 fn render_progress_pct(previous: u8, frames: u64, total: u64) -> u8 {
     let calculated = frames.saturating_mul(100) / total.max(1);
     previous.max(calculated.min(99) as u8)
+}
+
+fn open_path_with_xdg(path: &Path) {
+    let _ = Command::new("xdg-open")
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+}
+
+fn copy_to_clipboard(text: &str) -> bool {
+    if let Some(display) = gdk::Display::default() {
+        display.clipboard().set_text(text);
+        true
+    } else {
+        false
+    }
 }
 
 fn attach_escape_to_close(widget: &impl IsA<gtk4::Widget>, dialog: &adw::Dialog) {
@@ -73,7 +114,300 @@ fn attach_escape_to_close(widget: &impl IsA<gtk4::Widget>, dialog: &adw::Dialog)
     widget.add_controller(key_ctrl);
 }
 
-/// Build the Export dialog (`MP4` & `GIF` tabs with distinct format-specific controls).
+// =============================================================================
+// Whisper Model Catalog (5 canonical models: tiny, base, small, medium, large-v3-turbo)
+// =============================================================================
+
+/// Entry in the Linux Whisper Model Manager catalog (`dlg.settings.stt`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WhisperCatalogEntry {
+    pub id: &'static str,
+    pub display_name: &'static str,
+    pub filename_prefix: &'static str,
+    pub target_filename: &'static str,
+    pub size_label: &'static str,
+    pub shared_index: Option<usize>,
+    pub download_url: &'static str,
+    pub approximate_bytes: u64,
+}
+
+pub const LINUX_WHISPER_MODELS: &[WhisperCatalogEntry] = &[
+    WhisperCatalogEntry {
+        id: "tiny",
+        display_name: "Tiny",
+        filename_prefix: "ggml-tiny",
+        target_filename: "ggml-tiny.bin",
+        size_label: "75 MB",
+        shared_index: Some(0),
+        download_url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin",
+        approximate_bytes: 77_700_000,
+    },
+    WhisperCatalogEntry {
+        id: "base",
+        display_name: "Base",
+        filename_prefix: "ggml-base",
+        target_filename: "ggml-base.bin",
+        size_label: "142 MB",
+        shared_index: Some(1),
+        download_url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin",
+        approximate_bytes: 147_900_000,
+    },
+    WhisperCatalogEntry {
+        id: "small",
+        display_name: "Small",
+        filename_prefix: "ggml-small",
+        target_filename: WHISPER_MODEL.file,
+        size_label: "264 MB",
+        shared_index: Some(2),
+        download_url: WHISPER_MODEL.url,
+        approximate_bytes: WHISPER_MODEL.approximate_bytes,
+    },
+    WhisperCatalogEntry {
+        id: "medium",
+        display_name: "Medium",
+        filename_prefix: "ggml-medium",
+        target_filename: "ggml-medium.bin",
+        size_label: "769 MB",
+        shared_index: Some(3),
+        download_url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium.bin",
+        approximate_bytes: 769_000_000,
+    },
+    WhisperCatalogEntry {
+        id: "large-v3-turbo",
+        display_name: "Large v3 Turbo",
+        filename_prefix: "ggml-large-v3-turbo",
+        target_filename: "ggml-large-v3-turbo-q5_0.bin",
+        size_label: "574 MB",
+        shared_index: None,
+        download_url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
+        approximate_bytes: 574_000_000,
+    },
+];
+
+fn whisper_search_dirs(config_dir: &Path) -> [PathBuf; 3] {
+    let stt_root = default_stt_models_dir(config_dir);
+    [
+        stt_root.join(WHISPER_MODEL.cache_dir),
+        stt_root,
+        config_dir.join("models"),
+    ]
+}
+
+/// Locate an installed Whisper model file matching `entry` and return `(path, disk_bytes)`.
+pub fn find_installed_whisper_model(
+    config_dir: &Path,
+    entry: &WhisperCatalogEntry,
+) -> Option<(PathBuf, u64)> {
+    for dir in whisper_search_dirs(config_dir) {
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for item in rd.flatten() {
+            let path = item.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let low = name.to_ascii_lowercase();
+            if low.starts_with(entry.filename_prefix)
+                && low.ends_with(".bin")
+                && !low.contains("silero")
+            {
+                let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                return Some((path, bytes));
+            }
+        }
+    }
+    None
+}
+
+fn is_active_whisper_entry(configured_model: &str, entry: &WhisperCatalogEntry) -> bool {
+    let norm = configured_model.trim();
+    norm.eq_ignore_ascii_case(entry.id) || norm.eq_ignore_ascii_case(entry.display_name)
+}
+
+fn stream_download_file_with_curl(
+    url: &str,
+    dest: &Path,
+    expected_bytes: u64,
+    cancel: &AtomicBool,
+    label: &str,
+    on_progress: &mut dyn FnMut(&str, u64, u64),
+) -> anyhow::Result<()> {
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let part = dest.with_extension("bin.partial");
+    let _ = std::fs::remove_file(&part);
+    on_progress(label, 0, expected_bytes.max(1));
+
+    let mut child = Command::new("curl")
+        .args(["-fSL", "--connect-timeout", "15", "-o"])
+        .arg(&part)
+        .arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| anyhow::anyhow!("Failed to launch curl for model download: {e}"))?;
+
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = std::fs::remove_file(&part);
+            anyhow::bail!("Model download cancelled");
+        }
+        if let Ok(meta) = std::fs::metadata(&part) {
+            on_progress(label, meta.len(), expected_bytes.max(meta.len()).max(1));
+        }
+        if let Some(status) = child.try_wait()? {
+            if !status.success() {
+                let _ = std::fs::remove_file(&part);
+                anyhow::bail!("curl model download failed with {status}");
+            }
+            let final_sz = std::fs::metadata(&part)
+                .map(|m| m.len())
+                .unwrap_or(expected_bytes);
+            std::fs::rename(&part, dest)?;
+            on_progress(label, final_sz, final_sz.max(1));
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(120));
+    }
+}
+
+/// Download any of the 5 catalog Whisper models (delegating `tiny..medium` to
+/// `settings_store::download_whisper_model_by_index` and streaming `large-v3-turbo` directly).
+pub fn download_whisper_catalog_model(
+    config_dir: &Path,
+    entry: &WhisperCatalogEntry,
+    cancel: &AtomicBool,
+    mut on_progress: impl FnMut(&str, u64, u64),
+) -> anyhow::Result<PathBuf> {
+    if let Some(idx) = entry.shared_index {
+        return download_whisper_model_by_index(config_dir, idx, cancel, on_progress);
+    }
+    let stt_root = default_stt_models_dir(config_dir);
+    let dest = stt_root
+        .join(WHISPER_MODEL.cache_dir)
+        .join(entry.target_filename);
+    if !dest.is_file() {
+        stream_download_file_with_curl(
+            entry.download_url,
+            &dest,
+            entry.approximate_bytes,
+            cancel,
+            entry.id,
+            &mut on_progress,
+        )?;
+    }
+    let vad_dest = stt_root
+        .join(SILERO_VAD_MODEL.cache_dir)
+        .join(SILERO_VAD_MODEL.file);
+    if !vad_dest.is_file() {
+        let _ = stream_download_file_with_curl(
+            SILERO_VAD_MODEL.url,
+            &vad_dest,
+            SILERO_VAD_MODEL.approximate_bytes,
+            cancel,
+            SILERO_VAD_MODEL.id,
+            &mut on_progress,
+        );
+    }
+    Ok(dest)
+}
+
+/// Delete any installed Whisper model file(s) matching `entry` and return freed disk bytes.
+pub fn delete_whisper_catalog_model(
+    config_dir: &Path,
+    entry: &WhisperCatalogEntry,
+) -> anyhow::Result<u64> {
+    if let Some(idx) = entry.shared_index {
+        return delete_whisper_model_by_index(config_dir, idx);
+    }
+    let mut freed = 0u64;
+    for dir in whisper_search_dirs(config_dir) {
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for item in rd.flatten() {
+            let path = item.path();
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let low = name.to_ascii_lowercase();
+            if low.starts_with(entry.filename_prefix)
+                && (low.ends_with(".bin") || low.ends_with(".bin.partial"))
+            {
+                if let Ok(meta) = std::fs::metadata(&path) {
+                    freed = freed.saturating_add(meta.len());
+                }
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+    Ok(freed)
+}
+
+const STT_VOCABULARY_FILE: &str = "stt-vocabulary.txt";
+
+/// Load custom STT vocabulary from the open document (`project.vocabulary` / legacy `sttVocabulary`)
+/// with fallback to `<config_dir>/stt-vocabulary.txt`.
+pub fn load_custom_vocabulary(doc: &AxcutDocument, config_dir: &Path) -> String {
+    if let Some(v) = doc
+        .project
+        .vocabulary
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return v.to_string();
+    }
+    if let Some(v) = doc
+        .legacy_editor
+        .as_ref()
+        .and_then(|m| m.get("sttVocabulary"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return v.to_string();
+    }
+    std::fs::read_to_string(config_dir.join(STT_VOCABULARY_FILE))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
+}
+
+/// Persist custom STT vocabulary to `doc.project.vocabulary`, `legacy_editor["sttVocabulary"]`,
+/// and `<config_dir>/stt-vocabulary.txt`.
+pub fn save_custom_vocabulary(doc: &mut AxcutDocument, config_dir: &Path, raw: &str) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        doc.project.vocabulary = None;
+        remove_legacy_editor_field(doc, "sttVocabulary");
+    } else {
+        doc.project.vocabulary = Some(trimmed.to_string());
+        set_legacy_editor_field(doc, "sttVocabulary", serde_json::json!(trimmed));
+    }
+    let _ = std::fs::create_dir_all(config_dir);
+    let vocab_path = config_dir.join(STT_VOCABULARY_FILE);
+    if trimmed.is_empty() {
+        let _ = std::fs::remove_file(vocab_path);
+    } else {
+        let _ = std::fs::write(vocab_path, trimmed.as_bytes());
+    }
+}
+
+// =============================================================================
+// Export Dialog (`dlg.export.mp4_options`, `dlg.export.gif_options`, `dlg.export.post_actions`)
+// =============================================================================
+
+/// Build the Export dialog (`MP4` & `GIF` tabs with distinct format-specific controls and
+/// post-export **Reveal in Folder** + **Open File** actions).
 pub fn build_export_dialog(
     doc: Rc<RefCell<AxcutDocument>>,
     export_state: Rc<RefCell<ExportDialogState>>,
@@ -83,7 +417,7 @@ pub fn build_export_dialog(
     let dialog = adw::Dialog::new();
     dialog.set_title(&catalog.t_or("editor.exportDialog.title", "Export"));
     dialog.set_content_width(720);
-    dialog.set_content_height(460);
+    dialog.set_content_height(490);
 
     let content = gtk4::Box::new(gtk4::Orientation::Vertical, 14);
     content.add_css_class("openscreen-modal-card");
@@ -395,16 +729,14 @@ pub fn build_export_dialog(
             let parent = btn.root().and_then(|r| r.downcast::<gtk4::Window>().ok());
             let dr = dest_ref.clone();
             saver.save(parent.as_ref(), gtk4::gio::Cancellable::NONE, move |res| {
-                if let Ok(file) = res {
-                    if let Some(p) = file.path() {
-                        let ext = if is_gif { "gif" } else { "mp4" };
-                        let final_p = if p.extension().is_none() {
-                            p.with_extension(ext)
-                        } else {
-                            p
-                        };
-                        dr.set_text(&final_p.to_string_lossy());
-                    }
+                if let Some(p) = res.ok().and_then(|f| f.path()) {
+                    let ext = if is_gif { "gif" } else { "mp4" };
+                    let final_p = if p.extension().is_none() {
+                        p.with_extension(ext)
+                    } else {
+                        p
+                    };
+                    dr.set_text(&final_p.to_string_lossy());
                 }
             });
         });
@@ -426,6 +758,66 @@ pub fn build_export_dialog(
     progress.set_visible(false);
     content.append(&progress);
     content.append(&summary_label);
+
+    // Post-export completion actions (`dlg.export.post_actions`): Reveal in Folder + Open File
+    let last_exported_path: Rc<RefCell<Option<PathBuf>>> = Rc::new(RefCell::new(None));
+    let post_actions_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    post_actions_row.set_visible(false);
+
+    let reveal_btn = gtk4::Button::new();
+    reveal_btn.add_css_class("openscreen-seg-btn");
+    let rev_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    rev_box.append(&lucide_image(
+        VectorIcon::FolderOpen,
+        14,
+        "#10b981",
+        "folder-open-symbolic",
+    ));
+    rev_box.append(&gtk4::Label::new(Some(&catalog.t_or(
+        "editor.exportDialog.revealInFolder",
+        if fr {
+            "Afficher dans le dossier"
+        } else {
+            "Reveal in Folder"
+        },
+    ))));
+    reveal_btn.set_child(Some(&rev_box));
+    {
+        let lp = Rc::clone(&last_exported_path);
+        reveal_btn.connect_clicked(move |_| {
+            if let Some(ref p) = *lp.borrow() {
+                let target = p.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(p);
+                open_path_with_xdg(target);
+            }
+        });
+    }
+
+    let open_file_btn = gtk4::Button::new();
+    open_file_btn.add_css_class("openscreen-export-btn");
+    let open_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    open_box.append(&lucide_image(
+        VectorIcon::Play,
+        14,
+        "#0a0d12",
+        "media-playback-start-symbolic",
+    ));
+    open_box.append(&gtk4::Label::new(Some(&catalog.t_or(
+        "editor.exportDialog.openFile",
+        if fr { "Ouvrir le fichier" } else { "Open File" },
+    ))));
+    open_file_btn.set_child(Some(&open_box));
+    {
+        let lp = Rc::clone(&last_exported_path);
+        open_file_btn.connect_clicked(move |_| {
+            if let Some(ref p) = *lp.borrow() {
+                open_path_with_xdg(p);
+            }
+        });
+    }
+
+    post_actions_row.append(&reveal_btn);
+    post_actions_row.append(&open_file_btn);
+    content.append(&post_actions_row);
 
     content.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
 
@@ -511,6 +903,8 @@ pub fn build_export_dialog(
         let qsrc_ref = qsrc.clone();
         let sum_ref = summary_label.clone();
         let prog_ref = progress.clone();
+        let post_row_ref = post_actions_row.clone();
+        let last_path_ref = Rc::clone(&last_exported_path);
         let start_ref = start_btn.clone();
         let c_flag = Arc::clone(&cancel_flag);
         let cancelled_msg = catalog.t_or("editor.export.canceled", "Export cancelled.");
@@ -518,6 +912,8 @@ pub fn build_export_dialog(
         let failed_prefix = catalog.t_or("editor.exportDialog.exportFailed", "Export failed");
 
         start_btn.connect_clicked(move |_| {
+            post_row_ref.set_visible(false);
+            *last_path_ref.borrow_mut() = None;
             let plan = {
                 let mut st = st_ref.borrow_mut();
                 st.format = if gif_ref.is_active() {
@@ -622,6 +1018,8 @@ pub fn build_export_dialog(
             let st_poll = Rc::clone(&st_ref);
             let sum_poll = sum_ref.clone();
             let prog_poll = prog_ref.clone();
+            let post_poll = post_row_ref.clone();
+            let last_p_poll = Rc::clone(&last_path_ref);
             let start_poll = start_ref.clone();
             let cancelled_c = cancelled_msg.clone();
             let complete_c = complete_prefix.clone();
@@ -641,10 +1039,10 @@ pub fn build_export_dialog(
                             } else {
                                 st_poll.borrow_mut().progress_pct = 100;
                                 prog_poll.set_fraction(1.0);
-                                sum_poll.set_text(&format!(
-                                    "{complete_c}: {}",
-                                    st_poll.borrow().output_path
-                                ));
+                                let out_str = st_poll.borrow().output_path.clone();
+                                sum_poll.set_text(&format!("{complete_c}: {out_str}"));
+                                *last_p_poll.borrow_mut() = Some(PathBuf::from(&out_str));
+                                post_poll.set_visible(true);
                             }
                             start_poll.set_sensitive(true);
                             return gtk4::glib::ControlFlow::Break;
@@ -666,6 +1064,10 @@ pub fn build_export_dialog(
     dialog.set_child(Some(&content));
     dialog
 }
+
+// =============================================================================
+// Edit Clip Dialog (`dlg.edit_clip.full`: Play/Pause + preview playback + crop + trim + multi-clip)
+// =============================================================================
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CropDragMode {
@@ -696,23 +1098,55 @@ fn compute_ratio_crop(source_w: f64, source_h: f64, target_ratio: f64) -> AxcutC
     }
 }
 
-/// Centered Edit Clip modal with multi-clip picker, live preview + draggable crop frame,
-/// Ratio presets, immediate `0°`/`180°` flip, Trim in/out controls, Reset, Cancel, and Undoable Apply.
-pub fn build_edit_clip_dialog(
-    doc: Rc<RefCell<AxcutDocument>>,
-    history: Rc<RefCell<CommandHistory>>,
-    clip_id: String,
-    preview_frame: Option<DecodedFrame>,
-    crop_override: Option<(f64, f64, f64, f64, f64, f64)>,
-    catalog: &LocaleCatalog,
-    on_doc_changed: Rc<dyn Fn()>,
-) -> adw::Dialog {
+/// Build an untrimmed single-clip preview document covering `0..orig_dur` of `clip_id`
+/// so `AsyncVideoDecodeWorker` can preview any source frame inside the Edit Clip modal.
+fn build_single_clip_preview_doc(
+    doc: &AxcutDocument,
+    clip_id: &str,
+    orig_dur: f64,
+) -> Option<AxcutDocument> {
+    let clip = doc.timeline.clips.iter().find(|c| c.id == clip_id)?;
+    let mut single = doc.clone();
+    single.timeline.trim_ranges.clear();
+    single.timeline.speed_ranges.clear();
+    let mut full_clip = clip.clone();
+    full_clip.source_start_sec = 0.0;
+    full_clip.source_end_sec = Some(orig_dur.max(0.2));
+    full_clip.timeline_start_sec = 0.0;
+    full_clip.timeline_end_sec = orig_dur.max(0.2);
+    single.timeline.clips = vec![full_clip];
+    Some(single)
+}
+
+/// Dependencies for the Edit Clip modal (`dlg.edit_clip.full`).
+pub struct EditClipDialogDeps {
+    pub doc: Rc<RefCell<AxcutDocument>>,
+    pub history: Rc<RefCell<CommandHistory>>,
+    pub clip_id: String,
+    pub preview_frame: Option<DecodedFrame>,
+    pub crop_override: Option<(f64, f64, f64, f64, f64, f64)>,
+    pub video_worker: Option<Rc<AsyncVideoDecodeWorker>>,
+    pub audio_worker: Option<Rc<LiveAudioWorker>>,
+    pub on_doc_changed: Rc<dyn Fn()>,
+}
+
+/// Centered Edit Clip modal with multi-clip picker, live preview + Play/Pause playback & scrubber,
+/// draggable crop frame, Ratio presets, immediate `0°`/`180°` flip, Trim in/out controls, Reset,
+/// Cancel, and Undoable Apply.
+pub fn build_edit_clip_dialog(deps: EditClipDialogDeps, catalog: &LocaleCatalog) -> adw::Dialog {
+    let doc = deps.doc;
+    let history = deps.history;
+    let clip_id = deps.clip_id;
+    let video_worker = deps.video_worker;
+    let audio_worker = deps.audio_worker;
+    let on_doc_changed = deps.on_doc_changed;
+
     let fr = catalog.locale.starts_with("fr");
     let dialog = adw::Dialog::new();
     let title_str = catalog.t_or("editor.editClipDialog.title", "Edit clip");
     dialog.set_title(&title_str);
     dialog.set_content_width(740);
-    dialog.set_content_height(780);
+    dialog.set_content_height(810);
 
     let read_clip_meta = |d: &AxcutDocument, cid: &str| {
         let clip = d.timeline.clips.iter().find(|c| c.id == cid);
@@ -752,7 +1186,7 @@ pub fn build_edit_clip_dialog(
     let dims_state = Rc::new(Cell::new(dimensions));
     let orig_dur_state = Rc::new(Cell::new(orig_dur));
     let turned = Rc::new(Cell::new(was_turned));
-    let (init_cx, init_cy, init_cw, init_ch, init_ts, init_te) = crop_override.unwrap_or((
+    let (init_cx, init_cy, init_cw, init_ch, init_ts, init_te) = deps.crop_override.unwrap_or((
         cur_crop.x,
         cur_crop.y,
         cur_crop.width,
@@ -769,6 +1203,13 @@ pub fn build_edit_clip_dialog(
     let trim_state = Rc::new(Cell::new((init_ts, init_te)));
     let locked_ratio: Rc<Cell<Option<f64>>> = Rc::new(Cell::new(None));
     let syncing = Rc::new(Cell::new(false));
+    let preview_frame_state: Rc<RefCell<Option<DecodedFrame>>> =
+        Rc::new(RefCell::new(deps.preview_frame));
+    let clip_playing = Rc::new(Cell::new(false));
+    let clip_playhead = Rc::new(Cell::new(init_ts));
+    let preview_doc_cache: Rc<RefCell<Option<AxcutDocument>>> = Rc::new(RefCell::new(
+        build_single_clip_preview_doc(&doc.borrow(), &clip_id, orig_dur),
+    ));
 
     let root = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
     root.add_css_class("openscreen-modal-card");
@@ -776,7 +1217,6 @@ pub fn build_edit_clip_dialog(
     root.set_margin_bottom(14);
     root.set_margin_start(22);
     root.set_margin_end(22);
-    attach_escape_to_close(&root, &dialog);
 
     // Header
     let hdr = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
@@ -843,7 +1283,7 @@ pub fn build_edit_clip_dialog(
 
     // Video preview canvas with white L-shaped crop handles + dim exterior mask + live drag
     let crop_canvas = gtk4::DrawingArea::new();
-    crop_canvas.set_content_height(if clip_list.len() > 1 { 224 } else { 252 });
+    crop_canvas.set_content_height(if clip_list.len() > 1 { 218 } else { 244 });
     crop_canvas.set_hexpand(true);
     let viewport_rect = move |wf: f64, hf: f64, (sw, sh): (f64, f64)| {
         let aspect = (sw / sh.max(1.0)).max(0.1);
@@ -855,7 +1295,7 @@ pub fn build_edit_clip_dialog(
         ((wf - vw) * 0.5, (hf - vh) * 0.5, vw, vh)
     };
     {
-        let frame_rc = Rc::new(preview_frame);
+        let frame_rc = Rc::clone(&preview_frame_state);
         let cs_ref = Rc::clone(&crop_state);
         let rotation = Rc::clone(&turned);
         let ds_ref = Rc::clone(&dims_state);
@@ -866,7 +1306,7 @@ pub fn build_edit_clip_dialog(
             let aspect = (sw / sh.max(1.0)).max(0.1);
             let (vx, vy, vw, vh) = viewport_rect(wf, hf, (sw, sh));
 
-            if let Some(frame) = frame_rc.as_ref() {
+            if let Some(frame) = frame_rc.borrow().as_ref() {
                 paint_clip_frame(cr, frame, (vx, vy, vw, vh), aspect, FULL_FRAME, rotation.get());
             } else {
                 cr.set_source_rgb(0.08, 0.10, 0.14);
@@ -924,13 +1364,44 @@ pub fn build_edit_clip_dialog(
     }
     root.append(&crop_canvas);
 
-    // Duration stats row: Original duration | Trim range | Final duration
     let fmt_t = |s: f64| {
         let mins = (s / 60.0).floor() as u64;
         let rem = (s - (mins as f64) * 60.0).max(0.0);
         format!("{mins}:{rem:04.1}")
     };
-    let stats_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 28);
+
+    // Preview Transport Row: [Play / Pause] + current playhead timecode + duration stats
+    let transport_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 16);
+    let play_btn = gtk4::Button::new();
+    play_btn.add_css_class("openscreen-seg-btn");
+    play_btn.set_tooltip_text(Some(if fr {
+        "Lecture / Pause de l'aperçu (Espace)"
+    } else {
+        "Play / Pause clip preview (Space)"
+    }));
+    let play_inner = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    let play_icon_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+    play_icon_box.append(&lucide_image(
+        VectorIcon::Play,
+        14,
+        "#10b981",
+        "media-playback-start-symbolic",
+    ));
+    let play_lbl = gtk4::Label::new(Some(if fr { "Lire" } else { "Play" }));
+    play_inner.append(&play_icon_box);
+    play_inner.append(&play_lbl);
+    play_btn.set_child(Some(&play_inner));
+
+    let playhead_lbl = gtk4::Label::new(Some(&format!(
+        "{} / {}",
+        fmt_t(init_ts),
+        fmt_t(orig_dur)
+    )));
+    playhead_lbl.add_css_class("caption");
+    playhead_lbl.add_css_class("monospace");
+    playhead_lbl.set_hexpand(true);
+    playhead_lbl.set_xalign(0.0);
+
     let make_stat = |val: String, cap: &str| {
         let vb = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
         let v = gtk4::Label::new(Some(&val));
@@ -957,18 +1428,21 @@ pub fn build_edit_clip_dialog(
         fmt_t((te0 - ts0).max(0.0)),
         &catalog.t_or("editor.editClipDialog.duration", "Final duration"),
     );
-    stats_row.append(&orig_box);
-    stats_row.append(&range_box);
-    stats_row.append(&final_box);
-    root.append(&stats_row);
+    transport_row.append(&play_btn);
+    transport_row.append(&playhead_lbl);
+    transport_row.append(&orig_box);
+    transport_row.append(&range_box);
+    transport_row.append(&final_box);
+    root.append(&transport_row);
 
-    // Trim range visual bar
+    // Trim range visual bar with live playhead marker & interactive scrub
     let trim_bar = gtk4::DrawingArea::new();
     trim_bar.set_content_height(46);
     trim_bar.set_hexpand(true);
     {
         let ts_ref = Rc::clone(&trim_state);
         let dur_ref = Rc::clone(&orig_dur_state);
+        let ph_ref = Rc::clone(&clip_playhead);
         trim_bar.set_draw_func(move |_area, cr, w, h| {
             let wf = w as f64;
             let orig = dur_ref.get().max(0.1);
@@ -1005,9 +1479,247 @@ pub fn build_edit_clip_dialog(
             cr.move_to(x1 - 1.5, bar_y);
             cr.line_to(x1 - 1.5, bar_y + bar_h);
             let _ = cr.stroke();
+
+            // Live playhead indicator
+            let ph_x = (ph_ref.get() / orig).clamp(0.0, 1.0) * wf;
+            cr.set_source_rgb(0.98, 0.45, 0.22);
+            cr.set_line_width(2.0);
+            cr.move_to(ph_x, bar_y - 3.0);
+            cr.line_to(ph_x, bar_y + bar_h + 2.0);
+            let _ = cr.stroke();
         });
     }
     root.append(&trim_bar);
+
+    let set_play_visual = {
+        let icon_b = play_icon_box.clone();
+        let lbl_b = play_lbl.clone();
+        Rc::new(move |is_playing: bool| {
+            while let Some(ch) = icon_b.first_child() {
+                icon_b.remove(&ch);
+            }
+            if is_playing {
+                icon_b.append(&lucide_image(
+                    VectorIcon::Pause,
+                    14,
+                    "#10b981",
+                    "media-playback-pause-symbolic",
+                ));
+                lbl_b.set_text("Pause");
+            } else {
+                icon_b.append(&lucide_image(
+                    VectorIcon::Play,
+                    14,
+                    "#10b981",
+                    "media-playback-start-symbolic",
+                ));
+                lbl_b.set_text(if fr { "Lire" } else { "Play" });
+            }
+        })
+    };
+
+    let request_preview_frame = {
+        let vid_opt = video_worker.clone();
+        let pdoc_ref = Rc::clone(&preview_doc_cache);
+        let frame_rc = Rc::clone(&preview_frame_state);
+        let canvas = crop_canvas.clone();
+        let tb = trim_bar.clone();
+        let ph_l = playhead_lbl.clone();
+        let dur_ref = Rc::clone(&orig_dur_state);
+        Rc::new(move |sec: f64, scrubbing: bool| {
+            if let Some(ref vid) = vid_opt {
+                if let Some(ref pdoc) = *pdoc_ref.borrow() {
+                    vid.request_timeline_time(pdoc, sec, scrubbing);
+                    if let (Some(frame), _, _) = vid.latest_snapshot() {
+                        *frame_rc.borrow_mut() = Some(frame);
+                    }
+                    if scrubbing {
+                        let vid_later = Rc::clone(vid);
+                        let frame_later = Rc::clone(&frame_rc);
+                        let canvas_later = canvas.downgrade();
+                        gtk4::glib::timeout_add_local_once(Duration::from_millis(45), move || {
+                            if let (Some(frame), _, _) = vid_later.latest_snapshot() {
+                                *frame_later.borrow_mut() = Some(frame);
+                                if let Some(cv) = canvas_later.upgrade() {
+                                    cv.queue_draw();
+                                }
+                            }
+                        });
+                    }
+                }
+            }
+            ph_l.set_text(&format!("{} / {}", fmt_t(sec), fmt_t(dur_ref.get())));
+            canvas.queue_draw();
+            tb.queue_draw();
+        })
+    };
+
+    let stop_clip_playback = {
+        let playing_ref = Rc::clone(&clip_playing);
+        let aud_opt = audio_worker.clone();
+        let set_vis = Rc::clone(&set_play_visual);
+        Rc::new(move || {
+            if playing_ref.replace(false) {
+                if let Some(ref aud) = aud_opt {
+                    let (t, _) = aud.read_heard_state();
+                    aud.set_playing(false, t);
+                }
+                set_vis(false);
+            }
+        })
+    };
+
+    let toggle_clip_play: Rc<dyn Fn()> = {
+        let playing_ref = Rc::clone(&clip_playing);
+        let ph_ref = Rc::clone(&clip_playhead);
+        let ts_ref = Rc::clone(&trim_state);
+        let aud_opt = audio_worker.clone();
+        let doc_ref = Rc::clone(&doc);
+        let acid_ref = Rc::clone(&active_clip_id);
+        let set_vis = Rc::clone(&set_play_visual);
+        let req_frame = Rc::clone(&request_preview_frame);
+        let d_weak = dialog.downgrade();
+
+        Rc::new(move || {
+            let next = !playing_ref.get();
+            if !next {
+                playing_ref.set(false);
+                if let Some(ref aud) = aud_opt {
+                    let (t, _) = aud.read_heard_state();
+                    aud.set_playing(false, t);
+                }
+                set_vis(false);
+                return;
+            }
+
+            let (ts, te) = ts_ref.get();
+            let mut start_ph = ph_ref.get();
+            if start_ph < ts || start_ph >= te - 0.05 {
+                start_ph = ts;
+                ph_ref.set(start_ph);
+            }
+            playing_ref.set(true);
+            set_vis(true);
+            req_frame(start_ph, false);
+
+            if let Some(ref aud) = aud_opt {
+                let cid = acid_ref.borrow().clone();
+                let tl_t = doc_ref
+                    .borrow()
+                    .timeline
+                    .clips
+                    .iter()
+                    .find(|c| c.id == cid)
+                    .map(|c| {
+                        (c.timeline_start_sec + (start_ph - c.source_start_sec).max(0.0))
+                            .clamp(c.timeline_start_sec, c.timeline_end_sec)
+                    })
+                    .unwrap_or(0.0);
+                aud.set_playing(true, tl_t);
+            }
+
+            let play_t = Rc::clone(&playing_ref);
+            let ph_t = Rc::clone(&ph_ref);
+            let ts_t = Rc::clone(&ts_ref);
+            let aud_t = aud_opt.clone();
+            let vis_t = Rc::clone(&set_vis);
+            let req_t = Rc::clone(&req_frame);
+            let dw = d_weak.clone();
+            let last_tick = Rc::new(Cell::new(Instant::now()));
+
+            gtk4::glib::timeout_add_local(Duration::from_millis(33), move || {
+                if !play_t.get() || dw.upgrade().is_none() {
+                    return gtk4::glib::ControlFlow::Break;
+                }
+                let now = Instant::now();
+                let dt = now.duration_since(last_tick.replace(now)).as_secs_f64();
+                let (_, te_cur) = ts_t.get();
+                let next_ph = ph_t.get() + dt;
+                if next_ph >= te_cur {
+                    ph_t.set(te_cur);
+                    play_t.set(false);
+                    if let Some(ref aud) = aud_t {
+                        let (t, _) = aud.read_heard_state();
+                        aud.set_playing(false, t);
+                    }
+                    vis_t(false);
+                    req_t(te_cur, false);
+                    return gtk4::glib::ControlFlow::Break;
+                }
+                ph_t.set(next_ph);
+                req_t(next_ph, false);
+                gtk4::glib::ControlFlow::Continue
+            });
+        })
+    };
+
+    {
+        let toggle_cb = Rc::clone(&toggle_clip_play);
+        play_btn.connect_clicked(move |_| toggle_cb());
+    }
+
+    // Click on trim_bar scrubs preview playhead cleanly
+    {
+        let click = gtk4::GestureClick::new();
+        let dur_ref = Rc::clone(&orig_dur_state);
+        let ph_ref = Rc::clone(&clip_playhead);
+        let req_frame = Rc::clone(&request_preview_frame);
+        let stop_cb = Rc::clone(&stop_clip_playback);
+        let tb_c = trim_bar.clone();
+        click.connect_pressed(move |_, _, x, _| {
+            stop_cb();
+            let wf = tb_c.width().max(1) as f64;
+            let orig = dur_ref.get().max(0.1);
+            let sec = (x / wf).clamp(0.0, 1.0) * orig;
+            ph_ref.set(sec);
+            req_frame(sec, true);
+        });
+        trim_bar.add_controller(click);
+    }
+
+    // Cleanup playback & restore main document video worker when dialog closes
+    {
+        let stop_cb = Rc::clone(&stop_clip_playback);
+        let vid_opt = video_worker.clone();
+        let doc_ref = Rc::clone(&doc);
+        dialog.connect_closed(move |_| {
+            stop_cb();
+            if let Some(ref vid) = vid_opt {
+                vid.sync_document(&doc_ref.borrow(), 0.0);
+            }
+        });
+    }
+
+    // Escape closes dialog; Space toggles Play/Pause when not typing in an Entry/SpinButton
+    {
+        let d_weak = dialog.downgrade();
+        let toggle_cb = Rc::clone(&toggle_clip_play);
+        let key_ctrl = gtk4::EventControllerKey::new();
+        key_ctrl.connect_key_pressed(move |ctrl, keyval, _, _| {
+            if keyval == gdk::Key::Escape {
+                if let Some(d) = d_weak.upgrade() {
+                    d.close();
+                }
+                return gtk4::glib::Propagation::Stop;
+            }
+            if keyval == gdk::Key::space {
+                let typing = ctrl
+                    .widget()
+                    .and_then(|w| w.root())
+                    .and_then(|r| r.downcast::<gtk4::Window>().ok())
+                    .and_then(|win| gtk4::prelude::GtkWindowExt::focus(&win))
+                    .is_some_and(|f| {
+                        f.is::<gtk4::Text>() || f.is::<gtk4::Entry>() || f.is::<gtk4::SpinButton>()
+                    });
+                if !typing {
+                    toggle_cb();
+                    return gtk4::glib::Propagation::Stop;
+                }
+            }
+            gtk4::glib::Propagation::Proceed
+        });
+        root.add_controller(key_ctrl);
+    }
 
     // Trim In / Out numeric controls
     let trim_ctrl_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
@@ -1047,6 +1759,8 @@ pub fn build_edit_clip_dialog(
         let end_sp = trim_end_spin.clone();
         let sync_ref = Rc::clone(&syncing);
         let upd = Rc::clone(&update_trim_ui);
+        let ph_ref = Rc::clone(&clip_playhead);
+        let req_frame = Rc::clone(&request_preview_frame);
         trim_start_spin.connect_value_changed(move |sp| {
             if sync_ref.get() {
                 return;
@@ -1059,6 +1773,8 @@ pub fn build_edit_clip_dialog(
                 end_sp.set_value(s + 0.1);
                 sync_ref.set(prev);
             }
+            ph_ref.set(s);
+            req_frame(s, true);
             upd();
         });
     }
@@ -1068,18 +1784,22 @@ pub fn build_edit_clip_dialog(
         let dur_ref = Rc::clone(&orig_dur_state);
         let sync_ref = Rc::clone(&syncing);
         let upd = Rc::clone(&update_trim_ui);
+        let ph_ref = Rc::clone(&clip_playhead);
+        let req_frame = Rc::clone(&request_preview_frame);
         trim_end_spin.connect_value_changed(move |sp| {
             if sync_ref.get() {
                 return;
             }
             let (s, _) = ts_ref.get();
             let e = sp.value().clamp(s + 0.1, dur_ref.get().max(0.2));
-            ts_ref.set((s.min(e - 0.1).max(0.0), e));
+            ts_ref.set((s.clamp(0.0, (e - 0.1).max(0.0)), e));
             if start_sp.value() > e - 0.1 {
                 let prev = sync_ref.replace(true);
                 start_sp.set_value((e - 0.1).max(0.0));
                 sync_ref.set(prev);
             }
+            ph_ref.set(e);
+            req_frame(e, true);
             upd();
         });
     }
@@ -1388,6 +2108,10 @@ pub fn build_edit_clip_dialog(
         let sync_ref = Rc::clone(&syncing);
         let show = Rc::clone(&show_crop);
         let upd_trim = Rc::clone(&update_trim_ui);
+        let pdoc_ref = Rc::clone(&preview_doc_cache);
+        let ph_ref = Rc::clone(&clip_playhead);
+        let stop_cb = Rc::clone(&stop_clip_playback);
+        let req_frame = Rc::clone(&request_preview_frame);
         let s_lbl_ref = s_lbl.clone();
         let rot0_r = rot0.clone();
         let rot180_r = rot180.clone();
@@ -1397,12 +2121,15 @@ pub fn build_edit_clip_dialog(
             if !b.is_active() {
                 return;
             }
+            stop_cb();
             *acid.borrow_mut() = cid.clone();
             let (lbl, odur, cs, ce, crop, is_turn, dims) = read_clip_meta(&doc_ref.borrow(), &cid);
+            *pdoc_ref.borrow_mut() = build_single_clip_preview_doc(&doc_ref.borrow(), &cid, odur);
             s_lbl_ref.set_text(&lbl);
             ds_ref.set(dims);
             dur_ref.set(odur);
             ts_ref.set((cs, ce));
+            ph_ref.set(cs);
             turned_ref.set(is_turn);
             let prev = sync_ref.replace(true);
             rot0_r.set_active(!is_turn);
@@ -1414,6 +2141,7 @@ pub fn build_edit_clip_dialog(
             sync_ref.set(prev);
             show(crop);
             upd_trim();
+            req_frame(cs, false);
         });
     }
 
@@ -1442,6 +2170,8 @@ pub fn build_edit_clip_dialog(
         let lr_ref = Rc::clone(&locked_ratio);
         let show = Rc::clone(&show_crop);
         let upd_trim = Rc::clone(&update_trim_ui);
+        let ph_ref = Rc::clone(&clip_playhead);
+        let req_frame = Rc::clone(&request_preview_frame);
         let start_sp = trim_start_spin.clone();
         let end_sp = trim_end_spin.clone();
         let first_ratio_btn = ratio_buttons.first().map(|(_, b)| b.clone());
@@ -1450,6 +2180,7 @@ pub fn build_edit_clip_dialog(
             turned_ref.set(false);
             lr_ref.set(None);
             ts_ref.set((0.0, odur));
+            ph_ref.set(0.0);
             let prev = sync_ref.replace(true);
             rot0.set_active(true);
             if let Some(fb) = &first_ratio_btn {
@@ -1460,6 +2191,7 @@ pub fn build_edit_clip_dialog(
             sync_ref.set(prev);
             show(FULL_FRAME);
             upd_trim();
+            req_frame(0.0, false);
         });
     }
     {
@@ -1502,26 +2234,40 @@ pub fn build_edit_clip_dialog(
     dialog
 }
 
-/// V3 4-Tab AI Settings Dialog (`MCP` | `Chat AI` | `Transcription` | `Voice & Lip-Sync`):
-/// - Fixed non-scrolling header with `×` close button + Escape handler
-/// - Clean `fal.ai` Voice & Lip-Sync tab (masked vault key, Voice model, Lip-Sync video model,
-///   Resolution `480p`/`720p`/`1080p`, Sync Mode `Bounce`/`Loop`/`Cut off`, Video reference setup)
-/// - Legacy removed providers (`Gemini TTS`, `ElevenLabs`, `Kokoro`, `Piper`, `HeyGen`,
-///   `Electron safeStorage Migration`) completely removed from UI.
-pub fn build_ai_settings_dialog(
-    vault: Rc<LinuxSecretServiceStore>,
-    settings: Rc<RefCell<PersistedNativeSettings>>,
-    _legacy_bundle: Rc<RefCell<LinuxPreferencesBundle>>,
-    mcp_runtime: Rc<RefCell<McpRuntimeController>>,
-    config_dir: PathBuf,
-    catalog: &LocaleCatalog,
-) -> adw::Dialog {
+// =============================================================================
+// V3 4-Tab AI Settings Dialog (`dlg.settings.mcp`, `dlg.settings.chat_ai`,
+// `dlg.settings.stt`, `dlg.settings.voice`, + Avatar Studio hook)
+// =============================================================================
+
+/// Dependencies for the 4-Tab AI Settings dialog.
+pub struct AiSettingsDialogDeps {
+    pub vault: Rc<LinuxSecretServiceStore>,
+    pub settings: Rc<RefCell<PersistedNativeSettings>>,
+    pub legacy_bundle: Rc<RefCell<LinuxPreferencesBundle>>,
+    pub mcp_runtime: Rc<RefCell<McpRuntimeController>>,
+    pub doc: Rc<RefCell<AxcutDocument>>,
+    pub config_dir: PathBuf,
+    pub on_doc_changed: Rc<dyn Fn()>,
+    pub on_open_avatar_studio: Rc<dyn Fn()>,
+}
+
+/// V3 4-Tab AI Settings Dialog (`MCP` | `Chat AI` | `Transcription` | `Voice & Lip-Sync`).
+pub fn build_ai_settings_dialog(deps: AiSettingsDialogDeps, catalog: &LocaleCatalog) -> adw::Dialog {
+    let vault = deps.vault;
+    let settings = deps.settings;
+    let _legacy_bundle = deps.legacy_bundle;
+    let mcp_runtime = deps.mcp_runtime;
+    let doc = deps.doc;
+    let config_dir = deps.config_dir;
+    let on_doc_changed = deps.on_doc_changed;
+    let on_open_avatar_studio = deps.on_open_avatar_studio;
+
     let fr = catalog.locale.starts_with("fr");
     let dialog = adw::Dialog::new();
     let dlg_title = catalog.t_or("editor.providerSettings.title", "AI settings");
     dialog.set_title(&dlg_title);
-    dialog.set_content_width(740);
-    dialog.set_content_height(680);
+    dialog.set_content_width(760);
+    dialog.set_content_height(720);
 
     let outer = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
     outer.add_css_class("openscreen-modal-card");
@@ -1609,7 +2355,7 @@ pub fn build_ai_settings_dialog(
     };
 
     // =========================================================================
-    // TAB 1: MCP Server
+    // TAB 1: MCP Server (`dlg.settings.mcp`)
     // =========================================================================
     let mcp_box = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
     let mcp_hdr_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
@@ -1668,22 +2414,87 @@ pub fn build_ai_settings_dialog(
     mcp_edits_row.append(&mcp_edits_lbl);
     mcp_edits_row.append(&mcp_edits_sw);
 
-    let mcp_card = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+    // Port input + Apply button
+    let mcp_port_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let mcp_port_lbl = gtk4::Label::new(Some(if fr { "Port local" } else { "Local port" }));
+    mcp_port_lbl.set_hexpand(true);
+    mcp_port_lbl.set_xalign(0.0);
+    let mcp_port_spin = gtk4::SpinButton::with_range(1024.0, 65535.0, 1.0);
+    mcp_port_spin.set_digits(0);
+    mcp_port_spin.set_numeric(true);
+    mcp_port_spin.set_value(f64::from(settings.borrow().mcp_settings.port));
+    let mcp_port_apply_btn = gtk4::Button::with_label(if fr { "Appliquer" } else { "Apply" });
+    mcp_port_apply_btn.add_css_class("openscreen-seg-btn");
+    mcp_port_row.append(&mcp_port_lbl);
+    mcp_port_row.append(&mcp_port_spin);
+    mcp_port_row.append(&mcp_port_apply_btn);
+
+    let mcp_card = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
     mcp_card.add_css_class("openscreen-card");
+
+    let token_revealed = Rc::new(Cell::new(false));
+    let resolve_active_mcp_token = {
+        let rt_ref = Rc::clone(&mcp_runtime);
+        let v_ref = Rc::clone(&vault);
+        let dir_ref = config_dir.clone();
+        Rc::new(move || {
+            let st_tok = rt_ref.borrow().status().token.clone();
+            if st_tok.is_empty() {
+                load_or_create_mcp_token(v_ref.as_ref(), &dir_ref)
+            } else {
+                st_tok
+            }
+        })
+    };
+    let resolve_active_mcp_url = {
+        let rt_ref = Rc::clone(&mcp_runtime);
+        let s_ref = Rc::clone(&settings);
+        Rc::new(move || {
+            let st = rt_ref.borrow().status().clone();
+            if st.running {
+                st.url
+            } else {
+                format!("http://127.0.0.1:{}/mcp", s_ref.borrow().mcp_settings.port)
+            }
+        })
+    };
+
+    let init_tok = resolve_active_mcp_token();
+    let init_url = resolve_active_mcp_url();
+
     let mcp_info_lbl = gtk4::Label::new(Some(&format!(
-        "Endpoint: {} · Token: {}",
-        cur_mcp.url,
-        mask_token(&cur_mcp.token)
+        "Endpoint: {init_url} · Token: {}",
+        mask_token(&init_tok)
     )));
     mcp_info_lbl.add_css_class("caption");
     mcp_info_lbl.add_css_class("monospace");
     mcp_info_lbl.set_xalign(0.0);
+    mcp_info_lbl.set_wrap(true);
     mcp_info_lbl.set_selectable(true);
+
+    // Bearer token action buttons: [Reveal / Hide] [Copy token] [Regenerate token]
+    let tok_actions = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let reveal_tok_btn = gtk4::ToggleButton::with_label(if fr { "Afficher" } else { "Reveal" });
+    reveal_tok_btn.add_css_class("openscreen-seg-btn");
+    let copy_tok_btn = gtk4::Button::with_label(if fr {
+        "Copier le jeton"
+    } else {
+        "Copy token"
+    });
+    copy_tok_btn.add_css_class("openscreen-seg-btn");
+    let regen_tok_btn = gtk4::Button::with_label(&catalog.t_or(
+        "editor.mcpServer.regenerate",
+        "Regenerate token",
+    ));
+    regen_tok_btn.add_css_class("openscreen-seg-btn");
+    tok_actions.append(&reveal_tok_btn);
+    tok_actions.append(&copy_tok_btn);
+    tok_actions.append(&regen_tok_btn);
 
     let mcp_cmds_lbl = gtk4::Label::new(Some(&format!(
         "{}\n{}",
-        claude_code_command(&cur_mcp.url, &cur_mcp.token),
-        codex_command(&cur_mcp.url)
+        claude_code_command(&init_url, mask_token(&init_tok)),
+        codex_command(&init_url)
     )));
     mcp_cmds_lbl.add_css_class("caption");
     mcp_cmds_lbl.add_css_class("monospace");
@@ -1692,28 +2503,47 @@ pub fn build_ai_settings_dialog(
     mcp_cmds_lbl.set_selectable(true);
     mcp_cmds_lbl.set_xalign(0.0);
 
-    let regen_tok_btn = gtk4::Button::with_label(&catalog.t_or(
-        "editor.mcpServer.regenerate",
-        "Regenerate token",
-    ));
-    regen_tok_btn.add_css_class("openscreen-seg-btn");
-    regen_tok_btn.set_halign(gtk4::Align::Start);
+    // Copy Claude / Copy Codex config snippet buttons
+    let snippet_actions = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let copy_claude_btn = gtk4::Button::with_label(if fr {
+        "Copier config Claude"
+    } else {
+        "Copy Claude config"
+    });
+    copy_claude_btn.add_css_class("openscreen-seg-btn");
+    let copy_codex_btn = gtk4::Button::with_label(if fr {
+        "Copier config Codex"
+    } else {
+        "Copy Codex config"
+    });
+    copy_codex_btn.add_css_class("openscreen-seg-btn");
+    snippet_actions.append(&copy_claude_btn);
+    snippet_actions.append(&copy_codex_btn);
 
-    let apply_mcp = {
+    let mcp_feedback_lbl = gtk4::Label::new(None);
+    mcp_feedback_lbl.add_css_class("caption");
+    mcp_feedback_lbl.add_css_class("openscreen-muted");
+    mcp_feedback_lbl.set_xalign(0.0);
+
+    let refresh_mcp_labels = {
         let rt_ref = Rc::clone(&mcp_runtime);
-        let s_ref = Rc::clone(&settings);
-        let v_ref = Rc::clone(&vault);
-        let dir_ref = config_dir.clone();
+        let tok_fn = Rc::clone(&resolve_active_mcp_token);
+        let url_fn = Rc::clone(&resolve_active_mcp_url);
+        let rev_ref = Rc::clone(&token_revealed);
         let badge_ref = mcp_badge.clone();
         let info_ref = mcp_info_lbl.clone();
         let cmds_ref = mcp_cmds_lbl.clone();
         let st_run = status_running.clone();
         let st_off = status_off.clone();
         Rc::new(move || {
-            let mcp_cfg = s_ref.borrow().mcp_settings.clone();
-            let _ = save_persisted_settings(&dir_ref, &s_ref.borrow());
-            let token = load_or_create_mcp_token(v_ref.as_ref(), &dir_ref);
-            let st = rt_ref.borrow_mut().apply_settings(&mcp_cfg, &token);
+            let st = rt_ref.borrow().status().clone();
+            let tok = tok_fn();
+            let url = url_fn();
+            let shown_tok: &str = if rev_ref.get() {
+                &tok
+            } else {
+                mask_token(&tok)
+            };
             badge_ref.set_text(if st.running { &st_run } else { &st_off });
             badge_ref.remove_css_class("openscreen-badge-accent");
             badge_ref.remove_css_class("openscreen-badge-muted");
@@ -1727,17 +2557,27 @@ pub fn build_ai_settings_dialog(
                 .as_deref()
                 .map(|e| format!(" ({e})"))
                 .unwrap_or_default();
-            info_ref.set_text(&format!(
-                "Endpoint: {} · Token: {}{}",
-                st.url,
-                mask_token(&st.token),
-                err_suffix
-            ));
+            info_ref.set_text(&format!("Endpoint: {url} · Token: {shown_tok}{err_suffix}"));
             cmds_ref.set_text(&format!(
                 "{}\n{}",
-                claude_code_command(&st.url, &st.token),
-                codex_command(&st.url)
+                claude_code_command(&url, shown_tok),
+                codex_command(&url)
             ));
+        })
+    };
+
+    let apply_mcp = {
+        let rt_ref = Rc::clone(&mcp_runtime);
+        let s_ref = Rc::clone(&settings);
+        let v_ref = Rc::clone(&vault);
+        let dir_ref = config_dir.clone();
+        let refresh_l = Rc::clone(&refresh_mcp_labels);
+        Rc::new(move || {
+            let mcp_cfg = s_ref.borrow().mcp_settings.clone();
+            let _ = save_persisted_settings(&dir_ref, &s_ref.borrow());
+            let token = load_or_create_mcp_token(v_ref.as_ref(), &dir_ref);
+            let _ = rt_ref.borrow_mut().apply_settings(&mcp_cfg, &token);
+            refresh_l();
         })
     };
     {
@@ -1757,25 +2597,108 @@ pub fn build_ai_settings_dialog(
         });
     }
     {
+        let s_ref = Rc::clone(&settings);
+        let spin_ref = mcp_port_spin.clone();
+        let fb_ref = mcp_feedback_lbl.clone();
+        let ap = Rc::clone(&apply_mcp);
+        mcp_port_apply_btn.connect_clicked(move |_| {
+            let port = spin_ref.value().round().clamp(1024.0, 65535.0) as u16;
+            s_ref.borrow_mut().mcp_settings.port = port;
+            ap();
+            fb_ref.set_text(&if fr {
+                format!("Port MCP mis à jour : {port}.")
+            } else {
+                format!("Applied MCP port {port}.")
+            });
+        });
+    }
+    {
+        let rev_ref = Rc::clone(&token_revealed);
+        let refresh_l = Rc::clone(&refresh_mcp_labels);
+        reveal_tok_btn.connect_toggled(move |btn| {
+            let shown = btn.is_active();
+            rev_ref.set(shown);
+            btn.set_label(match (shown, fr) {
+                (true, true) => "Masquer",
+                (false, true) => "Afficher",
+                (true, false) => "Hide",
+                (false, false) => "Reveal",
+            });
+            refresh_l();
+        });
+    }
+    {
+        let tok_fn = Rc::clone(&resolve_active_mcp_token);
+        let fb_ref = mcp_feedback_lbl.clone();
+        copy_tok_btn.connect_clicked(move |_| {
+            let tok = tok_fn();
+            if copy_to_clipboard(&tok) {
+                fb_ref.set_text(if fr {
+                    "Jeton Bearer copié dans le presse-papiers."
+                } else {
+                    "Copied bearer token to clipboard."
+                });
+            }
+        });
+    }
+    {
         let v_ref = Rc::clone(&vault);
         let dir_ref = config_dir.clone();
+        let fb_ref = mcp_feedback_lbl.clone();
         let ap = Rc::clone(&apply_mcp);
         regen_tok_btn.connect_clicked(move |_| {
             let _ = regenerate_mcp_token(v_ref.as_ref(), &dir_ref);
             ap();
+            fb_ref.set_text(if fr {
+                "Nouveau jeton Bearer généré."
+            } else {
+                "Regenerated MCP bearer token."
+            });
+        });
+    }
+    {
+        let tok_fn = Rc::clone(&resolve_active_mcp_token);
+        let url_fn = Rc::clone(&resolve_active_mcp_url);
+        let fb_ref = mcp_feedback_lbl.clone();
+        copy_claude_btn.connect_clicked(move |_| {
+            let cmd = claude_code_command(&url_fn(), &tok_fn());
+            if copy_to_clipboard(&cmd) {
+                fb_ref.set_text(if fr {
+                    "Commande Claude Code copiée."
+                } else {
+                    "Copied Claude Code MCP command to clipboard."
+                });
+            }
+        });
+    }
+    {
+        let url_fn = Rc::clone(&resolve_active_mcp_url);
+        let fb_ref = mcp_feedback_lbl.clone();
+        copy_codex_btn.connect_clicked(move |_| {
+            let cmd = codex_command(&url_fn());
+            if copy_to_clipboard(&cmd) {
+                fb_ref.set_text(if fr {
+                    "Commande Codex copiée."
+                } else {
+                    "Copied Codex MCP command to clipboard."
+                });
+            }
         });
     }
 
     mcp_card.append(&mcp_info_lbl);
+    mcp_card.append(&tok_actions);
     mcp_card.append(&mcp_cmds_lbl);
-    mcp_card.append(&regen_tok_btn);
+    mcp_card.append(&snippet_actions);
+    mcp_card.append(&mcp_feedback_lbl);
     mcp_box.append(&mcp_en_row);
     mcp_box.append(&mcp_edits_row);
+    mcp_box.append(&mcp_port_row);
     mcp_box.append(&mcp_card);
     tab_stack.add_named(&wrap_tab(&mcp_box), Some("mcp"));
 
     // =========================================================================
-    // TAB 2: Chat AI (fal.ai All-in-One + 8 BYOK LLM providers)
+    // TAB 2: Chat AI (`dlg.settings.chat_ai`: curated models + Refresh + Test + Clear + Reasoning)
     // =========================================================================
     let chat_box = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
     let display_order = [
@@ -1795,6 +2718,9 @@ pub fn build_ai_settings_dialog(
     grid.set_column_homogeneous(true);
 
     let selected_pid = Rc::new(RefCell::new(settings.borrow().llm_config.provider.clone()));
+    let chat_syncing = Rc::new(Cell::new(false));
+    let available_models: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+    let testing_llm = Rc::new(Cell::new(false));
 
     let editor_card = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
     editor_card.add_css_class("openscreen-card");
@@ -1820,12 +2746,35 @@ pub fn build_ai_settings_dialog(
         "Paste API key…"
     }));
 
+    // Curated Model picker + Refresh models button + custom Model ID input
     let mod_lbl = gtk4::Label::new(Some(&catalog.t_or(
         "editor.providerSettings.modelLabel",
         "Model",
     )));
     mod_lbl.add_css_class("caption");
     mod_lbl.set_xalign(0.0);
+
+    let model_picker_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let model_dropdown = gtk4::DropDown::from_strings(&[]);
+    model_dropdown.set_hexpand(true);
+    let refresh_models_btn = gtk4::Button::new();
+    refresh_models_btn.add_css_class("openscreen-seg-btn");
+    let ref_mod_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    ref_mod_box.append(&lucide_image(
+        VectorIcon::RefreshCw,
+        14,
+        "#10b981",
+        "view-refresh-symbolic",
+    ));
+    ref_mod_box.append(&gtk4::Label::new(Some(if fr {
+        "Actualiser"
+    } else {
+        "Refresh"
+    })));
+    refresh_models_btn.set_child(Some(&ref_mod_box));
+    model_picker_row.append(&model_dropdown);
+    model_picker_row.append(&refresh_models_btn);
+
     let model_entry = gtk4::Entry::new();
     model_entry.set_placeholder_text(Some("Model ID"));
 
@@ -1841,6 +2790,28 @@ pub fn build_ai_settings_dialog(
         "Leave empty to use the provider default.",
     )));
 
+    // Reasoning Effort dropdown (`Default (Auto)` | `Low` | `Medium` | `High`)
+    let reasoning_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let reasoning_lbl = gtk4::Label::new(Some(if fr {
+        "Effort de raisonnement"
+    } else {
+        "Reasoning effort"
+    }));
+    reasoning_lbl.set_hexpand(true);
+    reasoning_lbl.set_xalign(0.0);
+    let mut reasoning_labels: Vec<&str> = vec![if fr { "Par défaut" } else { "Default" }];
+    reasoning_labels.extend(REASONING_EFFORTS.iter().map(|&(_, lbl)| lbl));
+    let reasoning_dd = gtk4::DropDown::from_strings(&reasoning_labels);
+    let cur_effort = settings.borrow().llm_config.reasoning_effort.clone();
+    let effort_idx = cur_effort
+        .as_deref()
+        .and_then(|eff| REASONING_EFFORTS.iter().position(|&(id, _)| id == eff))
+        .map(|i| (i + 1) as u32)
+        .unwrap_or(0);
+    reasoning_dd.set_selected(effort_idx);
+    reasoning_row.append(&reasoning_lbl);
+    reasoning_row.append(&reasoning_dd);
+
     let allow_edits_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     let allow_edits_lbl = gtk4::Label::new(Some(&catalog.t_or(
         "editor.providerSettings.allowAgentEdits",
@@ -1853,27 +2824,50 @@ pub fn build_ai_settings_dialog(
     allow_edits_row.append(&allow_edits_lbl);
     allow_edits_row.append(&allow_edits_sw);
 
+    // Action row: [Save & use] [Test Connection] [Clear Key]
     let save_key_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     let save_key_btn = gtk4::Button::with_label(&catalog.t_or(
         "editor.providerSettings.saveAndUse",
         "Save & use",
     ));
     save_key_btn.add_css_class("openscreen-export-btn");
+
+    let test_conn_btn = gtk4::Button::with_label(if fr {
+        "Tester la connexion"
+    } else {
+        "Test Connection"
+    });
+    test_conn_btn.add_css_class("openscreen-seg-btn");
+
+    let clear_key_btn = gtk4::Button::with_label(if fr {
+        "Effacer la clé"
+    } else {
+        "Clear Key"
+    });
+    clear_key_btn.add_css_class("openscreen-danger-btn");
+
+    save_key_row.append(&save_key_btn);
+    save_key_row.append(&test_conn_btn);
+    save_key_row.append(&clear_key_btn);
+
     let key_status = gtk4::Label::new(None);
     key_status.add_css_class("caption");
     key_status.add_css_class("openscreen-muted");
-    save_key_row.append(&save_key_btn);
-    save_key_row.append(&key_status);
+    key_status.set_wrap(true);
+    key_status.set_xalign(0.0);
 
     editor_card.append(&ed_title);
     editor_card.append(&key_lbl);
     editor_card.append(&key_entry);
     editor_card.append(&mod_lbl);
+    editor_card.append(&model_picker_row);
     editor_card.append(&model_entry);
     editor_card.append(&url_lbl);
     editor_card.append(&base_url_entry);
+    editor_card.append(&reasoning_row);
     editor_card.append(&allow_edits_row);
     editor_card.append(&save_key_row);
+    editor_card.append(&key_status);
 
     type ProviderCardRow = (&'static str, gtk4::Button, gtk4::Label);
     let provider_cards: Rc<RefCell<Vec<ProviderCardRow>>> = Rc::new(RefCell::new(Vec::new()));
@@ -1886,14 +2880,43 @@ pub fn build_ai_settings_dialog(
         catalog.t_or("editor.providerSettings.pillApiKey", "API key")
     );
 
+    let populate_model_dropdown = {
+        let avail_ref = Rc::clone(&available_models);
+        let sync_ref = Rc::clone(&chat_syncing);
+        let dd_ref = model_dropdown.clone();
+        Rc::new(move |mut list: Vec<String>, selected_model: &str| {
+            let trimmed = selected_model.trim();
+            if !trimmed.is_empty() && !list.iter().any(|m| m == trimmed) {
+                list.insert(0, trimmed.to_string());
+            }
+            if list.is_empty() {
+                list.push("default-model".to_string());
+            }
+            let refs: Vec<&str> = list.iter().map(String::as_str).collect();
+            let pos = list
+                .iter()
+                .position(|m| m == trimmed)
+                .unwrap_or(0) as u32;
+            let prev = sync_ref.replace(true);
+            dd_ref.set_model(Some(&gtk4::StringList::new(&refs)));
+            dd_ref.set_selected(pos);
+            sync_ref.set(prev);
+            *avail_ref.borrow_mut() = list;
+        })
+    };
+
     let load_provider_editor = {
         let vault_ref = Rc::clone(&vault);
         let settings_ref = Rc::clone(&settings);
         let cards_ref = Rc::clone(&provider_cards);
+        let pop_models = Rc::clone(&populate_model_dropdown);
         let title_ref = ed_title.clone();
         let k_ref = key_entry.clone();
         let m_ref = model_entry.clone();
         let u_ref = base_url_entry.clone();
+        let r_row = reasoning_row.clone();
+        let r_dd = reasoning_dd.clone();
+        let sync_ref = Rc::clone(&chat_syncing);
         Rc::new(move |pid: &str| {
             let label = LLM_PROVIDER_SPECS
                 .iter()
@@ -1916,19 +2939,37 @@ pub fn build_ai_settings_dialog(
                 .flatten()
                 .map(|s| s.expose().to_string())
                 .unwrap_or_default();
-            k_ref.set_text(&existing);
+            let curated = curated_models_for_provider(pid);
             let s = settings_ref.borrow();
-            if s.llm_config.provider == pid {
-                m_ref.set_text(&s.llm_config.model);
-                u_ref.set_text(s.llm_config.base_url.as_deref().unwrap_or(""));
+            let (chosen_model, chosen_url, chosen_effort) = if s.llm_config.provider == pid {
+                (
+                    s.llm_config.model.clone(),
+                    s.llm_config.base_url.as_deref().unwrap_or("").to_string(),
+                    s.llm_config.reasoning_effort.clone(),
+                )
             } else {
-                let def_model = curated_models_for_provider(pid)
-                    .into_iter()
-                    .next()
-                    .unwrap_or_default();
-                m_ref.set_text(&def_model);
-                u_ref.set_text("");
-            }
+                (
+                    curated.first().cloned().unwrap_or_default(),
+                    String::new(),
+                    None,
+                )
+            };
+            drop(s);
+
+            let prev = sync_ref.replace(true);
+            k_ref.set_text(&existing);
+            m_ref.set_text(&chosen_model);
+            u_ref.set_text(&chosen_url);
+            r_row.set_visible(provider_supports_reasoning(pid));
+            let eff_pos = chosen_effort
+                .as_deref()
+                .and_then(|e| REASONING_EFFORTS.iter().position(|&(id, _)| id == e))
+                .map(|i| (i + 1) as u32)
+                .unwrap_or(0);
+            r_dd.set_selected(eff_pos);
+            sync_ref.set(prev);
+
+            pop_models(curated, &chosen_model);
         })
     };
 
@@ -1997,6 +3038,120 @@ pub fn build_ai_settings_dialog(
     }
 
     load_provider_editor(&selected_pid.borrow());
+
+    // Selecting from curated Model dropdown syncs to `model_entry`
+    {
+        let avail_ref = Rc::clone(&available_models);
+        let sync_ref = Rc::clone(&chat_syncing);
+        let m_ref = model_entry.clone();
+        model_dropdown.connect_selected_notify(move |dd| {
+            if sync_ref.get() {
+                return;
+            }
+            if let Some(model_id) = avail_ref.borrow().get(dd.selected() as usize) {
+                m_ref.set_text(model_id);
+            }
+        });
+    }
+
+    // Reasoning effort change persists immediately when editing the active provider
+    {
+        let sel_ref = Rc::clone(&selected_pid);
+        let s_ref = Rc::clone(&settings);
+        let dir_ref = config_dir.clone();
+        let sync_ref = Rc::clone(&chat_syncing);
+        reasoning_dd.connect_selected_notify(move |dd| {
+            if sync_ref.get() {
+                return;
+            }
+            let pid = sel_ref.borrow().clone();
+            let chosen = dd
+                .selected()
+                .checked_sub(1)
+                .and_then(|i| REASONING_EFFORTS.get(i as usize))
+                .map(|&(id, _)| id.to_string());
+            let mut s = s_ref.borrow_mut();
+            if s.llm_config.provider == pid {
+                s.llm_config.reasoning_effort = chosen;
+                let _ = save_persisted_settings(&dir_ref, &s);
+            }
+        });
+    }
+
+    // Refresh models button (async background query via `list_provider_models`)
+    {
+        let sel_ref = Rc::clone(&selected_pid);
+        let vault_ref = Rc::clone(&vault);
+        let k_ref = key_entry.clone();
+        let u_ref = base_url_entry.clone();
+        let m_ref = model_entry.clone();
+        let st_ref = key_status.clone();
+        let pop_models = Rc::clone(&populate_model_dropdown);
+        let btn_ref = refresh_models_btn.clone();
+        let d_weak = dialog.downgrade();
+        refresh_models_btn.connect_clicked(move |_| {
+            let pid = sel_ref.borrow().clone();
+            let env_keys = get_provider_definition(&pid)
+                .map(|d| d.env_keys)
+                .unwrap_or(&[]);
+            let draft_key = k_ref.text().trim().to_string();
+            let api_key = if !draft_key.is_empty() {
+                Some(draft_key)
+            } else {
+                resolve_provider_api_key(vault_ref.as_ref(), &pid, env_keys)
+                    .ok()
+                    .and_then(|(s, _)| s)
+                    .map(|s| s.expose().to_string())
+            };
+            let base_override = {
+                let u = u_ref.text().trim().to_string();
+                (!u.is_empty()).then_some(u)
+            };
+            btn_ref.set_sensitive(false);
+            st_ref.set_text(&if fr {
+                format!("Actualisation des modèles pour {pid}…")
+            } else {
+                format!("Refreshing models for {pid}…")
+            });
+
+            let (tx, rx) = mpsc::channel::<Vec<String>>();
+            let pid_w = pid.clone();
+            std::thread::spawn(move || {
+                let models = list_provider_models(
+                    &pid_w,
+                    base_override.as_deref(),
+                    api_key.as_deref(),
+                );
+                let _ = tx.send(models);
+            });
+
+            let pop_p = Rc::clone(&pop_models);
+            let m_p = m_ref.clone();
+            let st_p = st_ref.clone();
+            let btn_p = btn_ref.clone();
+            let dw = d_weak.clone();
+            gtk4::glib::timeout_add_local(Duration::from_millis(60), move || {
+                if dw.upgrade().is_none() {
+                    return gtk4::glib::ControlFlow::Break;
+                }
+                if let Ok(models) = rx.try_recv() {
+                    let count = models.len();
+                    let cur_m = m_p.text().to_string();
+                    pop_p(models, &cur_m);
+                    btn_p.set_sensitive(true);
+                    st_p.set_text(&if fr {
+                        format!("{count} modèles chargés pour {pid}.")
+                    } else {
+                        format!("Loaded {count} models for {pid}.")
+                    });
+                    return gtk4::glib::ControlFlow::Break;
+                }
+                gtk4::glib::ControlFlow::Continue
+            });
+        });
+    }
+
+    // Save & use button
     {
         let sel_ref = Rc::clone(&selected_pid);
         let vault_ref = Rc::clone(&vault);
@@ -2005,6 +3160,7 @@ pub fn build_ai_settings_dialog(
         let k_ref = key_entry.clone();
         let m_ref = model_entry.clone();
         let u_ref = base_url_entry.clone();
+        let r_dd = reasoning_dd.clone();
         let edits_sw = allow_edits_sw.clone();
         let st_ref = key_status.clone();
         let dir_ref = config_dir.clone();
@@ -2015,6 +3171,14 @@ pub fn build_ai_settings_dialog(
             let key_val = k_ref.text().trim().to_string();
             let has_key = !key_val.is_empty();
             let _ = vault_ref.set_secret(&llm_secret_account(&pid), &SecretString::new(key_val));
+            let chosen_effort = if provider_supports_reasoning(&pid) {
+                r_dd.selected()
+                    .checked_sub(1)
+                    .and_then(|i| REASONING_EFFORTS.get(i as usize))
+                    .map(|&(id, _)| id.to_string())
+            } else {
+                None
+            };
             {
                 let mut s = settings_ref.borrow_mut();
                 s.llm_config.provider = pid.clone();
@@ -2024,6 +3188,7 @@ pub fn build_ai_settings_dialog(
                 }
                 let u = u_ref.text().to_string();
                 s.llm_config.base_url = (!u.trim().is_empty()).then(|| u.trim().to_string());
+                s.llm_config.reasoning_effort = chosen_effort;
                 s.llm_config.allow_agent_edits = Some(edits_sw.is_active());
                 let _ = save_persisted_settings(&dir_ref, &s);
             }
@@ -2047,12 +3212,161 @@ pub fn build_ai_settings_dialog(
         });
     }
 
+    // Test Connection button (async probe via `HttpsSseTransport` + `run_agent_loop`)
+    {
+        let sel_ref = Rc::clone(&selected_pid);
+        let vault_ref = Rc::clone(&vault);
+        let doc_ref = Rc::clone(&doc);
+        let k_ref = key_entry.clone();
+        let m_ref = model_entry.clone();
+        let u_ref = base_url_entry.clone();
+        let st_ref = key_status.clone();
+        let testing_ref = Rc::clone(&testing_llm);
+        let btn_ref = test_conn_btn.clone();
+        let d_weak = dialog.downgrade();
+        test_conn_btn.connect_clicked(move |_| {
+            if testing_ref.get() {
+                return;
+            }
+            let pid = sel_ref.borrow().clone();
+            let env_keys = get_provider_definition(&pid)
+                .map(|d| d.env_keys)
+                .unwrap_or(&[]);
+            let draft_key = k_ref.text().trim().to_string();
+            let api_key = if !draft_key.is_empty() {
+                SecretString::new(draft_key)
+            } else {
+                resolve_provider_api_key(vault_ref.as_ref(), &pid, env_keys)
+                    .ok()
+                    .and_then(|(s, _)| s)
+                    .unwrap_or_default()
+            };
+            let base_override = {
+                let u = u_ref.text().trim().to_string();
+                (!u.is_empty()).then_some(u)
+            };
+            let local_url = pid == "openai-compatible"
+                && base_override.as_deref().is_some_and(|u| {
+                    u.starts_with("http://127.0.0.1") || u.starts_with("http://localhost")
+                });
+            if api_key.is_empty() && !local_url {
+                st_ref.set_text(&if fr {
+                    format!("Clé API manquante pour {pid}.")
+                } else {
+                    format!("Missing API key for {pid} — paste a key first.")
+                });
+                return;
+            }
+            let cfg = match HttpsTransportConfig::for_provider(
+                &pid,
+                api_key,
+                base_override.as_deref(),
+            ) {
+                Ok(c) => c,
+                Err(err) => {
+                    st_ref.set_text(&format!("Config error: {err:#}"));
+                    return;
+                }
+            };
+            let model_id = {
+                let m = m_ref.text().trim().to_string();
+                if m.is_empty() {
+                    curated_models_for_provider(&pid)
+                        .into_iter()
+                        .next()
+                        .unwrap_or_default()
+                } else {
+                    m
+                }
+            };
+
+            testing_ref.set(true);
+            btn_ref.set_sensitive(false);
+            st_ref.set_text(&if fr {
+                format!("Test de connexion {pid}…")
+            } else {
+                format!("Testing connection to {pid}…")
+            });
+
+            let (tx, rx) = mpsc::channel::<Result<String, String>>();
+            let doc_snap = doc_ref.borrow().clone();
+            let pid_w = pid.clone();
+            std::thread::spawn(move || {
+                let mut transport = HttpsSseTransport::new(cfg);
+                let loop_cfg = AgentLoopConfig {
+                    provider_id: pid_w.clone(),
+                    model: model_id,
+                    allow_agent_edits: false,
+                    reasoning_effort: None,
+                    max_turns: 1,
+                };
+                let outcome = match run_agent_loop(&doc_snap, &[], "Reply OK.", &loop_cfg, &mut transport) {
+                    Ok(out) => {
+                        let snippet: String = out.answer.trim().chars().take(48).collect();
+                        Ok(format!("✓ Connected {pid_w}: {snippet}"))
+                    }
+                    Err(err) => Err(format!("✗ Connection failed: {err:#}")),
+                };
+                let _ = tx.send(outcome);
+            });
+
+            let testing_p = Rc::clone(&testing_ref);
+            let btn_p = btn_ref.clone();
+            let st_p = st_ref.clone();
+            let dw = d_weak.clone();
+            gtk4::glib::timeout_add_local(Duration::from_millis(60), move || {
+                if dw.upgrade().is_none() {
+                    return gtk4::glib::ControlFlow::Break;
+                }
+                if let Ok(res) = rx.try_recv() {
+                    testing_p.set(false);
+                    btn_p.set_sensitive(true);
+                    match res {
+                        Ok(msg) | Err(msg) => st_p.set_text(&msg),
+                    }
+                    return gtk4::glib::ControlFlow::Break;
+                }
+                gtk4::glib::ControlFlow::Continue
+            });
+        });
+    }
+
+    // Clear Key button
+    {
+        let sel_ref = Rc::clone(&selected_pid);
+        let vault_ref = Rc::clone(&vault);
+        let cards_ref = Rc::clone(&provider_cards);
+        let k_ref = key_entry.clone();
+        let st_ref = key_status.clone();
+        let p_key = pill_apikey.clone();
+        clear_key_btn.connect_clicked(move |_| {
+            let pid = sel_ref.borrow().clone();
+            let _ = vault_ref.delete_secret(&llm_secret_account(&pid));
+            if pid == "fal" {
+                let _ = vault_ref.delete_secret("openscreen.tts.fal");
+            }
+            k_ref.set_text("");
+            for &(cid, _, ref badge) in cards_ref.borrow().iter() {
+                if cid == pid {
+                    badge.set_text(&p_key);
+                    badge.remove_css_class("openscreen-badge-accent");
+                    badge.add_css_class("openscreen-badge-muted");
+                }
+            }
+            st_ref.set_text(&if fr {
+                format!("Clé effacée pour {pid}.")
+            } else {
+                format!("Cleared API key for {pid}.")
+            });
+        });
+    }
+
     chat_box.append(&grid);
     chat_box.append(&editor_card);
     tab_stack.add_named(&wrap_tab(&chat_box), Some("chat"));
 
     // =========================================================================
-    // TAB 3: Transcription
+    // TAB 3: Transcription (`dlg.settings.stt` - P0 Whisper Model Manager)
     // =========================================================================
     let trans_box = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
     let tr_hdr = gtk4::Label::new(Some(&catalog.t_or(
@@ -2095,21 +3409,382 @@ pub fn build_ai_settings_dialog(
     auto_tr_row.append(&auto_tr_sw);
     trans_box.append(&auto_tr_row);
 
-    let stt_lang_lbl = gtk4::Label::new(Some(&catalog.t_or("settings.language.title", "Language")));
+    // Whisper Model Manager card (tiny / base / small / medium / large-v3-turbo)
+    let models_hdr = gtk4::Label::new(Some(if fr {
+        "Modèles Whisper locaux"
+    } else {
+        "Local Whisper models"
+    }));
+    models_hdr.add_css_class("heading");
+    models_hdr.set_xalign(0.0);
+    trans_box.append(&models_hdr);
+
+    let models_list_box = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+    trans_box.append(&models_list_box);
+
+    // Live download progress bar + Cancel button
+    let dl_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    dl_row.set_visible(false);
+    let dl_progress = gtk4::ProgressBar::new();
+    dl_progress.set_hexpand(true);
+    dl_progress.set_show_text(true);
+    let dl_cancel_btn = gtk4::Button::with_label(&catalog.t_or("common.actions.cancel", "Cancel"));
+    dl_cancel_btn.add_css_class("openscreen-seg-btn");
+    dl_row.append(&dl_progress);
+    dl_row.append(&dl_cancel_btn);
+    trans_box.append(&dl_row);
+
+    let stt_action_status = gtk4::Label::new(None);
+    stt_action_status.add_css_class("caption");
+    stt_action_status.add_css_class("openscreen-muted");
+    stt_action_status.set_wrap(true);
+    stt_action_status.set_xalign(0.0);
+    trans_box.append(&stt_action_status);
+
+    let stt_probe_card = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+    stt_probe_card.add_css_class("openscreen-card");
+    let stt_probe_lbl = gtk4::Label::new(None);
+    stt_probe_lbl.add_css_class("caption");
+    stt_probe_lbl.add_css_class("openscreen-muted");
+    stt_probe_lbl.set_xalign(0.0);
+    stt_probe_lbl.set_wrap(true);
+    stt_probe_card.append(&stt_probe_lbl);
+
+    let stt_dl_cancel = Arc::new(AtomicBool::new(false));
+    let stt_dl_busy = Rc::new(Cell::new(false));
+    {
+        let c_flag = Arc::clone(&stt_dl_cancel);
+        dl_cancel_btn.connect_clicked(move |_| c_flag.store(true, Ordering::Relaxed));
+    }
+    {
+        let c_flag = Arc::clone(&stt_dl_cancel);
+        dialog.connect_closed(move |_| c_flag.store(true, Ordering::Relaxed));
+    }
+
+    let rebuild_whisper_slot: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+    let rebuild_whisper_models: Rc<dyn Fn()> = {
+        let list_b = models_list_box.clone();
+        let probe_l = stt_probe_lbl.clone();
+        let status_l = stt_action_status.clone();
+        let dl_r = dl_row.clone();
+        let dl_p = dl_progress.clone();
+        let busy_ref = Rc::clone(&stt_dl_busy);
+        let cancel_ref = Arc::clone(&stt_dl_cancel);
+        let s_ref = Rc::clone(&settings);
+        let dir_ref = config_dir.clone();
+        let self_slot = Rc::clone(&rebuild_whisper_slot);
+        let d_weak = dialog.downgrade();
+
+        Rc::new(move || {
+            while let Some(ch) = list_b.first_child() {
+                list_b.remove(&ch);
+            }
+            let active_model = s_ref.borrow().tts_audio_config.whisper_model.clone();
+            let is_busy = busy_ref.get();
+
+            for entry in LINUX_WHISPER_MODELS {
+                let installed = find_installed_whisper_model(&dir_ref, entry);
+                let is_active = is_active_whisper_entry(&active_model, entry);
+
+                let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                row.add_css_class(if is_active {
+                    "openscreen-card-active"
+                } else {
+                    "openscreen-card"
+                });
+
+                let info = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+                info.set_hexpand(true);
+                let title_l = gtk4::Label::new(Some(&format!(
+                    "{} ({})",
+                    entry.display_name, entry.id
+                )));
+                title_l.add_css_class("heading");
+                title_l.set_xalign(0.0);
+
+                let meta_txt = match &installed {
+                    Some((_, bytes)) => {
+                        if fr {
+                            format!("✓ Installé · {} sur le disque", format_bytes_human(*bytes))
+                        } else {
+                            format!("✓ Installed · {} on disk", format_bytes_human(*bytes))
+                        }
+                    }
+                    None => {
+                        if fr {
+                            format!("Non installé · ~{}", entry.size_label)
+                        } else {
+                            format!("Not installed · ~{}", entry.size_label)
+                        }
+                    }
+                };
+                let meta_l = gtk4::Label::new(Some(&meta_txt));
+                meta_l.add_css_class("caption");
+                meta_l.add_css_class("openscreen-muted");
+                meta_l.set_xalign(0.0);
+                info.append(&title_l);
+                info.append(&meta_l);
+                row.append(&info);
+
+                if is_active {
+                    let active_badge =
+                        gtk4::Label::new(Some(if fr { "Actif" } else { "Active" }));
+                    active_badge.add_css_class("openscreen-badge-accent");
+                    active_badge.set_valign(gtk4::Align::Center);
+                    row.append(&active_badge);
+                } else {
+                    let activate_btn =
+                        gtk4::Button::with_label(if fr { "Activer" } else { "Activate" });
+                    activate_btn.add_css_class("openscreen-seg-btn");
+                    activate_btn.set_valign(gtk4::Align::Center);
+                    activate_btn.set_sensitive(!is_busy);
+                    {
+                        let s_c = Rc::clone(&s_ref);
+                        let dir_c = dir_ref.clone();
+                        let st_c = status_l.clone();
+                        let slot = Rc::clone(&self_slot);
+                        let model_name = entry.display_name;
+                        activate_btn.connect_clicked(move |_| {
+                            {
+                                let mut s = s_c.borrow_mut();
+                                s.tts_audio_config.whisper_model = model_name.to_string();
+                                let _ = save_persisted_settings(&dir_c, &s);
+                            }
+                            st_c.set_text(&if fr {
+                                format!("Modèle actif : Whisper {model_name}.")
+                            } else {
+                                format!("Activated Whisper {model_name} model.")
+                            });
+                            if let Some(f) = slot.borrow().clone() {
+                                f();
+                            }
+                        });
+                    }
+                    row.append(&activate_btn);
+                }
+
+                if installed.is_some() {
+                    let del_btn =
+                        gtk4::Button::with_label(if fr { "Supprimer" } else { "Delete" });
+                    del_btn.add_css_class("openscreen-danger-btn");
+                    del_btn.set_valign(gtk4::Align::Center);
+                    del_btn.set_sensitive(!is_busy);
+                    {
+                        let dir_c = dir_ref.clone();
+                        let st_c = status_l.clone();
+                        let slot = Rc::clone(&self_slot);
+                        let entry_copy = *entry;
+                        del_btn.connect_clicked(move |_| {
+                            match delete_whisper_catalog_model(&dir_c, &entry_copy) {
+                                Ok(freed) => st_c.set_text(&if fr {
+                                    format!(
+                                        "Modèle Whisper {} supprimé ({} libérés).",
+                                        entry_copy.display_name,
+                                        format_bytes_human(freed)
+                                    )
+                                } else {
+                                    format!(
+                                        "Deleted Whisper {} ({} freed).",
+                                        entry_copy.display_name,
+                                        format_bytes_human(freed)
+                                    )
+                                }),
+                                Err(err) => st_c.set_text(&format!("Delete failed: {err:#}")),
+                            }
+                            if let Some(f) = slot.borrow().clone() {
+                                f();
+                            }
+                        });
+                    }
+                    row.append(&del_btn);
+                } else {
+                    let dl_btn = gtk4::Button::with_label(if fr {
+                        "Télécharger"
+                    } else {
+                        "Download"
+                    });
+                    dl_btn.add_css_class("openscreen-seg-btn");
+                    dl_btn.set_valign(gtk4::Align::Center);
+                    dl_btn.set_sensitive(!is_busy);
+                    {
+                        let dir_c = dir_ref.clone();
+                        let s_c = Rc::clone(&s_ref);
+                        let busy_c = Rc::clone(&busy_ref);
+                        let cancel_c = Arc::clone(&cancel_ref);
+                        let dl_r_c = dl_r.clone();
+                        let dl_p_c = dl_p.clone();
+                        let st_c = status_l.clone();
+                        let slot = Rc::clone(&self_slot);
+                        let dw = d_weak.clone();
+                        let entry_copy = *entry;
+                        dl_btn.connect_clicked(move |_| {
+                            if busy_c.get() {
+                                return;
+                            }
+                            busy_c.set(true);
+                            cancel_c.store(false, Ordering::Relaxed);
+                            dl_r_c.set_visible(true);
+                            dl_p_c.set_fraction(0.0);
+                            dl_p_c.set_text(Some(&format!(
+                                "Downloading Whisper {}…",
+                                entry_copy.display_name
+                            )));
+                            if let Some(f) = slot.borrow().clone() {
+                                f();
+                            }
+
+                            enum DlMsg {
+                                Progress(String, u64, u64),
+                                Done(anyhow::Result<PathBuf>),
+                            }
+                            let (tx, rx) = mpsc::channel::<DlMsg>();
+                            let dir_w = dir_c.clone();
+                            let cancel_w = Arc::clone(&cancel_c);
+                            std::thread::spawn(move || {
+                                let tx_p = tx.clone();
+                                let res = download_whisper_catalog_model(
+                                    &dir_w,
+                                    &entry_copy,
+                                    &cancel_w,
+                                    move |lbl, done, total| {
+                                        let _ = tx_p.send(DlMsg::Progress(
+                                            lbl.to_string(),
+                                            done,
+                                            total,
+                                        ));
+                                    },
+                                );
+                                let _ = tx.send(DlMsg::Done(res));
+                            });
+
+                            let busy_p = Rc::clone(&busy_c);
+                            let cancel_p = Arc::clone(&cancel_c);
+                            let dl_r_p = dl_r_c.clone();
+                            let dl_p_p = dl_p_c.clone();
+                            let st_p = st_c.clone();
+                            let s_p = Rc::clone(&s_c);
+                            let dir_p = dir_c.clone();
+                            let slot_p = Rc::clone(&slot);
+                            let dw_p = dw.clone();
+                            gtk4::glib::timeout_add_local(Duration::from_millis(80), move || {
+                                if dw_p.upgrade().is_none() {
+                                    return gtk4::glib::ControlFlow::Break;
+                                }
+                                while let Ok(msg) = rx.try_recv() {
+                                    match msg {
+                                        DlMsg::Progress(lbl, done, total) => {
+                                            let frac = if total > 0 {
+                                                (done as f64 / total as f64).clamp(0.0, 1.0)
+                                            } else {
+                                                0.0
+                                            };
+                                            dl_p_p.set_fraction(frac);
+                                            dl_p_p.set_text(Some(&format!(
+                                                "{lbl} · {:.0}% ({} / {})",
+                                                frac * 100.0,
+                                                format_bytes_human(done),
+                                                format_bytes_human(total)
+                                            )));
+                                        }
+                                        DlMsg::Done(res) => {
+                                            busy_p.set(false);
+                                            dl_r_p.set_visible(false);
+                                            match res {
+                                                Ok(_) => {
+                                                    {
+                                                        let mut s = s_p.borrow_mut();
+                                                        s.tts_audio_config.whisper_model =
+                                                            entry_copy.display_name.to_string();
+                                                        let _ = save_persisted_settings(&dir_p, &s);
+                                                    }
+                                                    st_p.set_text(&if fr {
+                                                        format!(
+                                                            "✓ Modèle Whisper {} téléchargé et activé.",
+                                                            entry_copy.display_name
+                                                        )
+                                                    } else {
+                                                        format!(
+                                                            "✓ Downloaded and activated Whisper {}.",
+                                                            entry_copy.display_name
+                                                        )
+                                                    });
+                                                }
+                                                Err(_) if cancel_p.load(Ordering::Relaxed) => {
+                                                    st_p.set_text(if fr {
+                                                        "Téléchargement annulé."
+                                                    } else {
+                                                        "Model download cancelled."
+                                                    });
+                                                }
+                                                Err(err) => {
+                                                    st_p.set_text(&format!(
+                                                        "Download failed: {err:#}"
+                                                    ));
+                                                }
+                                            }
+                                            if let Some(f) = slot_p.borrow().clone() {
+                                                f();
+                                            }
+                                            return gtk4::glib::ControlFlow::Break;
+                                        }
+                                    }
+                                }
+                                gtk4::glib::ControlFlow::Continue
+                            });
+                        });
+                    }
+                    row.append(&dl_btn);
+                }
+
+                list_b.append(&row);
+            }
+
+            let stt_probe = probe_stt_runtime(&dir_ref);
+            let disk_str = if stt_probe.models_disk_bytes > 0 {
+                format!(" · {}", format_bytes_human(stt_probe.models_disk_bytes))
+            } else {
+                String::new()
+            };
+            probe_l.set_text(&format!("Whisper runtime: {}{disk_str}", stt_probe.summary));
+        })
+    };
+    *rebuild_whisper_slot.borrow_mut() = Some(Rc::clone(&rebuild_whisper_models));
+    rebuild_whisper_models();
+
+    // Default Language dropdown (full 102-language Whisper catalog)
+    let stt_lang_lbl = gtk4::Label::new(Some(if fr {
+        "Langue de transcription par défaut"
+    } else {
+        "Default transcription language"
+    }));
     stt_lang_lbl.add_css_class("heading");
     stt_lang_lbl.set_xalign(0.0);
     trans_box.append(&stt_lang_lbl);
 
-    let stt_lang_dd = gtk4::DropDown::from_strings(STT_LANGUAGE_CODES);
+    let lang_display_strings: Vec<String> = WHISPER_LANGUAGES
+        .iter()
+        .map(|&(code, name)| {
+            if code == "auto" {
+                name.to_string()
+            } else {
+                format!("{name} ({code})")
+            }
+        })
+        .collect();
+    let lang_refs: Vec<&str> = lang_display_strings.iter().map(String::as_str).collect();
+    let stt_lang_dd = gtk4::DropDown::from_strings(&lang_refs);
     let cur_lang = settings.borrow().tts_audio_config.stt_language.clone();
-    if let Some(pos) = STT_LANGUAGE_CODES.iter().position(|&c| c == cur_lang) {
+    if let Some(pos) = WHISPER_LANGUAGES
+        .iter()
+        .position(|&(c, _)| c.eq_ignore_ascii_case(&cur_lang))
+    {
         stt_lang_dd.set_selected(pos as u32);
     }
     {
         let s_ref = Rc::clone(&settings);
         let dir_ref = config_dir.clone();
         stt_lang_dd.connect_selected_notify(move |dd| {
-            if let Some(&code) = STT_LANGUAGE_CODES.get(dd.selected() as usize) {
+            if let Some(&(code, _)) = WHISPER_LANGUAGES.get(dd.selected() as usize) {
                 let mut s = s_ref.borrow_mut();
                 s.tts_audio_config.stt_language = code.to_string();
                 let _ = save_persisted_settings(&dir_ref, &s);
@@ -2118,20 +3793,38 @@ pub fn build_ai_settings_dialog(
     }
     trans_box.append(&stt_lang_dd);
 
-    let stt_probe = probe_stt_runtime(&config_dir.join("models"));
-    let stt_probe_card = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
-    stt_probe_card.add_css_class("openscreen-card");
-    let stt_probe_lbl = gtk4::Label::new(Some(&format!("Whisper runtime: {}", stt_probe.summary)));
-    stt_probe_lbl.add_css_class("caption");
-    stt_probe_lbl.add_css_class("openscreen-muted");
-    stt_probe_lbl.set_xalign(0.0);
-    stt_probe_lbl.set_wrap(true);
-    stt_probe_card.append(&stt_probe_lbl);
+    // Custom Vocabulary input (Names & terms)
+    let vocab_lbl = gtk4::Label::new(Some(if fr {
+        "Vocabulaire personnalisé (noms propres, acronymes)"
+    } else {
+        "Custom vocabulary (names, acronyms, terms)"
+    }));
+    vocab_lbl.add_css_class("heading");
+    vocab_lbl.set_xalign(0.0);
+    trans_box.append(&vocab_lbl);
+
+    let vocab_entry = gtk4::Entry::new();
+    vocab_entry.set_placeholder_text(Some(if fr {
+        "OpenScreen, PipeWire, Wayland…"
+    } else {
+        "Comma-separated names, acronyms, product terms…"
+    }));
+    vocab_entry.set_text(&load_custom_vocabulary(&doc.borrow(), &config_dir));
+    {
+        let doc_ref = Rc::clone(&doc);
+        let dir_ref = config_dir.clone();
+        let ch_cb = Rc::clone(&on_doc_changed);
+        vocab_entry.connect_changed(move |entry| {
+            save_custom_vocabulary(&mut doc_ref.borrow_mut(), &dir_ref, &entry.text());
+            ch_cb();
+        });
+    }
+    trans_box.append(&vocab_entry);
     trans_box.append(&stt_probe_card);
     tab_stack.add_named(&wrap_tab(&trans_box), Some("transcription"));
 
     // =========================================================================
-    // TAB 4: Voice & Lip-Sync (fal.ai unified provider ONLY)
+    // TAB 4: Voice & Lip-Sync (`dlg.settings.voice` + `dlg.avatar_studio` hook)
     // =========================================================================
     let voice_box = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
     let voice_hdr = gtk4::Label::new(Some(if fr {
@@ -2267,22 +3960,42 @@ pub fn build_ai_settings_dialog(
     }
     fal_card.append(&sm_row);
 
-    // Save fal.ai button + status
+    // Save + Clear fal.ai Key + Reset Cloned Voice action row
     let fal_save_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     let fal_save_btn = gtk4::Button::with_label(&catalog.t_or(
         "editor.providerSettings.save",
         "Save",
     ));
     fal_save_btn.add_css_class("openscreen-export-btn");
+
+    let fal_clear_key_btn = gtk4::Button::with_label(if fr {
+        "Effacer la clé fal.ai"
+    } else {
+        "Clear fal.ai Key"
+    });
+    fal_clear_key_btn.add_css_class("openscreen-danger-btn");
+
+    let reset_clone_btn = gtk4::Button::with_label(if fr {
+        "Réinitialiser la voix clonée"
+    } else {
+        "Reset Cloned Voice"
+    });
+    reset_clone_btn.add_css_class("openscreen-seg-btn");
+
     let fal_status_lbl = gtk4::Label::new(None);
     fal_status_lbl.add_css_class("caption");
     fal_status_lbl.add_css_class("openscreen-muted");
+    fal_status_lbl.set_wrap(true);
+    fal_status_lbl.set_xalign(0.0);
+
     fal_save_row.append(&fal_save_btn);
-    fal_save_row.append(&fal_status_lbl);
+    fal_save_row.append(&fal_clear_key_btn);
+    fal_save_row.append(&reset_clone_btn);
     fal_card.append(&fal_save_row);
+    fal_card.append(&fal_status_lbl);
     voice_box.append(&fal_card);
 
-    // Video reference / Avatar capture card
+    // Video reference / Avatar capture + Avatar Script Studio launcher card
     let avatar_card = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
     avatar_card.add_css_class("openscreen-card");
     let av_hdr = gtk4::Label::new(Some(if fr {
@@ -2304,13 +4017,14 @@ pub fn build_ai_settings_dialog(
     av_status.add_css_class("openscreen-muted");
     av_status.set_wrap(true);
     av_status.set_xalign(0.0);
+
+    let av_btns_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     let av_btn = gtk4::Button::with_label(if fr {
         "Configurer la référence vidéo (10 s)…"
     } else {
         "Configure video reference (10 s)…"
     });
     av_btn.add_css_class("openscreen-seg-btn");
-    av_btn.set_halign(gtk4::Align::Start);
     {
         let cfg = config_dir.clone();
         let store = Rc::clone(&vault);
@@ -2326,9 +4040,36 @@ pub fn build_ai_settings_dialog(
             );
         });
     }
+
+    let open_studio_btn = gtk4::Button::new();
+    open_studio_btn.add_css_class("openscreen-export-btn");
+    let studio_btn_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    studio_btn_box.append(&lucide_image(
+        VectorIcon::Sparkles,
+        14,
+        "#0a0d12",
+        "starred-symbolic",
+    ));
+    studio_btn_box.append(&gtk4::Label::new(Some(if fr {
+        "Ouvrir Avatar Script Studio…"
+    } else {
+        "Open Avatar Script Studio…"
+    })));
+    open_studio_btn.set_child(Some(&studio_btn_box));
+    {
+        let d_ref = dialog.clone();
+        let open_cb = Rc::clone(&on_open_avatar_studio);
+        open_studio_btn.connect_clicked(move |_| {
+            d_ref.close();
+            open_cb();
+        });
+    }
+
+    av_btns_row.append(&av_btn);
+    av_btns_row.append(&open_studio_btn);
     avatar_card.append(&av_hdr);
     avatar_card.append(&av_status);
-    avatar_card.append(&av_btn);
+    avatar_card.append(&av_btns_row);
     voice_box.append(&avatar_card);
 
     // Wire Save fal.ai Voice & Lip-Sync settings
@@ -2336,14 +4077,23 @@ pub fn build_ai_settings_dialog(
         let v_ref = Rc::clone(&vault);
         let s_ref = Rc::clone(&settings);
         let dir_ref = config_dir.clone();
+        let cards_ref = Rc::clone(&provider_cards);
         let key_ref = fal_key_entry.clone();
         let vm_ref = vm_dd.clone();
         let vidm_ref = vidm_dd.clone();
         let st_ref = fal_status_lbl.clone();
+        let p_conn = pill_connected.clone();
         fal_save_btn.connect_clicked(move |_| {
             let key_txt = key_ref.text().trim().to_string();
             if !key_txt.is_empty() {
                 let _ = v_ref.set_secret(&tts_secret_account("fal"), &SecretString::new(key_txt));
+                for &(cid, _, ref badge) in cards_ref.borrow().iter() {
+                    if cid == "fal" {
+                        badge.set_text(&p_conn);
+                        badge.remove_css_class("openscreen-badge-muted");
+                        badge.add_css_class("openscreen-badge-accent");
+                    }
+                }
             }
             let sel_res = res_buttons
                 .iter()
@@ -2379,6 +4129,68 @@ pub fn build_ai_settings_dialog(
         });
     }
 
+    // Wire Clear fal.ai Key button
+    {
+        let v_ref = Rc::clone(&vault);
+        let cards_ref = Rc::clone(&provider_cards);
+        let key_ref = fal_key_entry.clone();
+        let st_ref = fal_status_lbl.clone();
+        let p_key = pill_apikey;
+        fal_clear_key_btn.connect_clicked(move |_| {
+            let _ = v_ref.delete_secret(&tts_secret_account("fal"));
+            let _ = v_ref.delete_secret("openscreen.tts.fal");
+            key_ref.set_text("");
+            key_ref.set_placeholder_text(Some(if fr {
+                "Saisir votre clé API fal.ai…"
+            } else {
+                "Paste your fal.ai API key…"
+            }));
+            for &(cid, _, ref badge) in cards_ref.borrow().iter() {
+                if cid == "fal" {
+                    badge.set_text(&p_key);
+                    badge.remove_css_class("openscreen-badge-accent");
+                    badge.add_css_class("openscreen-badge-muted");
+                }
+            }
+            st_ref.set_text(if fr {
+                "Clé API fal.ai effacée."
+            } else {
+                "Cleared fal.ai API key."
+            });
+        });
+    }
+
+    // Wire Reset Cloned Voice button (clears persisted settings, avatar profile cache & doc cache)
+    {
+        let s_ref = Rc::clone(&settings);
+        let doc_ref = Rc::clone(&doc);
+        let dir_ref = config_dir;
+        let ch_cb = on_doc_changed;
+        let st_ref = fal_status_lbl;
+        reset_clone_btn.connect_clicked(move |_| {
+            {
+                let mut s = s_ref.borrow_mut();
+                s.tts_audio_config.fal_minimax_voice_id = None;
+                let _ = save_persisted_settings(&dir_ref, &s);
+            }
+            let mut prof = avatar_store::load_avatar_profile(&dir_ref);
+            prof.clear_voice_clone_caches();
+            let _ = avatar_store::save_avatar_profile(&dir_ref, &prof);
+            {
+                let mut d = doc_ref.borrow_mut();
+                remove_legacy_editor_field(&mut d, "falQwenSpeakerEmbeddingUrl");
+                remove_legacy_editor_field(&mut d, "falChatterboxRefAudioUrl");
+                remove_legacy_editor_field(&mut d, "autoClonedVoiceId");
+            }
+            ch_cb();
+            st_ref.set_text(if fr {
+                "Cache de voix clonée réinitialisé."
+            } else {
+                "Cleared cached cloned voice state."
+            });
+        });
+    }
+
     tab_stack.add_named(&wrap_tab(&voice_box), Some("voice"));
     tab_stack.set_visible_child_name("chat");
 
@@ -2401,7 +4213,13 @@ pub fn build_ai_settings_dialog(
     dialog
 }
 
-/// Keyboard Shortcuts Dialog backed directly by `openscreen_app::shortcuts_store::ShortcutMap`.
+// =============================================================================
+// Keyboard Shortcuts Dialog (`dlg.shortcuts.full`)
+// =============================================================================
+
+/// Keyboard Shortcuts Dialog backed directly by `openscreen_app::shortcuts_store::ShortcutMap`
+/// with draft Cancel/Save, fixed-shortcut conflict guard, configurable conflict Swap banner,
+/// per-row Reset button, and full `FIXED_SHORTCUTS` reference list.
 pub fn build_shortcuts_dialog(
     shortcuts: Rc<RefCell<ShortcutMap>>,
     config_dir: PathBuf,
@@ -2411,8 +4229,8 @@ pub fn build_shortcuts_dialog(
     let dialog = adw::Dialog::new();
     let title = catalog.t_or("shortcuts.title", "Keyboard Shortcuts");
     dialog.set_title(&title);
-    dialog.set_content_width(440);
-    dialog.set_content_height(680);
+    dialog.set_content_width(480);
+    dialog.set_content_height(700);
 
     let outer = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
     outer.add_css_class("openscreen-modal-card");
@@ -2450,6 +4268,36 @@ pub fn build_shortcuts_dialog(
     sc_hdr.append(&close_sc);
     outer.append(&sc_hdr);
 
+    // Conflict error banner (fixed built-in shortcut collision)
+    let err_banner = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    err_banner.add_css_class("openscreen-card");
+    err_banner.set_visible(false);
+    let err_lbl = gtk4::Label::new(None);
+    err_lbl.add_css_class("caption");
+    err_lbl.set_wrap(true);
+    err_lbl.set_xalign(0.0);
+    err_lbl.set_hexpand(true);
+    err_banner.append(&err_lbl);
+    outer.append(&err_banner);
+
+    // Conflict Swap banner (when a newly pressed combo collides with another configurable action)
+    let swap_banner = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    swap_banner.add_css_class("openscreen-card");
+    swap_banner.set_visible(false);
+    let swap_lbl = gtk4::Label::new(None);
+    swap_lbl.add_css_class("caption");
+    swap_lbl.set_wrap(true);
+    swap_lbl.set_xalign(0.0);
+    swap_lbl.set_hexpand(true);
+    let swap_ok_btn = gtk4::Button::with_label(if fr { "Échanger" } else { "Swap" });
+    swap_ok_btn.add_css_class("openscreen-export-btn");
+    let swap_no_btn = gtk4::Button::with_label(&catalog.t_or("common.actions.cancel", "Cancel"));
+    swap_no_btn.add_css_class("openscreen-seg-btn");
+    swap_banner.append(&swap_lbl);
+    swap_banner.append(&swap_ok_btn);
+    swap_banner.append(&swap_no_btn);
+    outer.append(&swap_banner);
+
     let hint = gtk4::Label::new(Some(if fr { "Configurables" } else { "Configurable" }));
     hint.add_css_class("caption");
     hint.add_css_class("heading");
@@ -2458,15 +4306,30 @@ pub fn build_shortcuts_dialog(
 
     let scroll = gtk4::ScrolledWindow::new();
     scroll.set_vexpand(true);
+    scroll.set_hscrollbar_policy(gtk4::PolicyType::Never);
     let rows_box = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
     scroll.set_child(Some(&rows_box));
     outer.append(&scroll);
 
     let capturing: Rc<RefCell<Option<(ShortcutActionId, gtk4::Button)>>> =
         Rc::new(RefCell::new(None));
+    let pending_swap: Rc<RefCell<Option<(ShortcutActionId, ShortcutActionId, ShortcutBinding)>>> =
+        Rc::new(RefCell::new(None));
     let draft = Rc::new(RefCell::new(shortcuts.borrow().clone()));
-    let buttons_list: Rc<RefCell<Vec<(ShortcutActionId, gtk4::Button)>>> =
+    let row_widgets: Rc<RefCell<Vec<(ShortcutActionId, gtk4::Button, gtk4::Button)>>> =
         Rc::new(RefCell::new(Vec::new()));
+
+    let refresh_rows: Rc<dyn Fn()> = {
+        let draft_ref = Rc::clone(&draft);
+        let widgets_ref = Rc::clone(&row_widgets);
+        Rc::new(move || {
+            let d = draft_ref.borrow();
+            for (act, cap_btn, reset_row_btn) in widgets_ref.borrow().iter() {
+                cap_btn.set_label(&d.binding_for(*act).format_keycap());
+                reset_row_btn.set_visible(d.is_modified(*act));
+            }
+        })
+    };
 
     for &action in ShortcutActionId::all() {
         let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
@@ -2480,30 +4343,70 @@ pub fn build_shortcuts_dialog(
         {
             let cap_ref = Rc::clone(&capturing);
             let b_ref = cap_btn.clone();
+            let err_b = err_banner.clone();
+            let sw_b = swap_banner.clone();
+            let pend = Rc::clone(&pending_swap);
+            let ref_rows = Rc::clone(&refresh_rows);
             cap_btn.connect_clicked(move |_| {
+                ref_rows();
+                err_b.set_visible(false);
+                sw_b.set_visible(false);
+                *pend.borrow_mut() = None;
                 b_ref.set_label(if fr { "Appuyez…" } else { "Press keys…" });
                 *cap_ref.borrow_mut() = Some((action, b_ref.clone()));
             });
         }
-        buttons_list.borrow_mut().push((action, cap_btn.clone()));
+
+        // Per-row Reset button (visible whenever binding differs from canonical default)
+        let row_reset_btn = gtk4::Button::new();
+        row_reset_btn.add_css_class("flat");
+        row_reset_btn.set_tooltip_text(Some(if fr {
+            "Réinitialiser ce raccourci"
+        } else {
+            "Reset shortcut to default"
+        }));
+        row_reset_btn.set_child(Some(&lucide_image(
+            VectorIcon::RotateCcw,
+            13,
+            "#8b95a3",
+            "edit-undo-symbolic",
+        )));
+        row_reset_btn.set_visible(draft.borrow().is_modified(action));
+        {
+            let draft_ref = Rc::clone(&draft);
+            let cap_ref = Rc::clone(&capturing);
+            let pend = Rc::clone(&pending_swap);
+            let err_b = err_banner.clone();
+            let sw_b = swap_banner.clone();
+            let ref_rows = Rc::clone(&refresh_rows);
+            row_reset_btn.connect_clicked(move |_| {
+                *cap_ref.borrow_mut() = None;
+                *pend.borrow_mut() = None;
+                err_b.set_visible(false);
+                sw_b.set_visible(false);
+                draft_ref.borrow_mut().reset_action(action);
+                ref_rows();
+            });
+        }
+
+        row_widgets
+            .borrow_mut()
+            .push((action, cap_btn.clone(), row_reset_btn.clone()));
         row.append(&lbl);
         row.append(&cap_btn);
+        row.append(&row_reset_btn);
         rows_box.append(&row);
     }
 
-    // Fixed shortcuts section
+    // Full Fixed shortcuts reference section (`openscreen_app::shortcuts_store::FIXED_SHORTCUTS`)
     let fixed_hdr = gtk4::Label::new(Some(if fr { "Fixes" } else { "Fixed" }));
     fixed_hdr.add_css_class("heading");
     fixed_hdr.set_xalign(0.0);
     fixed_hdr.set_margin_top(10);
     rows_box.append(&fixed_hdr);
-    for (name, cap) in [
-        (catalog.t_or("common.actions.undo", "Undo"), "Ctrl + Z"),
-        (catalog.t_or("common.actions.redo", "Redo"), "Ctrl + Shift + Z"),
-        (catalog.t_or("common.actions.save", "Save"), "Ctrl + S"),
-    ] {
+    for &(name, cap) in FIXED_SHORTCUTS {
         let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-        let l = gtk4::Label::new(Some(&name));
+        let l = gtk4::Label::new(Some(name));
         l.set_xalign(0.0);
         l.set_hexpand(true);
         let k = gtk4::Label::new(Some(cap));
@@ -2513,11 +4416,42 @@ pub fn build_shortcuts_dialog(
         rows_box.append(&row);
     }
 
-    // Key capture controller on outer container (Escape closes if not capturing)
+    // Swap banner button handlers
+    {
+        let draft_ref = Rc::clone(&draft);
+        let pend = Rc::clone(&pending_swap);
+        let sw_b = swap_banner.clone();
+        let ref_rows = Rc::clone(&refresh_rows);
+        swap_ok_btn.connect_clicked(move |_| {
+            if let Some((action, _other, binding)) = pend.borrow_mut().take() {
+                draft_ref.borrow_mut().rebind(action, binding);
+                ref_rows();
+            }
+            sw_b.set_visible(false);
+        });
+    }
+    {
+        let pend = Rc::clone(&pending_swap);
+        let sw_b = swap_banner.clone();
+        let ref_rows = Rc::clone(&refresh_rows);
+        swap_no_btn.connect_clicked(move |_| {
+            *pend.borrow_mut() = None;
+            sw_b.set_visible(false);
+            ref_rows();
+        });
+    }
+
+    // Key capture controller on outer container (Escape cancels capture or closes modal)
     let key_ctrl = gtk4::EventControllerKey::new();
     {
         let cap_ref = Rc::clone(&capturing);
         let draft_ref = Rc::clone(&draft);
+        let pend = Rc::clone(&pending_swap);
+        let err_b = err_banner.clone();
+        let err_l = err_lbl.clone();
+        let sw_b = swap_banner.clone();
+        let sw_l = swap_lbl.clone();
+        let ref_rows = Rc::clone(&refresh_rows);
         let d_weak = dialog.downgrade();
         key_ctrl.connect_key_pressed(move |_ctrl, keyval, _keycode, state| {
             let active = cap_ref.borrow_mut().take();
@@ -2530,9 +4464,49 @@ pub fn build_shortcuts_dialog(
                             state.contains(gdk::ModifierType::SHIFT_MASK),
                             state.contains(gdk::ModifierType::ALT_MASK),
                         );
-                        let lbl = binding.format_keycap();
+                        if let Some(fixed_name) = fixed_shortcut_conflict_label(binding) {
+                            err_l.set_text(&if fr {
+                                format!(
+                                    "⚠ {} est réservé par le raccourci fixe {fixed_name}.",
+                                    binding.format_keycap()
+                                )
+                            } else {
+                                format!(
+                                    "⚠ {} is reserved by fixed shortcut {fixed_name}.",
+                                    binding.format_keycap()
+                                )
+                            });
+                            err_b.set_visible(true);
+                            sw_b.set_visible(false);
+                            *pend.borrow_mut() = None;
+                            btn.set_label(&draft_ref.borrow().binding_for(action).format_keycap());
+                            return gtk4::glib::Propagation::Stop;
+                        }
+                        if let Some(other) = draft_ref.borrow().find_conflict(action, binding) {
+                            err_b.set_visible(false);
+                            sw_l.set_text(&if fr {
+                                format!(
+                                    "⚠ {} est déjà utilisé par {}",
+                                    binding.format_keycap(),
+                                    other.label()
+                                )
+                            } else {
+                                format!(
+                                    "⚠ {} is already used by {}",
+                                    binding.format_keycap(),
+                                    other.label()
+                                )
+                            });
+                            sw_b.set_visible(true);
+                            *pend.borrow_mut() = Some((action, other, binding));
+                            btn.set_label(&draft_ref.borrow().binding_for(action).format_keycap());
+                            return gtk4::glib::Propagation::Stop;
+                        }
+                        err_b.set_visible(false);
+                        sw_b.set_visible(false);
+                        *pend.borrow_mut() = None;
                         draft_ref.borrow_mut().rebind(action, binding);
-                        btn.set_label(&lbl);
+                        ref_rows();
                         return gtk4::glib::Propagation::Stop;
                     }
                 }
@@ -2565,13 +4539,18 @@ pub fn build_shortcuts_dialog(
 
     {
         let draft_ref = Rc::clone(&draft);
-        let btns = Rc::clone(&buttons_list);
+        let cap_ref = Rc::clone(&capturing);
+        let pend = Rc::clone(&pending_swap);
+        let err_b = err_banner;
+        let sw_b = swap_banner;
+        let ref_rows = Rc::clone(&refresh_rows);
         reset_btn.connect_clicked(move |_| {
-            let fresh = ShortcutMap::default();
-            for (act, btn) in btns.borrow().iter() {
-                btn.set_label(&fresh.binding_for(*act).format_keycap());
-            }
-            *draft_ref.borrow_mut() = fresh;
+            *cap_ref.borrow_mut() = None;
+            *pend.borrow_mut() = None;
+            err_b.set_visible(false);
+            sw_b.set_visible(false);
+            *draft_ref.borrow_mut() = ShortcutMap::default();
+            ref_rows();
         });
     }
     {
@@ -2603,17 +4582,31 @@ pub fn build_shortcuts_dialog(
     dialog
 }
 
-/// Recordings Manager & Diagnostics ZIP Dialog backed by `openscreen_app::recordings_store`.
+// =============================================================================
+// Manage Recordings & Diagnostics ZIP Dialog (`dlg.recordings.full`)
+// =============================================================================
+
+/// Dependencies for the Manage Recordings dialog (`dlg.recordings.full`).
+pub struct RecordingsDialogDeps {
+    pub config_dir: PathBuf,
+    pub settings: Rc<RefCell<PersistedNativeSettings>>,
+    pub doc: Rc<RefCell<AxcutDocument>>,
+    pub on_open_recording: Rc<dyn Fn(PathBuf)>,
+    pub diag_snapshot: DiagnosticsSnapshot,
+}
+
+/// Recordings Manager & Diagnostics ZIP Dialog backed by `scan_managed_recordings` with:
+/// Change Folder, Reset Folder, Open Folder, Refresh, Select Unused, Select All,
+/// and Delete confirmation dialog.
 pub fn build_recordings_manager_dialog(
-    config_dir: PathBuf,
-    on_open_recording: Rc<dyn Fn(PathBuf)>,
-    diag_snapshot: DiagnosticsSnapshot,
+    deps: RecordingsDialogDeps,
     catalog: &LocaleCatalog,
 ) -> adw::Dialog {
+    let fr = catalog.locale.starts_with("fr");
     let dialog = adw::Dialog::new();
     dialog.set_title(&catalog.t_or("editor.recordingsDialog.title", "Manage recordings"));
-    dialog.set_content_width(560);
-    dialog.set_content_height(460);
+    dialog.set_content_width(680);
+    dialog.set_content_height(560);
 
     let toolbar_view = adw::ToolbarView::new();
     let header = adw::HeaderBar::new();
@@ -2626,87 +4619,590 @@ pub fn build_recordings_manager_dialog(
     outer.set_margin_end(16);
     attach_escape_to_close(&outer, &dialog);
 
-    let rec_dir = default_recordings_dir(&config_dir);
-    let dir_lbl = gtk4::Label::new(Some(&format!("{}: {}", catalog.t_or("editor.rec.recordingsFolder", "Folder"), rec_dir.display())));
+    let resolve_dir = {
+        let cfg = deps.config_dir.clone();
+        let s_ref = Rc::clone(&deps.settings);
+        Rc::new(move || {
+            let s = s_ref.borrow();
+            resolve_effective_recordings_dir(
+                &cfg,
+                s.recordings_dir
+                    .as_deref()
+                    .or(s.recording_prefs.recordings_dir.as_deref()),
+            )
+        })
+    };
+
+    // Folder toolbar: path label + Change Folder + Reset Folder + Open Folder + Refresh
+    let folder_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    let dir_lbl = gtk4::Label::new(None);
     dir_lbl.add_css_class("caption");
     dir_lbl.add_css_class("openscreen-muted");
+    dir_lbl.set_hexpand(true);
     dir_lbl.set_xalign(0.0);
-    outer.append(&dir_lbl);
+    dir_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::Middle);
 
-    let status_lbl = gtk4::Label::new(None);
-    status_lbl.add_css_class("caption");
-    status_lbl.set_xalign(0.0);
+    let change_dir_btn = gtk4::Button::with_label(if fr { "Changer" } else { "Change Folder" });
+    change_dir_btn.add_css_class("openscreen-seg-btn");
+    let reset_dir_btn = gtk4::Button::with_label(if fr { "Défaut" } else { "Reset" });
+    reset_dir_btn.add_css_class("openscreen-seg-btn");
+    let open_dir_btn = gtk4::Button::with_label(if fr { "Ouvrir" } else { "Open Folder" });
+    open_dir_btn.add_css_class("openscreen-seg-btn");
+    let refresh_btn = gtk4::Button::with_label(if fr { "Actualiser" } else { "Refresh" });
+    refresh_btn.add_css_class("openscreen-seg-btn");
+
+    folder_row.append(&dir_lbl);
+    folder_row.append(&change_dir_btn);
+    folder_row.append(&reset_dir_btn);
+    folder_row.append(&open_dir_btn);
+    folder_row.append(&refresh_btn);
+    outer.append(&folder_row);
+
+    // Selection toolbar: Select Unused | Select All | stats summary
+    let sel_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let sel_unused_btn = gtk4::Button::with_label(if fr {
+        "Sélectionner inutilisés"
+    } else {
+        "Select Unused"
+    });
+    sel_unused_btn.add_css_class("openscreen-seg-btn");
+    let sel_all_btn = gtk4::Button::with_label(if fr {
+        "Tout sélectionner"
+    } else {
+        "Select All"
+    });
+    sel_all_btn.add_css_class("openscreen-seg-btn");
+    let stats_lbl = gtk4::Label::new(None);
+    stats_lbl.add_css_class("caption");
+    stats_lbl.add_css_class("openscreen-muted");
+    stats_lbl.set_hexpand(true);
+    stats_lbl.set_xalign(1.0);
+    sel_row.append(&sel_unused_btn);
+    sel_row.append(&sel_all_btn);
+    sel_row.append(&stats_lbl);
+    outer.append(&sel_row);
 
     let scroll = gtk4::ScrolledWindow::new();
     scroll.set_vexpand(true);
+    scroll.set_hscrollbar_policy(gtk4::PolicyType::Never);
     let list_box = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
-    let entries = scan_recordings_dir(&rec_dir);
-    if entries.is_empty() {
-        let empty = gtk4::Label::new(Some(&catalog.t_or(
-            "editor.recordingsDialog.empty",
-            "No recordings found yet.",
-        )));
-        empty.add_css_class("openscreen-muted");
-        list_box.append(&empty);
-    } else {
-        let open_txt = catalog.t_or("common.actions.open", "Open");
-        for entry in entries {
-            let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-            row.add_css_class("openscreen-card");
-            let info = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
-            info.set_hexpand(true);
-            let name_l = gtk4::Label::new(Some(&entry.name));
-            name_l.add_css_class("heading");
-            name_l.set_xalign(0.0);
-            let meta_l = gtk4::Label::new(Some(&format_bytes_human(entry.size_bytes)));
-            meta_l.add_css_class("caption");
-            meta_l.add_css_class("openscreen-muted");
-            meta_l.set_xalign(0.0);
-            info.append(&name_l);
-            info.append(&meta_l);
-
-            let open_b = gtk4::Button::with_label(&open_txt);
-            {
-                let p = entry.path.clone();
-                let cb = Rc::clone(&on_open_recording);
-                let dlg = dialog.clone();
-                open_b.connect_clicked(move |_| {
-                    cb(p.clone());
-                    dlg.close();
-                });
-            }
-            let trash_b = gtk4::Button::from_icon_name("user-trash-symbolic");
-            trash_b.add_css_class("flat");
-            {
-                let p = entry.path.clone();
-                let row_ref = row.clone();
-                let st_ref = status_lbl.clone();
-                trash_b.connect_clicked(move |_| match move_to_trash(&p) {
-                    Ok(()) => {
-                        row_ref.set_visible(false);
-                        st_ref.set_text(&format!("Moved {} to trash.", p.display()));
-                    }
-                    Err(e) => st_ref.set_text(&format!("Delete failed: {e}")),
-                });
-            }
-            row.append(&info);
-            row.append(&open_b);
-            row.append(&trash_b);
-            list_box.append(&row);
-        }
-    }
     scroll.set_child(Some(&list_box));
     outer.append(&scroll);
+
+    // Footer: [Delete Selected] ... [Save Diagnostics] [Close]
+    let footer_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let delete_sel_btn = gtk4::Button::with_label(if fr {
+        "Supprimer la sélection"
+    } else {
+        "Delete Selected"
+    });
+    delete_sel_btn.add_css_class("openscreen-danger-btn");
+    delete_sel_btn.set_sensitive(false);
+
+    let f_spacer = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+    f_spacer.set_hexpand(true);
 
     let diag_btn = gtk4::Button::with_label(&catalog.t_or(
         "common.actions.saveDiagnostics",
         "Save Diagnostics",
     ));
+    diag_btn.add_css_class("openscreen-seg-btn");
+    let close_btn = gtk4::Button::with_label(&catalog.t_or("common.actions.close", "Close"));
+    close_btn.add_css_class("openscreen-seg-btn");
     {
-        let cfg_dir = config_dir;
-        let st_ref = status_lbl.clone();
+        let d_ref = dialog.clone();
+        close_btn.connect_clicked(move |_| d_ref.close());
+    }
+
+    footer_row.append(&delete_sel_btn);
+    footer_row.append(&f_spacer);
+    footer_row.append(&diag_btn);
+    footer_row.append(&close_btn);
+    outer.append(&footer_row);
+
+    let status_lbl = gtk4::Label::new(None);
+    status_lbl.add_css_class("caption");
+    status_lbl.add_css_class("openscreen-muted");
+    status_lbl.set_wrap(true);
+    status_lbl.set_xalign(0.0);
+    outer.append(&status_lbl);
+
+    let bundles_state: Rc<RefCell<Vec<ManagedRecordingBundle>>> = Rc::new(RefCell::new(Vec::new()));
+    let selected_paths: Rc<RefCell<HashSet<PathBuf>>> = Rc::new(RefCell::new(HashSet::new()));
+    let folder_prefix = catalog.t_or("editor.rec.recordingsFolder", "Folder");
+    let open_txt = catalog.t_or("common.actions.open", "Open");
+    let empty_txt = catalog.t_or("editor.recordingsDialog.empty", "No recordings found yet.");
+
+    let update_selection_summary = {
+        let bundles_ref = Rc::clone(&bundles_state);
+        let sel_ref = Rc::clone(&selected_paths);
+        let st_lbl = stats_lbl.clone();
+        let del_b = delete_sel_btn.clone();
+        Rc::new(move || {
+            let bundles = bundles_ref.borrow();
+            let sel = sel_ref.borrow();
+            let total_bytes: u64 = bundles.iter().map(|b| b.total_size_bytes).sum();
+            let sel_count = bundles
+                .iter()
+                .filter(|b| sel.contains(&b.primary_path))
+                .count();
+            let sel_bytes: u64 = bundles
+                .iter()
+                .filter(|b| sel.contains(&b.primary_path))
+                .map(|b| b.total_size_bytes)
+                .sum();
+            let mut txt = format!(
+                "{} {} · {}",
+                bundles.len(),
+                if fr { "enregistrements" } else { "recordings" },
+                format_bytes_human(total_bytes)
+            );
+            if sel_count > 0 {
+                txt.push_str(&format!(
+                    " · {sel_count} {} ({})",
+                    if fr { "sélectionné(s)" } else { "selected" },
+                    format_bytes_human(sel_bytes)
+                ));
+            }
+            st_lbl.set_text(&txt);
+            del_b.set_sensitive(sel_count > 0);
+            del_b.set_label(&if sel_count > 0 {
+                if fr {
+                    format!("Supprimer {sel_count} ({})", format_bytes_human(sel_bytes))
+                } else {
+                    format!("Delete {sel_count} ({})", format_bytes_human(sel_bytes))
+                }
+            } else if fr {
+                "Supprimer la sélection".to_string()
+            } else {
+                "Delete Selected".to_string()
+            });
+        })
+    };
+
+    let rebuild_slot: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+
+    // Shared Delete Confirmation helper (uses GTK4 `AlertDialog::choose`)
+    let confirm_trash_bundles = {
+        let sel_ref = Rc::clone(&selected_paths);
+        let st_l = status_lbl.clone();
+        let slot = Rc::clone(&rebuild_slot);
+        Rc::new(
+            move |parent_widget: &gtk4::Widget, targets: Vec<ManagedRecordingBundle>| {
+                if targets.is_empty() {
+                    return;
+                }
+                let count = targets.len();
+                let sidecar_count: usize = targets.iter().map(|b| b.sidecars.len()).sum();
+                let total_bytes: u64 = targets.iter().map(|b| b.total_size_bytes).sum();
+                let msg = if fr {
+                    format!(
+                        "Déplacer {count} enregistrement(s) ({}) vers la corbeille ?",
+                        format_bytes_human(total_bytes)
+                    )
+                } else {
+                    format!(
+                        "Move {count} recording(s) ({}) to Trash?",
+                        format_bytes_human(total_bytes)
+                    )
+                };
+                let detail = if sidecar_count > 0 {
+                    if fr {
+                        format!(
+                            "Inclut {sidecar_count} fichier(s) associés (webcam / curseur)."
+                        )
+                    } else {
+                        format!("Includes {sidecar_count} associated sidecar file(s) (webcam / cursor).")
+                    }
+                } else if fr {
+                    "Les fichiers seront déplacés vers la corbeille système.".to_string()
+                } else {
+                    "Files will be moved to the system Trash.".to_string()
+                };
+                let confirm = gtk4::AlertDialog::builder()
+                    .message(&msg)
+                    .detail(&detail)
+                    .cancel_button(0)
+                    .default_button(0)
+                    .build();
+                confirm.set_buttons(if fr {
+                    &["Annuler", "Déplacer vers la corbeille"]
+                } else {
+                    &["Cancel", "Move to Trash"]
+                });
+                let owner = parent_widget
+                    .root()
+                    .and_then(|r| r.downcast::<gtk4::Window>().ok());
+                let sel_c = Rc::clone(&sel_ref);
+                let st_c = st_l.clone();
+                let slot_c = Rc::clone(&slot);
+                confirm.choose(
+                    owner.as_ref(),
+                    gtk4::gio::Cancellable::NONE,
+                    move |result| {
+                        if !matches!(result, Ok(1)) {
+                            return;
+                        }
+                        let mut moved = 0usize;
+                        let mut first_err: Option<String> = None;
+                        for b in &targets {
+                            match move_to_trash(&b.primary_path) {
+                                Ok(()) => {
+                                    moved += 1;
+                                    for sc in &b.sidecars {
+                                        let _ = move_to_trash(sc);
+                                    }
+                                    sel_c.borrow_mut().remove(&b.primary_path);
+                                }
+                                Err(err) => {
+                                    if first_err.is_none() {
+                                        first_err = Some(err.to_string());
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(err) = first_err {
+                            st_c.set_text(&format!(
+                                "Moved {moved}/{count} to Trash (error: {err})"
+                            ));
+                        } else {
+                            st_c.set_text(&if fr {
+                                format!("{moved} enregistrement(s) déplacé(s) vers la corbeille.")
+                            } else {
+                                format!("Moved {moved} recording(s) to Trash.")
+                            });
+                        }
+                        if let Some(f) = slot_c.borrow().clone() {
+                            f();
+                        }
+                    },
+                );
+            },
+        )
+    };
+
+    let rebuild_list: Rc<dyn Fn()> = {
+        let dir_fn = Rc::clone(&resolve_dir);
+        let dir_l = dir_lbl.clone();
+        let lb = list_box.clone();
+        let doc_ref = Rc::clone(&deps.doc);
+        let bundles_ref = Rc::clone(&bundles_state);
+        let sel_ref = Rc::clone(&selected_paths);
+        let upd_sum = Rc::clone(&update_selection_summary);
+        let on_open = Rc::clone(&deps.on_open_recording);
+        let confirm_del = Rc::clone(&confirm_trash_bundles);
+        let dlg_ref = dialog.clone();
+        let f_prefix = folder_prefix.clone();
+        let o_txt = open_txt.clone();
+        let e_txt = empty_txt.clone();
+
+        Rc::new(move || {
+            let rec_dir = dir_fn();
+            dir_l.set_text(&format!("{f_prefix}: {}", rec_dir.display()));
+            let scan = scan_managed_recordings(&rec_dir, Some(&doc_ref.borrow()));
+            let valid_paths: HashSet<PathBuf> = scan
+                .bundles
+                .iter()
+                .filter(|b| !b.in_open_project)
+                .map(|b| b.primary_path.clone())
+                .collect();
+            sel_ref.borrow_mut().retain(|p| valid_paths.contains(p));
+            *bundles_ref.borrow_mut() = scan.bundles.clone();
+
+            while let Some(ch) = lb.first_child() {
+                lb.remove(&ch);
+            }
+            if let Some(ref err_msg) = scan.error {
+                let el = gtk4::Label::new(Some(err_msg));
+                el.add_css_class("caption");
+                el.set_xalign(0.0);
+                el.set_wrap(true);
+                lb.append(&el);
+            }
+            if !scan.corrupt_projects.is_empty() {
+                let cl = gtk4::Label::new(Some(&format!(
+                    "⚠ {} unreadable project file(s) skipped: {}",
+                    scan.corrupt_projects.len(),
+                    scan.corrupt_projects.join(", ")
+                )));
+                cl.add_css_class("caption");
+                cl.add_css_class("openscreen-muted");
+                cl.set_xalign(0.0);
+                cl.set_wrap(true);
+                lb.append(&cl);
+            }
+            if scan.bundles.is_empty() {
+                let empty = gtk4::Label::new(Some(&e_txt));
+                empty.add_css_class("openscreen-muted");
+                empty.set_margin_top(20);
+                lb.append(&empty);
+            } else {
+                for bundle in scan.bundles {
+                    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                    row.add_css_class("openscreen-card");
+
+                    let chk = gtk4::CheckButton::new();
+                    chk.set_active(sel_ref.borrow().contains(&bundle.primary_path));
+                    chk.set_sensitive(!bundle.in_open_project);
+                    if bundle.in_open_project {
+                        chk.set_tooltip_text(Some(if fr {
+                            "Utilisé dans le projet ouvert"
+                        } else {
+                            "Used in the currently open project"
+                        }));
+                    } else {
+                        let p = bundle.primary_path.clone();
+                        let s_ref = Rc::clone(&sel_ref);
+                        let sum_cb = Rc::clone(&upd_sum);
+                        chk.connect_toggled(move |c| {
+                            if c.is_active() {
+                                s_ref.borrow_mut().insert(p.clone());
+                            } else {
+                                s_ref.borrow_mut().remove(&p);
+                            }
+                            sum_cb();
+                        });
+                    }
+                    row.append(&chk);
+
+                    let info = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+                    info.set_hexpand(true);
+                    let name_l = gtk4::Label::new(Some(&bundle.name));
+                    name_l.add_css_class("heading");
+                    name_l.set_xalign(0.0);
+                    name_l.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+
+                    let mut meta_parts = vec![format_bytes_human(bundle.total_size_bytes)];
+                    if !bundle.sidecars.is_empty() {
+                        meta_parts.push(format!("+{} sidecar", bundle.sidecars.len()));
+                    }
+                    if bundle.in_open_project {
+                        meta_parts.push(
+                            if fr {
+                                "Projet ouvert"
+                            } else {
+                                "In open project"
+                            }
+                            .to_string(),
+                        );
+                    } else if !bundle.used_by.is_empty() {
+                        meta_parts.push(format!(
+                            "{} {}",
+                            if fr { "Utilisé par" } else { "Used by" },
+                            bundle.used_by.join(", ")
+                        ));
+                    } else {
+                        meta_parts.push(if fr { "Inutilisé" } else { "Unused" }.to_string());
+                    }
+                    let meta_l = gtk4::Label::new(Some(&meta_parts.join(" · ")));
+                    meta_l.add_css_class("caption");
+                    meta_l.add_css_class("openscreen-muted");
+                    meta_l.set_xalign(0.0);
+                    meta_l.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                    info.append(&name_l);
+                    info.append(&meta_l);
+                    row.append(&info);
+
+                    let open_b = gtk4::Button::with_label(&o_txt);
+                    open_b.add_css_class("openscreen-seg-btn");
+                    {
+                        let p = bundle.primary_path.clone();
+                        let cb = Rc::clone(&on_open);
+                        let dlg = dlg_ref.clone();
+                        open_b.connect_clicked(move |_| {
+                            dlg.close();
+                            cb(p.clone());
+                        });
+                    }
+                    row.append(&open_b);
+
+                    let rev_b = gtk4::Button::with_label(if fr { "Afficher" } else { "Reveal" });
+                    rev_b.add_css_class("openscreen-seg-btn");
+                    {
+                        let p = bundle.primary_path.clone();
+                        rev_b.connect_clicked(move |_| {
+                            let target = p.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(&p);
+                            open_path_with_xdg(target);
+                        });
+                    }
+                    row.append(&rev_b);
+
+                    let trash_b = gtk4::Button::from_icon_name("user-trash-symbolic");
+                    trash_b.add_css_class("flat");
+                    trash_b.set_sensitive(!bundle.in_open_project);
+                    {
+                        let target_bundle = bundle.clone();
+                        let conf = Rc::clone(&confirm_del);
+                        trash_b.connect_clicked(move |btn| {
+                            conf(btn.upcast_ref::<gtk4::Widget>(), vec![target_bundle.clone()]);
+                        });
+                    }
+                    row.append(&trash_b);
+
+                    lb.append(&row);
+                }
+            }
+            upd_sum();
+        })
+    };
+    *rebuild_slot.borrow_mut() = Some(Rc::clone(&rebuild_list));
+    rebuild_list();
+
+    // Wire Change Folder
+    {
+        let s_ref = Rc::clone(&deps.settings);
+        let cfg_dir = deps.config_dir.clone();
+        let rb = Rc::clone(&rebuild_list);
+        let st_l = status_lbl.clone();
+        let folder_title = catalog.t_or("editor.rec.recordingsFolder", "Recordings folder");
+        change_dir_btn.connect_clicked(move |btn| {
+            let chooser = gtk4::FileDialog::builder().title(&folder_title).build();
+            let parent = btn.root().and_then(|r| r.downcast::<gtk4::Window>().ok());
+            let s_c = Rc::clone(&s_ref);
+            let cfg_c = cfg_dir.clone();
+            let rb_c = Rc::clone(&rb);
+            let st_c = st_l.clone();
+            chooser.select_folder(
+                parent.as_ref(),
+                gtk4::gio::Cancellable::NONE,
+                move |res| {
+                    if let Some(path) = res.ok().and_then(|f| f.path()) {
+                        let path_str = path.to_string_lossy().to_string();
+                        {
+                            let mut s = s_c.borrow_mut();
+                            s.recordings_dir = Some(path_str.clone());
+                            s.recording_prefs.recordings_dir = Some(path_str.clone());
+                            let _ = save_persisted_settings(&cfg_c, &s);
+                        }
+                        st_c.set_text(&if fr {
+                            format!("Dossier des enregistrements : {path_str}")
+                        } else {
+                            format!("Recordings folder changed to {path_str}")
+                        });
+                        rb_c();
+                    }
+                },
+            );
+        });
+    }
+
+    // Wire Reset Folder
+    {
+        let s_ref = Rc::clone(&deps.settings);
+        let cfg_dir = deps.config_dir.clone();
+        let rb = Rc::clone(&rebuild_list);
+        let st_l = status_lbl.clone();
+        reset_dir_btn.connect_clicked(move |_| {
+            {
+                let mut s = s_ref.borrow_mut();
+                s.recordings_dir = None;
+                s.recording_prefs.recordings_dir = None;
+                let _ = save_persisted_settings(&cfg_dir, &s);
+            }
+            st_l.set_text(if fr {
+                "Dossier des enregistrements réinitialisé par défaut."
+            } else {
+                "Reset recordings folder to default."
+            });
+            rb();
+        });
+    }
+
+    // Wire Open Folder
+    {
+        let dir_fn = Rc::clone(&resolve_dir);
+        open_dir_btn.connect_clicked(move |_| {
+            let dir = dir_fn();
+            let _ = std::fs::create_dir_all(&dir);
+            open_path_with_xdg(&dir);
+        });
+    }
+
+    // Wire Refresh
+    {
+        let rb = Rc::clone(&rebuild_list);
+        let st_l = status_lbl.clone();
+        refresh_btn.connect_clicked(move |_| {
+            rb();
+            st_l.set_text(if fr {
+                "Liste des enregistrements actualisée."
+            } else {
+                "Refreshed recordings folder."
+            });
+        });
+    }
+
+    // Wire Select Unused
+    {
+        let bundles_ref = Rc::clone(&bundles_state);
+        let sel_ref = Rc::clone(&selected_paths);
+        let rb = Rc::clone(&rebuild_list);
+        sel_unused_btn.connect_clicked(move |_| {
+            {
+                let mut sel = sel_ref.borrow_mut();
+                sel.clear();
+                for b in bundles_ref.borrow().iter() {
+                    if !b.in_open_project && b.used_by.is_empty() {
+                        sel.insert(b.primary_path.clone());
+                    }
+                }
+            }
+            rb();
+        });
+    }
+
+    // Wire Select All (toggle all deletable bundles)
+    {
+        let bundles_ref = Rc::clone(&bundles_state);
+        let sel_ref = Rc::clone(&selected_paths);
+        let rb = Rc::clone(&rebuild_list);
+        sel_all_btn.connect_clicked(move |_| {
+            {
+                let deletable: Vec<PathBuf> = bundles_ref
+                    .borrow()
+                    .iter()
+                    .filter(|b| !b.in_open_project)
+                    .map(|b| b.primary_path.clone())
+                    .collect();
+                let mut sel = sel_ref.borrow_mut();
+                let all_selected = !deletable.is_empty()
+                    && deletable.iter().all(|p| sel.contains(p));
+                sel.clear();
+                if !all_selected {
+                    for p in deletable {
+                        sel.insert(p);
+                    }
+                }
+            }
+            rb();
+        });
+    }
+
+    // Wire Delete Selected -> confirmation dialog
+    {
+        let bundles_ref = Rc::clone(&bundles_state);
+        let sel_ref = Rc::clone(&selected_paths);
+        let conf = Rc::clone(&confirm_trash_bundles);
+        delete_sel_btn.connect_clicked(move |btn| {
+            let sel = sel_ref.borrow();
+            let targets: Vec<ManagedRecordingBundle> = bundles_ref
+                .borrow()
+                .iter()
+                .filter(|b| !b.in_open_project && sel.contains(&b.primary_path))
+                .cloned()
+                .collect();
+            drop(sel);
+            conf(btn.upcast_ref::<gtk4::Widget>(), targets);
+        });
+    }
+
+    // Wire Save Diagnostics
+    {
+        let cfg_dir = deps.config_dir;
+        let st_ref = status_lbl;
+        let snap = deps.diag_snapshot;
         diag_btn.connect_clicked(move |_| {
-            let bytes = build_diagnostics_zip_from_snapshot(&diag_snapshot);
+            let bytes = build_diagnostics_zip_from_snapshot(&snap);
             let out_path = cfg_dir.join("openscreen-linux-diagnostics.zip");
             let _ = std::fs::create_dir_all(&cfg_dir);
             match std::fs::write(&out_path, &bytes) {
@@ -2719,8 +5215,6 @@ pub fn build_recordings_manager_dialog(
             }
         });
     }
-    outer.append(&diag_btn);
-    outer.append(&status_lbl);
 
     toolbar_view.set_content(Some(&outer));
     dialog.set_child(Some(&toolbar_view));
@@ -2756,17 +5250,57 @@ pub fn gdk_key_to_keycode(keyval: gdk::Key) -> Option<KeyCode> {
     if keyval == gdk::Key::Escape {
         return Some(KeyCode::Escape);
     }
-    if let Some(ch) = keyval.to_unicode() {
-        if ch.is_ascii_alphanumeric() {
-            return Some(KeyCode::Char(ch.to_ascii_uppercase()));
-        }
+    if keyval == gdk::Key::F1 {
+        return Some(KeyCode::Function(1));
+    }
+    if keyval == gdk::Key::F2 {
+        return Some(KeyCode::Function(2));
+    }
+    if keyval == gdk::Key::F3 {
+        return Some(KeyCode::Function(3));
+    }
+    if keyval == gdk::Key::F4 {
+        return Some(KeyCode::Function(4));
+    }
+    if keyval == gdk::Key::F5 {
+        return Some(KeyCode::Function(5));
+    }
+    if keyval == gdk::Key::F6 {
+        return Some(KeyCode::Function(6));
+    }
+    if keyval == gdk::Key::F7 {
+        return Some(KeyCode::Function(7));
+    }
+    if keyval == gdk::Key::F8 {
+        return Some(KeyCode::Function(8));
+    }
+    if keyval == gdk::Key::F9 {
+        return Some(KeyCode::Function(9));
+    }
+    if keyval == gdk::Key::F10 {
+        return Some(KeyCode::Function(10));
+    }
+    if keyval == gdk::Key::F11 {
+        return Some(KeyCode::Function(11));
+    }
+    if keyval == gdk::Key::F12 {
+        return Some(KeyCode::Function(12));
+    }
+    if let Some(ch) = keyval.to_unicode().filter(|c| c.is_ascii_alphanumeric()) {
+        return Some(KeyCode::Char(ch.to_ascii_uppercase()));
     }
     None
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{compute_ratio_crop, render_progress_pct};
+    use super::{
+        compute_ratio_crop, delete_whisper_catalog_model, find_installed_whisper_model,
+        load_custom_vocabulary, render_progress_pct, save_custom_vocabulary, LINUX_WHISPER_MODELS,
+    };
+    use openscreen_app::settings_store::default_stt_models_dir;
+    use openscreen_core::document::create_empty_document;
+    use openscreen_core::store::next_unique_id;
 
     #[test]
     fn export_progress_starts_at_zero_and_waits_for_success_before_100() {
@@ -2795,5 +5329,55 @@ mod tests {
         let r_9_16 = compute_ratio_crop(1920.0, 1080.0, 9.0 / 16.0);
         let eff_v = (r_9_16.width * 1920.0) / (r_9_16.height * 1080.0);
         assert!((eff_v - 9.0 / 16.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn whisper_catalog_covers_all_five_models_detects_install_and_deletes() {
+        assert_eq!(LINUX_WHISPER_MODELS.len(), 5);
+        let ids: Vec<&str> = LINUX_WHISPER_MODELS.iter().map(|m| m.id).collect();
+        assert_eq!(ids, vec!["tiny", "base", "small", "medium", "large-v3-turbo"]);
+
+        let cfg = std::env::temp_dir().join(format!("os_stt_cat_{}", next_unique_id("w")));
+        let ggml_dir = default_stt_models_dir(&cfg).join("whisper-ggml");
+        std::fs::create_dir_all(&ggml_dir).unwrap();
+
+        let turbo = &LINUX_WHISPER_MODELS[4];
+        assert!(find_installed_whisper_model(&cfg, turbo).is_none());
+        let file = ggml_dir.join(turbo.target_filename);
+        std::fs::write(&file, vec![42u8; 4096]).unwrap();
+
+        let (found_path, bytes) = find_installed_whisper_model(&cfg, turbo).unwrap();
+        assert_eq!(found_path, file);
+        assert_eq!(bytes, 4096);
+
+        let freed = delete_whisper_catalog_model(&cfg, turbo).unwrap();
+        assert_eq!(freed, 4096);
+        assert!(find_installed_whisper_model(&cfg, turbo).is_none());
+
+        let _ = std::fs::remove_dir_all(&cfg);
+    }
+
+    #[test]
+    fn custom_vocabulary_round_trips_to_document_and_disk() {
+        let cfg = std::env::temp_dir().join(format!("os_vocab_{}", next_unique_id("v")));
+        let mut doc = create_empty_document("v1", "Vocab Test", "2026-01-01T00:00:00Z");
+        save_custom_vocabulary(&mut doc, &cfg, "OpenScreen, PipeWire, Wayland");
+        assert_eq!(
+            doc.project.vocabulary.as_deref(),
+            Some("OpenScreen, PipeWire, Wayland")
+        );
+        assert_eq!(
+            load_custom_vocabulary(&doc, &cfg),
+            "OpenScreen, PipeWire, Wayland"
+        );
+        let fresh_doc = create_empty_document("v2", "Fresh", "2026-01-01T00:00:00Z");
+        assert_eq!(
+            load_custom_vocabulary(&fresh_doc, &cfg),
+            "OpenScreen, PipeWire, Wayland"
+        );
+        save_custom_vocabulary(&mut doc, &cfg, "   ");
+        assert_eq!(doc.project.vocabulary, None);
+        assert_eq!(load_custom_vocabulary(&doc, &cfg), "");
+        let _ = std::fs::remove_dir_all(&cfg);
     }
 }

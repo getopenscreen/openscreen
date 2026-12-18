@@ -1,33 +1,49 @@
-//! `FloatingInspector` matching v2.5.0 / V3 right panel + 6-icon rail:
+//! `FloatingInspector` matching v2.5.0 / V3 right panel + canonical 5-tab rail + Edit Clip action:
 //! 1. Composition (`Effects`): Image / Gradient / Color `GtkStack`, Animation, Blur, Format,
 //!    Recording fill, Frame + Light/Dark theme, Shadow, Padding, Roundness, Motion blur (all undoable)
 //! 2. Camera (`Layout`): 5 layout presets, Mirror, Shrink on zoom, Shadow, Camera shape
-//!    (`Square`/`Original`, Roundness, 9-anchor Position), Size, Real decoded Webcam crop
+//!    (`Square`/`Original`, Roundness, 9-anchor Position), Size, ONNX AI Background mode
+//!    (`Original`/`Cutout`/`Blur`/`Custom` color & image), Interactive Webcam crop (`GestureDrag` + scroll/zoom + Reset)
 //! 3. Audio (`Audio`): Output level, Mute recording, Reset audio (resets both level & mute)
-//! 4. Cursor (`Cursor`): Show cursor, Auto-hide, Cursor style sprites, 3D cursor, Size,
-//!    Smoothing, Motion blur, Click bounce, Click impact, Always arrow, Auto-zoom
-//! 5. Transcript (`TranscriptPaneWidget`)
-//! 6. Captions: Enable captions, Style presets, 6-anchor Position + insets, Customize
-//!    (font size, bold, color, plate), Language & Translate
+//! 4. Cursor (`Cursor`, hidden when `!has_cursor`): Show cursor, Auto-hide, Per-cursor-type override grid,
+//!    Cursor style sprites, 3D cursor, Size, Smoothing, Motion blur, Click bounce, Click impact,
+//!    Click sound toggle + volume gain, Auto-zoom
+//! 5. Transcript & Captions (`Transcript | Captions` segmented sub-toggle inside Transcript panel):
+//!    - Transcript (`TranscriptPaneWidget`)
+//!    - Captions: Enable captions, Style presets, 6-anchor Position + insets, Customize
+//!      (font size, bold, color, plate), Real async LLM translation + Revert to Original, Export SRT / WebVTT
+//! + Explicit **Edit Clip** button on the right rail invoking the Edit Clip modal
 //! + Full Region Selection Inspectors (`Zoom`, `Speed`, `Trim`, `Annotation`, `Clip`, `AudioTrack`, `LayoutRegion`)
 //!   with zero `RefCell` borrow-across-callback hazards.
 
 use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use gtk4::prelude::*;
 use openscreen_app::lucide_data::VectorIcon;
-use openscreen_app::settings_store::{PersistedNativeSettings, CURSOR_THEME_IDS};
+use openscreen_app::scene_assets::{collect_recorded_cursor_types, resolve_scene_asset_path};
+use openscreen_app::settings_store::{
+    onnx_segmentation_ready, PersistedNativeSettings, CURSOR_THEME_IDS, TRANSLATION_LANGUAGES,
+};
+use openscreen_app::transcript_ops::translate_segments_via_llm;
 use openscreen_core::captions::{
-    apply_named_caption_style, read_caption_settings, write_caption_settings,
+    apply_named_caption_style, delete_caption_translation, format_subtitle_file, raw_caption_cues,
+    read_caption_settings, read_caption_translations, write_caption_settings,
+    write_caption_translation, SubtitleFormat,
 };
 use openscreen_core::commands::CommandHistory;
 use openscreen_core::document::{
-    AnnotationType, ArrowDirection, AxcutClipCropRegion, AxcutDocument, BlurData, BlurShape,
-    BlurType, FigureData, LayoutPreset, Rotation3DPreset, TextAnimationKind, ZoomFocusMode,
+    AnnotationType, ArrowDirection, AxcutClipCropRegion, AxcutDocument, AxcutTranscript, BlurData,
+    BlurShape, BlurType, FigureData, LayoutPreset, Rotation3DPreset, TextAnimationKind,
+    TranscriptSegmentKind, ZoomFocusMode,
 };
+use openscreen_core::export::sanitize_export_filename;
 use openscreen_core::scene::effective_zoom_scale;
+use openscreen_core::store::write_file_atomic;
 use openscreen_core::timeline::pills;
 
 use crate::ai_client::resolve_provider_auth;
@@ -73,18 +89,28 @@ const CAPTION_TEXT_COLORS: &[&str] = &[
     "#ffffff", "#fde047", "#111111", "#10b981", "#38bdf8", "#f472b6",
 ];
 
-const CAPTION_TRANSLATE_TARGETS: &[(&str, &str)] = &[
-    ("", "Original (transcript)"),
-    ("en", "English"),
-    ("fr", "Français"),
-    ("es", "Español"),
-    ("de", "Deutsch"),
-    ("it", "Italiano"),
-    ("pt-BR", "Português (Brasil)"),
-    ("ja-JP", "日本語"),
-    ("ko-KR", "한국어"),
-    ("zh-CN", "简体中文"),
-    ("ar", "العربية"),
+const WEBCAM_BG_COLOR_PRESETS: &[&str] = &[
+    "#10b981", "#0f172a", "#1e293b", "#3b82f6", "#6366f1", "#ec4899", "#f97316", "#ffffff",
+];
+
+const WEBCAM_MIN_CROP_SIZE: f64 = 0.25;
+
+const CANONICAL_CURSOR_TYPES: &[&str] = &[
+    "pointer",
+    "text",
+    "crosshair",
+    "open-hand",
+    "wait",
+    "move",
+    "resize-ew",
+];
+
+const RAIL_FACETS: [InspectorFacet; 5] = [
+    InspectorFacet::Effects,
+    InspectorFacet::Layout,
+    InspectorFacet::Audio,
+    InspectorFacet::Cursor,
+    InspectorFacet::Transcript,
 ];
 
 pub struct InspectorDeps {
@@ -218,7 +244,23 @@ struct LayoutControls {
     roundness_scale: gtk4::Scale,
     anchor_buttons: Vec<(&'static str, gtk4::ToggleButton)>,
     size_scale: gtk4::Scale,
+    bg_mode_buttons: Vec<(&'static str, gtk4::ToggleButton)>,
+    bg_blur_box: gtk4::Box,
+    bg_blur_scale: gtk4::Scale,
+    bg_custom_box: gtk4::Box,
+    bg_custom_tab_color: gtk4::ToggleButton,
+    bg_custom_tab_image: gtk4::ToggleButton,
+    bg_custom_stack: gtk4::Stack,
+    bg_color_buttons: Vec<(String, gtk4::Button)>,
+    bg_color_entry: gtk4::Entry,
+    bg_color_preview: gtk4::DrawingArea,
+    bg_color_hex: Rc<RefCell<String>>,
+    bg_image_label: gtk4::Label,
+    bg_wallpaper_buttons: Vec<(String, gtk4::Button)>,
     crop_box: gtk4::DrawingArea,
+    crop_zoom_scale: gtk4::Scale,
+    crop_zoom_lbl: gtk4::Label,
+    crop_reset_btn: gtk4::Button,
     no_webcam_text: Rc<RefCell<String>>,
 }
 
@@ -230,9 +272,17 @@ struct AudioControls {
 struct CursorControls {
     show_sw: gtk4::Switch,
     auto_hide_sw: gtk4::Switch,
-    always_arrow_sw: gtk4::Switch,
     model3d_sw: gtk4::Switch,
     impact_sw: gtk4::Switch,
+    click_sound_box: gtk4::Box,
+    click_sound_sw: gtk4::Switch,
+    click_sound_vol_row: gtk4::Box,
+    click_sound_vol_scale: gtk4::Scale,
+    cursor_types_section: gtk4::Box,
+    cursor_types_grid_host: gtk4::Box,
+    cursor_type_buttons: RefCell<Vec<(String, gtk4::ToggleButton)>>,
+    cursor_types_state: Rc<RefCell<Vec<String>>>,
+    cursor_types_cache_key: RefCell<(String, Vec<String>)>,
     theme_buttons: Vec<(&'static str, gtk4::ToggleButton)>,
     bounce_buttons: Vec<(f64, gtk4::ToggleButton)>,
     size_scale: gtk4::Scale,
@@ -250,6 +300,11 @@ struct CaptionsControls {
     bold_sw: gtk4::Switch,
     bg_sw: gtk4::Switch,
     opacity_scale: gtk4::Scale,
+    display_lang_lbl: gtk4::Label,
+    revert_lang_btn: gtk4::Button,
+    delete_tr_btn: gtk4::Button,
+    export_srt_btn: gtk4::Button,
+    export_vtt_btn: gtk4::Button,
 }
 
 pub struct FloatingInspectorWidget {
@@ -263,6 +318,16 @@ pub struct FloatingInspectorWidget {
     pub selection_label: gtk4::Label,
     pub selection_body: gtk4::Box,
     pub transcript_pane: TranscriptPaneWidget,
+    pub transcript_sub_btn: gtk4::ToggleButton,
+    pub captions_sub_btn: gtk4::ToggleButton,
+    pub transcript_sub_stack: gtk4::Stack,
+    pub rail_facet_buttons: Vec<(InspectorFacet, gtk4::ToggleButton)>,
+    pub edit_clip_btn: gtk4::Button,
+    pub export_srt_btn: gtk4::Button,
+    pub export_vtt_btn: gtk4::Button,
+    pub cursor_click_sound_sw: gtk4::Switch,
+    pub webcam_crop_reset_btn: gtk4::Button,
+    pub webcam_bg_mode_buttons: Vec<(&'static str, gtk4::ToggleButton)>,
     effects_controls: EffectsControls,
     layout_controls: LayoutControls,
     audio_controls: AudioControls,
@@ -350,14 +415,16 @@ impl FloatingInspectorWidget {
         stack.add_named(&wrap_scroll(&audio_page), Some(InspectorFacet::Audio.id()));
 
         // Facet 4: Cursor + Auto-zoom
-        let (cursor_page, cursor_controls) =
-            build_cursor_page(&catalog_snap, &locale_reg, session.clone(), on_tool);
+        let (cursor_page, cursor_controls) = build_cursor_page(
+            &catalog_snap,
+            Rc::clone(&locale),
+            &locale_reg,
+            session.clone(),
+            on_tool,
+        );
         stack.add_named(&wrap_scroll(&cursor_page), Some(InspectorFacet::Cursor.id()));
 
-        // Facet 5: Transcript V3
-        stack.add_named(&transcript_pane.root, Some(InspectorFacet::Transcript.id()));
-
-        // Facet 6: Captions
+        // Facet 5: Transcript + Captions segmented sub-toggle inside Transcript panel
         let (captions_page, captions_controls) = build_captions_page(
             &transcript_pane,
             &catalog_snap,
@@ -368,7 +435,43 @@ impl FloatingInspectorWidget {
             Rc::clone(&settings),
             Rc::clone(&on_open_preferences),
         );
-        stack.add_named(&wrap_scroll(&captions_page), Some(InspectorFacet::Captions.id()));
+        let transcript_host = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+        transcript_host.set_vexpand(true);
+        transcript_host.set_hexpand(true);
+
+        let sub_tabs = gtk4::Box::new(gtk4::Orientation::Horizontal, 2);
+        sub_tabs.add_css_class("openscreen-mode-pill");
+        let transcript_sub_btn = gtk4::ToggleButton::with_label(
+            &catalog_snap.t_or("settings.facets.transcript", "Transcript"),
+        );
+        transcript_sub_btn.set_hexpand(true);
+        transcript_sub_btn.set_active(true);
+        locale_reg.bind_toggle(
+            &transcript_sub_btn,
+            "settings.facets.transcript",
+            "Transcript",
+        );
+        let captions_sub_btn = gtk4::ToggleButton::with_label(
+            &catalog_snap.t_or("settings.facets.captions", "Captions"),
+        );
+        captions_sub_btn.set_hexpand(true);
+        captions_sub_btn.set_group(Some(&transcript_sub_btn));
+        locale_reg.bind_toggle(&captions_sub_btn, "settings.facets.captions", "Captions");
+        sub_tabs.append(&transcript_sub_btn);
+        sub_tabs.append(&captions_sub_btn);
+
+        let transcript_sub_stack = gtk4::Stack::new();
+        transcript_sub_stack.set_vexpand(true);
+        transcript_sub_stack.set_hexpand(true);
+        transcript_sub_stack.set_hhomogeneous(false);
+        transcript_sub_stack.set_vhomogeneous(false);
+        transcript_sub_stack.add_named(&transcript_pane.root, Some("transcript"));
+        transcript_sub_stack.add_named(&wrap_scroll(&captions_page), Some("captions"));
+        transcript_sub_stack.set_visible_child_name("transcript");
+
+        transcript_host.append(&sub_tabs);
+        transcript_host.append(&transcript_sub_stack);
+        stack.add_named(&transcript_host, Some(InspectorFacet::Transcript.id()));
 
         // Dynamic Selection Pane
         let selection_box = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
@@ -410,16 +513,18 @@ impl FloatingInspectorWidget {
         body_box.append(&stack);
         card_frame.append(&body_box);
 
-        // Right-edge 6-facet vertical rail (icon 6 = CC / Captions!)
+        // Right-edge canonical 5-facet vertical rail + explicit Edit Clip action
         let rail = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
         rail.add_css_class("openscreen-rail");
-        rail.set_size_request(52, 262);
+        rail.set_size_request(52, 266);
         rail.set_valign(gtk4::Align::Start);
         let active_facet = Rc::new(RefCell::new(InspectorFacet::Effects));
-        let mut facet_buttons = Vec::new();
+        let active_selection: Rc<RefCell<Option<TimelineSelection>>> = Rc::new(RefCell::new(None));
+        let mut rail_facet_buttons = Vec::new();
         let mut first_btn: Option<gtk4::ToggleButton> = None;
+        let mut transcript_rail_btn: Option<gtk4::ToggleButton> = None;
 
-        for facet in InspectorFacet::ALL {
+        for facet in RAIL_FACETS {
             let btn = gtk4::ToggleButton::new();
             let vicon = match facet {
                 InspectorFacet::Effects => VectorIcon::SlidersHorizontal,
@@ -438,30 +543,147 @@ impl FloatingInspectorWidget {
                 btn.set_active(true);
                 first_btn = Some(btn.clone());
             }
+            if facet == InspectorFacet::Transcript {
+                transcript_rail_btn = Some(btn.clone());
+            }
             {
                 let stack_ref = stack.clone();
+                let sub_stack_ref = transcript_sub_stack.clone();
+                let cap_sub_ref = captions_sub_btn.clone();
                 let card_ref = card_frame.clone();
                 let af_ref = Rc::clone(&active_facet);
                 let cb = Rc::clone(&on_facet_selected);
                 btn.connect_toggled(move |b| {
                     if b.is_active() {
-                        *af_ref.borrow_mut() = facet;
-                        stack_ref.set_visible_child_name(facet.id());
-                        card_ref.set_width_request(if facet == InspectorFacet::Transcript {
-                            456
+                        if facet == InspectorFacet::Transcript {
+                            let on_captions = cap_sub_ref.is_active();
+                            let eff = if on_captions {
+                                InspectorFacet::Captions
+                            } else {
+                                InspectorFacet::Transcript
+                            };
+                            *af_ref.borrow_mut() = eff;
+                            stack_ref.set_visible_child_name(InspectorFacet::Transcript.id());
+                            sub_stack_ref.set_visible_child_name(if on_captions {
+                                "captions"
+                            } else {
+                                "transcript"
+                            });
+                            card_ref.set_width_request(if on_captions { 316 } else { 456 });
+                            cb(eff);
                         } else {
-                            316
-                        });
-                        cb(facet);
+                            *af_ref.borrow_mut() = facet;
+                            stack_ref.set_visible_child_name(facet.id());
+                            card_ref.set_width_request(316);
+                            cb(facet);
+                        }
                     }
                 });
             }
             rail.append(&btn);
-            facet_buttons.push((facet, btn));
+            rail_facet_buttons.push((facet, btn));
         }
+
+        if let Some(tr_rail_btn) = transcript_rail_btn {
+            {
+                let stack_ref = stack.clone();
+                let sub_stack_ref = transcript_sub_stack.clone();
+                let card_ref = card_frame.clone();
+                let af_ref = Rc::clone(&active_facet);
+                let tr_btn_ref = tr_rail_btn.clone();
+                let cb = Rc::clone(&on_facet_selected);
+                transcript_sub_btn.connect_toggled(move |b| {
+                    if b.is_active() {
+                        sub_stack_ref.set_visible_child_name("transcript");
+                        stack_ref.set_visible_child_name(InspectorFacet::Transcript.id());
+                        card_ref.set_width_request(456);
+                        *af_ref.borrow_mut() = InspectorFacet::Transcript;
+                        if !tr_btn_ref.is_active() {
+                            tr_btn_ref.set_active(true);
+                        } else {
+                            cb(InspectorFacet::Transcript);
+                        }
+                    }
+                });
+            }
+            {
+                let stack_ref = stack.clone();
+                let sub_stack_ref = transcript_sub_stack.clone();
+                let card_ref = card_frame.clone();
+                let af_ref = Rc::clone(&active_facet);
+                let tr_btn_ref = tr_rail_btn;
+                let cb = Rc::clone(&on_facet_selected);
+                captions_sub_btn.connect_toggled(move |b| {
+                    if b.is_active() {
+                        sub_stack_ref.set_visible_child_name("captions");
+                        stack_ref.set_visible_child_name(InspectorFacet::Transcript.id());
+                        card_ref.set_width_request(316);
+                        *af_ref.borrow_mut() = InspectorFacet::Captions;
+                        if !tr_btn_ref.is_active() {
+                            tr_btn_ref.set_active(true);
+                        } else {
+                            cb(InspectorFacet::Captions);
+                        }
+                    }
+                });
+            }
+        }
+
+        let rail_sep = gtk4::Separator::new(gtk4::Orientation::Horizontal);
+        rail_sep.set_margin_top(2);
+        rail_sep.set_margin_bottom(2);
+        rail_sep.set_margin_start(6);
+        rail_sep.set_margin_end(6);
+        rail.append(&rail_sep);
+
+        let edit_clip_btn = gtk4::Button::new();
+        edit_clip_btn.add_css_class("flat");
+        edit_clip_btn.set_size_request(38, 38);
+        edit_clip_btn.set_child(Some(&lucide_image(
+            VectorIcon::Pencil,
+            17,
+            "#8b95a3",
+            "document-edit-symbolic",
+        )));
+        edit_clip_btn.set_tooltip_text(Some(
+            &catalog_snap.t_or("editor.editClipDialog.title", "Edit clip"),
+        ));
+        locale_reg.bind_tooltip(&edit_clip_btn, "editor.editClipDialog.title", "Edit clip");
+        {
+            let doc_ref = Rc::clone(&doc);
+            let sel_ref = Rc::clone(&active_selection);
+            let open_cb = Rc::clone(&on_open_edit_clip);
+            edit_clip_btn.connect_clicked(move |_| {
+                let selected_clip = match sel_ref.borrow().as_ref() {
+                    Some(TimelineSelection::Clip(cid)) => Some(cid.clone()),
+                    _ => None,
+                };
+                let target = selected_clip.or_else(|| {
+                    doc_ref
+                        .borrow()
+                        .timeline
+                        .clips
+                        .first()
+                        .map(|c| c.id.clone())
+                });
+                if let Some(cid) = target {
+                    open_cb(cid);
+                }
+            });
+        }
+        rail.append(&edit_clip_btn);
+
+        let mut facet_buttons = rail_facet_buttons.clone();
+        facet_buttons.push((InspectorFacet::Captions, captions_sub_btn.clone()));
 
         root.append(&card_frame);
         root.append(&rail);
+
+        let export_srt_btn = captions_controls.export_srt_btn.clone();
+        let export_vtt_btn = captions_controls.export_vtt_btn.clone();
+        let cursor_click_sound_sw = cursor_controls.click_sound_sw.clone();
+        let webcam_crop_reset_btn = layout_controls.crop_reset_btn.clone();
+        let webcam_bg_mode_buttons = layout_controls.bg_mode_buttons.clone();
 
         let widget = Self {
             root,
@@ -474,6 +696,16 @@ impl FloatingInspectorWidget {
             selection_label,
             selection_body,
             transcript_pane,
+            transcript_sub_btn,
+            captions_sub_btn,
+            transcript_sub_stack,
+            rail_facet_buttons,
+            edit_clip_btn,
+            export_srt_btn,
+            export_vtt_btn,
+            cursor_click_sound_sw,
+            webcam_crop_reset_btn,
+            webcam_bg_mode_buttons,
             effects_controls,
             layout_controls,
             audio_controls,
@@ -481,7 +713,7 @@ impl FloatingInspectorWidget {
             captions_controls,
             facet_buttons,
             active_facet,
-            active_selection: Rc::new(RefCell::new(None)),
+            active_selection,
             session,
             locale,
             locale_reg,
@@ -504,6 +736,10 @@ impl FloatingInspectorWidget {
         *self.layout_controls.no_webcam_text.borrow_mut() =
             catalog.t_or("settings.layout.noWebcam", "No webcam");
         self.layout_controls.crop_box.queue_draw();
+        self.session.with_sync_guard(|| {
+            self.sync_cursor_controls(&doc);
+            self.sync_captions_controls(&doc);
+        });
         let cur_sel = self.active_selection.borrow().clone();
         if cur_sel.is_some() {
             self.show_selection(cur_sel.as_ref());
@@ -532,6 +768,22 @@ impl FloatingInspectorWidget {
 
     pub fn sync_from_doc(&self, doc: &AxcutDocument) {
         self.session.with_sync_guard(|| {
+            self.edit_clip_btn
+                .set_sensitive(!doc.timeline.clips.is_empty());
+            let has_cursor = doc_has_cursor(doc);
+            if let Some((_, cur_btn)) = self
+                .rail_facet_buttons
+                .iter()
+                .find(|(f, _)| *f == InspectorFacet::Cursor)
+            {
+                cur_btn.set_visible(has_cursor);
+            }
+            let on_cursor = *self.active_facet.borrow() == InspectorFacet::Cursor;
+            if !has_cursor && on_cursor {
+                if let Some((_, fx_btn)) = self.rail_facet_buttons.first() {
+                    fx_btn.set_active(true);
+                }
+            }
             self.sync_effects_controls(doc);
             self.sync_layout_controls(doc);
             self.sync_audio_controls(doc);
@@ -764,6 +1016,78 @@ impl FloatingInspectorWidget {
         if (self.layout_controls.size_scale.value() - size).abs() > 0.25 {
             self.layout_controls.size_scale.set_value(size);
         }
+
+        // Sync ONNX AI Webcam Background mode, blur intensity, and custom color/image
+        let bg_mode = read_webcam_bg_mode(doc);
+        for &(val, ref btn) in &self.layout_controls.bg_mode_buttons {
+            if val == bg_mode && !btn.is_active() {
+                btn.set_active(true);
+            }
+        }
+        self.layout_controls
+            .bg_blur_box
+            .set_visible(bg_mode == "blur");
+        self.layout_controls
+            .bg_custom_box
+            .set_visible(bg_mode == "custom");
+        let blur_pct = read_webcam_blur_pct(doc);
+        if (self.layout_controls.bg_blur_scale.value() - blur_pct).abs() > 0.5 {
+            self.layout_controls.bg_blur_scale.set_value(blur_pct);
+        }
+        let custom_wp = read_webcam_wallpaper(doc);
+        let is_hex = custom_wp.trim().starts_with('#');
+        if is_hex {
+            if !self.layout_controls.bg_custom_tab_color.is_active() {
+                self.layout_controls.bg_custom_tab_color.set_active(true);
+            }
+            self.layout_controls
+                .bg_custom_stack
+                .set_visible_child_name("color");
+            if self.layout_controls.bg_color_entry.text() != custom_wp {
+                self.layout_controls.bg_color_entry.set_text(&custom_wp);
+            }
+            *self.layout_controls.bg_color_hex.borrow_mut() = custom_wp.clone();
+            self.layout_controls.bg_color_preview.queue_draw();
+        } else {
+            if !self.layout_controls.bg_custom_tab_image.is_active() {
+                self.layout_controls.bg_custom_tab_image.set_active(true);
+            }
+            self.layout_controls
+                .bg_custom_stack
+                .set_visible_child_name("image");
+            let fname = Path::new(&custom_wp)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| custom_wp.clone());
+            self.layout_controls.bg_image_label.set_text(&fname);
+        }
+        for (hex, btn) in &self.layout_controls.bg_color_buttons {
+            if hex.eq_ignore_ascii_case(&custom_wp) {
+                btn.add_css_class("openscreen-swatch-active");
+            } else {
+                btn.remove_css_class("openscreen-swatch-active");
+            }
+        }
+        for (spec, btn) in &self.layout_controls.bg_wallpaper_buttons {
+            if spec == &custom_wp {
+                btn.add_css_class("openscreen-wallpaper-thumb-active");
+            } else {
+                btn.remove_css_class("openscreen-wallpaper-thumb-active");
+            }
+        }
+
+        // Sync interactive Webcam Crop zoom, readout, Reset button, and canvas
+        let crop = read_webcam_crop(doc);
+        let zoom = (1.0 / crop.width.clamp(WEBCAM_MIN_CROP_SIZE, 1.0)).clamp(1.0, 4.0);
+        if (self.layout_controls.crop_zoom_scale.value() - zoom).abs() > 0.01 {
+            self.layout_controls.crop_zoom_scale.set_value(zoom);
+        }
+        self.layout_controls
+            .crop_zoom_lbl
+            .set_text(&format!("{}%", (zoom * 100.0).round() as i32));
+        self.layout_controls
+            .crop_reset_btn
+            .set_sensitive(is_webcam_cropped(crop));
         self.layout_controls.crop_box.queue_draw();
     }
 
@@ -789,93 +1113,141 @@ impl FloatingInspectorWidget {
     }
 
     pub fn sync_cursor_controls(&self, doc: &AxcutDocument) {
-        let le = doc.legacy_editor.as_ref().and_then(|v| v.as_object());
-        let show = le
-            .and_then(|m| m.get("cursorShow"))
-            .and_then(|v| v.as_bool())
-            .unwrap_or(true);
-        let auto_hide = le
-            .and_then(|m| m.get("cursorAutoHide"))
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let always_arrow = le
-            .and_then(|m| m.get("cursorAlwaysArrow"))
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let model3d = le
-            .and_then(|m| m.get("cursorModel3d").or_else(|| m.get("cursor3d")))
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let impact = le
-            .and_then(|m| m.get("cursorClickImpact"))
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let theme = le
-            .and_then(|m| m.get("cursorTheme"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("default");
-        let size = le
-            .and_then(|m| m.get("cursorSize"))
-            .and_then(|v| v.as_f64())
-            .unwrap_or(3.6)
-            .clamp(1.5, 6.0);
-        let smooth = le
-            .and_then(|m| m.get("cursorSmoothing"))
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.3)
-            .clamp(0.0, 1.0);
-        let blur = le
-            .and_then(|m| m.get("cursorMotionBlur"))
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.35)
-            .clamp(0.0, 1.0);
-        let bounce = le
-            .and_then(|m| m.get("cursorClickBounce"))
-            .and_then(|v| {
-                v.as_f64()
-                    .or_else(|| v.as_bool().map(|b| if b { 1.0 } else { 0.0 }))
-            })
-            .unwrap_or(1.0);
+        self.session.with_sync_guard(|| {
+            let le = doc.legacy_editor.as_ref().and_then(|v| v.as_object());
+            let show = le
+                .and_then(|m| m.get("cursorShow"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let auto_hide = le
+                .and_then(|m| m.get("cursorAutoHide"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let model3d = le
+                .and_then(|m| m.get("cursorModel3d").or_else(|| m.get("cursor3d")))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let impact = le
+                .and_then(|m| m.get("cursorClickImpact"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let click_sound = le
+                .and_then(|m| m.get("cursorClickSound"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let click_vol_db = le
+                .and_then(|m| m.get("cursorClickSoundGainDb"))
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0)
+                .clamp(-24.0, 0.0);
+            let theme = le
+                .and_then(|m| m.get("cursorTheme"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("default");
+            let size = le
+                .and_then(|m| m.get("cursorSize"))
+                .and_then(|v| v.as_f64())
+                .unwrap_or(3.6)
+                .clamp(1.5, 6.0);
+            let smooth = le
+                .and_then(|m| m.get("cursorSmoothing"))
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.3)
+                .clamp(0.0, 1.0);
+            let blur = le
+                .and_then(|m| m.get("cursorMotionBlur"))
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.35)
+                .clamp(0.0, 1.0);
+            let bounce = le
+                .and_then(|m| m.get("cursorClickBounce"))
+                .and_then(|v| {
+                    v.as_f64()
+                        .or_else(|| v.as_bool().map(|b| if b { 1.0 } else { 0.0 }))
+                })
+                .unwrap_or(1.0);
 
-        if self.cursor_controls.show_sw.is_active() != show {
-            self.cursor_controls.show_sw.set_active(show);
-        }
-        if self.cursor_controls.auto_hide_sw.is_active() != auto_hide {
-            self.cursor_controls.auto_hide_sw.set_active(auto_hide);
-        }
-        if self.cursor_controls.always_arrow_sw.is_active() != always_arrow {
-            self.cursor_controls.always_arrow_sw.set_active(always_arrow);
-        }
-        if self.cursor_controls.model3d_sw.is_active() != model3d {
-            self.cursor_controls.model3d_sw.set_active(model3d);
-        }
-        if self.cursor_controls.impact_sw.is_active() != impact {
-            self.cursor_controls.impact_sw.set_active(impact);
-        }
-        let norm_theme = CURSOR_THEME_IDS
-            .iter()
-            .find(|(id, _)| *id == theme)
-            .map(|(id, _)| *id)
-            .unwrap_or("default");
-        for &(id, ref btn) in &self.cursor_controls.theme_buttons {
-            if id == norm_theme && !btn.is_active() {
-                btn.set_active(true);
+            if self.cursor_controls.show_sw.is_active() != show {
+                self.cursor_controls.show_sw.set_active(show);
             }
-        }
-        for &(lvl, ref btn) in &self.cursor_controls.bounce_buttons {
-            if (bounce - lvl).abs() < 0.05 && !btn.is_active() {
-                btn.set_active(true);
+            if self.cursor_controls.auto_hide_sw.is_active() != auto_hide {
+                self.cursor_controls.auto_hide_sw.set_active(auto_hide);
             }
-        }
-        if (self.cursor_controls.size_scale.value() - size).abs() > 0.01 {
-            self.cursor_controls.size_scale.set_value(size);
-        }
-        if (self.cursor_controls.smooth_scale.value() - smooth * 100.0).abs() > 0.5 {
-            self.cursor_controls.smooth_scale.set_value(smooth * 100.0);
-        }
-        if (self.cursor_controls.blur_scale.value() - blur * 100.0).abs() > 0.5 {
-            self.cursor_controls.blur_scale.set_value(blur * 100.0);
-        }
+            if self.cursor_controls.model3d_sw.is_active() != model3d {
+                self.cursor_controls.model3d_sw.set_active(model3d);
+            }
+            if self.cursor_controls.impact_sw.is_active() != impact {
+                self.cursor_controls.impact_sw.set_active(impact);
+            }
+            self.cursor_controls.click_sound_box.set_visible(show);
+            if self.cursor_controls.click_sound_sw.is_active() != click_sound {
+                self.cursor_controls.click_sound_sw.set_active(click_sound);
+            }
+            self.cursor_controls
+                .click_sound_vol_row
+                .set_visible(show && click_sound);
+            if (self.cursor_controls.click_sound_vol_scale.value() - click_vol_db).abs() > 0.1 {
+                self.cursor_controls
+                    .click_sound_vol_scale
+                    .set_value(click_vol_db);
+            }
+
+            let norm_theme = CURSOR_THEME_IDS
+                .iter()
+                .find(|(id, _)| *id == theme)
+                .map(|(id, _)| *id)
+                .unwrap_or("default");
+            for &(id, ref btn) in &self.cursor_controls.theme_buttons {
+                if id == norm_theme && !btn.is_active() {
+                    btn.set_active(true);
+                }
+            }
+            for &(lvl, ref btn) in &self.cursor_controls.bounce_buttons {
+                if (bounce - lvl).abs() < 0.05 && !btn.is_active() {
+                    btn.set_active(true);
+                }
+            }
+            if (self.cursor_controls.size_scale.value() - size).abs() > 0.01 {
+                self.cursor_controls.size_scale.set_value(size);
+            }
+            if (self.cursor_controls.smooth_scale.value() - smooth * 100.0).abs() > 0.5 {
+                self.cursor_controls.smooth_scale.set_value(smooth * 100.0);
+            }
+            if (self.cursor_controls.blur_scale.value() - blur * 100.0).abs() > 0.5 {
+                self.cursor_controls.blur_scale.set_value(blur * 100.0);
+            }
+
+            // Per-cursor-type override grid (canonical `cursorAsArrow`)
+            self.cursor_controls.cursor_types_section.set_visible(show);
+            let all_types = effective_cursor_types(doc);
+            *self.cursor_controls.cursor_types_state.borrow_mut() = all_types.clone();
+            let as_arrow = read_cursor_as_arrow(doc, &all_types);
+            let cache_key = (norm_theme.to_string(), all_types.clone());
+            let needs_rebuild = *self.cursor_controls.cursor_types_cache_key.borrow() != cache_key;
+            if needs_rebuild {
+                let btns = rebuild_cursor_types_grid(
+                    &self.cursor_controls.cursor_types_grid_host,
+                    norm_theme,
+                    &all_types,
+                    &as_arrow,
+                    &self.locale,
+                    &self.session,
+                    &self.cursor_controls.cursor_types_state,
+                );
+                *self.cursor_controls.cursor_type_buttons.borrow_mut() = btns;
+                *self.cursor_controls.cursor_types_cache_key.borrow_mut() = cache_key;
+            } else {
+                let cat = self.locale.borrow().clone();
+                for (shape, btn) in self.cursor_controls.cursor_type_buttons.borrow().iter() {
+                    let kept = !as_arrow.iter().any(|s| s == shape);
+                    if btn.is_active() != kept {
+                        btn.set_active(kept);
+                    }
+                    btn.set_opacity(if kept { 1.0 } else { 0.45 });
+                    btn.set_tooltip_text(Some(&cursor_type_tooltip(&cat, shape, kept)));
+                }
+            }
+        });
     }
 
     fn sync_captions_controls(&self, doc: &AxcutDocument) {
@@ -919,6 +1291,32 @@ impl FloatingInspectorWidget {
         if (self.captions_controls.opacity_scale.value() - op).abs() > 0.5 {
             self.captions_controls.opacity_scale.set_value(op);
         }
+
+        let cat = self.locale.borrow();
+        let prefix = cat.t_or("settings.captions.displayLanguage", "Display");
+        let active_lang = cs
+            .language
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let disp = match active_lang {
+            Some(code) => translation_language_label(code).to_string(),
+            None => cat.t_or("settings.captions.original", "Original (transcript)"),
+        };
+        self.captions_controls
+            .display_lang_lbl
+            .set_text(&format!("{prefix}: {disp}"));
+        let has_translation_active = active_lang.is_some();
+        self.captions_controls
+            .revert_lang_btn
+            .set_visible(has_translation_active);
+        self.captions_controls
+            .delete_tr_btn
+            .set_visible(has_translation_active);
+
+        let has_cues = has_transcript || !raw_caption_cues(doc, &cs).is_empty();
+        self.captions_controls.export_srt_btn.set_sensitive(has_cues);
+        self.captions_controls.export_vtt_btn.set_sensitive(has_cues);
     }
 
     fn set_selection_header(&self, icon: VectorIcon, fallback_icon: &str, title: &str) {
@@ -936,6 +1334,7 @@ impl FloatingInspectorWidget {
             self.selection_body.remove(&ch);
         }
         if *self.active_facet.borrow() == InspectorFacet::Transcript {
+            self.transcript_sub_stack.set_visible_child_name("transcript");
             self.stack.set_visible_child_name(InspectorFacet::Transcript.id());
             return;
         }
@@ -1003,7 +1402,13 @@ impl FloatingInspectorWidget {
             self.stack.set_visible_child_name("selection");
         } else {
             let facet = *self.active_facet.borrow();
-            self.stack.set_visible_child_name(facet.id());
+            if facet == InspectorFacet::Captions {
+                self.transcript_sub_stack.set_visible_child_name("captions");
+                self.stack
+                    .set_visible_child_name(InspectorFacet::Transcript.id());
+            } else {
+                self.stack.set_visible_child_name(facet.id());
+            }
         }
     }
 
@@ -2426,6 +2831,661 @@ fn parse_speed_multiplier(reason: &str) -> f64 {
     cleaned.parse::<f64>().unwrap_or(1.5).clamp(0.25, 16.0)
 }
 
+/// Returns `true` when the project carries recorded cursor telemetry (a `.cursor.json` sidecar
+/// adjacent to any asset or explicit cursor telemetry stored in `legacy_editor`).
+fn doc_has_cursor(doc: &AxcutDocument) -> bool {
+    for asset in &doc.assets {
+        let raw = asset.original_path.trim();
+        if raw.is_empty() {
+            continue;
+        }
+        let resolved = resolve_scene_asset_path(raw);
+        let p = Path::new(&resolved);
+        let candidates = [
+            PathBuf::from(format!("{resolved}.cursor.json")),
+            p.with_extension("cursor.json"),
+        ];
+        if candidates.iter().any(|c| c.is_file()) {
+            return true;
+        }
+        if let (Some(parent), Some(stem)) = (p.parent(), p.file_stem().and_then(|s| s.to_str())) {
+            if parent.join(format!("{stem}.cursor.json")).is_file() {
+                return true;
+            }
+        }
+    }
+    doc.legacy_editor
+        .as_ref()
+        .and_then(|v| v.as_object())
+        .is_some_and(|m| {
+            m.get("cursorTelemetry")
+                .and_then(|v| v.as_array())
+                .is_some_and(|a| !a.is_empty())
+                || m.get("hasCursor")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+        })
+}
+
+fn read_webcam_bg_mode(doc: &AxcutDocument) -> &'static str {
+    let raw = doc
+        .legacy_editor
+        .as_ref()
+        .and_then(|v| v.as_object())
+        .and_then(|m| m.get("webcamBackgroundMode"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("none");
+    match raw {
+        "transparent" => "transparent",
+        "blur" => "blur",
+        "custom" => "custom",
+        _ => "none",
+    }
+}
+
+fn read_webcam_blur_pct(doc: &AxcutDocument) -> f64 {
+    doc.legacy_editor
+        .as_ref()
+        .and_then(|v| v.as_object())
+        .and_then(|m| m.get("webcamBlurIntensity"))
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.5)
+        .clamp(0.0, 1.0)
+        * 100.0
+}
+
+fn read_webcam_wallpaper(doc: &AxcutDocument) -> String {
+    doc.legacy_editor
+        .as_ref()
+        .and_then(|v| v.as_object())
+        .and_then(|m| {
+            m.get("webcamWallpaper")
+                .or_else(|| m.get("cameraBackgroundImage"))
+        })
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("#10b981")
+        .to_string()
+}
+
+fn read_webcam_mirrored(doc: &AxcutDocument) -> bool {
+    doc.legacy_editor
+        .as_ref()
+        .and_then(|v| v.as_object())
+        .and_then(|m| m.get("webcamMirrored").or_else(|| m.get("webcamMirror")))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+}
+
+fn clamp_webcam_crop(crop: AxcutClipCropRegion) -> AxcutClipCropRegion {
+    let w = if crop.width.is_finite() {
+        crop.width.clamp(WEBCAM_MIN_CROP_SIZE, 1.0)
+    } else {
+        1.0
+    };
+    let h = if crop.height.is_finite() {
+        crop.height.clamp(WEBCAM_MIN_CROP_SIZE, 1.0)
+    } else {
+        1.0
+    };
+    let max_x = (1.0 - w).max(0.0);
+    let max_y = (1.0 - h).max(0.0);
+    let x = if crop.x.is_finite() {
+        crop.x.clamp(0.0, max_x)
+    } else {
+        0.0
+    };
+    let y = if crop.y.is_finite() {
+        crop.y.clamp(0.0, max_y)
+    } else {
+        0.0
+    };
+    AxcutClipCropRegion {
+        x,
+        y,
+        width: w,
+        height: h,
+    }
+}
+
+fn read_webcam_crop(doc: &AxcutDocument) -> AxcutClipCropRegion {
+    let le = doc.legacy_editor.as_ref().and_then(|v| v.as_object());
+    if let Some(obj) = le
+        .and_then(|m| m.get("webcamCropRegion"))
+        .and_then(|v| v.as_object())
+    {
+        let x = obj.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let y = obj.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let width = obj.get("width").and_then(|v| v.as_f64()).unwrap_or(1.0);
+        let height = obj.get("height").and_then(|v| v.as_f64()).unwrap_or(1.0);
+        return clamp_webcam_crop(AxcutClipCropRegion {
+            x,
+            y,
+            width,
+            height,
+        });
+    }
+    if let Some(obj) = le
+        .and_then(|m| m.get("webcamCropPan"))
+        .and_then(|v| v.as_object())
+    {
+        let pan_x = obj.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let pan_y = obj.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let zoom = obj.get("zoom").and_then(|v| v.as_f64()).unwrap_or(1.0);
+        if pan_x.is_finite() && pan_y.is_finite() && zoom.is_finite() {
+            let side = (1.0 / zoom.clamp(1.0, 4.0)).clamp(WEBCAM_MIN_CROP_SIZE, 1.0);
+            let max_off = (1.0 - side).max(0.0);
+            let cx = (0.5 + pan_x * 0.5).clamp(0.0, 1.0);
+            let cy = (0.5 + pan_y * 0.5).clamp(0.0, 1.0);
+            return clamp_webcam_crop(AxcutClipCropRegion {
+                x: (cx - side * 0.5).clamp(0.0, max_off),
+                y: (cy - side * 0.5).clamp(0.0, max_off),
+                width: side,
+                height: side,
+            });
+        }
+    }
+    FULL_FRAME
+}
+
+fn write_webcam_crop(doc: &mut AxcutDocument, crop: AxcutClipCropRegion) {
+    let clamped = clamp_webcam_crop(crop);
+    set_legacy_editor_field(
+        doc,
+        "webcamCropRegion",
+        serde_json::json!({
+            "x": clamped.x,
+            "y": clamped.y,
+            "width": clamped.width,
+            "height": clamped.height,
+        }),
+    );
+    remove_legacy_editor_field(doc, "webcamCropPan");
+}
+
+fn is_webcam_cropped(crop: AxcutClipCropRegion) -> bool {
+    crop.width < 0.995 || crop.height < 0.995 || crop.x > 0.005 || crop.y > 0.005
+}
+
+fn zoom_webcam_crop(crop: AxcutClipCropRegion, target_zoom: f64) -> AxcutClipCropRegion {
+    let clamped = clamp_webcam_crop(crop);
+    let side = (1.0 / target_zoom.clamp(1.0, 4.0)).clamp(WEBCAM_MIN_CROP_SIZE, 1.0);
+    let cx = clamped.x + clamped.width * 0.5;
+    let cy = clamped.y + clamped.height * 0.5;
+    let max_off = (1.0 - side).max(0.0);
+    AxcutClipCropRegion {
+        x: (cx - side * 0.5).clamp(0.0, max_off),
+        y: (cy - side * 0.5).clamp(0.0, max_off),
+        width: side,
+        height: side,
+    }
+}
+
+fn pan_webcam_crop(
+    start: AxcutClipCropRegion,
+    dx_norm: f64,
+    dy_norm: f64,
+    mirrored: bool,
+) -> AxcutClipCropRegion {
+    let s = clamp_webcam_crop(start);
+    let eff_dx = if mirrored { -dx_norm } else { dx_norm };
+    AxcutClipCropRegion {
+        x: (s.x + eff_dx).clamp(0.0, (1.0 - s.width).max(0.0)),
+        y: (s.y + dy_norm).clamp(0.0, (1.0 - s.height).max(0.0)),
+        width: s.width,
+        height: s.height,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WebcamCropDragMode {
+    None,
+    Move,
+    Nw,
+    Ne,
+    Sw,
+    Se,
+}
+
+fn resize_webcam_crop_corner(
+    start: AxcutClipCropRegion,
+    mode: WebcamCropDragMode,
+    dx_norm: f64,
+    dy_norm: f64,
+    mirrored: bool,
+) -> AxcutClipCropRegion {
+    let s = clamp_webcam_crop(start);
+    let side = s.width.min(s.height).clamp(WEBCAM_MIN_CROP_SIZE, 1.0);
+    let vx = if mirrored {
+        (1.0 - s.x - side).clamp(0.0, (1.0 - side).max(0.0))
+    } else {
+        s.x
+    };
+    let vy = s.y;
+
+    let (new_vx, new_vy, new_side) = match mode {
+        WebcamCropDragMode::Nw => {
+            let ax = vx + side;
+            let ay = vy + side;
+            let max_s = ax.min(ay).clamp(WEBCAM_MIN_CROP_SIZE, 1.0);
+            let ns = (side - 0.5 * (dx_norm + dy_norm)).clamp(WEBCAM_MIN_CROP_SIZE, max_s);
+            (ax - ns, ay - ns, ns)
+        }
+        WebcamCropDragMode::Ne => {
+            let ax = vx;
+            let ay = vy + side;
+            let max_s = (1.0 - ax).min(ay).clamp(WEBCAM_MIN_CROP_SIZE, 1.0);
+            let ns = (side + 0.5 * (dx_norm - dy_norm)).clamp(WEBCAM_MIN_CROP_SIZE, max_s);
+            (ax, ay - ns, ns)
+        }
+        WebcamCropDragMode::Sw => {
+            let ax = vx + side;
+            let ay = vy;
+            let max_s = ax.min(1.0 - ay).clamp(WEBCAM_MIN_CROP_SIZE, 1.0);
+            let ns = (side + 0.5 * (-dx_norm + dy_norm)).clamp(WEBCAM_MIN_CROP_SIZE, max_s);
+            (ax - ns, ay, ns)
+        }
+        WebcamCropDragMode::Se => {
+            let ax = vx;
+            let ay = vy;
+            let max_s = (1.0 - ax).min(1.0 - ay).clamp(WEBCAM_MIN_CROP_SIZE, 1.0);
+            let ns = (side + 0.5 * (dx_norm + dy_norm)).clamp(WEBCAM_MIN_CROP_SIZE, max_s);
+            (ax, ay, ns)
+        }
+        WebcamCropDragMode::Move | WebcamCropDragMode::None => (vx, vy, side),
+    };
+
+    let max_off = (1.0 - new_side).max(0.0);
+    let new_x = if mirrored {
+        (1.0 - new_vx - new_side).clamp(0.0, max_off)
+    } else {
+        new_vx.clamp(0.0, max_off)
+    };
+    let new_y = new_vy.clamp(0.0, max_off);
+    AxcutClipCropRegion {
+        x: new_x,
+        y: new_y,
+        width: new_side,
+        height: new_side,
+    }
+}
+
+fn webcam_preview_viewport(w: f64, h: f64, cam: Option<&DecodedFrame>) -> (f64, f64, f64, f64) {
+    let (fw, fh) = match cam {
+        Some(cf) if cf.width > 0 && cf.height > 0 => (cf.width as f64, cf.height as f64),
+        _ => (16.0, 9.0),
+    };
+    let s = (w / fw).min(h / fh);
+    let dw = (fw * s).max(1.0);
+    let dh = (fh * s).max(1.0);
+    ((w - dw) * 0.5, (h - dh) * 0.5, dw, dh)
+}
+
+fn effective_cursor_types(doc: &AxcutDocument) -> Vec<String> {
+    let mut out: Vec<String> = CANONICAL_CURSOR_TYPES
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+    for ty in collect_recorded_cursor_types(doc) {
+        let norm = ty.trim().to_ascii_lowercase();
+        if !norm.is_empty()
+            && norm != "arrow"
+            && norm != "default"
+            && !out.iter().any(|existing| existing == &norm)
+        {
+            out.push(norm);
+        }
+    }
+    out
+}
+
+fn read_cursor_as_arrow(doc: &AxcutDocument, all_types: &[String]) -> Vec<String> {
+    let le = doc.legacy_editor.as_ref().and_then(|v| v.as_object());
+    if let Some(arr) = le.and_then(|m| m.get("cursorAsArrow")).and_then(|v| v.as_array()) {
+        return arr
+            .iter()
+            .filter_map(|v| v.as_str().map(|s| s.trim().to_ascii_lowercase()))
+            .filter(|s| !s.is_empty() && s != "arrow")
+            .collect();
+    }
+    if le
+        .and_then(|m| m.get("cursorAlwaysArrow"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
+        return all_types.to_vec();
+    }
+    Vec::new()
+}
+
+fn set_cursor_type_as_arrow(
+    doc: &mut AxcutDocument,
+    shape: &str,
+    replace_with_arrow: bool,
+    all_types: &[String],
+) -> bool {
+    let key = shape.trim().to_ascii_lowercase();
+    if key.is_empty() || key == "arrow" {
+        return false;
+    }
+    let mut list = read_cursor_as_arrow(doc, all_types);
+    if replace_with_arrow {
+        if !list.iter().any(|s| s == &key) {
+            list.push(key);
+        }
+    } else {
+        list.retain(|s| s != &key);
+    }
+    let all_arrow = !all_types.is_empty() && all_types.iter().all(|t| list.iter().any(|s| s == t));
+    set_legacy_editor_field(doc, "cursorAsArrow", serde_json::json!(list));
+    set_legacy_editor_field(doc, "cursorAlwaysArrow", serde_json::json!(all_arrow));
+    true
+}
+
+fn cursor_type_label(cat: &LocaleCatalog, shape: &str) -> String {
+    match shape {
+        "arrow" => cat.t_or("settings.cursor.typeArrow", "Arrow"),
+        "pointer" => cat.t_or("settings.cursor.typePointer", "Hand"),
+        "text" => cat.t_or("settings.cursor.typeText", "Text"),
+        "crosshair" => cat.t_or("settings.cursor.typeCrosshair", "Crosshair"),
+        "open-hand" | "closed-hand" => cat.t_or("settings.cursor.typeGrab", "Grab"),
+        "wait" | "app-starting" => cat.t_or("settings.cursor.typeBusy", "Busy"),
+        "move" => {
+            if cat.locale.starts_with("fr") {
+                "Déplacer".to_string()
+            } else {
+                "Move".to_string()
+            }
+        }
+        "resize-ew" | "resize-ns" | "resize-nesw" | "resize-nwse" => {
+            cat.t_or("settings.cursor.typeResize", "Resize")
+        }
+        "not-allowed" => cat.t_or("settings.cursor.typeNotAllowed", "Not allowed"),
+        "help" => cat.t_or("settings.cursor.typeHelp", "Help"),
+        "up-arrow" => cat.t_or("settings.cursor.typeUpArrow", "Alternate select"),
+        other => other.to_string(),
+    }
+}
+
+fn cursor_type_tooltip(cat: &LocaleCatalog, shape: &str, kept: bool) -> String {
+    let name = cursor_type_label(cat, shape);
+    if kept {
+        name
+    } else {
+        cat.t_or(
+            "settings.cursor.typeAsArrow",
+            "{{type}}: replaced by the arrow",
+        )
+        .replace("{{type}}", &name)
+    }
+}
+
+fn rebuild_cursor_types_grid(
+    host: &gtk4::Box,
+    theme: &str,
+    types: &[String],
+    as_arrow: &[String],
+    locale: &Rc<RefCell<LocaleCatalog>>,
+    session: &EditSession,
+    all_types_state: &Rc<RefCell<Vec<String>>>,
+) -> Vec<(String, gtk4::ToggleButton)> {
+    while let Some(ch) = host.first_child() {
+        host.remove(&ch);
+    }
+    let cat = locale.borrow().clone();
+    let grid = gtk4::Grid::new();
+    grid.set_row_spacing(6);
+    grid.set_column_spacing(6);
+    grid.set_column_homogeneous(true);
+
+    // Cell 0: Default Arrow (always enabled as baseline reference)
+    let arrow_btn = gtk4::ToggleButton::new();
+    arrow_btn.add_css_class("openscreen-seg-btn");
+    arrow_btn.set_size_request(44, 36);
+    arrow_btn.set_active(true);
+    arrow_btn.set_can_target(false);
+    arrow_btn.set_tooltip_text(Some(&cursor_type_label(&cat, "arrow")));
+    if let Some(sprite) = cursor_sprite_image(theme, "arrow", 20) {
+        arrow_btn.set_child(Some(&sprite));
+    } else {
+        arrow_btn.set_child(Some(&lucide_image(
+            VectorIcon::MousePointer2,
+            16,
+            "#ffffff",
+            "input-mouse-symbolic",
+        )));
+    }
+    grid.attach(&arrow_btn, 0, 0, 1, 1);
+
+    let mut out = Vec::with_capacity(types.len());
+    for (idx, shape) in types.iter().enumerate() {
+        let kept = !as_arrow.iter().any(|s| s == shape);
+        let btn = gtk4::ToggleButton::new();
+        btn.add_css_class("openscreen-seg-btn");
+        btn.set_size_request(44, 36);
+        btn.set_active(kept);
+        btn.set_opacity(if kept { 1.0 } else { 0.45 });
+        btn.set_tooltip_text(Some(&cursor_type_tooltip(&cat, shape, kept)));
+        if let Some(sprite) = cursor_sprite_image(theme, shape, 20) {
+            btn.set_child(Some(&sprite));
+        } else {
+            let short = cursor_type_label(&cat, shape);
+            let lbl = gtk4::Label::new(Some(&short));
+            lbl.add_css_class("caption");
+            btn.set_child(Some(&lbl));
+        }
+        {
+            let sess = session.clone();
+            let loc_ref = Rc::clone(locale);
+            let shape_owned = shape.clone();
+            let types_ref = Rc::clone(all_types_state);
+            btn.connect_toggled(move |b| {
+                if sess.syncing.get() {
+                    return;
+                }
+                let keep_native = b.is_active();
+                b.set_opacity(if keep_native { 1.0 } else { 0.45 });
+                b.set_tooltip_text(Some(&cursor_type_tooltip(
+                    &loc_ref.borrow(),
+                    &shape_owned,
+                    keep_native,
+                )));
+                let all_snapshot = types_ref.borrow().clone();
+                sess.commit("Cursor types", |d| {
+                    set_cursor_type_as_arrow(d, &shape_owned, !keep_native, &all_snapshot)
+                });
+            });
+        }
+        let slot = idx + 1;
+        grid.attach(&btn, (slot % 4) as i32, (slot / 4) as i32, 1, 1);
+        out.push((shape.clone(), btn));
+    }
+
+    host.append(&grid);
+    out
+}
+
+fn translation_language_label(code: &str) -> &str {
+    TRANSLATION_LANGUAGES
+        .iter()
+        .find(|(c, _)| c.eq_ignore_ascii_case(code))
+        .map(|(_, label)| *label)
+        .unwrap_or(code)
+}
+
+struct CaptionTranslationBatch {
+    asset_id: String,
+    segments: Vec<(String, String)>,
+}
+
+fn collect_untranslated_caption_batches(
+    doc: &AxcutDocument,
+    target_code: &str,
+) -> (Vec<CaptionTranslationBatch>, usize) {
+    let mut seen_assets = HashSet::new();
+    let mut all_transcripts: Vec<&AxcutTranscript> = Vec::new();
+    for clip in &doc.timeline.clips {
+        if seen_assets.insert(clip.asset_id.clone()) {
+            if let Some(tr) = doc.transcripts.iter().find(|t| t.asset_id == clip.asset_id) {
+                all_transcripts.push(tr);
+            }
+        }
+    }
+    if all_transcripts.is_empty() {
+        for tr in &doc.transcripts {
+            if seen_assets.insert(tr.asset_id.clone()) {
+                all_transcripts.push(tr);
+            }
+        }
+    }
+    if all_transcripts.is_empty() {
+        if let Some(tr) = doc.transcript.as_ref() {
+            all_transcripts.push(tr);
+        }
+    }
+    let existing_all = read_caption_translations(doc);
+    let existing_lang = existing_all.get(target_code);
+    let mut batches = Vec::new();
+    let mut already_done = 0usize;
+    for tr in all_transcripts {
+        let existing_map = existing_lang.and_then(|t| t.by_asset.get(&tr.asset_id));
+        let mut segs: Vec<(String, String)> = Vec::new();
+        if !tr.segments.is_empty() {
+            for s in &tr.segments {
+                if s.kind != TranscriptSegmentKind::Speech || s.text.trim().is_empty() {
+                    continue;
+                }
+                let already = existing_map
+                    .and_then(|m| m.get(&s.id))
+                    .is_some_and(|v| !v.trim().is_empty());
+                if already {
+                    already_done += 1;
+                } else {
+                    segs.push((s.id.clone(), s.text.clone()));
+                }
+            }
+        } else if !tr.words.is_empty() {
+            let seg_id = tr
+                .words
+                .first()
+                .map(|w| w.segment_id.clone())
+                .unwrap_or_else(|| "seg_0".to_string());
+            let already = existing_map
+                .and_then(|m| m.get(&seg_id))
+                .is_some_and(|v| !v.trim().is_empty());
+            if already {
+                already_done += 1;
+            } else {
+                let joined = tr
+                    .words
+                    .iter()
+                    .map(|w| w.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if !joined.trim().is_empty() {
+                    segs.push((seg_id, joined));
+                }
+            }
+        }
+        if !segs.is_empty() {
+            batches.push(CaptionTranslationBatch {
+                asset_id: tr.asset_id.clone(),
+                segments: segs,
+            });
+        }
+    }
+    (batches, already_done)
+}
+
+fn wire_subtitle_export_button(
+    btn: &gtk4::Button,
+    fmt: SubtitleFormat,
+    doc: Rc<RefCell<AxcutDocument>>,
+    locale: Rc<RefCell<LocaleCatalog>>,
+    status_lbl: gtk4::Label,
+) {
+    btn.connect_clicked(move |b| {
+        let d = doc.borrow().clone();
+        let cs = read_caption_settings(&d);
+        let content = format_subtitle_file(&d, cs.language.as_deref(), fmt);
+        let fr = locale.borrow().locale.starts_with("fr");
+        if content.trim().is_empty() || content.trim() == "WEBVTT" {
+            status_lbl.set_text(if fr {
+                "Aucun sous-titre à exporter."
+            } else {
+                "No captions to export."
+            });
+            status_lbl.set_visible(true);
+            return;
+        }
+        let (ext, filter_name, dlg_title) = match fmt {
+            SubtitleFormat::Srt => (
+                "srt",
+                "SubRip Subtitles (*.srt)",
+                if fr {
+                    "Exporter les sous-titres SRT"
+                } else {
+                    "Export SRT Subtitles"
+                },
+            ),
+            SubtitleFormat::Vtt => (
+                "vtt",
+                "WebVTT Subtitles (*.vtt)",
+                if fr {
+                    "Exporter les sous-titres WebVTT"
+                } else {
+                    "Export WebVTT Subtitles"
+                },
+            ),
+        };
+        let initial_name = sanitize_export_filename(&d.project.title, ext);
+        let filter = gtk4::FileFilter::new();
+        filter.set_name(Some(filter_name));
+        filter.add_pattern(&format!("*.{ext}"));
+        let saver = gtk4::FileDialog::builder()
+            .title(dlg_title)
+            .initial_name(&initial_name)
+            .default_filter(&filter)
+            .build();
+        let parent = b.root().and_then(|r| r.downcast::<gtk4::Window>().ok());
+        let st = status_lbl.clone();
+        saver.save(parent.as_ref(), gtk4::gio::Cancellable::NONE, move |res| {
+            if let Ok(file) = res {
+                if let Some(p) = file.path() {
+                    let final_p = if p.extension().is_none() {
+                        p.with_extension(ext)
+                    } else {
+                        p
+                    };
+                    match write_file_atomic(&final_p, content.as_bytes()) {
+                        Ok(()) => {
+                            let fname = final_p
+                                .file_name()
+                                .map(|n| n.to_string_lossy().to_string())
+                                .unwrap_or_else(|| final_p.display().to_string());
+                            st.set_text(&if fr {
+                                format!("Sous-titres exportés : {fname}")
+                            } else {
+                                format!("Exported subtitles: {fname}")
+                            });
+                            st.set_visible(true);
+                        }
+                        Err(err) => {
+                            st.set_text(&if fr {
+                                format!("Échec de l'export : {err}")
+                            } else {
+                                format!("Export failed: {err}")
+                            });
+                            st.set_visible(true);
+                        }
+                    }
+                }
+            }
+        });
+    });
+}
+
 fn read_camera_preset(doc: &AxcutDocument) -> String {
     let le = doc.legacy_editor.as_ref().and_then(|v| v.as_object());
     if let Some(p) = le
@@ -3780,21 +4840,512 @@ fn build_layout_page(
     }
     page.append(&size_row);
 
-    // Note: Per `manual-e2e-checklist.md:1026`, `Camera background` (`Cutout`/`Blur`/`Custom`)
-    // is omitted on the live Cairo preview stage until live per-frame ONNX segmentation is wired
-    // so zero inert buttons are shown; any persisted `webcamBackgroundMode` stays untouched.
+    // Webcam ONNX AI Background mode selector (`Original` / `Cutout` / `Blur` / `Custom`)
+    let bg_hdr = gtk4::Label::new(Some(
+        &cat.t_or("settings.layout.webcamBackground", "Camera background"),
+    ));
+    bg_hdr.add_css_class("heading");
+    bg_hdr.set_xalign(0.0);
+    reg.bind_label(
+        &bg_hdr,
+        "settings.layout.webcamBackground",
+        "Camera background",
+    );
+    page.append(&bg_hdr);
 
-    // Real decoded Webcam crop widget (interactive pan crop over real webcam frame!)
+    let (init_bg_mode, init_bg_blur, init_bg_wp, init_crop) = {
+        let d = session.doc.borrow();
+        (
+            read_webcam_bg_mode(&d),
+            read_webcam_blur_pct(&d),
+            read_webcam_wallpaper(&d),
+            read_webcam_crop(&d),
+        )
+    };
+
+    let bg_blur_box = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+    let (bg_blur_row, bg_blur_scale) = make_labeled_scale_loc(
+        "settings.layout.webcamBlurIntensity",
+        "Blur intensity",
+        cat,
+        reg,
+        0.0,
+        100.0,
+        init_bg_blur,
+        "%",
+    );
+    {
+        let sess = session.clone();
+        bg_blur_scale.connect_value_changed(move |s| {
+            let norm = (s.value() / 100.0).clamp(0.0, 1.0);
+            sess.commit_slider("Camera background blur", |d| {
+                set_legacy_editor_field(d, "webcamBlurIntensity", serde_json::json!(norm));
+                true
+            });
+        });
+    }
+    bg_blur_box.append(&bg_blur_row);
+    bg_blur_box.set_visible(init_bg_mode == "blur");
+
+    let bg_custom_box = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+    let bg_custom_tabs = gtk4::Box::new(gtk4::Orientation::Horizontal, 2);
+    bg_custom_tabs.add_css_class("openscreen-mode-pill");
+    let bg_custom_tab_color =
+        gtk4::ToggleButton::with_label(&cat.t_or("settings.background.color", "Color"));
+    bg_custom_tab_color.set_hexpand(true);
+    reg.bind_toggle(&bg_custom_tab_color, "settings.background.color", "Color");
+    let bg_custom_tab_image =
+        gtk4::ToggleButton::with_label(&cat.t_or("settings.background.image", "Image"));
+    bg_custom_tab_image.set_hexpand(true);
+    bg_custom_tab_image.set_group(Some(&bg_custom_tab_color));
+    reg.bind_toggle(&bg_custom_tab_image, "settings.background.image", "Image");
+    bg_custom_tabs.append(&bg_custom_tab_color);
+    bg_custom_tabs.append(&bg_custom_tab_image);
+    bg_custom_box.append(&bg_custom_tabs);
+
+    let bg_custom_stack = gtk4::Stack::new();
+    bg_custom_stack.set_vhomogeneous(false);
+    bg_custom_stack.set_hhomogeneous(false);
+
+    // Custom Color sub-panel (preset swatches + live preview + hex picker entry)
+    let bg_color_page = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+    let bg_color_grid = gtk4::Grid::new();
+    bg_color_grid.set_row_spacing(4);
+    bg_color_grid.set_column_spacing(4);
+    bg_color_grid.set_column_homogeneous(true);
+    let init_hex = if init_bg_wp.starts_with('#') {
+        init_bg_wp.clone()
+    } else {
+        "#10b981".to_string()
+    };
+    let bg_color_hex = Rc::new(RefCell::new(init_hex.clone()));
+    let bg_color_preview = gtk4::DrawingArea::new();
+    bg_color_preview.set_content_width(24);
+    bg_color_preview.set_content_height(24);
+    {
+        let hex_ref = Rc::clone(&bg_color_hex);
+        bg_color_preview.set_draw_func(move |_, cr, w, h| {
+            let rgb = parse_hex_rgb(&hex_ref.borrow()).unwrap_or((0.06, 0.72, 0.50));
+            cr.set_source_rgb(rgb.0, rgb.1, rgb.2);
+            cr.rectangle(0.0, 0.0, w as f64, h as f64);
+            let _ = cr.fill();
+        });
+    }
+    let bg_color_entry = gtk4::Entry::new();
+    bg_color_entry.set_width_chars(8);
+    bg_color_entry.set_placeholder_text(Some("#10b981"));
+    bg_color_entry.set_text(&init_hex);
+    bg_color_entry.set_hexpand(true);
+
+    let mut bg_color_buttons = Vec::new();
+    let bg_col_btns_rc: Rc<RefCell<Vec<(String, gtk4::Button)>>> = Rc::new(RefCell::new(Vec::new()));
+    for (idx, &hex) in WEBCAM_BG_COLOR_PRESETS.iter().enumerate() {
+        let btn = gtk4::Button::new();
+        btn.add_css_class("openscreen-swatch");
+        if init_bg_wp.eq_ignore_ascii_case(hex) {
+            btn.add_css_class("openscreen-swatch-active");
+        }
+        let area = gtk4::DrawingArea::new();
+        area.set_content_width(26);
+        area.set_content_height(20);
+        let rgb = parse_hex_rgb(hex).unwrap_or((0.06, 0.72, 0.50));
+        area.set_draw_func(move |_, cr, w, h| {
+            cr.set_source_rgb(rgb.0, rgb.1, rgb.2);
+            cr.rectangle(0.0, 0.0, w as f64, h as f64);
+            let _ = cr.fill();
+        });
+        btn.set_child(Some(&area));
+        let sess = session.clone();
+        let ce = bg_color_entry.clone();
+        let hex_state = Rc::clone(&bg_color_hex);
+        let prev_area = bg_color_preview.clone();
+        let all_ref = Rc::clone(&bg_col_btns_rc);
+        btn.connect_clicked(move |_| {
+            ce.set_text(hex);
+            *hex_state.borrow_mut() = hex.to_string();
+            prev_area.queue_draw();
+            for (h, b) in all_ref.borrow().iter() {
+                if h.eq_ignore_ascii_case(hex) {
+                    b.add_css_class("openscreen-swatch-active");
+                } else {
+                    b.remove_css_class("openscreen-swatch-active");
+                }
+            }
+            sess.commit("Camera background color", |d| {
+                set_legacy_editor_field(d, "webcamBackgroundMode", serde_json::json!("custom"));
+                set_legacy_editor_field(d, "webcamWallpaper", serde_json::json!(hex));
+                set_legacy_editor_field(d, "cameraBackgroundImage", serde_json::json!(hex));
+                true
+            });
+        });
+        bg_color_grid.attach(&btn, (idx % 4) as i32, (idx / 4) as i32, 1, 1);
+        bg_col_btns_rc.borrow_mut().push((hex.to_string(), btn.clone()));
+        bg_color_buttons.push((hex.to_string(), btn));
+    }
+    bg_color_page.append(&bg_color_grid);
+
+    let bg_color_input_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    let bg_color_apply =
+        gtk4::Button::with_label(&cat.t_or("editor.editClipDialog.apply", "Apply"));
+    bg_color_apply.add_css_class("openscreen-seg-btn");
+    reg.bind_button(&bg_color_apply, "editor.editClipDialog.apply", "Apply");
+    {
+        let sess = session.clone();
+        let ce = bg_color_entry.clone();
+        let hex_state = Rc::clone(&bg_color_hex);
+        let prev_area = bg_color_preview.clone();
+        let apply_hex = Rc::new(move || {
+            let mut raw = ce.text().trim().to_string();
+            if !raw.starts_with('#') && (raw.len() == 6 || raw.len() == 3) {
+                raw.insert(0, '#');
+            }
+            if parse_hex_rgb(&raw).is_some() {
+                *hex_state.borrow_mut() = raw.clone();
+                prev_area.queue_draw();
+                sess.commit("Camera background color", |d| {
+                    set_legacy_editor_field(d, "webcamBackgroundMode", serde_json::json!("custom"));
+                    set_legacy_editor_field(d, "webcamWallpaper", serde_json::json!(raw));
+                    set_legacy_editor_field(d, "cameraBackgroundImage", serde_json::json!(raw));
+                    true
+                });
+            }
+        });
+        let a1 = Rc::clone(&apply_hex);
+        bg_color_apply.connect_clicked(move |_| a1());
+        let a2 = Rc::clone(&apply_hex);
+        bg_color_entry.connect_activate(move |_| a2());
+    }
+    bg_color_input_row.append(&bg_color_preview);
+    bg_color_input_row.append(&bg_color_entry);
+    bg_color_input_row.append(&bg_color_apply);
+    bg_color_page.append(&bg_color_input_row);
+    bg_custom_stack.add_named(&bg_color_page, Some("color"));
+
+    // Custom Image sub-panel (file chooser + quick built-in wallpapers)
+    let bg_image_page = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+    let bg_image_label = gtk4::Label::new(Some(
+        if !init_bg_wp.starts_with('#') {
+            Path::new(&init_bg_wp)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(&init_bg_wp)
+        } else {
+            ""
+        },
+    ));
+    bg_image_label.add_css_class("caption");
+    bg_image_label.add_css_class("openscreen-muted");
+    bg_image_label.set_xalign(0.0);
+    bg_image_label.set_ellipsize(gtk4::pango::EllipsizeMode::Middle);
+
+    let bg_choose_img_btn = gtk4::Button::new();
+    bg_choose_img_btn.add_css_class("openscreen-seg-btn");
+    let choose_img_inner = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    choose_img_inner.set_halign(gtk4::Align::Center);
+    choose_img_inner.append(&lucide_image(
+        VectorIcon::ImagePlus,
+        14,
+        "#cbd5e1",
+        "insert-image-symbolic",
+    ));
+    let choose_img_lbl = gtk4::Label::new(Some(
+        &cat.t_or("settings.layout.chooseBgImage", "Choose image…"),
+    ));
+    reg.bind_label(
+        &choose_img_lbl,
+        "settings.layout.chooseBgImage",
+        "Choose image…",
+    );
+    choose_img_inner.append(&choose_img_lbl);
+    bg_choose_img_btn.set_child(Some(&choose_img_inner));
+    {
+        let sess = session.clone();
+        let img_lbl = bg_image_label.clone();
+        let loc_ref = Rc::clone(&locale);
+        bg_choose_img_btn.connect_clicked(move |btn| {
+            let filter = gtk4::FileFilter::new();
+            filter.set_name(Some("Images (JPG, PNG, WebP)"));
+            filter.add_mime_type("image/*");
+            let title = loc_ref
+                .borrow()
+                .t_or("settings.layout.chooseBgImage", "Choose camera background image");
+            let dlg = gtk4::FileDialog::builder()
+                .title(&title)
+                .default_filter(&filter)
+                .build();
+            let parent = btn.root().and_then(|r| r.downcast::<gtk4::Window>().ok());
+            let sess_c = sess.clone();
+            let lbl_c = img_lbl.clone();
+            dlg.open(parent.as_ref(), gtk4::gio::Cancellable::NONE, move |res| {
+                if let Ok(file) = res {
+                    if let Some(path) = file.path() {
+                        let p = path.to_string_lossy().to_string();
+                        let fname = path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_else(|| p.clone());
+                        lbl_c.set_text(&fname);
+                        sess_c.commit("Camera background image", |d| {
+                            set_legacy_editor_field(
+                                d,
+                                "webcamBackgroundMode",
+                                serde_json::json!("custom"),
+                            );
+                            set_legacy_editor_field(d, "webcamWallpaper", serde_json::json!(p));
+                            set_legacy_editor_field(
+                                d,
+                                "cameraBackgroundImage",
+                                serde_json::json!(p),
+                            );
+                            true
+                        });
+                    }
+                }
+            });
+        });
+    }
+    bg_image_page.append(&bg_choose_img_btn);
+    bg_image_page.append(&bg_image_label);
+
+    let bg_wp_grid = gtk4::Grid::new();
+    bg_wp_grid.set_row_spacing(4);
+    bg_wp_grid.set_column_spacing(4);
+    bg_wp_grid.set_column_homogeneous(true);
+    let mut bg_wallpaper_buttons = Vec::new();
+    let bg_wp_btns_rc: Rc<RefCell<Vec<(String, gtk4::Button)>>> = Rc::new(RefCell::new(Vec::new()));
+    for idx in 1..=10usize {
+        let wp_spec = format!("/wallpapers/wallpaper{idx}.jpg");
+        let thumb_spec = format!("/wallpapers/thumbs/wallpaper{idx}.jpg");
+        let btn = gtk4::Button::new();
+        btn.add_css_class("openscreen-wallpaper-thumb");
+        if init_bg_wp == wp_spec {
+            btn.add_css_class("openscreen-wallpaper-thumb-active");
+        }
+        btn.set_size_request(36, 22);
+        if let Some(p) =
+            resolve_wallpaper_path(&thumb_spec).or_else(|| resolve_wallpaper_path(&wp_spec))
+        {
+            let pic = gtk4::Picture::for_filename(&p);
+            pic.set_content_fit(gtk4::ContentFit::Cover);
+            pic.set_can_shrink(true);
+            pic.set_size_request(34, 20);
+            btn.set_child(Some(&pic));
+        }
+        let sess = session.clone();
+        let spec_owned = wp_spec.clone();
+        let all_ref = Rc::clone(&bg_wp_btns_rc);
+        let img_lbl = bg_image_label.clone();
+        btn.connect_clicked(move |_| {
+            for (sp, b) in all_ref.borrow().iter() {
+                if *sp == spec_owned {
+                    b.add_css_class("openscreen-wallpaper-thumb-active");
+                } else {
+                    b.remove_css_class("openscreen-wallpaper-thumb-active");
+                }
+            }
+            img_lbl.set_text(&format!("wallpaper{idx}.jpg"));
+            sess.commit("Camera background wallpaper", |d| {
+                set_legacy_editor_field(d, "webcamBackgroundMode", serde_json::json!("custom"));
+                set_legacy_editor_field(d, "webcamWallpaper", serde_json::json!(spec_owned));
+                set_legacy_editor_field(d, "cameraBackgroundImage", serde_json::json!(spec_owned));
+                true
+            });
+        });
+        bg_wp_grid.attach(&btn, ((idx - 1) % 5) as i32, ((idx - 1) / 5) as i32, 1, 1);
+        bg_wp_btns_rc.borrow_mut().push((wp_spec.clone(), btn.clone()));
+        bg_wallpaper_buttons.push((wp_spec, btn));
+    }
+    bg_image_page.append(&bg_wp_grid);
+    bg_custom_stack.add_named(&bg_image_page, Some("image"));
+
+    if init_bg_wp.starts_with('#') {
+        bg_custom_tab_color.set_active(true);
+        bg_custom_stack.set_visible_child_name("color");
+    } else {
+        bg_custom_tab_image.set_active(true);
+        bg_custom_stack.set_visible_child_name("image");
+    }
+    {
+        let st = bg_custom_stack.clone();
+        let sess = session.clone();
+        let hex_ref = Rc::clone(&bg_color_hex);
+        bg_custom_tab_color.connect_toggled(move |b| {
+            if b.is_active() {
+                st.set_visible_child_name("color");
+                if !sess.syncing.get() {
+                    let cur = read_webcam_wallpaper(&sess.doc.borrow());
+                    if !cur.starts_with('#') {
+                        let fallback = hex_ref.borrow().clone();
+                        sess.commit("Camera background color", |d| {
+                            set_legacy_editor_field(
+                                d,
+                                "webcamBackgroundMode",
+                                serde_json::json!("custom"),
+                            );
+                            set_legacy_editor_field(
+                                d,
+                                "webcamWallpaper",
+                                serde_json::json!(fallback),
+                            );
+                            set_legacy_editor_field(
+                                d,
+                                "cameraBackgroundImage",
+                                serde_json::json!(fallback),
+                            );
+                            true
+                        });
+                    }
+                }
+            }
+        });
+    }
+    {
+        let st = bg_custom_stack.clone();
+        let sess = session.clone();
+        bg_custom_tab_image.connect_toggled(move |b| {
+            if b.is_active() {
+                st.set_visible_child_name("image");
+                if !sess.syncing.get() {
+                    let cur = read_webcam_wallpaper(&sess.doc.borrow());
+                    if cur.starts_with('#') {
+                        let default_wp = "/wallpapers/wallpaper1.jpg";
+                        sess.commit("Camera background image", |d| {
+                            set_legacy_editor_field(
+                                d,
+                                "webcamBackgroundMode",
+                                serde_json::json!("custom"),
+                            );
+                            set_legacy_editor_field(
+                                d,
+                                "webcamWallpaper",
+                                serde_json::json!(default_wp),
+                            );
+                            set_legacy_editor_field(
+                                d,
+                                "cameraBackgroundImage",
+                                serde_json::json!(default_wp),
+                            );
+                            true
+                        });
+                    }
+                }
+            }
+        });
+    }
+    bg_custom_box.append(&bg_custom_stack);
+    bg_custom_box.set_visible(init_bg_mode == "custom");
+
+    let bg_mode_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+    bg_mode_row.set_homogeneous(true);
+    let mut first_bg_mode: Option<gtk4::ToggleButton> = None;
+    let mut bg_mode_buttons = Vec::new();
+    for (val, key, fb) in [
+        ("none", "settings.layout.bgModes.none", "Original"),
+        ("transparent", "settings.layout.bgModes.transparent", "Cutout"),
+        ("blur", "settings.layout.bgModes.blur", "Blur"),
+        ("custom", "settings.layout.bgModes.custom", "Custom"),
+    ] {
+        let b = gtk4::ToggleButton::with_label(&cat.t_or(key, fb));
+        b.add_css_class("openscreen-seg-btn");
+        reg.bind_toggle(&b, key, fb);
+        if let Some(f) = &first_bg_mode {
+            b.set_group(Some(f));
+        } else {
+            first_bg_mode = Some(b.clone());
+        }
+        if val == init_bg_mode {
+            b.set_active(true);
+        }
+        let sess = session.clone();
+        let blur_b = bg_blur_box.clone();
+        let custom_b = bg_custom_box.clone();
+        b.connect_toggled(move |btn| {
+            if !btn.is_active() {
+                return;
+            }
+            blur_b.set_visible(val == "blur");
+            custom_b.set_visible(val == "custom");
+            sess.commit("Camera background mode", |d| {
+                set_legacy_editor_field(d, "webcamBackgroundMode", serde_json::json!(val));
+                if val == "custom" {
+                    let has_wp = d
+                        .legacy_editor
+                        .as_ref()
+                        .and_then(|v| v.as_object())
+                        .and_then(|m| m.get("webcamWallpaper"))
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|s| !s.trim().is_empty());
+                    if !has_wp {
+                        let fallback = read_webcam_wallpaper(d);
+                        set_legacy_editor_field(
+                            d,
+                            "webcamWallpaper",
+                            serde_json::json!(fallback),
+                        );
+                    }
+                }
+                true
+            });
+        });
+        bg_mode_row.append(&b);
+        bg_mode_buttons.push((val, b));
+    }
+    page.append(&bg_mode_row);
+    if !onnx_segmentation_ready() {
+        let onnx_hint = gtk4::Label::new(Some(if cat.locale.starts_with("fr") {
+            "Modèle ONNX non installé localement : le réglage est enregistré pour l'export."
+        } else {
+            "ONNX segmentation model not staged locally — saved to project for export."
+        }));
+        onnx_hint.add_css_class("caption");
+        onnx_hint.add_css_class("openscreen-muted");
+        onnx_hint.set_xalign(0.0);
+        onnx_hint.set_wrap(true);
+        let hint_w = onnx_hint.downgrade();
+        reg.bind_custom(move |c| {
+            if let Some(l) = hint_w.upgrade() {
+                l.set_text(if c.locale.starts_with("fr") {
+                    "Modèle ONNX non installé localement : le réglage est enregistré pour l'export."
+                } else {
+                    "ONNX segmentation model not staged locally — saved to project for export."
+                });
+            }
+        });
+        page.append(&onnx_hint);
+    }
+    page.append(&bg_blur_box);
+    page.append(&bg_custom_box);
+
+    // Interactive Webcam crop widget (GestureDrag pan & corner resize + EventControllerScroll zoom + slider + Reset)
+    let crop_hdr = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
     let crop_lbl = gtk4::Label::new(Some(
         &cat.t_or("settings.layout.webcamFraming", "Webcam crop"),
     ));
     crop_lbl.add_css_class("heading");
     crop_lbl.set_xalign(0.0);
+    crop_lbl.set_hexpand(true);
     reg.bind_label(&crop_lbl, "settings.layout.webcamFraming", "Webcam crop");
-    page.append(&crop_lbl);
+
+    let init_crop_zoom = (1.0 / init_crop.width.clamp(WEBCAM_MIN_CROP_SIZE, 1.0)).clamp(1.0, 4.0);
+    let crop_zoom_lbl = gtk4::Label::new(Some(&format!(
+        "{}%",
+        (init_crop_zoom * 100.0).round() as i32
+    )));
+    crop_zoom_lbl.add_css_class("caption");
+    crop_zoom_lbl.add_css_class("openscreen-muted");
+
+    let crop_reset_btn = gtk4::Button::with_label(&cat.t_or("common.actions.reset", "Reset"));
+    crop_reset_btn.add_css_class("openscreen-seg-btn");
+    crop_reset_btn.set_sensitive(is_webcam_cropped(init_crop));
+    reg.bind_button(&crop_reset_btn, "common.actions.reset", "Reset");
+
+    crop_hdr.append(&crop_lbl);
+    crop_hdr.append(&crop_zoom_lbl);
+    crop_hdr.append(&crop_reset_btn);
+    page.append(&crop_hdr);
 
     let crop_box = gtk4::DrawingArea::new();
-    crop_box.set_content_height(116);
+    crop_box.set_content_height(136);
     let no_webcam_text = Rc::new(RefCell::new(
         cat.t_or("settings.layout.noWebcam", "No webcam"),
     ));
@@ -3809,22 +5360,15 @@ fn build_layout_page(
             cr.rectangle(0.0, 0.0, wf, hf);
             let _ = cr.fill();
 
-            let (mirrored, cx, cy, cw, ch) = {
+            let (mirrored, crop) = {
                 let d = doc_ref.borrow();
-                let le = d.legacy_editor.as_ref();
-                let mir = le
-                    .and_then(|v| v.get("webcamMirrored"))
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-                let cr_obj = le.and_then(|v| v.get("webcamCropRegion")).and_then(|v| v.as_object());
-                let x = cr_obj.and_then(|m| m.get("x")).and_then(|v| v.as_f64()).unwrap_or(0.0);
-                let y = cr_obj.and_then(|m| m.get("y")).and_then(|v| v.as_f64()).unwrap_or(0.0);
-                let rw = cr_obj.and_then(|m| m.get("width")).and_then(|v| v.as_f64()).unwrap_or(1.0);
-                let rh = cr_obj.and_then(|m| m.get("height")).and_then(|v| v.as_f64()).unwrap_or(1.0);
-                (mir, x, y, rw, rh)
+                (read_webcam_mirrored(&d), read_webcam_crop(&d))
             };
 
-            if let Some(cf) = cam_ref.borrow().as_ref() {
+            let cam_borrow = cam_ref.borrow();
+            let (ox, oy, dw, dh) = webcam_preview_viewport(wf, hf, cam_borrow.as_ref());
+
+            if let Some(cf) = cam_borrow.as_ref() {
                 let fw = cf.width as i32;
                 let fh = cf.height as i32;
                 if let Ok(surf) = gtk4::cairo::ImageSurface::create_for_data(
@@ -3834,11 +5378,7 @@ fn build_layout_page(
                     fh,
                     fw * 4,
                 ) {
-                    let s = (wf / fw.max(1) as f64).min(hf / fh.max(1) as f64);
-                    let dw = fw as f64 * s;
-                    let dh = fh as f64 * s;
-                    let ox = (wf - dw) * 0.5;
-                    let oy = (hf - dh) * 0.5;
+                    let s = dw / fw.max(1) as f64;
                     let _ = cr.save();
                     if mirrored {
                         cr.translate(ox + dw, oy);
@@ -3850,35 +5390,257 @@ fn build_layout_page(
                     let _ = cr.set_source_surface(&surf, 0.0, 0.0);
                     let _ = cr.paint();
                     let _ = cr.restore();
-
-                    // Crop frame outline over real webcam frame
-                    let rx = ox + cx * dw;
-                    let ry = oy + cy * dh;
-                    let rw = cw * dw;
-                    let rh = ch * dh;
-                    cr.set_source_rgba(0.06, 0.72, 0.50, 0.95);
-                    cr.set_line_width(2.0);
-                    cr.rectangle(rx + 1.0, ry + 1.0, (rw - 2.0).max(8.0), (rh - 2.0).max(8.0));
-                    let _ = cr.stroke();
                 }
             } else {
+                cr.set_source_rgba(0.14, 0.17, 0.23, 1.0);
+                cr.rectangle(ox, oy, dw, dh);
+                let _ = cr.fill();
                 cr.set_source_rgba(0.55, 0.60, 0.68, 0.85);
                 cr.set_font_size(11.5);
                 let txt = no_webcam_ref.borrow();
                 let tx = cr
                     .text_extents(&txt)
-                    .map(|ext| ((wf - ext.width()) * 0.5).max(8.0))
-                    .unwrap_or(12.0);
-                cr.move_to(tx, hf * 0.5 + 4.0);
+                    .map(|ext| ox + ((dw - ext.width()) * 0.5).max(8.0))
+                    .unwrap_or(ox + 12.0);
+                cr.move_to(tx, oy + dh * 0.5 + 4.0);
                 let _ = cr.show_text(&txt);
-                cr.set_source_rgba(0.35, 0.40, 0.48, 0.45);
-                cr.set_line_width(1.0);
-                cr.rectangle(1.0, 1.0, wf - 2.0, hf - 2.0);
+            }
+
+            // Live crop rectangle overlay (dimmed outer scrim + thirds grid + emerald border + 4 corner handles)
+            let vis_x = if mirrored {
+                (1.0 - crop.x - crop.width).clamp(0.0, (1.0 - crop.width).max(0.0))
+            } else {
+                crop.x
+            };
+            let rx = ox + vis_x * dw;
+            let ry = oy + crop.y * dh;
+            let rw = (crop.width * dw).max(12.0);
+            let rh = (crop.height * dh).max(12.0);
+
+            if is_webcam_cropped(crop) {
+                cr.set_source_rgba(0.0, 0.0, 0.0, 0.52);
+                // Top scrim
+                if ry > oy {
+                    cr.rectangle(ox, oy, dw, ry - oy);
+                }
+                // Bottom scrim
+                if ry + rh < oy + dh {
+                    cr.rectangle(ox, ry + rh, dw, (oy + dh) - (ry + rh));
+                }
+                // Left scrim
+                if rx > ox {
+                    cr.rectangle(ox, ry, rx - ox, rh);
+                }
+                // Right scrim
+                if rx + rw < ox + dw {
+                    cr.rectangle(rx + rw, ry, (ox + dw) - (rx + rw), rh);
+                }
+                let _ = cr.fill();
+
+                // Rule-of-thirds interior guides
+                cr.set_source_rgba(1.0, 1.0, 1.0, 0.24);
+                cr.set_line_width(0.8);
+                for frac in [1.0 / 3.0, 2.0 / 3.0] {
+                    cr.move_to(rx + rw * frac, ry);
+                    cr.line_to(rx + rw * frac, ry + rh);
+                    cr.move_to(rx, ry + rh * frac);
+                    cr.line_to(rx + rw, ry + rh * frac);
+                }
+                let _ = cr.stroke();
+            }
+
+            cr.set_source_rgba(0.06, 0.72, 0.50, 0.96);
+            cr.set_line_width(2.0);
+            cr.rectangle(rx + 1.0, ry + 1.0, (rw - 2.0).max(8.0), (rh - 2.0).max(8.0));
+            let _ = cr.stroke();
+
+            // 4 interactive corner resize handles
+            let hs = 7.0;
+            for (hx, hy) in [
+                (rx, ry),
+                (rx + rw - hs, ry),
+                (rx, ry + rh - hs),
+                (rx + rw - hs, ry + rh - hs),
+            ] {
+                cr.set_source_rgba(1.0, 1.0, 1.0, 0.95);
+                cr.rectangle(hx, hy, hs, hs);
+                let _ = cr.fill();
+                cr.set_source_rgba(0.06, 0.72, 0.50, 1.0);
+                cr.set_line_width(1.2);
+                cr.rectangle(hx, hy, hs, hs);
                 let _ = cr.stroke();
             }
         });
     }
+
+    // GestureDrag for interactive pan & corner zoom resize directly on crop_box
+    {
+        let drag = gtk4::GestureDrag::new();
+        let drag_mode = Rc::new(Cell::new(WebcamCropDragMode::None));
+        let start_crop = Rc::new(Cell::new(FULL_FRAME));
+        let start_vp = Rc::new(Cell::new((0.0_f64, 0.0_f64, 1.0_f64, 1.0_f64)));
+        let start_mirrored = Rc::new(Cell::new(false));
+
+        {
+            let doc_ref = Rc::clone(&session.doc);
+            let cam_ref = Rc::clone(&latest_webcam);
+            let area_b = crop_box.clone();
+            let dm_b = Rc::clone(&drag_mode);
+            let sc_b = Rc::clone(&start_crop);
+            let vp_b = Rc::clone(&start_vp);
+            let mir_b = Rc::clone(&start_mirrored);
+            drag.connect_drag_begin(move |_, x, y| {
+                let vp = webcam_preview_viewport(
+                    area_b.width() as f64,
+                    area_b.height() as f64,
+                    cam_ref.borrow().as_ref(),
+                );
+                let (mirrored, crop) = {
+                    let d = doc_ref.borrow();
+                    (read_webcam_mirrored(&d), read_webcam_crop(&d))
+                };
+                vp_b.set(vp);
+                sc_b.set(crop);
+                mir_b.set(mirrored);
+                let (ox, oy, dw, dh) = vp;
+                let vis_x = if mirrored {
+                    (1.0 - crop.x - crop.width).clamp(0.0, (1.0 - crop.width).max(0.0))
+                } else {
+                    crop.x
+                };
+                let rx = ox + vis_x * dw;
+                let ry = oy + crop.y * dh;
+                let rw = crop.width * dw;
+                let rh = crop.height * dh;
+                let tol = 14.0;
+                let near_l = (x - rx).abs() <= tol;
+                let near_r = (x - (rx + rw)).abs() <= tol;
+                let near_t = (y - ry).abs() <= tol;
+                let near_b = (y - (ry + rh)).abs() <= tol;
+                let inside = (rx..=rx + rw).contains(&x) && (ry..=ry + rh).contains(&y);
+                let mode = match (near_l, near_r, near_t, near_b, inside) {
+                    (true, _, true, _, _) => WebcamCropDragMode::Nw,
+                    (_, true, true, _, _) => WebcamCropDragMode::Ne,
+                    (true, _, _, true, _) => WebcamCropDragMode::Sw,
+                    (_, true, _, true, _) => WebcamCropDragMode::Se,
+                    (_, _, _, _, true) => WebcamCropDragMode::Move,
+                    _ => WebcamCropDragMode::None,
+                };
+                dm_b.set(mode);
+            });
+        }
+        {
+            let sess = session.clone();
+            let area_u = crop_box.clone();
+            let dm_u = Rc::clone(&drag_mode);
+            let sc_u = Rc::clone(&start_crop);
+            let vp_u = Rc::clone(&start_vp);
+            let mir_u = Rc::clone(&start_mirrored);
+            drag.connect_drag_update(move |_, ox, oy| {
+                let mode = dm_u.get();
+                if mode == WebcamCropDragMode::None {
+                    return;
+                }
+                let (_, _, dw, dh) = vp_u.get();
+                let dx = ox / dw.max(1.0);
+                let dy = oy / dh.max(1.0);
+                let next = if mode == WebcamCropDragMode::Move {
+                    pan_webcam_crop(sc_u.get(), dx, dy, mir_u.get())
+                } else {
+                    resize_webcam_crop_corner(sc_u.get(), mode, dx, dy, mir_u.get())
+                };
+                sess.commit_slider("Webcam crop", |d| {
+                    write_webcam_crop(d, next);
+                    true
+                });
+                area_u.queue_draw();
+            });
+        }
+        {
+            let dm_e = Rc::clone(&drag_mode);
+            drag.connect_drag_end(move |_, _, _| {
+                dm_e.set(WebcamCropDragMode::None);
+            });
+        }
+        crop_box.add_controller(drag);
+    }
+
+    // EventControllerScroll for smooth wheel-zoom over the webcam crop preview
+    {
+        let scroll_ctrl =
+            gtk4::EventControllerScroll::new(gtk4::EventControllerScrollFlags::VERTICAL);
+        scroll_ctrl.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let sess = session.clone();
+        let area_s = crop_box.clone();
+        scroll_ctrl.connect_scroll(move |_, _dx, dy| {
+            let cur = read_webcam_crop(&sess.doc.borrow());
+            let cur_zoom = (1.0 / cur.width.clamp(WEBCAM_MIN_CROP_SIZE, 1.0)).clamp(1.0, 4.0);
+            let next_zoom = (cur_zoom - dy * 0.15).clamp(1.0, 4.0);
+            let next = zoom_webcam_crop(cur, next_zoom);
+            sess.commit_slider("Webcam crop zoom", |d| {
+                write_webcam_crop(d, next);
+                true
+            });
+            area_s.queue_draw();
+            gtk4::glib::Propagation::Stop
+        });
+        crop_box.add_controller(scroll_ctrl);
+    }
     page.append(&crop_box);
+
+    let (crop_zoom_row, crop_zoom_scale) = make_labeled_scale_decimal_loc(
+        "settings.layout.webcamFramingZoom",
+        "Zoom",
+        cat,
+        reg,
+        1.0,
+        4.0,
+        init_crop_zoom,
+        0.05,
+        "×",
+    );
+    {
+        let sess = session.clone();
+        let area_z = crop_box.clone();
+        let z_lbl = crop_zoom_lbl.clone();
+        let rst_btn = crop_reset_btn.clone();
+        crop_zoom_scale.connect_value_changed(move |s| {
+            if sess.syncing.get() {
+                return;
+            }
+            let z = s.value().clamp(1.0, 4.0);
+            z_lbl.set_text(&format!("{}%", (z * 100.0).round() as i32));
+            let cur = read_webcam_crop(&sess.doc.borrow());
+            let next = zoom_webcam_crop(cur, z);
+            rst_btn.set_sensitive(is_webcam_cropped(next));
+            sess.commit_slider("Webcam crop zoom", |d| {
+                write_webcam_crop(d, next);
+                true
+            });
+            area_z.queue_draw();
+        });
+    }
+    page.append(&crop_zoom_row);
+
+    {
+        let sess = session.clone();
+        let area_r = crop_box.clone();
+        let sc_r = crop_zoom_scale.clone();
+        let lbl_r = crop_zoom_lbl.clone();
+        let btn_r = crop_reset_btn.clone();
+        crop_reset_btn.connect_clicked(move |_| {
+            sess.with_sync_guard(|| {
+                sc_r.set_value(1.0);
+            });
+            lbl_r.set_text("100%");
+            btn_r.set_sensitive(false);
+            sess.commit("Reset webcam crop", |d| {
+                write_webcam_crop(d, FULL_FRAME);
+                true
+            });
+            area_r.queue_draw();
+        });
+    }
 
     let crop_hint = gtk4::Label::new(Some(&cat.t_or(
         "settings.layout.webcamFramingDrag",
@@ -3908,7 +5670,23 @@ fn build_layout_page(
             roundness_scale,
             anchor_buttons,
             size_scale,
+            bg_mode_buttons,
+            bg_blur_box,
+            bg_blur_scale,
+            bg_custom_box,
+            bg_custom_tab_color,
+            bg_custom_tab_image,
+            bg_custom_stack,
+            bg_color_buttons,
+            bg_color_entry,
+            bg_color_preview,
+            bg_color_hex,
+            bg_image_label,
+            bg_wallpaper_buttons,
             crop_box,
+            crop_zoom_scale,
+            crop_zoom_lbl,
+            crop_reset_btn,
             no_webcam_text,
         },
     )
@@ -4011,6 +5789,7 @@ fn build_audio_page(
 
 fn build_cursor_page(
     cat: &LocaleCatalog,
+    locale: Rc<RefCell<LocaleCatalog>>,
     reg: &LocaleRegistry,
     session: EditSession,
     on_tool: ToolCallback,
@@ -4025,24 +5804,63 @@ fn build_cursor_page(
     ));
     page.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
 
-    let (init_show, init_ah, init_arrow, init_theme, init_3d, init_size, init_smooth, init_blur, init_bounce, init_impact) = {
-        let d = session.doc.borrow();
-        let le = d.legacy_editor.as_ref().and_then(|v| v.as_object());
-        (
-            le.and_then(|m| m.get("cursorShow")).and_then(|v| v.as_bool()).unwrap_or(true),
-            le.and_then(|m| m.get("cursorAutoHide")).and_then(|v| v.as_bool()).unwrap_or(false),
-            le.and_then(|m| m.get("cursorAlwaysArrow")).and_then(|v| v.as_bool()).unwrap_or(false),
-            le.and_then(|m| m.get("cursorTheme")).and_then(|v| v.as_str()).unwrap_or("default").to_string(),
-            le.and_then(|m| m.get("cursorModel3d").or_else(|| m.get("cursor3d"))).and_then(|v| v.as_bool()).unwrap_or(false),
-            le.and_then(|m| m.get("cursorSize")).and_then(|v| v.as_f64()).unwrap_or(3.6).clamp(1.5, 6.0),
-            le.and_then(|m| m.get("cursorSmoothing")).and_then(|v| v.as_f64()).unwrap_or(0.3).clamp(0.0, 1.0),
-            le.and_then(|m| m.get("cursorMotionBlur")).and_then(|v| v.as_f64()).unwrap_or(0.35).clamp(0.0, 1.0),
-            le.and_then(|m| m.get("cursorClickBounce"))
-                .and_then(|v| v.as_f64().or_else(|| v.as_bool().map(|b| if b { 1.0 } else { 0.0 })))
-                .unwrap_or(1.0),
-            le.and_then(|m| m.get("cursorClickImpact")).and_then(|v| v.as_bool()).unwrap_or(false),
-        )
-    };
+    let d = session.doc.borrow();
+    let le = d.legacy_editor.as_ref().and_then(|v| v.as_object());
+    let init_show = le
+        .and_then(|m| m.get("cursorShow"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let init_ah = le
+        .and_then(|m| m.get("cursorAutoHide"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let init_theme = le
+        .and_then(|m| m.get("cursorTheme"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("default")
+        .to_string();
+    let init_3d = le
+        .and_then(|m| m.get("cursorModel3d").or_else(|| m.get("cursor3d")))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let init_size = le
+        .and_then(|m| m.get("cursorSize"))
+        .and_then(|v| v.as_f64())
+        .unwrap_or(3.6)
+        .clamp(1.5, 6.0);
+    let init_smooth = le
+        .and_then(|m| m.get("cursorSmoothing"))
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.3)
+        .clamp(0.0, 1.0);
+    let init_blur = le
+        .and_then(|m| m.get("cursorMotionBlur"))
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.35)
+        .clamp(0.0, 1.0);
+    let init_bounce = le
+        .and_then(|m| m.get("cursorClickBounce"))
+        .and_then(|v| {
+            v.as_f64()
+                .or_else(|| v.as_bool().map(|b| if b { 1.0 } else { 0.0 }))
+        })
+        .unwrap_or(1.0);
+    let init_impact = le
+        .and_then(|m| m.get("cursorClickImpact"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let init_click_sound = le
+        .and_then(|m| m.get("cursorClickSound"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let init_click_vol = le
+        .and_then(|m| m.get("cursorClickSoundGainDb"))
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0)
+        .clamp(-24.0, 0.0);
+    let init_types = effective_cursor_types(&d);
+    let init_as_arrow = read_cursor_as_arrow(&d, &init_types);
+    drop(d);
     let active_theme = CURSOR_THEME_IDS
         .iter()
         .find(|(id, _)| *id == init_theme.as_str())
@@ -4071,14 +5889,151 @@ fn build_cursor_page(
         (row, sw)
     };
 
-    let (show_row, show_sw) = make_cursor_switch("settings.cursor.show", "Show cursor", init_show, "cursorShow");
+    // Click sound section (`cursorClickSound` + conditional `-24..0 dB` volume slider)
+    let click_sound_box = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+    click_sound_box.set_visible(init_show);
+    let click_sound_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let click_sound_lbl =
+        gtk4::Label::new(Some(&cat.t_or("settings.cursor.clickSound", "Mouse clicks")));
+    click_sound_lbl.add_css_class("heading");
+    click_sound_lbl.set_hexpand(true);
+    click_sound_lbl.set_xalign(0.0);
+    reg.bind_label(&click_sound_lbl, "settings.cursor.clickSound", "Mouse clicks");
+    let click_sound_sw = gtk4::Switch::new();
+    click_sound_sw.set_active(init_click_sound);
+    click_sound_row.set_tooltip_text(Some(&cat.t_or(
+        "settings.cursor.clickSoundTip",
+        "Each click sounds, in the preview and in the export",
+    )));
+    reg.bind_tooltip(
+        &click_sound_row,
+        "settings.cursor.clickSoundTip",
+        "Each click sounds, in the preview and in the export",
+    );
+    click_sound_row.append(&click_sound_lbl);
+    click_sound_row.append(&click_sound_sw);
+
+    let (click_sound_vol_row, click_sound_vol_scale) = make_labeled_scale_decimal_loc(
+        "settings.cursor.clickSoundVolume",
+        "Click volume",
+        cat,
+        reg,
+        -24.0,
+        0.0,
+        init_click_vol,
+        0.5,
+        " dB",
+    );
+    click_sound_vol_row.set_visible(init_show && init_click_sound);
+    {
+        let sess = session.clone();
+        let vol_row = click_sound_vol_row.clone();
+        click_sound_sw.connect_state_set(move |_, active| {
+            vol_row.set_visible(active);
+            sess.commit("Mouse clicks", |d| {
+                set_legacy_editor_field(d, "cursorClickSound", serde_json::json!(active));
+                true
+            });
+            gtk4::glib::Propagation::Proceed
+        });
+    }
+    {
+        let sess = session.clone();
+        click_sound_vol_scale.connect_value_changed(move |s| {
+            let db = s.value().clamp(-24.0, 0.0);
+            sess.commit_slider("Click volume", |d| {
+                set_legacy_editor_field(d, "cursorClickSoundGainDb", serde_json::json!(db));
+                true
+            });
+        });
+    }
+    click_sound_box.append(&click_sound_row);
+    click_sound_box.append(&click_sound_vol_row);
+
+    // Per-cursor-type override grid (canonical `cursorAsArrow`, replacing single Always-arrow switch)
+    let cursor_types_section = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+    cursor_types_section.set_visible(init_show);
+    let types_lbl = gtk4::Label::new(Some(&cat.t_or("settings.cursor.types", "Cursor types")));
+    types_lbl.add_css_class("heading");
+    types_lbl.set_xalign(0.0);
+    reg.bind_label(&types_lbl, "settings.cursor.types", "Cursor types");
+    cursor_types_section.append(&types_lbl);
+
+    let types_hint = gtk4::Label::new(Some(if cat.locale.starts_with("fr") {
+        "Désactivez un curseur pour le remplacer par la flèche."
+    } else {
+        "Toggle off any cursor shape to replace it with the arrow."
+    }));
+    types_hint.add_css_class("caption");
+    types_hint.add_css_class("openscreen-muted");
+    types_hint.set_xalign(0.0);
+    types_hint.set_wrap(true);
+    {
+        let hw = types_hint.downgrade();
+        reg.bind_custom(move |c| {
+            if let Some(l) = hw.upgrade() {
+                l.set_text(if c.locale.starts_with("fr") {
+                    "Désactivez un curseur pour le remplacer par la flèche."
+                } else {
+                    "Toggle off any cursor shape to replace it with the arrow."
+                });
+            }
+        });
+    }
+    cursor_types_section.append(&types_hint);
+
+    let cursor_types_grid_host = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    let cursor_types_state = Rc::new(RefCell::new(init_types.clone()));
+    let init_type_buttons = rebuild_cursor_types_grid(
+        &cursor_types_grid_host,
+        active_theme,
+        &init_types,
+        &init_as_arrow,
+        &locale,
+        &session,
+        &cursor_types_state,
+    );
+    cursor_types_section.append(&cursor_types_grid_host);
+
+    // Show cursor switch (also gates cursor types grid & click sound visibility)
+    let show_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let show_lbl = gtk4::Label::new(Some(&cat.t_or("settings.cursor.show", "Show cursor")));
+    show_lbl.add_css_class("heading");
+    show_lbl.set_hexpand(true);
+    show_lbl.set_xalign(0.0);
+    reg.bind_label(&show_lbl, "settings.cursor.show", "Show cursor");
+    let show_sw = gtk4::Switch::new();
+    show_sw.set_active(init_show);
+    {
+        let sess = session.clone();
+        let cs_box = click_sound_box.clone();
+        let cs_sw = click_sound_sw.clone();
+        let cs_vol = click_sound_vol_row.clone();
+        let ct_sec = cursor_types_section.clone();
+        show_sw.connect_state_set(move |_, active| {
+            cs_box.set_visible(active);
+            cs_vol.set_visible(active && cs_sw.is_active());
+            ct_sec.set_visible(active);
+            sess.commit("Show cursor", |d| {
+                set_legacy_editor_field(d, "cursorShow", serde_json::json!(active));
+                true
+            });
+            gtk4::glib::Propagation::Proceed
+        });
+    }
+    show_row.append(&show_lbl);
+    show_row.append(&show_sw);
     page.append(&show_row);
 
-    let (ah_row, ah_sw) = make_cursor_switch("settings.cursor.autoHide", "Auto-hide when inactive", init_ah, "cursorAutoHide");
+    let (ah_row, ah_sw) = make_cursor_switch(
+        "settings.cursor.autoHide",
+        "Auto-hide when inactive",
+        init_ah,
+        "cursorAutoHide",
+    );
     page.append(&ah_row);
 
-    let (aa_row, always_arrow_sw) = make_cursor_switch("settings.cursor.typeArrow", "Always arrow", init_arrow, "cursorAlwaysArrow");
-    page.append(&aa_row);
+    page.append(&cursor_types_section);
 
     let cs_lbl = gtk4::Label::new(Some(&cat.t_or("settings.cursor.theme", "Cursor style")));
     cs_lbl.add_css_class("heading");
@@ -4129,7 +6084,12 @@ fn build_cursor_page(
     }
     page.append(&theme_grid);
 
-    let (c3_row, c3_sw) = make_cursor_switch("settings.cursor.model3d", "3D cursor", init_3d, "cursorModel3d");
+    let (c3_row, c3_sw) = make_cursor_switch(
+        "settings.cursor.model3d",
+        "3D cursor",
+        init_3d,
+        "cursorModel3d",
+    );
     page.append(&c3_row);
 
     let (size_row, size_scale) = make_labeled_scale_decimal_loc(
@@ -4240,8 +6200,15 @@ fn build_cursor_page(
     }
     page.append(&bounce_row);
 
-    let (impact_row, impact_sw) = make_cursor_switch("settings.cursor.clickImpact", "Click impact", init_impact, "cursorClickImpact");
+    let (impact_row, impact_sw) = make_cursor_switch(
+        "settings.cursor.clickImpact",
+        "Click impact",
+        init_impact,
+        "cursorClickImpact",
+    );
     page.append(&impact_row);
+
+    page.append(&click_sound_box);
 
     let auto_zoom_btn = gtk4::Button::with_label(
         &cat.t_or("timeline.toolbar.automaticZooms", "Generate Auto-Zoom from Cursor"),
@@ -4260,9 +6227,17 @@ fn build_cursor_page(
         CursorControls {
             show_sw,
             auto_hide_sw: ah_sw,
-            always_arrow_sw,
             model3d_sw: c3_sw,
             impact_sw,
+            click_sound_box,
+            click_sound_sw,
+            click_sound_vol_row,
+            click_sound_vol_scale,
+            cursor_types_section,
+            cursor_types_grid_host,
+            cursor_type_buttons: RefCell::new(init_type_buttons),
+            cursor_types_state,
+            cursor_types_cache_key: RefCell::new((active_theme.to_string(), init_types)),
             theme_buttons,
             bounce_buttons,
             size_scale,
@@ -4596,7 +6571,7 @@ fn build_captions_page(
     }
     page.append(&op_row);
 
-    // Language dropdown + Translate action (honestly prompts AI provider setup if none configured)
+    // Language & real async LLM translation (background thread, spinner, error banner, Revert to Original)
     page.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
     let lang_lbl = gtk4::Label::new(Some(&cat.t_or("settings.captions.language", "Language")));
     lang_lbl.add_css_class("heading");
@@ -4604,26 +6579,102 @@ fn build_captions_page(
     reg.bind_label(&lang_lbl, "settings.captions.language", "Language");
     page.append(&lang_lbl);
 
-    let lang_names: Vec<&str> = CAPTION_TRANSLATE_TARGETS
+    let init_cs = read_caption_settings(&session.doc.borrow());
+    let init_active_lang = init_cs
+        .language
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let display_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    let init_disp = match init_active_lang {
+        Some(code) => translation_language_label(code).to_string(),
+        None => cat.t_or("settings.captions.original", "Original (transcript)"),
+    };
+    let display_lang_lbl = gtk4::Label::new(Some(&format!(
+        "{}: {init_disp}",
+        cat.t_or("settings.captions.displayLanguage", "Display")
+    )));
+    display_lang_lbl.add_css_class("caption");
+    display_lang_lbl.add_css_class("openscreen-muted");
+    display_lang_lbl.set_hexpand(true);
+    display_lang_lbl.set_xalign(0.0);
+    display_lang_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+
+    let revert_lang_btn = gtk4::Button::with_label(if cat.locale.starts_with("fr") {
+        "Original"
+    } else {
+        "Revert to original"
+    });
+    revert_lang_btn.add_css_class("openscreen-seg-btn");
+    revert_lang_btn.set_visible(init_active_lang.is_some());
+    {
+        let rw = revert_lang_btn.downgrade();
+        reg.bind_custom(move |c| {
+            if let Some(b) = rw.upgrade() {
+                b.set_label(if c.locale.starts_with("fr") {
+                    "Original"
+                } else {
+                    "Revert to original"
+                });
+            }
+        });
+    }
+    display_row.append(&display_lang_lbl);
+    display_row.append(&revert_lang_btn);
+    page.append(&display_row);
+
+    let lang_names: Vec<&str> = TRANSLATION_LANGUAGES
         .iter()
         .map(|&(_, label)| label)
         .collect();
     let lang_dd = gtk4::DropDown::from_strings(&lang_names);
+    if let Some(code) = init_active_lang {
+        if let Some(pos) = TRANSLATION_LANGUAGES
+            .iter()
+            .position(|(c, _)| c.eq_ignore_ascii_case(code))
+        {
+            lang_dd.set_selected(pos as u32);
+        }
+    }
     let tr_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
     lang_dd.set_hexpand(true);
     let tr_btn = gtk4::Button::with_label(&cat.t_or("settings.captions.translate", "Translate"));
     tr_btn.add_css_class("openscreen-seg-btn");
+    tr_btn.set_tooltip_text(Some(&cat.t_or(
+        "settings.captions.translateHint",
+        "Translate the transcript with the configured AI provider",
+    )));
     reg.bind_button(&tr_btn, "settings.captions.translate", "Translate");
+    reg.bind_tooltip(
+        &tr_btn,
+        "settings.captions.translateHint",
+        "Translate the transcript with the configured AI provider",
+    );
     tr_row.append(&lang_dd);
     tr_row.append(&tr_btn);
     page.append(&tr_row);
 
+    let tr_progress_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    let tr_spinner = gtk4::Spinner::new();
+    tr_spinner.set_visible(false);
     let tr_status = gtk4::Label::new(None);
     tr_status.add_css_class("caption");
     tr_status.add_css_class("openscreen-muted");
     tr_status.set_wrap(true);
     tr_status.set_xalign(0.0);
-    tr_status.set_visible(false);
+    tr_status.set_hexpand(true);
+    tr_progress_row.append(&tr_spinner);
+    tr_progress_row.append(&tr_status);
+    tr_progress_row.set_visible(false);
+    page.append(&tr_progress_row);
+
+    let tr_error_box = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+    tr_error_box.add_css_class("openscreen-card");
+    let tr_error_lbl = gtk4::Label::new(None);
+    tr_error_lbl.add_css_class("caption");
+    tr_error_lbl.add_css_class("error");
+    tr_error_lbl.set_wrap(true);
+    tr_error_lbl.set_xalign(0.0);
     let tr_setup_btn =
         gtk4::Button::with_label(&cat.t_or("editor.providerSettings.title", "AI settings"));
     tr_setup_btn.add_css_class("openscreen-seg-btn");
@@ -4633,69 +6684,435 @@ fn build_captions_page(
         let open_prefs = Rc::clone(&on_open_preferences);
         tr_setup_btn.connect_clicked(move |_| open_prefs());
     }
+    tr_error_box.append(&tr_error_lbl);
+    tr_error_box.append(&tr_setup_btn);
+    tr_error_box.set_visible(false);
+    page.append(&tr_error_box);
+
+    let privacy_lbl = gtk4::Label::new(Some(&cat.t_or(
+        "settings.captions.translationIsNonDestructive",
+        "Translations are stored beside the transcript, never in it — the original text and its timings stay untouched.",
+    )));
+    privacy_lbl.add_css_class("caption");
+    privacy_lbl.add_css_class("openscreen-muted");
+    privacy_lbl.set_wrap(true);
+    privacy_lbl.set_xalign(0.0);
+    reg.bind_label(
+        &privacy_lbl,
+        "settings.captions.translationIsNonDestructive",
+        "Translations are stored beside the transcript, never in it — the original text and its timings stay untouched.",
+    );
+    page.append(&privacy_lbl);
+
+    let delete_tr_btn = gtk4::Button::with_label(&cat.t_or(
+        "settings.captions.deleteTranslation",
+        "Delete this translation",
+    ));
+    delete_tr_btn.add_css_class("openscreen-danger-btn");
+    delete_tr_btn.set_visible(init_active_lang.is_some());
+    reg.bind_button(
+        &delete_tr_btn,
+        "settings.captions.deleteTranslation",
+        "Delete this translation",
+    );
+    page.append(&delete_tr_btn);
+
+    {
+        let sess = session.clone();
+        let prog_row = tr_progress_row.clone();
+        let err_box = tr_error_box.clone();
+        revert_lang_btn.connect_clicked(move |_| {
+            prog_row.set_visible(false);
+            err_box.set_visible(false);
+            sess.commit("Revert captions to original", |d| {
+                let mut cs = read_caption_settings(d);
+                if cs.language.is_none() {
+                    return false;
+                }
+                cs.language = None;
+                write_caption_settings(d, &cs);
+                true
+            });
+        });
+    }
+    {
+        let sess = session.clone();
+        let prog_row = tr_progress_row.clone();
+        let err_box = tr_error_box.clone();
+        delete_tr_btn.connect_clicked(move |_| {
+            let active = read_caption_settings(&sess.doc.borrow()).language;
+            if let Some(code) = active {
+                prog_row.set_visible(false);
+                err_box.set_visible(false);
+                sess.commit("Delete caption translation", |d| {
+                    delete_caption_translation(d, &code);
+                    true
+                });
+            }
+        });
+    }
+
+    let translating = Rc::new(Cell::new(false));
     {
         let dd_ref = lang_dd.clone();
+        let btn_ref = tr_btn.clone();
+        let prog_row = tr_progress_row.clone();
+        let spin_ref = tr_spinner.clone();
         let st_ref = tr_status.clone();
+        let err_box = tr_error_box.clone();
+        let err_lbl = tr_error_lbl.clone();
         let setup_ref = tr_setup_btn.clone();
         let v_ref = Rc::clone(&vault);
         let s_ref = Rc::clone(&settings);
         let sess = session.clone();
         let loc_ref = Rc::clone(&locale);
+        let busy_flag = Rc::clone(&translating);
         tr_btn.connect_clicked(move |_| {
-            let idx = dd_ref.selected() as usize;
-            let (code, label) = CAPTION_TRANSLATE_TARGETS
-                .get(idx)
-                .copied()
-                .unwrap_or(("", "Original"));
-            if code.is_empty() {
-                sess.commit("Caption language", |d| {
-                    let mut cs = read_caption_settings(d);
-                    cs.language = None;
-                    write_caption_settings(d, &cs);
-                    true
-                });
-                st_ref.set_visible(false);
-                setup_ref.set_visible(false);
+            if busy_flag.get() {
                 return;
             }
-            let pid = s_ref.borrow().llm_config.provider.clone();
-            let model = s_ref.borrow().llm_config.model.clone();
-            let base = s_ref.borrow().llm_config.base_url.clone();
-            let has_auth = resolve_provider_auth(
+            let idx = dd_ref.selected() as usize;
+            let (code, label) = TRANSLATION_LANGUAGES
+                .get(idx)
+                .copied()
+                .unwrap_or(("en", "English"));
+            let fr = loc_ref.borrow().locale.starts_with("fr");
+
+            let (batches, already_done) =
+                collect_untranslated_caption_batches(&sess.doc.borrow(), code);
+            if batches.is_empty() {
+                if already_done > 0 {
+                    err_box.set_visible(false);
+                    setup_ref.set_visible(false);
+                    sess.commit("Caption language", |d| {
+                        let mut cs = read_caption_settings(d);
+                        cs.language = Some(code.to_string());
+                        write_caption_settings(d, &cs);
+                        true
+                    });
+                    spin_ref.set_spinning(false);
+                    spin_ref.set_visible(false);
+                    st_ref.set_text(&if fr {
+                        format!("Traduction {label} active ({already_done} segments).")
+                    } else {
+                        format!("Switched captions to {label} ({already_done} cached segments).")
+                    });
+                    prog_row.set_visible(true);
+                } else {
+                    prog_row.set_visible(false);
+                    err_lbl.set_text(if fr {
+                        "Aucun segment de transcription à traduire. Transcrivez d'abord la vidéo."
+                    } else {
+                        "No transcript segments to translate. Transcribe this video first."
+                    });
+                    setup_ref.set_visible(false);
+                    err_box.set_visible(true);
+                }
+                return;
+            }
+
+            let (pid, model, base) = {
+                let s = s_ref.borrow();
+                (
+                    s.llm_config.provider.clone(),
+                    s.llm_config.model.clone(),
+                    s.llm_config.base_url.clone(),
+                )
+            };
+            let auth = match resolve_provider_auth(
                 v_ref.as_ref(),
                 &pid,
                 Some(model.as_str()),
                 base.as_deref(),
-            )
-            .is_ok();
-            let fr = loc_ref.borrow().locale.starts_with("fr");
-            if !has_auth {
-                st_ref.set_text(if fr {
-                    "Configurez un fournisseur IA dans Paramètres IA pour traduire les sous-titres."
+            ) {
+                Ok(a) => a,
+                Err(err) => {
+                    prog_row.set_visible(false);
+                    err_lbl.set_text(&format!(
+                        "{} ({err})",
+                        if fr {
+                            "Configurez un fournisseur IA dans Paramètres IA pour traduire les sous-titres."
+                        } else {
+                            "Configure an AI provider in AI Settings to translate captions."
+                        }
+                    ));
+                    setup_ref.set_visible(true);
+                    err_box.set_visible(true);
+                    return;
+                }
+            };
+            let api_key = auth.api_key.clone().unwrap_or_default();
+            if api_key.is_empty() && auth.base_url.is_none() {
+                prog_row.set_visible(false);
+                err_lbl.set_text(if fr {
+                    "Configurez une clé API dans Paramètres IA pour traduire les sous-titres."
                 } else {
-                    "Configure an AI provider in AI Settings to translate captions."
+                    "Configure an API key in AI Settings to translate captions."
                 });
-                st_ref.set_visible(true);
                 setup_ref.set_visible(true);
+                err_box.set_visible(true);
+                return;
+            }
+
+            busy_flag.set(true);
+            btn_ref.set_sensitive(false);
+            dd_ref.set_sensitive(false);
+            err_box.set_visible(false);
+            setup_ref.set_visible(false);
+            spin_ref.set_visible(true);
+            spin_ref.set_spinning(true);
+            st_ref.set_text(&if fr {
+                format!("Traduction des sous-titres vers {label}…")
             } else {
-                sess.commit("Caption language", |d| {
-                    let mut cs = read_caption_settings(d);
-                    cs.language = Some(code.to_string());
-                    write_caption_settings(d, &cs);
-                    true
+                format!("Translating captions to {label}…")
+            });
+            prog_row.set_visible(true);
+
+            enum TranslateOutcome {
+                Success {
+                    code: String,
+                    label: String,
+                    model: String,
+                    results: Vec<(String, BTreeMap<String, String>)>,
+                    total_segments: usize,
+                },
+                Error(String),
+            }
+
+            let (tx, rx) = mpsc::channel::<TranslateOutcome>();
+            let provider_id = auth.provider_id.clone();
+            let model_name = auth.model.clone();
+            let base_url = auth.base_url.clone();
+            let code_owned = code.to_string();
+            let label_owned = label.to_string();
+            let target_prompt = format!("{label} ({code})");
+
+            std::thread::spawn(move || {
+                let mut results = Vec::new();
+                let mut total_segments = 0usize;
+                for batch in batches {
+                    match translate_segments_via_llm(
+                        &provider_id,
+                        &model_name,
+                        base_url.as_deref(),
+                        api_key.clone(),
+                        &target_prompt,
+                        &batch.segments,
+                    ) {
+                        Ok(map) => {
+                            total_segments += map.len();
+                            results.push((batch.asset_id, map));
+                        }
+                        Err(err) => {
+                            let _ = tx.send(TranslateOutcome::Error(format!("{err:#}")));
+                            return;
+                        }
+                    }
+                }
+                let _ = tx.send(TranslateOutcome::Success {
+                    code: code_owned,
+                    label: label_owned,
+                    model: model_name,
+                    results,
+                    total_segments,
                 });
-                st_ref.set_text(&if fr {
-                    format!("Langue cible définie sur {label}.")
+            });
+
+            let btn_w = btn_ref.downgrade();
+            let dd_w = dd_ref.downgrade();
+            let prog_w = prog_row.downgrade();
+            let spin_w = spin_ref.downgrade();
+            let st_w = st_ref.downgrade();
+            let err_box_w = err_box.downgrade();
+            let err_lbl_w = err_lbl.downgrade();
+            let setup_w = setup_ref.downgrade();
+            let busy_poll = Rc::clone(&busy_flag);
+            let sess_poll = sess.clone();
+            let loc_poll = Rc::clone(&loc_ref);
+            gtk4::glib::timeout_add_local(Duration::from_millis(80), move || {
+                let Some(btn_u) = btn_w.upgrade() else {
+                    busy_poll.set(false);
+                    return gtk4::glib::ControlFlow::Break;
+                };
+                match rx.try_recv() {
+                    Ok(TranslateOutcome::Success {
+                        code,
+                        label,
+                        model,
+                        results,
+                        total_segments,
+                    }) => {
+                        busy_poll.set(false);
+                        btn_u.set_sensitive(true);
+                        if let Some(dd_u) = dd_w.upgrade() {
+                            dd_u.set_sensitive(true);
+                        }
+                        if let Some(sp_u) = spin_w.upgrade() {
+                            sp_u.set_spinning(false);
+                            sp_u.set_visible(false);
+                        }
+                        sess_poll.commit("Translate captions", |d| {
+                            for (aid, seg_map) in &results {
+                                write_caption_translation(
+                                    d,
+                                    &code,
+                                    &label,
+                                    aid,
+                                    seg_map.clone(),
+                                    Some(model.clone()),
+                                );
+                            }
+                            let mut cs = read_caption_settings(d);
+                            cs.language = Some(code.clone());
+                            write_caption_settings(d, &cs);
+                            true
+                        });
+                        if let Some(st_u) = st_w.upgrade() {
+                            let is_fr = loc_poll.borrow().locale.starts_with("fr");
+                            st_u.set_text(&if is_fr {
+                                format!("{total_segments} segments traduits en {label}.")
+                            } else {
+                                format!("Translated {total_segments} segments into {label}.")
+                            });
+                        }
+                        if let Some(pr_u) = prog_w.upgrade() {
+                            pr_u.set_visible(true);
+                        }
+                        gtk4::glib::ControlFlow::Break
+                    }
+                    Ok(TranslateOutcome::Error(msg)) => {
+                        busy_poll.set(false);
+                        btn_u.set_sensitive(true);
+                        if let Some(dd_u) = dd_w.upgrade() {
+                            dd_u.set_sensitive(true);
+                        }
+                        if let Some(sp_u) = spin_w.upgrade() {
+                            sp_u.set_spinning(false);
+                            sp_u.set_visible(false);
+                        }
+                        if let Some(pr_u) = prog_w.upgrade() {
+                            pr_u.set_visible(false);
+                        }
+                        if let Some(el_u) = err_lbl_w.upgrade() {
+                            let prefix = loc_poll
+                                .borrow()
+                                .t_or("settings.captions.translateFailed", "Translation failed.");
+                            el_u.set_text(&format!("{prefix} {msg}"));
+                        }
+                        if let Some(su_u) = setup_w.upgrade() {
+                            su_u.set_visible(true);
+                        }
+                        if let Some(eb_u) = err_box_w.upgrade() {
+                            eb_u.set_visible(true);
+                        }
+                        gtk4::glib::ControlFlow::Break
+                    }
+                    Err(mpsc::TryRecvError::Empty) => gtk4::glib::ControlFlow::Continue,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        busy_poll.set(false);
+                        btn_u.set_sensitive(true);
+                        if let Some(dd_u) = dd_w.upgrade() {
+                            dd_u.set_sensitive(true);
+                        }
+                        if let Some(sp_u) = spin_w.upgrade() {
+                            sp_u.set_spinning(false);
+                            sp_u.set_visible(false);
+                        }
+                        if let Some(pr_u) = prog_w.upgrade() {
+                            pr_u.set_visible(false);
+                        }
+                        if let Some(el_u) = err_lbl_w.upgrade() {
+                            el_u.set_text(if loc_poll.borrow().locale.starts_with("fr") {
+                                "Traduction interrompue."
+                            } else {
+                                "Caption translation interrupted."
+                            });
+                        }
+                        if let Some(eb_u) = err_box_w.upgrade() {
+                            eb_u.set_visible(true);
+                        }
+                        gtk4::glib::ControlFlow::Break
+                    }
+                }
+            });
+        });
+    }
+
+    // Real subtitle file exports (`Export SRT` & `Export WebVTT` via `gtk4::FileDialog::save`)
+    page.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+    let export_hdr = gtk4::Label::new(Some(if cat.locale.starts_with("fr") {
+        "Exporter les sous-titres"
+    } else {
+        "Export subtitles"
+    }));
+    export_hdr.add_css_class("heading");
+    export_hdr.set_xalign(0.0);
+    {
+        let ew = export_hdr.downgrade();
+        reg.bind_custom(move |c| {
+            if let Some(l) = ew.upgrade() {
+                l.set_text(if c.locale.starts_with("fr") {
+                    "Exporter les sous-titres"
                 } else {
-                    format!("Caption target language set to {label}.")
+                    "Export subtitles"
                 });
-                st_ref.set_visible(true);
-                setup_ref.set_visible(false);
             }
         });
     }
-    page.append(&tr_status);
-    page.append(&tr_setup_btn);
+    page.append(&export_hdr);
+
+    let export_status_lbl = gtk4::Label::new(None);
+    export_status_lbl.add_css_class("caption");
+    export_status_lbl.add_css_class("openscreen-muted");
+    export_status_lbl.set_wrap(true);
+    export_status_lbl.set_xalign(0.0);
+    export_status_lbl.set_visible(false);
+
+    let export_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    export_row.set_homogeneous(true);
+    let export_srt_btn = gtk4::Button::with_label("Export SRT");
+    export_srt_btn.add_css_class("openscreen-seg-btn");
+    let export_vtt_btn = gtk4::Button::with_label("Export WebVTT");
+    export_vtt_btn.add_css_class("openscreen-seg-btn");
+    {
+        let sw = export_srt_btn.downgrade();
+        let vw = export_vtt_btn.downgrade();
+        reg.bind_custom(move |c| {
+            let is_fr = c.locale.starts_with("fr");
+            if let Some(b) = sw.upgrade() {
+                b.set_label(if is_fr { "Exporter SRT" } else { "Export SRT" });
+            }
+            if let Some(b) = vw.upgrade() {
+                b.set_label(if is_fr {
+                    "Exporter WebVTT"
+                } else {
+                    "Export WebVTT"
+                });
+            }
+        });
+    }
+    let init_has_cues = !extract_transcript_words(&session.doc.borrow()).is_empty()
+        || !raw_caption_cues(&session.doc.borrow(), &init_cs).is_empty();
+    export_srt_btn.set_sensitive(init_has_cues);
+    export_vtt_btn.set_sensitive(init_has_cues);
+    wire_subtitle_export_button(
+        &export_srt_btn,
+        SubtitleFormat::Srt,
+        Rc::clone(&session.doc),
+        Rc::clone(&locale),
+        export_status_lbl.clone(),
+    );
+    wire_subtitle_export_button(
+        &export_vtt_btn,
+        SubtitleFormat::Vtt,
+        Rc::clone(&session.doc),
+        Rc::clone(&locale),
+        export_status_lbl.clone(),
+    );
+    export_row.append(&export_srt_btn);
+    export_row.append(&export_vtt_btn);
+    page.append(&export_row);
+    page.append(&export_status_lbl);
 
     (
         page,
@@ -4709,6 +7126,11 @@ fn build_captions_page(
             bold_sw,
             bg_sw,
             opacity_scale,
+            display_lang_lbl,
+            revert_lang_btn,
+            delete_tr_btn,
+            export_srt_btn,
+            export_vtt_btn,
         },
     )
 }
@@ -4821,5 +7243,199 @@ mod tests {
         assert!(doc.borrow().legacy_editor.as_ref().unwrap().get("backgroundBlur").is_none());
         assert!(history.borrow_mut().undo(&mut doc.borrow_mut()).is_some());
         assert!(doc.borrow().legacy_editor.is_none());
+    }
+
+    #[test]
+    fn doc_has_cursor_detects_sidecar_and_legacy_telemetry() {
+        let mut doc = create_empty_document("cur_det", "Cursor Detect", "2026-01-01T00:00:00Z");
+        assert!(!doc_has_cursor(&doc));
+
+        set_legacy_editor_field(&mut doc, "hasCursor", serde_json::json!(true));
+        assert!(doc_has_cursor(&doc));
+        remove_legacy_editor_field(&mut doc, "hasCursor");
+        assert!(!doc_has_cursor(&doc));
+
+        let tmp = std::env::temp_dir().join(format!(
+            "openscreen_insp_cur_{}",
+            openscreen_core::store::next_unique_id("t")
+        ));
+        let _ = std::fs::create_dir_all(&tmp);
+        let vid = tmp.join("clip.mp4");
+        let sidecar = tmp.join("clip.mp4.cursor.json");
+        std::fs::write(&vid, b"stub").unwrap();
+        std::fs::write(&sidecar, r#"{"samples":[{"timeMs":0,"cx":0.5,"cy":0.5}]}"#).unwrap();
+        doc.assets.push(openscreen_core::document::AxcutAsset {
+            id: "a1".into(),
+            kind: openscreen_core::document::AssetKind::Video,
+            label: "clip.mp4".into(),
+            original_path: vid.to_string_lossy().into_owned(),
+            proxy_path: None,
+            waveform_path: None,
+            duration_sec: Some(5.0),
+            size_bytes: None,
+            video: None,
+            audio: None,
+            transcription_failure: None,
+            camera_track: None,
+        });
+        assert!(doc_has_cursor(&doc));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn webcam_onnx_background_and_crop_pan_zoom_reset_roundtrip() {
+        let mut doc = create_empty_document("cam_ops", "Camera Ops", "2026-01-01T00:00:00Z");
+        assert_eq!(read_webcam_bg_mode(&doc), "none");
+        assert!((read_webcam_blur_pct(&doc) - 50.0).abs() < 1e-6);
+
+        set_legacy_editor_field(&mut doc, "webcamBackgroundMode", serde_json::json!("blur"));
+        set_legacy_editor_field(&mut doc, "webcamBlurIntensity", serde_json::json!(0.75));
+        assert_eq!(read_webcam_bg_mode(&doc), "blur");
+        assert!((read_webcam_blur_pct(&doc) - 75.0).abs() < 1e-6);
+
+        set_legacy_editor_field(&mut doc, "webcamBackgroundMode", serde_json::json!("custom"));
+        set_legacy_editor_field(&mut doc, "webcamWallpaper", serde_json::json!("#3b82f6"));
+        assert_eq!(read_webcam_bg_mode(&doc), "custom");
+        assert_eq!(read_webcam_wallpaper(&doc), "#3b82f6");
+
+        let zoomed = zoom_webcam_crop(FULL_FRAME, 2.0);
+        assert!((zoomed.width - 0.5).abs() < 1e-6);
+        assert!((zoomed.x - 0.25).abs() < 1e-6);
+        assert!(is_webcam_cropped(zoomed));
+
+        let panned = pan_webcam_crop(zoomed, 0.2, -0.1, false);
+        assert!((panned.x - 0.45).abs() < 1e-6);
+        assert!((panned.y - 0.15).abs() < 1e-6);
+
+        let resized = resize_webcam_crop_corner(panned, WebcamCropDragMode::Se, 0.1, 0.1, false);
+        assert!((WEBCAM_MIN_CROP_SIZE..=1.0).contains(&resized.width));
+
+        write_webcam_crop(&mut doc, panned);
+        let reloaded = read_webcam_crop(&doc);
+        assert!((reloaded.x - panned.x).abs() < 1e-6);
+        assert!((reloaded.width - panned.width).abs() < 1e-6);
+
+        write_webcam_crop(&mut doc, FULL_FRAME);
+        assert!(!is_webcam_cropped(read_webcam_crop(&doc)));
+    }
+
+    #[test]
+    fn cursor_types_override_syncs_cursor_as_arrow_and_legacy_fallback() {
+        let mut doc = create_empty_document("cur_ty", "Cursor Types", "2026-01-01T00:00:00Z");
+        let all_types = effective_cursor_types(&doc);
+        assert!(all_types.iter().any(|t| t == "pointer"));
+        assert!(all_types.iter().any(|t| t == "text"));
+
+        // Legacy `cursorAlwaysArrow: true` reads as all types overridden
+        set_legacy_editor_field(&mut doc, "cursorAlwaysArrow", serde_json::json!(true));
+        assert_eq!(read_cursor_as_arrow(&doc, &all_types).len(), all_types.len());
+
+        // Restoring `pointer` switches to explicit `cursorAsArrow` and clears `cursorAlwaysArrow`
+        assert!(set_cursor_type_as_arrow(&mut doc, "pointer", false, &all_types));
+        let after = read_cursor_as_arrow(&doc, &all_types);
+        assert!(!after.iter().any(|t| t == "pointer"));
+        assert!(after.iter().any(|t| t == "text"));
+        assert_eq!(
+            doc.legacy_editor
+                .as_ref()
+                .and_then(|v| v.get("cursorAlwaysArrow"))
+                .and_then(|v| v.as_bool()),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn caption_translation_batches_and_srt_vtt_export_work_end_to_end() {
+        let mut doc = create_empty_document("cap_tr", "Captions Test", "2026-01-01T00:00:00Z");
+        doc.assets.push(openscreen_core::document::AxcutAsset {
+            id: "a1".into(),
+            kind: openscreen_core::document::AssetKind::Video,
+            label: "Demo".into(),
+            original_path: "demo.mp4".into(),
+            proxy_path: None,
+            waveform_path: None,
+            duration_sec: Some(6.0),
+            size_bytes: None,
+            video: None,
+            audio: None,
+            transcription_failure: None,
+            camera_track: None,
+        });
+        doc.timeline.clips.push(openscreen_core::document::AxcutClip {
+            id: "c1".into(),
+            asset_id: "a1".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(6.0),
+            timeline_start_sec: 0.0,
+            timeline_end_sec: 6.0,
+            word_refs: Vec::new(),
+            origin: openscreen_core::document::RegionOrigin::User,
+            reason: "Main".into(),
+            crop_region: None,
+            rotation: None,
+            inserted_speech: None,
+        });
+        doc.transcripts.push(AxcutTranscript {
+            asset_id: "a1".into(),
+            language: "en".into(),
+            source_dsl_path: None,
+            source_json_path: None,
+            segments: vec![openscreen_core::document::AxcutTranscriptSegment {
+                id: "seg1".into(),
+                kind: TranscriptSegmentKind::Speech,
+                start_sec: 0.5,
+                end_sec: 2.5,
+                text: "Hello world".into(),
+                word_ids: vec!["w1".into(), "w2".into()],
+            }],
+            words: vec![
+                openscreen_core::document::AxcutWord {
+                    fragment_of: None,
+                    keep_voice: false,
+                    camera_requested: None,
+                    id: "w1".into(),
+                    segment_id: "seg1".into(),
+                    start_sec: 0.5,
+                    end_sec: 1.4,
+                    text: "Hello".into(),
+                    original_text: None,
+                    source: None,
+                },
+                openscreen_core::document::AxcutWord {
+                    fragment_of: None,
+                    keep_voice: false,
+                    camera_requested: None,
+                    id: "w2".into(),
+                    segment_id: "seg1".into(),
+                    start_sec: 1.5,
+                    end_sec: 2.5,
+                    text: "world".into(),
+                    original_text: None,
+                    source: None,
+                },
+            ],
+        });
+
+        let (batches, already) = collect_untranslated_caption_batches(&doc, "fr");
+        assert_eq!(already, 0);
+        assert_eq!(batches.len(), 1);
+        assert_eq!(
+            batches[0].segments,
+            vec![("seg1".to_string(), "Hello world".to_string())]
+        );
+
+        let mut translated = BTreeMap::new();
+        translated.insert("seg1".to_string(), "Bonjour le monde".to_string());
+        write_caption_translation(&mut doc, "fr", "Français", "a1", translated, Some("gpt-4o".into()));
+
+        let (batches2, already2) = collect_untranslated_caption_batches(&doc, "fr");
+        assert!(batches2.is_empty());
+        assert_eq!(already2, 1);
+
+        let srt = format_subtitle_file(&doc, Some("fr"), SubtitleFormat::Srt);
+        assert!(srt.contains("Bonjour le monde"));
+        let vtt = format_subtitle_file(&doc, Some("fr"), SubtitleFormat::Vtt);
+        assert!(vtt.starts_with("WEBVTT\n\n"));
+        assert!(vtt.contains("Bonjour le monde"));
     }
 }

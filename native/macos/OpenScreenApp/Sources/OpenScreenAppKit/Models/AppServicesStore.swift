@@ -291,7 +291,19 @@ public final class AppServicesStore: ObservableObject {
     @Published public private(set) var mcpStatus: McpRuntimeStatusDTO
     @Published public private(set) var sttProbe: SttProbeStatusDTO?
     @Published public private(set) var recordings: [RecordingFolderEntryDTO] = []
-    @Published public var autoZoomAfterRecording: Bool = false
+    @Published public var autoZoomAfterRecording: Bool = false {
+        didSet {
+            UserDefaults.standard.set(autoZoomAfterRecording, forKey: "openscreen-auto-zoom-after-recording")
+        }
+    }
+    @Published public var hideDesktopIconsDuringRecording: Bool = false {
+        didSet {
+            UserDefaults.standard.set(hideDesktopIconsDuringRecording, forKey: "openscreen-hide-desktop-icons")
+            if NativeScreenCaptureManager.shared.hideDesktopIcons != hideDesktopIconsDuringRecording {
+                NativeScreenCaptureManager.shared.hideDesktopIcons = hideDesktopIconsDuringRecording
+            }
+        }
+    }
     @Published public var lastStatusMessage: String?
     @Published public var onnxSegmentationAvailable: Bool = false
     @Published public var isCapturingShortcut: Bool = false
@@ -341,6 +353,8 @@ public final class AppServicesStore: ObservableObject {
         self.mcpStatus = (try? mcpRuntime.status())
             ?? McpRuntimeStatusDTO(running: false, enabled: false, allowEdits: false, port: 47821, url: "http://127.0.0.1:47821/mcp", token: "", error: nil)
         self.onnxSegmentationAvailable = OnnxSegmentationProbe.isAvailable(configDir: resolvedConfig)
+        self.autoZoomAfterRecording = UserDefaults.standard.bool(forKey: "openscreen-auto-zoom-after-recording")
+        self.hideDesktopIconsDuringRecording = UserDefaults.standard.bool(forKey: "openscreen-hide-desktop-icons")
 
         refreshSttProbe()
         refreshRecordings()

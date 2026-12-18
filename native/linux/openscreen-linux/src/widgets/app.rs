@@ -16,9 +16,7 @@ use gtk4::gdk;
 use libadwaita as adw;
 use openscreen_app::lucide_data::VectorIcon;
 use openscreen_app::mcp_runtime::{load_or_create_mcp_token, McpRuntimeController};
-use openscreen_app::recordings_store::{
-    build_diagnostics_zip_from_snapshot, format_bytes_human, DiagnosticsSnapshot,
-};
+use openscreen_app::recordings_store::{build_diagnostics_zip_from_snapshot, DiagnosticsSnapshot};
 use openscreen_app::settings_store::{
     load_persisted_settings, onnx_segmentation_ready, resolve_ffmpeg_executable,
     PersistedNativeSettings,
@@ -46,13 +44,19 @@ use crate::ui_state::{
     toggle_mute_recording_with_history, EditorMode, ExportDialogState, TimelineSelection,
 };
 use crate::video_player::AsyncVideoDecodeWorker;
+use crate::widgets::avatar_studio::{build_avatar_studio_dialog, AvatarStudioDeps};
 use crate::widgets::chat_panel::ChatStripPanelWidget;
 use crate::widgets::dialogs::{
     build_ai_settings_dialog, build_edit_clip_dialog, build_export_dialog,
     build_recordings_manager_dialog, build_shortcuts_dialog, gdk_key_to_keycode,
+    AiSettingsDialogDeps, EditClipDialogDeps, RecordingsDialogDeps,
 };
 use crate::widgets::header_bar::{HeaderBarCallbacks, HeaderBarWidget};
 use crate::widgets::inspector::{FloatingInspectorWidget, InspectorDeps};
+use crate::widgets::project_dialogs::{
+    build_new_project_dialog, build_open_project_dialog, build_unsaved_changes_dialog,
+    NewProjectStartMode, OpenProjectDialogDeps,
+};
 use crate::widgets::timeline::{
     tool_callback, TimelineCallbacks, TimelineEdit, Tool, V4TimelineWidget,
 };
@@ -61,6 +65,7 @@ use crate::widgets::transcript::TranscriptPaneWidget;
 mod media;
 mod record;
 
+pub use media::MediaTabWidget;
 pub use record::RecordTabWidget;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,6 +138,7 @@ pub struct OpenScreenAppWindow {
     pub timeline: Rc<V4TimelineWidget>,
     pub inspector: Rc<FloatingInspectorWidget>,
     pub chat: Rc<ChatStripPanelWidget>,
+    pub media_tab: Rc<MediaTabWidget>,
     pub record_tab: Rc<RecordTabWidget>,
     pub mode_stack: gtk4::Stack,
     pub shortcuts: Rc<RefCell<ShortcutMap>>,
@@ -152,6 +158,8 @@ pub struct OpenScreenAppWindow {
     pub on_doc_changed: Rc<dyn Fn()>,
     pub on_seek: Rc<dyn Fn(f64)>,
     pub on_toggle_play: Rc<dyn Fn()>,
+    on_open_avatar_studio: Rc<dyn Fn()>,
+    on_save_diagnostics: Rc<dyn Fn()>,
 }
 
 impl OpenScreenAppWindow {
@@ -247,7 +255,7 @@ impl OpenScreenAppWindow {
         let stage_stack_slot: Rc<RefCell<Option<gtk4::Stack>>> = Rc::new(RefCell::new(None));
         let header_slot: Rc<RefCell<Option<Rc<HeaderBarWidget>>>> = Rc::new(RefCell::new(None));
         let chat_slot: Rc<RefCell<Option<Rc<ChatStripPanelWidget>>>> = Rc::new(RefCell::new(None));
-        let media_grid_slot: Rc<RefCell<Option<gtk4::FlowBox>>> = Rc::new(RefCell::new(None));
+        let media_tab_slot: Rc<RefCell<Option<Rc<MediaTabWidget>>>> = Rc::new(RefCell::new(None));
         let active_dialog: Rc<RefCell<Option<adw::Dialog>>> = Rc::new(RefCell::new(None));
         let modal_scrim = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         modal_scrim.add_css_class("openscreen-modal-scrim");
@@ -285,80 +293,10 @@ impl OpenScreenAppWindow {
             })
         };
 
-        let rebuild_media_grid = {
-            let doc_ref = Rc::clone(&doc);
-            let grid_slot = Rc::clone(&media_grid_slot);
-            Rc::new(move || {
-                let Some(flow) = grid_slot.borrow().clone() else {
-                    return;
-                };
-                while let Some(ch) = flow.first_child() {
-                    flow.remove(&ch);
-                }
-                for asset in &doc_ref.borrow().assets {
-                    let card = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-                    card.add_css_class("openscreen-panel");
-                    card.set_width_request(288);
-                    let thumb = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-                    thumb.add_css_class("openscreen-media-thumb");
-                    let film_icon = lucide_image(
-                        VectorIcon::Film,
-                        28,
-                        "#ffffff",
-                        "video-x-generic-symbolic",
-                    );
-                    film_icon.set_valign(gtk4::Align::Center);
-                    film_icon.set_halign(gtk4::Align::Center);
-                    film_icon.set_vexpand(true);
-                    thumb.append(&film_icon);
-                    card.append(&thumb);
-
-                    let info = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
-                    info.set_margin_top(10);
-                    info.set_margin_bottom(10);
-                    info.set_margin_start(12);
-                    info.set_margin_end(12);
-                    let title = gtk4::Label::new(Some(&asset.label));
-                    title.add_css_class("heading");
-                    title.set_xalign(0.0);
-                    title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-                    let dur_str = asset
-                        .duration_sec
-                        .map(|d| format!("0:{:04.1}", d))
-                        .unwrap_or_else(|| "0:12.0".to_string());
-                    let size_str = asset
-                        .size_bytes
-                        .map(format_bytes_human)
-                        .unwrap_or_else(|| "4 MB".to_string());
-                    let meta_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-                    let dur_lbl = gtk4::Label::new(Some(&dur_str));
-                    dur_lbl.add_css_class("caption");
-                    dur_lbl.add_css_class("openscreen-muted");
-                    dur_lbl.set_hexpand(true);
-                    dur_lbl.set_xalign(0.0);
-                    let size_lbl = gtk4::Label::new(Some(&size_str));
-                    size_lbl.add_css_class("caption");
-                    size_lbl.add_css_class("openscreen-muted");
-                    let dot = gtk4::Label::new(None);
-                    dot.add_css_class("openscreen-saved-dot");
-                    dot.set_valign(gtk4::Align::Center);
-                    meta_row.append(&dur_lbl);
-                    meta_row.append(&size_lbl);
-                    meta_row.append(&dot);
-                    info.append(&title);
-                    info.append(&meta_row);
-                    card.append(&info);
-                    media::bind_card(&card, &asset.id);
-                    flow.insert(&card, -1);
-                }
-            })
-        };
-
-        let arrange_canvas = gtk4::DrawingArea::new();
         let in_doc_changed = Rc::new(Cell::new(false));
         let on_doc_changed: Rc<dyn Fn()> = {
             let reentrancy = Rc::clone(&in_doc_changed);
-            let arrange = arrange_canvas.downgrade();
+            let media_slot = Rc::clone(&media_tab_slot);
             let dirty_ref = Rc::clone(&dirty_flag);
             let hdr_slot = Rc::clone(&header_slot);
             let cat_ref = Rc::clone(&catalog);
@@ -371,7 +309,6 @@ impl OpenScreenAppWindow {
             let aud_ref = Rc::clone(&audio_worker);
             let vid_ref = Rc::clone(&video_worker);
             let doc_ref = Rc::clone(&doc);
-            let media_rebuild = Rc::clone(&rebuild_media_grid);
             let perf_ref = perf.clone();
             let scrub_ref = Rc::clone(&scrubbing);
             Rc::new(move || {
@@ -417,9 +354,8 @@ impl OpenScreenAppWindow {
                         i.sync_from_doc(&doc_snap);
                         i.transcript_pane.refresh();
                     }
-                    media_rebuild();
-                    if let Some(canvas) = arrange.upgrade() {
-                        canvas.queue_draw();
+                    if let Some(m) = media_slot.borrow().as_ref() {
+                        m.refresh();
                     }
                 }
             })
@@ -593,60 +529,6 @@ impl OpenScreenAppWindow {
             })
         };
 
-        let do_open_project: Rc<dyn Fn()> = {
-            let win_ref = window.clone();
-            let doc_ref = Rc::clone(&doc);
-            let path_ref = Rc::clone(&opened_project_path);
-            let hist_ref = Rc::clone(&history);
-            let sec_ref = Rc::clone(&timeline_sec);
-            let aud_ref = Rc::clone(&audio_worker);
-            let insp_slot = Rc::clone(&inspector_slot);
-            let hdr_slot = Rc::clone(&header_slot);
-            let dirty_ref = Rc::clone(&dirty_flag);
-            let cat_ref = Rc::clone(&catalog);
-            let ch = Rc::clone(&on_doc_changed);
-            Rc::new(move || {
-                let title = cat_ref
-                    .borrow()
-                    .t_or("dialogs.fileDialogs.openProject", "Open OpenScreen Project");
-                let chooser = gtk4::FileDialog::builder().title(&title).build();
-                let d_ref = Rc::clone(&doc_ref);
-                let p_ref = Rc::clone(&path_ref);
-                let h_ref = Rc::clone(&hist_ref);
-                let s_ref = Rc::clone(&sec_ref);
-                let a_ref = Rc::clone(&aud_ref);
-                let i_slot = Rc::clone(&insp_slot);
-                let hd_slot = Rc::clone(&hdr_slot);
-                let dr_ref = Rc::clone(&dirty_ref);
-                let ct_ref = Rc::clone(&cat_ref);
-                let ch_cb = Rc::clone(&ch);
-                chooser.open(Some(&win_ref), gtk4::gio::Cancellable::NONE, move |res| {
-                    if let Ok(file) = res {
-                        if let Some(path) = file.path() {
-                            if let Ok(raw) = std::fs::read_to_string(&path) {
-                                if let Ok(mut parsed) = parse_document_file(&raw) {
-                                    openscreen_app::media_probe::prepare_document(&mut parsed);
-                                    a_ref.set_playing(false, 0.0);
-                                    *s_ref.borrow_mut() = 0.0;
-                                    *h_ref.borrow_mut() = CommandHistory::new(50);
-                                    *p_ref.borrow_mut() = Some(path);
-                                    *d_ref.borrow_mut() = parsed;
-                                    if let Some(i) = i_slot.borrow().as_ref() {
-                                        i.show_selection(None);
-                                    }
-                                    ch_cb();
-                                    *dr_ref.borrow_mut() = false;
-                                    if let Some(h) = hd_slot.borrow().as_ref() {
-                                        h.apply_locale(&ct_ref.borrow(), false);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                });
-            })
-        };
-
         let do_import_video: Rc<dyn Fn()> = {
             let win_ref = window.clone();
             let doc_ref = Rc::clone(&doc);
@@ -661,26 +543,251 @@ impl OpenScreenAppWindow {
                 let d_ref = Rc::clone(&doc_ref);
                 let ch_cb = Rc::clone(&ch);
                 chooser.open(Some(&win_ref), gtk4::gio::Cancellable::NONE, move |res| {
-                    if let Ok(file) = res {
-                        if let Some(path) = file.path() {
-                            let meta = probe_video_metadata(&path);
-                            let dur = meta.map(|m| m.duration_sec).unwrap_or(5.0).max(0.5);
-                            let rec = FinishedRecording {
-                                screen_path: path,
-                                webcam_path: None,
-                                cursor_sidecar_path: None,
-                                duration_sec: dur,
-                                width: meta.map(|m| m.width).unwrap_or(1920),
-                                height: meta.map(|m| m.height).unwrap_or(1080),
-                                fps: meta.map(|m| m.fps).unwrap_or(30.0),
-                                source_label: "Imported".to_string(),
-                                auto_zoom: false,
-                            };
-                            append_recording_to_document(&mut d_ref.borrow_mut(), &rec);
-                            ch_cb();
+                    let Ok(file) = res else {
+                        return;
+                    };
+                    let Some(path) = file.path() else {
+                        return;
+                    };
+                    let meta = probe_video_metadata(&path);
+                    let dur = meta.map(|m| m.duration_sec).unwrap_or(5.0).max(0.5);
+                    let rec = FinishedRecording {
+                        screen_path: path,
+                        webcam_path: None,
+                        cursor_sidecar_path: None,
+                        duration_sec: dur,
+                        width: meta.map(|m| m.width).unwrap_or(1920),
+                        height: meta.map(|m| m.height).unwrap_or(1080),
+                        fps: meta.map(|m| m.fps).unwrap_or(30.0),
+                        source_label: "Imported".to_string(),
+                        auto_zoom: false,
+                    };
+                    append_recording_to_document(&mut d_ref.borrow_mut(), &rec);
+                    ch_cb();
+                });
+            })
+        };
+
+        let load_project_from_path: Rc<dyn Fn(PathBuf)> = {
+            let doc_ref = Rc::clone(&doc);
+            let path_ref = Rc::clone(&opened_project_path);
+            let hist_ref = Rc::clone(&history);
+            let sec_ref = Rc::clone(&timeline_sec);
+            let aud_ref = Rc::clone(&audio_worker);
+            let insp_slot = Rc::clone(&inspector_slot);
+            let hdr_slot = Rc::clone(&header_slot);
+            let dirty_ref = Rc::clone(&dirty_flag);
+            let cat_ref = Rc::clone(&catalog);
+            let ch = Rc::clone(&on_doc_changed);
+            Rc::new(move |path: PathBuf| {
+                let Ok(raw) = std::fs::read_to_string(&path) else {
+                    return;
+                };
+                let Ok(mut parsed) = parse_document_file(&raw) else {
+                    return;
+                };
+                openscreen_app::media_probe::prepare_document(&mut parsed);
+                aud_ref.set_playing(false, 0.0);
+                *sec_ref.borrow_mut() = 0.0;
+                *hist_ref.borrow_mut() = CommandHistory::new(50);
+                *path_ref.borrow_mut() = Some(path);
+                *doc_ref.borrow_mut() = parsed;
+                if let Some(i) = insp_slot.borrow().as_ref() {
+                    i.show_selection(None);
+                }
+                ch();
+                *dirty_ref.borrow_mut() = false;
+                if let Some(h) = hdr_slot.borrow().as_ref() {
+                    h.apply_locale(&cat_ref.borrow(), false);
+                }
+            })
+        };
+
+        let create_new_project: Rc<dyn Fn(String, NewProjectStartMode)> = {
+            let doc_ref = Rc::clone(&doc);
+            let path_ref = Rc::clone(&opened_project_path);
+            let hist_ref = Rc::clone(&history);
+            let sec_ref = Rc::clone(&timeline_sec);
+            let aud_ref = Rc::clone(&audio_worker);
+            let vid_ref = Rc::clone(&video_worker);
+            let stg_slot = Rc::clone(&stage_slot);
+            let insp_slot = Rc::clone(&inspector_slot);
+            let hdr_slot = Rc::clone(&header_slot);
+            let dirty_ref = Rc::clone(&dirty_flag);
+            let cat_ref = Rc::clone(&catalog);
+            let ch = Rc::clone(&on_doc_changed);
+            let imp = Rc::clone(&do_import_video);
+            Rc::new(move |project_title: String, start_mode: NewProjectStartMode| {
+                aud_ref.set_playing(false, 0.0);
+                *sec_ref.borrow_mut() = 0.0;
+                *path_ref.borrow_mut() = None;
+                *hist_ref.borrow_mut() = CommandHistory::new(50);
+                vid_ref.clear();
+                if let Some(s) = stg_slot.borrow().as_ref() {
+                    s.clear_frames();
+                }
+                if let Some(i) = insp_slot.borrow().as_ref() {
+                    i.show_selection(None);
+                }
+                let title = if project_title.trim().is_empty() {
+                    cat_ref
+                        .borrow()
+                        .t_or("editor.newProjectDialog.defaultTitle", "Untitled Project")
+                } else {
+                    project_title.trim().to_string()
+                };
+                *doc_ref.borrow_mut() =
+                    create_empty_document(next_unique_id("proj"), title, now_iso8601());
+                ch();
+                *dirty_ref.borrow_mut() = false;
+                if let Some(h) = hdr_slot.borrow().as_ref() {
+                    h.apply_locale(&cat_ref.borrow(), false);
+                }
+                match start_mode {
+                    NewProjectStartMode::Empty => {}
+                    NewProjectStartMode::ImportMedia => imp(),
+                    NewProjectStartMode::ScreenRecording => {
+                        if let Some(h) = hdr_slot.borrow().as_ref() {
+                            h.mode_rec_btn.set_active(true);
                         }
                     }
-                });
+                }
+            })
+        };
+
+        let guard_unsaved: Rc<dyn Fn(Rc<dyn Fn()>)> = {
+            let win_ref = window.clone();
+            let dirty_ref = Rc::clone(&dirty_flag);
+            let doc_ref = Rc::clone(&doc);
+            let cat_ref = Rc::clone(&catalog);
+            let ad_ref = Rc::clone(&active_dialog);
+            let save_cb = Rc::clone(&do_save);
+            Rc::new(move |next: Rc<dyn Fn()>| {
+                if !*dirty_ref.borrow() {
+                    next();
+                    return;
+                }
+                if let Some(prev) = ad_ref.borrow_mut().take() {
+                    prev.close();
+                }
+                let title = doc_ref.borrow().project.title.clone();
+                let dlg = build_unsaved_changes_dialog(
+                    &title,
+                    &cat_ref.borrow(),
+                    Rc::clone(&save_cb),
+                    next,
+                );
+                dlg.present(Some(&win_ref));
+                *ad_ref.borrow_mut() = Some(dlg);
+            })
+        };
+
+        let do_open_project: Rc<dyn Fn()> = {
+            let win_ref = window.clone();
+            let proj_root = projects_root.clone();
+            let cfg_dir = config_dir.clone();
+            let settings_ref = Rc::clone(&settings);
+            let path_ref = Rc::clone(&opened_project_path);
+            let doc_ref = Rc::clone(&doc);
+            let cat_ref = Rc::clone(&catalog);
+            let ad_ref = Rc::clone(&active_dialog);
+            let load_fn = Rc::clone(&load_project_from_path);
+            let guard = Rc::clone(&guard_unsaved);
+            Rc::new(move || {
+                let win_r = win_ref.clone();
+                let p_root = proj_root.clone();
+                let c_dir = cfg_dir.clone();
+                let s_ref = Rc::clone(&settings_ref);
+                let op_ref = Rc::clone(&path_ref);
+                let d_ref = Rc::clone(&doc_ref);
+                let ct_ref = Rc::clone(&cat_ref);
+                let ad_r = Rc::clone(&ad_ref);
+                let ld_fn = Rc::clone(&load_fn);
+                guard(Rc::new(move || {
+                    if let Some(prev) = ad_r.borrow_mut().take() {
+                        prev.close();
+                    }
+                    let rec_dir = {
+                        let s = s_ref.borrow();
+                        resolve_effective_recordings_dir(
+                            &c_dir,
+                            s.recordings_dir
+                                .as_deref()
+                                .or(s.recording_prefs.recordings_dir.as_deref()),
+                        )
+                    };
+                    let dlg = build_open_project_dialog(
+                        OpenProjectDialogDeps {
+                            projects_root: p_root.clone(),
+                            recordings_dir: rec_dir,
+                            config_dir: c_dir.clone(),
+                            open_project_path: Rc::clone(&op_ref),
+                            doc: Rc::clone(&d_ref),
+                            on_open_path: Rc::clone(&ld_fn),
+                        },
+                        &ct_ref.borrow(),
+                    );
+                    dlg.present(Some(&win_r));
+                    *ad_r.borrow_mut() = Some(dlg);
+                }));
+            })
+        };
+
+        let do_new_project: Rc<dyn Fn()> = {
+            let win_ref = window.clone();
+            let cat_ref = Rc::clone(&catalog);
+            let ad_ref = Rc::clone(&active_dialog);
+            let create_fn = Rc::clone(&create_new_project);
+            let guard = Rc::clone(&guard_unsaved);
+            Rc::new(move || {
+                let win_r = win_ref.clone();
+                let ct_ref = Rc::clone(&cat_ref);
+                let ad_r = Rc::clone(&ad_ref);
+                let cr_fn = Rc::clone(&create_fn);
+                guard(Rc::new(move || {
+                    if let Some(prev) = ad_r.borrow_mut().take() {
+                        prev.close();
+                    }
+                    let dlg = build_new_project_dialog(&ct_ref.borrow(), Rc::clone(&cr_fn));
+                    dlg.present(Some(&win_r));
+                    *ad_r.borrow_mut() = Some(dlg);
+                }));
+            })
+        };
+
+        let open_avatar_studio: Rc<dyn Fn()> = {
+            let win_ref = window.clone();
+            let doc_ref = Rc::clone(&doc);
+            let hist_ref = Rc::clone(&history);
+            let v_ref = Rc::clone(&vault);
+            let s_ref = Rc::clone(&settings);
+            let dir_ref = config_dir.clone();
+            let stg_slot = Rc::clone(&stage_slot);
+            let cat_ref = Rc::clone(&catalog);
+            let ad_ref = Rc::clone(&active_dialog);
+            let ch = Rc::clone(&on_doc_changed);
+            Rc::new(move || {
+                if let Some(prev) = ad_ref.borrow_mut().take() {
+                    prev.close();
+                }
+                let frame = stg_slot
+                    .borrow()
+                    .as_ref()
+                    .and_then(|s| s.latest_frame.borrow().clone());
+                let dlg = build_avatar_studio_dialog(
+                    AvatarStudioDeps {
+                        doc: Rc::clone(&doc_ref),
+                        history: Rc::clone(&hist_ref),
+                        vault: Rc::clone(&v_ref),
+                        settings: Rc::clone(&s_ref),
+                        config_dir: dir_ref.clone(),
+                        preview_frame: frame,
+                        on_doc_changed: Rc::clone(&ch),
+                    },
+                    &cat_ref.borrow(),
+                );
+                dlg.present(Some(&win_ref));
+                *ad_ref.borrow_mut() = Some(dlg);
             })
         };
 
@@ -690,19 +797,27 @@ impl OpenScreenAppWindow {
             let s_ref = Rc::clone(&settings);
             let b_ref = Rc::clone(&legacy_bundle);
             let mcp_ref = Rc::clone(&mcp_runtime);
+            let doc_ref = Rc::clone(&doc);
             let dir_ref = config_dir.clone();
             let cat_ref = Rc::clone(&catalog);
             let ad_ref = Rc::clone(&active_dialog);
+            let ch = Rc::clone(&on_doc_changed);
+            let open_avatar = Rc::clone(&open_avatar_studio);
             Rc::new(move || {
                 if let Some(prev) = ad_ref.borrow_mut().take() {
                     prev.close();
                 }
                 let dlg = build_ai_settings_dialog(
-                    Rc::clone(&v_ref),
-                    Rc::clone(&s_ref),
-                    Rc::clone(&b_ref),
-                    Rc::clone(&mcp_ref),
-                    dir_ref.clone(),
+                    AiSettingsDialogDeps {
+                        vault: Rc::clone(&v_ref),
+                        settings: Rc::clone(&s_ref),
+                        legacy_bundle: Rc::clone(&b_ref),
+                        mcp_runtime: Rc::clone(&mcp_ref),
+                        doc: Rc::clone(&doc_ref),
+                        config_dir: dir_ref.clone(),
+                        on_doc_changed: Rc::clone(&ch),
+                        on_open_avatar_studio: Rc::clone(&open_avatar),
+                    },
                     &cat_ref.borrow(),
                 );
                 dlg.present(Some(&win_ref));
@@ -715,10 +830,28 @@ impl OpenScreenAppWindow {
             let doc_ref = Rc::clone(&doc);
             let hist_ref = Rc::clone(&history);
             let stg_slot = Rc::clone(&stage_slot);
+            let vid_ref = Rc::clone(&video_worker);
+            let aud_ref = Rc::clone(&audio_worker);
+            let sec_ref = Rc::clone(&timeline_sec);
             let cat_ref = Rc::clone(&catalog);
             let ad_ref = Rc::clone(&active_dialog);
             let ch = Rc::clone(&on_doc_changed);
             Rc::new(move |clip_id: String| {
+                let target_id = if clip_id.trim().is_empty() {
+                    let Some(first_id) = doc_ref
+                        .borrow()
+                        .timeline
+                        .clips
+                        .first()
+                        .map(|c| c.id.clone())
+                    else {
+                        return;
+                    };
+                    first_id
+                } else {
+                    clip_id
+                };
+                aud_ref.set_playing(false, *sec_ref.borrow());
                 if let Some(prev) = ad_ref.borrow_mut().take() {
                     prev.close();
                 }
@@ -727,13 +860,17 @@ impl OpenScreenAppWindow {
                     .as_ref()
                     .and_then(|s| s.latest_frame.borrow().clone());
                 let dlg = build_edit_clip_dialog(
-                    Rc::clone(&doc_ref),
-                    Rc::clone(&hist_ref),
-                    clip_id,
-                    frame,
-                    None,
+                    EditClipDialogDeps {
+                        doc: Rc::clone(&doc_ref),
+                        history: Rc::clone(&hist_ref),
+                        clip_id: target_id,
+                        preview_frame: frame,
+                        crop_override: None,
+                        video_worker: Some(Rc::clone(&vid_ref)),
+                        audio_worker: Some(Rc::clone(&aud_ref)),
+                        on_doc_changed: Rc::clone(&ch),
+                    },
                     &cat_ref.borrow(),
-                    Rc::clone(&ch),
                 );
                 dlg.present(Some(&win_ref));
                 *ad_ref.borrow_mut() = Some(dlg);
@@ -1071,245 +1208,28 @@ impl OpenScreenAppWindow {
         edit_vbox.append(&split);
         mode_stack.add_named(&edit_vbox, Some("edit"));
 
-        // Mode 2: Media workspace (localized!)
-        let media_outer = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-        media_outer.set_vexpand(true);
-        media_outer.set_hexpand(true);
-        let media_vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 18);
-        media_vbox.set_vexpand(true);
-        media_vbox.set_halign(gtk4::Align::Center);
-        media_vbox.set_width_request(900);
-        media_vbox.set_margin_top(28);
-        media_vbox.set_margin_bottom(16);
-
-        let search_entry = gtk4::SearchEntry::new();
-        search_entry.set_placeholder_text(Some(
-            &cat_init.t_or("editor.mediaStage.searchPlaceholder", "Search media..."),
-        ));
-        {
-            let sw = search_entry.downgrade();
-            app_locale_reg.bind_custom(move |c| {
-                if let Some(e) = sw.upgrade() {
-                    e.set_placeholder_text(Some(
-                        &c.t_or("editor.mediaStage.searchPlaceholder", "Search media..."),
-                    ));
-                }
-            });
-        }
-        search_entry.set_height_request(40);
-        media_vbox.append(&search_entry);
-
-        let media_flow = gtk4::FlowBox::new();
-        media_flow.set_selection_mode(gtk4::SelectionMode::None);
-        media_flow.set_row_spacing(14);
-        media_flow.set_column_spacing(14);
-        media_flow.set_max_children_per_line(3);
-        media_flow.set_valign(gtk4::Align::Start);
-        let query = Rc::new(RefCell::new(String::new()));
-        let query_ref = Rc::clone(&query);
-        let doc_ref = Rc::clone(&doc);
-        media_flow.set_filter_func(move |child| {
-            doc_ref
-                .borrow()
-                .assets
-                .get(child.index() as usize)
-                .is_some_and(|asset| {
-                    asset
-                        .label
-                        .to_lowercase()
-                        .contains(query_ref.borrow().as_str())
+        // Mode 2: Media workspace — searchable video library, Source Detail drawer (metadata,
+        // vocabulary, Whisper regeneration, transcript preview), and bottom Arrange Clips strip.
+        let media_tab = Rc::new(media::build_media_tab(media::MediaTabDeps {
+            window: window.clone(),
+            doc: Rc::clone(&doc),
+            history: Rc::clone(&history),
+            catalog: Rc::clone(&catalog),
+            locale_reg: Rc::clone(&app_locale_reg),
+            config_dir: config_dir.clone(),
+            on_doc_changed: Rc::clone(&on_doc_changed),
+            on_import_media: Rc::clone(&do_import_video),
+            on_new_recording: {
+                let hdr_slot = Rc::clone(&header_slot);
+                Rc::new(move || {
+                    if let Some(h) = hdr_slot.borrow().as_ref() {
+                        h.mode_rec_btn.set_active(true);
+                    }
                 })
-        });
-        let grid = media_flow.clone();
-        search_entry.connect_search_changed(move |entry| {
-            *query.borrow_mut() = entry.text().trim().to_lowercase();
-            grid.invalidate_filter();
-        });
-        *media_grid_slot.borrow_mut() = Some(media_flow.clone());
-        rebuild_media_grid();
-        let media_scroll = gtk4::ScrolledWindow::new();
-        media_scroll.set_hscrollbar_policy(gtk4::PolicyType::Never);
-        media_scroll.set_vexpand(true);
-        media_scroll.set_child(Some(&media_flow));
-        media_vbox.append(&media_scroll);
-
-        let drag_hint = gtk4::Label::new(Some(&format!(
-            "↓ {}",
-            cat_init.t_or(
-                "editor.mediaStage.dragHint",
-                "Drag a clip onto the timeline below to add it"
-            )
-        )));
-        drag_hint.add_css_class("caption");
-        drag_hint.add_css_class("openscreen-muted");
-        drag_hint.set_halign(gtk4::Align::Center);
-        {
-            let dw = drag_hint.downgrade();
-            app_locale_reg.bind_custom(move |c| {
-                if let Some(l) = dw.upgrade() {
-                    l.set_text(&format!(
-                        "↓ {}",
-                        c.t_or(
-                            "editor.mediaStage.dragHint",
-                            "Drag a clip onto the timeline below to add it"
-                        )
-                    ));
-                }
-            });
-        }
-        media_vbox.append(&drag_hint);
-
-        let import_btn = gtk4::Button::with_label(&format!(
-            "+  {}",
-            cat_init.t_or("editor.mediaStage.importMedia", "Import media")
-        ));
-        import_btn.add_css_class("openscreen-dashed-btn");
-        {
-            let bw = import_btn.downgrade();
-            app_locale_reg.bind_custom(move |c| {
-                if let Some(b) = bw.upgrade() {
-                    b.set_label(&format!(
-                        "+  {}",
-                        c.t_or("editor.mediaStage.importMedia", "Import media")
-                    ));
-                }
-            });
-        }
-        {
-            let imp = Rc::clone(&do_import_video);
-            import_btn.connect_clicked(move |_| imp());
-        }
-        media_vbox.append(&import_btn);
-        media_outer.append(&media_vbox);
-
-        // Bottom 188px "Arrange clips" timeline strip
-        let arrange_strip = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
-        arrange_strip.add_css_class("openscreen-timeline");
-        arrange_strip.set_height_request(188);
-        arrange_strip.set_vexpand(false);
-        arrange_strip.set_valign(gtk4::Align::End);
-        let arr_title = gtk4::Label::new(Some(if cat_init.locale.starts_with("fr") {
-            "Organiser les clips"
-        } else {
-            "Arrange clips"
+            },
         }));
-        arr_title.add_css_class("heading");
-        arr_title.set_margin_top(12);
-        {
-            let aw = arr_title.downgrade();
-            app_locale_reg.bind_custom(move |c| {
-                if let Some(l) = aw.upgrade() {
-                    l.set_text(if c.locale.starts_with("fr") {
-                        "Organiser les clips"
-                    } else {
-                        "Arrange clips"
-                    });
-                }
-            });
-        }
-        let arr_sub = gtk4::Label::new(Some(if cat_init.locale.starts_with("fr") {
-            "Glissez les clips ci-dessous pour réordonner ou déposez-en de nouveaux"
-        } else {
-            "Drag clips below to reorder or drop new ones in"
-        }));
-        arr_sub.add_css_class("caption");
-        arr_sub.add_css_class("openscreen-muted");
-        arr_sub.set_margin_bottom(6);
-        {
-            let sw = arr_sub.downgrade();
-            app_locale_reg.bind_custom(move |c| {
-                if let Some(l) = sw.upgrade() {
-                    l.set_text(if c.locale.starts_with("fr") {
-                        "Glissez les clips ci-dessous pour réordonner ou déposez-en de nouveaux"
-                    } else {
-                        "Drag clips below to reorder or drop new ones in"
-                    });
-                }
-            });
-        }
-        arrange_strip.append(&arr_title);
-        arrange_strip.append(&arr_sub);
-
-        arrange_canvas.set_hexpand(true);
-        arrange_canvas.set_vexpand(false);
-        arrange_canvas.set_content_height(136);
-        {
-            let doc_ref = Rc::clone(&doc);
-            arrange_canvas.set_draw_func(move |_area, cr, w, h| {
-                let wf = w as f64;
-                let hf = h as f64;
-                cr.set_source_rgb(0.062, 0.074, 0.102);
-                cr.rectangle(0.0, 0.0, wf, hf);
-                let _ = cr.fill();
-
-                let d = doc_ref.borrow();
-                let dur = timeline_span_duration_sec(&d).max(1.0);
-                let margin = media::MARGIN;
-                let usable = media::usable_width(wf);
-                let ticks = (dur.round() as usize).clamp(4, 24);
-                cr.set_line_width(1.0);
-                cr.set_font_size(10.5);
-                for i in 0..=ticks {
-                    let frac = i as f64 / ticks as f64;
-                    let tx = margin + frac * usable;
-                    cr.set_source_rgba(0.55, 0.60, 0.68, 0.45);
-                    cr.move_to(tx, 8.0);
-                    cr.line_to(tx, 16.0);
-                    let _ = cr.stroke();
-                    cr.set_source_rgba(0.55, 0.60, 0.68, 0.80);
-                    let sec = (frac * dur).round() as u64;
-                    let lx = if i == 0 {
-                        6.0
-                    } else if i == ticks {
-                        wf - 30.0
-                    } else {
-                        tx - 12.0
-                    };
-                    cr.move_to(lx, 30.0);
-                    let _ = cr.show_text(&format!("{}:{:02}", sec / 60, sec % 60));
-                }
-
-                for c in &d.timeline.clips {
-                    let x0 = margin + (c.timeline_start_sec / dur).clamp(0.0, 1.0) * usable + 3.0;
-                    let x1 = margin + (c.timeline_end_sec / dur).clamp(0.0, 1.0) * usable - 3.0;
-                    let cw = (x1 - x0).max(20.0);
-                    let cy = media::TOP;
-                    let ch = media::HEIGHT;
-                    let deg = std::f64::consts::PI / 180.0;
-                    let r = 10.0;
-                    cr.new_sub_path();
-                    cr.arc(x0 + cw - r, cy + r, r, -90.0 * deg, 0.0);
-                    cr.arc(x0 + cw - r, cy + ch - r, r, 0.0, 90.0 * deg);
-                    cr.arc(x0 + r, cy + ch - r, r, 90.0 * deg, 180.0 * deg);
-                    cr.arc(x0 + r, cy + r, r, 180.0 * deg, 270.0 * deg);
-                    cr.close_path();
-                    let g = gtk4::cairo::LinearGradient::new(x0, cy, x0, cy + ch);
-                    g.add_color_stop_rgb(0.0, 0.36, 0.84, 0.60);
-                    g.add_color_stop_rgb(1.0, 0.16, 0.69, 0.48);
-                    let _ = cr.set_source(&g);
-                    let _ = cr.fill();
-
-                    cr.set_source_rgba(0.07, 0.10, 0.14, 0.82);
-                    cr.arc(x0 + 24.0, cy + 24.0, 13.0, 0.0, std::f64::consts::TAU);
-                    let _ = cr.fill();
-                    cr.set_source_rgba(0.04, 0.07, 0.10, 0.92);
-                    cr.set_font_size(12.0);
-                    let cdur = (c.timeline_end_sec - c.timeline_start_sec).max(0.0);
-                    cr.move_to(x0 + 44.0, cy + 28.0);
-                    let _ = cr.show_text(&format!("0:{cdur:04.1}"));
-                }
-            });
-        }
-        media::bind_strip(
-            &arrange_canvas,
-            &window,
-            Rc::clone(&doc),
-            Rc::clone(&history),
-            Rc::clone(&on_doc_changed),
-        );
-        arrange_strip.append(&arrange_canvas);
-        media_outer.append(&arrange_strip);
-        mode_stack.add_named(&media_outer, Some("media"));
+        *media_tab_slot.borrow_mut() = Some(Rc::clone(&media_tab));
+        mode_stack.add_named(&media_tab.root, Some("media"));
 
         // Mode 3: Record workspace — v2.5.0 / Windows / macOS visual parity with live camera &
         // 12-segment mic VU equalizer, inline device selectors, 3s countdown, folder picker,
@@ -1384,6 +1304,16 @@ impl OpenScreenAppWindow {
                         .to_string(),
                     captions_enabled: openscreen_core::captions::read_caption_settings(&d).enabled,
                 }
+            })
+        };
+
+        let do_save_diagnostics: Rc<dyn Fn()> = {
+            let cfg_dir = config_dir.clone();
+            let diag_fn = Rc::clone(&make_diag_snapshot);
+            Rc::new(move || {
+                let bytes = build_diagnostics_zip_from_snapshot(&diag_fn());
+                let _ = std::fs::create_dir_all(&cfg_dir);
+                let _ = std::fs::write(cfg_dir.join("openscreen-linux-diagnostics.zip"), bytes);
             })
         };
 
@@ -1475,115 +1405,68 @@ impl OpenScreenAppWindow {
                         }
                     })
                 },
-                on_new_project: {
-                    let doc_ref = Rc::clone(&doc);
-                    let path_ref = Rc::clone(&opened_project_path);
-                    let hist_ref = Rc::clone(&history);
-                    let sec_ref = Rc::clone(&timeline_sec);
-                    let aud_ref = Rc::clone(&audio_worker);
-                    let vid_ref = Rc::clone(&video_worker);
-                    let stg_slot = Rc::clone(&stage_slot);
-                    let insp_slot = Rc::clone(&inspector_slot);
-                    let hdr_slot = Rc::clone(&header_slot);
-                    let dirty_ref = Rc::clone(&dirty_flag);
-                    let cat_ref = Rc::clone(&catalog);
-                    let ch = Rc::clone(&on_doc_changed);
-                    Rc::new(move || {
-                        aud_ref.set_playing(false, 0.0);
-                        *sec_ref.borrow_mut() = 0.0;
-                        *path_ref.borrow_mut() = None;
-                        *hist_ref.borrow_mut() = CommandHistory::new(50);
-                        vid_ref.clear();
-                        if let Some(s) = stg_slot.borrow().as_ref() {
-                            s.clear_frames();
-                        }
-                        if let Some(i) = insp_slot.borrow().as_ref() {
-                            i.show_selection(None);
-                        }
-                        let untitled = cat_ref
-                            .borrow()
-                            .t_or("editor.newProjectDialog.defaultTitle", "Untitled Project");
-                        *doc_ref.borrow_mut() = create_empty_document(
-                            next_unique_id("proj"),
-                            untitled,
-                            now_iso8601(),
-                        );
-                        ch();
-                        *dirty_ref.borrow_mut() = false;
-                        if let Some(h) = hdr_slot.borrow().as_ref() {
-                            h.apply_locale(&cat_ref.borrow(), false);
-                        }
-                    })
-                },
+                on_new_project: Rc::clone(&do_new_project),
                 on_open_project: Rc::clone(&do_open_project),
                 on_open_recordings: {
                     let win_ref = window.clone();
                     let cfg_dir = config_dir.clone();
+                    let s_ref = Rc::clone(&settings);
                     let doc_ref = Rc::clone(&doc);
-                    let path_ref = Rc::clone(&opened_project_path);
-                    let hist_ref = Rc::clone(&history);
-                    let sec_ref = Rc::clone(&timeline_sec);
                     let cat_ref = Rc::clone(&catalog);
+                    let ad_ref = Rc::clone(&active_dialog);
                     let ch = Rc::clone(&on_doc_changed);
+                    let load_fn = Rc::clone(&load_project_from_path);
+                    let guard = Rc::clone(&guard_unsaved);
                     let diag_fn = Rc::clone(&make_diag_snapshot);
                     Rc::new(move || {
+                        if let Some(prev) = ad_ref.borrow_mut().take() {
+                            prev.close();
+                        }
                         let d_ref = Rc::clone(&doc_ref);
-                        let p_ref = Rc::clone(&path_ref);
-                        let h_ref = Rc::clone(&hist_ref);
-                        let s_ref = Rc::clone(&sec_ref);
                         let ch_cb = Rc::clone(&ch);
+                        let ld_fn = Rc::clone(&load_fn);
+                        let guard_r = Rc::clone(&guard);
                         let dlg = build_recordings_manager_dialog(
-                            cfg_dir.clone(),
-                            Rc::new(move |path| {
-                                if path.extension().and_then(|e| e.to_str()) == Some("openscreen") {
-                                    if let Ok(raw) = std::fs::read_to_string(&path) {
-                                        if let Ok(mut parsed) = parse_document_file(&raw) {
-                                            openscreen_app::media_probe::prepare_document(
-                                                &mut parsed,
-                                            );
-                                            *s_ref.borrow_mut() = 0.0;
-                                            *h_ref.borrow_mut() = CommandHistory::new(50);
-                                            *p_ref.borrow_mut() = Some(path);
-                                            *d_ref.borrow_mut() = parsed;
-                                            ch_cb();
-                                            return;
-                                        }
+                            RecordingsDialogDeps {
+                                config_dir: cfg_dir.clone(),
+                                settings: Rc::clone(&s_ref),
+                                doc: Rc::clone(&doc_ref),
+                                on_open_recording: Rc::new(move |path| {
+                                    if path.extension().and_then(|e| e.to_str())
+                                        == Some("openscreen")
+                                    {
+                                        let load_inner = Rc::clone(&ld_fn);
+                                        guard_r(Rc::new(move || load_inner(path.clone())));
+                                        return;
                                     }
-                                }
-                                let meta = probe_video_metadata(&path);
-                                let rec = FinishedRecording {
-                                    screen_path: path,
-                                    webcam_path: None,
-                                    cursor_sidecar_path: None,
-                                    duration_sec: meta.map(|m| m.duration_sec).unwrap_or(5.0).max(0.5),
-                                    width: meta.map(|m| m.width).unwrap_or(1920),
-                                    height: meta.map(|m| m.height).unwrap_or(1080),
-                                    fps: meta.map(|m| m.fps).unwrap_or(30.0),
-                                    source_label: "Recording".to_string(),
-                                    auto_zoom: false,
-                                };
-                                append_recording_to_document(&mut d_ref.borrow_mut(), &rec);
-                                ch_cb();
-                            }),
-                            diag_fn(),
+                                    let meta = probe_video_metadata(&path);
+                                    let rec = FinishedRecording {
+                                        screen_path: path,
+                                        webcam_path: None,
+                                        cursor_sidecar_path: None,
+                                        duration_sec: meta
+                                            .map(|m| m.duration_sec)
+                                            .unwrap_or(5.0)
+                                            .max(0.5),
+                                        width: meta.map(|m| m.width).unwrap_or(1920),
+                                        height: meta.map(|m| m.height).unwrap_or(1080),
+                                        fps: meta.map(|m| m.fps).unwrap_or(30.0),
+                                        source_label: "Recording".to_string(),
+                                        auto_zoom: false,
+                                    };
+                                    append_recording_to_document(&mut d_ref.borrow_mut(), &rec);
+                                    ch_cb();
+                                }),
+                                diag_snapshot: diag_fn(),
+                            },
                             &cat_ref.borrow(),
                         );
                         dlg.present(Some(&win_ref));
+                        *ad_ref.borrow_mut() = Some(dlg);
                     })
                 },
                 on_save: Rc::clone(&do_save),
-                on_save_diagnostics: {
-                    let cfg_dir = config_dir.clone();
-                    let diag_fn = Rc::clone(&make_diag_snapshot);
-                    Rc::new(move || {
-                        let bytes = build_diagnostics_zip_from_snapshot(&diag_fn());
-                        let _ = std::fs::create_dir_all(&cfg_dir);
-                        let _ = std::fs::write(
-                            cfg_dir.join("openscreen-linux-diagnostics.zip"),
-                            bytes,
-                        );
-                    })
-                },
+                on_save_diagnostics: Rc::clone(&do_save_diagnostics),
                 on_undo: Rc::clone(&do_undo),
                 on_redo: Rc::clone(&do_redo),
                 on_export: {
@@ -1804,11 +1687,43 @@ impl OpenScreenAppWindow {
             });
         }
 
-        // Flush `OPENSCREEN_PERF_LOG` and release Record previews cleanly when window closes
+        // Guard unsaved changes on window close, flush `OPENSCREEN_PERF_LOG`, and release Record previews
         {
+            let force_close = Rc::new(Cell::new(false));
             let perf_close = perf.clone();
             let rec_tab_close = Rc::clone(&record_tab);
-            window.connect_close_request(move |_| {
+            let dirty_close = Rc::clone(&dirty_flag);
+            let doc_close = Rc::clone(&doc);
+            let cat_close = Rc::clone(&catalog);
+            let ad_close = Rc::clone(&active_dialog);
+            let save_close = Rc::clone(&do_save);
+            window.connect_close_request(move |win| {
+                if !cfg!(test) && !force_close.get() && *dirty_close.borrow() {
+                    if let Some(prev) = ad_close.borrow_mut().take() {
+                        prev.close();
+                    }
+                    let title = doc_close.borrow().project.title.clone();
+                    let force_inner = Rc::clone(&force_close);
+                    let rec_inner = Rc::clone(&rec_tab_close);
+                    let perf_inner = perf_close.clone();
+                    let win_weak = win.downgrade();
+                    let dlg = build_unsaved_changes_dialog(
+                        &title,
+                        &cat_close.borrow(),
+                        Rc::clone(&save_close),
+                        Rc::new(move || {
+                            force_inner.set(true);
+                            rec_inner.set_active(false);
+                            perf_inner.flush_now();
+                            if let Some(w) = win_weak.upgrade() {
+                                w.close();
+                            }
+                        }),
+                    );
+                    dlg.present(Some(win));
+                    *ad_close.borrow_mut() = Some(dlg);
+                    return gtk4::glib::Propagation::Stop;
+                }
                 rec_tab_close.set_active(false);
                 perf_close.flush_now();
                 gtk4::glib::Propagation::Proceed
@@ -1827,6 +1742,7 @@ impl OpenScreenAppWindow {
             timeline,
             inspector,
             chat,
+            media_tab,
             record_tab,
             mode_stack,
             shortcuts,
@@ -1846,6 +1762,8 @@ impl OpenScreenAppWindow {
             on_doc_changed,
             on_seek,
             on_toggle_play: do_toggle_play,
+            on_open_avatar_studio: open_avatar_studio,
+            on_save_diagnostics: do_save_diagnostics,
         })
     }
 
@@ -1864,19 +1782,48 @@ impl OpenScreenAppWindow {
         clip_id: String,
         crop_override: Option<(f64, f64, f64, f64, f64, f64)>,
     ) {
+        let target_id = if clip_id.trim().is_empty() {
+            let Some(first_id) = self
+                .doc
+                .borrow()
+                .timeline
+                .clips
+                .first()
+                .map(|c| c.id.clone())
+            else {
+                return;
+            };
+            first_id
+        } else {
+            clip_id
+        };
+        self.audio_worker
+            .set_playing(false, *self.timeline_sec.borrow());
         self.close_active_dialog();
         let frame = self.stage.latest_frame.borrow().clone();
         let dlg = build_edit_clip_dialog(
-            Rc::clone(&self.doc),
-            Rc::clone(&self.history),
-            clip_id,
-            frame,
-            crop_override,
+            EditClipDialogDeps {
+                doc: Rc::clone(&self.doc),
+                history: Rc::clone(&self.history),
+                clip_id: target_id,
+                preview_frame: frame,
+                crop_override,
+                video_worker: Some(Rc::clone(&self.video_worker)),
+                audio_worker: Some(Rc::clone(&self.audio_worker)),
+                on_doc_changed: Rc::clone(&self.on_doc_changed),
+            },
             &self.catalog.borrow(),
-            Rc::clone(&self.on_doc_changed),
         );
         dlg.present(Some(&self.window));
         *self.active_dialog.borrow_mut() = Some(dlg);
+    }
+
+    pub fn open_avatar_studio_modal(&self) {
+        (self.on_open_avatar_studio)();
+    }
+
+    pub fn save_diagnostics(&self) {
+        (self.on_save_diagnostics)();
     }
 
     pub fn open_shortcuts_modal(&self) {

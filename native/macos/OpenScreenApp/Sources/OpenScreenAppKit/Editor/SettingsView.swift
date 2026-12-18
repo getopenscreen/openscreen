@@ -93,19 +93,52 @@ public final class SettingsViewModel: ObservableObject {
     ]
 
     public static let falVoiceModels: [FalMediaModelOption] = [
-        FalMediaModelOption(id: "resemble-ai/chatterboxhd/text-to-speech", label: "Chatterbox HD", hint: "High-fidelity English voice cloning"),
-        FalMediaModelOption(id: "fal-ai/chatterbox/text-to-speech/turbo", label: "Chatterbox Turbo", hint: "Fast voice cloning"),
-        FalMediaModelOption(id: "fal-ai/chatterbox/text-to-speech/multilingual", label: "Chatterbox Multilingual", hint: "23 languages including French"),
-        FalMediaModelOption(id: "fal-ai/minimax/speech-02-hd", label: "MiniMax Speech-02 HD", hint: "Expressive studio speech"),
-        FalMediaModelOption(id: "fal-ai/qwen-3-tts/text-to-speech/1.7b", label: "Qwen 3 TTS", hint: "Multilingual voice clone"),
+        FalMediaModelOption(id: "minimax-2.8-hd", label: "MiniMax Speech 2.8 HD", hint: "Best voice cloning & multilingual speech"),
+        FalMediaModelOption(id: "chatterbox-multilingual", label: "Chatterbox Multilingual", hint: "Fast open-source voice cloning (23 languages)"),
+        FalMediaModelOption(id: "qwen3-tts-1.7b", label: "Qwen 3 TTS 1.7B", hint: "Natural voice cloning & expressive cadence"),
+        FalMediaModelOption(id: "elevenlabs-v4-turbo", label: "ElevenLabs v4 Turbo", hint: "Fast preset voice (no cloning)"),
+        FalMediaModelOption(id: "elevenlabs-v4", label: "ElevenLabs v4", hint: "Expressive preset voice (no cloning)"),
     ]
 
     public static let falLipSyncModels: [FalMediaModelOption] = [
-        FalMediaModelOption(id: "fal-ai/pixverse/lipsync", label: "PixVerse LipSync", hint: "Balanced quality and speed"),
-        FalMediaModelOption(id: "fal-ai/sync-lipsync/v2/pro", label: "Sync LipSync v2 Pro", hint: "Studio-grade lip alignment"),
-        FalMediaModelOption(id: "fal-ai/sync-lipsync/react-1", label: "Sync LipSync React-1", hint: "Expressive facial dynamics"),
-        FalMediaModelOption(id: "fal-ai/kling-video/lipsync/audio-to-video", label: "Kling LipSync", hint: "Natural head motion"),
+        FalMediaModelOption(id: "sync-lipsync-v2", label: "Sync LipSync v2", hint: "Clean & natural webcam lip-sync"),
+        FalMediaModelOption(id: "sync-lipsync-v2-pro", label: "Sync LipSync v2 Pro", hint: "Studio-grade detail & facial alignment"),
+        FalMediaModelOption(id: "sync-lipsync-1.9", label: "Sync LipSync 1.9", hint: "Fast economical lip-sync"),
     ]
+
+    public static let falVideoResolutions: [String] = ["480p", "720p", "1080p"]
+
+    public static func normalizeFalVoiceModel(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if falVoiceModels.contains(where: { $0.id == trimmed }) {
+            return trimmed
+        }
+        let lower = trimmed.lowercased()
+        if lower.contains("chatterbox") { return "chatterbox-multilingual" }
+        if lower.contains("qwen") { return "qwen3-tts-1.7b" }
+        if lower.contains("elevenlabs") && lower.contains("turbo") { return "elevenlabs-v4-turbo" }
+        if lower.contains("elevenlabs") { return "elevenlabs-v4" }
+        return falVoiceModels[0].id
+    }
+
+    public static func normalizeFalLipSyncModel(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if falLipSyncModels.contains(where: { $0.id == trimmed }) {
+            return trimmed
+        }
+        let lower = trimmed.lowercased()
+        if lower.contains("pro") { return "sync-lipsync-v2-pro" }
+        if lower.contains("1.9") { return "sync-lipsync-1.9" }
+        return falLipSyncModels[0].id
+    }
+
+    public static func normalizeFalTiming(_ raw: String) -> String {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "loop": return "loop"
+        case "cut", "cut_off", "cutoff": return "cut_off"
+        default: return "bounce"
+        }
+    }
 
     public static let transcriptionLanguages: [(code: String, label: String)] = [
         ("auto", "AUTO"),
@@ -149,7 +182,9 @@ public final class SettingsViewModel: ObservableObject {
     @Published public var falKeyInput: String = ""
     @Published public var falVoiceModel: String = falVoiceModels[0].id
     @Published public var falLipSyncModel: String = falLipSyncModels[0].id
+    @Published public var falVideoResolution: String = "720p"
     @Published public var falLipSyncTiming: String = "bounce"
+    @Published public var hasCachedClonedVoice: Bool = false
     @Published public var downloadingWhisperModelId: String?
     @Published public var whisperDownloadProgress: Double = 0
     @Published public var installedWhisperFiles: Set<String> = []
@@ -162,6 +197,7 @@ public final class SettingsViewModel: ObservableObject {
 
     private let falVoiceDefaultsKey = "openscreen-fal-voice-model"
     private let falLipSyncDefaultsKey = "openscreen-fal-lipsync-model"
+    private let falResolutionDefaultsKey = "openscreen-fal-video-resolution"
     private let falTimingDefaultsKey = "openscreen-fal-lipsync-timing"
 
     public init(secretStore: SecretStoreProtocol = KeychainSecretStore(), services: AppServicesStore = .shared) {
@@ -189,15 +225,20 @@ public final class SettingsViewModel: ObservableObject {
         self.prefs.mcpEnabled = persisted.mcpSettings.enabled
         self.prefs.mcpPort = persisted.mcpSettings.port
 
-        if let savedVoice = UserDefaults.standard.string(forKey: falVoiceDefaultsKey), !savedVoice.isEmpty {
-            self.falVoiceModel = savedVoice
+        let diskFal = AvatarProfileDiskStore.readTtsConfigFalFields(configDir: services.configDir)
+        if let savedVoice = diskFal.voiceModel ?? UserDefaults.standard.string(forKey: falVoiceDefaultsKey), !savedVoice.isEmpty {
+            self.falVoiceModel = Self.normalizeFalVoiceModel(savedVoice)
         }
-        if let savedLip = UserDefaults.standard.string(forKey: falLipSyncDefaultsKey), !savedLip.isEmpty {
-            self.falLipSyncModel = savedLip
+        if let savedLip = diskFal.videoModel ?? UserDefaults.standard.string(forKey: falLipSyncDefaultsKey), !savedLip.isEmpty {
+            self.falLipSyncModel = Self.normalizeFalLipSyncModel(savedLip)
         }
-        if let savedTiming = UserDefaults.standard.string(forKey: falTimingDefaultsKey), !savedTiming.isEmpty {
-            self.falLipSyncTiming = savedTiming
+        if let savedRes = diskFal.resolution ?? UserDefaults.standard.string(forKey: falResolutionDefaultsKey), !savedRes.isEmpty {
+            self.falVideoResolution = AvatarProfileRecord.normalizeVideoResolution(savedRes)
         }
+        if let savedTiming = diskFal.lipsyncMode ?? UserDefaults.standard.string(forKey: falTimingDefaultsKey), !savedTiming.isEmpty {
+            self.falLipSyncTiming = Self.normalizeFalTiming(savedTiming)
+        }
+        refreshVoiceCloneStatus()
         refreshInstalledWhisperModels()
     }
 
@@ -277,11 +318,40 @@ public final class SettingsViewModel: ObservableObject {
     }
 
     public func persistFalMediaPreferences() {
-        UserDefaults.standard.set(falVoiceModel, forKey: falVoiceDefaultsKey)
-        UserDefaults.standard.set(falLipSyncModel, forKey: falLipSyncDefaultsKey)
-        UserDefaults.standard.set(falLipSyncTiming, forKey: falTimingDefaultsKey)
+        let normVoice = Self.normalizeFalVoiceModel(falVoiceModel)
+        let normLip = Self.normalizeFalLipSyncModel(falLipSyncModel)
+        let normRes = AvatarProfileRecord.normalizeVideoResolution(falVideoResolution)
+        let normTiming = Self.normalizeFalTiming(falLipSyncTiming)
+        UserDefaults.standard.set(normVoice, forKey: falVoiceDefaultsKey)
+        UserDefaults.standard.set(normLip, forKey: falLipSyncDefaultsKey)
+        UserDefaults.standard.set(normRes, forKey: falResolutionDefaultsKey)
+        UserDefaults.standard.set(normTiming, forKey: falTimingDefaultsKey)
         services.settings.ttsAudioConfig.ttsProvider = "fal"
         services.saveSettings()
+        AvatarProfileDiskStore.patchTtsConfigFalFields(
+            configDir: services.configDir,
+            voiceModel: normVoice,
+            videoModel: normLip,
+            resolution: normRes,
+            lipsyncMode: normTiming
+        )
+    }
+
+    public func refreshVoiceCloneStatus() {
+        let avatarProfile = AvatarProfileDiskStore.load(configDir: services.configDir)
+        let diskFal = AvatarProfileDiskStore.readTtsConfigFalFields(configDir: services.configDir)
+        let hasTtsClone = !(diskFal.minimaxVoiceId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        hasCachedClonedVoice = avatarProfile.hasAnyCachedVoiceClone || hasTtsClone
+    }
+
+    public func resetClonedVoice() {
+        do {
+            _ = try AvatarProfileDiskStore.clearVoiceCloneCaches(configDir: services.configDir)
+            refreshVoiceCloneStatus()
+            statusBanner = "Cached cloned voice cleared — next generation will re-clone from your reference audio."
+        } catch {
+            statusBanner = error.localizedDescription
+        }
     }
 
     // MARK: - Local Whisper Models
@@ -421,9 +491,12 @@ public struct SettingsView: View {
     @State private var selectedTab: SettingsTab
     @State private var mcpPortDraft: String = "47821"
     @State private var revealMcpToken: Bool = false
-    @State private var showAudioTtsHeyGen: Bool = false
+    @State private var showKeychainMigration: Bool = false
+    @State private var showAvatarStudioSheet: Bool = false
     @State private var importedHandoffJSON: String = ""
     @Environment(\.dismiss) private var dismiss
+    public let controller: AppDocumentController?
+    public var onOpenAvatarStudio: (() -> Void)?
     public var onClose: (() -> Void)?
 
     @MainActor
@@ -432,12 +505,16 @@ public struct SettingsView: View {
         services: AppServicesStore = .shared,
         secretStore: SecretStoreProtocol = KeychainSecretStore(),
         initialTab: SettingsTab = .chatAI,
+        controller: AppDocumentController? = nil,
+        onOpenAvatarStudio: (() -> Void)? = nil,
         onClose: (() -> Void)? = nil
     ) {
         self.i18n = i18n
         self.services = services
         self._vm = StateObject(wrappedValue: SettingsViewModel(secretStore: secretStore, services: services))
         self._selectedTab = State(initialValue: initialTab)
+        self.controller = controller
+        self.onOpenAvatarStudio = onOpenAvatarStudio
         self.onClose = onClose
     }
 
@@ -559,8 +636,18 @@ public struct SettingsView: View {
         .background(p.surface)
         .onAppear {
             mcpPortDraft = String(services.settings.mcpSettings.port)
+            vm.refreshVoiceCloneStatus()
             vm.refreshInstalledWhisperModels()
             services.refreshSttProbe()
+        }
+        .sheet(isPresented: $showAvatarStudioSheet) {
+            AvatarScriptStudioSheet(
+                controller: controller ?? EditorMainWindowController.shared.controller,
+                i18n: i18n,
+                services: services,
+                secretStore: vm.secretStore,
+                onClose: { showAvatarStudioSheet = false }
+            )
         }
     }
 
@@ -1107,19 +1194,30 @@ public struct SettingsView: View {
         }
     }
 
-    // MARK: - Tab 4: Voice & Lip-Sync (fal.ai Key, Voice Model, Lip-Sync Model, Timing & Presenter Reference)
+    // MARK: - Tab 4: Voice & Lip-Sync (fal.ai Key, Voice Model, Lip-Sync Model, Resolution, Timing, Reference & Avatar Studio)
 
     private func voiceLipSyncSection(palette p: ResolvedThemePalette) -> some View {
+        let isFr = i18n.currentLocale.hasPrefix("fr")
         let falConfigured = vm.isProviderConfigured("fal")
         let falPreview = vm.maskedPreview(for: OpenScreenSecretAccounts.llmProvider("fal"))
+        let avatarProfile = AvatarProfileDiskStore.load(configDir: services.configDir)
+        let usesCloning = AvatarProfileRecord.voiceModelUsesCloning(vm.falVoiceModel)
 
         return VStack(alignment: .leading, spacing: 16) {
             // fal.ai API Key card
             VStack(alignment: .leading, spacing: 10) {
-                HStack {
+                HStack(spacing: 8) {
                     Text("fal.ai API Key")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(p.fgEmphasis)
+                    if let falURL = URL(string: "https://fal.ai/dashboard/keys") {
+                        Button(isFr ? "Obtenir une clé ↗" : "Get key ↗") {
+                            NSWorkspace.shared.open(falURL)
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(p.brand)
+                    }
                     Spacer()
                     Text(falConfigured ? i18n.string("settings.connected") : i18n.string("settings.notSet"))
                         .font(.system(size: 11, weight: .semibold))
@@ -1156,12 +1254,35 @@ public struct SettingsView: View {
             .background(p.surface1, in: RoundedRectangle(cornerRadius: 12))
             .overlay(RoundedRectangle(cornerRadius: 12).stroke(p.border, lineWidth: 1))
 
-            // Voice Model + Lip-Sync Model + Timing Mode
-            VStack(alignment: .leading, spacing: 12) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(i18n.string("settings.voiceModel"))
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(p.fg2)
+            // Voice Model, Reset Cloned Voice, Lip-Sync Model, Resolution (480p / 720p / 1080p) & Sync Mode
+            VStack(alignment: .leading, spacing: 13) {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text(i18n.string("settings.voiceModel"))
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(p.fg2)
+                        Spacer()
+                        Button {
+                            vm.resetClonedVoice()
+                        } label: {
+                            HStack(spacing: 5) {
+                                LucideIconView("rotate-ccw", size: 11.5, strokeWidth: 2.0, fallback: "arrow.counterclockwise")
+                                Text(isFr ? "Réinitialiser la voix clonée" : "Reset Cloned Voice")
+                            }
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(vm.hasCachedClonedVoice ? p.fgEmphasis : p.muted)
+                            .padding(.horizontal, 9)
+                            .frame(height: 26)
+                            .background(p.surface2, in: RoundedRectangle(cornerRadius: 7))
+                            .overlay(RoundedRectangle(cornerRadius: 7).stroke(p.border, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!vm.hasCachedClonedVoice)
+                        .help(isFr
+                            ? "Efface l'identifiant de voix clonée en cache pour re-cloner depuis votre référence."
+                            : "Clears cached cloned voice IDs so the next synthesis re-clones from your voice reference.")
+                    }
+
                     Picker("", selection: $vm.falVoiceModel) {
                         ForEach(SettingsViewModel.falVoiceModels) { opt in
                             Text("\(opt.label) — \(opt.hint)").tag(opt.id)
@@ -1169,7 +1290,17 @@ public struct SettingsView: View {
                     }
                     .labelsHidden()
                     .onChange(of: vm.falVoiceModel) { _ in vm.persistFalMediaPreferences() }
+
+                    Text(usesCloning
+                        ? (vm.hasCachedClonedVoice
+                            ? (isFr ? "Voix clonée en cache prête · les générations suivantes réutilisent ce clone." : "Cached voice clone ready · subsequent syntheses reuse this clone.")
+                            : (isFr ? "Clone automatiquement votre voix depuis votre référence locale lors de la première génération." : "Automatically clones your voice from your local reference on first synthesis."))
+                        : (isFr ? "Ce modèle utilise une voix prédéfinie (sans clonage vocal)." : "This model uses a preset voice (no voice cloning)."))
+                        .font(.system(size: 11))
+                        .foregroundStyle(p.muted)
                 }
+
+                Divider().overlay(p.borderSoft)
 
                 VStack(alignment: .leading, spacing: 5) {
                     Text(i18n.string("settings.lipSyncModel"))
@@ -1184,6 +1315,29 @@ public struct SettingsView: View {
                     .onChange(of: vm.falLipSyncModel) { _ in vm.persistFalMediaPreferences() }
                 }
 
+                // fal.ai Video Resolution (`480p` | `720p` | `1080p`)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(isFr ? "Résolution vidéo fal.ai" : "fal.ai Video Resolution")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(p.fg2)
+                    HStack(spacing: 6) {
+                        ForEach(SettingsViewModel.falVideoResolutions, id: \.self) { res in
+                            let active = vm.falVideoResolution == res
+                            Button(res) {
+                                vm.falVideoResolution = res
+                                vm.persistFalMediaPreferences()
+                            }
+                            .font(.system(size: 12, weight: active ? .semibold : .medium, design: .monospaced))
+                            .foregroundStyle(active ? p.fgEmphasis : p.fg2)
+                            .frame(maxWidth: .infinity, minHeight: 30)
+                            .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                // Lip-Sync Timing Mode (`bounce` | `loop` | `cut_off`)
                 VStack(alignment: .leading, spacing: 6) {
                     Text(i18n.string("settings.lipSyncTiming"))
                         .font(.system(size: 12.5, weight: .semibold))
@@ -1192,14 +1346,14 @@ public struct SettingsView: View {
                         ForEach([
                             ("bounce", i18n.string("settings.timingBounce")),
                             ("loop", i18n.string("settings.timingLoop")),
-                            ("cut", i18n.string("settings.timingCutOff")),
+                            ("cut_off", i18n.string("settings.timingCutOff")),
                         ], id: \.0) { tag, label in
                             let active = vm.falLipSyncTiming == tag
                             Button(label) {
                                 vm.falLipSyncTiming = tag
                                 vm.persistFalMediaPreferences()
                             }
-                            .font(.system(size: 12, weight: .medium))
+                            .font(.system(size: 12, weight: active ? .semibold : .medium))
                             .foregroundStyle(active ? p.fgEmphasis : p.fg2)
                             .frame(maxWidth: .infinity, minHeight: 30)
                             .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
@@ -1213,104 +1367,126 @@ public struct SettingsView: View {
             .background(p.surface1, in: RoundedRectangle(cornerRadius: 12))
             .overlay(RoundedRectangle(cornerRadius: 12).stroke(p.border, lineWidth: 1))
 
-            // 10s Video & Voice Reference capture card
+            // 10s Video & Voice Reference capture + Import Voice / Import Portrait card
             VStack(alignment: .leading, spacing: 8) {
-                NarrationSettingsView(settings: vm, locale: i18n.currentLocale, showKeyField: false)
+                NarrationSettingsView(
+                    settings: vm,
+                    locale: i18n.currentLocale,
+                    showKeyField: false,
+                    onProfileChanged: {
+                        vm.refreshVoiceCloneStatus()
+                    }
+                )
             }
             .padding(14)
             .background(p.surface1, in: RoundedRectangle(cornerRadius: 12))
             .overlay(RoundedRectangle(cornerRadius: 12).stroke(p.border, lineWidth: 1))
 
-            // Collapsible T-002 Audio AI / HeyGen & Electron safeStorage Migration
-            DisclosureGroup(isExpanded: $showAudioTtsHeyGen) {
-                audioTtsHeyGenAndMigrationSection(palette: p)
+            // Avatar Script Studio Launch Card (`dlg.avatar_studio`)
+            HStack(alignment: .center, spacing: 14) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10)
+                        .fill(p.accentSoft)
+                        .frame(width: 40, height: 40)
+                    LucideIconView("sparkles", size: 18, strokeWidth: 2.0, fallback: "sparkles")
+                        .foregroundStyle(p.brand)
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 8) {
+                        Text(isFr ? "Studio Script Avatar" : "Avatar Script Studio")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(p.fgEmphasis)
+                        if avatarProfile.hasIdleLoop {
+                            Text(isFr ? "Idle prêt" : "Idle ready")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(p.brand)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(p.accentSoft, in: Capsule())
+                        }
+                    }
+                    Text(isFr
+                        ? "Placez des blocs de script sur la timeline du clip, générez la boucle Idle et rendez une piste caméra avatar via fal.ai."
+                        : "Place speech cues on your clip timeline, generate a reusable Idle Loop, and render an avatar camera track with fal.ai.")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(p.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Spacer()
+
+                Button {
+                    if let onOpenAvatarStudio {
+                        onOpenAvatarStudio()
+                    } else {
+                        showAvatarStudioSheet = true
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        LucideIconView("clapperboard", size: 13, strokeWidth: 2.0, fallback: "sparkles")
+                        Text(isFr ? "Ouvrir le Studio…" : "Open Studio…")
+                    }
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(p.accentOn)
+                    .padding(.horizontal, 14)
+                    .frame(height: 34)
+                    .background(p.brand, in: RoundedRectangle(cornerRadius: 8))
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(14)
+            .background(p.surface1, in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(p.brand.opacity(0.4), lineWidth: 1))
+
+            // Collapsible Electron v2.x Keychain Credential Migration
+            DisclosureGroup(isExpanded: $showKeychainMigration) {
+                keychainMigrationSection(palette: p)
                     .padding(.top, 10)
             } label: {
                 HStack(spacing: 8) {
-                    LucideIconView("audio-lines", size: 15, strokeWidth: 2.0, fallback: "waveform")
+                    LucideIconView("key-round", size: 15, strokeWidth: 2.0, fallback: "key")
                         .foregroundStyle(p.brand)
-                    Text(i18n.string("settings.audioKeychainMigration"))
-                        .font(.system(size: 13.5, weight: .semibold))
+                    Text(isFr ? "Migrer les clés Electron v2.x vers le Trousseau" : "Migrate Electron v2.x Credentials to Keychain")
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(p.fg)
                 }
             }
         }
     }
 
-    // MARK: - Advanced T-002 Audio AI / TTS / HeyGen + Electron safeStorage Migration
+    // MARK: - Electron safeStorage Keychain Migration
 
-    private func audioTtsHeyGenAndMigrationSection(palette p: ResolvedThemePalette) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            GroupBox("Text-to-Speech (TTS) & Voice Enhance (T-002)") {
-                VStack(alignment: .leading, spacing: 8) {
-                    Toggle("Studio AI Voice Enhance (Noise reduction)", isOn: $vm.prefs.voiceEnhanceEnabled)
-                    Picker("TTS Provider", selection: $vm.prefs.preferredTTSProvider) {
-                        ForEach(TTSProviderKind.allCases) { kind in
-                            Text(kind.rawValue).tag(kind)
+    private func keychainMigrationSection(palette p: ResolvedThemePalette) -> some View {
+        GroupBox("Migrate Electron v2.x safeStorage Credentials") {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Button("Scan / Dry-Run") {
+                        vm.runMigrationDryRun(handoffJSON: importedHandoffJSON.isEmpty ? nil : importedHandoffJSON)
+                    }
+                    Button("Import Handoff JSON…") {
+                        let panel = NSOpenPanel()
+                        panel.allowedContentTypes = [.json]
+                        if panel.runModal() == .OK, let url = panel.url,
+                           let text = try? String(contentsOf: url, encoding: .utf8) {
+                            importedHandoffJSON = text
+                            vm.runMigrationDryRun(handoffJSON: text)
                         }
                     }
-                    TextField("Voice ID", text: $vm.prefs.ttsVoiceId)
-                        .textFieldStyle(.roundedBorder)
-                    HStack {
-                        SecureField("TTS Provider API Key (macOS Keychain)", text: $vm.ttsApiKeyInput)
-                            .textFieldStyle(.roundedBorder)
-                        Button("Save TTS Key") { vm.saveTTSKey() }
-                            .buttonStyle(.borderedProminent)
-                            .tint(p.brand)
-                            .controlSize(.small)
+                    Spacer()
+                    Button("Commit to Keychain") {
+                        vm.runMigrationCommit(handoffJSON: importedHandoffJSON.isEmpty ? nil : importedHandoffJSON)
                     }
+                    .buttonStyle(.borderedProminent)
+                    .tint(p.brand)
                 }
-                .padding(8)
-            }
-
-            GroupBox("HeyGen Avatar Dubbing (T-002)") {
-                VStack(alignment: .leading, spacing: 8) {
-                    TextField("HeyGen Avatar ID", text: $vm.prefs.heygenAvatarId)
-                        .textFieldStyle(.roundedBorder)
-                    TextField("HeyGen Voice ID", text: $vm.prefs.heygenVoiceId)
-                        .textFieldStyle(.roundedBorder)
-                    HStack {
-                        SecureField("HeyGen API Key (macOS Keychain)", text: $vm.heygenApiKeyInput)
-                            .textFieldStyle(.roundedBorder)
-                        Button("Save HeyGen Key") { vm.saveHeyGenKey() }
-                            .buttonStyle(.borderedProminent)
-                            .tint(p.brand)
-                            .controlSize(.small)
-                    }
+                if let rep = vm.migrationReport {
+                    Text("Status: \(rep.status.rawValue) · Migrated: \(rep.migratedProviders.joined(separator: ", "))")
+                        .font(.caption)
+                        .foregroundStyle(p.muted)
                 }
-                .padding(8)
             }
-
-            GroupBox("Migrate Electron v2.x safeStorage Credentials") {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Button("Scan / Dry-Run") {
-                            vm.runMigrationDryRun(handoffJSON: importedHandoffJSON.isEmpty ? nil : importedHandoffJSON)
-                        }
-                        Button("Import Handoff JSON…") {
-                            let panel = NSOpenPanel()
-                            panel.allowedContentTypes = [.json]
-                            if panel.runModal() == .OK, let url = panel.url,
-                               let text = try? String(contentsOf: url, encoding: .utf8) {
-                                importedHandoffJSON = text
-                                vm.runMigrationDryRun(handoffJSON: text)
-                            }
-                        }
-                        Spacer()
-                        Button("Commit to Keychain") {
-                            vm.runMigrationCommit(handoffJSON: importedHandoffJSON.isEmpty ? nil : importedHandoffJSON)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(p.brand)
-                    }
-                    if let rep = vm.migrationReport {
-                        Text("Status: \(rep.status.rawValue) · Migrated: \(rep.migratedProviders.joined(separator: ", "))")
-                            .font(.caption)
-                            .foregroundStyle(p.muted)
-                    }
-                }
-                .padding(8)
-            }
+            .padding(8)
         }
     }
 }

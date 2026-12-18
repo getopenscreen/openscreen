@@ -187,6 +187,9 @@ public final class FloatingHUDController: ObservableObject {
             self.panel = hudPanel
         }
 
+        if editableCursor != capture.captureEditableCursor {
+            editableCursor = capture.captureEditableCursor
+        }
         panel?.orderFrontRegardless()
         isVisible = true
         startCursorHitTestPoll()
@@ -316,7 +319,7 @@ public final class FloatingHUDController: ObservableObject {
         switch activePopover {
         case .deviceSettings:
             let popW: CGFloat = 372
-            let popH: CGFloat = 540
+            let popH: CGFloat = 595
             if isVertical {
                 let popX = max(8, barRect.minX - popW - 10)
                 let popY = max(12, (panel.frame.height - popH) * 0.5)
@@ -473,6 +476,8 @@ public struct FloatingHUDView: View {
     @ObservedObject var i18n: LocalizationManager
     @ObservedObject var services: AppServicesStore
     @ObservedObject var updater: NativeUpdateController = .shared
+    @ObservedObject var camPreview: FloatingCameraPreviewController = .shared
+    @ObservedObject var notes: NotesWindowController = .shared
 
     @State private var hoveredTooltip: String?
 
@@ -672,9 +677,9 @@ public struct FloatingHUDView: View {
 
                 if capture.captureWebcam {
                     hudIconButton(
-                        icon: "video-off",
-                        fallback: FloatingCameraPreviewController.shared.isVisible ? "eye" : "eye.slash",
-                        active: FloatingCameraPreviewController.shared.isVisible,
+                        icon: camPreview.isVisible ? "eye" : "eye-off",
+                        fallback: camPreview.isVisible ? "eye" : "eye.slash",
+                        active: camPreview.isVisible,
                         activeFg: .white,
                         help: i18n.string("hud.cameraBubble")
                     ) {
@@ -701,14 +706,15 @@ public struct FloatingHUDView: View {
 
             // Editable Cursor toggle (solid mint #10b981 pill with filled dark arrow cursor)
             Button {
-                hud.editableCursor.toggle()
+                capture.captureEditableCursor.toggle()
+                hud.editableCursor = capture.captureEditableCursor
             } label: {
                 StageCursorArrowShape()
-                    .fill(hud.editableCursor ? mintOn : idleFg)
+                    .fill(capture.captureEditableCursor ? mintOn : idleFg)
                     .frame(width: 10, height: 15)
                     .frame(width: 34, height: 34)
                     .background(
-                        hud.editableCursor ? mint : Color.clear,
+                        capture.captureEditableCursor ? mint : Color.clear,
                         in: RoundedRectangle(cornerRadius: 10)
                     )
                     .contentShape(Rectangle())
@@ -829,7 +835,7 @@ public struct FloatingHUDView: View {
             hudIconButton(
                 icon: "file-text",
                 fallback: "note.text",
-                active: NotesWindowController.shared.isVisible,
+                active: notes.isVisible,
                 activeFg: .white,
                 help: i18n.string("hud.notes")
             ) {
@@ -839,7 +845,7 @@ public struct FloatingHUDView: View {
             hudDivider
 
             // Blue Update pill just before Language when idle (`manual-e2e-checklist.md:987-988`)
-            if let prepared = updater.preparedUpdate, !capture.isRecording, !capture.isSaving {
+            if !updater.isManagedChannel, let prepared = updater.preparedUpdate, !capture.isRecording, !capture.isSaving {
                 Button {
                     hud.dismissActivePopover()
                     Task { @MainActor in
@@ -1127,16 +1133,45 @@ public struct FloatingHUDView: View {
                 .tint(mint)
             }
 
-            HStack {
-                Text(i18n.string("hud.autoZoomClicks"))
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(.white)
-                Spacer()
-                Toggle("", isOn: $services.autoZoomAfterRecording)
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-                    .tint(mint)
+            if capture.captureEditableCursor {
+                HStack {
+                    Text(i18n.string("hud.autoZoomClicks"))
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(.white)
+                    Spacer()
+                    Toggle("", isOn: $services.autoZoomAfterRecording)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .tint(mint)
+                }
+            }
+
+            if !updater.isManagedChannel && !capture.isRecording && !capture.isSaving {
+                Button {
+                    hud.dismissActivePopover()
+                    updater.checkManuallyAndPresent(i18n: i18n)
+                } label: {
+                    HStack(spacing: 7) {
+                        LucideIconView("refresh-cw", size: 13, strokeWidth: 2.0, fallback: "arrow.clockwise")
+                            .foregroundStyle(.white.opacity(0.85))
+                        Text(i18n.string("menu.checkUpdates"))
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.white)
+                        Spacer()
+                        if updater.isChecking {
+                            ProgressView().controlSize(.mini)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(height: 30)
+                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.white.opacity(0.10), lineWidth: 1))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(updater.isChecking)
+                .help(i18n.string("menu.checkUpdates"))
             }
 
             HStack {

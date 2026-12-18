@@ -1716,7 +1716,7 @@ impl ZeroCopyGpuPipeline {
             )?;
         }
 
-        // Right cluster matching Electron EditorTopBar.tsx: [Update pill if available], Undo, Redo, SwatchBook Presets, Export
+        // Right cluster matching Electron EditorTopBar.tsx: Undo, Redo, SwatchBook Presets, [Update pill if available], Export
         if layout.topbar_update_btn.width > 0.0 {
             let ub = layout.topbar_update_btn;
             let blue_fill = self.make_brush(if is_hov(ub) {
@@ -1730,7 +1730,13 @@ impl ZeroCopyGpuPipeline {
                 state.available_update_version.as_deref().unwrap_or("")
             );
             if ub.width < 50.0 {
-                self.draw_vec_icon(VectorIcon::CircleArrowDown, ub.x + 16., ub.y + 16., 16., tokens.fg_emphasis);
+                self.draw_vec_icon(
+                    VectorIcon::CircleArrowDown,
+                    ub.x + 16.0,
+                    ub.y + 16.0,
+                    16.0,
+                    RgbaColor::from_hex(0xffffff, 1.0),
+                );
             } else {
             self.draw_text_ellipsized(
                 &ulbl,
@@ -2053,9 +2059,9 @@ impl ZeroCopyGpuPipeline {
                         AppMenuAction::SaveDiagnostics => VectorIcon::LifeBuoy,
                         AppMenuAction::StarOnGithub => VectorIcon::Star,
                         AppMenuAction::OpenExport => VectorIcon::Download,
-                        AppMenuAction::CloseMenu | AppMenuAction::SelectLocale(_) => {
-                            VectorIcon::Close
-                        }
+                        AppMenuAction::Quit
+                        | AppMenuAction::CloseMenu
+                        | AppMenuAction::SelectLocale(_) => VectorIcon::Close,
                     };
                     self.draw_vec_icon(
                         item_icon,
@@ -2209,6 +2215,28 @@ impl ZeroCopyGpuPipeline {
                     ctrl.rect.y + ctrl.rect.height * 0.5,
                     13.5,
                     if ctrl.active { tokens.brand } else { tokens.muted },
+                );
+            }
+        }
+
+        if let Some(aa_rect) = layout.add_audio_popover_panel {
+            self.fill_round(aa_rect, 10.0, &surface_b);
+            self.stroke_round(aa_rect, 10.0, &border_hi_b, 1.0);
+            self.draw_panel_controls(state, &layout.add_audio_popover_controls)?;
+            for (idx, ctrl) in layout.add_audio_popover_controls.iter().enumerate() {
+                let (icon, col) = if idx == 0 {
+                    (VectorIcon::AudioLines, tokens.muted)
+                } else if state.voiceover_recording {
+                    (VectorIcon::Mic, RgbaColor::from_hex(0xef4444, 1.0))
+                } else {
+                    (VectorIcon::Mic, tokens.brand)
+                };
+                self.draw_vec_icon(
+                    icon,
+                    ctrl.rect.x + 15.0,
+                    ctrl.rect.y + ctrl.rect.height * 0.5,
+                    13.5,
+                    col,
                 );
             }
         }
@@ -4383,10 +4411,19 @@ impl ZeroCopyGpuPipeline {
                     )
                 } else if let Some(track) = state.doc.audio_tracks.iter().find(|a| a.id == sel) {
                     if track.kind == openscreen_core::document::AudioTrackKind::Voiceover {
-                        (
-                            VectorIcon::Mic,
-                            state.tr_bi("settings.audio.legacyTake", "Existing take", "Ancienne prise"),
-                        )
+                        if track.track_id.as_deref()
+                            == Some(crate::ui_model::TIMELINE_VOICEOVER_TRACK_ID)
+                        {
+                            (
+                                VectorIcon::Mic,
+                                state.tr_bi("settings.audioTrack.voiceover", "Voiceover", "Voix off"),
+                            )
+                        } else {
+                            (
+                                VectorIcon::Mic,
+                                state.tr_bi("settings.audio.legacyTake", "Existing take", "Ancienne prise"),
+                            )
+                        }
                     } else {
                         (
                             VectorIcon::AudioLines,
@@ -9184,6 +9221,124 @@ impl ZeroCopyGpuPipeline {
                         tokens.fg,
                         &state.locale,
                     )?;
+                }
+                if let Some(tr_rect) = layout.media_detail_transcript_rect {
+                    let hdr_lbl = if state.locale.starts_with("fr") {
+                        "Aperçu de la transcription"
+                    } else {
+                        "Transcript preview"
+                    };
+                    self.draw_text_ellipsized(
+                        hdr_lbl,
+                        RectF {
+                            x: tr_rect.x,
+                            y: tr_rect.y - 18.0,
+                            width: tr_rect.width,
+                            height: 16.0,
+                        },
+                        11.0,
+                        DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                        FontFamilyKind::Ui,
+                        TextAlignKind::Natural,
+                        tokens.muted,
+                        &state.locale,
+                    )?;
+                    let box_bg = self.make_brush(tokens.surface_2)?;
+                    let box_brd = self.make_brush(tokens.border)?;
+                    self.fill_round(tr_rect, 8.0, &box_bg);
+                    self.stroke_round(tr_rect, 8.0, &box_brd, 1.0);
+
+                    let inner = RectF {
+                        x: tr_rect.x + 10.0,
+                        y: tr_rect.y + 8.0,
+                        width: (tr_rect.width - 24.0).max(40.0),
+                        height: (tr_rect.height - 16.0).max(16.0),
+                    };
+                    self.d2d_context.PushAxisAlignedClip(
+                        &d2d_rect(RectF {
+                            x: tr_rect.x + 2.0,
+                            y: tr_rect.y + 2.0,
+                            width: (tr_rect.width - 4.0).max(2.0),
+                            height: (tr_rect.height - 4.0).max(2.0),
+                        }),
+                        D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                    );
+                    let max_chars = ((inner.width / 6.6).floor() as usize).max(16);
+                    let lines = state.media_detail_transcript_lines(&asset.id, max_chars);
+                    let draw_res: Result<()> = (|| {
+                        if !lines.is_empty() {
+                            let line_h = 17.5_f32;
+                            for (li, line) in lines.iter().enumerate() {
+                                let ly = inner.y + (li as f32) * line_h
+                                    - layout.media_detail_transcript_scroll_y;
+                                if ly + line_h < tr_rect.y || ly > tr_rect.y + tr_rect.height {
+                                    continue;
+                                }
+                                self.draw_text_ellipsized(
+                                    line,
+                                    RectF {
+                                        x: inner.x,
+                                        y: ly,
+                                        width: inner.width,
+                                        height: line_h,
+                                    },
+                                    11.5,
+                                    DWRITE_FONT_WEIGHT_NORMAL,
+                                    FontFamilyKind::Ui,
+                                    TextAlignKind::Natural,
+                                    tokens.fg,
+                                    &state.locale,
+                                )?;
+                            }
+                        } else if let Some(ref fail) = asset.transcription_failure {
+                            self.draw_text(
+                                &fail.message,
+                                inner,
+                                11.5,
+                                DWRITE_FONT_WEIGHT_NORMAL,
+                                FontFamilyKind::Ui,
+                                TextAlignKind::Natural,
+                                tokens.danger,
+                                &state.locale,
+                            )?;
+                        } else {
+                            let empty_lbl = if state.locale.starts_with("fr") {
+                                "Aucune transcription. Choisissez une langue puis cliquez sur Régénérer."
+                            } else {
+                                "No transcript yet. Pick a language and click Regenerate."
+                            };
+                            self.draw_text(
+                                empty_lbl,
+                                inner,
+                                11.5,
+                                DWRITE_FONT_WEIGHT_NORMAL,
+                                FontFamilyKind::Ui,
+                                TextAlignKind::Natural,
+                                tokens.muted,
+                                &state.locale,
+                            )?;
+                        }
+                        Ok(())
+                    })();
+                    self.d2d_context.PopAxisAlignedClip();
+                    draw_res?;
+
+                    let max_scroll = (layout.media_detail_transcript_content_h - tr_rect.height).max(0.0);
+                    if max_scroll > 0.5 {
+                        let track_h = (tr_rect.height - 12.0).max(20.0);
+                        let thumb_h = ((tr_rect.height / layout.media_detail_transcript_content_h)
+                            * track_h)
+                            .clamp(22.0, track_h);
+                        let frac = (layout.media_detail_transcript_scroll_y / max_scroll).clamp(0.0, 1.0);
+                        let thumb_r = RectF {
+                            x: tr_rect.x + tr_rect.width - 7.0,
+                            y: tr_rect.y + 6.0 + frac * (track_h - thumb_h),
+                            width: 4.0,
+                            height: thumb_h,
+                        };
+                        let thumb_b = self.make_brush(tokens.muted.with_alpha(0.45))?;
+                        self.fill_round(thumb_r, 2.0, &thumb_b);
+                    }
                 }
                 if state.stt_phase != crate::ui_model::SttPhase::Idle {
                     let bar_r = RectF {

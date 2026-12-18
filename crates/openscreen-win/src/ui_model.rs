@@ -654,6 +654,7 @@ pub enum AppMenuAction {
     SaveDiagnostics,
     StarOnGithub,
     OpenExport,
+    Quit,
     CloseMenu,
 }
 
@@ -1263,6 +1264,8 @@ pub enum InspectorControlAction {
     ToggleCursorType(String),
     AutoEnhanceZooms,
     AutoEnhanceSmartCuts,
+    TimelineImportAudioFile,
+    TimelineToggleVoiceoverRecord,
     AddLayoutChange(CamLayoutPreset),
     SetLayoutSegmentPreset {
         segment_id: String,
@@ -1479,6 +1482,8 @@ pub struct EditorLayout {
     pub chat_content_height: f32,
     pub auto_enhance_popover_panel: Option<RectF>,
     pub auto_enhance_popover_controls: Vec<PanelControl>,
+    pub add_audio_popover_panel: Option<RectF>,
+    pub add_audio_popover_controls: Vec<PanelControl>,
     pub layout_popover_panel: Option<RectF>,
     pub layout_popover_header: String,
     pub layout_popover_no_camera: bool,
@@ -1488,6 +1493,9 @@ pub struct EditorLayout {
     pub nav_right_grip: Option<RectF>,
     pub media_detail_panel: Option<RectF>,
     pub media_detail_controls: Vec<PanelControl>,
+    pub media_detail_transcript_rect: Option<RectF>,
+    pub media_detail_transcript_content_h: f32,
+    pub media_detail_transcript_scroll_y: f32,
     pub transcript_prose_rects: Vec<RectF>,
 }
 
@@ -1518,6 +1526,8 @@ pub enum HudPopoverAction {
     SelectCamera(usize),
     SelectCameraQuality(String),
     ToggleCountdown,
+    ToggleAutoZoom,
+    CheckForUpdates,
     SelectLocale(String),
 }
 
@@ -1528,6 +1538,7 @@ pub enum HudPopoverItemKind {
     RefreshButton,
     SourceCard { is_window: bool },
     RadioRow,
+    ToggleRow,
     QualityChip,
 }
 
@@ -1583,6 +1594,8 @@ pub struct HudPilotState {
     pub camera_enabled: bool,
     pub camera_preview_visible: bool,
     pub editable_cursor: bool,
+    pub auto_zoom_enabled: bool,
+    pub managed_install_channel: bool,
     pub source_chosen: bool,
     pub notes_open: bool,
     pub source_label: String,
@@ -1665,6 +1678,8 @@ impl HudPilotState {
             camera_enabled: false,
             camera_preview_visible: true,
             editable_cursor: true,
+            auto_zoom_enabled: true,
+            managed_install_channel: false,
             source_chosen: false,
             notes_open: false,
             source_label: "Screen".into(),
@@ -1799,6 +1814,9 @@ impl HudPilotState {
         self.dividers.clear();
         let active_take = self.recording || self.saving;
         let show_cam_eye = self.camera_enabled && !self.saving;
+        let show_update = self.available_update_version.is_some()
+            && !active_take
+            && !self.managed_install_channel;
 
         if !self.vertical_layout {
             let src_extra = if self.source_chosen || self.source_label.chars().count() > 6 {
@@ -1809,7 +1827,8 @@ impl HudPilotState {
             };
             let cam_extra = if show_cam_eye { 34.0 } else { 0.0 };
             let rec_extra = if active_take { 114.0 } else { 0.0 };
-            let bar_w = 666.0 + src_extra + cam_extra + rec_extra;
+            let upd_extra = if show_update { 108.0 } else { 0.0 };
+            let bar_w = 666.0 + src_extra + cam_extra + rec_extra + upd_extra;
             let bar_h = 54.0;
             let bx = (self.bounds.x + (self.bounds.width - bar_w) * 0.5).round();
             let by = (self.bounds.y + self.bounds.height - 20.0 - bar_h).round();
@@ -1859,6 +1878,7 @@ impl HudPilotState {
                 self.cancel_btn = RectF { x: bx + 550.0 + ox, y: by + 11.0, width: 32.0, height: 32.0 };
                 self.notes_btn = RectF { x: bx + 585.0 + ox, y: by + 10.0, width: 34.0, height: 34.0 };
                 push_div(&mut self.dividers, 624.5 + ox);
+                self.update_btn = zero;
                 self.locale_btn = RectF { x: bx + 632.0 + ox, y: by + 10.0, width: 58.0, height: 34.0 };
                 push_div(&mut self.dividers, 695.5 + ox);
                 self.hide_btn = RectF { x: bx + 700.0 + ox, y: by + 10.0, width: 32.0, height: 34.0 };
@@ -1871,17 +1891,25 @@ impl HudPilotState {
                 self.cancel_btn = zero;
                 self.notes_btn = RectF { x: bx + 471.0 + ox, y: by + 10.0, width: 34.0, height: 34.0 };
                 push_div(&mut self.dividers, 510.5 + ox);
-                self.locale_btn = RectF { x: bx + 518.0 + ox, y: by + 10.0, width: 58.0, height: 34.0 };
-                push_div(&mut self.dividers, 581.5 + ox);
-                self.hide_btn = RectF { x: bx + 586.0 + ox, y: by + 10.0, width: 32.0, height: 34.0 };
-                self.close_btn = RectF { x: bx + 622.0 + ox, y: by + 10.0, width: 34.0, height: 34.0 };
+                if show_update {
+                    self.update_btn =
+                        RectF { x: bx + 518.0 + ox, y: by + 11.0, width: 102.0, height: 32.0 };
+                } else {
+                    self.update_btn = zero;
+                }
+                let uox = ox + upd_extra;
+                self.locale_btn = RectF { x: bx + 518.0 + uox, y: by + 10.0, width: 58.0, height: 34.0 };
+                push_div(&mut self.dividers, 581.5 + uox);
+                self.hide_btn = RectF { x: bx + 586.0 + uox, y: by + 10.0, width: 32.0, height: 34.0 };
+                self.close_btn = RectF { x: bx + 622.0 + uox, y: by + 10.0, width: 34.0, height: 34.0 };
             }
         } else {
             // Vertical HUD pill layout (`54px` idle / `86px` recording, anchored bottom-center)
             let bar_w = if active_take { 86.0 } else { 54.0 };
             let cam_extra = if show_cam_eye { 34.0 } else { 0.0 };
             let rec_extra = if active_take { 68.0 } else { 0.0 };
-            let bar_h = (520.0_f32 + cam_extra + rec_extra).min(self.bounds.height - 28.0);
+            let upd_extra = if show_update { 35.0 } else { 0.0 };
+            let bar_h = (520.0_f32 + cam_extra + rec_extra + upd_extra).min(self.bounds.height - 28.0);
             let bx = (self.bounds.x + (self.bounds.width - bar_w) * 0.5).round();
             let by = (self.bounds.y + self.bounds.height - 20.0 - bar_h)
                 .max(self.bounds.y + 8.0)
@@ -1944,6 +1972,12 @@ impl HudPilotState {
             cy += 35.0;
             self.dividers.push(RectF { x: cx_btn(22.0), y: cy, width: 22.0, height: 1.0 });
             cy += 6.0;
+            if show_update {
+                self.update_btn = RectF { x: cx_btn(34.0), y: cy, width: 34.0, height: 30.0 };
+                cy += 35.0;
+            } else {
+                self.update_btn = zero;
+            }
             self.locale_btn = RectF { x: cx_btn(34.0), y: cy, width: 34.0, height: 30.0 };
             cy += 35.0;
             self.dividers.push(RectF { x: cx_btn(22.0), y: cy, width: 22.0, height: 1.0 });
@@ -1955,20 +1989,6 @@ impl HudPilotState {
             // Tight-fit bar_rect height to exact vertical stack
             let exact_h = (cy - by).min(self.bounds.height - 24.0);
             self.bar_rect.height = exact_h;
-        }
-        // Floating blue Update pill above bar when update available & idle (`F11-1`)
-        if self.available_update_version.is_some()
-            && !active_take
-            && self.open_popover == HudPopoverKind::None
-        {
-            let uw = 176.0_f32;
-            let uh = 28.0_f32;
-            let ux = (self.bar_rect.x + (self.bar_rect.width - uw) * 0.5)
-                .clamp(self.bounds.x + 8.0, (self.bounds.x + self.bounds.width - uw - 8.0).max(self.bounds.x + 8.0));
-            let uy = (self.bar_rect.y - uh - 8.0).max(self.bounds.y + 8.0);
-            self.update_btn = RectF { x: ux.round(), y: uy.round(), width: uw, height: uh };
-        } else {
-            self.update_btn = zero;
         }
     }
 
@@ -2128,7 +2148,17 @@ impl HudPilotState {
                 let mic_rows = mics.len().max(1) as f32;
                 let cam_rows = cams.len().max(1) as f32;
                 let preview_extra = if cams.is_empty() { 0.0 } else { 200.0 };
-                let full_content_h = 206.0 + mic_rows * 30.0 + cam_rows * 30.0 + preview_extra;
+                let show_auto_zoom = self.editable_cursor;
+                let show_check_updates =
+                    !self.recording && !self.saving && !self.managed_install_channel;
+                let auto_zoom_extra = if show_auto_zoom { 38.0 } else { 0.0 };
+                let check_updates_extra = if show_check_updates { 30.0 } else { 0.0 };
+                let full_content_h = 206.0
+                    + mic_rows * 30.0
+                    + cam_rows * 30.0
+                    + preview_extra
+                    + auto_zoom_extra
+                    + check_updates_extra;
                 let max_h = (self.bounds.height - 96.0).clamp(240.0, 568.0);
                 let ph = full_content_h.min(max_h);
                 let pr = anchor_box(self.bounds, self.bar_rect, self.vertical_layout, pw, ph);
@@ -2138,7 +2168,8 @@ impl HudPilotState {
                 self.popover_scroll_y = self.popover_scroll_y.clamp(0.0, max_scroll);
                 let scroll = self.popover_scroll_y;
                 let vis_top = pr.y + 44.0;
-                let vis_bot = pr.y + pr.height - 34.0;
+                let footer_reserve = if show_check_updates { 62.0 } else { 34.0 };
+                let vis_bot = pr.y + pr.height - footer_reserve;
 
                 self.popover_items.push(HudPopoverItem {
                     id: "hud.pop.close".into(),
@@ -2227,6 +2258,44 @@ impl HudPilotState {
                             height: pv_h,
                         });
                     }
+                    y += pv_h + 10.0;
+                } else {
+                    y += 28.0;
+                }
+                if show_auto_zoom && y + 28.0 >= vis_top && y <= vis_bot {
+                    self.popover_items.push(HudPopoverItem {
+                        id: "hud.pop.autoZoom".into(),
+                        label: if self.active_locale.starts_with("fr") {
+                            "Zoom auto sur les clics".into()
+                        } else {
+                            "Auto-zoom on clicks".into()
+                        },
+                        sublabel: String::new(),
+                        rect: RectF { x: pr.x + 8.0, y, width: pr.width - 16.0, height: 28.0 },
+                        active: self.auto_zoom_enabled,
+                        kind: HudPopoverItemKind::ToggleRow,
+                        action: HudPopoverAction::ToggleAutoZoom,
+                    });
+                }
+                if show_check_updates {
+                    self.popover_items.push(HudPopoverItem {
+                        id: "hud.pop.checkUpdates".into(),
+                        label: if self.active_locale.starts_with("fr") {
+                            "Rechercher des mises à jour".into()
+                        } else {
+                            "Check for updates".into()
+                        },
+                        sublabel: String::new(),
+                        rect: RectF {
+                            x: pr.x + 12.0,
+                            y: pr.y + pr.height - 58.0,
+                            width: pr.width - 24.0,
+                            height: 24.0,
+                        },
+                        active: false,
+                        kind: HudPopoverItemKind::QualityChip,
+                        action: HudPopoverAction::CheckForUpdates,
+                    });
                 }
                 self.popover_items.push(HudPopoverItem {
                     id: "hud.pop.countdown".into(),
@@ -3805,7 +3874,12 @@ pub struct EditorPilotState {
     pub cursor_as_arrow: Vec<String>,
     pub recorded_cursor_types: Vec<String>,
     pub auto_enhance_popover_open: bool,
+    pub add_audio_popover_open: bool,
     pub layout_change_popover_open: bool,
+    pub voiceover_recording: bool,
+    pub voiceover_start_sec: f64,
+    pub voiceover_elapsed_sec: f64,
+    pub media_detail_transcript_scroll_y: f32,
     pub hover_tooltip_target: Option<EditorTooltipSpec>,
     pub hover_tooltip_since: Option<std::time::Instant>,
     pub hover_tooltip_visible: bool,
@@ -4454,7 +4528,12 @@ impl EditorPilotState {
             cursor_as_arrow,
             recorded_cursor_types,
             auto_enhance_popover_open: false,
+            add_audio_popover_open: false,
             layout_change_popover_open: false,
+            voiceover_recording: false,
+            voiceover_start_sec: 0.0,
+            voiceover_elapsed_sec: 0.0,
+            media_detail_transcript_scroll_y: 0.0,
             hover_tooltip_target: None,
             hover_tooltip_since: None,
             hover_tooltip_visible: false,
@@ -7082,9 +7161,178 @@ impl EditorPilotState {
             || self.app_menu_open
             || self.presets_menu_open
             || self.auto_enhance_popover_open
+            || self.add_audio_popover_open
             || self.layout_change_popover_open
             || self.clip_picker_open
             || (self.dialog != ActiveDialog::None && self.dialog != ActiveDialog::Settings)
+    }
+
+    /// Format a source asset's read-only transcript into wrapped preview lines for the Media detail drawer.
+    pub fn media_detail_transcript_lines(&self, asset_id: &str, max_chars: usize) -> Vec<String> {
+        let wrap_chars = max_chars.max(16);
+        let tr_opt = self
+            .doc
+            .transcripts
+            .iter()
+            .find(|t| t.asset_id == asset_id)
+            .or_else(|| self.doc.transcript.as_ref().filter(|t| t.asset_id == asset_id));
+        let Some(tr) = tr_opt else {
+            return Vec::new();
+        };
+        let mut raw_blocks: Vec<String> = Vec::new();
+        if !tr.segments.is_empty() {
+            for seg in &tr.segments {
+                let text = seg.text.trim();
+                if text.is_empty() {
+                    continue;
+                }
+                raw_blocks.push(format!("[{}] {}", format_timecode(seg.start_sec.max(0.0)), text));
+            }
+        }
+        if raw_blocks.is_empty() && !tr.words.is_empty() {
+            let mut chunk_start = tr.words[0].start_sec.max(0.0);
+            let mut chunk_words: Vec<&str> = Vec::new();
+            for word in &tr.words {
+                let text = word.text.trim();
+                if text.is_empty() {
+                    continue;
+                }
+                if chunk_words.is_empty() {
+                    chunk_start = word.start_sec.max(0.0);
+                }
+                chunk_words.push(text);
+                let ends_sentence = text.ends_with('.') || text.ends_with('!') || text.ends_with('?');
+                if chunk_words.len() >= 14 || (chunk_words.len() >= 6 && ends_sentence) {
+                    raw_blocks.push(format!(
+                        "[{}] {}",
+                        format_timecode(chunk_start),
+                        chunk_words.join(" ")
+                    ));
+                    chunk_words.clear();
+                }
+            }
+            if !chunk_words.is_empty() {
+                raw_blocks.push(format!(
+                    "[{}] {}",
+                    format_timecode(chunk_start),
+                    chunk_words.join(" ")
+                ));
+            }
+        }
+        let mut lines = Vec::new();
+        for block in raw_blocks {
+            let mut cur = String::new();
+            for token in block.split_whitespace() {
+                let token_len = token.chars().count();
+                let cur_len = cur.chars().count();
+                if !cur.is_empty() && cur_len + 1 + token_len > wrap_chars {
+                    lines.push(std::mem::take(&mut cur));
+                }
+                if cur.is_empty() {
+                    cur.push_str(token);
+                } else {
+                    cur.push(' ');
+                    cur.push_str(token);
+                }
+            }
+            if !cur.is_empty() {
+                lines.push(cur);
+            }
+        }
+        lines
+    }
+
+    /// Commit a freshly recorded microphone voiceover WAV onto the timeline audio lane with undo support.
+    pub fn commit_recorded_voiceover(
+        &mut self,
+        start_sec: f64,
+        duration_sec: f64,
+        wav_path: &std::path::Path,
+    ) -> String {
+        let dur = if duration_sec.is_finite() {
+            duration_sec.max(0.1)
+        } else {
+            0.1
+        };
+        let start = if start_sec.is_finite() {
+            start_sec.max(0.0)
+        } else {
+            0.0
+        };
+        let prev = self.doc.clone();
+        let vo_num = self
+            .doc
+            .audio_tracks
+            .iter()
+            .filter(|t| t.track_id.as_deref() == Some(TIMELINE_VOICEOVER_TRACK_ID))
+            .count()
+            + 1;
+        let label = if self.locale.starts_with("fr") {
+            format!("Voix off {vo_num}")
+        } else {
+            format!("Voiceover {vo_num}")
+        };
+        let asset_id = openscreen_core::store::next_unique_id("vo_asset");
+        let track_id = openscreen_core::store::next_unique_id("vo_track");
+        self.doc.assets.push(AxcutAsset {
+            id: asset_id.clone(),
+            kind: AssetKind::Audio,
+            label: label.clone(),
+            original_path: wav_path.to_string_lossy().into_owned(),
+            proxy_path: None,
+            waveform_path: None,
+            duration_sec: Some(dur),
+            size_bytes: std::fs::metadata(wav_path).ok().map(|m| m.len()),
+            video: None,
+            audio: Some(openscreen_core::document::AxcutAssetAudio {
+                codec: "pcm".into(),
+                sample_rate: 48_000,
+                channels: 1,
+            }),
+            transcription_failure: None,
+            camera_track: None,
+        });
+        let clip_id = self.active_clip_for_edit().map(|c| c.id.clone());
+        let start_ms = start * 1000.0;
+        self.doc
+            .audio_tracks
+            .push(openscreen_core::document::AxcutAudioTrack {
+                id: track_id.clone(),
+                track_id: Some(TIMELINE_VOICEOVER_TRACK_ID.into()),
+                start_ms,
+                end_ms: start_ms + dur * 1000.0,
+                clip_id,
+                source_start_sec: Some(0.0),
+                source_end_sec: Some(dur),
+                asset_id,
+                kind: openscreen_core::document::AudioTrackKind::Voiceover,
+                duration_sec: dur,
+                offset_ms: 0,
+                gain_db: 0.0,
+                loop_enabled: false,
+                fade_in_ms: 0,
+                fade_out_ms: 0,
+                end_overflow_ms: None,
+                muted: false,
+                label: label.clone(),
+                origin: RegionOrigin::User,
+            });
+        self.selected_id = Some(track_id.clone());
+        self.selected_inserted_clip_id = None;
+        self.inspector_open = true;
+        self.inspector_scroll_y = 0.0;
+        self.add_audio_popover_open = false;
+        self.voiceover_recording = false;
+        self.voiceover_elapsed_sec = 0.0;
+        self.history.push_snapshot(format!("Record {label}"), prev);
+        self.dirty = true;
+        self.scene_dirty = true;
+        self.status_banner = Some(if self.locale.starts_with("fr") {
+            format!("{label} ajouté à la timeline ({})", format_timecode(dur))
+        } else {
+            format!("Added {label} to timeline ({})", format_timecode(dur))
+        });
+        track_id
     }
 
     /// Update global Editor hover tooltip target using exact `tooltips.md §5` timing:
@@ -9261,7 +9509,7 @@ impl EditorPilotState {
                 }
                 self.export_format = fmt.to_string();
                 if fmt == "gif" {
-                    if ![10_u32, 15, 20, 30].contains(&self.export_fps) {
+                    if ![15_u32, 20, 25, 30].contains(&self.export_fps) {
                         self.export_fps = 15;
                     }
                     if self.export_quality == "Source" {
@@ -10177,6 +10425,7 @@ impl EditorPilotState {
             }
             InspectorControlAction::MediaCloseDetail => {
                 self.media_selected_asset_id = None;
+                self.media_detail_transcript_scroll_y = 0.0;
             }
             InspectorControlAction::ToggleCursorClickSound => {
                 self.cursor_click_sound = !self.cursor_click_sound;
@@ -10259,7 +10508,9 @@ impl EditorPilotState {
             | InspectorControlAction::AboutCopyInfo
             | InspectorControlAction::AboutOpenUrl(_)
             | InspectorControlAction::AutoEnhanceZooms
-            | InspectorControlAction::AutoEnhanceSmartCuts => {}
+            | InspectorControlAction::AutoEnhanceSmartCuts
+            | InspectorControlAction::TimelineImportAudioFile
+            | InspectorControlAction::TimelineToggleVoiceoverRecord => {}
         }
         if let Some((lbl, prev_doc)) = undo_snapshot {
             if self.doc != prev_doc {
@@ -10283,6 +10534,12 @@ impl EditorPilotState {
         self.dialog = ActiveDialog::None;
         self.app_menu_open = false;
         self.presets_menu_open = false;
+        self.auto_enhance_popover_open = false;
+        self.add_audio_popover_open = false;
+        self.layout_change_popover_open = false;
+        self.voiceover_recording = false;
+        self.voiceover_elapsed_sec = 0.0;
+        self.media_detail_transcript_scroll_y = 0.0;
         self.timeline_sec = 0.0;
         self.playing = false;
         self.waveform_peaks.clear();
@@ -11326,6 +11583,7 @@ pub enum UiControlHit {
     DismissDropdown,
     ColorPickerHit(ColorPickerHitKind),
     DismissAutoEnhancePopover,
+    DismissAddAudioPopover,
     DismissLayoutPopover,
     LayoutBoundaryHandle {
         segment_id: String,
@@ -11333,6 +11591,20 @@ pub enum UiControlHit {
     },
     ChatModelPill,
     UpdateAvailableClick,
+}
+
+pub const TIMELINE_VOICEOVER_TRACK_ID: &str = "timeline-voiceover";
+
+/// Audio tracks that appear as user-editable pills on the timeline audio lane:
+/// imported music/SFX tracks and standalone voiceovers recorded via the Add Audio menu.
+/// Clip-local transcript narration takes and legacy/agent voice takes stay hidden.
+pub fn is_timeline_audio_lane_track(track: &openscreen_core::document::AxcutAudioTrack) -> bool {
+    if track.kind == openscreen_core::document::AudioTrackKind::Music {
+        return true;
+    }
+    track.kind == openscreen_core::document::AudioTrackKind::Voiceover
+        && track.track_id.as_deref() == Some(TIMELINE_VOICEOVER_TRACK_ID)
+        && !openscreen_core::audio_live::is_narration(track)
 }
 
 pub fn create_demo_project_document() -> AxcutDocument {
@@ -11793,71 +12065,82 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         )
     };
     let cap_reserve = cap_w * 3.0;
-    let (export_btn, settings_btn, locale_btn, theme_btn, presets_btn, redo_btn, undo_btn) =
-        if rtl {
-            let x0 = cap_reserve + 18.0;
-            let p_x = x0 + export_w + 14.0;
-            let r_x = p_x + presets_w + 14.0;
-            let u_x = r_x + 32.0 + 14.0;
-            (
-                RectF { x: x0, y: top_btn_y, width: export_w, height: 32.0 },
-                hidden_rect,
-                hidden_rect,
-                hidden_rect,
-                RectF { x: p_x, y: top_btn_y, width: presets_w, height: 32.0 },
-                RectF { x: r_x, y: top_btn_y, width: 32.0, height: 32.0 },
-                RectF { x: u_x, y: top_btn_y, width: 32.0, height: 32.0 },
-            )
-        } else {
-            let xr = w - cap_reserve - 18.0;
-            let exp_x = xr - export_w;
-            let pre_x = exp_x - 14.0 - presets_w;
-            let redo_x = pre_x - 14.0 - 32.0;
-            let undo_x = redo_x - 14.0 - 32.0;
-            (
-                RectF { x: exp_x, y: top_btn_y, width: export_w, height: 32.0 },
-                hidden_rect,
-                hidden_rect,
-                hidden_rect,
-                RectF { x: pre_x, y: top_btn_y, width: presets_w, height: 32.0 },
-                RectF { x: redo_x, y: top_btn_y, width: 32.0, height: 32.0 },
-                RectF { x: undo_x, y: top_btn_y, width: 32.0, height: 32.0 },
-            )
-        };
-
-    let topbar_update_btn = if state.available_update_url.is_some()
-        && state.install_channel.offers_update_check(false)
-    {
-        let uw = if w < 1200.0 { 32.0 } else { 134.0 };
-        if rtl {
-            RectF { x: undo_btn.x + undo_btn.width + 10.0, y: top_btn_y, width: uw, height: 32.0 }
-        } else {
-            RectF { x: undo_btn.x - 10.0 - uw, y: top_btn_y, width: uw, height: 32.0 }
-        }
+    let show_topbar_update = (state.available_update_url.is_some()
+        || state.available_update_version.is_some())
+        && state.install_channel.offers_update_check(false);
+    let topbar_update_w = if show_topbar_update {
+        if w < 1200.0 { 32.0 } else { 134.0 }
     } else {
-        hidden_rect
+        0.0
+    };
+    let (
+        export_btn,
+        topbar_update_btn,
+        settings_btn,
+        locale_btn,
+        theme_btn,
+        presets_btn,
+        redo_btn,
+        undo_btn,
+    ) = if rtl {
+        let x0 = cap_reserve + 18.0;
+        let (upd_btn, p_x) = if show_topbar_update {
+            let ux = x0 + export_w + 10.0;
+            (
+                RectF { x: ux, y: top_btn_y, width: topbar_update_w, height: 32.0 },
+                ux + topbar_update_w + 10.0,
+            )
+        } else {
+            (hidden_rect, x0 + export_w + 14.0)
+        };
+        let r_x = p_x + presets_w + 14.0;
+        let u_x = r_x + 32.0 + 14.0;
+        (
+            RectF { x: x0, y: top_btn_y, width: export_w, height: 32.0 },
+            upd_btn,
+            hidden_rect,
+            hidden_rect,
+            hidden_rect,
+            RectF { x: p_x, y: top_btn_y, width: presets_w, height: 32.0 },
+            RectF { x: r_x, y: top_btn_y, width: 32.0, height: 32.0 },
+            RectF { x: u_x, y: top_btn_y, width: 32.0, height: 32.0 },
+        )
+    } else {
+        let xr = w - cap_reserve - 18.0;
+        let exp_x = xr - export_w;
+        let (upd_btn, pre_x) = if show_topbar_update {
+            let ux = exp_x - 10.0 - topbar_update_w;
+            (
+                RectF { x: ux, y: top_btn_y, width: topbar_update_w, height: 32.0 },
+                ux - 10.0 - presets_w,
+            )
+        } else {
+            (hidden_rect, exp_x - 14.0 - presets_w)
+        };
+        let redo_x = pre_x - 14.0 - 32.0;
+        let undo_x = redo_x - 14.0 - 32.0;
+        (
+            RectF { x: exp_x, y: top_btn_y, width: export_w, height: 32.0 },
+            upd_btn,
+            hidden_rect,
+            hidden_rect,
+            hidden_rect,
+            RectF { x: pre_x, y: top_btn_y, width: presets_w, height: 32.0 },
+            RectF { x: redo_x, y: top_btn_y, width: 32.0, height: 32.0 },
+            RectF { x: undo_x, y: top_btn_y, width: 32.0, height: 32.0 },
+        )
     };
 
     // Size tabs for their localized labels. Drawing, hit testing and UIA share these bounds.
     let left_edge = if rtl {
-        let right_of_undo = if topbar_update_btn.width > 0.0 {
-            topbar_update_btn.x + topbar_update_btn.width
-        } else {
-            undo_btn.x + undo_btn.width
-        };
-        right_of_undo + 14.0
+        undo_btn.x + undo_btn.width + 14.0
     } else {
         project_badge_rect.x + project_badge_rect.width + 14.0
     };
     let right_edge = if rtl {
         project_badge_rect.x - 14.0
     } else {
-        let left_of_undo = if topbar_update_btn.width > 0.0 {
-            topbar_update_btn.x
-        } else {
-            undo_btn.x
-        };
-        left_of_undo - 14.0
+        undo_btn.x - 14.0
     };
     // Keep the three hit targets identical, even when the window forces
     // the whole switcher to shrink or to fall back to icons.
@@ -11889,9 +12172,10 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
     let mut audio_track_rows: Vec<(usize, usize)> = Vec::with_capacity(state.doc.audio_tracks.len());
     let mut audio_row_ends: Vec<f64> = Vec::new();
     {
-        // Transcript takes are clip-local audio, never independently draggable.
+        // Transcript takes and legacy agent voice takes are clip-local, never independently draggable;
+        // imported audio tracks and user-recorded timeline voiceovers live on the audio lane.
         let mut order: Vec<usize> = (0..state.doc.audio_tracks.len())
-            .filter(|&i| state.doc.audio_tracks[i].kind == openscreen_core::document::AudioTrackKind::Music)
+            .filter(|&i| is_timeline_audio_lane_track(&state.doc.audio_tracks[i]))
             .collect();
         order.sort_by(|&a, &b| {
             state.doc.audio_tracks[a]
@@ -12475,7 +12759,13 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
             media_vocab_rect.y -= media_grid.offset;
         }
     }
-    let (media_detail_panel, media_detail_controls) = if let Some(asset) = media_selected_asset {
+    let (
+        media_detail_panel,
+        media_detail_controls,
+        media_detail_transcript_rect,
+        media_detail_transcript_content_h,
+        media_detail_transcript_scroll_y,
+    ) = if let Some(asset) = media_selected_asset {
         let dp_w = 296.0_f32.min((stage.width - 40.0).max(240.0));
         let dp_x = stage.x + stage.width - dp_w - 16.0;
         let dp_y = stage.y + 20.0;
@@ -12565,9 +12855,31 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
             action: InspectorControlAction::FocusSettingsField(InputFocusTarget::SttVocabulary),
         });
         dy += 38.0;
+        let lang_w = 84.0_f32.min(btn_w * 0.36);
+        let regen_w = (btn_w - lang_w - 6.0).max(80.0);
+        let lang_lbl = if state.media_transcript_lang.eq_ignore_ascii_case("auto") {
+            state.tr_bi("common.auto", "Auto", "Auto").to_string()
+        } else {
+            state.media_transcript_lang.to_ascii_uppercase()
+        };
+        dctrls.push(PanelControl {
+            id: "media.detail.regenLang".into(),
+            rect: RectF { x: dp.x + 14.0, y: dy, width: lang_w, height: 30.0 },
+            kind: PanelControlKind::PillButton,
+            label: lang_lbl,
+            value_label: "▾".into(),
+            active: state
+                .open_dropdown
+                .as_ref()
+                .is_some_and(|d| d.kind == DropdownKind::MediaTranscriptLang),
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: ControlVisual::Default,
+            action: InspectorControlAction::OpenDropdown(DropdownKind::MediaTranscriptLang),
+        });
         dctrls.push(PanelControl {
             id: "media.detail.regen".into(),
-            rect: RectF { x: dp.x + 14.0, y: dy, width: btn_w, height: 30.0 },
+            rect: RectF { x: dp.x + 14.0 + lang_w + 6.0, y: dy, width: regen_w, height: 30.0 },
             kind: PanelControlKind::PillButton,
             label: if state.narration.generating() {
                 if state.locale.starts_with("fr") { "Génération en cours".into() } else { "Generating media…".into() }
@@ -12576,16 +12888,36 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
             } else {
                 state.tr_bi("editor.mediaStage.regenerate", "Regenerate", "Régénérer").into()
             },
-            value_label: state.media_transcript_lang.to_ascii_uppercase(),
+            value_label: String::new(),
             active: false,
             slider_frac: 0.0,
             swatch_colors: None,
             visual: ControlVisual::Default,
             action: if state.narration.generating() { InspectorControlAction::None } else { InspectorControlAction::TranscribeActiveClip },
         });
-        (Some(dp), dctrls)
+        dy += 40.0;
+        let bottom_reserve = if state.stt_phase != SttPhase::Idle { 42.0 } else { 14.0 };
+        let preview_y = dy + 20.0;
+        let avail_h = dp.y + dp.height - bottom_reserve - preview_y;
+        let (tr_rect, tr_content_h, tr_scroll_y) = if avail_h >= 44.0 {
+            let r = RectF {
+                x: dp.x + 14.0,
+                y: preview_y,
+                width: btn_w,
+                height: avail_h,
+            };
+            let max_chars = (((r.width - 24.0) / 6.6).floor() as usize).max(16);
+            let lines = state.media_detail_transcript_lines(&asset.id, max_chars);
+            let content_h = (lines.len() as f32 * 17.5 + 16.0).max(r.height);
+            let max_scroll = (content_h - r.height).max(0.0);
+            let scroll = state.media_detail_transcript_scroll_y.clamp(0.0, max_scroll);
+            (Some(r), content_h, scroll)
+        } else {
+            (None, 0.0, 0.0)
+        };
+        (Some(dp), dctrls, tr_rect, tr_content_h, tr_scroll_y)
     } else {
-        (None, Vec::new())
+        (None, Vec::new(), None, 0.0, 0.0)
     };
 
     // ── Rec Stage Controls (exact v2.5.0 RecStage.tsx 08_mode_record.png + T-001) ─
@@ -13083,7 +13415,7 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
             });
         }
         for (idx, aud) in state.doc.audio_tracks.iter().enumerate() {
-            if aud.kind != openscreen_core::document::AudioTrackKind::Music {
+            if !is_timeline_audio_lane_track(aud) {
                 continue;
             }
             let (px, pw) = pill_x_for(aud.start_ms / 1000.0, aud.end_ms / 1000.0);
@@ -13352,6 +13684,11 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
             (
                 AppMenuAction::StarOnGithub,
                 state.tr("common.actions.starOnGithub", "Star on GitHub").to_string(),
+                true,
+            ),
+            (
+                AppMenuAction::Quit,
+                state.tr("common.actions.quit", "Quit").to_string(),
                 false,
             ),
         ]);
@@ -13780,6 +14117,84 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         (None, Vec::new())
     };
 
+    // ── Add Audio Toolbar Popover (`tl.add_audio_menu`: Import Audio File + Record Voiceover) ─
+    let (add_audio_popover_panel, add_audio_popover_controls) = if state.add_audio_popover_open
+        && state.mode == EditorWorkspaceMode::Edit
+        && state.dialog == ActiveDialog::None
+    {
+        let anchor_r = timeline_tools
+            .iter()
+            .find(|(k, _)| *k == TimelineToolKind::AddAudio)
+            .map(|(_, r)| *r)
+            .unwrap_or(RectF { x: 144.0, y: timeline_dock.y + 8.0, width: 32.0, height: 32.0 });
+        let apw = 248.0_f32;
+        let aph = 82.0_f32;
+        let apx = safe_clamp_pos(anchor_r.x, 8.0, w - apw - 8.0);
+        let apy = (anchor_r.y - aph - 8.0).max(tokens.topbar_h + 8.0);
+        let import_lbl = if state.locale.starts_with("fr") {
+            "Importer un fichier audio".to_string()
+        } else {
+            "Import Audio File".to_string()
+        };
+        let (vo_lbl, vo_badge) = if state.voiceover_recording {
+            (
+                if state.locale.starts_with("fr") {
+                    "Arrêter la voix off".to_string()
+                } else {
+                    "Stop Voiceover".to_string()
+                },
+                format_timecode(state.voiceover_elapsed_sec.max(0.0)),
+            )
+        } else {
+            (
+                if state.locale.starts_with("fr") {
+                    "Enregistrer une voix off".to_string()
+                } else {
+                    "Record Voiceover".to_string()
+                },
+                "Mic".to_string(),
+            )
+        };
+        let aactrls = vec![
+            PanelControl {
+                id: "addAudio.import".into(),
+                rect: RectF { x: apx + 6.0, y: apy + 6.0, width: apw - 12.0, height: 30.0 },
+                kind: PanelControlKind::PillButton,
+                label: import_lbl,
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::PresetMenuRow {
+                    is_builtin: false,
+                    is_default: false,
+                },
+                action: InspectorControlAction::TimelineImportAudioFile,
+            },
+            PanelControl {
+                id: "addAudio.voiceover".into(),
+                rect: RectF { x: apx + 6.0, y: apy + 42.0, width: apw - 12.0, height: 30.0 },
+                kind: PanelControlKind::PillButton,
+                label: vo_lbl,
+                value_label: vo_badge,
+                active: state.voiceover_recording,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::PresetMenuRow {
+                    is_builtin: false,
+                    is_default: false,
+                },
+                action: InspectorControlAction::TimelineToggleVoiceoverRecord,
+            },
+        ];
+        (
+            Some(RectF { x: apx, y: apy, width: apw, height: aph }),
+            aactrls,
+        )
+    } else {
+        (None, Vec::new())
+    };
+
     // ── Change Layout Popover (`LayoutChangeMenu`, 290px wide anchored above `PanelsTopLeft`) ─
     let (
         layout_popover_panel,
@@ -14112,6 +14527,8 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         chat_content_height,
         auto_enhance_popover_panel,
         auto_enhance_popover_controls,
+        add_audio_popover_panel,
+        add_audio_popover_controls,
         layout_popover_panel,
         layout_popover_header,
         layout_popover_no_camera,
@@ -14121,6 +14538,9 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         nav_right_grip,
         media_detail_panel,
         media_detail_controls,
+        media_detail_transcript_rect,
+        media_detail_transcript_content_h,
+        media_detail_transcript_scroll_y,
         transcript_prose_rects,
     }
 }
@@ -14496,6 +14916,26 @@ pub fn hit_test_editor_ui(
             return Some(UiControlHit::DismissAutoEnhancePopover);
         }
         if ae_rect.contains(px, py) {
+            return None;
+        }
+    }
+
+    // 1a-0b. Timeline Add Audio Popover (`tl.add_audio_menu`: Import Audio File + Record Voiceover)
+    if let Some(aa_rect) = layout.add_audio_popover_panel {
+        for ctrl in &layout.add_audio_popover_controls {
+            if ctrl.rect.contains(px, py) && ctrl.action != InspectorControlAction::None {
+                return Some(UiControlHit::PanelControl(ctrl.action.clone()));
+            }
+        }
+        let on_audio_tool = layout
+            .timeline_tools
+            .iter()
+            .find(|(k, _)| *k == TimelineToolKind::AddAudio)
+            .is_some_and(|(_, r)| r.contains(px, py));
+        if !aa_rect.contains(px, py) && !on_audio_tool {
+            return Some(UiControlHit::DismissAddAudioPopover);
+        }
+        if aa_rect.contains(px, py) {
             return None;
         }
     }
@@ -14994,6 +15434,17 @@ pub fn resolve_editor_cursor(
             }
         }
         if ae_rect.contains(px, py) {
+            return NativeCursorKind::Arrow;
+        }
+    }
+
+    if let Some(aa_rect) = layout.add_audio_popover_panel {
+        for ctrl in &layout.add_audio_popover_controls {
+            if ctrl.rect.contains(px, py) && ctrl.action != InspectorControlAction::None {
+                return NativeCursorKind::Hand;
+            }
+        }
+        if aa_rect.contains(px, py) {
             return NativeCursorKind::Arrow;
         }
     }
@@ -15518,7 +15969,7 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
             TimelineToolKind::AddTrim => ("addTrim", "Add trim"),
             TimelineToolKind::AddAnnotation => ("addAnnotation", "Add annotation"),
             TimelineToolKind::AddSpeed => ("addSpeed", "Add speed"),
-            TimelineToolKind::AddAudio => ("addAudio", "Import music or sound effects"),
+            TimelineToolKind::AddAudio => ("addAudio", "Add audio (import file or record voiceover)"),
             TimelineToolKind::AutoFocusAll => ("autoFocusAll", "Auto-focus zooms"),
             TimelineToolKind::ChangeLayout => ("changeLayout", "Change layout here"),
             TimelineToolKind::ClearTimeline => ("clearTimeline", "Clear timeline"),
@@ -15713,11 +16164,32 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
             });
         }
         if let Some(dp) = layout.media_detail_panel {
-            let detail_children: Vec<UiAutomationNode> = layout
+            let mut detail_children: Vec<UiAutomationNode> = layout
                 .media_detail_controls
                 .iter()
                 .map(&uia_node_from_ctrl)
                 .collect();
+            if let Some(tr_rect) = layout.media_detail_transcript_rect {
+                let preview_val = state
+                    .media_selected_asset_id
+                    .as_deref()
+                    .map(|aid| state.media_detail_transcript_lines(aid, 40).join("\n"))
+                    .filter(|s| !s.is_empty());
+                detail_children.push(UiAutomationNode {
+                    automation_id: "media.detail.transcriptPreview".into(),
+                    role: UiaRole::Text,
+                    name: if state.locale.starts_with("fr") {
+                        "Aperçu de la transcription".into()
+                    } else {
+                        "Transcript preview".into()
+                    },
+                    locale: state.locale.clone(),
+                    rtl: layout.rtl,
+                    bounds: tr_rect,
+                    value: preview_val,
+                    children: Vec::new(),
+                });
+            }
             stage_children.push(UiAutomationNode {
                 automation_id: "openscreen.mediaDetail".into(),
                 role: UiaRole::Pane,
@@ -15849,6 +16321,28 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
             bounds: ae_bounds,
             value: None,
             children: ae_children,
+        });
+    }
+
+    if let Some(aa_bounds) = layout.add_audio_popover_panel {
+        let aa_children: Vec<UiAutomationNode> = layout
+            .add_audio_popover_controls
+            .iter()
+            .map(&uia_node_from_ctrl)
+            .collect();
+        root_children.push(UiAutomationNode {
+            automation_id: "openscreen.addAudioPopover".into(),
+            role: UiaRole::Pane,
+            name: if state.locale.starts_with("fr") {
+                "Ajouter de l'audio".into()
+            } else {
+                "Add audio".into()
+            },
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: aa_bounds,
+            value: None,
+            children: aa_children,
         });
     }
 
@@ -16535,9 +17029,24 @@ pub fn resolve_editor_tooltip(
                     ),
                     TimelineToolKind::AddAudio => (
                         "tl.addAudio",
-                        state
-                            .tr_bi("timeline.toolbar.importAudio", "Import music or sound effects", "Importer une musique ou un effet sonore")
-                            .to_string(),
+                        if state.voiceover_recording {
+                            if state.locale.starts_with("fr") {
+                                format!(
+                                    "Enregistrement voix off ({}) — cliquez pour arrêter",
+                                    format_timecode(state.voiceover_elapsed_sec.max(0.0))
+                                )
+                            } else {
+                                format!(
+                                    "Recording voiceover ({}) — click to stop",
+                                    format_timecode(state.voiceover_elapsed_sec.max(0.0))
+                                )
+                            }
+                        } else if state.locale.starts_with("fr") {
+                            "Ajouter de l'audio (importer un fichier ou enregistrer une voix off)"
+                                .to_string()
+                        } else {
+                            "Add audio (import file or record voiceover)".to_string()
+                        },
                         kbd(crate::shortcuts_store::ShortcutActionId::AddAudio),
                     ),
                     TimelineToolKind::AddSpeed => (

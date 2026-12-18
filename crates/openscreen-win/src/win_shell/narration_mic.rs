@@ -274,7 +274,7 @@ pub(super) fn start(ctx: &mut EditorWindowCtx, at: f64, room: f64, insert: bool)
         return;
     }
     let fr = ctx.state.locale.starts_with("fr");
-    if ctx.avatar_rec.is_some() || ctx.capture.is_some() {
+    if ctx.avatar_rec.is_some() || ctx.capture.is_some() || ctx.voiceover_rec.is_some() {
         status(
             ctx,
             if fr {

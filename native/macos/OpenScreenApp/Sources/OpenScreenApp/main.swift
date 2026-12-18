@@ -105,6 +105,8 @@ private struct LaunchArguments {
                     case "shortcuts": parsed.modalOverride = .shortcuts
                     case "recordings": parsed.modalOverride = .manageRecordings
                     case "open-project": parsed.modalOverride = .openProject
+                    case "new-project": parsed.modalOverride = .newProject
+                    case "avatar-studio": parsed.modalOverride = .avatarStudio
                     case "edit-clip": parsed.modalOverride = .editClip("clip_1", dragged: false)
                     case "edit-clip-dragged": parsed.modalOverride = .editClip("clip_1", dragged: true)
                     default: break
@@ -188,10 +190,11 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
                 MenuBarStatusController.shared.updateState(isRecording: false, sourceTitle: nil)
                 hud.hide()
                 camPreview.hide()
+                let shouldAutoZoom = services.autoZoomAfterRecording && capture.captureEditableCursor
                 if session.appendToCurrentProject {
-                    editor.controller.appendCapturedSession(session, autoZoom: services.autoZoomAfterRecording)
+                    editor.controller.appendCapturedSession(session, autoZoom: shouldAutoZoom)
                 } else {
-                    editor.controller.loadCapturedSession(session, autoZoom: services.autoZoomAfterRecording)
+                    editor.controller.loadCapturedSession(session, autoZoom: shouldAutoZoom)
                 }
                 editor.show()
             }
@@ -273,8 +276,7 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
             hud.hide()
             camPreview.hide()
             if !capture.isRecording { webcam.stopPreview() }
-            editor.controller.createProject(title: "Untitled project")
-            editor.show()
+            editor.show(initialModal: .newProject)
         }
         mainMenu.onOpenProject = {
             hud.hide()
@@ -499,6 +501,7 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        DesktopIconsOverlayController.shared.hide()
         AppServicesStore.shared.stopMcpServer()
         EditorMainWindowController.shared.controller.perfTelemetry.flush()
     }

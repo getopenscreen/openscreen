@@ -18,21 +18,33 @@ use adw::prelude::*;
 use gtk4::gdk;
 use gtk4::glib;
 use libadwaita as adw;
-use openscreen_app::settings_store::default_app_config_dir;
+use openscreen_app::recordings_store::{
+    build_diagnostics_zip_from_snapshot, DiagnosticsSnapshot,
+};
+use openscreen_app::settings_store::{
+    default_app_config_dir, load_persisted_settings, onnx_segmentation_ready,
+    resolve_ffmpeg_executable,
+};
 use openscreen_core::document::{
     create_empty_document, parse_document_file, AssetKind, AxcutAsset, AxcutClip, AxcutDocument,
     RegionOrigin,
 };
 use openscreen_core::store::{now_iso8601, ProjectStore};
 
-use openscreen_linux::capture::create_and_save_project_from_recording;
+use openscreen_linux::capture::{
+    create_and_save_project_from_recording, discover_pipewire_helper,
+    resolve_effective_recordings_dir,
+};
 use openscreen_linux::desktop::{
-    bind_global_shortcuts_portal, default_openscreen_shortcuts, start_status_notifier_item,
-    TrayAction, TrayState,
+    bind_global_shortcuts_portal, default_openscreen_shortcuts, emit_tray_layout_updated,
+    start_status_notifier_item, TrayAction, TrayState,
 };
 use openscreen_linux::i18n::LocaleCatalog;
 use openscreen_linux::theme::{apply_adwaita_theme, ThemeMode, ThemeTokensGtkExt};
 use openscreen_linux::widgets::app::OpenScreenAppWindow;
+use openscreen_linux::widgets::header_bar::{
+    present_about_dialog, present_update_check_dialog, trigger_linux_update_install,
+};
 use openscreen_linux::widgets::hud::{HudOptions, HudWindowWidget};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -247,17 +259,34 @@ fn main() -> glib::ExitCode {
         // Shared slots between HUD, Editor, Tray, and Global Shortcuts
         let editor_slot: Rc<RefCell<Option<Rc<OpenScreenAppWindow>>>> = Rc::new(RefCell::new(None));
         let hud_slot: Rc<RefCell<Option<Rc<HudWindowWidget>>>> = Rc::new(RefCell::new(None));
-        let tray_state = Arc::new(Mutex::new(TrayState::default()));
+        let install_channel = openscreen_app::updater::probe_install_channel();
+        let tray_state = Arc::new(Mutex::new(TrayState {
+            managed_channel: install_channel.platform_owns_updates(),
+            ..TrayState::default()
+        }));
 
-        // Start StatusNotifierItem D-Bus tray + GlobalShortcuts portal on background threads
+        // Start StatusNotifierItem + com.canonical.dbusmenu D-Bus tray & GlobalShortcuts portal
         let (tray_tx, tray_rx) = mpsc::channel::<TrayAction>();
         {
             let ts = Arc::clone(&tray_state);
             let tx = tray_tx.clone();
             std::thread::spawn(move || {
-                let _conn = pollster::block_on(start_status_notifier_item(ts, tx));
+                let Ok(conn) =
+                    pollster::block_on(start_status_notifier_item(Arc::clone(&ts), tx))
+                else {
+                    return;
+                };
+                let mut last_rev = ts.lock().expect("tray state").menu_revision;
                 loop {
-                    std::thread::sleep(Duration::from_secs(60));
+                    std::thread::sleep(Duration::from_millis(250));
+                    let (rev, recording) = {
+                        let guard = ts.lock().expect("tray state");
+                        (guard.menu_revision, guard.recording)
+                    };
+                    if rev != last_rev {
+                        last_rev = rev;
+                        let _ = pollster::block_on(emit_tray_layout_updated(&conn, rev, recording));
+                    }
                 }
             });
         }
@@ -306,11 +335,12 @@ fn main() -> glib::ExitCode {
         };
 
         // Construct floating HUD widget (always available for Record mode & default startup)
+        let hud_config_dir = config_dir.clone();
         let hud = Rc::new(HudWindowWidget::build(
             app,
             &LocaleCatalog::from_system_language(),
             HudOptions {
-                config_dir,
+                config_dir: hud_config_dir,
                 add_to_current_project: false,
                 on_open_studio: {
                     let open_fn = Rc::clone(&open_studio);
@@ -328,13 +358,7 @@ fn main() -> glib::ExitCode {
                 on_toggle_record: {
                     let ts = Arc::clone(&tray_state);
                     Rc::new(move |recording| {
-                        let mut guard = ts.lock().expect("tray state");
-                        guard.recording = recording;
-                        guard.title = if recording {
-                            "Recording: Screen".to_string()
-                        } else {
-                            "OpenScreen".to_string()
-                        };
+                        ts.lock().expect("tray state").set_recording(recording);
                     })
                 },
                 on_recording_finished: {
@@ -357,6 +381,14 @@ fn main() -> glib::ExitCode {
                     })
                 },
                 on_locale_changed: Rc::new(|_| {}),
+                on_update_ready: {
+                    let ts = Arc::clone(&tray_state);
+                    Rc::new(move |prepared| {
+                        ts.lock()
+                            .expect("tray state")
+                            .set_update_version(Some(prepared.version));
+                    })
+                },
                 on_quit: {
                     let app_ref = app.clone();
                     Rc::new(move || app_ref.quit())
@@ -369,23 +401,160 @@ fn main() -> glib::ExitCode {
         {
             let ed_slot = Rc::clone(&editor_slot);
             let h_slot = Rc::clone(&hud_slot);
+            let app_ref = app.clone();
+            let cfg_dir = config_dir;
+            let ts_poll = Arc::clone(&tray_state);
             glib::timeout_add_local(Duration::from_millis(100), move || {
+                // Keep tray update state synced if editor header bar discovered an update first.
+                if let Some(ed) = ed_slot.borrow().as_ref() {
+                    if let Some(prep) = ed.header.prepared_update.borrow().as_ref() {
+                        ts_poll
+                            .lock()
+                            .expect("tray state")
+                            .set_update_version(Some(prep.version.clone()));
+                    }
+                }
                 while let Ok(act) = tray_rx.try_recv() {
+                    let ed_opt = ed_slot.borrow().clone();
+                    let hud_opt = h_slot.borrow().clone();
                     match act {
-                        TrayAction::Activate | TrayAction::ContextMenu(_, _) => {
-                            if let Some(ed) = ed_slot.borrow().as_ref() {
-                                if ed.window.is_visible() {
-                                    ed.window.present();
-                                    continue;
-                                }
-                            }
-                            if let Some(h) = h_slot.borrow().as_ref() {
+                        TrayAction::Activate | TrayAction::Open | TrayAction::ContextMenu(_, _) => {
+                            if let Some(ed) = ed_opt {
+                                ed.window.present();
+                            } else if let Some(h) = hud_opt {
                                 h.restore_wayland_safe();
                             }
                         }
                         TrayAction::StopRecording => {
-                            if let Some(h) = h_slot.borrow().as_ref() {
-                                h.record_btn.emit_clicked();
+                            if let Some(h) = hud_opt {
+                                let is_recording = h.policy.borrow().recording;
+                                if is_recording {
+                                    h.record_btn.emit_clicked();
+                                }
+                            }
+                        }
+                        TrayAction::UpdateNow => {
+                            let prepared = hud_opt
+                                .as_ref()
+                                .and_then(|h| h.prepared_update.borrow().clone())
+                                .or_else(|| {
+                                    ed_opt
+                                        .as_ref()
+                                        .and_then(|ed| ed.header.prepared_update.borrow().clone())
+                                });
+                            if let Some(ed) = ed_opt {
+                                ed.window.present();
+                                let cat = ed.catalog.borrow().clone();
+                                if let Some(prep) = prepared {
+                                    trigger_linux_update_install(
+                                        &ed.window,
+                                        &cat,
+                                        install_channel,
+                                        &prep,
+                                    );
+                                } else if !install_channel.platform_owns_updates() {
+                                    present_update_check_dialog(&ed.window, &cat, install_channel);
+                                }
+                            } else if let Some(h) = hud_opt {
+                                h.restore_wayland_safe();
+                                let cat = LocaleCatalog::load_default(&h.current_locale());
+                                if let Some(prep) = prepared {
+                                    trigger_linux_update_install(
+                                        &h.window,
+                                        &cat,
+                                        install_channel,
+                                        &prep,
+                                    );
+                                } else if !install_channel.platform_owns_updates() {
+                                    present_update_check_dialog(&h.window, &cat, install_channel);
+                                }
+                            }
+                        }
+                        TrayAction::CheckUpdates => {
+                            if install_channel.platform_owns_updates() {
+                                continue;
+                            }
+                            if let Some(ed) = ed_opt {
+                                ed.window.present();
+                                let cat = ed.catalog.borrow().clone();
+                                present_update_check_dialog(&ed.window, &cat, install_channel);
+                            } else if let Some(h) = hud_opt {
+                                h.restore_wayland_safe();
+                                let cat = LocaleCatalog::load_default(&h.current_locale());
+                                present_update_check_dialog(&h.window, &cat, install_channel);
+                            }
+                        }
+                        TrayAction::About => {
+                            if let Some(ed) = ed_opt {
+                                ed.window.present();
+                                let cat = ed.catalog.borrow().clone();
+                                present_about_dialog(&ed.window, &cat);
+                            } else if let Some(h) = hud_opt {
+                                h.restore_wayland_safe();
+                                let cat = LocaleCatalog::load_default(&h.current_locale());
+                                present_about_dialog(&h.window, &cat);
+                            }
+                        }
+                        TrayAction::SaveDiagnostics => {
+                            if let Some(ed) = ed_opt {
+                                ed.save_diagnostics();
+                            } else {
+                                let s = load_persisted_settings(&cfg_dir);
+                                let snap = DiagnosticsSnapshot {
+                                    app_version: env!("CARGO_PKG_VERSION").to_string(),
+                                    onnx_ready: onnx_segmentation_ready(),
+                                    capture_helper_found: discover_pipewire_helper()
+                                        .map(|p| p.display().to_string()),
+                                    ffmpeg_found: resolve_ffmpeg_executable()
+                                        .map(|p| p.display().to_string()),
+                                    mcp_running: false,
+                                    mcp_port: s.mcp_settings.port,
+                                    mcp_token_present: false,
+                                    recordings_dir: resolve_effective_recordings_dir(
+                                        &cfg_dir,
+                                        s.recordings_dir
+                                            .as_deref()
+                                            .or(s.recording_prefs.recordings_dir.as_deref()),
+                                    )
+                                    .display()
+                                    .to_string(),
+                                    settings_dir: cfg_dir.display().to_string(),
+                                    llm_provider: s.llm_config.provider.clone(),
+                                    model_id: s.llm_config.model.clone(),
+                                    allow_agent_edits: s.llm_config.allow_agent_edits.unwrap_or(true),
+                                    tts_provider_idx: 5,
+                                    tts_voice: s.tts_audio_config.tts_voice.clone(),
+                                    stt_language: s.tts_audio_config.stt_language.clone(),
+                                    rec_countdown_sec: s.rec_countdown_sec,
+                                    project_title: "HUD".to_string(),
+                                    project_path: None,
+                                    clips: 0,
+                                    assets: 0,
+                                    zoom_ranges: 0,
+                                    annotations: 0,
+                                    audio_tracks: 0,
+                                    wallpaper: String::new(),
+                                    captions_enabled: false,
+                                };
+                                let bytes = build_diagnostics_zip_from_snapshot(&snap);
+                                let _ = std::fs::create_dir_all(&cfg_dir);
+                                let out_zip = cfg_dir.join("openscreen-linux-diagnostics.zip");
+                                let _ = std::fs::write(&out_zip, bytes);
+                                if let Some(h) = hud_opt {
+                                    h.status_notice.set_text(&format!(
+                                        "Diagnostics saved: {}",
+                                        out_zip.display()
+                                    ));
+                                    h.status_notice.set_visible(true);
+                                    h.restore_wayland_safe();
+                                }
+                            }
+                        }
+                        TrayAction::Quit => {
+                            if let Some(h) = hud_opt {
+                                h.quit_btn.emit_clicked();
+                            } else {
+                                app_ref.quit();
                             }
                         }
                     }
@@ -508,7 +677,9 @@ fn main() -> glib::ExitCode {
                             }
                             14 => {
                                 let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("15_inspector_transcript.png"));
-                                ed.inspector.facet_buttons[5].1.set_active(true);
+                                if let Some((_, btn)) = ed.inspector.facet_buttons.get(5) {
+                                    btn.set_active(true);
+                                }
                             }
                             15 => {
                                 let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("16_inspector_captions.png"));

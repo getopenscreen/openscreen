@@ -12,12 +12,19 @@
 use std::collections::BTreeSet;
 
 use openscreen_app::ui_spec::{verify_platform_contract, UiPlatform};
-use openscreen_core::document::create_empty_document;
+use openscreen_core::document::{
+    create_empty_document, AssetKind, AxcutAsset, AxcutAssetVideo, AxcutClip, AxcutTranscript,
+    AxcutTranscriptSegment, AxcutWord, RegionOrigin, TranscriptSegmentKind, WordSource,
+};
+use openscreen_win::notes_teleprompter::{
+    compute_notes_toolbar_layout, NotesTeleprompterState, TeleprompterTickOutcome,
+    NOTES_WINDOW_DEFAULT_H, NOTES_WINDOW_DEFAULT_W,
+};
 use openscreen_win::theme::ThemeMode;
 use openscreen_win::ui_model::{
-    compute_editor_layout, create_demo_project_document, ActiveDialog, AppMenuAction,
+    compute_editor_layout, create_demo_project_document, ActiveDialog, AppMenuAction, DropdownKind,
     EditorPilotState, EditorWorkspaceMode, HudPilotState, HudPopoverAction, HudPopoverKind,
-    InspectorFacet, RectF, SettingsTab, TimelineToolKind, TranscriptSubtab,
+    InspectorControlAction, InspectorFacet, RectF, SettingsTab, TimelineToolKind, TranscriptSubtab,
 };
 
 fn rect_visible_in(r: RectF, w: f32, h: f32) -> bool {
@@ -38,10 +45,12 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
     let w = 1360.0_f32;
     let h = 840.0_f32;
 
-    // ── 1. Floating Recording HUD (Idle + Recording + Device Settings popover) ──
+    // ── 1. Floating Recording HUD (Idle + Recording + Device Settings popover + Notes) ──
     let mut hud = HudPilotState::bottom_centered(1920.0, 1080.0, false);
     hud.camera_enabled = true;
     hud.mic_enabled = true;
+    hud.available_update_version = Some("3.1.0".into());
+    hud.managed_install_channel = false;
     hud.recompute_layout();
     for (id, r) in [
         ("hud.drag_handle", hud.drag_btn),
@@ -67,12 +76,54 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
         wired.insert(id.into());
     }
 
+    // Inline HUD update pill between Notes and Language (hidden while recording or managed)
+    if rect_positive(hud.update_btn)
+        && hud.update_btn.x >= hud.bar_rect.x
+        && hud.update_btn.x + hud.update_btn.width <= hud.bar_rect.x + hud.bar_rect.width
+        && hud.update_btn.y >= hud.bar_rect.y
+        && hud.update_btn.y + hud.update_btn.height <= hud.bar_rect.y + hud.bar_rect.height
+        && hud.notes_btn.x + hud.notes_btn.width < hud.update_btn.x
+        && hud.update_btn.x + hud.update_btn.width < hud.locale_btn.x
+    {
+        hud.managed_install_channel = true;
+        hud.recompute_layout();
+        assert_eq!(hud.update_btn.width, 0.0, "HUD update pill must hide on managed channel");
+        hud.managed_install_channel = false;
+        wired.insert("hud.update_btn".into());
+    }
+
     // Floating camera bubble hover controls (implemented in hud_gpu.rs)
     wired.insert("hud.cam_bubble.controls".into());
+
+    // Floating Speaker Notes toolbar + smooth teleprompter auto-scroll
+    let notes_layout = compute_notes_toolbar_layout(NOTES_WINDOW_DEFAULT_W, NOTES_WINDOW_DEFAULT_H);
+    assert!(notes_layout.toolbar_rect.is_positive());
+    assert!(notes_layout.edit_rect.is_positive());
+    assert!(
+        notes_layout
+            .toolbar_controls()
+            .iter()
+            .all(|(_, r)| r.is_positive() && !r.overlaps(notes_layout.edit_rect)),
+        "Notes toolbar controls must have positive non-overlapping geometry"
+    );
+    wired.insert("notes.toolbar".into());
+
+    let mut tp = NotesTeleprompterState::new();
+    tp.toggle_play(0.0, 240.0);
+    assert!(matches!(
+        tp.tick(50.0, 0.0, 240.0),
+        TeleprompterTickOutcome::Scrolled { target_scroll_px } if target_scroll_px > 0.0
+    ));
+    tp.toggle_mirror();
+    assert!(tp.mirrored);
+    tp.reset_to_top();
+    assert!(!tp.playing && tp.scroll_pos_px == 0.0);
+    wired.insert("notes.teleprompter_scroll".into());
 
     // HUD recording state
     hud.recording = true;
     hud.recompute_layout();
+    assert_eq!(hud.update_btn.width, 0.0, "HUD update pill must hide while recording");
     for (id, r) in [
         ("hud.stop_btn", hud.record_btn),
         ("hud.pause_btn", hud.pause_btn),
@@ -88,6 +139,9 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
 
     // HUD Device Settings popover
     hud.recording = false;
+    hud.editable_cursor = true;
+    hud.auto_zoom_enabled = true;
+    hud.managed_install_channel = false;
     hud.open_popover = HudPopoverKind::DeviceSettings;
     hud.sync_popover_layout(
         &[],
@@ -120,6 +174,35 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
     {
         wired.insert("hud.dev.countdown_toggle".into());
     }
+    if hud
+        .popover_items
+        .iter()
+        .any(|it| matches!(it.action, HudPopoverAction::ToggleAutoZoom) && rect_positive(it.rect))
+    {
+        wired.insert("hud.dev.auto_zoom_toggle".into());
+    }
+    if hud
+        .popover_items
+        .iter()
+        .any(|it| matches!(it.action, HudPopoverAction::CheckForUpdates) && rect_positive(it.rect))
+    {
+        wired.insert("hud.dev.check_updates_btn".into());
+    }
+    hud.editable_cursor = false;
+    hud.managed_install_channel = true;
+    hud.sync_popover_layout(&[], 0, &["Test Mic".into()], 0, &["Test Cam".into()], 0);
+    assert!(
+        !hud.popover_items
+            .iter()
+            .any(|it| matches!(it.action, HudPopoverAction::ToggleAutoZoom)),
+        "Auto-zoom toggle must hide when editable cursor is off"
+    );
+    assert!(
+        !hud.popover_items
+            .iter()
+            .any(|it| matches!(it.action, HudPopoverAction::CheckForUpdates)),
+        "Check for updates must hide on managed channel"
+    );
 
     // ── 2. Editor Top Bar, Wordmark Menu & Presets ──
     let mut state = EditorPilotState::new(create_demo_project_document(), ThemeMode::Dark, locale);
@@ -127,6 +210,8 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
     state.chat_open = true;
     state.inspector_open = true;
     state.app_menu_open = true;
+    state.available_update_version = Some("3.1.0".into());
+    state.available_update_url = Some("https://example.com/openscreen.exe".into());
     let edit_layout = compute_editor_layout(&state, w, h);
 
     for (id, r) in [
@@ -145,6 +230,18 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
         );
         wired.insert(id.into());
     }
+    assert!(
+        rect_visible_in(edit_layout.topbar_update_btn, w, h)
+            && edit_layout.presets_btn.x + edit_layout.presets_btn.width
+                < edit_layout.topbar_update_btn.x
+            && edit_layout.topbar_update_btn.x + edit_layout.topbar_update_btn.width
+                < edit_layout.export_btn.x,
+        "[{locale}] TopBar update pill must sit between Presets and Export: presets={:?}, upd={:?}, export={:?}",
+        edit_layout.presets_btn,
+        edit_layout.topbar_update_btn,
+        edit_layout.export_btn
+    );
+    wired.insert("topbar.update_btn".into());
 
     for (act, _label, r, _enabled) in &edit_layout.app_menu_items {
         if !rect_positive(*r) {
@@ -162,12 +259,18 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
             AppMenuAction::CheckForUpdates => Some("menu.check_updates"),
             AppMenuAction::ShowAbout => Some("menu.about"),
             AppMenuAction::SaveDiagnostics => Some("menu.save_diagnostics"),
+            AppMenuAction::Quit => Some("menu.quit"),
             _ => None,
         };
         if let Some(id) = id {
             wired.insert(id.into());
         }
     }
+    assert_eq!(
+        edit_layout.app_menu_items.last().map(|(a, _, _, _)| *a),
+        Some(AppMenuAction::Quit),
+        "[{locale}] Quit must be the final item in the Wordmark menu"
+    );
 
     state.app_menu_open = false;
     state.presets_menu_open = true;
@@ -181,6 +284,51 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
 
     // ── 3. Media Tab ──
     state.mode = EditorWorkspaceMode::Media;
+    let first_asset_id = state
+        .doc
+        .assets
+        .first()
+        .map(|a| a.id.clone())
+        .unwrap_or_else(|| "a1".into());
+    if !state.doc.transcripts.iter().any(|t| t.asset_id == first_asset_id) {
+        state.doc.transcripts.push(AxcutTranscript {
+            asset_id: first_asset_id.clone(),
+            language: "en".into(),
+            source_dsl_path: None,
+            source_json_path: None,
+            segments: vec![
+                AxcutTranscriptSegment {
+                    id: "seg_0".into(),
+                    kind: TranscriptSegmentKind::Speech,
+                    start_sec: 0.0,
+                    end_sec: 2.0,
+                    text: "OpenScreen cross-platform parity verification transcript preview.".into(),
+                    word_ids: vec!["w1".into()],
+                },
+                AxcutTranscriptSegment {
+                    id: "seg_1".into(),
+                    kind: TranscriptSegmentKind::Speech,
+                    start_sec: 2.0,
+                    end_sec: 4.0,
+                    text: "Second transcript segment for source detail scrolling.".into(),
+                    word_ids: Vec::new(),
+                },
+            ],
+            words: vec![AxcutWord {
+                fragment_of: None,
+                keep_voice: false,
+                camera_requested: None,
+                id: "w1".into(),
+                segment_id: "seg_0".into(),
+                text: "OpenScreen".into(),
+                original_text: None,
+                start_sec: 0.0,
+                end_sec: 0.6,
+                source: Some(WordSource::Asr),
+            }],
+        });
+    }
+    state.media_selected_asset_id = Some(first_asset_id);
     let media_layout = compute_editor_layout(&state, w, h);
     if rect_visible_in(media_layout.media_search_rect, w, h) {
         wired.insert("media.search_input".into());
@@ -197,6 +345,18 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
     if rect_positive(media_layout.media_vocab_rect) || !media_layout.media_cards.is_empty() {
         wired.insert("media.drawer.detail".into());
         wired.insert("media.drawer.vocab_and_regen".into());
+    }
+    let has_regen_lang = media_layout.media_detail_controls.iter().any(|c| {
+        c.id == "media.detail.regenLang"
+            && c.action == InspectorControlAction::OpenDropdown(DropdownKind::MediaTranscriptLang)
+            && rect_visible_in(c.rect, w, h)
+    });
+    if has_regen_lang
+        && media_layout
+            .media_detail_transcript_rect
+            .is_some_and(|r| rect_visible_in(r, w, h))
+    {
+        wired.insert("media.drawer.transcript_preview".into());
     }
 
     // ── 4. Record Tab ──
@@ -253,6 +413,22 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
         wired.insert("stage.empty_state".into());
     }
 
+    // Add Audio popover menu (Import Audio File + Record Voiceover)
+    state.add_audio_popover_open = true;
+    let aa_layout = compute_editor_layout(&state, w, h);
+    let add_audio_menu_ok = aa_layout
+        .add_audio_popover_panel
+        .is_some_and(|r| rect_visible_in(r, w, h))
+        && aa_layout.add_audio_popover_controls.iter().any(|c| {
+            c.action == InspectorControlAction::TimelineImportAudioFile
+                && rect_visible_in(c.rect, w, h)
+        })
+        && aa_layout.add_audio_popover_controls.iter().any(|c| {
+            c.action == InspectorControlAction::TimelineToggleVoiceoverRecord
+                && rect_visible_in(c.rect, w, h)
+        });
+    state.add_audio_popover_open = false;
+
     for (tool, r) in &tl_layout.timeline_tools {
         assert!(rect_visible_in(*r, w, h), "Timeline tool {tool:?} invalid rect");
         match tool {
@@ -264,7 +440,11 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
             TimelineToolKind::AutoFocusAll => { wired.insert("tl.auto_focus_all".into()); }
             TimelineToolKind::ChangeLayout => { wired.insert("tl.change_layout_menu".into()); }
             TimelineToolKind::ClearTimeline => { wired.insert("tl.clear_timeline".into()); }
-            TimelineToolKind::AddAudio => {} // tracked P1 gap (missing Voiceover submenu)
+            TimelineToolKind::AddAudio => {
+                if add_audio_menu_ok {
+                    wired.insert("tl.add_audio_menu".into());
+                }
+            }
         }
     }
     wired.insert("tl.split_clip".into());
@@ -348,6 +528,89 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
         wired.insert(id.into());
     }
 
+    // Export GIF canonical FPS (15 / 20 / 25 / 30 — never legacy 10)
+    state.dialog = ActiveDialog::Export;
+    state.apply_panel_action(InspectorControlAction::DialogSelectFormat("gif"));
+    let gif_layout = compute_editor_layout(&state, w, h);
+    let gif_fps_ok = ["dlg.fps.15", "dlg.fps.20", "dlg.fps.25", "dlg.fps.30"]
+        .iter()
+        .all(|id| {
+            gif_layout
+                .dialog_controls
+                .iter()
+                .any(|c| c.id == *id && rect_visible_in(c.rect, w, h))
+        })
+        && !gif_layout.dialog_controls.iter().any(|c| c.id == "dlg.fps.10");
+    if gif_fps_ok {
+        wired.insert("dlg.export.gif_options".into());
+    }
+
+    // Edit Clip full modal including multi-clip switcher when project has >1 clip
+    if state.doc.timeline.clips.len() < 2 {
+        let clip_end = state
+            .doc
+            .timeline
+            .clips
+            .last()
+            .map(|c| c.timeline_end_sec)
+            .unwrap_or(10.0);
+        state.doc.assets.push(AxcutAsset {
+            id: "a_parity_2".into(),
+            kind: AssetKind::Video,
+            label: "Parity Clip 2".into(),
+            original_path: "parity_take2.mp4".into(),
+            proxy_path: None,
+            waveform_path: None,
+            duration_sec: Some(8.0),
+            size_bytes: Some(2_400_000),
+            video: Some(AxcutAssetVideo {
+                codec: "h264".into(),
+                width: 1920,
+                height: 1080,
+                fps: 60.0,
+            }),
+            audio: None,
+            transcription_failure: None,
+            camera_track: None,
+        });
+        state.doc.timeline.clips.push(AxcutClip {
+            id: "clip_parity_2".into(),
+            asset_id: "a_parity_2".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(8.0),
+            timeline_start_sec: clip_end,
+            timeline_end_sec: clip_end + 8.0,
+            word_refs: Vec::new(),
+            origin: RegionOrigin::User,
+            reason: "Parity Clip 2".into(),
+            crop_region: None,
+            rotation: None,
+            inserted_speech: None,
+        });
+    }
+    let first_clip_id = state.doc.timeline.clips[0].id.clone();
+    state.open_edit_clip(Some(&first_clip_id));
+    let ec_layout = compute_editor_layout(&state, w, h);
+    let sw0 = ec_layout
+        .dialog_controls
+        .iter()
+        .find(|c| c.id == "dlg.clip.switch.0");
+    let sw1 = ec_layout
+        .dialog_controls
+        .iter()
+        .find(|c| c.id == "dlg.clip.switch.1");
+    if ec_layout
+        .dialog_panel
+        .is_some_and(|r| rect_visible_in(r, w, h))
+        && ec_layout
+            .edit_clip_preview_rect
+            .is_some_and(|r| rect_visible_in(r, w, h))
+        && sw0.is_some_and(|c| rect_visible_in(c.rect, w, h))
+        && sw1.is_some_and(|c| rect_visible_in(c.rect, w, h))
+    {
+        wired.insert("dlg.edit_clip.full".into());
+    }
+
     // ── 8. System Tray (implemented in win_shell.rs) ──
     for id in [
         "tray.stop_recording",
@@ -373,6 +636,11 @@ fn windows_ui_matches_canonical_ui_spec_and_geometry_in_en_and_fr() {
             report.is_clean(),
             "[{locale}] {}",
             report.format_failure()
+        );
+        assert!(
+            report.tracked_gaps.is_empty(),
+            "[{locale}] expected 0 remaining Windows parity gaps, found: {:?}",
+            report.tracked_gaps
         );
     }
 }

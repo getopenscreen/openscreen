@@ -9,14 +9,14 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::c_void;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use anyhow::Result;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, BOOL, COLORREF, ERROR_ALREADY_EXISTS, HANDLE, HINSTANCE, HWND,
+    CloseHandle, GetLastError, BOOL, ERROR_ALREADY_EXISTS, HANDLE, HINSTANCE, HWND,
     LPARAM, LRESULT, POINT, RECT, WAIT_OBJECT_0, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{
@@ -24,16 +24,15 @@ use windows::Win32::Graphics::Dwm::{
     DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
 };
 use windows::Win32::Graphics::Gdi::{
-    ClientToScreen, CreateBitmap, CreateDIBSection, CreateFontW, CreateSolidBrush, DeleteObject,
-    GetMonitorInfoW, MonitorFromWindow, ScreenToClient, SetBkColor, SetTextColor, BITMAPINFO,
-    BITMAPV5HEADER, BI_BITFIELDS, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
-    DEFAULT_PITCH, DIB_RGB_COLORS, FF_DONTCARE, FW_NORMAL, HBRUSH, HDC, MONITORINFO,
-    MONITOR_DEFAULTTONEAREST, OUT_DEFAULT_PRECIS,
+    ClientToScreen, CreateBitmap, CreateDIBSection, DeleteObject,
+    GetMonitorInfoW, MonitorFromWindow, ScreenToClient, BITMAPINFO,
+    BITMAPV5HEADER, BI_BITFIELDS, DIB_RGB_COLORS, HDC, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
-use windows::Win32::UI::Controls::{SetWindowTheme, MARGINS, WM_MOUSELEAVE};
+use windows::Win32::UI::Controls::{MARGINS, WM_MOUSELEAVE};
 use windows::Win32::UI::HiDpi::{
     GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
@@ -57,10 +56,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DestroyMenu, DestroyWindow, DispatchMessageW, FindWindowExW, GetClientRect, GetCursorPos,
     GetSystemMetrics, GetWindowLongPtrW, GetWindowLongW, GetWindowPlacement, GetWindowRect,
     GetWindowTextLengthW, GetWindowTextW, IsIconic, IsWindowVisible, IsZoomed, LoadCursorW,
-    LoadIconW, LoadImageW, MoveWindow, MsgWaitForMultipleObjectsEx, PeekMessageW, PostMessageW,
+    LoadIconW, LoadImageW, MsgWaitForMultipleObjectsEx, PeekMessageW, PostMessageW,
     PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SendMessageW, SetCursor,
     SetForegroundWindow, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowLongW, SetWindowPos,
-    SetWindowTextW, ShowWindow,
+    ShowWindow,
     SystemParametersInfoW, TrackPopupMenu, TranslateMessage, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW,
     GWLP_USERDATA, GWL_EXSTYLE, HICON, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT,
     HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HTTRANSPARENT, ICONINFO, ICON_BIG, ICON_SMALL,
@@ -71,16 +70,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SM_CYSMICON, SPI_GETWORKAREA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED,
     SW_SHOWNORMAL, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
-    WINDOWPLACEMENT, WINDOW_STYLE, WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE,
-    WM_CONTEXTMENU, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_DROPFILES,
+    WINDOWPLACEMENT, WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE,
+    WM_CONTEXTMENU, WM_DESTROY, WM_DPICHANGED, WM_DROPFILES,
     WM_EXITSIZEMOVE, WM_GETOBJECT, WM_HOTKEY, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
     WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOVE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE,
     WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NULL, WM_PAINT, WM_QUIT, WM_RBUTTONUP, WM_SETCURSOR,
-    WM_SETFONT, WM_SETICON, WM_SIZE, WM_VSCROLL, WNDCLASSEXW,
-    WS_CAPTION, WS_CHILD,
+    WM_SETICON, WM_SIZE, WM_VSCROLL, WNDCLASSEXW,
     WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
+    WS_EX_TRANSPARENT, WS_OVERLAPPEDWINDOW, WS_POPUP,
 };
 
 use openscreen_core::ai::{get_provider_definition, run_agent_loop, AgentLoopConfig};
@@ -779,11 +777,27 @@ mod avatar_video;
 mod narration_mic;
 mod narration_generate;
 mod narration_input;
+mod notes_window;
+
+struct VoiceoverTake {
+    project_id: String,
+    start_sec: f64,
+    recorder: Option<crate::audio_wasapi::wasapi::MicrophoneRecorder>,
+}
+
+impl Drop for VoiceoverTake {
+    fn drop(&mut self) {
+        if let Some(rec) = self.recorder.take() {
+            rec.cancel();
+        }
+    }
+}
 
 struct EditorWindowCtx {
     narration_mic: Option<narration_mic::Mic>,
     narration_generation: Option<narration_generate::Generation>,
     narration_input: narration_input::Input,
+    voiceover_rec: Option<VoiceoverTake>,
     editor_hwnd: HWND,
     state: EditorPilotState,
     hud: HudPilotState,
@@ -1884,6 +1898,8 @@ impl Win32PilotSession {
         hud.mic_enabled = state.rec_mic;
         hud.camera_enabled = state.rec_camera;
         hud.editable_cursor = state.rec_editable_cursor;
+        hud.auto_zoom_enabled = state.rec_auto_zoom;
+        hud.managed_install_channel = state.install_channel.platform_owns_updates();
         hud.countdown_sec = state.rec_countdown_sec;
         hud.camera_quality = state.rec_camera_quality.clone();
         sync_audio_settings_to_mixer(&state, &audio);
@@ -2047,6 +2063,7 @@ impl Win32PilotSession {
             narration_mic: None,
             narration_generation: None,
             narration_input: Default::default(),
+            voiceover_rec: None,
             editor_hwnd,
             state,
             hud,
@@ -2245,6 +2262,7 @@ impl Win32PilotSession {
         }
 
         narration_input::tick(&mut self.ctx);
+        tick_timeline_voiceover(&mut self.ctx);
         // Real click-through & live OS hover polling on the transparent `906×694` HUD window:
         // empty reserve pixels stay `WS_EX_LAYERED | WS_EX_TRANSPARENT` so desktop clicks pass
         // right through; hovering the painted bar or open popover lifts click-through immediately!
@@ -3141,6 +3159,7 @@ impl Win32PilotSession {
 
         // Persistent event-driven WASAPI VU meter bound to the exact SELECTED microphone device
         let want_mic_meter = self.ctx.capture.is_none()
+            && self.ctx.voiceover_rec.is_none()
             && !self.ctx.hud.saving
             && ((editor_vis
                 && self.ctx.state.mode == EditorWorkspaceMode::Rec
@@ -3171,6 +3190,7 @@ impl Win32PilotSession {
         } else {
             self.ctx.mic_ctrl.set_desired(None);
             if !self.ctx.state.narration.recording
+                && !self.ctx.state.voiceover_recording
                 && self.ctx.state.rec_mic_level > 0.0 {
                 self.ctx.state.rec_mic_level = 0.0;
                 self.ctx.hud.mic_level = 0.0;
@@ -4171,6 +4191,7 @@ unsafe extern "system" fn editor_wnd_proc(
             }
             WM_CLOSE => {
                 narration_mic::cancel(ctx);
+                cancel_timeline_voiceover(ctx);
                 // CHK-1: Never silently drop unsaved changes or an active export on window close!
                 guard_or_run_destructive_action(hwnd, ctx, PendingUnsavedAction::Close);
                 return LRESULT(0);
@@ -6052,6 +6073,20 @@ unsafe extern "system" fn editor_wnd_proc(
                         ctx.needs_render = true;
                         return LRESULT(0);
                     }
+                    if ctx.voiceover_rec.is_some() {
+                        cancel_timeline_voiceover(ctx);
+                        ctx.state.status_banner = Some(if ctx.state.locale.starts_with("fr") {
+                            "Enregistrement voix off annulé".into()
+                        } else {
+                            "Voiceover recording cancelled".into()
+                        });
+                        return LRESULT(0);
+                    }
+                    if ctx.state.add_audio_popover_open {
+                        ctx.state.add_audio_popover_open = false;
+                        ctx.needs_render = true;
+                        return LRESULT(0);
+                    }
                     if ctx.state.layout_change_popover_open {
                         ctx.state.layout_change_popover_open = false;
                         ctx.needs_render = true;
@@ -6749,6 +6784,23 @@ unsafe extern "system" fn editor_wnd_proc(
                 } else if ctx.state.mode == EditorWorkspaceMode::Media
                     && ctx.state.dialog == ActiveDialog::None
                     && !ctx.state.has_blocking_tooltip_overlay()
+                    && layout
+                        .media_detail_transcript_rect
+                        .is_some_and(|r| r.contains(x, y))
+                {
+                    if let Some(tr_r) = layout.media_detail_transcript_rect {
+                        let max_scroll =
+                            (layout.media_detail_transcript_content_h - tr_r.height).max(0.0);
+                        let next = (ctx.state.media_detail_transcript_scroll_y - delta_lines * 32.0)
+                            .clamp(0.0, max_scroll);
+                        if (next - ctx.state.media_detail_transcript_scroll_y).abs() > 0.01 {
+                            ctx.state.media_detail_transcript_scroll_y = next;
+                            mutated = true;
+                        }
+                    }
+                } else if ctx.state.mode == EditorWorkspaceMode::Media
+                    && ctx.state.dialog == ActiveDialog::None
+                    && !ctx.state.has_blocking_tooltip_overlay()
                     && layout.media_grid.viewport.contains(x, y)
                 {
                     let next = layout.media_grid.wheel(delta_lines);
@@ -6967,6 +7019,7 @@ unsafe extern "system" fn editor_wnd_proc(
                     && !ctx.state.app_menu_open
                     && !ctx.state.presets_menu_open
                     && !ctx.state.auto_enhance_popover_open
+                    && !ctx.state.add_audio_popover_open
                     && !ctx.state.layout_change_popover_open
                     && !ctx.state.clip_picker_open
                 {
@@ -7128,6 +7181,7 @@ unsafe extern "system" fn editor_wnd_proc(
             }
             WM_DESTROY => {
                 narration_mic::cancel(ctx);
+                cancel_timeline_voiceover(ctx);
                 narration_generate::cancel(ctx);
                 // F3-1: Gracefully stop/cancel any live WGC recording + cursor sampler so wgc-capture never orphans.
                 if let Some(cap) = ctx.capture.take() {
@@ -7400,6 +7454,7 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
     let no_overlay_popover = !ctx.state.app_menu_open
         && !ctx.state.presets_menu_open
         && !ctx.state.auto_enhance_popover_open
+        && !ctx.state.add_audio_popover_open
         && !ctx.state.layout_change_popover_open
         && !ctx.state.clip_picker_open
         && ctx.state.open_dropdown.is_none();
@@ -7726,6 +7781,9 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
                 started_direct_drag = true;
                 ctx.uia_deferred = true;
             } else if let Some(asset_id) = layout.media_card_at(x, y) {
+                if ctx.state.media_selected_asset_id.as_deref() != Some(asset_id) {
+                    ctx.state.media_detail_transcript_scroll_y = 0.0;
+                }
                 ctx.state.media_selected_asset_id = Some(asset_id.to_owned());
                 ctx.state.active_drag = Some(ActiveDrag::MediaCardDrag {
                     asset_id: asset_id.to_owned(),
@@ -8129,6 +8187,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         ThemeMode::Light => ThemeMode::Dark,
                     };
                     apply_dwm_theme(hwnd, ctx.state.theme);
+                    notes_window::sync_notes_window_theme(ctx);
                 }
                 AppMenuAction::ToggleLanguageSubmenu => {
                     ctx.state.app_menu_lang_open = !ctx.state.app_menu_lang_open;
@@ -8163,6 +8222,9 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     if !ctx.state.doc.timeline.clips.is_empty() {
                         ctx.state.dialog = ActiveDialog::Export;
                     }
+                }
+                AppMenuAction::Quit => {
+                    guard_or_run_destructive_action(hwnd, ctx, PendingUnsavedAction::Close);
                 }
                 AppMenuAction::CloseMenu => {}
             }
@@ -8278,6 +8340,11 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
         }
         UiControlHit::DismissAutoEnhancePopover => {
             ctx.state.auto_enhance_popover_open = false;
+            ctx.layout_dirty = true;
+            ctx.uia_deferred = true;
+        }
+        UiControlHit::DismissAddAudioPopover => {
+            ctx.state.add_audio_popover_open = false;
             ctx.layout_dirty = true;
             ctx.uia_deferred = true;
         }
@@ -9418,6 +9485,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         return;
                     }
                     let target_asset = if ctx.state.mode == EditorWorkspaceMode::Media {
+                        ctx.state.stt_language = ctx.state.media_transcript_lang.clone();
                         ctx.state.media_selected_asset_id.clone()
                     } else {
                         None
@@ -9454,6 +9522,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         .dialog_controls
                         .iter()
                         .chain(layout.inspector_controls.iter())
+                        .chain(layout.media_detail_controls.iter())
                         .chain(layout.presets_controls.iter())
                         .chain(layout.clip_picker_controls.iter())
                         .chain(layout.chat_controls.iter())
@@ -9775,6 +9844,13 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     } else {
                         handle_ui_hit(hwnd, ctx, UiControlHit::SetMode(EditorWorkspaceMode::Rec));
                     }
+                }
+                InspectorControlAction::EditClipSelectClip(clip_id) => {
+                    ctx.gpu.clear_edit_clip_preview();
+                    ctx.state.open_edit_clip(Some(&clip_id));
+                    ctx.layout_dirty = true;
+                    ctx.needs_render = true;
+                    ctx.uia_deferred = true;
                 }
                 InspectorControlAction::EditClipApply => {
                     ctx.state.apply_panel_action(InspectorControlAction::EditClipApply);
@@ -10135,6 +10211,20 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         );
                     }
                 }
+                InspectorControlAction::TimelineImportAudioFile => {
+                    ctx.state.add_audio_popover_open = false;
+                    import_audio_track_dialog(ctx);
+                    ctx.layout_dirty = true;
+                    ctx.needs_render = true;
+                    ctx.uia_deferred = true;
+                }
+                InspectorControlAction::TimelineToggleVoiceoverRecord => {
+                    if ctx.voiceover_rec.is_some() {
+                        stop_timeline_voiceover(ctx);
+                    } else {
+                        start_timeline_voiceover(ctx);
+                    }
+                }
                 InspectorControlAction::AutoEnhanceSmartCuts => {
                     ctx.state.auto_enhance_popover_open = false;
                     let has_transcript = ctx
@@ -10257,6 +10347,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                             | InspectorControlAction::RecToggleMic
                             | InspectorControlAction::RecToggleCamera
                             | InspectorControlAction::RecToggleEditableCursor
+                            | InspectorControlAction::RecToggleAutoZoom
                             | InspectorControlAction::RecToggleCountdown
                             | InspectorControlAction::SelectRecMicDevice(_)
                             | InspectorControlAction::SelectRecCamDevice(_)
@@ -10265,6 +10356,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         ctx.hud.mic_enabled = ctx.state.rec_mic;
                         ctx.hud.camera_enabled = ctx.state.rec_camera;
                         ctx.hud.editable_cursor = ctx.state.rec_editable_cursor;
+                        ctx.hud.auto_zoom_enabled = ctx.state.rec_auto_zoom;
                         ctx.hud.countdown_sec = ctx.state.rec_countdown_sec;
                         ctx.hud.recompute_layout();
                         sync_hud_popover(ctx);
@@ -10324,6 +10416,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
             match tool {
                 TimelineToolKind::AutoEnhance => {
                     ctx.state.auto_enhance_popover_open = !ctx.state.auto_enhance_popover_open;
+                    ctx.state.add_audio_popover_open = false;
                     ctx.state.layout_change_popover_open = false;
                     ctx.state.clip_picker_open = false;
                     ctx.state.app_menu_open = false;
@@ -10433,12 +10526,13 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     ctx.state.scene_dirty = true;
                 }
                 TimelineToolKind::AddAudio => {
-                    import_audio_track_dialog(ctx);
+                    ctx.state.add_audio_popover_open = !ctx.state.add_audio_popover_open;
                     ctx.state.auto_enhance_popover_open = false;
                     ctx.state.layout_change_popover_open = false;
                     ctx.state.clip_picker_open = false;
                     ctx.state.app_menu_open = false;
                     ctx.state.presets_menu_open = false;
+                    ctx.uia_deferred = true;
                 }
                 TimelineToolKind::AutoFocusAll => {
                     if ctx.state.doc.zoom_ranges.is_empty() {
@@ -10467,6 +10561,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         ctx.state.layout_change_popover_open =
                             !ctx.state.layout_change_popover_open;
                         ctx.state.auto_enhance_popover_open = false;
+                        ctx.state.add_audio_popover_open = false;
                         ctx.state.clip_picker_open = false;
                         ctx.state.app_menu_open = false;
                         ctx.state.presets_menu_open = false;
@@ -12815,6 +12910,7 @@ fn execute_hud_action(hwnd: HWND, ctx: &mut EditorWindowCtx, act: HudHitAction) 
             ctx.hud.editable_cursor = !ctx.hud.editable_cursor;
             ctx.state.rec_editable_cursor = ctx.hud.editable_cursor;
             persist_editor_settings(&ctx.state);
+            sync_hud_popover(ctx);
             ctx.hud_needs_paint = true;
         }
         HudHitAction::ToggleNotes => {
@@ -13013,6 +13109,31 @@ fn execute_hud_action(hwnd: HWND, ctx: &mut EditorWindowCtx, act: HudHitAction) 
                 sync_hud_popover(ctx);
                 ctx.hud_needs_paint = true;
                 ctx.needs_render = true;
+            }
+            HudPopoverAction::ToggleAutoZoom => {
+                ctx.state
+                    .apply_panel_action(InspectorControlAction::RecToggleAutoZoom);
+                ctx.hud.auto_zoom_enabled = ctx.state.rec_auto_zoom;
+                persist_editor_settings(&ctx.state);
+                sync_hud_popover(ctx);
+                ctx.hud_needs_paint = true;
+                ctx.needs_render = true;
+            }
+            HudPopoverAction::CheckForUpdates => {
+                if !ctx.hud.managed_install_channel && ctx.capture.is_none() {
+                    spawn_update_check(ctx);
+                    ctx.hud.status_notice = Some(
+                        if ctx.hud.active_locale.starts_with("fr") {
+                            "Recherche de mises à jour…".into()
+                        } else {
+                            "Checking for updates…".into()
+                        },
+                    );
+                    ctx.hud.open_popover = HudPopoverKind::None;
+                    sync_hud_popover(ctx);
+                    ctx.hud_needs_paint = true;
+                    ctx.needs_render = true;
+                }
             }
             HudPopoverAction::SelectLocale(code) => {
                 ctx.state.set_locale(&code);
@@ -13676,6 +13797,155 @@ fn import_audio_track_dialog(ctx: &mut EditorWindowCtx) {
     }
 }
 
+fn start_timeline_voiceover(ctx: &mut EditorWindowCtx) {
+    if ctx.voiceover_rec.is_some() {
+        return;
+    }
+    let fr = ctx.state.locale.starts_with("fr");
+    if ctx.capture.is_some() || ctx.avatar_rec.is_some() || ctx.narration_mic.is_some() {
+        ctx.state.status_banner = Some(if fr {
+            "Arrêtez l'enregistrement en cours avant d'enregistrer une voix off.".into()
+        } else {
+            "Stop the current recording before recording a voiceover.".into()
+        });
+        ctx.needs_render = true;
+        return;
+    }
+    if let Err(err) = preflight_recording_dir(&ctx.state.effective_recordings_dir()) {
+        ctx.state.status_banner = Some(err);
+        ctx.needs_render = true;
+        return;
+    }
+    let start_sec = ctx.state.timeline_sec.max(0.0);
+    ctx.state.playing = false;
+    ctx.audio_clock.set_playing(false, start_sec);
+    if !ctx.audio_clock.is_wasapi_active() {
+        if let Ok(mut mixer) = ctx.audio.lock() {
+            mixer.clock.playing = false;
+        }
+    }
+    ctx.mic_ctrl.set_desired(None);
+    let _ = ctx
+        .mic_ctrl
+        .wait_until_released(std::time::Duration::from_millis(250));
+    let endpoint = ctx
+        .state
+        .rec_mic_device_ids
+        .get(ctx.state.rec_mic_device_idx)
+        .map_or("", String::as_str);
+    match crate::audio_wasapi::wasapi::MicrophoneRecorder::start_voiceover(endpoint) {
+        Ok(rec) => {
+            ctx.voiceover_rec = Some(VoiceoverTake {
+                project_id: ctx.state.doc.project.id.clone(),
+                start_sec,
+                recorder: Some(rec),
+            });
+            ctx.state.voiceover_recording = true;
+            ctx.state.voiceover_start_sec = start_sec;
+            ctx.state.voiceover_elapsed_sec = 0.0;
+            ctx.state.add_audio_popover_open = true;
+            ctx.state.status_banner = Some(if fr {
+                "Enregistrement de la voix off… Cliquez sur Arrêter la voix off pour terminer.".into()
+            } else {
+                "Recording voiceover… Click Stop Voiceover when finished.".into()
+            });
+            ctx.layout_dirty = true;
+            ctx.needs_render = true;
+            ctx.uia_deferred = true;
+        }
+        Err(err) => {
+            ctx.state.voiceover_recording = false;
+            ctx.state.status_banner = Some(if fr {
+                format!("Impossible d'ouvrir le micro pour la voix off : {err:#}")
+            } else {
+                format!("Cannot open microphone for voiceover: {err:#}")
+            });
+            ctx.needs_render = true;
+        }
+    }
+}
+
+fn stop_timeline_voiceover(ctx: &mut EditorWindowCtx) {
+    let Some(mut take) = ctx.voiceover_rec.take() else {
+        ctx.state.voiceover_recording = false;
+        return;
+    };
+    let Some(recorder) = take.recorder.take() else {
+        ctx.state.voiceover_recording = false;
+        return;
+    };
+    let wav_path = ctx
+        .state
+        .effective_recordings_dir()
+        .join(format!("{}.wav", next_unique_id("voiceover")));
+    match recorder.stop_to_wav_localized(&wav_path, &ctx.state.locale) {
+        Ok(duration_sec) => {
+            if ctx.state.doc.project.id != take.project_id {
+                let _ = std::fs::remove_file(&wav_path);
+                ctx.state.voiceover_recording = false;
+                ctx.state.voiceover_elapsed_sec = 0.0;
+                return;
+            }
+            ctx.state
+                .commit_recorded_voiceover(take.start_sec, duration_sec, &wav_path);
+            ctx.state.rec_mic_level = 0.0;
+            spawn_decode_audio_for_doc_opts(&ctx.state.doc, &ctx.audio, false);
+            sync_audio_settings_to_mixer(&ctx.state, &ctx.audio);
+        }
+        Err(err) => {
+            let _ = std::fs::remove_file(&wav_path);
+            ctx.state.voiceover_recording = false;
+            ctx.state.voiceover_elapsed_sec = 0.0;
+            ctx.state.rec_mic_level = 0.0;
+            ctx.state.status_banner = Some(format!("{err:#}"));
+        }
+    }
+    ctx.layout_dirty = true;
+    ctx.needs_render = true;
+    ctx.uia_deferred = true;
+}
+
+fn cancel_timeline_voiceover(ctx: &mut EditorWindowCtx) {
+    if ctx.voiceover_rec.take().is_some() {
+        ctx.state.voiceover_recording = false;
+        ctx.state.voiceover_elapsed_sec = 0.0;
+        ctx.state.rec_mic_level = 0.0;
+        ctx.layout_dirty = true;
+        ctx.needs_render = true;
+        ctx.uia_deferred = true;
+    }
+}
+
+fn tick_timeline_voiceover(ctx: &mut EditorWindowCtx) {
+    let Some(take) = ctx.voiceover_rec.as_ref() else {
+        return;
+    };
+    if ctx.state.doc.project.id != take.project_id
+        || ctx.state.mode != EditorWorkspaceMode::Edit
+    {
+        cancel_timeline_voiceover(ctx);
+        return;
+    }
+    let Some(rec) = take.recorder.as_ref() else {
+        cancel_timeline_voiceover(ctx);
+        return;
+    };
+    if rec.capture_ended() {
+        stop_timeline_voiceover(ctx);
+        return;
+    }
+    let elapsed = rec.captured_sec();
+    let lvl = rec.level();
+    let changed = (elapsed - ctx.state.voiceover_elapsed_sec).abs() >= 0.08
+        || (lvl - ctx.state.rec_mic_level).abs() > 0.02;
+    ctx.state.voiceover_elapsed_sec = elapsed;
+    ctx.state.rec_mic_level = lvl;
+    if changed {
+        ctx.layout_dirty = true;
+        ctx.needs_render = true;
+    }
+}
+
 fn refresh_voice_settings(ctx: &mut EditorWindowCtx) {
     spawn_async_device_refresh(ctx);
     ctx.state.avatar_capture_error = false;
@@ -14175,192 +14445,8 @@ fn save_notes_window_text(ctx: &EditorWindowCtx) {
     }
 }
 
-static NOTES_DARK_BG_BRUSH: AtomicIsize = AtomicIsize::new(0);
-static NOTES_UI_FONT: AtomicIsize = AtomicIsize::new(0);
-
-fn notes_dark_brush() -> HBRUSH {
-    let existing = NOTES_DARK_BG_BRUSH.load(Ordering::Acquire);
-    if existing != 0 {
-        return HBRUSH(existing as *mut c_void);
-    }
-    // COLORREF is 0x00BBGGRR: `#14171c` -> R=0x14, G=0x17, B=0x1c.
-    let brush = unsafe { CreateSolidBrush(COLORREF(0x001c_1714)) };
-    let ptr = brush.0 as isize;
-    if NOTES_DARK_BG_BRUSH
-        .compare_exchange(0, ptr, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
-    {
-        unsafe {
-            let _ = DeleteObject(brush);
-        }
-        HBRUSH(NOTES_DARK_BG_BRUSH.load(Ordering::Acquire) as *mut c_void)
-    } else {
-        brush
-    }
-}
-
-fn notes_ui_font() -> isize {
-    let existing = NOTES_UI_FONT.load(Ordering::Acquire);
-    if existing != 0 {
-        return existing;
-    }
-    let font = unsafe {
-        CreateFontW(
-            -15,
-            0,
-            0,
-            0,
-            FW_NORMAL.0 as i32,
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET.0 as u32,
-            OUT_DEFAULT_PRECIS.0 as u32,
-            CLIP_DEFAULT_PRECIS.0 as u32,
-            CLEARTYPE_QUALITY.0 as u32,
-            (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
-            w!("Segoe UI"),
-        )
-    };
-    let ptr = font.0 as isize;
-    if NOTES_UI_FONT
-        .compare_exchange(0, ptr, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
-    {
-        unsafe {
-            let _ = DeleteObject(font);
-        }
-        NOTES_UI_FONT.load(Ordering::Acquire)
-    } else {
-        ptr
-    }
-}
-
-fn toggle_notes_window(_editor_hwnd: HWND, ctx: &mut EditorWindowCtx) {
-    if let Some(nh) = ctx.notes_hwnd {
-        unsafe {
-            if IsWindowVisible(nh).as_bool() {
-                save_notes_window_text(ctx);
-                let _ = ShowWindow(nh, SW_HIDE);
-                ctx.state.notes_window_open = false;
-            } else {
-                let _ = ShowWindow(nh, SW_SHOW);
-                let _ = SetForegroundWindow(nh);
-                ctx.state.notes_window_open = true;
-            }
-        }
-        return;
-    }
-
-    let cls = w!("OpenScreenNativeNotes");
-    unsafe {
-        let hinst = GetModuleHandleW(None).unwrap_or_default();
-        let wc = WNDCLASSEXW {
-            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-            style: CS_HREDRAW | CS_VREDRAW,
-            lpfnWndProc: Some(notes_wnd_proc),
-            hInstance: hinst.into(),
-            hIcon: ctx.app_icon_big,
-            hIconSm: ctx.app_icon_small,
-            hbrBackground: notes_dark_brush(),
-            lpszClassName: cls,
-            ..Default::default()
-        };
-        let _ = RegisterClassExW(&wc);
-        let Ok(nh) = CreateWindowExW(
-            WS_EX_TOPMOST,
-            cls,
-            w!("Speaker Notes"),
-            WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME,
-            120,
-            120,
-            340,
-            260,
-            None,
-            None,
-            hinst,
-            None,
-        ) else {
-            return;
-        };
-        apply_dwm_theme(nh, ThemeMode::Dark);
-        apply_window_app_icons(nh, ctx.app_icon_big, ctx.app_icon_small);
-        let _ = apply_hud_content_protection(nh, ctx.hud.content_protection_enabled);
-        let edit_style = WINDOW_STYLE(
-            WS_CHILD.0
-                | WS_VISIBLE.0
-                | 0x0020_0000 /* WS_VSCROLL */
-                | 0x0004 /* ES_MULTILINE */
-                | 0x0040 /* ES_AUTOVSCROLL */
-                | 0x1000, /* ES_WANTRETURN */
-        );
-        if let Ok(eh) = CreateWindowExW(
-            Default::default(),
-            w!("EDIT"),
-            w!(""),
-            edit_style,
-            8,
-            8,
-            308,
-            206,
-            nh,
-            None,
-            hinst,
-            None,
-        ) {
-            let _ = SetWindowTheme(eh, w!("DarkMode_Explorer"), PCWSTR::null());
-            let _ = SendMessageW(eh, WM_SETFONT, WPARAM(notes_ui_font() as usize), LPARAM(1));
-            SetWindowLongPtrW(nh, GWLP_USERDATA, eh.0 as isize);
-            if let Ok(saved) = std::fs::read_to_string(notes_file_path(&ctx.state.settings_dir)) {
-                let mut wide: Vec<u16> = saved.encode_utf16().collect();
-                wide.push(0);
-                let _ = SetWindowTextW(eh, PCWSTR(wide.as_ptr()));
-            }
-            ctx.notes_edit_hwnd = Some(eh);
-        }
-        ctx.notes_hwnd = Some(nh);
-        ctx.state.notes_window_open = true;
-        let _ = ShowWindow(nh, SW_SHOW);
-    }
-}
-
-unsafe extern "system" fn notes_wnd_proc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    match msg {
-        WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC => {
-            let hdc = HDC(wparam.0 as *mut c_void);
-            unsafe {
-                // Dark surface `#14171c` + crisp light foreground `#e6e9ef` (BGR order).
-                SetTextColor(hdc, COLORREF(0x00ef_e9e6));
-                SetBkColor(hdc, COLORREF(0x001c_1714));
-            }
-            LRESULT(notes_dark_brush().0 as isize)
-        }
-        WM_SIZE => {
-            let eh_ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as isize;
-            if eh_ptr != 0 {
-                let mut rc = RECT::default();
-                if unsafe { GetClientRect(hwnd, &mut rc) }.is_ok() {
-                    let pad = 8;
-                    let w = (rc.right - rc.left - pad * 2).max(1);
-                    let h = (rc.bottom - rc.top - pad * 2).max(1);
-                    let _ = unsafe {
-                        MoveWindow(HWND(eh_ptr as *mut c_void), pad, pad, w, h, true)
-                    };
-                }
-            }
-            LRESULT(0)
-        }
-        WM_CLOSE => {
-            let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
-            LRESULT(0)
-        }
-        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
-    }
+fn toggle_notes_window(editor_hwnd: HWND, ctx: &mut EditorWindowCtx) {
+    notes_window::toggle_notes_window(editor_hwnd, ctx);
 }
 
 fn write_diagnostics_bundle(state: &EditorPilotState) -> String {

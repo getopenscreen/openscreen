@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import OpenScreenCoreBridge
 import SwiftUI
@@ -38,6 +39,25 @@ public struct ChatMessageModel: Identifiable, Equatable, Sendable {
         self.content = content
         self.createdAt = createdAt
         self.steps = steps
+    }
+}
+
+public struct AiEditUndoEntry: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let messageId: String
+    public let summary: String
+    public let snapshot: AxcutDocumentModel
+
+    public init(
+        id: String = UUID().uuidString,
+        messageId: String,
+        summary: String,
+        snapshot: AxcutDocumentModel
+    ) {
+        self.id = id
+        self.messageId = messageId
+        self.summary = summary
+        self.snapshot = snapshot
     }
 }
 
@@ -312,9 +332,21 @@ public final class ChatAgentViewModel: ObservableObject {
     @Published public var reasoningEffort: String = "medium"
     @Published public private(set) var providers: [AIProviderDefinitionDTO] = []
     @Published public var compactionBanner: String?
+    @Published public private(set) var aiEditUndoStack: [AiEditUndoEntry] = []
 
     public let secretStore: SecretStoreProtocol
     public let services: AppServicesStore
+
+    private var activeStreamTask: Task<Void, Never>?
+    private var activeTurnNonce: UInt64 = 0
+
+    public var reasoningEffortLevel: ChatReasoningEffort {
+        ChatReasoningEffort.normalized(from: reasoningEffort)
+    }
+
+    public var canUndoLastAiEdit: Bool {
+        !aiEditUndoStack.isEmpty
+    }
 
     public init(secretStore: SecretStoreProtocol = KeychainSecretStore(), services: AppServicesStore = .shared) {
         self.secretStore = secretStore
@@ -322,7 +354,59 @@ public final class ChatAgentViewModel: ObservableObject {
         self.providers = (try? OpenScreenEngine.aiProviders()) ?? []
         self.selectedProviderId = services.settings.llmConfig.provider
         self.selectedModel = services.settings.llmConfig.model
+        self.reasoningEffort = ChatReasoningEffort.normalized(from: services.settings.llmConfig.reasoningEffort).rawValue
         syncMessagesFromRustStoreIfNonEmpty()
+    }
+
+    public func syncSettingsFromStore() {
+        selectedProviderId = services.settings.llmConfig.provider
+        selectedModel = services.settings.llmConfig.model
+        reasoningEffort = ChatReasoningEffort.normalized(from: services.settings.llmConfig.reasoningEffort).rawValue
+    }
+
+    public func setReasoningEffort(_ effort: ChatReasoningEffort) {
+        reasoningEffort = effort.rawValue
+        services.settings.llmConfig.reasoningEffort = effort.rawValue
+        services.saveSettings()
+    }
+
+    @discardableResult
+    public static func copyToPasteboard(_ text: String, pasteboard: NSPasteboard = .general) -> Bool {
+        pasteboard.clearContents()
+        return pasteboard.setString(text, forType: .string)
+    }
+
+    public func hasAiUndoSnapshot(forMessageId messageId: String) -> Bool {
+        aiEditUndoStack.contains { $0.messageId == messageId }
+    }
+
+    @discardableResult
+    public func undoLastAiEdit(controller: AppDocumentController) -> Bool {
+        guard let entry = aiEditUndoStack.popLast() else { return false }
+        restoreSnapshot(entry.snapshot, onto: controller)
+        return true
+    }
+
+    @discardableResult
+    public func undoAiEdit(forMessageId messageId: String, controller: AppDocumentController) -> Bool {
+        guard let idx = aiEditUndoStack.lastIndex(where: { $0.messageId == messageId }) else { return false }
+        let entry = aiEditUndoStack[idx]
+        aiEditUndoStack.removeSubrange(idx...)
+        restoreSnapshot(entry.snapshot, onto: controller)
+        return true
+    }
+
+    private func restoreSnapshot(_ snapshot: AxcutDocumentModel, onto controller: AppDocumentController) {
+        let restoredLegacy = snapshot.legacyEditor
+        controller.mutate { doc in
+            doc = snapshot
+        }
+        if controller.document.legacyEditor != restoredLegacy {
+            controller.document.legacyEditor = restoredLegacy
+            controller.hydrateCompositionFromLegacyEditor()
+            controller.syncCoreDocumentFromModel()
+        }
+        controller.selection = nil
     }
 
     private func syncMessagesFromRustStoreIfNonEmpty() {
@@ -351,6 +435,7 @@ public final class ChatAgentViewModel: ObservableObject {
     }
 
     public func createNewSession() {
+        stopStreaming()
         let idx = services.chatStore.sessions.count + 1
         let rec = ChatSessionRecordDTO(
             id: "chat_\(UUID().uuidString.prefix(8))",
@@ -362,23 +447,28 @@ public final class ChatAgentViewModel: ObservableObject {
         services.chatStore.activeSessionId = rec.id
         services.saveChatStore()
         messages = []
+        aiEditUndoStack.removeAll()
         compactionBanner = nil
     }
 
     public func selectSession(id: String) {
+        stopStreaming()
         guard let sess = services.chatStore.sessions.first(where: { $0.id == id }) else { return }
         services.chatStore.activeSessionId = id
         services.saveChatStore()
         messages = sess.messages.map {
             ChatMessageModel(id: $0.id, role: $0.role == "user" ? .user : .assistant, content: $0.content)
         }
+        aiEditUndoStack.removeAll()
         compactionBanner = nil
     }
 
     public func deleteSession(id: String) {
+        stopStreaming()
         if services.chatStore.sessions.count <= 1 {
             services.chatStore.sessions[0].messages = []
             messages = []
+            aiEditUndoStack.removeAll()
         } else {
             services.chatStore.sessions.removeAll { $0.id == id }
             if !services.chatStore.sessions.contains(where: { $0.id == services.chatStore.activeSessionId }) {
@@ -419,15 +509,61 @@ public final class ChatAgentViewModel: ObservableObject {
         return false
     }
 
+    public func startPrompt(controller: AppDocumentController) {
+        let trimmed = draftPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isThinking else { return }
+        activeStreamTask?.cancel()
+        activeStreamTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.sendPrompt(controller: controller)
+        }
+    }
+
+    public func stopStreaming() {
+        let wasActive = isThinking || activeStreamTask != nil
+        activeTurnNonce &+= 1
+        activeStreamTask?.cancel()
+        activeStreamTask = nil
+        if isThinking {
+            isThinking = false
+        }
+        if wasActive, let lastIdx = messages.indices.last, messages[lastIdx].role == .assistant {
+            for stepIdx in messages[lastIdx].steps.indices where messages[lastIdx].steps[stepIdx].status == .running {
+                messages[lastIdx].steps[stepIdx].status = .failed
+            }
+            if messages[lastIdx].content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                messages[lastIdx].content = "Stopped."
+            }
+            persistMessagesToRustStore()
+        }
+    }
+
     public func sendPrompt(controller: AppDocumentController) async {
         let trimmed = draftPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !isThinking else { return }
 
+        activeTurnNonce &+= 1
+        let turnNonce = activeTurnNonce
+        let preEditSnapshot = controller.document
         messages.append(ChatMessageModel(role: .user, content: trimmed))
         draftPrompt = ""
         isThinking = true
+
         defer {
-            isThinking = false
+            if controller.document != preEditSnapshot {
+                let targetMsgId = messages.last(where: { $0.role == .assistant })?.id ?? UUID().uuidString
+                aiEditUndoStack.append(
+                    AiEditUndoEntry(
+                        messageId: targetMsgId,
+                        summary: String(trimmed.prefix(48)),
+                        snapshot: preEditSnapshot
+                    )
+                )
+            }
+            if activeTurnNonce == turnNonce {
+                isThinking = false
+                activeStreamTask = nil
+            }
             persistMessagesToRustStore()
         }
 
@@ -475,8 +611,11 @@ public final class ChatAgentViewModel: ObservableObject {
     }
 
     public func rewind(toMessageId id: String) {
+        stopStreaming()
         guard let idx = messages.firstIndex(where: { $0.id == id }) else { return }
         messages = Array(messages.prefix(idx + 1))
+        let remainingIds = Set(messages.map(\.id))
+        aiEditUndoStack.removeAll { !remainingIds.contains($0.messageId) }
         persistMessagesToRustStore()
     }
 
@@ -493,23 +632,28 @@ public final class ChatAgentViewModel: ObservableObject {
             return
         }
 
+        let effort = reasoningEffortLevel
         var request: URLRequest
         if provider.wireProtocol == .anthropic {
             request = URLRequest(url: baseURL.appendingPathComponent("v1/messages"))
             request.setValue(key, forHTTPHeaderField: "x-api-key")
             request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
-            let body: [String: Any] = [
+            var body: [String: Any] = [
                 "model": selectedModel,
                 "max_tokens": 1024,
                 "stream": true,
                 "system": "You are OpenScreen's native macOS editing assistant for project '\(controller.document.project.title)'.",
                 "messages": [["role": "user", "content": prompt]],
             ]
+            if provider.supportsReasoningEffort, let budget = effort.anthropicThinkingBudgetTokens {
+                body["thinking"] = ["type": "enabled", "budget_tokens": budget]
+                body["max_tokens"] = max(2048, budget + 1024)
+            }
             request.httpBody = try? JSONSerialization.data(withJSONObject: body)
         } else {
             request = URLRequest(url: baseURL.appendingPathComponent("chat/completions"))
             request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
-            let body: [String: Any] = [
+            var body: [String: Any] = [
                 "model": selectedModel,
                 "stream": true,
                 "tools": AgentToolExecutor.toolSchemasOpenAI(),
@@ -518,6 +662,9 @@ public final class ChatAgentViewModel: ObservableObject {
                     ["role": "user", "content": prompt],
                 ],
             ]
+            if provider.supportsReasoningEffort && effort != .off {
+                body["reasoning_effort"] = effort.rawValue
+            }
             request.httpBody = try? JSONSerialization.data(withJSONObject: body)
         }
         request.httpMethod = "POST"
@@ -529,6 +676,7 @@ public final class ChatAgentViewModel: ObservableObject {
         let msgIndex = messages.count - 1
 
         if (provider.baseUrl ?? "").hasPrefix("http://127.0.0.1") || (provider.baseUrl ?? "").hasPrefix("http://localhost") {
+            if Task.isCancelled { return }
             let coreReq = AiChatTurnRequestDTO(
                 provider: provider.id,
                 model: selectedModel,
@@ -540,11 +688,13 @@ public final class ChatAgentViewModel: ObservableObject {
                 maxTurns: 6
             )
             if let result = controller.runCoreAiTurn(request: coreReq) {
-                messages[msgIndex].content = result.answer
-                if result.mutated {
-                    messages[msgIndex].steps.append(
-                        AgentExecutionStep(id: UUID().uuidString, title: "os_ai_chat_turn_json (\(result.turns) turn)", status: .succeeded)
-                    )
+                if messages.indices.contains(msgIndex) {
+                    messages[msgIndex].content = result.answer
+                    if result.mutated {
+                        messages[msgIndex].steps.append(
+                            AgentExecutionStep(id: UUID().uuidString, title: "os_ai_chat_turn_json (\(result.turns) turn)", status: .succeeded)
+                        )
+                    }
                 }
                 return
             }
@@ -552,12 +702,17 @@ public final class ChatAgentViewModel: ObservableObject {
 
         do {
             let (bytes, response) = try await URLSession.shared.bytes(for: request)
+            if Task.isCancelled { return }
             if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
-                messages[msgIndex].content = "Provider returned HTTP \(http.statusCode)."
+                if messages.indices.contains(msgIndex) {
+                    messages[msgIndex].content = "Provider returned HTTP \(http.statusCode)."
+                }
                 return
             }
             let parser = SSEStreamParser(protocolKind: provider.wireProtocol)
             for try await line in bytes.lines {
+                if Task.isCancelled { break }
+                guard messages.indices.contains(msgIndex) else { break }
                 for event in parser.feedLine(line) {
                     switch event {
                     case let .textDelta(delta):
@@ -572,17 +727,35 @@ public final class ChatAgentViewModel: ObservableObject {
                     }
                 }
             }
-            if messages[msgIndex].content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !messages[msgIndex].steps.isEmpty {
-                messages[msgIndex].content = "Executed \(messages[msgIndex].steps.count) timeline tool call(s)."
+            if messages.indices.contains(msgIndex),
+               messages[msgIndex].content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                if !messages[msgIndex].steps.isEmpty {
+                    messages[msgIndex].content = "Executed \(messages[msgIndex].steps.count) timeline tool call(s)."
+                } else if Task.isCancelled {
+                    messages[msgIndex].content = "Stopped."
+                }
+            }
+        } catch is CancellationError {
+            if messages.indices.contains(msgIndex),
+               messages[msgIndex].content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                messages[msgIndex].content = "Stopped."
+            }
+        } catch let urlErr as URLError where urlErr.code == .cancelled {
+            if messages.indices.contains(msgIndex),
+               messages[msgIndex].content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                messages[msgIndex].content = "Stopped."
             }
         } catch {
-            messages[msgIndex].content = "SSE network error contacting \(provider.label): \(error.localizedDescription)"
+            if messages.indices.contains(msgIndex) {
+                messages[msgIndex].content = "SSE network error contacting \(provider.label): \(error.localizedDescription)"
+            }
         }
     }
 }
 
 /// Docked Left AI Chat panel matching v2.5.0 `06_chat_panel.png` (`392px` width, context budget pill,
-/// compaction, session history, Welcome CTA, and composer footer).
+/// Undo AI, compaction, session history, Welcome CTA, message Copy/Rewind, and composer footer with
+/// Reasoning effort selector and live Stop Streaming control).
 public struct ChatStripView: View {
     @ObservedObject var controller: AppDocumentController
     @ObservedObject var i18n: LocalizationManager
@@ -591,6 +764,7 @@ public struct ChatStripView: View {
     public var onOpenProviderSettings: () -> Void
 
     @State private var showHistoryPopover = false
+    @State private var copiedMessageId: String?
 
     public init(
         controller: AppDocumentController,
@@ -607,13 +781,15 @@ public struct ChatStripView: View {
     }
 
     private var showWelcomeState: Bool {
-        !viewModel.hasConfiguredCredential
+        !viewModel.hasConfiguredCredential && !viewModel.messages.contains(where: { $0.role == .user })
     }
 
     public var body: some View {
         let p = services.palette
+        let fr = i18n.currentLocale.hasPrefix("fr")
+
         VStack(spacing: 0) {
-            // Header strip: Context budget pill + Compact / Settings / History / New chat
+            // Header strip: Context budget pill + Undo AI / Compact / Settings / History / New chat
             HStack(spacing: 6) {
                 HStack(spacing: 6) {
                     Circle()
@@ -630,6 +806,29 @@ public struct ChatStripView: View {
 
                 Spacer()
 
+                // Undo AI button (reverts last AI edit snapshot via AppDocumentController)
+                Button {
+                    _ = viewModel.undoLastAiEdit(controller: controller)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.uturn.backward")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text(fr ? "Annuler IA" : "Undo AI")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .foregroundStyle(viewModel.canUndoLastAiEdit ? p.brand : p.muted.opacity(0.45))
+                    .padding(.horizontal, 8)
+                    .frame(height: 26)
+                    .background(viewModel.canUndoLastAiEdit ? p.accentSoft : p.surface2, in: Capsule())
+                    .overlay(
+                        Capsule()
+                            .stroke(viewModel.canUndoLastAiEdit ? p.accentBorder : p.borderSoft, lineWidth: 0.8)
+                    )
+                }
+                .buttonStyle(.plain)
+                .disabled(!viewModel.canUndoLastAiEdit || viewModel.isThinking)
+                .help(fr ? "Annuler la dernière modification IA" : "Undo last AI edit")
+
                 // Compact conversation (`os_app_chat_compact_json`)
                 Button {
                     viewModel.compactActiveSession()
@@ -637,17 +836,17 @@ public struct ChatStripView: View {
                     Image(systemName: "arrow.down.right.and.arrow.up.left")
                         .font(.system(size: 13))
                         .foregroundStyle(p.muted)
-                        .frame(width: 30, height: 30)
+                        .frame(width: 28, height: 28)
                 }
                 .buttonStyle(.plain)
-                .disabled(viewModel.messages.count < 2)
+                .disabled(viewModel.messages.count < 2 || viewModel.isThinking)
                 .help("Compact conversation")
 
                 // AI Settings
                 Button(action: onOpenProviderSettings) {
                     LucideIconView("settings", size: 15, strokeWidth: 2.0, fallback: "gearshape")
                         .foregroundStyle(p.muted)
-                        .frame(width: 30, height: 30)
+                        .frame(width: 28, height: 28)
                 }
                 .buttonStyle(.plain)
                 .help("AI settings")
@@ -658,7 +857,7 @@ public struct ChatStripView: View {
                 } label: {
                     LucideIconView("clock", size: 15, strokeWidth: 2.0, fallback: "clock")
                         .foregroundStyle(p.muted)
-                        .frame(width: 30, height: 30)
+                        .frame(width: 28, height: 28)
                 }
                 .buttonStyle(.plain)
                 .help("Chat history")
@@ -672,12 +871,12 @@ public struct ChatStripView: View {
                 } label: {
                     LucideIconView("message-square", size: 15, strokeWidth: 2.0, fallback: "plus.bubble")
                         .foregroundStyle(p.muted)
-                        .frame(width: 30, height: 30)
+                        .frame(width: 28, height: 28)
                 }
                 .buttonStyle(.plain)
                 .help("New chat")
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, 12)
             .frame(height: 47)
 
             Divider().overlay(p.borderSoft)
@@ -697,7 +896,7 @@ public struct ChatStripView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
                         ForEach(viewModel.messages) { msg in
-                            messageCard(msg, palette: p)
+                            messageCard(msg, palette: p, isFrench: fr)
                         }
                     }
                     .padding(14)
@@ -723,10 +922,11 @@ public struct ChatStripView: View {
                 .background(p.surface1, in: RoundedRectangle(cornerRadius: 12))
                 .overlay(RoundedRectangle(cornerRadius: 12).stroke(p.border, lineWidth: 1))
                 .onSubmit {
-                    Task { await viewModel.sendPrompt(controller: controller) }
+                    viewModel.startPrompt(controller: controller)
                 }
 
-                HStack {
+                HStack(spacing: 6) {
+                    // Model selector chip
                     Button(action: onOpenProviderSettings) {
                         HStack(spacing: 6) {
                             Circle()
@@ -736,6 +936,7 @@ public struct ChatStripView: View {
                                 .font(.system(size: 11.5, design: .monospaced))
                                 .foregroundStyle(p.fg2)
                                 .lineLimit(1)
+                                .truncationMode(.tail)
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
@@ -743,26 +944,87 @@ public struct ChatStripView: View {
                     }
                     .buttonStyle(.plain)
 
-                    Spacer()
-
-                    let canSend = !viewModel.isThinking && !viewModel.draftPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    Button {
-                        Task { await viewModel.sendPrompt(controller: controller) }
+                    // Reasoning effort selector (`Off` / `Low` / `Medium` / `High`)
+                    Menu {
+                        ForEach(ChatReasoningEffort.allCases) { effort in
+                            Button {
+                                viewModel.setReasoningEffort(effort)
+                            } label: {
+                                if viewModel.reasoningEffortLevel == effort {
+                                    Label(effort.localizedLabel(isFrench: fr), systemImage: "checkmark")
+                                } else {
+                                    Text(effort.localizedLabel(isFrench: fr))
+                                }
+                            }
+                        }
                     } label: {
-                        Image(systemName: "arrow.up")
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundStyle(canSend ? p.accentOn : p.muted)
-                            .frame(width: 32, height: 32)
-                            .background(canSend ? p.brand : p.surface2, in: Circle())
+                        let effort = viewModel.reasoningEffortLevel
+                        HStack(spacing: 4) {
+                            Image(systemName: effort == .off ? "sparkles" : "brain")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(effort == .off ? p.muted : p.brand)
+                            Text(effort.localizedLabel(isFrench: fr))
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(effort == .off ? p.muted : p.fg2)
+                                .lineLimit(1)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 8.5, weight: .semibold))
+                                .foregroundStyle(p.muted)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(effort == .off ? p.surface2 : p.accentSoft, in: Capsule())
+                        .overlay(
+                            Capsule()
+                                .stroke(effort == .off ? p.borderSoft : p.accentBorder, lineWidth: 0.8)
+                        )
                     }
-                    .buttonStyle(.plain)
-                    .disabled(!canSend)
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help(i18n.string("settings.reasoningEffort"))
+
+                    Spacer(minLength: 4)
+
+                    // Live Stop Streaming button while thinking, otherwise Send button
+                    if viewModel.isThinking {
+                        Button {
+                            viewModel.stopStreaming()
+                        } label: {
+                            Image(systemName: "stop.fill")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(Color.white)
+                                .frame(width: 32, height: 32)
+                                .background(p.danger, in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .help(fr ? "Arrêter le streaming" : "Stop streaming")
+                    } else {
+                        let canSend = !viewModel.draftPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        Button {
+                            viewModel.startPrompt(controller: controller)
+                        } label: {
+                            Image(systemName: "arrow.up")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(canSend ? p.accentOn : p.muted)
+                                .frame(width: 32, height: 32)
+                                .background(canSend ? p.brand : p.surface2, in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!canSend)
+                        .help(i18n.string("chat.send"))
+                    }
                 }
             }
             .padding(14)
         }
-                .frame(width: p.chatW)
-                .background(p.bg)
+        .frame(width: p.chatW)
+        .background(p.bg)
+        .onAppear {
+            viewModel.syncSettingsFromStore()
+        }
+        .onChange(of: services.settings.llmConfig) { _ in
+            viewModel.syncSettingsFromStore()
+        }
     }
 
     private func chatWelcomeView(palette p: ResolvedThemePalette) -> some View {
@@ -866,13 +1128,56 @@ public struct ChatStripView: View {
         .background(p.surface1)
     }
 
-    private func messageCard(_ msg: ChatMessageModel, palette p: ResolvedThemePalette) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
+    private func messageCard(_ msg: ChatMessageModel, palette p: ResolvedThemePalette, isFrench: Bool) -> some View {
+        let isCopied = copiedMessageId == msg.id
+        let canUndoThisEdit = msg.role == .assistant && viewModel.hasAiUndoSnapshot(forMessageId: msg.id)
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
                 Text(msg.role == .user ? "You" : "OpenScreen")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(msg.role == .user ? p.muted : p.brand)
                 Spacer()
+
+                if canUndoThisEdit {
+                    Button {
+                        _ = viewModel.undoAiEdit(forMessageId: msg.id, controller: controller)
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "arrow.uturn.backward")
+                                .font(.system(size: 9.5, weight: .semibold))
+                            Text(isFrench ? "Annuler" : "Undo AI")
+                                .font(.system(size: 10, weight: .semibold))
+                        }
+                        .foregroundStyle(p.brand)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(p.accentSoft, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(viewModel.isThinking)
+                    .help(isFrench ? "Revenir avant cette modification IA" : "Revert changes from this AI reply")
+                }
+
+                // Copy message to macOS pasteboard
+                Button {
+                    _ = ChatAgentViewModel.copyToPasteboard(msg.content)
+                    copiedMessageId = msg.id
+                    let targetId = msg.id
+                    Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 1_500_000_000)
+                        if copiedMessageId == targetId {
+                            copiedMessageId = nil
+                        }
+                    }
+                } label: {
+                    Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
+                        .font(.caption2)
+                        .foregroundStyle(isCopied ? p.brand : p.muted)
+                }
+                .buttonStyle(.plain)
+                .help(isFrench ? "Copier le message" : "Copy message")
+
                 if msg.role == .user {
                     Button {
                         viewModel.rewind(toMessageId: msg.id)
@@ -882,7 +1187,7 @@ public struct ChatStripView: View {
                             .foregroundStyle(p.muted)
                     }
                     .buttonStyle(.plain)
-                    .help("Rewind here")
+                    .help(isFrench ? "Revenir ici" : "Rewind here")
                 }
             }
 
@@ -902,9 +1207,23 @@ public struct ChatStripView: View {
 
             if !msg.steps.isEmpty {
                 ForEach(msg.steps) { step in
+                    let stepSymbol: String = {
+                        switch step.status {
+                        case .running: return "clock.fill"
+                        case .succeeded: return "checkmark.circle.fill"
+                        case .failed: return "xmark.circle.fill"
+                        }
+                    }()
+                    let stepColor: Color = {
+                        switch step.status {
+                        case .running: return p.warn
+                        case .succeeded: return p.brand
+                        case .failed: return p.danger
+                        }
+                    }()
                     HStack(spacing: 4) {
-                        Image(systemName: "checkmark.circle.fill")
-                            .foregroundStyle(p.brand)
+                        Image(systemName: stepSymbol)
+                            .foregroundStyle(stepColor)
                             .font(.caption2)
                         Text(step.title)
                             .font(.system(.caption2, design: .monospaced))

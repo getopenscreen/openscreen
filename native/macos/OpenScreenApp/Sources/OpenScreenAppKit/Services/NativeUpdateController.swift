@@ -74,6 +74,45 @@ public final class NativeUpdateController: ObservableObject {
         return Bundle.main.bundleURL.pathExtension == "app"
     }
 
+    /// True when installed through a package-managed channel (Mac App Store, Homebrew Cask, Nix, etc.)
+    /// where self-updating must be disabled and update UI hidden.
+    public nonisolated static var isManagedChannel: Bool {
+        let receiptExists: Bool = {
+            guard let url = Bundle.main.appStoreReceiptURL else { return false }
+            return FileManager.default.fileExists(atPath: url.path)
+        }()
+        return detectManagedChannel(
+            bundleURL: Bundle.main.bundleURL,
+            environment: ProcessInfo.processInfo.environment,
+            hasAppStoreReceipt: receiptExists
+        )
+    }
+
+    public nonisolated var isManagedChannel: Bool {
+        Self.isManagedChannel
+    }
+
+    public nonisolated static func detectManagedChannel(
+        bundleURL: URL,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        hasAppStoreReceipt: Bool = false
+    ) -> Bool {
+        if let override = environment["OPENSCREEN_MANAGED_CHANNEL"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            if override == "1" || override == "true" || override == "yes" { return true }
+            if override == "0" || override == "false" || override == "no" { return false }
+        }
+        if hasAppStoreReceipt {
+            return true
+        }
+        let path = bundleURL.standardizedFileURL.path
+        if path.hasPrefix("/nix/store/")
+            || path.contains("/Caskroom/")
+            || path.contains("/Cellar/") {
+            return true
+        }
+        return false
+    }
+
     /// True only when running from `/Applications/` or `~/Applications/` and NOT App Translocated.
     public static func isInApplicationsFolder(bundleURL: URL = Bundle.main.bundleURL) -> Bool {
         if ProcessInfo.processInfo.environment["OPENSCREEN_UPDATE_ALLOW_ANY_PATH"] == "1" {
@@ -179,6 +218,7 @@ public final class NativeUpdateController: ObservableObject {
 
     public func startBackgroundScheduler() {
         guard backgroundTask == nil else { return }
+        if Self.isManagedChannel { return }
         let env = ProcessInfo.processInfo.environment
         if env["OPENSCREEN_DISABLE_BACKGROUND_UPDATES"] == "1" { return }
         let hasOverrideURL = env["OPENSCREEN_UPDATE_URL"]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false

@@ -1,8 +1,10 @@
 pub mod app;
+pub mod avatar_studio;
 pub mod chat_panel;
 pub mod dialogs;
 pub mod header_bar;
 pub mod hud;
 pub mod inspector;
+pub mod project_dialogs;
 pub mod timeline;
 pub mod transcript;

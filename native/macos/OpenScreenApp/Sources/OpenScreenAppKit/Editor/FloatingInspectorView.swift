@@ -21,6 +21,9 @@ public struct FloatingInspectorView: View {
     @State private var showClipPickerMenu = false
     @State private var webcamCropThumb: NSImage?
     @State private var camBgCustomTab: BackgroundKind = .solid
+    @State private var webcamCropPanStart: WebcamCropNormalizedRect?
+    @State private var webcamCropCornerStart: WebcamCropNormalizedRect?
+    @State private var webcamCropPinchStartZoom: Double?
 
     public init(
         controller: AppDocumentController,
@@ -364,7 +367,7 @@ public struct FloatingInspectorView: View {
             case .clip: return ("film", i18n.string("inspector.clip"))
             case .trim: return ("scissors", i18n.string("inspector.trim"))
             case .speed: return ("clock", i18n.currentLocale.hasPrefix("fr") ? "Vitesse" : "Speed")
-            default: return ("sliders-horizontal", i18n.string("inspector.selection"))
+            case .layoutRegion: return ("camera", i18n.string("facet.layout"))
             }
         }()
         return HStack(spacing: 8) {
@@ -560,22 +563,86 @@ public struct FloatingInspectorView: View {
 
             // Frame section (`10_inspector_composition_bottom.png`)
             VStack(alignment: .leading, spacing: 10) {
+                let isFrench = i18n.currentLocale.hasPrefix("fr")
                 Text(i18n.string("inspector.frame")).font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
 
-                // Format row
-                HStack(spacing: 4) {
-                    ForEach(["16:9", "9:16", "1:1", "4:3"], id: \.self) { ratio in
-                        let active = controller.composition.aspectRatio == ratio
-                        Button(ratio) {
-                            controller.mutateComposition { $0.aspectRatio = ratio }
+                // Aspect ratio format selector (`Original` + `16:9` / `9:16` / `1:1` / `4:3`)
+                VStack(alignment: .leading, spacing: 5) {
+                    let isOriginal = controller.composition.isOriginalAspectRatio
+                    let originalLabel = i18n.string("settings.effects.formatOriginal", fallback: "Original")
+                    Button {
+                        controller.mutateComposition { $0.aspectRatio = "native" }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text(originalLabel)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(isOriginal ? p.fgEmphasis : p.fg2)
+                            Spacer(minLength: 4)
+                            if let summary = controller.sourceAspectSummary {
+                                Text(summary)
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .foregroundStyle(isOriginal ? p.brand : p.muted)
+                            }
                         }
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(active ? p.fgEmphasis : p.fg2)
+                        .padding(.horizontal, 10)
                         .frame(maxWidth: .infinity, minHeight: 28)
-                        .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 7))
-                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(active ? p.brand : p.border, lineWidth: 1))
-                        .buttonStyle(.plain)
+                        .background(isOriginal ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 7))
+                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(isOriginal ? p.brand : p.border, lineWidth: 1))
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+
+                    HStack(spacing: 4) {
+                        ForEach(["16:9", "9:16", "1:1", "4:3"], id: \.self) { ratio in
+                            let active = !isOriginal && controller.composition.aspectRatio == ratio
+                            Button(ratio) {
+                                controller.mutateComposition { $0.aspectRatio = ratio }
+                            }
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(active ? p.fgEmphasis : p.fg2)
+                            .frame(maxWidth: .infinity, minHeight: 28)
+                            .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 7))
+                            .overlay(RoundedRectangle(cornerRadius: 7).stroke(active ? p.brand : p.border, lineWidth: 1))
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                // Recording fill (`Fit` / `Fill`) wired to `composition.formatFollowCursor`
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                        Text(i18n.string("settings.effects.recording", fallback: isFrench ? "Remplissage" : "Recording fill"))
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(p.fg2)
+                        Spacer()
+                        if controller.composition.isOriginalAspectRatio {
+                            Text(isFrench ? "Format fixe" : "Fixed format")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(p.muted)
+                        }
+                    }
+                    HStack(spacing: 2) {
+                        ForEach([
+                            (RecordingFillMode.fit, i18n.string("settings.effects.recordingFit", fallback: isFrench ? "Ajuster" : "Fit")),
+                            (RecordingFillMode.fill, i18n.string("settings.effects.recordingFill", fallback: isFrench ? "Remplir" : "Fill")),
+                        ], id: \.0) { mode, label in
+                            let active = controller.recordingFillMode == mode
+                            Button {
+                                controller.setRecordingFillMode(mode)
+                            } label: {
+                                Text(label)
+                                    .font(.system(size: 11.5, weight: active ? .semibold : .medium))
+                                    .foregroundStyle(active ? p.fgEmphasis : p.muted)
+                                    .frame(maxWidth: .infinity, minHeight: 26)
+                                    .background(active ? p.surfaceHi : Color.clear, in: RoundedRectangle(cornerRadius: 7))
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(3)
+                    .background(p.fg.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
+                    .opacity(controller.composition.isOriginalAspectRatio ? 0.65 : 1.0)
                 }
 
                 // 5 Frame style tiles (`None`, `Window`, `Laptop`, `Phone`, `Screen`)
@@ -877,35 +944,271 @@ public struct FloatingInspectorView: View {
                 }
             }
 
-            // Webcam crop box (`12_inspector_camera_cutout_bottom.png`)
-            VStack(alignment: .leading, spacing: 6) {
-                Text(i18n.string("inspector.webcamCrop")).font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
-                ZStack(alignment: .bottomTrailing) {
-                    if let thumb = webcamCropThumb {
-                        Image(nsImage: thumb)
-                            .resizable()
-                            .scaledToFill()
-                    } else {
-                        Color(hex: "#263c5e")
+            // Interactive Webcam crop framing box (`lay.framing_crop_interactive`)
+            webcamCropFramingSection(palette: p)
+        }
+    }
+
+    @MainActor
+    private func webcamCropFramingSection(palette p: ResolvedThemePalette) -> some View {
+        let isFrench = i18n.currentLocale.hasPrefix("fr")
+        let comp = controller.composition
+        let norm = WebcamCropMath.normalizedRect(
+            cropX: comp.webcamCropX,
+            cropY: comp.webcamCropY,
+            zoom: comp.webcamCropZoom
+        )
+        let zoomPct = Int((min(3.0, max(1.0, comp.webcamCropZoom)) * 100.0).rounded())
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text(i18n.string("inspector.webcamCrop"))
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(p.fg2)
+                Spacer()
+                Button {
+                    controller.mutateComposition { $0.resetWebcamCrop() }
+                } label: {
+                    HStack(spacing: 4) {
+                        LucideIconView("rotate-ccw", size: 11, strokeWidth: 2.0, fallback: "arrow.counterclockwise")
+                        Text(i18n.string("clip.reset", fallback: isFrench ? "Réinitialiser" : "Reset"))
+                            .font(.system(size: 11, weight: .medium))
                     }
-                    CropCornerBracketsOverlay()
-                    Text("100%")
+                    .foregroundStyle(comp.hasCustomWebcamCrop ? p.fg2 : p.muted.opacity(0.6))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(p.surface2, in: RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .disabled(!comp.hasCustomWebcamCrop)
+            }
+
+            GeometryReader { geo in
+                let boxW = max(1, geo.size.width)
+                let boxH = max(1, geo.size.height)
+                let rectX = CGFloat(norm.x) * boxW
+                let rectY = CGFloat(norm.y) * boxH
+                let rectW = CGFloat(norm.size) * boxW
+                let rectH = CGFloat(norm.size) * boxH
+                let cropCGRect = CGRect(x: rectX, y: rectY, width: rectW, height: rectH)
+
+                ZStack(alignment: .topLeading) {
+                    // Underlying webcam thumbnail or styled framing canvas (raw source coordinates)
+                    Group {
+                        if let thumb = webcamCropThumb {
+                            Image(nsImage: thumb)
+                                .resizable()
+                                .scaledToFill()
+                        } else {
+                            LinearGradient(
+                                colors: [Color(hex: "#263c5e"), Color(hex: "#16243b")],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        }
+                    }
+                    .frame(width: boxW, height: boxH)
+                    .clipped()
+
+                    // Darkened scrim outside the active framing rect
+                    Path { path in
+                        path.addRect(CGRect(x: 0, y: 0, width: boxW, height: boxH))
+                        path.addRect(cropCGRect)
+                    }
+                    .fill(Color.black.opacity(0.50), style: FillStyle(eoFill: true))
+                    .allowsHitTesting(false)
+
+                    // Framing rectangle: rule-of-thirds guides, border, corner brackets + pan gesture
+                    ZStack {
+                        // Subtle rule-of-thirds lines
+                        Path { path in
+                            path.move(to: CGPoint(x: rectW / 3.0, y: 0))
+                            path.addLine(to: CGPoint(x: rectW / 3.0, y: rectH))
+                            path.move(to: CGPoint(x: rectW * 2.0 / 3.0, y: 0))
+                            path.addLine(to: CGPoint(x: rectW * 2.0 / 3.0, y: rectH))
+                            path.move(to: CGPoint(x: 0, y: rectH / 3.0))
+                            path.addLine(to: CGPoint(x: rectW, y: rectH / 3.0))
+                            path.move(to: CGPoint(x: 0, y: rectH * 2.0 / 3.0))
+                            path.addLine(to: CGPoint(x: rectW, y: rectH * 2.0 / 3.0))
+                        }
+                        .stroke(Color.white.opacity(0.22), lineWidth: 0.75)
+
+                        CropCornerBracketsOverlay()
+                    }
+                    .frame(width: max(16, rectW), height: max(16, rectH))
+                    .overlay(Rectangle().stroke(p.brand.opacity(0.92), lineWidth: 1.5))
+                    .contentShape(Rectangle())
+                    .offset(x: rectX, y: rectY)
+                    .gesture(
+                        DragGesture(minimumDistance: 1, coordinateSpace: .named("webcamCropBox"))
+                            .onChanged { value in
+                                if webcamCropPanStart == nil {
+                                    webcamCropPanStart = norm
+                                    controller.beginCompositionDragUndo()
+                                }
+                                let start = webcamCropPanStart ?? norm
+                                let dx = Double(value.translation.width / boxW)
+                                let dy = Double(value.translation.height / boxH)
+                                let updated = WebcamCropMath.panFromRect(start: start, deltaX: dx, deltaY: dy)
+                                controller.composition.webcamCropX = updated.cropX
+                                controller.composition.webcamCropY = updated.cropY
+                            }
+                            .onEnded { _ in
+                                webcamCropPanStart = nil
+                                controller.commitCompositionDragUndo()
+                            }
+                    )
+                    .onTapGesture(count: 2) {
+                        controller.mutateComposition { $0.resetWebcamCrop() }
+                    }
+
+                    // Four interactive corner drag handles to zoom/scale the framing crop
+                    ForEach(WebcamCropCorner.allCases) { corner in
+                        let handlePos: CGPoint = {
+                            switch corner {
+                            case .topLeft: return CGPoint(x: rectX, y: rectY)
+                            case .topRight: return CGPoint(x: rectX + rectW, y: rectY)
+                            case .bottomLeft: return CGPoint(x: rectX, y: rectY + rectH)
+                            case .bottomRight: return CGPoint(x: rectX + rectW, y: rectY + rectH)
+                            }
+                        }()
+                        ZStack {
+                            Circle()
+                                .fill(Color.white)
+                                .frame(width: 9, height: 9)
+                                .overlay(Circle().stroke(p.brand, lineWidth: 1.5))
+                                .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
+                        }
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                        .position(
+                            x: min(boxW - 5, max(5, handlePos.x)),
+                            y: min(boxH - 5, max(5, handlePos.y))
+                        )
+                        .gesture(
+                            DragGesture(minimumDistance: 1, coordinateSpace: .named("webcamCropBox"))
+                                .onChanged { value in
+                                    if webcamCropCornerStart == nil {
+                                        webcamCropCornerStart = norm
+                                        controller.beginCompositionDragUndo()
+                                    }
+                                    let start = webcamCropCornerStart ?? norm
+                                    let dx = Double(value.translation.width / boxW)
+                                    let dy = Double(value.translation.height / boxH)
+                                    let updated = WebcamCropMath.resizeFromCorner(
+                                        start: start,
+                                        corner: corner,
+                                        deltaX: dx,
+                                        deltaY: dy
+                                    )
+                                    controller.composition.webcamCropZoom = updated.zoom
+                                    controller.composition.webcamCropX = updated.cropX
+                                    controller.composition.webcamCropY = updated.cropY
+                                }
+                                .onEnded { _ in
+                                    webcamCropCornerStart = nil
+                                    controller.commitCompositionDragUndo()
+                                }
+                        )
+                    }
+
+                    // Live zoom percentage badge
+                    Text("\(zoomPct)%")
                         .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
                         .background(Color.black.opacity(0.75), in: Capsule())
                         .padding(8)
+                        .frame(width: boxW, height: boxH, alignment: .bottomTrailing)
+                        .allowsHitTesting(false)
                 }
-                .frame(height: 136)
-                .clipShape(RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.65), lineWidth: 1.5))
-
-                Text(i18n.string("inspector.webcamCropHint"))
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(p.muted)
+                .coordinateSpace(name: "webcamCropBox")
+                .gesture(
+                    MagnificationGesture()
+                        .onChanged { scale in
+                            if webcamCropPinchStartZoom == nil {
+                                webcamCropPinchStartZoom = controller.composition.webcamCropZoom
+                                controller.beginCompositionDragUndo()
+                            }
+                            let baseZoom = webcamCropPinchStartZoom ?? 1.0
+                            let proposed = baseZoom * Double(scale)
+                            let clamped = WebcamCropMath.clampedPanForZoom(
+                                cropX: controller.composition.webcamCropX,
+                                cropY: controller.composition.webcamCropY,
+                                zoom: proposed
+                            )
+                            controller.composition.webcamCropZoom = clamped.zoom
+                            controller.composition.webcamCropX = clamped.cropX
+                            controller.composition.webcamCropY = clamped.cropY
+                        }
+                        .onEnded { _ in
+                            webcamCropPinchStartZoom = nil
+                            controller.commitCompositionDragUndo()
+                        }
+                )
             }
+            .frame(height: 136)
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.55), lineWidth: 1.25))
+
+            // Crop zoom slider (`1.00×` .. `3.00×`)
+            sliderRow(
+                isFrench ? "Zoom du recadrage" : "Crop zoom",
+                value: Binding(
+                    get: { controller.composition.webcamCropZoom },
+                    set: { newZoom in
+                        let clamped = WebcamCropMath.clampedPanForZoom(
+                            cropX: controller.composition.webcamCropX,
+                            cropY: controller.composition.webcamCropY,
+                            zoom: newZoom
+                        )
+                        controller.composition.webcamCropZoom = clamped.zoom
+                        controller.composition.webcamCropX = clamped.cropX
+                        controller.composition.webcamCropY = clamped.cropY
+                    }
+                ),
+                range: WebcamCropMath.minZoom...WebcamCropMath.maxZoom,
+                suffix: "×",
+                scale: 1,
+                resetValue: 1.0,
+                undoComposition: true,
+                palette: p
+            )
+
+            Text(i18n.string("inspector.webcamCropHint"))
+                .font(.system(size: 11.5))
+                .foregroundStyle(p.muted)
         }
+    }
+
+    private func zoom3DTiltGlyph(_ preset: Zoom3DTiltPreset, active: Bool, palette p: ResolvedThemePalette) -> some View {
+        let strokeColor = active ? p.fgEmphasis : p.muted
+        let angle: Double
+        let axis: (x: CGFloat, y: CGFloat, z: CGFloat)
+        switch preset {
+        case .off:
+            angle = 0
+            axis = (0, 1, 0)
+        case .orbit:
+            angle = 24
+            axis = (0.45, 1.0, 0)
+        case .left:
+            angle = -28
+            axis = (0, 1, 0)
+        case .right:
+            angle = 28
+            axis = (0, 1, 0)
+        }
+        return RoundedRectangle(cornerRadius: 2.5)
+            .stroke(strokeColor, lineWidth: 1.5)
+            .background(
+                RoundedRectangle(cornerRadius: 2.5)
+                    .fill(active ? p.brand.opacity(0.22) : Color.clear)
+            )
+            .frame(width: 18, height: 11)
+            .rotation3DEffect(.degrees(angle), axis: axis, perspective: 0.6)
     }
 
     private func layoutMiniGlyph(_ preset: LayoutPresetModel, active: Bool, palette p: ResolvedThemePalette) -> some View {
@@ -1344,108 +1647,8 @@ public struct FloatingInspectorView: View {
     private func selectionInspectorBody(_ selection: TimelineSelection, palette p: ResolvedThemePalette) -> some View {
         switch selection {
         case let .zoom(id):
-            if let idx = controller.document.zoomRanges.firstIndex(where: { $0.id == id }) {
-                let zoom = controller.document.zoomRanges[idx]
-                VStack(alignment: .leading, spacing: 14) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(i18n.string("inspector.zoomLevel")).font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
-                        HStack(spacing: 6) {
-                            ForEach([(UInt8(2), "1.5×"), (UInt8(3), "1.8×"), (UInt8(4), "2.2×"), (UInt8(5), "3.5×")], id: \.0) { depth, label in
-                                let active = zoom.depth == depth
-                                Button {
-                                    controller.mutate {
-                                        $0.zoomRanges[idx].depth = depth
-                                        $0.zoomRanges[idx].customScale = nil
-                                    }
-                                } label: {
-                                    Text(label)
-                                        .font(.system(size: 12, weight: .medium))
-                                        .foregroundStyle(active ? p.fgEmphasis : p.fg2)
-                                        .frame(maxWidth: .infinity, minHeight: 32)
-                                        .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
-                                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 6) {
-                            Text(i18n.string("inspector.camera3d")).font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
-                            Text(i18n.string("rec.off")).font(.system(size: 12)).foregroundStyle(p.muted)
-                        }
-                        HStack(spacing: 6) {
-                            ForEach(0..<4, id: \.self) { tiltIdx in
-                                let active = tiltIdx == 0
-                                RoundedRectangle(cornerRadius: 8)
-                                    .fill(active ? p.accentSoft : p.surface2)
-                                    .frame(maxWidth: .infinity, minHeight: 34)
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 8)
-                                            .stroke(active ? p.brand : p.border, lineWidth: 1)
-                                    )
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 2)
-                                            .stroke(active ? p.fgEmphasis : p.muted, lineWidth: 1.4)
-                                            .frame(width: 16, height: 10)
-                                    )
-                            }
-                        }
-                    }
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(i18n.string("inspector.focusMode")).font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
-                        HStack(spacing: 6) {
-                            ForEach([("manual", i18n.string("inspector.manual")), ("auto", i18n.string("inspector.auto"))], id: \.0) { modeVal, label in
-                                let active = (zoom.focusMode ?? "manual") == modeVal
-                                Button(label) {
-                                    controller.mutate { $0.zoomRanges[idx].focusMode = modeVal }
-                                }
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(active ? p.fgEmphasis : p.fg2)
-                                .frame(maxWidth: .infinity, minHeight: 32)
-                                .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
-                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(i18n.string("facet.cursor")).font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
-                        HStack(spacing: 6) {
-                            ForEach([(true, i18n.string("inspector.visible")), (false, i18n.string("inspector.hidden"))], id: \.0) { vis, label in
-                                let active = controller.composition.editableCursorEnabled == vis
-                                Button(label) {
-                                    controller.mutateComposition { $0.editableCursorEnabled = vis }
-                                }
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(active ? p.fgEmphasis : p.fg2)
-                                .frame(maxWidth: .infinity, minHeight: 32)
-                                .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
-                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-
-                    Button {
-                        controller.mutate { $0.zoomRanges[idx].focus = ZoomFocusModel(cx: 0.5, cy: 0.5) }
-                    } label: {
-                        Text(i18n.string("inspector.resetFocus"))
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(p.fg2)
-                            .frame(maxWidth: .infinity, minHeight: 34)
-                            .background(p.surface2, in: RoundedRectangle(cornerRadius: 8))
-                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border, lineWidth: 1))
-                    }
-                    .buttonStyle(.plain)
-
-                    deleteElementButton(i18n.string("inspector.deleteZoom"), palette: p) {
-                        controller.deleteSelectedElement()
-                    }
-                }
+            if let zoom = controller.document.zoomRanges.first(where: { $0.id == id }) {
+                zoomSelectionInspectorBody(id: id, zoom: zoom, palette: p)
             }
 
         case let .annotation(id):
@@ -1471,19 +1674,8 @@ public struct FloatingInspectorView: View {
             }
 
         case let .audioTrack(id):
-            if let idx = controller.document.audioTracks.firstIndex(where: { $0.id == id }) {
-                let track = controller.document.audioTracks[idx]
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(track.label).font(.subheadline.weight(.semibold)).foregroundStyle(p.fgEmphasis)
-                    Toggle(i18n.string("inspector.muted"), isOn: Binding(
-                        get: { track.muted },
-                        set: { val in controller.mutate { $0.audioTracks[idx].muted = val } }
-                    ))
-                    sliderRow(i18n.string("inspector.gain"), value: Binding(
-                        get: { track.gainDb },
-                        set: { val in controller.mutate { $0.audioTracks[idx].gainDb = val } }
-                    ), range: -30...12, suffix: "dB", scale: 1, palette: p)
-                }
+            if let track = controller.document.audioTracks.first(where: { $0.id == id }) {
+                audioTrackSelectionInspectorBody(id: id, track: track, palette: p)
             }
 
         case let .clip(id):
@@ -1551,10 +1743,469 @@ public struct FloatingInspectorView: View {
                 }
             }
 
-        default:
-            Text(i18n.string("inspector.selection"))
-                .font(.caption)
-                .foregroundStyle(p.muted)
+        case let .layoutRegion(id):
+            if let region = (controller.document.layoutRegions ?? []).first(where: { $0.id == id }) {
+                let isFrench = i18n.currentLocale.hasPrefix("fr")
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(spacing: 6) {
+                        Text(i18n.string("inspector.preset"))
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(p.fg2)
+                        Text(i18n.layoutPresetLabel(region.preset))
+                            .font(.system(size: 12))
+                            .foregroundStyle(p.muted)
+                    }
+                    HStack(spacing: 6) {
+                        ForEach(LayoutPresetModel.allCases, id: \.self) { preset in
+                            let active = region.preset == preset
+                            Button {
+                                controller.mutate { doc in
+                                    guard var regions = doc.layoutRegions,
+                                          let rIdx = regions.firstIndex(where: { $0.id == id }) else { return }
+                                    regions[rIdx].preset = preset
+                                    doc.layoutRegions = regions
+                                }
+                            } label: {
+                                layoutMiniGlyph(preset, active: active, palette: p)
+                                    .frame(maxWidth: .infinity, minHeight: 34)
+                                    .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
+                                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                            .help(i18n.layoutPresetLabel(preset))
+                        }
+                    }
+                    deleteElementButton(
+                        isFrench ? "Supprimer la région de mise en page" : "Delete layout region",
+                        palette: p
+                    ) {
+                        controller.deleteLayoutRegion(id: id)
+                    }
+                }
+            }
+        }
+    }
+
+    @MainActor
+    private func zoomSelectionInspectorBody(
+        id: String,
+        zoom: AxcutZoomRegionModel,
+        palette p: ResolvedThemePalette
+    ) -> some View {
+        let isFrench = i18n.currentLocale.hasPrefix("fr")
+        let activeTilt = Zoom3DTiltPreset.from(rotationPreset: zoom.rotationPreset)
+        let cursorHidden = zoom.hideCursor ?? false
+
+        return VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text(i18n.string("inspector.zoomLevel"))
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(p.fg2)
+                    Spacer()
+                    Text(String(format: "%.2f×", zoom.effectiveScale))
+                        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                        .foregroundStyle(zoom.customScale != nil ? p.brand : p.muted)
+                }
+
+                // Preset depth buttons (`1.25×`..`3.5×`)
+                HStack(spacing: 4) {
+                    ForEach([
+                        (UInt8(1), "1.25×"),
+                        (UInt8(2), "1.5×"),
+                        (UInt8(3), "1.8×"),
+                        (UInt8(4), "2.2×"),
+                        (UInt8(5), "3.5×"),
+                    ], id: \.0) { depth, label in
+                        let active = zoom.customScale == nil && zoom.depth == depth
+                        Button {
+                            controller.updateZoomRegion(id: id) { region in
+                                region.depth = depth
+                                region.customScale = nil
+                            }
+                        } label: {
+                            Text(label)
+                                .font(.system(size: 11, weight: .medium))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                                .foregroundStyle(active ? p.fgEmphasis : p.fg2)
+                                .frame(maxWidth: .infinity, minHeight: 30)
+                                .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 7))
+                                .overlay(RoundedRectangle(cornerRadius: 7).stroke(active ? p.brand : p.border, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                // Custom scale slider + stepper (`1.00×`..`5.00×`)
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                        Text(isFrench ? "Échelle personnalisée" : "Custom scale")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(p.fg2)
+                        Spacer()
+                        Button {
+                            let stepped = max(1.0, ((zoom.effectiveScale - 0.10) * 20.0).rounded() / 20.0)
+                            controller.updateZoomRegion(id: id) { $0.customScale = stepped }
+                        } label: {
+                            Image(systemName: "minus")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(p.fg2)
+                                .frame(width: 22, height: 22)
+                                .background(p.surface2, in: RoundedRectangle(cornerRadius: 6))
+                                .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                        .help(isFrench ? "Diminuer le zoom" : "Decrease zoom scale")
+
+                        Button {
+                            let stepped = min(5.0, ((zoom.effectiveScale + 0.10) * 20.0).rounded() / 20.0)
+                            controller.updateZoomRegion(id: id) { $0.customScale = stepped }
+                        } label: {
+                            Image(systemName: "plus")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(p.fg2)
+                                .frame(width: 22, height: 22)
+                                .background(p.surface2, in: RoundedRectangle(cornerRadius: 6))
+                                .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                        .help(isFrench ? "Augmenter le zoom" : "Increase zoom scale")
+
+                        if zoom.customScale != nil {
+                            Button {
+                                controller.updateZoomRegion(id: id) { $0.customScale = nil }
+                            } label: {
+                                LucideIconView("rotate-ccw", size: 11, strokeWidth: 2.0, fallback: "arrow.counterclockwise")
+                                    .foregroundStyle(p.muted)
+                                    .frame(width: 20, height: 20)
+                            }
+                            .buttonStyle(.plain)
+                            .help(isFrench ? "Réinitialiser l’échelle personnalisée" : "Reset custom scale")
+                        }
+                    }
+
+                    V4SliderView(
+                        value: Binding(
+                            get: { zoom.effectiveScale },
+                            set: { rawVal in
+                                let snapped = min(5.0, max(1.0, (rawVal * 20.0).rounded() / 20.0))
+                                controller.updateZoomRegion(id: id, recordUndo: false) {
+                                    $0.customScale = snapped
+                                }
+                            }
+                        ),
+                        range: 1.0...5.0,
+                        palette: p
+                    ) { editing in
+                        if editing {
+                            controller.beginCompositionDragUndo()
+                        } else {
+                            controller.commitCompositionDragUndo()
+                        }
+                    }
+                }
+            }
+
+            // Real 3D camera tilt presets (`Off` | `Orbit` | `Left` | `Right`)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Text(i18n.string("inspector.camera3d"))
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(p.fg2)
+                    Text(activeTilt.label(french: isFrench))
+                        .font(.system(size: 12))
+                        .foregroundStyle(activeTilt == .off ? p.muted : p.brand)
+                }
+                HStack(spacing: 6) {
+                    ForEach(Zoom3DTiltPreset.allCases) { preset in
+                        let active = activeTilt == preset
+                        Button {
+                            controller.updateZoomRegion(id: id) { $0.rotationPreset = preset.modelValue }
+                        } label: {
+                            VStack(spacing: 4) {
+                                zoom3DTiltGlyph(preset, active: active, palette: p)
+                                Text(preset.label(french: isFrench))
+                                    .font(.system(size: 10, weight: .medium))
+                                    .foregroundStyle(active ? p.fgEmphasis : p.muted)
+                                    .lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 42)
+                            .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8)
+                                    .stroke(active ? p.brand : p.border, lineWidth: 1)
+                            )
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help(preset.label(french: isFrench))
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text(i18n.string("inspector.focusMode")).font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
+                HStack(spacing: 6) {
+                    ForEach([("manual", i18n.string("inspector.manual")), ("auto", i18n.string("inspector.auto"))], id: \.0) { modeVal, label in
+                        let active = (zoom.focusMode ?? "manual").lowercased() == modeVal
+                        Button(label) {
+                            controller.updateZoomRegion(id: id) { $0.focusMode = modeVal }
+                        }
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(active ? p.fgEmphasis : p.fg2)
+                        .frame(maxWidth: .infinity, minHeight: 32)
+                        .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            // Per-region cursor visibility (`zoom.hideCursor`), NEVER mutating global cursor settings
+            VStack(alignment: .leading, spacing: 6) {
+                Text(i18n.string("facet.cursor")).font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
+                HStack(spacing: 6) {
+                    ForEach([(false, i18n.string("inspector.visible")), (true, i18n.string("inspector.hidden"))], id: \.0) { shouldHide, label in
+                        let active = cursorHidden == shouldHide
+                        Button(label) {
+                            controller.updateZoomRegion(id: id) { $0.hideCursor = shouldHide }
+                        }
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(active ? p.fgEmphasis : p.fg2)
+                        .frame(maxWidth: .infinity, minHeight: 32)
+                        .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            Button {
+                controller.updateZoomRegion(id: id) { $0.focus = ZoomFocusModel(cx: 0.5, cy: 0.5) }
+            } label: {
+                Text(i18n.string("inspector.resetFocus"))
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(p.fg2)
+                    .frame(maxWidth: .infinity, minHeight: 34)
+                    .background(p.surface2, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border, lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+
+            deleteElementButton(i18n.string("inspector.deleteZoom"), palette: p) {
+                controller.deleteSelectedElement()
+            }
+        }
+    }
+
+    @MainActor
+    private func audioTrackSelectionInspectorBody(
+        id: String,
+        track: AxcutAudioTrackModel,
+        palette p: ResolvedThemePalette
+    ) -> some View {
+        let isFrench = i18n.currentLocale.hasPrefix("fr")
+        let kindLabel = track.kind == .music
+            ? (isFrench ? "Musique" : "Music")
+            : (isFrench ? "Voix off" : "Voiceover")
+        let fadeInSec = min(5.0, Double(track.fadeInMs) / 1000.0)
+        let fadeOutSec = min(5.0, Double(track.fadeOutMs) / 1000.0)
+        let shownGain = abs(track.gainDb) < 0.05 ? 0.0 : track.gainDb
+
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 8) {
+                Text(track.label)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(p.fgEmphasis)
+                    .lineLimit(1)
+                Spacer()
+                Text(kindLabel)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(p.audioPill)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(p.audioPill.opacity(0.14), in: Capsule())
+            }
+
+            // Gain (`-36 dB` .. `+12 dB`)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(i18n.string("inspector.gain"))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(p.fg2)
+                    Spacer()
+                    Text(shownGain == 0.0 ? "0.0 dB" : String(format: "%+.1f dB", shownGain))
+                        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                        .foregroundStyle(p.muted)
+                    Button {
+                        controller.updateAudioTrack(id: id) { $0.gainDb = 0.0 }
+                    } label: {
+                        LucideIconView("rotate-ccw", size: 11, strokeWidth: 2.0, fallback: "arrow.counterclockwise")
+                            .foregroundStyle(p.muted)
+                            .frame(width: 18, height: 18)
+                    }
+                    .buttonStyle(.plain)
+                    .help(isFrench ? "Réinitialiser le gain" : "Reset gain")
+                }
+                V4SliderView(
+                    value: Binding(
+                        get: { min(12.0, max(-36.0, track.gainDb)) },
+                        set: { rawDb in
+                            let snapped = (min(12.0, max(-36.0, rawDb)) * 2.0).rounded() / 2.0
+                            controller.updateAudioTrack(id: id, recordUndo: false) { $0.gainDb = snapped }
+                        }
+                    ),
+                    range: -36.0...12.0,
+                    palette: p
+                ) { editing in
+                    if editing {
+                        controller.beginCompositionDragUndo()
+                    } else {
+                        controller.commitCompositionDragUndo()
+                    }
+                }
+            }
+
+            // Fade In (`0.0s` .. `5.0s`)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(i18n.string("settings.audioTrack.fadeIn", fallback: isFrench ? "Fondu d’entrée" : "Fade in"))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(p.fg2)
+                    Spacer()
+                    Text(String(format: "%.1fs", fadeInSec))
+                        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                        .foregroundStyle(p.muted)
+                    Button {
+                        controller.updateAudioTrack(id: id) { $0.fadeInMs = 0 }
+                    } label: {
+                        LucideIconView("rotate-ccw", size: 11, strokeWidth: 2.0, fallback: "arrow.counterclockwise")
+                            .foregroundStyle(p.muted)
+                            .frame(width: 18, height: 18)
+                    }
+                    .buttonStyle(.plain)
+                    .help(isFrench ? "Réinitialiser le fondu d’entrée" : "Reset fade in")
+                }
+                V4SliderView(
+                    value: Binding(
+                        get: { fadeInSec },
+                        set: { rawSec in
+                            let clamped = min(5.0, max(0.0, rawSec))
+                            let snappedMs = UInt64((clamped * 20.0).rounded()) * 50
+                            controller.updateAudioTrack(id: id, recordUndo: false) { $0.fadeInMs = snappedMs }
+                        }
+                    ),
+                    range: 0.0...5.0,
+                    palette: p
+                ) { editing in
+                    if editing {
+                        controller.beginCompositionDragUndo()
+                    } else {
+                        controller.commitCompositionDragUndo()
+                    }
+                }
+            }
+
+            // Fade Out (`0.0s` .. `5.0s`)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(i18n.string("settings.audioTrack.fadeOut", fallback: isFrench ? "Fondu de sortie" : "Fade out"))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(p.fg2)
+                    Spacer()
+                    Text(String(format: "%.1fs", fadeOutSec))
+                        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                        .foregroundStyle(p.muted)
+                    Button {
+                        controller.updateAudioTrack(id: id) { $0.fadeOutMs = 0 }
+                    } label: {
+                        LucideIconView("rotate-ccw", size: 11, strokeWidth: 2.0, fallback: "arrow.counterclockwise")
+                            .foregroundStyle(p.muted)
+                            .frame(width: 18, height: 18)
+                    }
+                    .buttonStyle(.plain)
+                    .help(isFrench ? "Réinitialiser le fondu de sortie" : "Reset fade out")
+                }
+                V4SliderView(
+                    value: Binding(
+                        get: { fadeOutSec },
+                        set: { rawSec in
+                            let clamped = min(5.0, max(0.0, rawSec))
+                            let snappedMs = UInt64((clamped * 20.0).rounded()) * 50
+                            controller.updateAudioTrack(id: id, recordUndo: false) { $0.fadeOutMs = snappedMs }
+                        }
+                    ),
+                    range: 0.0...5.0,
+                    palette: p
+                ) { editing in
+                    if editing {
+                        controller.beginCompositionDragUndo()
+                    } else {
+                        controller.commitCompositionDragUndo()
+                    }
+                }
+            }
+
+            HStack {
+                Text(i18n.string("inspector.muted"))
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(p.fg2)
+                Spacer()
+                Toggle("", isOn: Binding(
+                    get: { track.muted },
+                    set: { val in controller.updateAudioTrack(id: id) { $0.muted = val } }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .tint(p.brand)
+            }
+
+            HStack {
+                Text(i18n.string("settings.audioTrack.loop", fallback: isFrench ? "Boucle" : "Loop"))
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(p.fg2)
+                Spacer()
+                Toggle("", isOn: Binding(
+                    get: { track.loopEnabled },
+                    set: { enabled in
+                        let totalEndMs = controller.totalDurationSec * 1000.0
+                        controller.updateAudioTrack(id: id) { region in
+                            region.loopEnabled = enabled
+                            if enabled && totalEndMs > region.endMs {
+                                region.endMs = totalEndMs
+                            }
+                        }
+                    }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .tint(p.brand)
+            }
+
+            Button {
+                controller.resetAudioTrack(id: id)
+            } label: {
+                HStack(spacing: 6) {
+                    LucideIconView("rotate-ccw", size: 12, strokeWidth: 2.0, fallback: "arrow.counterclockwise")
+                    Text(i18n.string("inspector.resetAudio"))
+                }
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(p.fg2)
+                .frame(maxWidth: .infinity, minHeight: 34)
+                .background(p.surface2, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border, lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+
+            deleteElementButton(
+                i18n.string("settings.audioTrack.delete", fallback: isFrench ? "Supprimer la piste audio" : "Delete audio track"),
+                palette: p
+            ) {
+                controller.deleteAudioTrack(id: id)
+            }
         }
     }
 

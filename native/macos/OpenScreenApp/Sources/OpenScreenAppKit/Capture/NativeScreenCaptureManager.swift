@@ -3,6 +3,7 @@ import AVFoundation
 import CoreMedia
 import CoreVideo
 import Foundation
+import QuartzCore
 import ScreenCaptureKit
 
 public struct CaptureSourceDescriptor: Identifiable, Equatable, @unchecked Sendable {
@@ -258,6 +259,98 @@ public enum CaptureError: Error, LocalizedError {
     }
 }
 
+/// Non-destructive macOS desktop-icon hider that covers desktop icons with a borderless,
+/// click-through wallpaper backdrop at `desktopIconWindow + 1` (below normal app windows & Dock,
+/// above Finder desktop icons) during active recording, without touching Finder defaults or restarting Finder.
+@MainActor
+public final class DesktopIconsOverlayController: ObservableObject {
+    public static let shared = DesktopIconsOverlayController()
+
+    private final class WindowHolder: @unchecked Sendable {
+        var windows: [NSWindow] = []
+    }
+
+    @Published public private(set) var isActive: Bool = false
+    private let holder = WindowHolder()
+
+    public static var overlayWindowLevel: NSWindow.Level {
+        NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
+    }
+
+    public init() {}
+
+    deinit {
+        let holder = self.holder
+        Task { @MainActor in
+            for win in holder.windows {
+                win.orderOut(nil)
+                win.close()
+            }
+            holder.windows.removeAll()
+        }
+    }
+
+    public func show(for screens: [NSScreen] = NSScreen.screens) {
+        hide()
+        guard !screens.isEmpty else { return }
+        var created: [NSWindow] = []
+        for screen in screens {
+            let frame = screen.frame
+            let win = NSWindow(
+                contentRect: frame,
+                styleMask: [.borderless],
+                backing: .buffered,
+                defer: false,
+                screen: screen
+            )
+            win.level = Self.overlayWindowLevel
+            win.isOpaque = true
+            win.hasShadow = false
+            win.ignoresMouseEvents = true
+            win.isReleasedWhenClosed = false
+            win.backgroundColor = NSColor(srgbRed: 0.08, green: 0.10, blue: 0.14, alpha: 1.0)
+            win.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+
+            if let wallpaperURL = NSWorkspace.shared.desktopImageURL(for: screen),
+               let wallpaperImage = NSImage(contentsOf: wallpaperURL) {
+                if let cgImage = wallpaperImage.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+                    let backdrop = NSView(frame: NSRect(origin: .zero, size: frame.size))
+                    backdrop.autoresizingMask = [.width, .height]
+                    backdrop.wantsLayer = true
+                    backdrop.layer?.contents = cgImage
+                    backdrop.layer?.contentsGravity = .resizeAspectFill
+                    backdrop.layer?.masksToBounds = true
+                    win.contentView = backdrop
+                } else {
+                    let imageView = NSImageView(frame: NSRect(origin: .zero, size: frame.size))
+                    imageView.autoresizingMask = [.width, .height]
+                    imageView.imageScaling = .scaleProportionallyUpOrDown
+                    imageView.image = wallpaperImage
+                    win.contentView = imageView
+                }
+            } else {
+                let backdrop = NSView(frame: NSRect(origin: .zero, size: frame.size))
+                backdrop.autoresizingMask = [.width, .height]
+                win.contentView = backdrop
+            }
+            win.setFrame(frame, display: true)
+            win.orderFront(nil)
+            created.append(win)
+        }
+        holder.windows = created
+        isActive = !created.isEmpty
+    }
+
+    public func hide() {
+        for win in holder.windows {
+            win.orderOut(nil)
+            win.close()
+        }
+        holder.windows.removeAll()
+        isActive = false
+    }
+}
+
 @MainActor
 public final class NativeScreenCaptureManager: NSObject, ObservableObject {
     public static let shared = NativeScreenCaptureManager()
@@ -272,7 +365,11 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
     @Published public var captureMicrophone: Bool = false
     @Published public var captureWebcam: Bool = false
     @Published public var captureEditableCursor: Bool = true
-    @Published public var hideDesktopIcons: Bool = false
+    @Published public var hideDesktopIcons: Bool = UserDefaults.standard.bool(forKey: "openscreen-hide-desktop-icons") {
+        didSet {
+            UserDefaults.standard.set(hideDesktopIcons, forKey: "openscreen-hide-desktop-icons")
+        }
+    }
     @Published public var appendToCurrentProjectOnStop: Bool = false
     @Published public private(set) var lastOutputURL: URL?
     @Published public private(set) var lastSession: CapturedSessionResult?
@@ -512,6 +609,9 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
             if #available(macOS 15.0, *), captureMicrophone {
                 try? scStream.addStreamOutput(self, type: .microphone, sampleHandlerQueue: writerQueue)
             }
+            if hideDesktopIcons {
+                DesktopIconsOverlayController.shared.show()
+            }
             try await scStream.startCapture()
 
             self.stream = scStream
@@ -525,6 +625,7 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
 
             startTimersAndCursorSampling()
         } catch {
+            DesktopIconsOverlayController.shared.hide()
             lastError = error.localizedDescription
         }
     }
@@ -551,6 +652,7 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
         guard isRecording else { return }
         let wasAppend = appendToCurrentProjectOnStop
         stopTimersAndCursorSampling()
+        DesktopIconsOverlayController.shared.hide()
         isRecording = false
         isPaused = false
         appendToCurrentProjectOnStop = false
@@ -581,6 +683,7 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
     public func stopRecording() async -> URL? {
         guard isRecording else { return nil }
         stopTimersAndCursorSampling()
+        DesktopIconsOverlayController.shared.hide()
         isRecording = false
         isPaused = false
         isSaving = true
@@ -766,6 +869,7 @@ extension NativeScreenCaptureManager: SCStreamDelegate, SCStreamOutput {
             self.lastError = error.localizedDescription
             self.isRecording = false
             self.stopTimersAndCursorSampling()
+            DesktopIconsOverlayController.shared.hide()
         }
     }
 

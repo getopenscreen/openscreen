@@ -14,10 +14,13 @@ use openscreen_core::{
 
 pub enum TimelineEdit {
     ImportAudio(f64, Box<AxcutAsset>),
+    ImportVoiceover(f64, Box<AxcutAsset>),
     Speed(f64),
     Layout(f64, LayoutPreset),
     AutoZoom,
+    SmartCuts,
     AutoFocus,
+    ClearTimeline,
     Reorder(String, usize),
     Duplicate(String),
     Delete(String),
@@ -53,6 +56,11 @@ impl TimelineEdit {
                 super::tools::import_audio(&mut next, sec, *asset)?;
                 history.push_snapshot("Import audio", std::mem::replace(doc, next));
             }
+            Self::ImportVoiceover(sec, asset) => {
+                let mut next = doc.clone();
+                super::tools::import_voiceover(&mut next, sec, *asset)?;
+                history.push_snapshot("Record voiceover", std::mem::replace(doc, next));
+            }
             Self::Speed(sec) => {
                 let mut next = doc.clone();
                 super::tools::speed(&mut next, sec)?;
@@ -63,10 +71,20 @@ impl TimelineEdit {
                 super::tools::auto_zoom(&mut next)?;
                 history.push_snapshot("Auto-zoom", std::mem::replace(doc, next));
             }
+            Self::SmartCuts => {
+                let mut next = doc.clone();
+                super::tools::smart_cuts(&mut next)?;
+                history.push_snapshot("Smart cuts", std::mem::replace(doc, next));
+            }
             Self::AutoFocus => {
                 let mut next = doc.clone();
                 super::tools::auto_focus(&mut next)?;
                 history.push_snapshot("Auto-focus", std::mem::replace(doc, next));
+            }
+            Self::ClearTimeline => {
+                let mut next = doc.clone();
+                super::tools::clear_timeline(&mut next)?;
+                history.push_snapshot("Clear timeline", std::mem::replace(doc, next));
             }
             Self::Reorder(clip_id, to_index) => {
                 if doc
@@ -456,5 +474,118 @@ mod tests {
         assert_eq!((groups[0].start, groups[1].start), (3., 8.));
         history.undo(&mut doc);
         assert_eq!(pills::trim_pills(&doc).len(), 1);
+    }
+
+    #[test]
+    fn smart_cuts_and_clear_timeline_preserve_clips_and_audio_with_undo() {
+        use openscreen_core::document::{
+            AssetKind, AudioTrackKind, AxcutTranscript, AxcutTranscriptSegment, AxcutWord,
+            TranscriptSegmentKind, WordSource,
+        };
+
+        let mut doc = three_clips();
+        doc.transcripts.push(AxcutTranscript {
+            asset_id: "shared".into(),
+            language: "en".into(),
+            source_dsl_path: None,
+            source_json_path: None,
+            segments: vec![AxcutTranscriptSegment {
+                id: "seg1".into(),
+                kind: TranscriptSegmentKind::Speech,
+                start_sec: 2.2,
+                end_sec: 5.5,
+                text: "Hello um world".into(),
+                word_ids: vec!["w1".into(), "w2".into(), "w3".into()],
+            }],
+            words: vec![
+                AxcutWord {
+                    fragment_of: None,
+                    id: "w1".into(),
+                    segment_id: "seg1".into(),
+                    start_sec: 2.2,
+                    end_sec: 2.6,
+                    text: "Hello".into(),
+                    original_text: None,
+                    source: Some(WordSource::Asr),
+                    camera_requested: None,
+                    keep_voice: false,
+                },
+                AxcutWord {
+                    fragment_of: None,
+                    id: "w2".into(),
+                    segment_id: "seg1".into(),
+                    start_sec: 2.7,
+                    end_sec: 3.0,
+                    text: "um".into(),
+                    original_text: None,
+                    source: Some(WordSource::Asr),
+                    camera_requested: None,
+                    keep_voice: false,
+                },
+                AxcutWord {
+                    fragment_of: None,
+                    id: "w3".into(),
+                    segment_id: "seg1".into(),
+                    start_sec: 4.5,
+                    end_sec: 5.2,
+                    text: "world".into(),
+                    original_text: None,
+                    source: Some(WordSource::Asr),
+                    camera_requested: None,
+                    keep_voice: false,
+                },
+            ],
+        });
+
+        let mut history = CommandHistory::new(20);
+        let before_smart = doc.clone();
+        TimelineEdit::SmartCuts
+            .apply(&mut doc, &mut history)
+            .unwrap();
+        assert!(
+            doc.timeline.trim_ranges.len() >= 2,
+            "SmartCuts should trim both the silence gap and filler word"
+        );
+        history.undo(&mut doc);
+        assert_eq!(doc, before_smart);
+
+        // Add zoom, speed, voiceover, and trim; ClearTimeline removes edits while preserving clips & audio.
+        crate::ui_state::add_zoom_with_history(&mut history, &mut doc, 1., 3., 2, 0.5, 0.5)
+            .unwrap();
+        TimelineEdit::Speed(4.)
+            .apply(&mut doc, &mut history)
+            .unwrap();
+        let vo_asset = AxcutAsset {
+            id: "vo_1".into(),
+            kind: AssetKind::Audio,
+            label: "Voiceover (0:03)".into(),
+            original_path: "vo.wav".into(),
+            proxy_path: None,
+            waveform_path: None,
+            duration_sec: Some(3.),
+            size_bytes: Some(288_044),
+            video: None,
+            audio: None,
+            transcription_failure: None,
+            camera_track: None,
+        };
+        TimelineEdit::ImportVoiceover(1., Box::new(vo_asset))
+            .apply(&mut doc, &mut history)
+            .unwrap();
+        assert_eq!(doc.audio_tracks.len(), 1);
+        assert_eq!(doc.audio_tracks[0].kind, AudioTrackKind::Voiceover);
+
+        let before_clear = doc.clone();
+        TimelineEdit::ClearTimeline
+            .apply(&mut doc, &mut history)
+            .unwrap();
+        assert!(doc.zoom_ranges.is_empty());
+        assert!(doc.timeline.speed_ranges.is_empty());
+        assert!(doc.timeline.trim_ranges.is_empty());
+        assert_eq!(doc.timeline.clips.len(), 3, "clips must be preserved");
+        assert_eq!(doc.audio_tracks.len(), 1, "audio tracks must be preserved");
+
+        history.undo(&mut doc);
+        assert_eq!(doc, before_clear);
     }
 }

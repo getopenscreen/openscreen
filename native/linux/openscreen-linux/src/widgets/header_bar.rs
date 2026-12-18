@@ -61,6 +61,8 @@ pub struct HeaderBarWidget {
     pub export_btn: gtk4::Button,
     pub prefs_btn: gtk4::Button,
     pub preset_store: Rc<RefCell<StylePresetStore>>,
+    pub presets_list: gtk4::Box,
+    pub prepared_update: Rc<RefCell<Option<openscreen_app::updater::PreparedUpdate>>>,
     locale_reg: LocaleRegistry,
     theme_state: Rc<RefCell<ThemeMode>>,
     theme_label: gtk4::Label,
@@ -513,24 +515,36 @@ impl HeaderBarWidget {
 
         {
             let cb = Rc::clone(&callbacks.on_mode_change);
+            let chat_btn = chat_toggle_btn.clone();
+            let sep = sep_l1.clone();
             mode_media_btn.connect_toggled(move |b| {
                 if b.is_active() {
+                    chat_btn.set_visible(false);
+                    sep.set_visible(false);
                     cb(EditorMode::Media);
                 }
             });
         }
         {
             let cb = Rc::clone(&callbacks.on_mode_change);
+            let chat_btn = chat_toggle_btn.clone();
+            let sep = sep_l1.clone();
             mode_edit_btn.connect_toggled(move |b| {
                 if b.is_active() {
+                    chat_btn.set_visible(true);
+                    sep.set_visible(true);
                     cb(EditorMode::Edit);
                 }
             });
         }
         {
             let cb = Rc::clone(&callbacks.on_mode_change);
+            let chat_btn = chat_toggle_btn.clone();
+            let sep = sep_l1.clone();
             mode_rec_btn.connect_toggled(move |b| {
                 if b.is_active() {
+                    chat_btn.set_visible(false);
+                    sep.set_visible(false);
                     cb(EditorMode::Rec);
                 }
             });
@@ -671,9 +685,16 @@ impl HeaderBarWidget {
         presets_root.set_margin_bottom(10);
         presets_root.set_margin_start(10);
         presets_root.set_margin_end(10);
-        presets_root.set_width_request(280);
+        presets_root.set_width_request(332);
 
         let presets_list = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+        let presets_status_lbl = gtk4::Label::new(None);
+        presets_status_lbl.add_css_class("caption");
+        presets_status_lbl.add_css_class("openscreen-muted");
+        presets_status_lbl.set_xalign(0.0);
+        presets_status_lbl.set_wrap(true);
+        presets_status_lbl.set_visible(false);
+
         let new_preset_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
         let new_preset_entry = gtk4::Entry::new();
         new_preset_entry.set_placeholder_text(Some(
@@ -699,41 +720,216 @@ impl HeaderBarWidget {
         new_preset_row.append(&new_preset_entry);
         new_preset_row.append(&save_preset_btn);
 
+        let pres_hdr_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
         let pres_hdr = gtk4::Label::new(Some(&initial_locale.t_or(
             "settings.stylePresets.menuLabel",
             "Style Presets",
         )));
         pres_hdr.add_css_class("heading");
         pres_hdr.set_xalign(0.0);
+        pres_hdr.set_hexpand(true);
         locale_reg.bind_label(&pres_hdr, "settings.stylePresets.menuLabel", "Style Presets");
-        presets_root.append(&pres_hdr);
+        let clear_default_btn = gtk4::Button::with_label(&initial_locale.t_or(
+            "settings.stylePresets.clearDefault",
+            "Clear default",
+        ));
+        clear_default_btn.add_css_class("flat");
+        clear_default_btn.add_css_class("caption");
+        clear_default_btn.set_tooltip_text(Some("Clear default style preset for new projects"));
+        clear_default_btn.set_visible(false);
+        pres_hdr_row.append(&pres_hdr);
+        pres_hdr_row.append(&clear_default_btn);
+
+        presets_root.append(&pres_hdr_row);
         presets_root.append(&presets_list);
+        presets_root.append(&presets_status_lbl);
         presets_root.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
         presets_root.append(&new_preset_row);
         presets_popover.set_child(Some(&presets_root));
         presets_btn.set_popover(Some(&presets_popover));
 
+        let renaming_id: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+        let confirm_delete_id: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+        let rebuild_slot: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+
         let rebuild_presets_list: Rc<dyn Fn()> = {
             let store_ref = Rc::clone(&preset_store);
             let list_ref = presets_list.clone();
             let pop_ref = presets_popover.clone();
+            let status_ref = presets_status_lbl.clone();
+            let clear_def_ref = clear_default_btn.clone();
             let apply_cb = Rc::clone(&callbacks.on_apply_preset);
+            let get_style_cb = Rc::clone(&callbacks.get_current_style);
+            let rename_slot = Rc::clone(&renaming_id);
+            let del_slot = Rc::clone(&confirm_delete_id);
+            let self_slot = Rc::clone(&rebuild_slot);
             Rc::new(move || {
                 while let Some(ch) = list_ref.first_child() {
                     list_ref.remove(&ch);
                 }
                 let entries = store_ref.borrow().list();
                 let default_id = store_ref.borrow().default_preset_id();
+                clear_def_ref.set_visible(default_id.is_some());
+                let active_rename = rename_slot.borrow().clone();
+                let active_confirm_del = del_slot.borrow().clone();
+
                 for entry in entries {
                     let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
                     let is_def = default_id.as_deref() == Some(entry.id.as_str());
-                    let apply_btn = gtk4::Button::with_label(&if is_def {
+
+                    if active_confirm_del.as_deref() == Some(entry.id.as_str()) {
+                        let prompt = gtk4::Label::new(Some(&format!(
+                            "Delete \"{}\"?",
+                            entry.name
+                        )));
+                        prompt.set_xalign(0.0);
+                        prompt.set_hexpand(true);
+                        prompt.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                        row.append(&prompt);
+
+                        let cancel_btn = gtk4::Button::with_label("Cancel");
+                        cancel_btn.add_css_class("openscreen-seg-btn");
+                        {
+                            let ds = Rc::clone(&del_slot);
+                            let rb = Rc::clone(&self_slot);
+                            cancel_btn.connect_clicked(move |_| {
+                                *ds.borrow_mut() = None;
+                                trigger_preset_rebuild(&rb);
+                            });
+                        }
+                        row.append(&cancel_btn);
+
+                        let confirm_btn = gtk4::Button::with_label("Delete");
+                        confirm_btn.add_css_class("openscreen-danger-btn");
+                        {
+                            let st_ref = Rc::clone(&store_ref);
+                            let ds = Rc::clone(&del_slot);
+                            let rb = Rc::clone(&self_slot);
+                            let st_lbl = status_ref.clone();
+                            let eid = entry.id.clone();
+                            let ename = entry.name.clone();
+                            confirm_btn.connect_clicked(move |_| {
+                                let res = st_ref.borrow().delete(&eid);
+                                match res {
+                                    Ok(()) => {
+                                        *ds.borrow_mut() = None;
+                                        st_lbl.set_text(&format!("Deleted \"{ename}\""));
+                                        st_lbl.set_visible(true);
+                                        trigger_preset_rebuild(&rb);
+                                    }
+                                    Err(err) => {
+                                        st_lbl.set_text(&err.to_string());
+                                        st_lbl.set_visible(true);
+                                    }
+                                }
+                            });
+                        }
+                        row.append(&confirm_btn);
+                        list_ref.append(&row);
+                        continue;
+                    }
+
+                    if active_rename.as_deref() == Some(entry.id.as_str()) {
+                        let rename_entry = gtk4::Entry::new();
+                        rename_entry.set_text(&entry.name);
+                        rename_entry.set_hexpand(true);
+
+                        let commit_rename: Rc<dyn Fn()> = {
+                            let st_ref = Rc::clone(&store_ref);
+                            let rs = Rc::clone(&rename_slot);
+                            let rb = Rc::clone(&self_slot);
+                            let st_lbl = status_ref.clone();
+                            let re = rename_entry.clone();
+                            let eid = entry.id.clone();
+                            Rc::new(move || {
+                                let next_name = re.text().to_string();
+                                let res = st_ref.borrow().rename(&eid, &next_name);
+                                match res {
+                                    Ok(updated) => {
+                                        *rs.borrow_mut() = None;
+                                        st_lbl.set_text(&format!("Renamed to \"{}\"", updated.name));
+                                        st_lbl.set_visible(true);
+                                        trigger_preset_rebuild(&rb);
+                                    }
+                                    Err(err) => {
+                                        st_lbl.set_text(&err.to_string());
+                                        st_lbl.set_visible(true);
+                                    }
+                                }
+                            })
+                        };
+                        {
+                            let commit = Rc::clone(&commit_rename);
+                            rename_entry.connect_activate(move |_| commit());
+                        }
+                        {
+                            let rs = Rc::clone(&rename_slot);
+                            let rb = Rc::clone(&self_slot);
+                            let key_c = gtk4::EventControllerKey::new();
+                            key_c.connect_key_pressed(move |_, keyval, _, _| {
+                                if keyval == gdk::Key::Escape {
+                                    *rs.borrow_mut() = None;
+                                    trigger_preset_rebuild(&rb);
+                                    return gtk4::glib::Propagation::Stop;
+                                }
+                                gtk4::glib::Propagation::Proceed
+                            });
+                            rename_entry.add_controller(key_c);
+                        }
+
+                        let ok_btn = gtk4::Button::new();
+                        ok_btn.add_css_class("openscreen-seg-btn");
+                        ok_btn.set_tooltip_text(Some("Save preset name"));
+                        ok_btn.set_child(Some(&lucide_image(
+                            VectorIcon::Check,
+                            14,
+                            "#10b981",
+                            "object-select-symbolic",
+                        )));
+                        {
+                            let commit = Rc::clone(&commit_rename);
+                            ok_btn.connect_clicked(move |_| commit());
+                        }
+
+                        let cancel_btn = gtk4::Button::new();
+                        cancel_btn.add_css_class("flat");
+                        cancel_btn.set_tooltip_text(Some("Cancel rename"));
+                        cancel_btn.set_child(Some(&lucide_image(
+                            VectorIcon::Close,
+                            14,
+                            "#8b95a3",
+                            "window-close-symbolic",
+                        )));
+                        {
+                            let rs = Rc::clone(&rename_slot);
+                            let rb = Rc::clone(&self_slot);
+                            cancel_btn.connect_clicked(move |_| {
+                                *rs.borrow_mut() = None;
+                                trigger_preset_rebuild(&rb);
+                            });
+                        }
+
+                        row.append(&rename_entry);
+                        row.append(&ok_btn);
+                        row.append(&cancel_btn);
+                        list_ref.append(&row);
+                        rename_entry.grab_focus();
+                        rename_entry.select_region(0, -1);
+                        continue;
+                    }
+
+                    let apply_btn = gtk4::Button::new();
+                    apply_btn.add_css_class("flat");
+                    apply_btn.set_hexpand(true);
+                    let apply_lbl = gtk4::Label::new(Some(&if is_def {
                         format!("★ {}", entry.name)
                     } else {
                         entry.name.clone()
-                    });
-                    apply_btn.add_css_class("flat");
-                    apply_btn.set_hexpand(true);
+                    }));
+                    apply_lbl.set_xalign(0.0);
+                    apply_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                    apply_btn.set_child(Some(&apply_lbl));
+                    apply_btn.set_tooltip_text(Some("Apply style preset"));
                     {
                         let style = entry.appearance.clone();
                         let cb = Rc::clone(&apply_cb);
@@ -745,30 +941,120 @@ impl HeaderBarWidget {
                     }
                     row.append(&apply_btn);
 
-                    let def_btn = gtk4::Button::from_icon_name("starred-symbolic");
+                    let def_btn = gtk4::Button::new();
                     def_btn.add_css_class("flat");
-                    def_btn.set_tooltip_text(Some("Set as default preset"));
+                    def_btn.set_child(Some(&lucide_image(
+                        VectorIcon::Star,
+                        14,
+                        if is_def { "#f59e0b" } else { "#8b95a3" },
+                        "starred-symbolic",
+                    )));
+                    def_btn.set_tooltip_text(Some(if is_def {
+                        "Clear default preset"
+                    } else {
+                        "Set as default preset"
+                    }));
                     {
                         let st_ref = Rc::clone(&store_ref);
+                        let rb = Rc::clone(&self_slot);
+                        let st_lbl = status_ref.clone();
                         let eid = entry.id.clone();
+                        let ename = entry.name.clone();
                         def_btn.connect_clicked(move |_| {
-                            let _ = st_ref.borrow().set_default_for_new(Some(&eid));
+                            let target = if is_def { None } else { Some(eid.as_str()) };
+                            let ok = st_ref.borrow().set_default_for_new(target).is_ok();
+                            if ok {
+                                if is_def {
+                                    st_lbl.set_text("Cleared default preset");
+                                } else {
+                                    st_lbl.set_text(&format!("Default set to \"{ename}\""));
+                                }
+                                st_lbl.set_visible(true);
+                                trigger_preset_rebuild(&rb);
+                            }
                         });
                     }
                     row.append(&def_btn);
 
                     if !entry.builtin {
-                        let del_btn = gtk4::Button::from_icon_name("user-trash-symbolic");
-                        del_btn.add_css_class("flat");
-                        del_btn.set_tooltip_text(Some("Delete preset"));
+                        let upd_btn = gtk4::Button::new();
+                        upd_btn.add_css_class("flat");
+                        upd_btn.set_child(Some(&lucide_image(
+                            VectorIcon::Save,
+                            14,
+                            "#8b95a3",
+                            "document-save-symbolic",
+                        )));
+                        upd_btn.set_tooltip_text(Some("Update preset with current style"));
                         {
                             let st_ref = Rc::clone(&store_ref);
+                            let get_style = Rc::clone(&get_style_cb);
+                            let rb = Rc::clone(&self_slot);
+                            let st_lbl = status_ref.clone();
                             let eid = entry.id.clone();
-                            let row_ref = row.clone();
-                            del_btn.connect_clicked(move |_| {
-                                if st_ref.borrow().delete(&eid).is_ok() {
-                                    row_ref.set_visible(false);
+                            let ename = entry.name.clone();
+                            upd_btn.connect_clicked(move |_| {
+                                let style = get_style();
+                                let res = st_ref.borrow().update(&eid, style);
+                                match res {
+                                    Ok(_) => {
+                                        st_lbl.set_text(&format!("Updated \"{ename}\""));
+                                        st_lbl.set_visible(true);
+                                        trigger_preset_rebuild(&rb);
+                                    }
+                                    Err(err) => {
+                                        st_lbl.set_text(&err.to_string());
+                                        st_lbl.set_visible(true);
+                                    }
                                 }
+                            });
+                        }
+                        row.append(&upd_btn);
+
+                        let ren_btn = gtk4::Button::new();
+                        ren_btn.add_css_class("flat");
+                        ren_btn.set_child(Some(&lucide_image(
+                            VectorIcon::Pencil,
+                            14,
+                            "#8b95a3",
+                            "document-edit-symbolic",
+                        )));
+                        ren_btn.set_tooltip_text(Some("Rename preset"));
+                        {
+                            let rs = Rc::clone(&rename_slot);
+                            let ds = Rc::clone(&del_slot);
+                            let rb = Rc::clone(&self_slot);
+                            let st_lbl = status_ref.clone();
+                            let eid = entry.id.clone();
+                            ren_btn.connect_clicked(move |_| {
+                                *ds.borrow_mut() = None;
+                                *rs.borrow_mut() = Some(eid.clone());
+                                st_lbl.set_visible(false);
+                                trigger_preset_rebuild(&rb);
+                            });
+                        }
+                        row.append(&ren_btn);
+
+                        let del_btn = gtk4::Button::new();
+                        del_btn.add_css_class("flat");
+                        del_btn.set_child(Some(&lucide_image(
+                            VectorIcon::Trash2,
+                            14,
+                            "#f87171",
+                            "user-trash-symbolic",
+                        )));
+                        del_btn.set_tooltip_text(Some("Delete preset"));
+                        {
+                            let rs = Rc::clone(&rename_slot);
+                            let ds = Rc::clone(&del_slot);
+                            let rb = Rc::clone(&self_slot);
+                            let st_lbl = status_ref.clone();
+                            let eid = entry.id;
+                            del_btn.connect_clicked(move |_| {
+                                *rs.borrow_mut() = None;
+                                *ds.borrow_mut() = Some(eid.clone());
+                                st_lbl.set_visible(false);
+                                trigger_preset_rebuild(&rb);
                             });
                         }
                         row.append(&del_btn);
@@ -777,24 +1063,69 @@ impl HeaderBarWidget {
                 }
             })
         };
+        *rebuild_slot.borrow_mut() = Some(Rc::clone(&rebuild_presets_list));
         rebuild_presets_list();
 
         {
+            let st_ref = Rc::clone(&preset_store);
+            let rb = Rc::clone(&rebuild_slot);
+            let st_lbl = presets_status_lbl.clone();
+            clear_default_btn.connect_clicked(move |_| {
+                let ok = st_ref.borrow().set_default_for_new(None).is_ok();
+                if ok {
+                    st_lbl.set_text("Cleared default preset");
+                    st_lbl.set_visible(true);
+                    trigger_preset_rebuild(&rb);
+                }
+            });
+        }
+        {
+            let rs = Rc::clone(&renaming_id);
+            let ds = Rc::clone(&confirm_delete_id);
+            let st_lbl = presets_status_lbl.clone();
+            let rebuild_fn = Rc::clone(&rebuild_presets_list);
+            presets_popover.connect_show(move |_| {
+                *rs.borrow_mut() = None;
+                *ds.borrow_mut() = None;
+                st_lbl.set_visible(false);
+                rebuild_fn();
+            });
+        }
+
+        let create_new_preset: Rc<dyn Fn()> = {
             let store_ref = Rc::clone(&preset_store);
             let entry_ref = new_preset_entry.clone();
             let get_style = Rc::clone(&callbacks.get_current_style);
             let rebuild_fn = Rc::clone(&rebuild_presets_list);
-            save_preset_btn.connect_clicked(move |_| {
+            let st_lbl = presets_status_lbl.clone();
+            Rc::new(move || {
                 let name = entry_ref.text().to_string();
                 if name.trim().is_empty() {
                     return;
                 }
                 let style = get_style();
-                if store_ref.borrow().create(&name, style).is_ok() {
-                    entry_ref.set_text("");
-                    rebuild_fn();
+                let res = store_ref.borrow().create(&name, style);
+                match res {
+                    Ok(created) => {
+                        entry_ref.set_text("");
+                        st_lbl.set_text(&format!("Saved \"{}\"", created.name));
+                        st_lbl.set_visible(true);
+                        rebuild_fn();
+                    }
+                    Err(err) => {
+                        st_lbl.set_text(&err.to_string());
+                        st_lbl.set_visible(true);
+                    }
                 }
-            });
+            })
+        };
+        {
+            let create = Rc::clone(&create_new_preset);
+            save_preset_btn.connect_clicked(move |_| create());
+        }
+        {
+            let create = Rc::clone(&create_new_preset);
+            new_preset_entry.connect_activate(move |_| create());
         }
         bar.pack_end(&presets_btn);
 
@@ -892,6 +1223,8 @@ impl HeaderBarWidget {
             export_btn,
             prefs_btn,
             preset_store,
+            presets_list,
+            prepared_update: prepared_update_slot,
             locale_reg,
             theme_state,
             theme_label,
@@ -951,7 +1284,14 @@ impl HeaderBarWidget {
     }
 }
 
-fn present_about_dialog(anchor: &impl IsA<gtk4::Widget>, catalog: &LocaleCatalog) {
+fn trigger_preset_rebuild(slot: &Rc<RefCell<Option<Rc<dyn Fn()>>>>) {
+    let cb = slot.borrow().clone();
+    if let Some(f) = cb {
+        f();
+    }
+}
+
+pub fn present_about_dialog(anchor: &impl IsA<gtk4::Widget>, catalog: &LocaleCatalog) {
     let dialog = adw::Dialog::new();
     dialog.set_title(&catalog.t_or("common.actions.about", "About OpenScreen"));
     dialog.set_content_width(360);
@@ -1034,7 +1374,7 @@ fn open_external_url(url: &str) {
         .spawn();
 }
 
-pub(crate) fn trigger_linux_update_install(
+pub fn trigger_linux_update_install(
     anchor: &impl IsA<gtk4::Widget>,
     catalog: &LocaleCatalog,
     channel: openscreen_app::updater::InstallChannel,
@@ -1153,7 +1493,7 @@ pub(crate) fn trigger_linux_update_install(
     dialog.present(Some(anchor));
 }
 
-fn present_update_check_dialog(
+pub fn present_update_check_dialog(
     anchor: &impl IsA<gtk4::Widget>,
     catalog: &LocaleCatalog,
     install_channel: openscreen_app::updater::InstallChannel,

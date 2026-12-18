@@ -14,6 +14,7 @@ public struct EditorTopBar: View {
     @ObservedObject var i18n: LocalizationManager
     @ObservedObject var services: AppServicesStore
     @ObservedObject var updater: NativeUpdateController = .shared
+    @ObservedObject var capture: NativeScreenCaptureManager = .shared
     @Binding var openMenu: TopBarMenuKind
     public var onOpenExport: () -> Void
     public var onOpenSettings: () -> Void
@@ -227,7 +228,10 @@ public struct EditorTopBar: View {
                     .buttonStyle(.plain)
 
                     // Blue self-update pill just before Export when an update is available/ready (`manual-e2e-checklist.md:987`)
-                    if let prepared = updater.preparedUpdate, !NativeScreenCaptureManager.shared.isRecording {
+                    if !updater.isManagedChannel,
+                       let prepared = updater.preparedUpdate,
+                       !capture.isRecording,
+                       !capture.isSaving {
                         Button {
                             openMenu = .none
                             Task { @MainActor in
@@ -325,13 +329,46 @@ public struct OpenScreenBrandMark: View {
 
 /// Keep the full candidate label visible next to the About action.
 public struct WordmarkAppMenuView: View {
-    public static let itemCount: Int = 12
+    private enum MenuItem: Equatable {
+        case newProject
+        case openProject
+        case manageRecordings
+        case saveProject
+        case shortcuts
+        case aiSettings
+        case themeToggle
+        case language
+        case checkUpdates
+        case about
+        case saveDiagnostics
+        case starGithub
+    }
+
+    public static func shouldShowCheckForUpdates(isManagedChannel: Bool, isRecording: Bool) -> Bool {
+        !isManagedChannel && !isRecording
+    }
+
+    @MainActor
+    public static func visibleItemCount(
+        isManagedChannel: Bool = NativeUpdateController.isManagedChannel,
+        isRecording: Bool = NativeScreenCaptureManager.shared.isRecording || NativeScreenCaptureManager.shared.isSaving
+    ) -> Int {
+        shouldShowCheckForUpdates(isManagedChannel: isManagedChannel, isRecording: isRecording) ? 12 : 11
+    }
+
+    @MainActor
+    public static var itemCount: Int {
+        visibleItemCount()
+    }
 
     @ObservedObject var controller: AppDocumentController
     @ObservedObject var i18n: LocalizationManager
     @ObservedObject var services: AppServicesStore
+    @ObservedObject var updater: NativeUpdateController = .shared
+    @ObservedObject var capture: NativeScreenCaptureManager = .shared
     @Binding var highlightedIndex: Int
     @Binding var activateHighlightNonce: Int
+    public var onNewProjectModal: (() -> Void)?
     public var onOpenProjectModal: () -> Void
     public var onOpenRecordings: () -> Void
     public var onOpenShortcuts: () -> Void
@@ -347,6 +384,7 @@ public struct WordmarkAppMenuView: View {
         services: AppServicesStore = .shared,
         highlightedIndex: Binding<Int> = .constant(-1),
         activateHighlightNonce: Binding<Int> = .constant(0),
+        onNewProjectModal: (() -> Void)? = nil,
         onOpenProjectModal: @escaping () -> Void,
         onOpenRecordings: @escaping () -> Void,
         onOpenShortcuts: @escaping () -> Void,
@@ -359,6 +397,7 @@ public struct WordmarkAppMenuView: View {
         self.services = services
         self._highlightedIndex = highlightedIndex
         self._activateHighlightNonce = activateHighlightNonce
+        self.onNewProjectModal = onNewProjectModal
         self.onOpenProjectModal = onOpenProjectModal
         self.onOpenRecordings = onOpenRecordings
         self.onOpenShortcuts = onOpenShortcuts
@@ -367,85 +406,122 @@ public struct WordmarkAppMenuView: View {
         self.onClose = onClose
     }
 
-    private func triggerItem(at index: Int) {
-        switch index {
-        case 0:
-            controller.createProject(title: i18n.currentLocale.hasPrefix("fr") ? "Projet sans titre" : "Untitled project")
-            onClose()
-        case 1:
+    private var showCheckUpdates: Bool {
+        Self.shouldShowCheckForUpdates(
+            isManagedChannel: updater.isManagedChannel,
+            isRecording: capture.isRecording || capture.isSaving
+        )
+    }
+
+    private var visibleItems: [MenuItem] {
+        var items: [MenuItem] = [
+            .newProject,
+            .openProject,
+            .manageRecordings,
+            .saveProject,
+            .shortcuts,
+            .aiSettings,
+            .themeToggle,
+            .language,
+        ]
+        if showCheckUpdates {
+            items.append(.checkUpdates)
+        }
+        items.append(contentsOf: [.about, .saveDiagnostics, .starGithub])
+        return items
+    }
+
+    private func rowIndex(of item: MenuItem) -> Int {
+        visibleItems.firstIndex(of: item) ?? -1
+    }
+
+    private func triggerItem(_ item: MenuItem) {
+        switch item {
+        case .newProject:
+            if let onNewProjectModal {
+                onClose()
+                onNewProjectModal()
+            } else {
+                controller.createProject(title: i18n.currentLocale.hasPrefix("fr") ? "Projet sans titre" : "Untitled project")
+                onClose()
+            }
+        case .openProject:
             onClose()
             onOpenProjectModal()
-        case 2:
+        case .manageRecordings:
             onClose()
             onOpenRecordings()
-        case 3:
+        case .saveProject:
             controller.saveProject()
             onClose()
-        case 4:
+        case .shortcuts:
             onClose()
             onOpenShortcuts()
-        case 5:
+        case .aiSettings:
             onClose()
             onOpenSettings()
-        case 6:
+        case .themeToggle:
             services.darkMode.toggle()
             onClose()
-        case 7:
+        case .language:
             showLangList.toggle()
-        case 8:
-            NativeUpdateController.shared.checkManuallyAndPresent(i18n: i18n)
+        case .checkUpdates:
+            guard showCheckUpdates else {
+                onClose()
+                return
+            }
+            updater.checkManuallyAndPresent(i18n: i18n)
             onClose()
-        case 9:
+        case .about:
             NSApp.orderFrontStandardAboutPanel(options: [.applicationVersion: AppVersion.current])
             onClose()
-        case 10:
+        case .saveDiagnostics:
             onClose()
             onSaveDiagnostics()
-        case 11:
+        case .starGithub:
             if let url = URL(string: "https://github.com/getopenscreen/openscreen") {
                 NSWorkspace.shared.open(url)
             }
             onClose()
-        default:
-            break
         }
     }
 
     public var body: some View {
         let p = services.palette
+        let items = visibleItems
         VStack(alignment: .leading, spacing: 2) {
-            menuRow(index: 0, icon: "folder-plus", fallback: "plus.rectangle.on.folder", title: i18n.string("menu.newProject"), palette: p) {
-                triggerItem(at: 0)
+            menuRow(index: rowIndex(of: .newProject), icon: "folder-plus", fallback: "plus.rectangle.on.folder", title: i18n.string("menu.newProject"), palette: p) {
+                triggerItem(.newProject)
             }
-            menuRow(index: 1, icon: "folder-open", fallback: "folder", title: i18n.string("menu.openProject"), palette: p) {
-                triggerItem(at: 1)
+            menuRow(index: rowIndex(of: .openProject), icon: "folder-open", fallback: "folder", title: i18n.string("menu.openProject"), palette: p) {
+                triggerItem(.openProject)
             }
-            menuRow(index: 2, icon: "hard-drive", fallback: "internaldrive", title: i18n.string("menu.manageRecordings"), palette: p) {
-                triggerItem(at: 2)
+            menuRow(index: rowIndex(of: .manageRecordings), icon: "hard-drive", fallback: "internaldrive", title: i18n.string("menu.manageRecordings"), palette: p) {
+                triggerItem(.manageRecordings)
             }
-            menuRow(index: 3, icon: "save", fallback: "square.and.arrow.down", title: i18n.string("menu.saveProject"), palette: p) {
-                triggerItem(at: 3)
+            menuRow(index: rowIndex(of: .saveProject), icon: "save", fallback: "square.and.arrow.down", title: i18n.string("menu.saveProject"), palette: p) {
+                triggerItem(.saveProject)
             }
 
             Divider().overlay(p.borderSoft).padding(.vertical, 5)
 
-            menuRow(index: 4, icon: "keyboard", fallback: "keyboard", title: i18n.string("menu.shortcuts"), palette: p) {
-                triggerItem(at: 4)
+            menuRow(index: rowIndex(of: .shortcuts), icon: "keyboard", fallback: "keyboard", title: i18n.string("menu.shortcuts"), palette: p) {
+                triggerItem(.shortcuts)
             }
-            menuRow(index: 5, icon: "sparkles", fallback: "sparkles", title: i18n.string("menu.aiSettings"), palette: p) {
-                triggerItem(at: 5)
+            menuRow(index: rowIndex(of: .aiSettings), icon: "sparkles", fallback: "sparkles", title: i18n.string("menu.aiSettings"), palette: p) {
+                triggerItem(.aiSettings)
             }
             menuRow(
-                index: 6,
+                index: rowIndex(of: .themeToggle),
                 icon: services.darkMode ? "sun" : "moon",
                 fallback: services.darkMode ? "sun.max" : "moon",
                 title: services.darkMode ? i18n.string("menu.switchToLight") : i18n.string("menu.switchToDark"),
                 palette: p
             ) {
-                triggerItem(at: 6)
+                triggerItem(.themeToggle)
             }
             Button {
-                triggerItem(at: 7)
+                triggerItem(.language)
             } label: {
                 HStack(spacing: 10) {
                     LucideIconView("languages", size: 15, strokeWidth: 1.9, fallback: "globe")
@@ -462,7 +538,7 @@ public struct WordmarkAppMenuView: View {
                 }
                 .padding(.horizontal, 10)
                 .frame(height: 34)
-                .background(highlightedIndex == 7 ? p.fg.opacity(0.08) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
+                .background(highlightedIndex == rowIndex(of: .language) ? p.fg.opacity(0.08) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -498,11 +574,13 @@ public struct WordmarkAppMenuView: View {
 
             Divider().overlay(p.borderSoft).padding(.vertical, 5)
 
-            menuRow(index: 8, icon: "refresh-cw", fallback: "arrow.clockwise", title: i18n.string("menu.checkUpdates"), palette: p) {
-                triggerItem(at: 8)
+            if showCheckUpdates {
+                menuRow(index: rowIndex(of: .checkUpdates), icon: "refresh-cw", fallback: "arrow.clockwise", title: i18n.string("menu.checkUpdates"), palette: p) {
+                    triggerItem(.checkUpdates)
+                }
             }
             Button {
-                triggerItem(at: 9)
+                triggerItem(.about)
             } label: {
                 HStack(spacing: 10) {
                     LucideIconView("info", size: 15, strokeWidth: 1.9, fallback: "info.circle")
@@ -518,16 +596,16 @@ public struct WordmarkAppMenuView: View {
                 }
                 .padding(.horizontal, 10)
                 .frame(height: 34)
-                .background(highlightedIndex == 9 ? p.fg.opacity(0.08) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
+                .background(highlightedIndex == rowIndex(of: .about) ? p.fg.opacity(0.08) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
 
-            menuRow(index: 10, icon: "life-buoy", fallback: "lifepreserver", title: i18n.string("menu.saveDiagnostics"), palette: p) {
-                triggerItem(at: 10)
+            menuRow(index: rowIndex(of: .saveDiagnostics), icon: "life-buoy", fallback: "lifepreserver", title: i18n.string("menu.saveDiagnostics"), palette: p) {
+                triggerItem(.saveDiagnostics)
             }
-            menuRow(index: 11, icon: "star", fallback: "star", title: i18n.string("menu.starGithub"), palette: p) {
-                triggerItem(at: 11)
+            menuRow(index: rowIndex(of: .starGithub), icon: "star", fallback: "star", title: i18n.string("menu.starGithub"), palette: p) {
+                triggerItem(.starGithub)
             }
         }
         .padding(8)
@@ -536,8 +614,8 @@ public struct WordmarkAppMenuView: View {
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(p.border, lineWidth: 1))
         .shadow(color: .black.opacity(p.isDark ? 0.45 : 0.14), radius: 20, y: 8)
         .onChange(of: activateHighlightNonce) { _ in
-            if (0..<Self.itemCount).contains(highlightedIndex) {
-                triggerItem(at: highlightedIndex)
+            if items.indices.contains(highlightedIndex) {
+                triggerItem(items[highlightedIndex])
             }
         }
     }

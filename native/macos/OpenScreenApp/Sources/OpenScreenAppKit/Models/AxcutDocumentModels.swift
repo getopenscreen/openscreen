@@ -498,6 +498,33 @@ public struct AxcutZoomRegionModel: Codable, Equatable, Identifiable, Sendable {
     public var customScale: Double?
     public var source: String?
     public var hideCursor: Bool?
+    public var rotationPreset: String?
+
+    public init(
+        id: String,
+        startMs: Double,
+        endMs: Double,
+        clipId: String? = nil,
+        depth: UInt8 = 2,
+        focus: ZoomFocusModel = ZoomFocusModel(),
+        focusMode: String? = "manual",
+        customScale: Double? = nil,
+        source: String? = "manual",
+        hideCursor: Bool? = false,
+        rotationPreset: String? = nil
+    ) {
+        self.id = id
+        self.startMs = startMs
+        self.endMs = endMs
+        self.clipId = clipId
+        self.depth = depth
+        self.focus = focus
+        self.focusMode = focusMode
+        self.customScale = customScale
+        self.source = source
+        self.hideCursor = hideCursor
+        self.rotationPreset = rotationPreset
+    }
 
     public var effectiveScale: Double {
         if let customScale, customScale.isFinite {
@@ -607,6 +634,7 @@ public struct EditorCompositionSettings: Equatable, Sendable {
     public var shadowIntensity: Double = 0.45
     public var motionBlur: Double = 0.0
     public var aspectRatio: String = "16:9"
+    public var formatFollowCursor: Bool = false
     public var backgroundKind: BackgroundKind = .image
     public var wallpaperValue: String = "/wallpapers/wallpaper11.jpg"
     public var backgroundColorHex: String = "#0f172a"
@@ -626,6 +654,9 @@ public struct EditorCompositionSettings: Equatable, Sendable {
     public var webcamReactiveZoom: Bool = true
     public var webcamNormalizedX: Double = 0.86
     public var webcamNormalizedY: Double = 0.80
+    public var webcamCropX: Double = 0.0
+    public var webcamCropY: Double = 0.0
+    public var webcamCropZoom: Double = 1.0
     public var editableCursorEnabled: Bool = true
     public var cursorAutoHide: Bool = false
     public var cursorTheme: String = "default"
@@ -643,6 +674,37 @@ public struct EditorCompositionSettings: Equatable, Sendable {
     public var clickBounce: Bool {
         get { cursorClickBounce > 0.05 }
         set { cursorClickBounce = newValue ? 1.0 : 0.0 }
+    }
+
+    public var isOriginalAspectRatio: Bool {
+        let lower = aspectRatio.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return lower == "auto" || lower == "original" || lower == "native"
+    }
+
+    public var hasCustomWebcamCrop: Bool {
+        abs(webcamCropZoom - 1.0) > 1e-4 || abs(webcamCropX) > 1e-4 || abs(webcamCropY) > 1e-4
+    }
+
+    /// Normalized source crop box (`0...1`) matching `openscreen_core::scene::parse_webcam_crop_pan`.
+    public var webcamCropRegion: AxcutClipCropRegionModel? {
+        guard hasCustomWebcamCrop else { return nil }
+        let z = min(3.0, max(1.0, webcamCropZoom))
+        let side = min(1.0, max(0.1, 1.0 / z))
+        let maxOffset = max(0.0, 1.0 - side)
+        let cx = min(1.0, max(0.0, 0.5 + webcamCropX * 0.5))
+        let cy = min(1.0, max(0.0, 0.5 + webcamCropY * 0.5))
+        return AxcutClipCropRegionModel(
+            x: min(maxOffset, max(0.0, cx - side * 0.5)),
+            y: min(maxOffset, max(0.0, cy - side * 0.5)),
+            width: side,
+            height: side
+        )
+    }
+
+    public mutating func resetWebcamCrop() {
+        webcamCropX = 0.0
+        webcamCropY = 0.0
+        webcamCropZoom = 1.0
     }
 
     public init() {}
@@ -798,5 +860,250 @@ public enum AnyCodableValue: Codable, Equatable, @unchecked Sendable {
         case let .array(a): try container.encode(a)
         case let .object(o): try container.encode(o)
         }
+    }
+
+    public static func fromEncodable<T: Encodable>(_ value: T) -> AnyCodableValue? {
+        guard let data = try? JSONEncoder().encode(value) else { return nil }
+        return try? JSONDecoder().decode(AnyCodableValue.self, from: data)
+    }
+
+    public func decode<T: Decodable>(_ type: T.Type) -> T? {
+        guard let data = try? JSONEncoder().encode(self) else { return nil }
+        return try? JSONDecoder().decode(type, from: data)
+    }
+}
+
+// MARK: - Canonical Caption Settings, Translations & SRT/VTT Export
+
+/// Persistent caption appearance and derivation settings (`legacyEditor.captions`),
+/// matching `crates/openscreen-core/src/captions.rs::CaptionSettings`.
+public struct CaptionSettingsModel: Codable, Equatable, Sendable {
+    public var enabled: Bool
+    public var language: String?
+    public var captionLane: String
+    public var fontSize: Double
+    public var fontFamily: String
+    public var fontWeight: String
+    public var color: String
+    public var backgroundEnabled: Bool
+    public var backgroundColor: String
+    public var backgroundOpacity: Double
+    public var anchorV: String
+    public var insetY: Double
+    public var anchorH: String
+    public var insetX: Double
+    public var minWordsPerLine: Int
+    public var maxWordsPerLine: Int
+
+    public init(
+        enabled: Bool = false,
+        language: String? = nil,
+        captionLane: String = "recording",
+        fontSize: Double = 48.0,
+        fontFamily: String = "Inter",
+        fontWeight: String = "bold",
+        color: String = "#ffffff",
+        backgroundEnabled: Bool = true,
+        backgroundColor: String = "#000000",
+        backgroundOpacity: Double = 0.55,
+        anchorV: String = "bottom",
+        insetY: Double = 1.5,
+        anchorH: String = "center",
+        insetX: Double = 10.0,
+        minWordsPerLine: Int = 2,
+        maxWordsPerLine: Int = 7
+    ) {
+        self.enabled = enabled
+        self.language = language
+        self.captionLane = captionLane
+        self.fontSize = fontSize
+        self.fontFamily = fontFamily
+        self.fontWeight = fontWeight
+        self.color = color
+        self.backgroundEnabled = backgroundEnabled
+        self.backgroundColor = backgroundColor
+        self.backgroundOpacity = backgroundOpacity
+        self.anchorV = anchorV
+        self.insetY = insetY
+        self.anchorH = anchorH
+        self.insetX = insetX
+        self.minWordsPerLine = minWordsPerLine
+        self.maxWordsPerLine = maxWordsPerLine
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
+        self.language = try c.decodeIfPresent(String.self, forKey: .language)
+        self.captionLane = try c.decodeIfPresent(String.self, forKey: .captionLane) ?? "recording"
+        self.fontSize = try c.decodeIfPresent(Double.self, forKey: .fontSize) ?? 48.0
+        self.fontFamily = try c.decodeIfPresent(String.self, forKey: .fontFamily) ?? "Inter"
+        self.fontWeight = try c.decodeIfPresent(String.self, forKey: .fontWeight) ?? "bold"
+        self.color = try c.decodeIfPresent(String.self, forKey: .color) ?? "#ffffff"
+        self.backgroundEnabled = try c.decodeIfPresent(Bool.self, forKey: .backgroundEnabled) ?? true
+        self.backgroundColor = try c.decodeIfPresent(String.self, forKey: .backgroundColor) ?? "#000000"
+        self.backgroundOpacity = try c.decodeIfPresent(Double.self, forKey: .backgroundOpacity) ?? 0.55
+        self.anchorV = try c.decodeIfPresent(String.self, forKey: .anchorV) ?? "bottom"
+        self.insetY = try c.decodeIfPresent(Double.self, forKey: .insetY) ?? 1.5
+        self.anchorH = try c.decodeIfPresent(String.self, forKey: .anchorH) ?? "center"
+        self.insetX = try c.decodeIfPresent(Double.self, forKey: .insetX) ?? 10.0
+        self.minWordsPerLine = try c.decodeIfPresent(Int.self, forKey: .minWordsPerLine) ?? 2
+        self.maxWordsPerLine = try c.decodeIfPresent(Int.self, forKey: .maxWordsPerLine) ?? 7
+    }
+
+    public func clamped() -> CaptionSettingsModel {
+        var next = self
+        next.fontSize = min(140.0, max(16.0, fontSize.isFinite ? fontSize : 48.0))
+        next.backgroundOpacity = min(0.9, max(0.4, backgroundOpacity.isFinite ? backgroundOpacity : 0.55))
+        next.insetX = min(25.0, max(0.0, insetX.isFinite ? insetX : 10.0))
+        next.insetY = min(50.0, max(0.0, insetY.isFinite ? insetY : 1.5))
+        let minW = min(12, max(1, minWordsPerLine))
+        let maxW = min(12, max(minW, maxWordsPerLine))
+        next.minWordsPerLine = minW
+        next.maxWordsPerLine = maxW
+        next.anchorV = (anchorV.lowercased() == "top") ? "top" : "bottom"
+        let normH = anchorH.lowercased()
+        next.anchorH = (normH == "left" || normH == "right") ? normH : "center"
+        next.captionLane = (captionLane == "voiceover") ? "voiceover" : "recording"
+        if let lang = next.language, lang.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            next.language = nil
+        }
+        return next
+    }
+
+    public mutating func applyNamedStyle(_ styleId: String) {
+        switch styleId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "bold":
+            fontFamily = "Oswald"
+            fontWeight = "bold"
+            fontSize = 60.0
+            color = "#fde047"
+            backgroundEnabled = true
+            backgroundColor = "#000000"
+            backgroundOpacity = 0.85
+        case "minimal":
+            fontFamily = "Inter"
+            fontWeight = "normal"
+            fontSize = 40.0
+            color = "#ffffff"
+            backgroundEnabled = true
+            backgroundColor = "#000000"
+            backgroundOpacity = 0.40
+        case "light", "karaoke":
+            fontFamily = "Inter"
+            fontWeight = "bold"
+            fontSize = 48.0
+            color = "#111111"
+            backgroundEnabled = true
+            backgroundColor = "#ffffff"
+            backgroundOpacity = 0.90
+        default:
+            fontFamily = "Inter"
+            fontWeight = "bold"
+            fontSize = 48.0
+            color = "#ffffff"
+            backgroundEnabled = true
+            backgroundColor = "#000000"
+            backgroundOpacity = 0.55
+        }
+    }
+
+    public var activeStyleId: String? {
+        for styleId in ["classic", "bold", "minimal", "light"] {
+            var candidate = self
+            candidate.applyNamedStyle(styleId)
+            if candidate.fontFamily.caseInsensitiveCompare(fontFamily) == .orderedSame
+                && candidate.fontWeight == fontWeight
+                && abs(candidate.fontSize - fontSize) < 0.25
+                && candidate.color.caseInsensitiveCompare(color) == .orderedSame
+                && candidate.backgroundEnabled == backgroundEnabled
+                && candidate.backgroundColor.caseInsensitiveCompare(backgroundColor) == .orderedSame
+                && abs(candidate.backgroundOpacity - backgroundOpacity) < 0.02 {
+                return styleId
+            }
+        }
+        return nil
+    }
+}
+
+/// Non-destructive per-language translation entry (`legacyEditor.captionTranslations`).
+public struct CaptionTranslationModel: Codable, Equatable, Sendable {
+    public var language: String
+    public var label: String
+    public var updatedAt: String
+    public var model: String?
+    public var byAsset: [String: [String: String]]
+
+    public init(
+        language: String,
+        label: String,
+        updatedAt: String = ISO8601DateFormatter().string(from: Date()),
+        model: String? = nil,
+        byAsset: [String: [String: String]] = [:]
+    ) {
+        self.language = language
+        self.label = label
+        self.updatedAt = updatedAt
+        self.model = model
+        self.byAsset = byAsset
+    }
+}
+
+public struct CaptionExportCue: Equatable, Sendable {
+    public let startSec: Double
+    public let endSec: Double
+    public let text: String
+
+    public init(startSec: Double, endSec: Double, text: String) {
+        self.startSec = startSec
+        self.endSec = endSec
+        self.text = text
+    }
+}
+
+public enum CaptionSubtitleExporter {
+    public static func formatSRTTimestamp(_ seconds: Double) -> String {
+        formatTimestamp(seconds, millisecondSeparator: ",")
+    }
+
+    public static func formatVTTTimestamp(_ seconds: Double) -> String {
+        formatTimestamp(seconds, millisecondSeparator: ".")
+    }
+
+    private static func formatTimestamp(_ seconds: Double, millisecondSeparator: String) -> String {
+        let clampedMs = max(0, Int((seconds.isFinite ? seconds * 1000.0 : 0.0).rounded()))
+        let hours = clampedMs / 3_600_000
+        let minutes = (clampedMs % 3_600_000) / 60_000
+        let secs = (clampedMs % 60_000) / 1000
+        let millis = clampedMs % 1000
+        return String(format: "%02d:%02d:%02d%@%03d", hours, minutes, secs, millisecondSeparator, millis)
+    }
+
+    public static func exportSRT(cues: [CaptionExportCue]) -> String {
+        var blocks: [String] = []
+        var sequenceNumber = 0
+        for cue in cues {
+            let clean = cue.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clean.isEmpty else { continue }
+            sequenceNumber += 1
+            let start = max(0.0, cue.startSec)
+            let end = max(start + 0.05, cue.endSec)
+            blocks.append("\(sequenceNumber)\n\(formatSRTTimestamp(start)) --> \(formatSRTTimestamp(end))\n\(clean)")
+        }
+        return blocks.isEmpty ? "" : blocks.joined(separator: "\n\n") + "\n"
+    }
+
+    public static func exportVTT(cues: [CaptionExportCue]) -> String {
+        var lines: [String] = ["WEBVTT", ""]
+        for cue in cues {
+            let clean = cue.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clean.isEmpty else { continue }
+            let start = max(0.0, cue.startSec)
+            let end = max(start + 0.05, cue.endSec)
+            lines.append("\(formatVTTTimestamp(start)) --> \(formatVTTTimestamp(end))")
+            lines.append(clean)
+            lines.append("")
+        }
+        return lines.joined(separator: "\n")
     }
 }

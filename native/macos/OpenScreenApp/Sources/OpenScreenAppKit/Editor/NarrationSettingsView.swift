@@ -1,7 +1,9 @@
+import AppKit
 import AVFoundation
 import Foundation
 import OpenScreenCoreBridge
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// The reference is local. Saving it and recording it never call a provider.
 @MainActor
@@ -11,6 +13,7 @@ private final class PresenterCapture: NSObject, ObservableObject, AVCaptureFileO
     @Published var working = false
     @Published var message: String?
     @Published var profile: NativePresenter?
+    var onSaved: (() -> Void)?
     private var timer: Timer?
     private var output: AVCaptureMovieFileOutput?
     private var cancelled = false
@@ -96,6 +99,7 @@ private final class PresenterCapture: NSObject, ObservableObject, AVCaptureFileO
                     try NativePresenter.profile(locale: language, capture: url)
                 }.value
                 message = fr ? "Prise enregistrée sur ce Mac." : "Recording saved on this Mac."
+                onSaved?()
             } catch { message = error.localizedDescription }
         }
     }
@@ -122,20 +126,47 @@ private final class PresenterCapture: NSObject, ObservableObject, AVCaptureFileO
     }
 }
 
+@MainActor
 struct NarrationSettingsView: View {
     @ObservedObject var settings: SettingsViewModel
     let locale: String
     var showKeyField: Bool = true
+    var onProfileChanged: (() -> Void)? = nil
     @StateObject private var capture = PresenterCapture()
     @StateObject private var devices = WebcamCaptureManager()
+    @State private var diskProfile = AvatarProfileRecord()
     @State private var key = ""
     @State private var saved = false
     @State private var expanded = false
+    @State private var isImporting = false
+    @State private var statusMessage: String?
 
     private var fr: Bool { locale.hasPrefix("fr") }
     private var account: String { OpenScreenSecretAccounts.llmProvider("fal") }
 
+    private var hasAnyReference: Bool {
+        diskProfile.hasPortrait || diskProfile.hasVoiceSample || diskProfile.hasVideoSample || (capture.profile?.ready == true)
+    }
+
+    private var statusBadgeText: String {
+        if (diskProfile.hasVideoSample || diskProfile.hasPortrait) && diskProfile.hasVoiceSample {
+            return fr ? "Vidéo et voix prêtes" : "Video & voice ready"
+        }
+        if diskProfile.hasVoiceSample {
+            return fr ? "Voix prête" : "Voice ready"
+        }
+        if diskProfile.hasPortrait || capture.profile?.ready == true {
+            return fr ? "Portrait prêt" : "Portrait ready"
+        }
+        return fr ? "Optionnel" : "Optional"
+    }
+
+    private var statusBadgeReady: Bool {
+        diskProfile.hasPortrait || diskProfile.hasVoiceSample || (capture.profile?.ready == true)
+    }
+
     var body: some View {
+        let p = settings.services.palette
         VStack(alignment: .leading, spacing: 10) {
             if showKeyField {
                 Label(fr ? "Voix et synchronisation labiale" : "Voice & lip-sync", systemImage: "waveform")
@@ -160,11 +191,152 @@ struct NarrationSettingsView: View {
                     }
                 }
             }
-            DisclosureGroup(isExpanded: $expanded) {
+
+            // Reference header & portrait preview + quick import/delete actions
+            HStack(alignment: .center, spacing: 12) {
+                if let portraitPath = diskProfile.portraitPath,
+                   let img = NSImage(contentsOfFile: portraitPath) {
+                    Image(nsImage: img)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 46, height: 46)
+                        .clipShape(RoundedRectangle(cornerRadius: 9))
+                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(p.brand.opacity(0.6), lineWidth: 1.5))
+                } else {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 9)
+                            .fill(p.surface2)
+                            .frame(width: 46, height: 46)
+                        LucideIconView("user", size: 20, strokeWidth: 1.8, fallback: "person.crop.rectangle")
+                            .foregroundStyle(p.muted)
+                    }
+                    .overlay(RoundedRectangle(cornerRadius: 9).stroke(p.border, lineWidth: 1))
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 8) {
+                        Text(fr ? "Référence caméra et voix (10 s)" : "Camera & Voice Reference (10 s)")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(p.fgEmphasis)
+                        Text(statusBadgeText)
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(statusBadgeReady ? p.brand : p.muted)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2)
+                            .background(statusBadgeReady ? p.accentSoft : p.surface2, in: Capsule())
+                    }
+                    Text(referenceDetailLine)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(p.muted)
+                        .lineLimit(2)
+                }
+
+                Spacer()
+            }
+
+            // Quick actions row: Import Voice / Import Portrait / Record 10s / Delete Reference
+            HStack(spacing: 8) {
+                Button {
+                    expanded.toggle()
+                } label: {
+                    HStack(spacing: 5) {
+                        LucideIconView("video", size: 12.5, strokeWidth: 2.0, fallback: "video")
+                        Text(expanded
+                            ? (fr ? "Masquer la capture" : "Hide Capture")
+                            : (fr ? "Enregistrer 10 s…" : "Record 10 s…"))
+                    }
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(p.fgEmphasis)
+                    .padding(.horizontal, 10)
+                    .frame(height: 30)
+                    .background(expanded ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(expanded ? p.brand : p.border, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .disabled(isImporting)
+
+                Button {
+                    importVoiceFromPanel()
+                } label: {
+                    HStack(spacing: 5) {
+                        LucideIconView("upload", size: 12, strokeWidth: 2.0, fallback: "waveform.badge.plus")
+                        Text(fr ? "Importer voix…" : "Import Voice…")
+                    }
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(p.fg2)
+                    .padding(.horizontal, 10)
+                    .frame(height: 30)
+                    .background(p.surface2, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .disabled(isImporting || capture.working)
+
+                Button {
+                    importPortraitFromPanel()
+                } label: {
+                    HStack(spacing: 5) {
+                        LucideIconView("image", size: 12, strokeWidth: 2.0, fallback: "photo")
+                        Text(fr ? "Importer portrait…" : "Import Portrait…")
+                    }
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(p.fg2)
+                    .padding(.horizontal, 10)
+                    .frame(height: 30)
+                    .background(p.surface2, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .disabled(isImporting || capture.working)
+
+                Spacer()
+
+                if hasAnyReference {
+                    Button {
+                        deleteReference()
+                    } label: {
+                        HStack(spacing: 4) {
+                            LucideIconView("trash-2", size: 12, strokeWidth: 2.0, fallback: "trash")
+                            Text(fr ? "Supprimer" : "Delete")
+                        }
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(p.danger)
+                        .padding(.horizontal, 9)
+                        .frame(height: 30)
+                        .background(p.danger.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isImporting || capture.working)
+                }
+            }
+
+            if isImporting {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text(fr ? "Conversion de l'échantillon vocal…" : "Converting voice sample…")
+                        .font(.caption)
+                        .foregroundStyle(p.muted)
+                }
+            } else if let msg = statusMessage ?? capture.message {
+                Text(msg)
+                    .font(.caption)
+                    .foregroundStyle(p.muted)
+            }
+
+            if expanded {
                 VStack(alignment: .leading, spacing: 10) {
+                    Divider().overlay(p.borderSoft)
                     if let profile = capture.profile {
-                        Text(profile.instruction).font(.caption)
-                        Text(profile.script).font(.system(size: 15, weight: .medium)).fixedSize(horizontal: false, vertical: true)
+                        Text(profile.instruction)
+                            .font(.caption)
+                            .foregroundStyle(p.muted)
+                        Text(profile.script)
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(p.fgEmphasis)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(p.surface2, in: RoundedRectangle(cornerRadius: 8))
                     }
                     Picker(fr ? "Caméra" : "Camera", selection: $devices.selectedCameraId) {
                         ForEach(devices.cameras, id: \.id) { device in
@@ -177,32 +349,131 @@ struct NarrationSettingsView: View {
                         }
                     }.disabled(capture.working)
                     if let session = capture.preview {
-                        CameraPreviewLayerView(session: session).frame(height: 154).clipShape(RoundedRectangle(cornerRadius: 9))
+                        CameraPreviewLayerView(session: session)
+                            .frame(height: 154)
+                            .clipShape(RoundedRectangle(cornerRadius: 9))
                     }
-                    HStack {
+                    HStack(spacing: 10) {
                         if let left = capture.countdown {
-                            Text("\(left) s").monospacedDigit()
+                            Text("\(left) s")
+                                .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(p.brand)
                             Button(fr ? "Annuler" : "Cancel") { capture.cancel() }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
                         } else if capture.working {
                             ProgressView().controlSize(.small)
                         } else {
                             Button(fr ? "Enregistrer 10 s" : "Record 10 s") {
+                                statusMessage = nil
                                 capture.capture(camera: devices.selectedCameraId, mic: devices.selectedMicrophoneId)
                             }
+                            .buttonStyle(.borderedProminent)
+                            .tint(p.brand)
+                            .controlSize(.small)
                         }
-                        if let message = capture.message { Text(message).font(.caption) }
                     }
-                }.padding(.top, 8)
-            } label: {
-                Label(capture.profile?.ready == true ? (fr ? "Mon avatar est prêt" : "My avatar is ready") :
-                        (fr ? "Créer ma référence caméra et voix" : "Record my camera and voice reference"),
-                      systemImage: "video")
+                }
+                .padding(.top, 4)
             }
         }
         .onAppear {
+            capture.onSaved = {
+                reloadDiskProfile()
+                onProfileChanged?()
+            }
             capture.load(locale)
+            reloadDiskProfile()
             saved = (try? settings.secretStore.getSecret(account: account))?.isEmpty == false
         }
         .onDisappear { capture.cancel() }
+    }
+
+    private var referenceDetailLine: String {
+        var parts: [String] = []
+        if diskProfile.hasVoiceSample {
+            if let dur = diskProfile.voiceDurationSec, dur > 0 {
+                parts.append(String(format: fr ? "Échantillon vocal (%.1fs)" : "Voice sample (%.1fs)", dur))
+            } else {
+                parts.append(fr ? "Échantillon vocal enregistré" : "Voice sample saved")
+            }
+        }
+        if diskProfile.hasPortrait {
+            parts.append(fr ? "Portrait enregistré" : "Portrait saved")
+        }
+        if diskProfile.hasIdleLoop {
+            parts.append(fr ? "Boucle Idle prête" : "Idle loop ready")
+        }
+        if parts.isEmpty {
+            return fr
+                ? "Enregistrez 10 s au micro/caméra ou importez une voix / photo pour cloner votre voix et animer votre avatar."
+                : "Record a 10 s mic/camera take or import a voice file & portrait to clone your voice and drive your avatar."
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func reloadDiskProfile() {
+        diskProfile = AvatarProfileDiskStore.load(configDir: settings.services.configDir)
+    }
+
+    private func importVoiceFromPanel() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.audio, .wav, .mp3, .mpeg4Audio, .movie, .mpeg4Movie, .quickTimeMovie]
+        panel.title = fr ? "Importer un échantillon vocal" : "Import Voice Sample"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        isImporting = true
+        statusMessage = nil
+        let configDir = settings.services.configDir
+        Task { @MainActor in
+            defer { isImporting = false }
+            do {
+                diskProfile = try await AvatarProfileDiskStore.importVoiceSample(from: url, configDir: configDir)
+                capture.load(locale)
+                statusMessage = fr
+                    ? "Échantillon vocal importé (clones en cache réinitialisés)."
+                    : "Voice sample imported (cached voice clones reset)."
+                onProfileChanged?()
+            } catch {
+                statusMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func importPortraitFromPanel() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        var types: [UTType] = [.png, .jpeg]
+        if let webp = UTType(filenameExtension: "webp") {
+            types.append(webp)
+        }
+        panel.allowedContentTypes = types
+        panel.title = fr ? "Importer un portrait avatar" : "Import Avatar Portrait"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        do {
+            diskProfile = try AvatarProfileDiskStore.importPortrait(from: url, configDir: settings.services.configDir)
+            capture.load(locale)
+            statusMessage = fr ? "Portrait importé localement." : "Portrait saved locally."
+            onProfileChanged?()
+        } catch {
+            statusMessage = error.localizedDescription
+        }
+    }
+
+    private func deleteReference() {
+        do {
+            diskProfile = try AvatarProfileDiskStore.clearProfile(configDir: settings.services.configDir)
+            capture.load(locale)
+            statusMessage = fr ? "Référence locale supprimée." : "Local reference deleted."
+            onProfileChanged?()
+        } catch {
+            statusMessage = error.localizedDescription
+        }
     }
 }

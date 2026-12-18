@@ -218,6 +218,7 @@ fn ctrl(
     }
 }
 
+#[cfg(test)]
 fn gap(
     control_id: &str,
     platform: UiPlatform,
@@ -462,116 +463,22 @@ pub fn canonical_ui_spec() -> UiSpecDocument {
 
 /// Explicit ratchet ledger of currently known cross-platform parity gaps.
 ///
+/// All 3 native platforms (Windows, macOS, Linux) are converged at 100% parity
+/// (`0 P0`, `0 P1`).
+///
 /// Rules enforced by CI:
 /// - New features MUST NOT be added here; implement them on all required platforms.
-/// - As soon as a gap below is fixed on a platform, CI fails until its entry is deleted here.
+/// - Any gap tracked here fails CI as stale the moment it is implemented.
 pub fn known_ui_parity_gaps() -> Vec<KnownParityGap> {
-    use GapPriority::*;
-    use UiPlatform::*;
-
-    vec![
-        // --- HUD ---
-        gap("hud.update_btn", Windows, P1, "crates/openscreen-win/src/hud_gpu.rs:95", "Update pill floats detached above bar instead of inline before Language"),
-        gap("hud.cam_preview_eye", Macos, P1, "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/HUD/FloatingHUDController.swift:674", "Uses video-off icon instead of eye / eye-off"),
-        gap("hud.dev.cam_quality", Linux, P1, "native/linux/openscreen-linux/src/widgets/hud.rs:438", "Camera quality selector (1080p/1440p/4K) missing in HUD Device Settings"),
-        gap("hud.dev.mic_vu_meter", Linux, P1, "native/linux/openscreen-linux/src/widgets/hud.rs:428", "Uses flat ProgressBar instead of 12-segment VU meter"),
-        gap("hud.dev.auto_zoom_toggle", Windows, P1, "crates/openscreen-win/src/ui_model.rs:2126", "Auto-zoom toggle missing in HUD Device Settings"),
-        gap("hud.dev.check_updates_btn", Windows, P1, "crates/openscreen-win/src/hud_gpu.rs:907", "Check for updates button missing in HUD Device Settings"),
-        gap("hud.dev.check_updates_btn", Macos, P1, "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/HUD/FloatingHUDController.swift:1142", "Check for updates button missing in HUD Device Settings"),
-        gap("hud.dev.check_updates_btn", Linux, P1, "native/linux/openscreen-linux/src/widgets/hud.rs:523", "Check for updates button missing in HUD Device Settings"),
-        gap("hud.cam_bubble.controls", Linux, P1, "native/linux/openscreen-linux/src/widgets/hud.rs:788", "Floating camera preview has zero hover controls (resize/close/drag)"),
-        gap("notes.toolbar", Windows, P0, "crates/openscreen-win/src/win_shell.rs:14239", "Notes window is plain text without formatting or teleprompter toolbar"),
-        gap("notes.toolbar", Linux, P0, "native/linux/openscreen-linux/src/widgets/hud.rs:667", "Notes window is plain text without formatting or teleprompter toolbar"),
-        gap("notes.toolbar", Macos, P0, "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/HUD/SourceSelectorAndOverlays.swift:504", "Notes toolbar lacks rich-text controls and Mirror toggle"),
-        gap("notes.teleprompter_scroll", Windows, P0, "crates/openscreen-win/src/win_shell.rs:14239", "No teleprompter auto-scroll in Notes window"),
-        gap("notes.teleprompter_scroll", Linux, P0, "native/linux/openscreen-linux/src/widgets/hud.rs:667", "No teleprompter auto-scroll in Notes window"),
-        gap("notes.teleprompter_scroll", Macos, P0, "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/HUD/SourceSelectorAndOverlays.swift:542", "scrollOffset state never scrolls TextEditor"),
-        // --- Top Bar ---
-        gap("topbar.chat_toggle", Linux, P1, "native/linux/openscreen-linux/src/widgets/header_bar.rs:87", "AI Chat toggle remains visible outside Edit mode"),
-        gap("topbar.update_btn", Windows, P1, "crates/openscreen-win/src/ui_model.rs:11828", "Update pill placed left of Undo instead of between Presets and Export"),
-        gap("menu.quit", Windows, P1, "crates/openscreen-win/src/ui_model.rs:639", "Wordmark menu lacks explicit Quit item (present on macOS/Linux/Electron)"),
-        gap("menu.check_updates", Macos, P1, "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/EditorTopBar.swift:501", "Not gated on managed install channel or active recording"),
-        gap("presets.crud_full", Linux, P1, "native/linux/openscreen-linux/src/widgets/header_bar.rs:716", "Missing Update Current, Rename, Clear Default, and Delete confirmation"),
-        // --- Media Tab ---
-        gap("media.card_add", Linux, P0, "native/linux/openscreen-linux/src/widgets/app.rs:1103", "SelectionMode::None; cards lack click selection and + add button"),
-        gap("media.empty_state", Linux, P1, "native/linux/openscreen-linux/src/widgets/app.rs:1074", "Missing empty state and filters audio-only assets incorrectly"),
-        gap("media.drawer.detail", Macos, P0, "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/EditorShellView.swift:612", "Source detail drawer (Reveal, Delete, Add) missing"),
-        gap("media.drawer.detail", Linux, P0, "native/linux/openscreen-linux/src/widgets/app.rs:1074", "Source detail drawer (Reveal, Delete, Add) missing"),
-        gap("media.drawer.vocab_and_regen", Macos, P0, "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/EditorShellView.swift:612", "Source Names & terms + Regenerate transcript missing"),
-        gap("media.drawer.vocab_and_regen", Linux, P0, "native/linux/openscreen-linux/src/widgets/app.rs:1074", "Source Names & terms + Regenerate transcript missing"),
-        gap("media.drawer.transcript_preview", Windows, P1, "crates/openscreen-win/src/ui_model.rs:12478", "Detail drawer lacks read-only source transcript preview & interactive regen language dropdown"),
-        gap("media.drawer.transcript_preview", Macos, P0, "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/EditorShellView.swift:612", "Source transcript preview missing"),
-        gap("media.drawer.transcript_preview", Linux, P0, "native/linux/openscreen-linux/src/widgets/app.rs:1074", "Source transcript preview missing"),
-        // --- Record Tab ---
-        gap("rec.preview_mic_vu_pill", Macos, P1, "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/EditorShellView.swift:798", "Mic VU meter rendered inline only, missing preview card overlay pill"),
-        gap("rec.auto_zoom_toggle", Macos, P0, "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/EditorShellView.swift:153", "Local @State recAutoZoom is never passed to capture"),
-        gap("rec.hide_desktop_icons_toggle", Macos, P0, "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/EditorShellView.swift:154", "Local @State recHideDesktopIcons is never wired"),
-        gap("rec.folder_reset", Macos, P1, "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/EditorShellView.swift:879", "Recordings folder Reset button missing"),
-        // --- Timeline ---
-        gap("tl.auto_enhance_menu", Linux, P1, "native/linux/openscreen-linux/src/widgets/timeline.rs:95", "Single-click AutoZoom only; missing Auto-enhance popover with Smart cuts"),
-        gap("tl.add_trim", Linux, P0, "native/linux/openscreen-linux/src/widgets/timeline.rs:96", "Scissors icon triggers Split instead of Add Trim"),
-        gap("tl.add_audio_menu", Windows, P1, "crates/openscreen-win/src/ui_model.rs:12720", "Opens music file picker directly; missing Add Voiceover menu item"),
-        gap("tl.add_audio_menu", Macos, P1, "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Timeline/V4TimelineView.swift:248", "Imports music only; missing Add Voiceover option"),
-        gap("tl.add_audio_menu", Linux, P1, "native/linux/openscreen-linux/src/widgets/timeline/tools.rs:42", "Opens file picker directly; missing Add Voiceover option"),
-        gap("tl.auto_focus_all", Macos, P0, "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Timeline/V4TimelineView.swift:284", "Toggles dead local @State without mutating zoom regions"),
-        gap("tl.change_layout_menu", Macos, P0, "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Timeline/V4TimelineView.swift:296", "Button toggles showLayoutPopover with no popover attached"),
-        gap("tl.clear_timeline", Linux, P0, "native/linux/openscreen-linux/src/widgets/timeline.rs:166", "Eraser triggers Add Trim; no Clear Timeline button exists"),
-        gap("tl.lane.layout", Macos, P0, "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Timeline/V4TimelineView.swift:89", "Camera layout lane missing from timeline"),
-        gap("tl.zoom_and_navigator", Macos, P0, "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Timeline/V4TimelineView.swift:747", "zoomMultiplier never changes and navigator bar is non-interactive"),
-        gap("tl.zoom_and_navigator", Linux, P0, "native/linux/openscreen-linux/src/widgets/timeline.rs:266", "Zoom hardcoded to 1.0; no interactive zoom or navigator bar"),
-        // --- Inspector, Captions & AI Chat ---
-        gap("rail.tabs_canonical", Linux, P0, "native/linux/openscreen-linux/src/widgets/inspector.rs:413", "Splits Captions into 6th rail tab and omits Edit Clip button"),
-        gap("fx.format_and_fill", Macos, P1, "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/FloatingInspectorView.swift:567", "Missing Original aspect ratio and Recording fill (Fit/Fill)"),
-        gap("lay.onnx_bg_mode", Linux, P0, "native/linux/openscreen-linux/src/widgets/inspector.rs:3783", "Webcam ONNX background mode (Cutout/Blur/Custom) omitted from inspector"),
-        gap("lay.framing_crop_interactive", Macos, P0, "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/FloatingInspectorView.swift:881", "Webcam crop preview box is static with no drag/zoom gesture"),
-        gap("lay.framing_crop_interactive", Linux, P0, "native/linux/openscreen-linux/src/widgets/inspector.rs:3796", "Webcam crop preview box is static with no drag/zoom gesture"),
-        gap("cur.click_sound", Linux, P0, "native/linux/openscreen-linux/src/widgets/inspector.rs:4012", "Click sound toggle and volume slider missing"),
-        gap("cur.types_override", Linux, P1, "native/linux/openscreen-linux/src/widgets/inspector.rs:4080", "Only single Always-arrow switch instead of per-type override grid"),
-        gap("sel.zoom_full", Macos, P0, "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/FloatingInspectorView.swift:1373", "3D tilt is inert, custom scale missing, and hideCursor mutates global cursor toggle"),
-        gap("sel.audio_full", Macos, P1, "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/FloatingInspectorView.swift:1473", "Missing Fade In, Fade Out, Loop, Reset, and Delete"),
-        gap("cap.style_and_position", Macos, P0, "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Transcript/TranscriptEditorView.swift:352", "Missing 6-anchor grid, insets, font/size/bold/color/plate, and min/max words"),
-        gap("cap.translate_and_export", Macos, P0, "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Transcript/TranscriptEditorView.swift:417", "Translate button/language picker are static non-interactive HStacks; SRT/VTT missing"),
-        gap("cap.translate_and_export", Linux, P0, "native/linux/openscreen-linux/src/widgets/inspector.rs:4644", "Translate button only changes label without translating; SRT/VTT export missing"),
-        gap("chat.composer_and_controls", Macos, P1, "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Chat/ChatStripView.swift:586", "Missing Reasoning effort UI, Stop streaming, Copy, Undo AI"),
-        gap("chat.composer_and_controls", Linux, P1, "native/linux/openscreen-linux/src/widgets/chat_panel.rs:89", "Single-line entry; missing Rewind, Copy, Reasoning effort, Stop streaming, Steps, Undo AI"),
-        // --- Modals ---
-        gap("dlg.export.gif_options", Windows, P1, "crates/openscreen-win/src/dialogs_layout.rs:276", "GIF FPS uses 10/15/20/30 instead of canonical 15/20/25/30"),
-        gap("dlg.export.gif_options", Macos, P1, "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Export/ExportSheet.swift:260", "GIF FPS uses 15/24/30 instead of canonical 15/20/25/30"),
-        gap("dlg.export.post_actions", Linux, P1, "native/linux/openscreen-linux/src/widgets/dialogs.rs:644", "Missing post-export Reveal in folder and Open file buttons"),
-        gap("dlg.settings.mcp", Linux, P1, "native/linux/openscreen-linux/src/widgets/dialogs.rs:1612", "Missing Port input/Apply, Reveal/Copy token, and Copy Claude/Codex buttons"),
-        gap("dlg.settings.chat_ai", Linux, P1, "native/linux/openscreen-linux/src/widgets/dialogs.rs:1778", "Missing curated model picker/refresh, Test Connection, Clear Key, Reasoning effort"),
-        gap("dlg.settings.stt", Linux, P0, "native/linux/openscreen-linux/src/widgets/dialogs.rs:2055", "Whisper model manager (list/download/activate/delete) and Vocabulary missing"),
-        gap("dlg.settings.voice", Macos, P1, "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/SettingsView.swift:1159", "Missing Resolution (480p/720p/1080p), Reset Clone, Import Voice; still shows legacy HeyGen section"),
-        gap("dlg.settings.voice", Linux, P1, "native/linux/openscreen-linux/src/widgets/dialogs.rs:2167", "Missing Clear fal.ai key and Reset Clone"),
-        gap("dlg.avatar_studio", Macos, P1, "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/SettingsView.swift", "Avatar Script Studio modal not yet ported from Windows"),
-        gap("dlg.avatar_studio", Linux, P1, "native/linux/openscreen-linux/src/widgets/dialogs.rs", "Avatar Script Studio modal not yet ported from Windows"),
-        gap("dlg.edit_clip.full", Macos, P0, "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/EditorModalsView.swift:848", "Trim drag only edits start (cannot drag End), X/Y/W/H read-only, missing Play/Pause & clip switcher"),
-        gap("dlg.edit_clip.full", Linux, P1, "native/linux/openscreen-linux/src/widgets/dialogs.rs:701", "Missing Play/Pause toggle inside Edit Clip dialog"),
-        gap("dlg.edit_clip.full", Windows, P1, "crates/openscreen-win/src/dialogs_layout.rs:2224", "Missing multi-clip switcher inside Edit Clip dialog"),
-        gap("dlg.recordings.full", Macos, P1, "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/EditorModalsView.swift:482", "Missing Change folder, Select unused/all, and Delete confirmation"),
-        gap("dlg.recordings.full", Linux, P1, "native/linux/openscreen-linux/src/widgets/dialogs.rs:2607", "Missing Change/Open folder, Refresh, Select unused/all, and Delete confirmation"),
-        gap("dlg.shortcuts.full", Macos, P1, "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/EditorModalsView.swift:265", "Commits immediately (Cancel does not revert); missing Swap conflict & per-row Reset"),
-        gap("dlg.shortcuts.full", Linux, P1, "native/linux/openscreen-linux/src/widgets/dialogs.rs:2405", "Missing conflict Swap banner, per-row Reset, and full fixed shortcuts list"),
-        gap("dlg.projects.full", Macos, P1, "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/EditorModalsView.swift:1006", "Open Project lacks search/delete; New Project modal missing"),
-        gap("dlg.projects.full", Linux, P1, "native/linux/openscreen-linux/src/widgets/app.rs:596", "Uses raw FileDialog; Open/New Project and Unsaved Changes modals missing"),
-        // --- System Tray ---
-        gap("tray.stop_recording", Linux, P0, "native/linux/openscreen-linux/src/desktop.rs:202", "SNI exports no com.canonical.dbusmenu context menu"),
-        gap("tray.open", Linux, P0, "native/linux/openscreen-linux/src/desktop.rs:202", "SNI exports no com.canonical.dbusmenu context menu"),
-        gap("tray.update_now", Linux, P0, "native/linux/openscreen-linux/src/desktop.rs:202", "SNI exports no com.canonical.dbusmenu context menu"),
-        gap("tray.check_updates", Linux, P0, "native/linux/openscreen-linux/src/desktop.rs:202", "SNI exports no com.canonical.dbusmenu context menu"),
-        gap("tray.check_updates", Macos, P1, "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/HUD/MenuBarStatusController.swift:100", "Not gated on managed install channel"),
-        gap("tray.about", Linux, P0, "native/linux/openscreen-linux/src/desktop.rs:202", "SNI exports no com.canonical.dbusmenu context menu"),
-        gap("tray.save_diagnostics", Linux, P0, "native/linux/openscreen-linux/src/desktop.rs:202", "SNI exports no com.canonical.dbusmenu context menu"),
-        gap("tray.quit", Linux, P0, "native/linux/openscreen-linux/src/desktop.rs:202", "SNI exports no com.canonical.dbusmenu context menu"),
-    ]
+    Vec::new()
 }
 
-/// Deterministic parity verification ratchet for one platform.
-pub fn verify_platform_contract(
+/// Deterministic parity verification ratchet for one platform against a given spec document.
+fn verify_platform_contract_with_spec(
+    spec: &UiSpecDocument,
     platform: UiPlatform,
     implemented_ids: &BTreeSet<String>,
 ) -> ParityVerificationReport {
-    let spec = canonical_ui_spec();
     let mut all_spec_ids = BTreeSet::new();
     let mut required_ids = BTreeSet::new();
     for surface in &spec.surfaces {
@@ -625,6 +532,14 @@ pub fn verify_platform_contract(
         unknown_ids,
         tracked_gaps,
     }
+}
+
+/// Deterministic parity verification ratchet for one platform.
+pub fn verify_platform_contract(
+    platform: UiPlatform,
+    implemented_ids: &BTreeSet<String>,
+) -> ParityVerificationReport {
+    verify_platform_contract_with_spec(&canonical_ui_spec(), platform, implemented_ids)
 }
 
 /// Serialize the canonical UI spec to pretty JSON for `scripts/generate-ui-spec.mjs` and Swift/JS consumers.
@@ -713,24 +628,24 @@ mod tests {
     #[test]
     fn ratchet_catches_missing_control_stale_gap_and_unknown_id() {
         let spec = canonical_ui_spec();
-        let known_win: BTreeSet<String> = spec
-            .known_gaps
-            .iter()
-            .filter(|g| g.platform == UiPlatform::Windows)
-            .map(|g| g.control_id.clone())
-            .collect();
+        assert!(
+            spec.known_gaps.is_empty(),
+            "All 3 native platforms should have 0 remaining parity gaps"
+        );
 
-        // Exact baseline implementation set passes cleanly.
+        // Exact 100% implementation set passes cleanly with zero tracked gaps.
         let mut baseline: BTreeSet<String> = spec
             .surfaces
             .iter()
             .flat_map(|s| s.controls.iter())
-            .filter(|c| c.scope.applies_to(UiPlatform::Windows) && !known_win.contains(&c.id))
+            .filter(|c| c.scope.applies_to(UiPlatform::Windows))
             .map(|c| c.id.clone())
             .collect();
 
         let ok = verify_platform_contract(UiPlatform::Windows, &baseline);
         assert!(ok.is_clean(), "{}", ok.format_failure());
+        assert!(ok.tracked_gaps.is_empty());
+        assert_eq!(ok.implemented_count, ok.required_count);
 
         // 1. Removing a wired control fails immediately as missing_untracked.
         baseline.remove("rec.add_to_project_toggle");
@@ -738,15 +653,29 @@ mod tests {
         assert!(!missing.is_clean());
         assert_eq!(missing.missing_untracked, vec!["rec.add_to_project_toggle"]);
 
-        // 2. Implementing a known gap without clearing the ledger fails as stale_known_gaps.
+        // 2. Implementing a tracked gap without clearing the ledger fails as stale_known_gaps.
         baseline.insert("rec.add_to_project_toggle".into());
-        baseline.insert("notes.toolbar".into());
-        let stale = verify_platform_contract(UiPlatform::Windows, &baseline);
+        let mut spec_with_gap = spec.clone();
+        spec_with_gap.known_gaps.push(gap(
+            "notes.toolbar",
+            UiPlatform::Windows,
+            GapPriority::P0,
+            "test",
+            "synthetic gap for ratchet coverage",
+        ));
+        let stale =
+            verify_platform_contract_with_spec(&spec_with_gap, UiPlatform::Windows, &baseline);
         assert!(!stale.is_clean());
         assert_eq!(stale.stale_known_gaps, vec!["notes.toolbar"]);
 
+        let mut without_notes = baseline.clone();
+        without_notes.remove("notes.toolbar");
+        let tracked =
+            verify_platform_contract_with_spec(&spec_with_gap, UiPlatform::Windows, &without_notes);
+        assert!(tracked.is_clean(), "{}", tracked.format_failure());
+        assert_eq!(tracked.tracked_gaps, vec!["notes.toolbar"]);
+
         // 3. Adding an undeclared control ID fails as unknown_ids (must update SSOT first).
-        baseline.remove("notes.toolbar");
         baseline.insert("rec.secret_untracked_button".into());
         let unknown = verify_platform_contract(UiPlatform::Windows, &baseline);
         assert!(!unknown.is_clean());
@@ -759,11 +688,14 @@ mod tests {
         let parsed: UiSpecDocument = serde_json::from_str(&json).expect("valid JSON");
         assert_eq!(parsed.schema, 1);
         assert_eq!(parsed.surfaces.len(), 8);
+        assert!(parsed.known_gaps.is_empty());
         let summary = spec_parity_summary();
         for p in UiPlatform::ALL {
             let (wired, total, p0, p1) = summary[&p];
             assert!(total > 100);
-            assert_eq!(wired + p0 + p1, total);
+            assert_eq!(p0, 0, "Expected 0 P0 parity gaps on {:?}", p);
+            assert_eq!(p1, 0, "Expected 0 P1 parity gaps on {:?}", p);
+            assert_eq!(wired, total);
         }
     }
 }

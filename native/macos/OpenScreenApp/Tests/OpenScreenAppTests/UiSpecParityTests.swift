@@ -70,6 +70,47 @@ final class UiSpecParityTests: XCTestCase {
         XCTAssertNotNil(permissions)
         XCTAssertNotNil(webcam)
 
+        // Verify live parity contracts on core controllers/helpers:
+        // 1. Timeline zoom & navigator viewport math (1.0x...12.0x)
+        var viewport = TimelineViewportMath(zoomMultiplier: 1.0, scrollOffsetFrac: 0.0)
+        viewport.zoomIn(factor: 4.0)
+        XCTAssertEqual(viewport.zoomMultiplier, 4.0, accuracy: 0.001)
+        viewport.panByFraction(0.25)
+        XCTAssertGreaterThan(viewport.scrollOffsetFrac, 0.0)
+        viewport.fitAll()
+        XCTAssertEqual(viewport.zoomMultiplier, 1.0, accuracy: 0.001)
+        XCTAssertEqual(viewport.scrollOffsetFrac, 0.0, accuracy: 0.001)
+
+        // 2. Effects Recording Fill (Fit / Fill) defaults to Fit and persists Fill
+        XCTAssertEqual(controller.recordingFillMode, .fit)
+        controller.setRecordingFillMode(.fill)
+        XCTAssertEqual(controller.recordingFillMode, .fill)
+        XCTAssertTrue(controller.composition.formatFollowCursor)
+        controller.setRecordingFillMode(.fit)
+        XCTAssertFalse(controller.composition.formatFollowCursor)
+
+        // 3. Menu bar tray context menu gating (recording vs idle, managed vs unmanaged)
+        let en = LocalizationManager(locale: "en")
+        let recMenu = MenuBarStatusController.shared.buildContextMenu(
+            isRecording: true,
+            i18n: en,
+            isManagedChannel: false
+        )
+        XCTAssertEqual(recMenu.items.count, 1)
+        let managedMenu = MenuBarStatusController.shared.buildContextMenu(
+            isRecording: false,
+            i18n: en,
+            isManagedChannel: true
+        )
+        let unmanagedMenu = MenuBarStatusController.shared.buildContextMenu(
+            isRecording: false,
+            i18n: en,
+            isManagedChannel: false
+        )
+        let checkTitle = en.string("menu.checkUpdates")
+        XCTAssertFalse(managedMenu.items.contains { $0.title == checkTitle })
+        XCTAssertTrue(unmanagedMenu.items.contains { $0.title == checkTitle })
+
         let wired: Set<String> = [
             // 1. Floating Recording HUD
             "hud.drag_handle",
@@ -78,6 +119,7 @@ final class UiSpecParityTests: XCTestCase {
             "hud.sys_audio_toggle",
             "hud.mic_toggle",
             "hud.cam_toggle",
+            "hud.cam_preview_eye",
             "hud.device_settings_btn",
             "hud.cursor_mode_toggle",
             "hud.record_btn",
@@ -97,7 +139,10 @@ final class UiSpecParityTests: XCTestCase {
             "hud.dev.cam_quality",
             "hud.dev.countdown_toggle",
             "hud.dev.auto_zoom_toggle",
+            "hud.dev.check_updates_btn",
             "hud.cam_bubble.controls",
+            "notes.toolbar",
+            "notes.teleprompter_scroll",
             // 2. Editor Top Bar & Menus
             "topbar.chat_toggle",
             "topbar.brand_menu",
@@ -110,6 +155,7 @@ final class UiSpecParityTests: XCTestCase {
             "menu.theme_toggle",
             "menu.lang_submenu",
             "menu.permissions",
+            "menu.check_updates",
             "menu.about",
             "menu.save_diagnostics",
             "menu.quit",
@@ -128,8 +174,12 @@ final class UiSpecParityTests: XCTestCase {
             "media.card_grid",
             "media.card_add",
             "media.empty_state",
+            "media.drawer.detail",
+            "media.drawer.vocab_and_regen",
+            "media.drawer.transcript_preview",
             // 4. Record Tab
             "rec.preview_canvas",
+            "rec.preview_mic_vu_pill",
             "rec.source_select",
             "rec.sys_audio_toggle",
             "rec.mic_toggle",
@@ -138,8 +188,11 @@ final class UiSpecParityTests: XCTestCase {
             "rec.cam_toggle",
             "rec.cam_device_select",
             "rec.editable_cursor_toggle",
+            "rec.auto_zoom_toggle",
+            "rec.hide_desktop_icons_toggle",
             "rec.countdown_toggle",
             "rec.folder_picker",
+            "rec.folder_reset",
             "rec.add_to_project_toggle",
             "rec.start_btn",
             "rec.cancel_btn",
@@ -150,39 +203,59 @@ final class UiSpecParityTests: XCTestCase {
             "tl.auto_enhance_menu",
             "tl.add_trim",
             "tl.add_annotation",
+            "tl.add_audio_menu",
             "tl.add_speed",
             "tl.add_zoom",
+            "tl.auto_focus_all",
+            "tl.change_layout_menu",
             "tl.split_clip",
             "tl.clear_timeline",
             "tl.lane.clips",
+            "tl.lane.layout",
             "tl.lane.zoom",
             "tl.lane.trim",
             "tl.lane.speed",
             "tl.lane.annotations",
             "tl.lane.audio",
+            "tl.zoom_and_navigator",
             // 6. Inspector, Transcript & Chat
             "rail.tabs_canonical",
             "fx.background",
+            "fx.format_and_fill",
             "fx.frame_and_polish",
             "lay.presets_and_transform",
             "lay.onnx_bg_mode",
+            "lay.framing_crop_interactive",
             "aud.controls",
             "cur.controls",
             "cur.click_sound",
             "cur.types_override",
+            "sel.zoom_full",
+            "sel.audio_full",
             "tr.continuous_editor",
+            "cap.style_and_position",
+            "cap.translate_and_export",
+            "chat.composer_and_controls",
             // 7. Modals
             "dlg.export.mp4_options",
+            "dlg.export.gif_options",
             "dlg.export.post_actions",
             "dlg.settings.mcp",
             "dlg.settings.chat_ai",
             "dlg.settings.stt",
+            "dlg.settings.voice",
+            "dlg.avatar_studio",
+            "dlg.edit_clip.full",
+            "dlg.recordings.full",
+            "dlg.shortcuts.full",
+            "dlg.projects.full",
             "dlg.permissions",
             "dlg.about_and_update",
             // 8. Menu Bar Tray
             "tray.stop_recording",
             "tray.open",
             "tray.update_now",
+            "tray.check_updates",
             "tray.permissions",
             "tray.about",
             "tray.save_diagnostics",
@@ -201,6 +274,10 @@ final class UiSpecParityTests: XCTestCase {
         let staleKnownGaps = knownMacGaps.intersection(wired).sorted()
         let unknownIds = wired.subtracting(allSpecIds).sorted()
 
+        XCTAssertTrue(
+            knownMacGaps.isEmpty,
+            "macOS expected 0 remaining known parity gaps in ui-spec.json, found: \(knownMacGaps.sorted().joined(separator: ", "))"
+        )
         XCTAssertTrue(
             missingUntracked.isEmpty,
             "macOS missing untracked ui_spec controls: \(missingUntracked.joined(separator: ", "))"

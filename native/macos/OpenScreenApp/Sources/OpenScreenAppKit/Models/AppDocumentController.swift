@@ -76,6 +76,40 @@ struct TimelinePreview: Decodable {
         let fontWeight: String
         let fontSize: Double
         let color: String
+        let fontFamily: String
+        let anchorV: String
+        let anchorH: String
+        let insetX: Double
+        let insetY: Double
+        let minWordsPerLine: Int
+        let maxWordsPerLine: Int
+        let language: String?
+
+        enum CodingKeys: String, CodingKey {
+            case enabled, backgroundEnabled, backgroundColor, backgroundOpacity
+            case fontWeight, fontSize, color, fontFamily
+            case anchorV, anchorH, insetX, insetY
+            case minWordsPerLine, maxWordsPerLine, language
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
+            self.backgroundEnabled = try c.decodeIfPresent(Bool.self, forKey: .backgroundEnabled) ?? true
+            self.backgroundColor = try c.decodeIfPresent(String.self, forKey: .backgroundColor) ?? "#000000"
+            self.backgroundOpacity = try c.decodeIfPresent(Double.self, forKey: .backgroundOpacity) ?? 0.55
+            self.fontWeight = try c.decodeIfPresent(String.self, forKey: .fontWeight) ?? "bold"
+            self.fontSize = try c.decodeIfPresent(Double.self, forKey: .fontSize) ?? 48.0
+            self.color = try c.decodeIfPresent(String.self, forKey: .color) ?? "#ffffff"
+            self.fontFamily = try c.decodeIfPresent(String.self, forKey: .fontFamily) ?? "Inter"
+            self.anchorV = try c.decodeIfPresent(String.self, forKey: .anchorV) ?? "bottom"
+            self.anchorH = try c.decodeIfPresent(String.self, forKey: .anchorH) ?? "center"
+            self.insetX = try c.decodeIfPresent(Double.self, forKey: .insetX) ?? 10.0
+            self.insetY = try c.decodeIfPresent(Double.self, forKey: .insetY) ?? 1.5
+            self.minWordsPerLine = try c.decodeIfPresent(Int.self, forKey: .minWordsPerLine) ?? 2
+            self.maxWordsPerLine = try c.decodeIfPresent(Int.self, forKey: .maxWordsPerLine) ?? 7
+            self.language = try c.decodeIfPresent(String.self, forKey: .language)
+        }
     }
 
     let clips: [Clip]
@@ -613,6 +647,7 @@ public final class AppDocumentController: ObservableObject {
         legacy["wallpaperMotion"] = .string(comp.backgroundMotion.rawValue)
         legacy["backgroundBlur"] = .double(comp.backgroundBlur)
         legacy["aspectRatio"] = .string(comp.aspectRatio)
+        legacy["formatFollowCursor"] = .bool(comp.formatFollowCursor)
         legacy["frame"] = .string(comp.framePreset.rawValue)
         legacy["frameTheme"] = .string(comp.frameTheme.lowercased() == "light" ? "light" : "dark")
         legacy["padding"] = .double(comp.padding)
@@ -666,6 +701,22 @@ public final class AppDocumentController: ObservableObject {
             }
         }()
         legacy["webcamShadowIntensity"] = .double(camShadowVal)
+        if let cropRect = comp.webcamCropRegion {
+            legacy["webcamCropPan"] = .object([
+                "x": .double(min(1.0, max(-1.0, comp.webcamCropX))),
+                "y": .double(min(1.0, max(-1.0, comp.webcamCropY))),
+                "zoom": .double(min(3.0, max(1.0, comp.webcamCropZoom))),
+            ])
+            legacy["webcamCropRegion"] = .object([
+                "x": .double(cropRect.x),
+                "y": .double(cropRect.y),
+                "width": .double(cropRect.width),
+                "height": .double(cropRect.height),
+            ])
+        } else {
+            legacy.removeValue(forKey: "webcamCropPan")
+            legacy.removeValue(forKey: "webcamCropRegion")
+        }
 
         legacy["cursorShow"] = .bool(comp.editableCursorEnabled)
         legacy["cursorAutoHide"] = .bool(comp.cursorAutoHide)
@@ -725,6 +776,9 @@ public final class AppDocumentController: ObservableObject {
         }
         if case let .string(ar) = legacy["aspectRatio"], !ar.isEmpty {
             next.aspectRatio = ar
+        }
+        if case let .bool(ff) = legacy["formatFollowCursor"] {
+            next.formatFollowCursor = ff
         }
         if let p = num("padding") { next.padding = p }
         if let r = num("borderRadius") { next.cornerRadius = r }
@@ -787,6 +841,31 @@ public final class AppDocumentController: ObservableObject {
             case "bottom": next.webcamAnchor = "Bottom"
             default: next.webcamAnchor = "BottomRight"
             }
+        }
+        if case let .object(cropPan) = legacy["webcamCropPan"] {
+            func objNum(_ k: String) -> Double? {
+                if case let .double(v) = cropPan[k] { return v }
+                if case let .int(v) = cropPan[k] { return Double(v) }
+                return nil
+            }
+            next.webcamCropX = min(1.0, max(-1.0, objNum("x") ?? 0.0))
+            next.webcamCropY = min(1.0, max(-1.0, objNum("y") ?? 0.0))
+            next.webcamCropZoom = min(3.0, max(1.0, objNum("zoom") ?? 1.0))
+        } else if case let .object(cropReg) = legacy["webcamCropRegion"] {
+            func regNum(_ k: String) -> Double? {
+                if case let .double(v) = cropReg[k] { return v }
+                if case let .int(v) = cropReg[k] { return Double(v) }
+                return nil
+            }
+            let w = min(1.0, max(0.1, regNum("width") ?? 1.0))
+            let h = min(1.0, max(0.1, regNum("height") ?? 1.0))
+            let side = min(w, h)
+            let zoom = min(3.0, max(1.0, 1.0 / max(0.1, side)))
+            let cx = (regNum("x") ?? 0.0) + w * 0.5
+            let cy = (regNum("y") ?? 0.0) + h * 0.5
+            next.webcamCropZoom = zoom
+            next.webcamCropX = min(1.0, max(-1.0, (cx - 0.5) * 2.0))
+            next.webcamCropY = min(1.0, max(-1.0, (cy - 0.5) * 2.0))
         }
         if case let .bool(show) = legacy["cursorShow"] { next.editableCursorEnabled = show }
         if case let .bool(ah) = legacy["cursorAutoHide"] { next.cursorAutoHide = ah }
@@ -1461,9 +1540,6 @@ public final class AppDocumentController: ObservableObject {
         if !session.cursorSamples.isEmpty {
             cursorSamplesByAssetId[assetId] = session.cursorSamples
         }
-        if !session.cursorSamples.isEmpty {
-            cursorSamplesByAssetId[assetId] = session.cursorSamples
-        }
         if cursorSamples.isEmpty {
             cursorSamples = session.cursorSamples
             cursorSidecarURL = session.cursorURL
@@ -1832,6 +1908,408 @@ public final class AppDocumentController: ObservableObject {
             doc.annotations[idx].startMs = clampedStart
             doc.annotations[idx].endMs = clampedStart + dur
         }
+    }
+
+    // MARK: - Auto-Focus All Zooms, Camera Layout Regions & Media Source Management
+
+    public var allZoomsAutoFocused: Bool {
+        !document.zoomRanges.isEmpty
+            && document.zoomRanges.allSatisfy { ($0.focusMode ?? "manual").lowercased() == "auto" }
+    }
+
+    public func toggleAutoFocusAllZooms() {
+        guard !document.zoomRanges.isEmpty else { return }
+        let targetMode = allZoomsAutoFocused ? "manual" : "auto"
+        mutate { doc in
+            for idx in doc.zoomRanges.indices {
+                doc.zoomRanges[idx].focusMode = targetMode
+            }
+        }
+    }
+
+    public func activeLayoutPreset(at sec: Double) -> LayoutPresetModel {
+        let ms = sec * 1000.0
+        if let region = (document.layoutRegions ?? []).first(where: { ms >= $0.startMs && ms <= $0.endMs }) {
+            return region.preset
+        }
+        return composition.layoutPreset
+    }
+
+    @discardableResult
+    public func addOrUpdateLayoutRegion(
+        preset: LayoutPresetModel,
+        at startSec: Double? = nil,
+        durationSec: Double = 4.0
+    ) -> String {
+        let tSec = max(0.0, startSec ?? timelineSec)
+        let startMs = tSec * 1000.0
+        if let existingIdx = (document.layoutRegions ?? []).firstIndex(where: {
+            startMs >= $0.startMs && startMs <= $0.endMs
+        }) {
+            let existingId = document.layoutRegions![existingIdx].id
+            mutate { doc in
+                doc.layoutRegions?[existingIdx].preset = preset
+            }
+            selection = .layoutRegion(id: existingId)
+            return existingId
+        }
+        let maxEndMs = max(startMs + 500.0, totalDurationSec * 1000.0)
+        let endMs = min(maxEndMs, startMs + max(250.0, durationSec * 1000.0))
+        let clipId = document.timeline.clips.first(where: {
+            tSec >= $0.timelineStartSec && tSec <= $0.timelineEndSec
+        })?.id ?? document.timeline.clips.first?.id
+        let regionId = "layout_\(UUID().uuidString.prefix(8))"
+        mutate { doc in
+            var regions = doc.layoutRegions ?? []
+            regions.append(
+                LayoutRegionModel(
+                    id: regionId,
+                    startMs: startMs,
+                    endMs: endMs,
+                    clipId: clipId,
+                    preset: preset
+                )
+            )
+            regions.sort { $0.startMs < $1.startMs }
+            doc.layoutRegions = regions
+        }
+        selection = .layoutRegion(id: regionId)
+        return regionId
+    }
+
+    public func moveLayoutRegion(id: String, newStartMs: Double) {
+        guard let idx = (document.layoutRegions ?? []).firstIndex(where: { $0.id == id }) else { return }
+        let existing = document.layoutRegions![idx]
+        let dur = max(250.0, existing.endMs - existing.startMs)
+        let maxStart = max(0.0, totalDurationSec * 1000.0 - dur)
+        let clampedStart = totalDurationSec > 0 ? min(max(0.0, newStartMs), maxStart) : max(0.0, newStartMs)
+        mutate { doc in
+            guard var regions = doc.layoutRegions, regions.indices.contains(idx) else { return }
+            regions[idx].startMs = clampedStart
+            regions[idx].endMs = clampedStart + dur
+            doc.layoutRegions = regions
+        }
+    }
+
+    public func resizeLayoutRegion(id: String, newStartMs: Double, newEndMs: Double) {
+        guard let idx = (document.layoutRegions ?? []).firstIndex(where: { $0.id == id }) else { return }
+        let clampedStart = max(0.0, newStartMs)
+        let clampedEnd = max(clampedStart + 250.0, newEndMs)
+        mutate { doc in
+            guard var regions = doc.layoutRegions, regions.indices.contains(idx) else { return }
+            regions[idx].startMs = clampedStart
+            regions[idx].endMs = clampedEnd
+            doc.layoutRegions = regions
+        }
+    }
+
+    public func deleteLayoutRegion(id: String) {
+        guard (document.layoutRegions ?? []).contains(where: { $0.id == id }) else { return }
+        mutate { doc in
+            doc.layoutRegions?.removeAll { $0.id == id }
+        }
+        if selection == .layoutRegion(id: id) {
+            selection = nil
+        }
+    }
+
+    public func resetAudioTrack(id: String) {
+        guard let idx = document.audioTracks.firstIndex(where: { $0.id == id }) else { return }
+        mutate { doc in
+            doc.audioTracks[idx].gainDb = 0.0
+            doc.audioTracks[idx].fadeInMs = 0
+            doc.audioTracks[idx].fadeOutMs = 0
+            doc.audioTracks[idx].muted = false
+            doc.audioTracks[idx].loopEnabled = false
+        }
+    }
+
+    public func deleteAudioTrack(id: String) {
+        guard document.audioTracks.contains(where: { $0.id == id }) else { return }
+        mutate { doc in
+            doc.audioTracks.removeAll { $0.id == id }
+        }
+        if selection == .audioTrack(id: id) {
+            selection = nil
+        }
+    }
+
+    public var formatFillAvailable: Bool {
+        guard !composition.isOriginalAspectRatio,
+              composition.framePreset == .none else { return false }
+        let activeLayout = activeLayoutPreset(at: timelineSec)
+        if activeLayout == .dualFrame || activeLayout == .verticalStack {
+            return false
+        }
+        let ratioLower = composition.aspectRatio.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let outAspect: Double = {
+            switch ratioLower {
+            case "16:10": return 16.0 / 10.0
+            case "9:16": return 9.0 / 16.0
+            case "1:1": return 1.0
+            case "4:3": return 4.0 / 3.0
+            case "4:5": return 4.0 / 5.0
+            case "3:4": return 3.0 / 4.0
+            case "21:9": return 21.0 / 9.0
+            default:
+                let parts = ratioLower.split(separator: ":")
+                if parts.count == 2, let w = Double(parts[0]), let h = Double(parts[1]), w > 0, h > 0 {
+                    return w / h
+                }
+                return 16.0 / 9.0
+            }
+        }()
+        let srcDims = sourceDimensions
+        guard srcDims.width > 0, srcDims.height > 0 else { return true }
+        let srcAspect = Double(srcDims.width) / Double(srcDims.height)
+        return abs((srcAspect / outAspect) - 1.0) >= 0.01
+    }
+
+    public func refreshProjects() {
+        guard let store else { return }
+        projects = (try? store.listProjects()) ?? projects
+    }
+
+    @discardableResult
+    public func deleteProject(id: String) -> Bool {
+        guard let summary = projects.first(where: { $0.id == id }) else { return false }
+        let fileURL = URL(fileURLWithPath: summary.filePath)
+        do {
+            if FileManager.default.fileExists(atPath: fileURL.path) {
+                try FileManager.default.removeItem(at: fileURL)
+            }
+            if document.project.id == id || currentProjectURL?.standardizedFileURL == fileURL.standardizedFileURL {
+                currentProjectURL = nil
+            }
+            if let store {
+                projects = (try? store.listProjects()) ?? projects.filter { $0.id != id }
+            } else {
+                projects.removeAll { $0.id == id }
+            }
+            return true
+        } catch {
+            lastError = error.localizedDescription
+            return false
+        }
+    }
+
+    public func transcript(forAssetId assetId: String) -> AxcutTranscriptModel? {
+        if let found = document.transcripts.first(where: { $0.assetId == assetId }) {
+            return found
+        }
+        if let primary = document.transcript, primary.assetId == assetId {
+            return primary
+        }
+        return nil
+    }
+
+    public func replaceTranscript(_ transcript: AxcutTranscriptModel, forAssetId assetId: String) {
+        mutate { doc in
+            if let idx = doc.transcripts.firstIndex(where: { $0.assetId == assetId }) {
+                doc.transcripts[idx] = transcript
+            } else {
+                doc.transcripts.append(transcript)
+            }
+            if doc.project.primaryAssetId == assetId || doc.transcript?.assetId == assetId || doc.transcript == nil {
+                doc.transcript = transcript
+            }
+            if let assetIdx = doc.assets.firstIndex(where: { $0.id == assetId }) {
+                doc.assets[assetIdx].transcriptionFailure = nil
+            }
+            let wordIds = transcript.words.map(\.id)
+            for clipIdx in doc.timeline.clips.indices where doc.timeline.clips[clipIdx].assetId == assetId {
+                doc.timeline.clips[clipIdx].wordRefs = wordIds
+            }
+        }
+    }
+
+    public func updateProjectVocabulary(_ raw: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized: String? = trimmed.isEmpty ? nil : trimmed
+        guard document.project.vocabulary != normalized else { return }
+        mutate { doc in
+            doc.project.vocabulary = normalized
+        }
+    }
+
+    public func deleteAssetFromProject(assetId: String) {
+        guard document.assets.contains(where: { $0.id == assetId }) else { return }
+        let removedClipIds = Set(document.timeline.clips.filter { $0.assetId == assetId }.map(\.id))
+        mutate { doc in
+            doc.assets.removeAll { $0.id == assetId }
+            doc.timeline.clips.removeAll { $0.assetId == assetId }
+            doc.timeline.trimRanges.removeAll { $0.assetId == assetId }
+            doc.transcripts.removeAll { $0.assetId == assetId }
+            if doc.transcript?.assetId == assetId {
+                doc.transcript = doc.transcripts.first
+            }
+            if !removedClipIds.isEmpty {
+                doc.zoomRanges.removeAll { z in z.clipId.map { removedClipIds.contains($0) } ?? false }
+                doc.annotations.removeAll { a in a.clipId.map { removedClipIds.contains($0) } ?? false }
+                doc.layoutRegions?.removeAll { l in l.clipId.map { removedClipIds.contains($0) } ?? false }
+            }
+            if doc.project.primaryAssetId == assetId {
+                doc.project.primaryAssetId = doc.assets.first(where: { $0.kind == .video })?.id ?? doc.assets.first?.id
+            }
+            // Re-pack remaining clips contiguously on timeline
+            var cursor = 0.0
+            for idx in doc.timeline.clips.indices {
+                let dur = max(0.0, doc.timeline.clips[idx].timelineEndSec - doc.timeline.clips[idx].timelineStartSec)
+                doc.timeline.clips[idx].timelineStartSec = cursor
+                doc.timeline.clips[idx].timelineEndSec = cursor + dur
+                cursor += dur
+            }
+        }
+        cursorSamplesByAssetId.removeValue(forKey: assetId)
+        if document.timeline.clips.isEmpty {
+            cursorSamples = []
+            cursorSidecarURL = nil
+        }
+        if case let .clip(cid) = selection, removedClipIds.contains(cid) {
+            selection = nil
+        }
+    }
+
+    // MARK: - Canonical Caption Settings, Translations & SRT/VTT Export
+
+    public var captionSettings: CaptionSettingsModel {
+        let raw = document.legacyEditor?["captions"] ?? document.legacyEditor?["captionSettings"]
+        if let decoded = raw?.decode(CaptionSettingsModel.self) {
+            return decoded.clamped()
+        }
+        return CaptionSettingsModel()
+    }
+
+    public func updateCaptionSettings(_ transform: (inout CaptionSettingsModel) -> Void) {
+        var next = captionSettings
+        transform(&next)
+        next = next.clamped()
+        guard let encoded = AnyCodableValue.fromEncodable(next) else { return }
+        mutate { doc in
+            var legacy = doc.legacyEditor ?? [:]
+            legacy["captions"] = encoded
+            doc.legacyEditor = legacy
+            doc.timeline.captionRanges.removeAll()
+        }
+    }
+
+    public func captionTranslations() -> [String: CaptionTranslationModel] {
+        guard let raw = document.legacyEditor?["captionTranslations"],
+              let decoded = raw.decode([String: CaptionTranslationModel].self) else {
+            return [:]
+        }
+        return decoded
+    }
+
+    public func saveCaptionTranslation(
+        language: String,
+        label: String,
+        byAsset: [String: [String: String]],
+        model: String? = nil
+    ) {
+        let normLang = language.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normLang.isEmpty else { return }
+        var map = captionTranslations()
+        var entry = map[normLang] ?? CaptionTranslationModel(language: normLang, label: label)
+        entry.label = label
+        entry.updatedAt = ISO8601DateFormatter().string(from: Date())
+        entry.model = model
+        for (assetId, segs) in byAsset {
+            var assetMap = entry.byAsset[assetId] ?? [:]
+            for (segId, text) in segs {
+                assetMap[segId] = text
+            }
+            entry.byAsset[assetId] = assetMap
+        }
+        map[normLang] = entry
+        var nextSettings = captionSettings
+        nextSettings.language = normLang
+        nextSettings.enabled = true
+        nextSettings = nextSettings.clamped()
+        guard let encodedMap = AnyCodableValue.fromEncodable(map),
+              let encodedSettings = AnyCodableValue.fromEncodable(nextSettings) else { return }
+        mutate { doc in
+            var legacy = doc.legacyEditor ?? [:]
+            legacy["captionTranslations"] = encodedMap
+            legacy["captions"] = encodedSettings
+            doc.legacyEditor = legacy
+            doc.timeline.captionRanges.removeAll()
+        }
+    }
+
+    public func revertCaptionTranslation() {
+        updateCaptionSettings { $0.language = nil }
+    }
+
+    /// Produces programme-timed caption cues (respecting trims, speed regions, edited text,
+    /// and active caption translation) for SRT / WebVTT export even if burn-in captions are toggled off.
+    public func captionExportCues() -> [CaptionExportCue] {
+        if let coreDocument {
+            do {
+                var enabledDoc = document
+                var settings = captionSettings
+                settings.enabled = true
+                if let encoded = AnyCodableValue.fromEncodable(settings) {
+                    var legacy = enabledDoc.legacyEditor ?? [:]
+                    legacy["captions"] = encoded
+                    enabledDoc.legacyEditor = legacy
+                }
+                let data = try JSONEncoder().encode(enabledDoc)
+                let scratch = try OpenScreenDocument(json: String(decoding: data, as: UTF8.self))
+                let rawJSON = try NarrationCursor().step(document: scratch, request: ["preview": true])
+                let plan = try JSONDecoder().decode(TimelinePreview.self, from: Data(rawJSON.utf8))
+                if !plan.cues.isEmpty {
+                    return plan.cues.compactMap { cue in
+                        let clean = cue.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !clean.isEmpty else { return nil }
+                        let start = coreDocument.programmeTime(raw: cue.startSec)
+                        let end = max(start + 0.05, coreDocument.programmeTime(raw: cue.endSec))
+                        return CaptionExportCue(startSec: start, endSec: end, text: clean)
+                    }
+                }
+            } catch {
+                // Fall back to direct document cue builder below.
+            }
+        }
+
+        // Pure Swift fallback (also deterministic in unit tests without native bridge edits).
+        let settings = captionSettings
+        let translations = captionTranslations()
+        let activeTrans = settings.language.flatMap { translations[$0] }
+        let orderedClips = document.timeline.clips.sorted { $0.timelineStartSec < $1.timelineStartSec }
+        let kept = keptRawSpans
+        var result: [CaptionExportCue] = []
+
+        func rawToProgramme(_ raw: Double) -> Double {
+            guard !kept.isEmpty else { return max(0, raw) }
+            var acc = 0.0
+            for span in kept {
+                if raw <= span.start { return acc }
+                if raw < span.end {
+                    return acc + (raw - span.start)
+                }
+                acc += (span.end - span.start)
+            }
+            return acc
+        }
+
+        for clip in orderedClips {
+            guard let tr = transcript(forAssetId: clip.assetId) else { continue }
+            let clipSrcStart = clip.sourceStartSec
+            let clipSrcEnd = clip.sourceEndSec ?? (clipSrcStart + max(0, clip.timelineEndSec - clip.timelineStartSec))
+            let assetTrans = activeTrans?.byAsset[clip.assetId]
+            for seg in tr.segments where seg.kind == .speech {
+                guard seg.endSec > clipSrcStart && seg.startSec < clipSrcEnd else { continue }
+                let text = (assetTrans?[seg.id] ?? seg.text).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty else { continue }
+                let rawStart = clip.timelineStartSec + max(0, seg.startSec - clipSrcStart)
+                let rawEnd = clip.timelineStartSec + max(0, min(clipSrcEnd, seg.endSec) - clipSrcStart)
+                let progStart = rawToProgramme(rawStart)
+                let progEnd = max(progStart + 0.05, rawToProgramme(rawEnd))
+                result.append(CaptionExportCue(startSec: progStart, endSec: progEnd, text: text))
+            }
+        }
+        return result
     }
 
     private var previewCache: TimelinePreview?

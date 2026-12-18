@@ -59,7 +59,7 @@ public final class NativeUpdateController: ObservableObject {
 
     public init() {}
 
-    public static var currentArchTargetKey: String {
+    public nonisolated static var currentArchTargetKey: String {
         #if arch(arm64)
         return "macos-arm64-zip"
         #else

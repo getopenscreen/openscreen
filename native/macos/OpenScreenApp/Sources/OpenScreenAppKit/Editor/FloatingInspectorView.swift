@@ -20,7 +20,7 @@ public struct FloatingInspectorView: View {
 
     @State private var showClipPickerMenu = false
     @State private var webcamCropThumb: NSImage?
-    @State private var camBgCustomTab: BackgroundKind = .color
+    @State private var camBgCustomTab: BackgroundKind = .solid
 
     public init(
         controller: AppDocumentController,

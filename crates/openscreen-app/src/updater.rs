@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -243,10 +243,7 @@ pub fn is_packaged_executable(exe: &Path) -> bool {
         return true;
     }
     let s = exe.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
-    if s.contains("/target/debug/") || s.contains("/target/release/") || s.contains("/.build/") {
-        return false;
-    }
-    true
+    !(s.contains("/target/debug/") || s.contains("/target/release/") || s.contains("/.build/"))
 }
 
 /// Probe the real runtime environment to classify the current installation.
@@ -514,7 +511,7 @@ pub fn fetch_url_bytes(endpoint: &str, timeout_secs: u64) -> Result<Vec<u8>> {
             endpoint,
             &headers,
             None,
-            Duration::from_secs(timeout_secs),
+            std::time::Duration::from_secs(timeout_secs),
         )?;
         if !(200..=299).contains(&status) {
             bail!("Update server returned HTTP {status}");
@@ -591,7 +588,7 @@ fn download_url_to_file(url: &str, dest_part: &Path, timeout_secs: u64) -> Resul
                     url,
                     &headers,
                     None,
-                    Duration::from_secs(timeout_secs),
+                    std::time::Duration::from_secs(timeout_secs),
                 )?;
                 if !(200..=299).contains(&status) {
                     bail!("Download returned HTTP {status}");
@@ -878,9 +875,8 @@ fn query_nsis_install_location(hive: &str) -> Option<PathBuf> {
     if bytes.len() < 4 {
         return None;
     }
-    let u16s: Vec<u16> = bytes
-        .chunks_exact(2)
-        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+    let u16s: Vec<u16> = (0..bytes.len() / 2)
+        .map(|i| u16::from_le_bytes([bytes[i * 2], bytes[i * 2 + 1]]))
         .collect();
     let text = String::from_utf16_lossy(&u16s);
     for line in text.lines() {

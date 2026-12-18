@@ -33,7 +33,7 @@ Unicode true
 
 Name "${APP_NAME} ${APP_VERSION}"
 OutFile "${OUT_FILE}"
-RequestExecutionLevel highest
+RequestExecutionLevel user
 SetCompressor /SOLID lzma
 ShowInstDetails show
 ShowUnInstDetails show
@@ -91,22 +91,27 @@ Function .onInit
     StrCpy $IsSilentUpdate "1"
   ${EndIf}
 
-  ; Default destination per scope, honoring any previously recorded InstallLocation.
+  ; Default destination per scope (unless explicitly overridden via /D=...),
+  ; honoring any previously recorded InstallLocation.
   ${If} $InstallAllUsers == "1"
     SetShellVarContext all
-    ReadRegStr $R2 HKLM "${APP_INSTALL_KEY}" "InstallLocation"
-    ${If} $R2 != ""
-      StrCpy $INSTDIR $R2
-    ${Else}
-      StrCpy $INSTDIR "$PROGRAMFILES64\${APP_NAME}"
+    ${If} $INSTDIR == ""
+      ReadRegStr $R2 HKLM "${APP_INSTALL_KEY}" "InstallLocation"
+      ${If} $R2 != ""
+        StrCpy $INSTDIR $R2
+      ${Else}
+        StrCpy $INSTDIR "$PROGRAMFILES64\${APP_NAME}"
+      ${EndIf}
     ${EndIf}
   ${Else}
     SetShellVarContext current
-    ReadRegStr $R2 HKCU "${APP_INSTALL_KEY}" "InstallLocation"
-    ${If} $R2 != ""
-      StrCpy $INSTDIR $R2
-    ${Else}
-      StrCpy $INSTDIR "$LOCALAPPDATA\Programs\${APP_NAME}"
+    ${If} $INSTDIR == ""
+      ReadRegStr $R2 HKCU "${APP_INSTALL_KEY}" "InstallLocation"
+      ${If} $R2 != ""
+        StrCpy $INSTDIR $R2
+      ${Else}
+        StrCpy $INSTDIR "$LOCALAPPDATA\Programs\${APP_NAME}"
+      ${EndIf}
     ${EndIf}
   ${EndIf}
 FunctionEnd

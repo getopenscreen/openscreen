@@ -936,10 +936,11 @@ impl HudWindowWidget {
                     inner.append(&gtk4::Label::new(Some(&label)));
                     btn.set_child(Some(&inner));
                     btn.set_tooltip_text(Some(&format!("Update to v{}", prepared.version)));
-                    let is_recording = rt_ref.borrow().active_capture.is_some();
-                    btn.set_visible(!is_recording);
                     *slot_ref.borrow_mut() = Some(prepared);
                 }
+                let has_update = slot_ref.borrow().is_some();
+                let is_recording = rt_ref.borrow().capture.is_some();
+                btn.set_visible(has_update && !is_recording);
                 glib::ControlFlow::Continue
             });
         }
@@ -1286,7 +1287,10 @@ impl HudWindowWidget {
                         w.surface()
                             .and_then(|s| s.display().monitor_at_surface(&s))
                             .or_else(|| {
-                                w.display().monitors().item(0).and_downcast::<gdk::Monitor>()
+                                gtk4::prelude::WidgetExt::display(&w)
+                                    .monitors()
+                                    .item(0)
+                                    .and_downcast::<gdk::Monitor>()
                             })
                     }) else {
                         notice_ref.set_text("No X11 monitor found");

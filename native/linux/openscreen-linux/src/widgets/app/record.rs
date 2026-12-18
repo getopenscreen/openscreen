@@ -1395,7 +1395,11 @@ pub(crate) fn draw_mic_equalizer(cr: &gtk4::cairo::Context, w: f64, h: f64, leve
     for i in 0..bars {
         let x = (i as f64) * (bar_w + gap);
         let frac = (i + 1) as f64 / bars as f64;
-        let bh = (h * (0.55 + 0.45 * frac)).max(4.0).min(h);
+        let bh = if h <= 4.0 {
+            h.max(1.0)
+        } else {
+            (h * (0.55 + 0.45 * frac)).clamp(4.0, h)
+        };
         let y = (h - bh) * 0.5;
         let r = (bar_w * 0.4).min(2.5);
         if i < lit {

@@ -1124,7 +1124,9 @@ pub(crate) fn trigger_linux_update_install(
     later_btn.add_css_class("openscreen-seg-btn");
     {
         let d_ref = dialog.clone();
-        later_btn.connect_clicked(move |_| d_ref.close());
+        later_btn.connect_clicked(move |_| {
+            d_ref.close();
+        });
     }
     let install_btn = gtk4::Button::with_label(if is_fr {
         "Redémarrer et installer"

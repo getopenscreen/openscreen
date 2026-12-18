@@ -12,15 +12,22 @@ pub use openscreen_core::export::{
 
 use crate::ui_state::{is_recording_muted, ExportDialogState, UiExportQuality};
 
-pub fn dimensions_for(doc:&AxcutDocument,quality:UiExportQuality)->(u32,u32){
-    let source=doc.timeline.clips.first()
-        .and_then(|c|doc.assets.iter().find(|a|a.id==c.asset_id))
-        .and_then(|a|a.video.as_ref())
-        .filter(|v|v.width>0 && v.height>0)
-        .map_or((1920,1080),|v|(v.width,v.height));
-    let height=match quality{UiExportQuality::P720=>720,UiExportQuality::P1080=>1080,UiExportQuality::Source=>source.1};
-    let width=((height as f64*source.0 as f64/source.1 as f64/2.).round() as u32*2).max(320);
-    (width,height.max(240).next_multiple_of(2))
+fn quality_tier(quality: UiExportQuality) -> &'static str {
+    match quality {
+        UiExportQuality::P720 => "720p",
+        UiExportQuality::P1080 => "1080p",
+        UiExportQuality::Source => "source",
+    }
+}
+
+pub fn dimensions_for(doc: &AxcutDocument, quality: UiExportQuality) -> (u32, u32) {
+    // Unstyled Linux projects use the capture aspect. An explicit "auto"
+    // is a different choice that accounts for the frame and its padding.
+    let aspect = doc.legacy_editor.as_ref()
+        .and_then(|editor| editor.get("aspectRatio"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("native");
+    openscreen_core::scene::compute_export_dimensions(doc, quality_tier(quality), Some(aspect))
 }
 
 pub fn execute_native_export(doc:&AxcutDocument,settings:&ExportDialogState,cancel:std::sync::Arc<AtomicBool>,progress:impl FnMut(u64))->Result<bool>{
@@ -32,7 +39,7 @@ pub fn execute_native_export(doc:&AxcutDocument,settings:&ExportDialogState,canc
     let req=NativeExportRequest{
         doc,format:if settings.format==ExportFormat::Gif{"gif"}else{"mp4"},
         width:config.width,height:config.height,fps:settings.fps.max(1),
-        quality_tier:match settings.quality{UiExportQuality::P720=>"720p",UiExportQuality::P1080=>"1080p",UiExportQuality::Source=>"source"},
+        quality_tier:quality_tier(settings.quality),
         gif_loop:true,
         mute_recording:doc.legacy_editor.as_ref().and_then(|v|v.get("recordingMuted")).and_then(serde_json::Value::as_bool).unwrap_or_default(),
         out_path:&config.output_path,
@@ -86,8 +93,7 @@ mod tests {
         create_empty_document, AssetKind, AxcutAsset, AxcutClip, RegionOrigin,
     };
 
-    #[test]
-    fn core_export_plan_and_pre_cancelled_runner() {
+    fn export_document() -> AxcutDocument {
         let mut doc = create_empty_document("exp_core", "Export Core", "2026-01-01T00:00:00Z");
         doc.assets.push(AxcutAsset {
             id: "a1".into(),
@@ -118,6 +124,27 @@ mod tests {
             inserted_speech: None,
         });
 
+        doc
+    }
+
+    #[test]
+    fn small_source_preserves_aspect_and_honors_project_orientation() {
+        let mut doc = export_document();
+        doc.assets[0].video = Some(openscreen_core::document::AxcutAssetVideo {
+            width: 320,
+            height: 180,
+            fps: 30.0,
+            codec: "h264".into(),
+        });
+        assert_eq!(dimensions_for(&doc, UiExportQuality::Source), (320, 180));
+        doc.legacy_editor = Some(serde_json::json!({"aspectRatio": "9:16"}));
+        assert_eq!(dimensions_for(&doc, UiExportQuality::Source), (180, 320));
+        assert_eq!(dimensions_for(&doc, UiExportQuality::P720), (720, 1280));
+    }
+
+    #[test]
+    fn core_export_plan_and_pre_cancelled_runner() {
+        let doc = export_document();
         let mp4_state = ExportDialogState::default();
         let mp4_plan = mp4_state.build_core_export_plan(&doc).unwrap();
         assert!(mp4_plan.ffmpeg_args.contains(&"libx264".to_string()));

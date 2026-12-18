@@ -1,33 +1,24 @@
 //! `FloatingInspector` matching v2.5.0 right panel + 6-icon rail:
 //! 1. Composition (`Effects`): Background tabs (Image / Gradient / Color), Animation, Blur, Frame, Padding, Roundness, Shadow, Aspect Ratio
 //! 2. Camera (`Layout`): Layout preset, Anchor, Size, Roundness, Mirror webcam, Background Cutout (ONNX segmentation)
-//! 3. Audio (`Audio`): Output level, Mute recording, Voice Enhance, Reset audio, AND **T-002 Audio AI / TTS / HeyGen** voiceover synthesis
+//! 3. Audio (`Audio`): Output level, Mute recording, Voice Enhance, Reset audio. Voice creation lives in Transcript.
 //! 4. Cursor (`Cursor`): Show cursor, Cursor theme (`CURSOR_THEME_IDS`), Size, Smooth motion, Click bounce, Auto-zoom from `.cursor.json`
 //! 5. Transcript (`TranscriptPaneWidget`)
 //! 6. Captions: Enable captions, Style preset, Position, Font size
 //! + Dynamic Selection pane including **Edit Clip** crop/trim controls.
 
 use std::cell::RefCell;
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use gtk4::prelude::*;
-use openscreen_app::auto_zoom::plan_auto_zooms_from_cursor_json;
 use openscreen_app::lucide_data::VectorIcon;
-use openscreen_app::settings_store::{
-    onnx_segmentation_ready, probe_local_tts_runtime, resolve_tts_api_key, synthesize_tts_take,
-    PersistedNativeSettings, CURSOR_THEME_IDS, TTS_PROVIDER_SPECS,
-};
-use openscreen_core::document::{
-    AssetKind, AudioTrackKind, AxcutAsset, AxcutAudioTrack, AxcutDocument, RegionOrigin,
-};
-use openscreen_core::store::next_unique_id;
+use openscreen_app::settings_store::{onnx_segmentation_ready, PersistedNativeSettings, CURSOR_THEME_IDS};
+use openscreen_core::document::AxcutDocument;
 
-use crate::capture::cursor_sidecar_path_for;
+use crate::widgets::timeline::{Tool, ToolCallback};
 use crate::gpu_surface::resolve_wallpaper_path;
 use crate::i18n::LocaleCatalog;
 use crate::icons::lucide_image;
-use crate::secrets_linux::LinuxSecretServiceStore;
 use crate::ui_state::{
     is_recording_muted, set_clip_crop_region, set_legacy_editor_field, InspectorFacet,
     TimelineSelection,
@@ -55,9 +46,8 @@ impl FloatingInspectorWidget {
     pub fn new(
         catalog: &LocaleCatalog,
         doc: Rc<RefCell<AxcutDocument>>,
-        vault: Rc<LinuxSecretServiceStore>,
         settings: Rc<RefCell<PersistedNativeSettings>>,
-        config_dir: PathBuf,
+        on_tool: ToolCallback,
         transcript_pane: TranscriptPaneWidget,
         on_facet_selected: Rc<dyn Fn(InspectorFacet)>,
         on_clear_selection: Rc<dyn Fn()>,
@@ -103,20 +93,18 @@ impl FloatingInspectorWidget {
         let layout_scroll = wrap_scroll(&layout_page);
         stack.add_named(&layout_scroll, Some(InspectorFacet::Layout.id()));
 
-        // Facet 3: Audio + collapsible T-002 Audio AI / TTS / HeyGen
+        // Facet 3: Audio
         let audio_page = build_audio_page(
             catalog,
             Rc::clone(&doc),
-            Rc::clone(&vault),
             Rc::clone(&settings),
-            config_dir,
             Rc::clone(&on_doc_changed),
             on_toggle_mute,
         );
         stack.add_named(&wrap_scroll(&audio_page), Some(InspectorFacet::Audio.id()));
 
         // Facet 4: Cursor + Auto-zoom
-        let cursor_page = build_cursor_page(catalog, Rc::clone(&doc), Rc::clone(&on_doc_changed));
+        let cursor_page = build_cursor_page(catalog, Rc::clone(&doc), Rc::clone(&on_doc_changed), on_tool);
         stack.add_named(&wrap_scroll(&cursor_page), Some(InspectorFacet::Cursor.id()));
 
         // The transcript owns its scroller so that its toolbar stays visible.
@@ -126,7 +114,7 @@ impl FloatingInspectorWidget {
         );
 
         // Facet 6: Captions
-        let captions_page = build_captions_page(&transcript_pane, Rc::clone(&doc), Rc::clone(&on_doc_changed));
+        let captions_page = build_captions_page(&transcript_pane, Rc::clone(&doc), Rc::clone(&on_doc_changed), &catalog.locale);
         stack.add_named(&wrap_scroll(&captions_page), Some(InspectorFacet::Captions.id()));
 
         // Dynamic Selection Pane (Zoom / Edit Clip / Annotation controls)
@@ -1154,13 +1142,11 @@ fn build_layout_page(
     page
 }
 
-/// Facet 3: Audio (`13_inspector_audio.png`) + collapsible **T-002** Audio AI / TTS / HeyGen panel parity.
+/// Facet 3: Audio (`13_inspector_audio.png`).
 fn build_audio_page(
     _catalog: &LocaleCatalog,
     doc: Rc<RefCell<AxcutDocument>>,
-    vault: Rc<LinuxSecretServiceStore>,
     settings: Rc<RefCell<PersistedNativeSettings>>,
-    config_dir: PathBuf,
     on_doc_changed: Rc<dyn Fn()>,
     on_toggle_mute: Rc<dyn Fn()>,
 ) -> gtk4::Box {
@@ -1212,11 +1198,6 @@ fn build_audio_page(
     }
     page.append(&reset_btn);
 
-    // Collapsible T-002: Audio AI / TTS / HeyGen Voiceover Synthesis (keeps 13_inspector_audio clean)
-    let ai_expander = gtk4::Expander::new(Some("Audio AI · Voiceover & TTS"));
-    let ai_box = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
-    ai_box.set_margin_top(6);
-
     let enh_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     let enh_lbl = gtk4::Label::new(Some("Voice enhance"));
     enh_lbl.set_hexpand(true);
@@ -1231,140 +1212,8 @@ fn build_audio_page(
     }
     enh_row.append(&enh_lbl);
     enh_row.append(&enh_sw);
-    ai_box.append(&enh_row);
+    page.append(&enh_row);
 
-    let tts_labels: Vec<&str> = TTS_PROVIDER_SPECS.iter().map(|&(_, lbl, _, _)| lbl).collect();
-    let tts_dd = gtk4::DropDown::from_strings(&tts_labels);
-    let active_tts = settings.borrow().tts_audio_config.tts_provider.clone();
-    if let Some(idx) = TTS_PROVIDER_SPECS.iter().position(|&(id, _, _, _)| id == active_tts) {
-        tts_dd.set_selected(idx as u32);
-    }
-    ai_box.append(&tts_dd);
-
-    let voice_entry = gtk4::Entry::new();
-    voice_entry.set_placeholder_text(Some("Voice / Avatar ID (e.g. Kore)"));
-    voice_entry.set_text(&settings.borrow().tts_audio_config.tts_voice);
-    ai_box.append(&voice_entry);
-
-    let script_entry = gtk4::Entry::new();
-    script_entry.set_placeholder_text(Some("Voiceover script to synthesize…"));
-    ai_box.append(&script_entry);
-
-    let tts_status = gtk4::Label::new(None);
-    tts_status.add_css_class("caption");
-    tts_status.add_css_class("openscreen-muted");
-    tts_status.set_xalign(0.0);
-    tts_status.set_wrap(true);
-
-    {
-        let s_ref = Rc::clone(&settings);
-        let v_ref = voice_entry.clone();
-        let st_ref = tts_status.clone();
-        tts_dd.connect_selected_notify(move |dd| {
-            if let Some(&(id, _, def_voice, is_local)) = TTS_PROVIDER_SPECS.get(dd.selected() as usize)
-            {
-                let mut s = s_ref.borrow_mut();
-                s.tts_audio_config.tts_provider = id.to_string();
-                s.tts_audio_config.tts_voice = def_voice.to_string();
-                v_ref.set_text(def_voice);
-                if is_local {
-                    let (_ok, msg) = probe_local_tts_runtime(id);
-                    st_ref.set_text(&msg);
-                } else {
-                    st_ref.set_text(&format!("Provider: {id} (configure API key in AI Settings)"));
-                }
-            }
-        });
-    }
-
-    let synth_btn = gtk4::Button::with_label("Generate AI Voiceover");
-    synth_btn.add_css_class("suggested-action");
-    {
-        let doc_ref = Rc::clone(&doc);
-        let vault_ref = Rc::clone(&vault);
-        let tts_ref = tts_dd.clone();
-        let voice_ref = voice_entry.clone();
-        let script_ref = script_entry.clone();
-        let st_ref = tts_status.clone();
-        let dir_ref = config_dir;
-        let ch = Rc::clone(&on_doc_changed);
-        synth_btn.connect_clicked(move |_| {
-            let script = script_ref.text().to_string();
-            if script.trim().is_empty() {
-                st_ref.set_text("Enter a voiceover script first.");
-                return;
-            }
-            let &(pid, _, def_voice, _) = TTS_PROVIDER_SPECS
-                .get(tts_ref.selected() as usize)
-                .unwrap_or(&TTS_PROVIDER_SPECS[0]);
-            let voice = voice_ref.text().to_string();
-            let voice_eff = if voice.trim().is_empty() {
-                def_voice
-            } else {
-                voice.trim()
-            };
-            let api_key_str = resolve_tts_api_key(vault_ref.as_ref(), pid)
-                .ok()
-                .and_then(|(k, _)| k)
-                .map(|s| s.expose().to_string())
-                .unwrap_or_default();
-            match synthesize_tts_take(&dir_ref, pid, voice_eff, script.trim(), &api_key_str) {
-                Ok(res) => {
-                    let asset_id = next_unique_id("tts_asset");
-                    let track_id = next_unique_id("vo");
-                    let mut d = doc_ref.borrow_mut();
-                    d.assets.push(AxcutAsset {
-                        id: asset_id.clone(),
-                        kind: AssetKind::Audio,
-                        label: format!("AI Voiceover ({pid})"),
-                        original_path: res.file_path.display().to_string(),
-                        proxy_path: None,
-                        waveform_path: None,
-                        duration_sec: Some(res.duration_sec),
-                        size_bytes: std::fs::metadata(&res.file_path).ok().map(|m| m.len()),
-                        video: None,
-                        audio: None,
-                        transcription_failure: None,
-                        camera_track: None,
-                    });
-                    d.audio_tracks.push(AxcutAudioTrack {
-                        id: track_id,
-                        track_id: None,
-                        asset_id,
-                        clip_id: None,
-                        source_start_sec: Some(0.0),
-                        source_end_sec: Some(res.duration_sec),
-                        start_ms: 0.0,
-                        end_ms: res.duration_sec * 1000.0,
-                        kind: AudioTrackKind::Voiceover,
-                        duration_sec: res.duration_sec,
-                        offset_ms: 0,
-                        gain_db: 0.0,
-                        loop_enabled: false,
-                        fade_in_ms: 0,
-                        fade_out_ms: 0,
-                        end_overflow_ms: None,
-                        muted: false,
-                        label: format!("AI VO ({voice_eff})"),
-                        origin: RegionOrigin::Agent,
-                    });
-                    drop(d);
-                    st_ref.set_text(&format!(
-                        "Added {:.1}s voiceover: {}",
-                        res.duration_sec, res.summary
-                    ));
-                    ch();
-                }
-                Err(err) => {
-                    st_ref.set_text(&format!("TTS error: {err}"));
-                }
-            }
-        });
-    }
-    ai_box.append(&synth_btn);
-    ai_box.append(&tts_status);
-    ai_expander.set_child(Some(&ai_box));
-    page.append(&ai_expander);
 
     page
 }
@@ -1373,6 +1222,7 @@ fn build_cursor_page(
     _catalog: &LocaleCatalog,
     doc: Rc<RefCell<AxcutDocument>>,
     on_doc_changed: Rc<dyn Fn()>,
+    on_tool: ToolCallback,
 ) -> gtk4::Box {
     let page = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
     page.append(&make_facet_header(VectorIcon::MousePointerClick, "Cursor"));
@@ -1471,6 +1321,18 @@ fn build_cursor_page(
     c3_lbl.set_hexpand(true);
     c3_lbl.set_xalign(0.0);
     let c3_sw = gtk4::Switch::new();
+    c3_sw.set_active(doc.borrow().legacy_editor.as_ref()
+        .and_then(|m| m.get("cursorModel3d").or_else(|| m.get("cursor3d")))
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false));
+    {
+        let d_ref = Rc::clone(&doc);
+        let ch = Rc::clone(&on_doc_changed);
+        c3_sw.connect_active_notify(move |sw| {
+            set_legacy_editor_field(&mut d_ref.borrow_mut(), "cursorModel3d", serde_json::json!(sw.is_active()));
+            ch();
+        });
+    }
     c3_row.append(&c3_lbl);
     c3_row.append(&c3_sw);
     page.append(&c3_row);
@@ -1490,47 +1352,11 @@ fn build_cursor_page(
     }
     page.append(&size_row);
 
-    let az_status = gtk4::Label::new(None);
-    az_status.add_css_class("caption");
-    az_status.add_css_class("openscreen-muted");
-    az_status.set_xalign(0.0);
-    az_status.set_wrap(true);
-
     let auto_zoom_btn = gtk4::Button::with_label("Generate Auto-Zoom from Cursor");
     auto_zoom_btn.add_css_class("openscreen-seg-btn");
-    {
-        let d_ref = Rc::clone(&doc);
-        let st_ref = az_status.clone();
-        let ch = Rc::clone(&on_doc_changed);
-        auto_zoom_btn.connect_clicked(move |_| {
-            let plan_target = {
-                let d = d_ref.borrow();
-                d.timeline.clips.first().and_then(|c| {
-                    let asset = d.assets.iter().find(|a| a.id == c.asset_id)?;
-                    Some((
-                        cursor_sidecar_path_for(std::path::Path::new(&asset.original_path)),
-                        (c.timeline_end_sec - c.timeline_start_sec) * 1000.0,
-                        c.id.clone(),
-                        c.timeline_start_sec,
-                        c.source_start_sec,
-                    ))
-                })
-            };
-            if let Some((path, dur_ms, cid, tl_s, src_s)) = plan_target {
-                let zooms = plan_auto_zooms_from_cursor_json(&path, dur_ms, &cid, tl_s, src_s);
-                let count = zooms.len();
-                if count > 0 {
-                    d_ref.borrow_mut().zoom_ranges.extend(zooms);
-                    st_ref.set_text(&format!("Added {count} auto-zoom region(s) from cursor telemetry."));
-                    ch();
-                } else {
-                    st_ref.set_text("No click clusters found in cursor sidecar.");
-                }
-            }
-        });
-    }
+    auto_zoom_btn.connect_clicked(move |_| on_tool(Tool::AutoZoom, 0.));
     page.append(&auto_zoom_btn);
-    page.append(&az_status);
+
     page
 }
 
@@ -1538,6 +1364,7 @@ fn build_captions_page(
     transcript: &TranscriptPaneWidget,
     doc: Rc<RefCell<AxcutDocument>>,
     on_doc_changed: Rc<dyn Fn()>,
+    locale: &str,
 ) -> gtk4::Box {
     let page = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
     page.append(&make_facet_header(VectorIcon::Captions, "Captions"));
@@ -1609,23 +1436,13 @@ fn build_captions_page(
     }
     page.append(&style_grid);
 
-    let lang_lbl = gtk4::Label::new(Some("Language"));
-    lang_lbl.add_css_class("heading");
-    lang_lbl.set_xalign(0.0);
-    page.append(&lang_lbl);
-
-    let lang_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-    let lang_dd = gtk4::DropDown::from_strings(&["Français", "English", "Español", "Deutsch"]);
-    lang_dd.set_hexpand(true);
-    let tr_btn = gtk4::Button::with_label("Translate");
-    tr_btn.add_css_class("openscreen-seg-btn");
-    lang_row.append(&lang_dd);
-    lang_row.append(&tr_btn);
-    page.append(&lang_row);
-
-    let tr_hint = gtk4::Label::new(Some(
-        "Translations are stored beside the transcript, never in it — the original text and its timings stay untouched.",
-    ));
+    // The shared translator requires an external LLM. This release has no
+    // consent / credentials workflow for caption translation on Linux.
+    let tr_hint = gtk4::Label::new(Some(if locale.starts_with("fr") {
+        "La traduction des sous-titres est indisponible dans cette préversion Linux."
+    } else {
+        "Caption translation is unavailable in this Linux preview."
+    }));
     tr_hint.add_css_class("caption");
     tr_hint.add_css_class("openscreen-muted");
     tr_hint.set_wrap(true);

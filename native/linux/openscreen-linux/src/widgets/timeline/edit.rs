@@ -4,7 +4,7 @@ use crate::ui_state::{TimelinePill, TimelineTrackLane as Lane, V4TimelineModel};
 use anyhow::{ensure, Result};
 use openscreen_core::{
     commands::{CommandHistory, DocumentCommand},
-    document::{AxcutClip, AxcutDocument},
+    document::{AxcutAsset, AxcutClip, AxcutDocument, LayoutPreset},
     timeline::{
         clamp_span_against_neighbours,
         pills::{self, EditableRegion},
@@ -13,6 +13,11 @@ use openscreen_core::{
 };
 
 pub enum TimelineEdit {
+    ImportAudio(f64, Box<AxcutAsset>),
+    Speed(f64),
+    Layout(f64, LayoutPreset),
+    AutoZoom,
+    AutoFocus,
     Reorder(String, usize),
     Duplicate(String),
     Delete(String),
@@ -39,6 +44,30 @@ fn replace_region<T: EditableRegion>(
 impl TimelineEdit {
     pub fn apply(self, doc: &mut AxcutDocument, history: &mut CommandHistory) -> Result<()> {
         match self {
+            Self::Layout(sec, preset) => {
+                let next = super::tools::change_layout(doc, sec, preset)?;
+                history.push_snapshot("Change layout", std::mem::replace(doc, next));
+            }
+            Self::ImportAudio(sec, asset) => {
+                let mut next = doc.clone();
+                super::tools::import_audio(&mut next, sec, *asset)?;
+                history.push_snapshot("Import audio", std::mem::replace(doc, next));
+            }
+            Self::Speed(sec) => {
+                let mut next = doc.clone();
+                super::tools::speed(&mut next, sec)?;
+                history.push_snapshot("Add speed", std::mem::replace(doc, next));
+            }
+            Self::AutoZoom => {
+                let mut next = doc.clone();
+                super::tools::auto_zoom(&mut next)?;
+                history.push_snapshot("Auto-zoom", std::mem::replace(doc, next));
+            }
+            Self::AutoFocus => {
+                let mut next = doc.clone();
+                super::tools::auto_focus(&mut next)?;
+                history.push_snapshot("Auto-focus", std::mem::replace(doc, next));
+            }
             Self::Reorder(clip_id, to_index) => {
                 if doc
                     .timeline
@@ -101,7 +130,18 @@ impl TimelineEdit {
                         next.timeline.speed_ranges.push(range);
                         pills::sync_speed_cache(&mut next);
                     }
-                    Lane::AudioTrack | Lane::Clip => return Ok(()),
+                    Lane::AudioTrack => {
+                        let track = next
+                            .audio_tracks
+                            .iter_mut()
+                            .find(|t| t.id == id && !openscreen_core::audio_live::is_narration(t))
+                            .ok_or_else(|| anyhow::anyhow!("Audio track unavailable"))?;
+                        // Moving an independent music/effects pill keeps its media offset.
+                        let duration = track.end_ms - track.start_ms;
+                        track.start_ms = span.start * 1000.;
+                        track.end_ms = track.start_ms + duration;
+                    }
+                    Lane::Clip => return Ok(()),
                 }
                 history.push_snapshot("Adjust timeline", std::mem::replace(doc, next));
             }
@@ -126,11 +166,8 @@ pub(super) struct Drag {
 
 impl Drag {
     pub fn new(pill: &TimelinePill, pointer: f64) -> Option<Self> {
-        if pill.lane == Lane::AudioTrack {
-            return None;
-        }
         let edge = 6_f64.min(0.45 * pill.width);
-        let handle = if pill.lane == Lane::Clip {
+        let handle = if matches!(pill.lane, Lane::Clip | Lane::AudioTrack) {
             Handle::Body
         } else if pointer < pill.x + edge {
             Handle::Left
@@ -265,8 +302,7 @@ mod tests {
     use crate::ui_state::add_trim_with_history;
     use openscreen_core::document::{create_empty_document, RegionOrigin};
 
-    #[test]
-    fn resize_across_clips_reorder_and_recover_with_undo() {
+    fn three_clips() -> AxcutDocument {
         let mut doc = create_empty_document("test", "Timeline", "2026-01-01T00:00:00Z");
         for (i, id) in ["a", "b", "c"].into_iter().enumerate() {
             doc.timeline.clips.push(AxcutClip {
@@ -284,6 +320,108 @@ mod tests {
                 inserted_speech: None,
             });
         }
+        doc
+    }
+
+    #[test]
+    fn speed_splits_cache_at_clip_boundary_and_refuses_overlap() {
+        let mut doc = three_clips();
+        let mut history = CommandHistory::new(10);
+        TimelineEdit::Speed(3.)
+            .apply(&mut doc, &mut history)
+            .unwrap();
+        let regions = doc.legacy_editor.as_ref().unwrap()["speedRegions"]
+            .as_array()
+            .unwrap();
+        assert_eq!(regions.len(), 2);
+        assert_eq!(regions[0]["clipId"], "a");
+        assert_eq!(regions[1]["clipId"], "b");
+        assert_eq!(regions[1]["speed"], 1.5);
+        assert!(TimelineEdit::Speed(4.)
+            .apply(&mut doc, &mut history)
+            .is_err());
+        history.undo(&mut doc);
+        assert_eq!(doc, three_clips());
+    }
+
+    #[test]
+    fn audio_import_is_undoable_clamped_and_independent_of_narration() {
+        let mut doc = three_clips();
+        let mut history = CommandHistory::new(10);
+        let asset = AxcutAsset {
+            id: "sound".into(),
+            kind: openscreen_core::document::AssetKind::Audio,
+            label: "effect".into(),
+            original_path: "effect.wav".into(),
+            proxy_path: None,
+            waveform_path: None,
+            duration_sec: Some(5.),
+            size_bytes: None,
+            video: None,
+            audio: None,
+            transcription_failure: None,
+            camera_track: None,
+        };
+        assert!(TimelineEdit::ImportAudio(12., Box::new(asset.clone()))
+            .apply(&mut doc, &mut history)
+            .is_err());
+        assert_eq!(doc, three_clips());
+        TimelineEdit::ImportAudio(9., Box::new(asset))
+            .apply(&mut doc, &mut history)
+            .unwrap();
+        let track = &doc.audio_tracks[0];
+        assert!(!openscreen_core::audio_live::is_narration(track));
+        assert_eq!((track.start_ms, track.end_ms), (9000., 12000.));
+        let span = SpanBounds { start: 5., end: 8. };
+        TimelineEdit::Resize(Lane::AudioTrack, track.id.clone(), span)
+            .apply(&mut doc, &mut history)
+            .unwrap();
+        assert_eq!(doc.audio_tracks[0].end_ms, 8000.);
+        history.undo(&mut doc);
+        assert_eq!(doc.audio_tracks[0].end_ms, 12000.);
+        history.undo(&mut doc);
+        assert_eq!(doc, three_clips());
+    }
+
+    #[test]
+    fn layout_and_focus_share_timeline_undo() {
+        let mut doc = three_clips();
+        let mut history = CommandHistory::new(10);
+        assert!(TimelineEdit::AutoZoom
+            .apply(&mut doc, &mut history)
+            .is_err());
+        assert!(TimelineEdit::AutoFocus
+            .apply(&mut doc, &mut history)
+            .is_err());
+        TimelineEdit::Layout(2., LayoutPreset::DualFrame)
+            .apply(&mut doc, &mut history)
+            .unwrap();
+        assert!(doc
+            .layout_regions
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|r| r.preset == LayoutPreset::DualFrame));
+        history.undo(&mut doc);
+        assert_eq!(doc, three_clips());
+        crate::ui_state::add_zoom_with_history(&mut history, &mut doc, 2., 3., 2, 0.3, 0.7)
+            .unwrap();
+        doc.zoom_ranges[0].focus_mode = Some(openscreen_core::document::ZoomFocusMode::Manual);
+        let before = doc.clone();
+        TimelineEdit::AutoFocus
+            .apply(&mut doc, &mut history)
+            .unwrap();
+        assert_eq!(
+            doc.zoom_ranges[0].focus_mode,
+            Some(openscreen_core::document::ZoomFocusMode::Auto)
+        );
+        history.undo(&mut doc);
+        assert_eq!(doc, before);
+    }
+
+    #[test]
+    fn resize_across_clips_reorder_and_recover_with_undo() {
+        let mut doc = three_clips();
         let mut history = CommandHistory::new(10);
         add_trim_with_history(&mut history, &mut doc, 3., 4.5).unwrap();
         let id = doc.timeline.trim_ranges[0].id.clone();

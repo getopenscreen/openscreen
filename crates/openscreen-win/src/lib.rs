@@ -94,6 +94,35 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn compact_media_details_use_localized_labels_and_fit_the_vocabulary_example() {
+        use crate::ui_model::editable_text_box_geometry_for_control;
+        use crate::win_gpu::{FontFamilyKind, ZeroCopyGpuPipeline};
+        use windows::Win32::Graphics::DirectWrite::{DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_NORMAL};
+
+        let gpu = ZeroCopyGpuPipeline::new().unwrap();
+        for &locale in SUPPORTED_LOCALES {
+            let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, locale);
+            state.mode = EditorWorkspaceMode::Media;
+            state.media_selected_asset_id = Some("a1".into());
+            let layout = compute_editor_layout(&state, 1024., 720.);
+            let control = |id: &str| layout.media_detail_controls.iter().find(|c| c.id == id).unwrap();
+            let vocab = control("media.detail.vocab");
+            assert_eq!(vocab.label, state.tr("editor.mediaStage.namesAndTerms", ""));
+            assert_eq!(control("media.detail.regen").label, state.tr("editor.mediaStage.regenerate", ""));
+            assert!(control("media.detail.add").label.contains(state.tr("editor.mediaStage.addToTimeline", "")));
+            let geom = editable_text_box_geometry_for_control(vocab).unwrap();
+            let (family, weight) = if geom.monospace {
+                (FontFamilyKind::Mono, DWRITE_FONT_WEIGHT_MEDIUM)
+            } else {
+                (FontFamilyKind::Ui, DWRITE_FONT_WEIGHT_NORMAL)
+            };
+            let width = gpu.measure_text_width(&vocab.value_label, geom.font_size, weight, family, locale);
+            assert!(width <= geom.inner_rect.width, "{locale}: {}", vocab.value_label);
+        }
+    }
+
     fn pilot_sample_doc() -> openscreen_core::document::AxcutDocument {
         let mut doc = create_empty_document("win_pilot", "Win32 Pilot Demo", "2026-01-01T00:00:00Z");
         doc.assets.push(AxcutAsset {

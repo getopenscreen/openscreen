@@ -12209,7 +12209,7 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
             id: "media.detail.add".into(),
             rect: RectF { x: dp.x + 14.0, y: dy, width: btn_w, height: 32.0 },
             kind: PanelControlKind::ActionButton,
-            label: "+ Add to timeline".into(),
+            label: format!("+ {}", state.tr_bi("editor.mediaStage.addToTimeline", "Add to timeline", "Ajouter à la timeline")),
             value_label: String::new(),
             active: true,
             slider_frac: 0.0,
@@ -12223,7 +12223,7 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
             id: "media.detail.reveal".into(),
             rect: RectF { x: dp.x + 14.0, y: dy, width: hw, height: 28.0 },
             kind: PanelControlKind::PillButton,
-            label: "Reveal".into(),
+            label: state.tr_bi("editor.mediaStage.reveal", "Reveal", "Localiser").into(),
             value_label: String::new(),
             active: false,
             slider_frac: 0.0,
@@ -12235,7 +12235,11 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
             id: "media.detail.delete".into(),
             rect: RectF { x: dp.x + 22.0 + hw, y: dy, width: hw, height: 28.0 },
             kind: PanelControlKind::PillButton,
-            label: if in_timeline { "In timeline" } else { "Delete asset" }.into(),
+            label: if in_timeline {
+                state.tr_bi("editor.mediaStage.inTimeline", "In timeline", "Déjà utilisé")
+            } else {
+                state.tr_bi("common.actions.delete", "Delete", "Supprimer")
+            }.into(),
             value_label: String::new(),
             active: false,
             slider_frac: 0.0,
@@ -12256,9 +12260,9 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
             id: "media.detail.vocab".into(),
             rect: RectF { x: dp.x + 14.0, y: dy, width: btn_w, height: 30.0 },
             kind: PanelControlKind::TextInput,
-            label: "Names and terms".into(),
+            label: state.tr_bi("editor.mediaStage.namesAndTerms", "Names and terms", "Noms et termes").into(),
             value_label: if state.stt_vocabulary.is_empty() {
-                "Names, products, acronyms…".into()
+                state.tr_bi("editor.mediaStage.termsExample", "e.g. OpenScreen", "Ex. OpenScreen").into()
             } else {
                 state.stt_vocabulary.clone()
             },
@@ -12276,9 +12280,9 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
             label: if state.narration.generating() {
                 if state.locale.starts_with("fr") { "Génération en cours".into() } else { "Generating media…".into() }
             } else if state.stt_phase == SttPhase::Transcribing {
-                "Transcribing…".into()
+                state.tr_bi("editor.mediaStage.transcribing", "Transcribing…", "Transcription en cours").into()
             } else {
-                "Regenerate transcript".into()
+                state.tr_bi("editor.mediaStage.regenerate", "Regenerate", "Régénérer").into()
             },
             value_label: state.media_transcript_lang.to_ascii_uppercase(),
             active: false,

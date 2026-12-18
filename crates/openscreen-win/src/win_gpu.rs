@@ -8797,7 +8797,7 @@ impl ZeroCopyGpuPipeline {
             let v_brd = self.make_brush(if v_focus { tokens.brand } else { tokens.border_hi })?;
             self.fill_round(layout.media_vocab_rect, 8.0, &v_bg);
             self.stroke_round(layout.media_vocab_rect, 8.0, &v_brd, if v_focus { 1.4 } else { 1.0 });
-            let v_lbl = "Names and terms";
+            let v_lbl = state.tr_bi("editor.mediaStage.namesAndTerms", "Names and terms", "Noms et termes");
             self.draw_text(
                 v_lbl,
                 RectF {
@@ -8814,7 +8814,7 @@ impl ZeroCopyGpuPipeline {
                 &state.locale,
             )?;
             let v_val = if state.stt_vocabulary.is_empty() {
-                "Optional names, acronyms, product terms for transcription…"
+                state.tr_bi("editor.mediaStage.termsExample", "e.g. OpenScreen", "Ex. OpenScreen")
             } else {
                 &state.stt_vocabulary
             };
@@ -8919,28 +8919,33 @@ impl ZeroCopyGpuPipeline {
                     .find(|t| t.asset_id == asset.id)
                     .or_else(|| state.doc.transcript.as_ref().filter(|t| t.asset_id == asset.id));
                 let tr_status = if let Some(ref fail) = asset.transcription_failure {
-                    format!("Failed: {}", fail.message)
+                    format!("{} · {}", state.tr_bi("editor.mediaStage.transcriptionFailed", "Transcription failed", "Échec de la transcription"), fail.message)
                 } else if let Some(tr) = tr_opt {
                     let lang = if tr.language.trim().is_empty() {
                         "auto"
                     } else {
                         tr.language.as_str()
                     };
-                    format!("Ready · {} words ({})", tr.words.len(), lang)
+                    let unit = if tr.words.len() == 1 {
+                        state.tr_bi("editor.mediaStage.word", "word", "mot")
+                    } else {
+                        state.tr_bi("editor.mediaStage.words", "words", "mots")
+                    };
+                    format!("{} {unit} ({lang})", tr.words.len())
                 } else {
-                    "Not transcribed".into()
+                    state.tr_bi("editor.mediaStage.noTranscript", "No transcript", "Aucune transcription").into()
                 };
                 for (ri, (k, v)) in [
-                    ("Duration", dur_s),
-                    ("Size", size_s),
-                    ("Media", res_s),
-                    ("Transcript", tr_status),
+                    (state.tr_bi("editor.mediaStage.duration", "Duration", "Durée"), dur_s),
+                    (state.tr_bi("editor.mediaStage.size", "Size", "Taille"), size_s),
+                    (state.tr_bi("editor.mediaStage.media", "Media", "Média"), res_s),
+                    (state.tr_bi("editor.mediaStage.transcript", "Transcript", "Transcription"), tr_status),
                 ]
                 .into_iter()
                 .enumerate()
                 {
                     let ry = dp.y + 50.0 + (ri as f32) * 24.0;
-                    self.draw_text(
+                    self.draw_text_ellipsized(
                         k,
                         RectF { x: dp.x + 14.0, y: ry, width: 82.0, height: 18.0 },
                         11.5,
@@ -8950,7 +8955,7 @@ impl ZeroCopyGpuPipeline {
                         tokens.muted,
                         &state.locale,
                     )?;
-                    self.draw_text(
+                    self.draw_text_ellipsized(
                         &v,
                         RectF { x: dp.x + 98.0, y: ry, width: (dp.width - 112.0).max(40.0), height: 18.0 },
                         11.5,

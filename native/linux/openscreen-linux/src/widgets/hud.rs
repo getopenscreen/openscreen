@@ -1438,7 +1438,7 @@ fn draw_live_camera_frame(cr: &gtk4::cairo::Context, w: f64, h: f64, st: &HudRun
             let fh = frame.height as i32;
             let stride = fw * 4;
             let mut bgra = Vec::with_capacity(frame.rgba.len());
-            for px in frame.rgba.chunks_exact(4) {
+            for px in frame.rgba.as_chunks::<4>().0 {
                 bgra.push(px[2]);
                 bgra.push(px[1]);
                 bgra.push(px[0]);

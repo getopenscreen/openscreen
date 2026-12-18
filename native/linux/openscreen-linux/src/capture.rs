@@ -1020,11 +1020,11 @@ impl LiveMicLevelMeter {
                     match stdout.read(&mut buf) {
                         Ok(0) | Err(_) => break,
                         Ok(n) => {
-                            let chunks = buf[..n].chunks_exact(4);
+                            let chunks = buf[..n].as_chunks::<4>().0;
                             let mut sum_sq = 0.0_f64;
                             let mut count = 0usize;
                             for c in chunks {
-                                let s = f32::from_le_bytes([c[0], c[1], c[2], c[3]]) as f64;
+                                let s = f32::from_le_bytes(*c) as f64;
                                 if s.is_finite() {
                                     sum_sq += s * s;
                                     count += 1;

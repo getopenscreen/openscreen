@@ -410,8 +410,10 @@ fn audible(wav: &[u8]) -> bool {
     // At least 100 ms of speech above -48 dBFS, ignoring the WAV header.
     wav.get(1024..).is_some_and(|samples| {
         samples
-            .chunks_exact(2)
-            .filter(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs() > 130)
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .filter(|s| i16::from_le_bytes(**s).unsigned_abs() > 130)
             .nth(1599)
             .is_some()
     })

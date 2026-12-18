@@ -1249,6 +1249,21 @@ mod tests {
         state.apply_panel_action(InspectorControlAction::RevertEditedWord("w3".into()));
         assert_eq!(state.doc.transcripts[0].words[2].text, "OpenScreen");
 
+        // A narrow caption inspector uses the existing locale strings, including
+        // the line count, without changing the preset identifier on disk.
+        state.set_locale("fr");
+        state.apply_panel_action(InspectorControlAction::SetTranscriptSubtab(
+            TranscriptSubtab::Captions,
+        ));
+        state.caption_settings.enabled = true;
+        state.captions_enabled = true;
+        let fr = compute_editor_layout(&state, 1024.0, 720.0);
+        let count = fr.inspector_controls.iter().find(|c| c.id == "cap.cueCount").unwrap();
+        assert!(count.label.contains("sous-titres") && !count.label.contains("{{count}}"));
+        assert!(count.rect.height >= 28.0);
+        assert!(fr.inspector_controls.iter().any(|c| c.id == "cap.style.Classic" && c.label == "Classique"));
+        state.set_locale("en");
+
         // 3. Media mode live search filtering
         state.mode = EditorWorkspaceMode::Media;
         let lay_media_all = compute_editor_layout(&state, 1438.0, 898.0);

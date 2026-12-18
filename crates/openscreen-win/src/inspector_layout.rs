@@ -3545,7 +3545,7 @@ pub(crate) fn build_inspector_controls(
                             kind: PanelControlKind::SectionHeader,
                             label: state
                                 .tr(
-                                    "settings.captions.needTranscript",
+                                    "settings.captions.noTranscript",
                                     "Captions are read from the media transcript. Transcribe this video to turn them on.",
                                 )
                                 .to_string(),
@@ -3558,14 +3558,16 @@ pub(crate) fn build_inspector_controls(
                         });
                         y += 78.0;
                     } else if cap.enabled {
+                        let label = state.tr(
+                            "settings.captions.derivedFromTranscript",
+                            "{{count}} caption lines, derived live from the transcript.",
+                        ).replace("{{count}}", &cues.len().to_string());
+                        let height = estimate_wrapped_notice_height(&label, iw, 11.5);
                         controls.push(PanelControl {
                             id: "cap.cueCount".into(),
-                            rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                            rect: RectF { x: ix, y, width: iw, height },
                             kind: PanelControlKind::SectionHeader,
-                            label: format!(
-                                "{} caption lines, derived live from the transcript.",
-                                cues.len()
-                            ),
+                            label,
                             value_label: String::new(),
                             active: false,
                             slider_frac: 0.0,
@@ -3573,7 +3575,7 @@ pub(crate) fn build_inspector_controls(
                             visual: ControlVisual::Default,
                             action: InspectorControlAction::None,
                         });
-                        y += 26.0;
+                        y += height + 4.0;
                     }
 
                     controls.push(PanelControl {
@@ -3602,7 +3604,10 @@ pub(crate) fn build_inspector_controls(
                                 height: 34.0,
                             },
                             kind: PanelControlKind::PillButton,
-                            label: style_name.into(),
+                            label: state.tr(
+                                &format!("settings.captions.styles.{}", style_name.to_ascii_lowercase()),
+                                style_name,
+                            ).to_owned(),
                             value_label: String::new(),
                             active: cap
                                 .active_style_id()

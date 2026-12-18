@@ -518,7 +518,7 @@ mod tests {
         let render = |s: &EditorPilotState, name: &str| {
             let (mut bgra, layout) = gpu.render_to_bgra_pixels(1438, 898, 96., s).unwrap();
             if let Some(dir) = std::env::var_os("OS_PANEL_QA") {
-                for px in bgra.chunks_exact_mut(4) {
+                for px in bgra.as_chunks_mut::<4>().0 {
                     px.swap(0, 2);
                     px[3] = 255;
                 }

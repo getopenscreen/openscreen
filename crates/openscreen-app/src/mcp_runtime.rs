@@ -266,7 +266,7 @@ pub fn headless_server(store: ProjectStore, allow_edits: bool) -> McpServer {
 pub fn narration_backend(
     config_dir: PathBuf,
     vault: Option<Arc<dyn SecretStore + Send + Sync>>,
-) -> Arc<dyn McpSpeechBackend> {
+) -> Arc<AppMcpSpeechBackend> {
     Arc::new(AppMcpSpeechBackend {
         config_dir,
         vault,
@@ -275,7 +275,7 @@ pub fn narration_backend(
     })
 }
 
-struct AppMcpSpeechBackend {
+pub struct AppMcpSpeechBackend {
     config_dir: PathBuf,
     vault: Option<Arc<dyn SecretStore + Send + Sync>>,
     open_avatar_studio_flag: Option<Arc<AtomicBool>>,
@@ -283,6 +283,83 @@ struct AppMcpSpeechBackend {
 }
 
 impl AppMcpSpeechBackend {
+    pub fn review_narration(&self, doc: &AxcutDocument) -> anyhow::Result<Value> {
+        let plan = match self.plan(doc) {
+            Ok(p) => p,
+            Err(e) if e.is::<narration_media::Setup>() => {
+                let setup = e.downcast::<narration_media::Setup>()?;
+                return Ok(
+                    json!({"ready":false, "setup":setup.hint(false,!self.provider_configured("fal"))}),
+                );
+            }
+            Err(e) => return Err(e),
+        };
+        let mut review = plan.review_json();
+        review["reviewId"] = json!(plan.review_id());
+        let configured = !plan.needs_key() || self.provider_configured("fal");
+        let setup = narration_media::check_setup(&plan, configured).err();
+        review["ready"] = json!(setup.is_none() && !plan.empty());
+        if let Some(err) = setup {
+            let reason = err.downcast::<narration_media::Setup>()?;
+            review["setup"] = json!(reason.hint(false, !configured));
+        }
+        Ok(review)
+    }
+
+    pub fn generate_narration(
+        &self,
+        doc: &mut AxcutDocument,
+        allow_paid: bool,
+        review_id: Option<&str>,
+    ) -> anyhow::Result<Value> {
+        self.generate_narration_with_progress(
+            doc, allow_paid, review_id, &AtomicBool::new(false), |_| {}
+        )
+    }
+
+    /// Shells can observe the shared worker and cancel the current batch.
+    /// The caller still owns the scratch document until the whole batch succeeds.
+    pub fn generate_narration_with_progress(
+        &self,
+        doc: &mut AxcutDocument,
+        allow_paid: bool,
+        review_id: Option<&str>,
+        cancel: &AtomicBool,
+        report: impl Fn(narration_generate::Update),
+    ) -> anyhow::Result<Value> {
+        ensure!(!cancel.load(Ordering::Relaxed), "Generation cancelled");
+        report(narration_generate::Update::Task(narration_generate::Task::Check, 0, 1));
+        let plan = self.plan(doc)?;
+        ensure!(!plan.empty(), "{}", narration_media::summary(false, &plan));
+        let id = plan.review_id();
+        if review_id.is_some() {
+            ensure!(
+                review_id == Some(id.as_str()),
+                "The media plan changed. Call reviewNarration again."
+            );
+        }
+        let key = if plan.needs_key() {
+            ensure!(allow_paid && review_id.is_some(), "Provider approval required. Call reviewNarration, obtain explicit user approval, then pass the matching reviewId and allowPaid=true.");
+            self.resolve_key("fal").map(SecretString::new)
+        } else {
+            None
+        };
+        narration_media::check_setup(&plan, !plan.needs_key() || key.is_some())?;
+        self.render_narration_holds(doc)?;
+        let plan = narration_generate::run(
+            &self.config_dir,
+            plan,
+            cancel,
+            report,
+            key.as_ref(),
+        )?;
+        ensure!(!cancel.load(Ordering::Relaxed), "Generation cancelled");
+        *doc = narration_media::apply(doc.clone(), &plan)?;
+        Ok(
+            json!({"applied":true,"reviewId":id,"voicePassages":plan.voices.len(),"cameraClips":plan.cameras.len(),"skippedWithoutAudio":plan.missing_voice_count()}),
+        )
+    }
+
     fn plan(&self, doc: &AxcutDocument) -> anyhow::Result<narration_media::Plan> {
         let profile = avatar_store::load_avatar_profile(&self.config_dir);
         let audio = settings_store::load_persisted_settings(&self.config_dir).tts_audio_config;
@@ -392,26 +469,7 @@ impl McpSpeechBackend for AppMcpSpeechBackend {
     }
 
     fn review_narration(&self, doc: &AxcutDocument) -> anyhow::Result<Value> {
-        let plan = match self.plan(doc) {
-            Ok(p) => p,
-            Err(e) if e.is::<narration_media::Setup>() => {
-                let setup = e.downcast::<narration_media::Setup>()?;
-                return Ok(
-                    json!({"ready":false, "setup":setup.hint(false,!self.provider_configured("fal"))}),
-                );
-            }
-            Err(e) => return Err(e),
-        };
-        let mut review = plan.review_json();
-        review["reviewId"] = json!(plan.review_id());
-        let configured = !plan.needs_key() || self.provider_configured("fal");
-        let setup = narration_media::check_setup(&plan, configured).err();
-        review["ready"] = json!(setup.is_none() && !plan.empty());
-        if let Some(err) = setup {
-            let reason = err.downcast::<narration_media::Setup>()?;
-            review["setup"] = json!(reason.hint(false, !configured));
-        }
-        Ok(review)
+        Self::review_narration(self, doc)
     }
 
     fn generate_narration(
@@ -420,34 +478,7 @@ impl McpSpeechBackend for AppMcpSpeechBackend {
         allow_paid: bool,
         review_id: Option<&str>,
     ) -> anyhow::Result<Value> {
-        let plan = self.plan(doc)?;
-        ensure!(!plan.empty(), "{}", narration_media::summary(false, &plan));
-        let id = plan.review_id();
-        if review_id.is_some() {
-            ensure!(
-                review_id == Some(id.as_str()),
-                "The media plan changed. Call reviewNarration again."
-            );
-        }
-        let key = if plan.needs_key() {
-            ensure!(allow_paid && review_id.is_some(), "Provider approval required. Call reviewNarration, obtain explicit user approval, then pass the matching reviewId and allowPaid=true.");
-            self.resolve_key("fal").map(SecretString::new)
-        } else {
-            None
-        };
-        narration_media::check_setup(&plan, !plan.needs_key() || key.is_some())?;
-        self.render_narration_holds(doc)?;
-        let plan = narration_generate::run(
-            &self.config_dir,
-            plan,
-            &AtomicBool::new(false),
-            |_| {},
-            key.as_ref(),
-        )?;
-        *doc = narration_media::apply(doc.clone(), &plan)?;
-        Ok(
-            json!({"applied":true,"reviewId":id,"voicePassages":plan.voices.len(),"cameraClips":plan.cameras.len(),"skippedWithoutAudio":plan.missing_voice_count()}),
-        )
+        Self::generate_narration(self, doc, allow_paid, review_id)
     }
 
     fn provider_configured(&self, provider_id: &str) -> bool {

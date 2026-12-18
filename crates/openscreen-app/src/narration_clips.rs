@@ -217,7 +217,7 @@ mod tests {
         );
         assert_eq!(read.stdout.len(), 30 * 64);
         let reference = &read.stdout[..64];
-        for frame in read.stdout.chunks_exact(64) {
+        for frame in read.stdout.as_chunks::<64>().0 {
             assert!(reference
                 .iter()
                 .zip(frame)

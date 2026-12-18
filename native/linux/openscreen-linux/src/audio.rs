@@ -545,8 +545,8 @@ fn spawn_pcm_decoder(doc: &AxcutDocument, pcm_slot: DecodedPcmSlot) {
         }
         let _ = child.wait();
         let mut samples = Vec::with_capacity(raw.len() / 4);
-        for chunk in raw.chunks_exact(4) {
-            samples.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+        for chunk in raw.as_chunks::<4>().0 {
+            samples.push(f32::from_le_bytes(*chunk));
         }
         *pcm_slot.lock().expect("pcm store mutex") = (Some(path), Arc::new(samples));
     });

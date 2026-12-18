@@ -336,8 +336,10 @@ fn export_screen_duplicate_silence_and_trimmed_hold() {
         .unwrap();
     let samples: Vec<_> = result
         .stdout
-        .chunks_exact(2)
-        .map(|p| i16::from_le_bytes([p[0], p[1]]) as f64)
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|p| i16::from_le_bytes(*p) as f64)
         .collect();
     let actual = samples.len() as f64 / 48000.;
     assert!(
@@ -1236,7 +1238,7 @@ fn transcript_popover_in_native_renderer_fits_the_inspector_at_different_scales(
                 && bg.y + bg.height <= crate::narration_view::footer_y(controls).unwrap() + 0.1
         );
         if let Some(dir) = std::env::var_os("OS_PANEL_QA") {
-            for px in pixels.chunks_exact_mut(4) {
+            for px in pixels.as_chunks_mut::<4>().0 {
                 px.swap(0, 2);
                 px[3] = 255;
             }
@@ -1698,7 +1700,7 @@ fn voice_lipsync_missing_reference_opens_settings_and_returns_to_the_same_review
             .any(|c| c.id == id && c.value_label == status));
     }
     if let Some(dir) = std::env::var_os("OS_PANEL_QA") {
-        for px in pixels.chunks_exact_mut(4) {
+        for px in pixels.as_chunks_mut::<4>().0 {
             px.swap(0, 2);
             px[3] = 255;
         }
@@ -1777,7 +1779,7 @@ fn generation_progress_has_a_working_cancel_button_at_two_scales() {
             Some(UiControlHit::PanelControl(Hit::Narration(Action::Cancel)))
         );
         if let Some(dir) = std::env::var_os("OS_PANEL_QA") {
-            for px in pixels.chunks_exact_mut(4) {
+            for px in pixels.as_chunks_mut::<4>().0 {
                 px.swap(0, 2);
                 px[3] = 255;
             }

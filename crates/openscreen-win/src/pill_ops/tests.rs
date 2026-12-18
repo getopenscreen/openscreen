@@ -509,7 +509,7 @@ fn clip_reorder_renders_card_under_the_pointer_on_the_native_surface() {
         "displaced card must leave a gap before the pointer"
     );
     if let Some(dir) = std::env::var_os("OS_PANEL_QA") {
-        for px in pixels.chunks_exact_mut(4) {
+        for px in pixels.as_chunks_mut::<4>().0 {
             px.swap(0, 2);
             px[3] = 255;
         }

@@ -293,7 +293,7 @@ fn voice_lipsync_dialog_scales_with_long_devices() {
                 .any(|c| c.id == "dlg.set.av.preview" && c.value_label.contains("0:10")));
         }
         if let Some(dir) = std::env::var_os("OS_PANEL_QA") {
-            for px in pixels.chunks_exact_mut(4) {
+            for px in pixels.as_chunks_mut::<4>().0 {
                 px.swap(0, 2);
                 px[3] = 255;
             }

@@ -505,6 +505,40 @@ fn headless_insertion_and_cached_voice_camera_render_real_media() -> Result<()> 
     assert_eq!(camera_only["voiceRequests"], 0);
     assert_eq!(camera_only["camera"].as_array().unwrap().len(), 1);
     assert_eq!(camera_only["paid"], false, "{camera_only}");
+    // Cancelling in the desktop progress callback at the last possible
+    // moment must leave the document untouched and the free retry usable.
+    {
+        use openscreen_app::{
+            mcp_runtime::narration_backend,
+            narration_generate::{Task, Update},
+        };
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let backend = narration_backend(f.config.clone(), None);
+        let mut scratch = f.doc()?;
+        let cancel = AtomicBool::new(false);
+        let events = RefCell::new(Vec::new());
+        let aborted = backend.generate_narration_with_progress(
+            &mut scratch,
+            false,
+            camera_only["reviewId"].as_str(),
+            &cancel,
+            |update| {
+                events.borrow_mut().push(update);
+                if matches!(update, Update::Task(Task::Apply, _, _)) {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+            },
+        );
+        assert!(
+            aborted.is_err() && cancel.load(Ordering::Relaxed),
+            "{aborted:?}"
+        );
+        assert_eq!(
+            events.borrow().first(),
+            Some(&Update::Task(Task::Check, 0, 1))
+        );
+        assert_eq!(scratch, f.doc()?);
+    }
     f.call("generateNarration", json!({}))?;
     #[cfg(feature = "compositor-bridge")]
     check_export(&f, &exe)?;

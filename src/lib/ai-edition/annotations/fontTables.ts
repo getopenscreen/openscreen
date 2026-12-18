@@ -11,7 +11,7 @@
 // presque toujours, la somme des chasses majore donc la largeur rendue.
 
 import type { AxcutAnnotationRegion } from "@/lib/ai-edition/schema";
-import { resolveTextFontFamily, type TextFontFamily } from "@/lib/textFonts";
+import { resolveAnnotationTextFontFamily, type TextFontFamily } from "@/lib/textFonts";
 import { type MeasureText, measureTextBlock } from "./placement";
 
 /** Ce qu'il faut d'une police pour mesurer une ligne, en unités de sa grille (`unitsPerEm`). */
@@ -140,7 +140,7 @@ export function measureWithFontTables(
 ): MeasureText {
 	return (content: string, style: AxcutAnnotationRegion["style"]) => {
 		const font = fontFor(
-			resolveTextFontFamily(style.fontFamily),
+			resolveAnnotationTextFontFamily(style.fontFamily, content),
 			style.fontWeight === "bold" ? "bold" : "normal",
 		);
 		if (!font) return measureTextBlock(content, style);
@@ -153,7 +153,7 @@ export function measureWithFontTables(
 			}
 			return units * scale;
 		};
-		const lines = content.split("\n");
+		const lines = content.split(/\r\n|\r|\n/);
 		try {
 			return {
 				width: Math.max(0, ...lines.map(lineWidth)),

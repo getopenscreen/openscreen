@@ -96,6 +96,14 @@ describe("measureWithFontTables", () => {
 		expect(one.height / 64).toBeLessThan(1.35);
 	});
 
+	it("measures Arabic and mixed text with the shipped Arabic face", () => {
+		for (const content of ["السلام عليكم", "Hello مرحبا!", "مَرْحَبا\nOpenScreen"]) {
+			const arabic = measure(content, style({ fontFamily: "Vazirmatn" }));
+			expect(measure(content, style())).toEqual(arabic);
+			expect(arabic.height).toBeGreaterThanOrEqual(1.5 * 64);
+		}
+	});
+
 	it("counts a character the font lacks as an em, and falls back without the font", () => {
 		expect(measure("中", style()).width).toBeCloseTo(64, 6);
 		const none: (f: string, w: string) => FontMetrics | null = () => null;

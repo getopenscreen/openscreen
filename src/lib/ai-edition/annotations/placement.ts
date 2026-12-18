@@ -11,10 +11,13 @@
 // footage, comme avant. L'éditeur la passe dans le cadre la première fois qu'on touche à sa
 // géométrie (`toFrameSpace`) : c'est le seul moment où la conversion ne peut surprendre personne.
 
-import type { AxcutAnnotationRegion } from "@/lib/ai-edition/schema";
+import type { AxcutAnnotationRegion, AxcutDocument } from "@/lib/ai-edition/schema";
+import { calculateEffectiveSourceDimensions } from "@/lib/exporter/mp4ExportSettings";
 import { clampToBound } from "@/lib/projectDefaults";
-import { resolveTextFontFamily } from "@/lib/textFonts";
+import { containsArabicText, resolveAnnotationTextFontFamily } from "@/lib/textFonts";
 import { ANNOTATION_REFERENCE_HEIGHT } from "../annotationScale";
+import { resolveAspectRatioValue } from "../document/outputFormat";
+import { getEditorSettings } from "../store/editorSettings";
 
 type Region = AxcutAnnotationRegion;
 type Geometry = Pick<Region, "position" | "size">;
@@ -125,6 +128,8 @@ export type MeasureText = (content: string, style: Region["style"]) => TextBlock
 // interligne des familles livrées.
 const FALLBACK_ADVANCE_EM = 0.56;
 const FALLBACK_LINE_EM = 1.25;
+// Vazirmatn has a 1.5625 em line box; round up to cover pixel rounding.
+const ARABIC_LINE_EM = 1.6;
 
 let measuringContext: OffscreenCanvasRenderingContext2D | null | undefined;
 
@@ -138,10 +143,10 @@ function measuringCanvas(): OffscreenCanvasRenderingContext2D | null {
 }
 
 /** La police CSS d'un style, dans la famille que le compositeur dessinera vraiment. */
-export function textCssFont(style: Region["style"]): string {
+export function textCssFont(style: Region["style"], content = ""): string {
 	const italic = style.fontStyle === "italic" ? "italic " : "";
 	const bold = style.fontWeight === "bold" ? "bold " : "";
-	return `${italic}${bold}${style.fontSize}px "${resolveTextFontFamily(style.fontFamily)}"`;
+	return `${italic}${bold}${style.fontSize}px "${resolveAnnotationTextFontFamily(style.fontFamily, content)}"`;
 }
 
 /**
@@ -151,21 +156,50 @@ export function textCssFont(style: Region["style"]): string {
  */
 export const measureTextBlock: MeasureText = (content, style) => {
 	const size = style.fontSize;
-	const lines = content.split("\n");
+	const lines = content.split(/\r\n|\r|\n/);
+	const arabic = containsArabicText(content);
 	const ctx = measuringCanvas();
 	if (!ctx) {
 		const longest = Math.max(0, ...lines.map((line) => [...line].length));
 		return {
-			width: longest * FALLBACK_ADVANCE_EM * size,
-			height: lines.length * FALLBACK_LINE_EM * size,
+			width: longest * (arabic ? 1 : FALLBACK_ADVANCE_EM) * size,
+			height: lines.length * (arabic ? ARABIC_LINE_EM : FALLBACK_LINE_EM) * size,
 		};
 	}
-	ctx.font = textCssFont(style);
+	ctx.font = textCssFont(style, content);
 	const font = ctx.measureText("");
 	const line = font.fontBoundingBoxAscent + font.fontBoundingBoxDescent;
+	const lineHeight = Number.isFinite(line) && line > 0 ? line : FALLBACK_LINE_EM * size;
+	if (arabic) {
+		// Measure shaped lines, including ink overhang and diacritics. Vazirmatn's
+		// vertical metrics are about 1.56 em even when the ink is shorter.
+		ctx.textAlign = "left";
+		const metrics = lines.map((text) => ctx.measureText(text));
+		return {
+			width: Math.max(
+				0,
+				...metrics.map(
+					(m) =>
+						Math.max(0, m.actualBoundingBoxLeft || 0) +
+						Math.max(m.width, m.actualBoundingBoxRight || 0),
+				),
+			),
+			height: metrics.reduce(
+				(height, m) =>
+					height +
+					Math.max(
+						lineHeight,
+						ARABIC_LINE_EM * size,
+						Math.max(font.fontBoundingBoxAscent || 0, m.actualBoundingBoxAscent || 0) +
+							Math.max(font.fontBoundingBoxDescent || 0, m.actualBoundingBoxDescent || 0),
+					),
+				0,
+			),
+		};
+	}
 	return {
 		width: Math.max(0, ...lines.map((text) => ctx.measureText(text).width)),
-		height: lines.length * (Number.isFinite(line) && line > 0 ? line : FALLBACK_LINE_EM * size),
+		height: lines.length * lineHeight,
 	};
 };
 
@@ -204,6 +238,48 @@ export function fitTextBox(
 		(widthPx / (ANNOTATION_REFERENCE_HEIGHT * aspect)) * 100,
 		(heightPx / ANNOTATION_REFERENCE_HEIGHT) * 100,
 	);
+}
+
+/** Older projects may contain Arabic annotations fitted with a different fallback face.
+ * Grow only undersized boxes around their original centre, in their original reference space.
+ * Captions have their own fixed-width wrapping and anchoring model.
+ */
+export async function repairArabicTextBoxes(doc: AxcutDocument): Promise<AxcutDocument> {
+	const needsRepair = (region: Region) =>
+		region.type === "text" &&
+		region.annotationSource !== "auto-caption" &&
+		containsArabicText(region.content || region.textContent || "");
+	if (!doc.annotations.some(needsRepair)) return doc;
+	await globalThis.document?.fonts?.ready;
+	const frameAspect = resolveAspectRatioValue(doc, getEditorSettings(doc).aspectRatio);
+	const footageAspect = resolveAspectRatioValue(doc, "native");
+	let changed = false;
+	const annotations = doc.annotations.map((region) => {
+		if (!needsRepair(region)) return region;
+		let aspect = frameAspect;
+		if (region.space !== "frame") {
+			const clip = region.clipId
+				? doc.timeline.clips.find((clip) => clip.id === region.clipId)
+				: doc.timeline.clips.find(
+						(clip) =>
+							region.startMs >= clip.timelineStartSec * 1000 &&
+							region.startMs < clip.timelineEndSec * 1000,
+					);
+			const video = doc.assets.find((asset) => asset.id === clip?.assetId)?.video;
+			const dims =
+				video && clip
+					? calculateEffectiveSourceDimensions(video.width, video.height, clip.cropRegion)
+					: null;
+			aspect = dims && dims.height > 0 ? dims.width / dims.height : footageAspect;
+		}
+		const fitted = fitTextBox(region, aspect);
+		const width = Math.max(region.size.width, fitted.size.width);
+		const height = Math.max(region.size.height, fitted.size.height);
+		if (width === region.size.width && height === region.size.height) return region;
+		changed = true;
+		return { ...region, ...around(centerOf(rectOf(region)), width, height) };
+	});
+	return changed ? { ...doc, annotations } : doc;
 }
 
 /**

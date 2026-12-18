@@ -789,14 +789,14 @@ pub fn project_raw_timeline_sec_to_playback(
     raw_sec: f64,
     speed_spans: &[SpeedSpan],
 ) -> f64 {
-    playback_position_and_duration(clips, trim_ranges, raw_sec, speed_spans).0
+    let kept = kept_raw_spans(clips, trim_ranges);
+    playback_position_and_duration(&kept, raw_sec, speed_spans).0
 }
 
 /// Return the position and programme duration from one walk of the kept spans.
 /// The mixer's position can intentionally run past the last playable frame.
 pub(crate) fn playback_position_and_duration(
-    clips: &[AxcutClip],
-    trim_ranges: &[AxcutTrimRange],
+    kept: &[Interval],
     raw_sec: f64,
     speed_spans: &[SpeedSpan],
 ) -> (f64, f64) {
@@ -805,7 +805,7 @@ pub(crate) fn playback_position_and_duration(
     let mut last_raw_end = 0.0;
     let mut landed: Option<f64> = None;
 
-    for seg in kept_raw_spans(clips, trim_ranges) {
+    for seg in kept {
         if landed.is_none() && raw < seg.end_sec {
             let within = raw.clamp(seg.start_sec, seg.end_sec);
             landed = Some(out_cursor + output_duration_of_raw_span(seg.start_sec, within, speed_spans));

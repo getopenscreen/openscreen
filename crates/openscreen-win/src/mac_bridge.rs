@@ -182,18 +182,9 @@ fn preview_plan(doc: &openscreen_core::document::AxcutDocument) -> Value {
         .collect();
     let settings = captions::read_caption_settings(doc);
     let cues: Vec<_> = if settings.enabled {
-        captions::derive_caption_cues(doc, &settings)
+        captions::raw_caption_cues(doc, &settings)
             .iter()
-            .map(|cue| {
-                let shift = cue
-                    .clip_index
-                    .and_then(|id| segments.get(id))
-                    .map_or(0., |clip| {
-                        segment_raw_span_sec(clip, &doc.timeline.clips).start_sec
-                            - clip.source_start_sec
-                    });
-                json!({"startSec":cue.start_sec+shift,"endSec":cue.end_sec+shift,"text":cue.text})
-            })
+            .map(|cue| json!({"startSec":cue.start_sec,"endSec":cue.end_sec,"text":cue.text}))
             .collect()
     } else {
         vec![]

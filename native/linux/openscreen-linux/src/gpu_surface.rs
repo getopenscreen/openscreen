@@ -863,7 +863,7 @@ impl InteractivePreviewStage {
     /// The compositor consumes clip-local cues. Project each cue back to
     /// its own occurrence for the editor clock, including repeated assets.
     fn refresh_captions(&self, doc: &AxcutDocument) {
-        use openscreen_core::captions::{derive_caption_cues, read_caption_settings};
+        use openscreen_core::captions::{raw_caption_cues, read_caption_settings};
         let settings = read_caption_settings(doc);
         self.captions.set_visible(false);
         self.captions.set_text("");
@@ -871,17 +871,7 @@ impl InteractivePreviewStage {
         if !settings.enabled {
             return;
         }
-        let clips = openscreen_core::scene::resolve_visible_clips(doc);
-        let mut cues = derive_caption_cues(doc, &settings);
-        for cue in &mut cues {
-            if let Some(clip) = cue.clip_index.and_then(|index| clips.get(index)) {
-                let raw = openscreen_core::timeline::segment_raw_span_sec(clip, &doc.timeline.clips);
-                let offset = raw.start_sec - clip.source_start_sec;
-                cue.start_sec += offset;
-                cue.end_sec += offset;
-            }
-        }
-        self.cues.replace(cues);
+        self.cues.replace(raw_caption_cues(doc, &settings));
         self.show_caption(self.model.borrow().timeline_sec);
     }
 

@@ -285,6 +285,57 @@ fn read_only_rejects_chargeable_media_before_checking_the_avatar_or_provider() -
 }
 
 #[test]
+fn subtitle_files_follow_the_edited_playback_clock() -> Result<()> {
+    use openscreen_core::document::{AxcutRange, AxcutTrimRange, RegionOrigin};
+
+    let f = Fixture::new()?;
+    f.checkpoint()?;
+    f.edit(json!({
+        "op":"take","atSec":0.5,"durationSec":1.0,
+        "mode":"overtype","text":"Bonjour"
+    }))?;
+    let first = f.doc()?.timeline.clips[0].clone();
+    f.edit(json!({"op":"duplicate","clipId":first.id}))?;
+
+    // A desktop project with a one-second interval cut out of the first
+    // occurrence and a 2× speed region across that occurrence only.
+    let mut doc = f.doc()?;
+    doc.timeline.trim_ranges.push(AxcutTrimRange {
+        id: "gap".into(),
+        asset_id: first.asset_id,
+        clip_id: Some(first.id),
+        start_sec: 2.,
+        end_sec: 3.,
+        reason: "cut".into(),
+        origin: RegionOrigin::User,
+    });
+    doc.timeline.speed_ranges.push(AxcutRange {
+        start_sec: 0.,
+        end_sec: 4.,
+        reason: "2.00×".into(),
+    });
+    let saved = f.store.save_project(doc)?;
+    for (standalone, ext) in [(true, "srt"), (false, "vtt")] {
+        let path = f.root.join(format!("clock.{ext}"));
+        let result = f.rpc(
+            standalone,
+            true,
+            json!({
+                "jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name":"exportCaptions","arguments":{"projectId":"p","outputPath":path}}
+            }),
+        )?;
+        assert_eq!(result["isError"], false, "{result}");
+        let text = fs::read_to_string(path)?.replace(',', ".");
+        assert_eq!(text.matches("Bonjour").count(), 2);
+        assert!(text.contains("00:00:00.250 --> 00:00:00.750"), "{text}");
+        assert!(text.contains("00:00:02.000 --> 00:00:03.000"), "{text}");
+        assert_eq!(saved, f.doc()?);
+    }
+    Ok(())
+}
+
+#[test]
 fn commands_roundtrip_through_both_stdio_entry_points() -> Result<()> {
     let f = Fixture::new()?;
     let list = f.rpc(

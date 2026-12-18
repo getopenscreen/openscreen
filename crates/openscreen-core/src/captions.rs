@@ -682,6 +682,26 @@ pub fn derive_caption_cues(doc: &AxcutDocument, settings: &CaptionSettings) -> V
     cues
 }
 
+/// Live previews address the raw ruler. Scene annotations use the original
+/// source-local cues instead, since the renderer already applies each edit.
+pub fn raw_caption_cues(doc: &AxcutDocument, settings: &CaptionSettings) -> Vec<CaptionCue> {
+    let mut cues = derive_caption_cues(doc, settings);
+    let windows: Vec<_> = caption_clips(doc)
+        .iter()
+        .map(|clip| {
+            let span = crate::timeline::segment_raw_span_sec(clip, &doc.timeline.clips);
+            (span.start_sec - clip.source_start_sec, span.end_sec)
+        })
+        .collect();
+    for cue in &mut cues {
+        if let Some(&(offset, end)) = cue.clip_index.and_then(|i| windows.get(i)) {
+            cue.start_sec += offset;
+            cue.end_sec = (cue.end_sec + offset).min(end);
+        }
+    }
+    cues
+}
+
 pub fn caption_cues_to_scene_annotations(
     cues: &[CaptionCue],
     settings: &CaptionSettings,
@@ -772,27 +792,27 @@ pub fn format_subtitle_file(doc: &AxcutDocument, lang: Option<&str>, fmt: Subtit
             Some(trimmed.to_owned())
         };
     }
-    let cues = derive_caption_cues(doc, &settings);
-
-    let clips = caption_clips(doc);
+    let cues = raw_caption_cues(doc, &settings);
+    // Resolve the cut list once for the file. The same projection as the
+    // transport handles partial speed regions, repeated takes and legacy data.
+    let kept = crate::timeline::kept_raw_spans(&doc.timeline.clips, &doc.timeline.trim_ranges);
+    let speeds = crate::audio_live::doc_speed_spans(doc);
+    let playback = |raw| crate::timeline::playback_position_and_duration(&kept, raw, &speeds).0;
 
     let mut out = String::new();
     if fmt == SubtitleFormat::Vtt {
         out.push_str("WEBVTT\n\n");
     }
-
-    for (idx, cue) in cues.iter().enumerate() {
-        let (start_sec, end_sec) = if let Some(clip) = cue.clip_index.and_then(|ci| clips.get(ci)) {
-            let offset = clip.timeline_start_sec - clip.source_start_sec;
-            (
-                (cue.start_sec + offset).max(0.0),
-                (cue.end_sec + offset).max((cue.start_sec + offset).max(0.0) + 0.05),
-            )
-        } else {
-            (cue.start_sec.max(0.0), cue.end_sec.max(cue.start_sec.max(0.0) + 0.05))
-        };
+    let mut number = 0;
+    for cue in cues {
+        let start_sec = playback(cue.start_sec);
+        let end_sec = playback(cue.end_sec);
+        if (end_sec * 1000.).round() <= (start_sec * 1000.).round() {
+            continue;
+        }
         if fmt == SubtitleFormat::Srt {
-            out.push_str(&format!("{}\n", idx + 1));
+            number += 1;
+            out.push_str(&format!("{number}\n"));
         }
         out.push_str(&format!(
             "{} --> {}\n{}\n\n",
@@ -936,6 +956,40 @@ mod tests {
         doc.timeline.trim_ranges[0].end_sec = 10.;
         assert!(derive_caption_cues(&doc, &CaptionSettings::default()).is_empty());
         assert!(format_subtitle_file(&doc, None, SubtitleFormat::Srt).is_empty());
+    }
+
+    #[test]
+    fn subtitles_follow_speeds_across_cuts_and_duplicate_occurrences() {
+        let mut doc = sample_doc_with_transcript();
+        let mut copy = doc.timeline.clips[0].clone();
+        copy.id = "second".into();
+        copy.timeline_start_sec = 10.;
+        copy.timeline_end_sec = 20.;
+        doc.timeline.clips.push(copy);
+        doc.timeline.trim_ranges.push(AxcutTrimRange {
+            id: "gap".into(), asset_id: "a1".into(), clip_id: Some("c1".into()),
+            start_sec: 4., end_sec: 6., reason: "cut".into(), origin: RegionOrigin::User,
+        });
+        doc.timeline.speed_ranges.push(crate::document::AxcutRange {
+            start_sec: 0., end_sec: 10., reason: "2.00×".into(),
+        });
+        let preview = raw_caption_cues(&doc, &CaptionSettings::default());
+        assert_eq!(preview.len(), 2);
+        assert_eq!(preview[1].start_sec, 10.5);
+        assert!(active_caption_cue_at(&preview, 8.5).is_none());
+        assert!(active_caption_cue_at(&preview, 10.5).is_some());
+        let srt = format_subtitle_file(&doc, None, SubtitleFormat::Srt);
+        assert!(srt.contains("00:00:00,250 --> 00:00:01,450"), "{srt}");
+        assert!(srt.contains("00:00:04,500 --> 00:00:06,900"), "{srt}");
+        // Legacy imports can carry speed regions only in the editor settings.
+        doc.timeline.speed_ranges.clear();
+        doc.legacy_editor = Some(serde_json::json!({"speedRegions":[
+            {"startMs": 0, "endMs": 10000, "speed": 2.0},
+            {"startMs": 11000, "endMs": 12000, "speed": 0.5}
+        ]}));
+        let vtt = format_subtitle_file(&doc, None, SubtitleFormat::Vtt);
+        assert!(vtt.contains("00:00:00.250 --> 00:00:01.450"), "{vtt}");
+        assert!(vtt.contains("00:00:04.500 --> 00:00:07.900"), "{vtt}");
     }
 
     #[test]

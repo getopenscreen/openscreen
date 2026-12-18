@@ -419,10 +419,8 @@ pub fn total_programme_duration_sec_for_doc(doc: &AxcutDocument) -> f64 {
 /// the last kept frame, including when a trim removes the entire final clip.
 pub fn transport_times(doc: &AxcutDocument, raw_sec: f64) -> (f64, f64) {
     let speeds = doc_speed_spans(doc);
-    let clips = &doc.timeline.clips;
-    let trims = &doc.timeline.trim_ranges;
-    let (elapsed, total) =
-        crate::timeline::playback_position_and_duration(clips, trims, raw_sec, &speeds);
+    let kept = kept_raw_spans(&doc.timeline.clips, &doc.timeline.trim_ranges);
+    let (elapsed, total) = crate::timeline::playback_position_and_duration(&kept, raw_sec, &speeds);
     (elapsed.min(total), total)
 }
 

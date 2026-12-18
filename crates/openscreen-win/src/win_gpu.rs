@@ -3503,37 +3503,12 @@ impl ZeroCopyGpuPipeline {
             );
         }
 
-        // Live Caption overlay derived via SSOT `openscreen_core::captions` (filtered to active clip, `DEF-2`)
+        // Fallback preview uses the same raw playhead as the other shells.
         if state.caption_settings.enabled || state.captions_enabled {
             let mut cap_cfg = state.caption_settings.clone();
             cap_cfg.enabled = true;
-            let cues = openscreen_core::captions::derive_caption_cues(&state.doc, &cap_cfg);
-            let visible = openscreen_core::scene::resolve_visible_clips(&state.doc);
-            let (active_clip_idx, active_source_sec) = visible
-                .iter()
-                .enumerate()
-                .find(|(_, seg)| {
-                    state.timeline_sec >= seg.timeline_start_sec - 1e-6
-                        && state.timeline_sec <= seg.timeline_end_sec + 1e-6
-                })
-                .map(|(idx, seg)| {
-                    (
-                        Some(idx),
-                        seg.source_start_sec
-                            + (state.timeline_sec - seg.timeline_start_sec).max(0.0),
-                    )
-                })
-                .unwrap_or((None, state.timeline_sec));
-            let filtered_cues: Vec<openscreen_core::captions::CaptionCue> = cues
-                .into_iter()
-                .filter(|c| match (c.clip_index, active_clip_idx) {
-                    (Some(ci), Some(aci)) => ci == aci,
-                    _ => true,
-                })
-                .collect();
-            if let Some(cue) =
-                openscreen_core::captions::active_caption_cue_at(&filtered_cues, active_source_sec)
-            {
+            let cues = openscreen_core::captions::raw_caption_cues(&state.doc, &cap_cfg);
+            if let Some(cue) = openscreen_core::captions::active_caption_cue_at(&cues, state.timeline_sec) {
                 let aspect = win_rect.width / win_rect.height.max(1.0);
                 let cbox = openscreen_core::captions::caption_box_rect(&cap_cfg, aspect);
                 let box_r = RectF {

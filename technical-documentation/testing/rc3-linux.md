@@ -1,0 +1,871 @@
+# OpenScreen 3.0.0-rc.1 on the Vivo
+
+**Partial. No release clearance.** On 18 December 2026 the native Linux build ran on the
+Vivo, including capture, GTK editing, local speech recognition, real MP4 export and the
+headless MCP suite. The working builds below exposed regressions. A check on an earlier
+binary does not certify the final download. The [last Linux run](#release-branch-at-79b926b6)
+used `79b926b654b38b2d0efad0e6740ecafb003d6302`. The cumulative Transcript
+matrix contains eight passes, 21 partial checks and three skipped checks.
+
+## Environment and build identity
+
+- ASUS Vivobook Go E1404FA, AMD Ryzen 5 7520U, Radeon 610M, Ubuntu 24.04.4 LTS x86_64,
+  kernel 7.0.0-44-generic. Rust 1.97.1, GTK 4.14.5 and libadwaita 1.5.0.
+- The leased Computer Use desktop was an isolated X11 session at 1280 × 720.
+  The GTK renderer used Cairo. The native export log identified Vulkan llvmpipe and
+  software OpenH264 in that session. The separate CLI/MCP run on the same laptop
+  reported the AMD Vulkan adapter, DMA-BUF and hardware h264_vaapi.
+- The host GNOME session used Wayland. The test driver had no control of its consent
+  dialogs, physical webcam or microphone. A PulseAudio monitor in the isolated account
+  supplied known synthetic speech. No personal recordings were uploaded. No provider
+  generation was requested.
+- The reference was the official 2.5.0 Debian package with SHA-256
+  `49bbf564131bb534ed18126849f0eba0ab823e68c07b595de59bf6d941a1954c`.
+  It ran in a disposable profile with GPU acceleration disabled. Extracting a deb as an
+  ordinary user does not install its privileged Chromium helper. The isolated copy
+  used the installed Chrome sandbox helper. The desktop installation stayed untouched.
+- The first frozen native source was `aaa66cfdc0228f4b0b1fdd1dc6d404eb7a3dd8a7`.
+  The build used a Git archive, a pinned FFmpeg SDK, the verified Whisper helper and
+  ONNX Runtime. The package script produced a relocatable x86_64 tarball. AppStream
+  and desktop validation passed. The CLI and editor both printed 3.0.0-rc.1.
+
+| Frozen integration artifact | SHA-256 |
+| --- | --- |
+| Linux tarball | `dbbd68f0ac0e76b6db177e93b002c219ceacf0f169b4860aab0b64a049fb00a3` |
+| openscreen-linux | `85cd0a783bcd02d89282c91950b160927afdb6457cfc90a9554af97c43704b08` |
+| openscreen-cli | `b5c0e7675bc48337962273239afcea0f87e2d492dd6a54510cdbb554de4ccf1d` |
+| openscreen-mcp | `11a304d485c4491429c96f498cdd9c2ec96fac3192ac820358dfd9b59ee11249` |
+| openscreen-pipewire-helper | `ef6cf81381bb2e31cab3b383f4e5942c1e59967c1df0291ccbd50c749bc98133` |
+
+## Reproduction and evidence
+
+1. Build with `bash native/linux/scripts/package-linux-native.sh` after staging the
+   dependencies from the [Linux workflow](../../.github/workflows/native-linux.yml).
+   Launch the extracted `usr/bin/openscreen-linux` outside the checkout. Use a
+   disposable profile and `OPENSCREEN_DISABLE_CONTENT_PROTECTION=1` for screenshots.
+2. On the [reference desktop checklist](manual-e2e-checklist.md) record the X11 display
+   with the 2.5.0 HUD. In Edit press T near 2.2 s, drag the right edge to a 1.5 s
+   trim, undo, redo and save. Retain the MP4, cursor sidecar and a copy of the project.
+   Open the copy with `--project` in GTK. Compare the preview, trim and exported frames.
+3. For [TR3](transcript-v3.md) use a 480 × 270, 30 fps test pattern with an embedded
+   source clock. A contains two phrases and a synthetic camera track over 10 s.
+   B has speech without camera over 4 s. C has 10 s of silence. D is an occurrence
+   of A sharing its asset. E is silent with a camera over 4 s. The initial duration
+   is 38.0 s. The synthetic camera tests visibility and timing, not face quality.
+   The words have known anchors. Create H from the editor, never by editing a hold path.
+4. Save with Ctrl+S and inspect the saved copy for clip IDs, word anchors, speech
+   flags, trims, mutes and narration track ownership. Decode exports with ffprobe and
+   FFmpeg. Compare frame numbers, the embedded clock, subtitles, camera and silence.
+   Use `silencedetect=n=-42dB:d=0.5` on audio. Check the log for missing assets even
+   when the export dialog says complete.
+5. The local evidence set `os-v3-linux-qa-1797549138223` contains timestamped PNGs,
+   actions in `events.ndjson`, isolated project copies, logs and decoded frames.
+   Prefixes `baseline25d`, `pkg20`, `gtk24`, `rc25`, `gtk26` and `gtk28`
+   identify consecutive passes. These are local evidence labels, independent of
+   release numbering.
+
+## Regression log
+
+| Reproduction | Observation and recheck |
+| --- | --- |
+| Move a slider and press Ctrl+S | An overlapping RefCell borrow panicked after writing. A retest persisted the value and the editor stayed open. |
+| Record a display without a Wayland portal | Missing X11 source and missing software H.264 support initially blocked capture. Giving the helper the monitor geometry and staging the pinned SDK produced a 12.700 s take with a cursor sidecar, pause and resume. |
+| Preview a later clip and play a kept take | Preview could show another occurrence or a placeholder. Source selection now follows each visible segment. A measured 1.326 s audible interval matched 1.327 s in the test take. |
+| Type into a pause 19 s down the document | The viewport jumped back near 6 s. Updating only changed characters kept the caret on screen when the same input was repeated. |
+| Reopen after the original hold cache disappeared | The old destination failed a path check. After relocation and rebuild, the saved path stayed inside the new profile and the 0.800 s hold displayed the source clock at 1.400 s. |
+| At EOF seek a 4 s, 30 fps clip | FFmpeg at 3.967 s returned zero bytes. At 3.966 s the 16 × 16 BGRA probe yielded 1,024 bytes. The adjusted preview displayed frame 119 on Ctrl+End and again after extending E. |
+| Cut the middle letters of “This” and restore | The display rejoined the word while the segment and insertion metadata said “T hi s”. The new fragment ancestry preserved “This” in both fields on replay. Deleting H inside “one” initially left “o ne”. The GTK 29 replay restored “one” in the saved document. |
+| Reopen the 2.5.0 project and export at 1080p30 | GTK preview used the expected wallpaper. On the integration tarball the MP4 and GIF lacked the image, despite a successful export dialog. The log reported missing `/wallpapers/wallpaper11.jpg`. The package held the file at `usr/share/openscreen/public/wallpapers`. The shared resolver needed this root. |
+| Open Record at 1280 × 720 in French | The CTA was clipped. The revised scrollable settings and translated button fit. Microphone and auto-zoom choices carried through to the HUD. |
+| Erase A at 1.000–2.200 s and export, retaining D | GTK 29 saved the narration mute. The decoded MP4 still measured −13.80 dBFS RMS there, exactly the level in intact D. The next phrase measured −16.93 dBFS. |
+
+## Transcript V3 results
+
+These rows describe the passes above, including development builds used to diagnose
+issues. Partial means at least one requested variant remains open. The final package
+must be judged by its own reruns.
+
+| Check | Result | Observed outcome or remaining gap |
+| --- | --- | --- |
+| TR3-01 | Pass | A, D and H stayed in the same editable pane with the ordinary preview and timeline. |
+| TR3-02 | Partial | Word and pause seeks, C at 19 s, clip changes, collapsed trim times and the 38.0 s end anchor were checked. The combined speed and trim case, including an end cut, exposed a transport duration error. See the final runs below. |
+| TR3-03 | Pass | Arrows, selection, Shift, Ctrl+Home/End, Ctrl+Space and undo/redo worked. Entered café through the GTK Unicode input method, copied it and pasted it into the next word. A later run dragged and extended a selection across a soft wrap, replaced it and verified both Undo and Redo. |
+| TR3-04 | Partial | The menu floated over text, selection and silence. No interval steppers appeared on silence. The view tooltip showed both shortcuts. The two individual button hover tips could not be verified using scroll events. |
+| TR3-05 | Partial | French and English launches, equal top tabs, moving the vertical divider and widening the transcript, plus scrolling to the last row, were checked. At 125% GTK font scaling the French labels and final row were visible at 1280 × 720. The compositor extension needed to force a narrower outer window was unavailable. |
+| TR3-06 | Partial | Changed one to un. D retained one, the source timing and camera. Voice on saved retake. Off restored user text with keepVoice. The letter, duplicate and exported caption check is below. No provider job was submitted. |
+| TR3-07 | Partial | Inserting hi to inside one yielded one 0.800 s H and two source slices. Insertion at zero and the exact end worked. Deleting H restored the split word in the GTK 29 replay. See the VFR fixture and microphone rechecks below. |
+| TR3-08 | Pass | In C at 19 s, Overtype wrote hi to over 5–7 s of C. Switching mode preserved 38.0 s until the next keystroke. A new inserted letter created a 0.400 s hold. Insert also worked over an empty pause. |
+| TR3-09 | Partial | A contextual Overtype override replaced letters in one while preserving the original duration. The desktop driver lacked a dedicated Insert key. |
+| TR3-10 | Pass | Seven words over a one-second gap exposed Extend. Generate was blocked. Extend added only 1.8 s. Undo restored 38.0 s. |
+| TR3-11 | Partial | A selection across duplicated takes replaced the range once and kept both 5.05 s clips. Undo/redo worked. Caption timing at that join and stopping at a cut remain. |
+| TR3-12 | Partial | Backspace shortened text without shortening H. Deleting all of hi to left a 0.800 s mute and no trim. Held key repeat and every Delete variant remain. |
+| TR3-13 | Partial | The margin restored the original wording after replacement, including an accented edit. No false original marker was offered on an empty typed H. See the restored 0.850 s passage after reopening and resizing below. |
+| TR3-14 | Partial | Repeated Ctrl+Backspace, Ctrl+Delete and a cross-clip selection produced real trims. Restoring from the gutter removed both linked trims and restored the duration. See the intra-word regression above. |
+| TR3-15 | Pass | Cutting selected dots collapsed 2.2–5.2 s. Backspace at a pause end cut 6.2–6.5 s. Restoring that cut left the neighbouring 6.5–6.9 s voice erasure intact until its own marker was clicked. |
+| TR3-16 | Pass | Both trim edges moved on H without switching panels. The margin restored the cut. Deleting H in the timeline removed the clip. Undo brought H back. |
+| TR3-17 | Partial | Dragged a cut through three occurrences, reordered and duplicated one, then resized only the duplicate. Duplicating a kept take made a separate clip-bound audio track. Restoring the second copy left the first untouched. The new duplicate speech test preserved 22 references on the target and zero on D. The moving drag preview remains unverified. |
+| TR3-18 | Partial | Ctrl+M in C, stop, local words, review, Keep voice, playback and undo worked with synthetic Pulse input. No narration pill. The meter reacted to the virtual source. Boundary and cancellation tests are below. No separate audition control was available in the GTK review dialog. |
+| TR3-19 | Partial | Insertion held the frame during capture. Text only inserted a 5.05 s hold with no track. Keep voice made one clip-bound track. No live lip-sync was run. |
+| TR3-20 | Pass | Escape cancelled capture and recognition separately. No late text or attachment appeared. A new take succeeded. A 33.05 s dictation then retained the three repeated passages in order and the terminal sentence once. |
+| TR3-21 | Partial | Unavailable input and silence caused visible feedback. A retry recognized “This is a new recording.” after stop with local Whisper. The test used a virtual source. |
+| TR3-22 | Partial | New speech was violet, corrections retained their original sound, camera requests used separate flags and captions could be switched independently. Unchecked combinations remain. |
+| TR3-23 | Pass | Filling a mixed project preserved existing camera passages. Repeating fill reported that all passages already had camera or a pending request. On the text-only fixture, bulk voice and camera requested one and three while keeping an explicit exception on two. The contextual controls restored previously excluded passages. On the next package, repeating fill on fully excluded text explained the exclusions in English and French. The blank project and fully populated project gave distinct guidance. |
+| TR3-24 | Partial | No provider key opened Voice & Lip-Sync settings. With no camera the error was visible and recording disabled. French showed a French text and 10 s prompt. Physical capture remains. |
+| TR3-25 | Partial | Camera alone on B preserved its ASR words and set cameraRequested. Generate opened missing-key settings. No configured reference or provider was used to reach confirmation. |
+| TR3-26 | Skipped | Live generation and navigation require approved spend and configured provider access. |
+| TR3-27 | Skipped | Live cancellation and provider recovery require the same access. |
+| TR3-28 | Skipped | Changes during live generation require the same access. |
+| TR3-29 | Partial | Headless tests exercised local cached media. No complete GUI cache invalidation matrix or pre-rendered avatar project was available. |
+| TR3-30 | Partial | Stdio exercised targeted camera restore on a duplicate. Visual comparison of completed generated layers and long loops remains. |
+| TR3-31 | Partial | Reopened the edited fixture and a 2.5.0 recording, checked lengths, cut markers, captions and camera. Playback and export of an imported WAV are covered below. Rendered avatar restoration remains. |
+| TR3-32 | Partial | A native development export contained 1,155 frames at 30 fps, 38.500 s of video and AAC. Decoded samples showed un, hi on a hold, resumed speech and PiP, the kept take, and untouched D. No generated camera removal was available. |
+
+
+## Other desktop checklist sections
+
+| Area | Result and coverage |
+| --- | --- |
+| Launch, HUD, recording | Partial. The isolated X11 HUD accepted settings, capture, pause, resume, stop and opening the editor. The recordings were non-black with a changing picture. Microphone and auto-zoom switches persisted from Record mode. Automatic zoom placement, global hotkey, tray focus, multiple monitors and the minimum disk-space warning need a separate run. |
+| Source and peripherals | Partial. The X11 package identified the monitor without an in-app source chooser. The isolated session reported the missing camera and disabled recording one. It offered the virtual microphone. No physical camera modes, gain, latency, microphone switching, background, or long recording checks. |
+| Editor and preview | Partial. Media, Edit, Record and Transcript opened. The viewer followed the selected clip, inserted stills, and PiP across transitions. Play, pause, scrub and Ctrl+Space ran. The audio comparison used the isolated Pulse monitor. No high-resolution stress run, A/V sync under load or accessibility pass. |
+| Timeline and modifiers | Partial. Trim resizing, seeking, multi-clip cuts, moving and duplicating clips, undo and redo were exercised on real projects. No full zoom, speed, annotation, modifier-under-trim, cursor, click-sound or long horizontal-navigation matrix. |
+| Imported audio | Partial. A WAV imported as music. Moving it preserved its duration. The decoded MP4 contained the sound at its new position. No volume envelope or overlapping effects matrix. |
+| Transcription, captions and speech | Partial. See the 32 rows above. Local speech ran with Whisper small q8_0 and a known English phrase. No full names dictionary, multi-language speech, caption placement matrix, or provider synthesis. The V3 specification supersedes the older voice-over pill, insertion wizard and Avatar Studio flows. |
+| AI and chat-driven edits | Skipped. No live provider credentials or spend approval in this run. |
+| MCP | Partial. Stdio tests covered real subprocesses, sessions, narration edits, local cached media, generated-camera restoration, saving, migration, relinking a missing hold, import, subtitle formats, local speech and rendered exports. The test did not connect an external AI chat client or invoke a paid endpoint. |
+| Compositor and export | Partial. MP4 and GIF exported, progress completed and decoded frames were inspected. The 2.5.0 source was 7.283 s. Its 1.5 s trim yielded 5.833 s of video at 1080p30. The 720p GIF ran for 5.83 s with 62 stored frames. The wallpaper and original audio failures were corrected and replayed below. No entire export-preset, cancel, speed-audio or disk-full matrix. |
+| Settings and shell | Partial. Launches used English and French. The editor tabs, save shortcut, Record screen, divider adjustments and transcript scrolling were exercised. Some secondary labels remained English in French. No complete locale, menu, About, theme, shortcut customization, window-bounds persistence or keyboard accessibility pass. |
+| Persistence | Partial. Reloaded a saved v9 fixture including an inserted hold. A copied 2.5.0 project kept the trim. Changing it to 2 s and restoring from the margin left the original file intact. Project deletion, Trash fallback, moving a recordings library and destructive dialogs were skipped to protect the working machine. |
+| Linux desktop | Partial. X11 above. Notes reopened with the saved text. Teleprompter scrolling and keep-above were not observed. The isolated MCP session could not interact with GNOME Wayland's portal dialogs. The user console was open. The XWayland capture probe returned BadMatch and the Wayland driver reported missing window targeting. No desktop extensions or permissions were changed. Screen, single-window dimensions, two successive source changes, cancellation before countdown, shared-memory fallback and Wayland CLI recording are unverified. |
+| Packaging and updates | Partial. The native package is a standalone tarball. AppImage, Flatpak, zsync, automatic updates, in-place upgrade and stable publishing do not apply to this package. The 2.5.0 project comparison above exercised migration only. |
+| Windows and macOS | Outside the scope of this machine report. See the per-platform entries in the release log. |
+
+### Evidence on the Vivo
+
+- Desktop proof set `os-v3-linux-qa-1797549138223`, including `baseline25d`, `tr3-31-v18`,
+  `tr3-32-v18`, `gtk29` and `gtk29-muted.log`. Files stay local.
+- The 2.5.0 recording SHA-256 was
+  `3a44905afadb6707bf4986c7065f7dfb803b7a3215cffec2270ff47d2c0f9186`.
+  The copied project SHA-256 was
+  `c3095386b7be0e6ce6d166484ccb015abcbf8aa849a66fb6118c6a124d300436`.
+- The GTK development executable used for the 38.500 s export was
+  `a1b5267a050caa97fc9b198649c936a1895dd7a551d4f60e2467fad4a0c66e77`.
+  The rendered file SHA-256 was
+  `3bf8406b0e4cc2f4d6468b1ffb2439c66aacee8d5e3df5f3405c293ce80ab566`.
+- The first frozen source passed all ten available stdio scenarios at that point,
+  including the local Whisper test. Its debug MCP SHA-256 was
+  `b458648c25ef0a410f48e16fe63be0bb4017056454525ad48cd71f3c888a294b`.
+  The 4.4 s, 110-frame export SHA-256 was
+  `6561af81e350d0bb1e99e61411f241307f0a2214cc3cc96d38d2e67efdda59aa`.
+- The development executable used for the final fragment recheck and mute failure was
+  `0681fcd071f9ceff809165c08fe24fa84eaec910b9383fdd2105ae55e6b9773f`.
+  The fixture `tr3-muted.openscreen` had SHA-256
+  `22adbcc8658e5fa893f66c36ae5c7621c94983b6d6980273655f1d84495eaddf`.
+  The export SHA-256 was `c663a69cd1efebc0d526c148b00df5ff53636e782619ae735d0b48dbad86a1c4`.
+  Compare RMS in mono 48 kHz float PCM at 1.050–2.150 s, 6.500–7.700 s and
+  25.050–26.150 s. The expected sequence is silence, speech, speech.
+
+## Release branch at c790f2d9
+
+The branch initially pointed to `c790f2d96c4e70b4d9fc63f3c8e58e19f15e8e53`.
+A fresh Git archive of the relevant sources was packaged on the Vivo. The tarball
+was copied to the isolated account, hashed again and extracted as `qa30`.
+Both launchers reported version 3.0.0-rc.1.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Linux tarball | `3a30e452e72f456690b61eaaac23fbe7bf399077d31dbc56f6ac5fe7ee417381` |
+| openscreen-linux | `e0f6216d856db7d515813186691d47cb25933f9c5a71c70162746f9a5e678968` |
+| openscreen-cli | `8dba02a2db1154f766b31fcd192ce9d3701bc920048d9637a7f271bdd531e707` |
+| openscreen-mcp | `07528e2ca881502f59df9578c00a9aab476a059143e088914005f845a9e99688` |
+| openscreen-pipewire-helper | `712930a8bbe041e2e6bc05fbe890e0de4d08aef80b4c4865356193a5c6c84dad` |
+| ffmpeg | `37f056123fabcfcfe68ceeb1c1e998a9edab25f611e9b798189ac23de6776214` |
+
+- AppStream and GTK Clippy passed. GTK tests passed 34/34. The local crates emitted
+  existing compiler warnings, including binding warnings in the compositor.
+  `proof-30.tgz` contains the logs and MCP output.
+- With `OPENSCREEN_MCP_BIN_DIR` pointing at the package and its FFmpeg and Whisper
+  executables, `narration_stdio` passed 12/12 in 18.42 s with `--include-ignored`.
+  This included an ephemeral avatar reference and an end hold on VFR footage with
+  a longer audio tail. The 4.4 s hardware export matched the earlier MP4 byte for
+  byte. No cloud requests were made.
+- A 2.5.0 project re-export now showed the expected wallpaper, framing, cursor and
+  zoom. Decoding the 1080p30 MP4 and 720p GIF and opening them in FFplay succeeded.
+  MP4 SHA-256 `1ac1df0f733e3ac007fd7d40a0032eebfde32c9f3ca37856113dca6c52f4831f`,
+  175 frames at 5.833 s. GIF SHA-256
+  `df718db0bf270dc3ef5d4fdfbd7c078856f239b7d14c8152dc83d478ac3fca3c`,
+  83 stored frames at 5.83 s. See `rc30-wallpaper` and `rc30-wallpaper-gif`.
+- **Audio failed again on this package.** The export of `tr3-muted.openscreen`
+  matched the earlier file byte for byte, including audible speech in the erased
+  interval. The test dates from before the mixer fix.
+- TR3-06 and TR3-13. Reopened the mute, widened the panel, restored from the margin
+  and saved. No stale mute or erased words remained. Changed “one” to “un” with
+  captions enabled. A showed “un two three” and D still showed “one two three”.
+  The isolated monitor measured 0.850 s of speech and a −4.6 dB peak both before
+  and after correction. Voice on changed the word to `retake`. Turning it off
+  restored `keepVoice` on A alone.
+- TR3-07. Clicking the far end of the last dotted line wrongly selected Insert at
+  38.0 s. The left edge selected Overtype at 37.0 s. Ctrl+End selected Insert at
+  38.0 s. A Ctrl+M take there created a 5.05 s hold, bound its audio at
+  38,000–43,050 ms and retained the last frame of E at 3.967 s. The French locale
+  transcribed the English fixture as “C’est un nouveau record.” This cross-language
+  take checks timing and ownership only.
+
+## Release branch at aba007c3
+
+A clean archive of `aba007c303b129588fba22be8dfc4ff4feb64571` was built and
+re-extracted as `qa33`. The package and checksum from this pass are retained
+under `linux-pass6/before-microphone-fix` for comparison only.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Linux tarball, 134,374,088 bytes | `c68a2d68551a929e6870537a783970fdd37c7a77a86a4540aa5170224d325e7f` |
+| openscreen-linux | `a9b9a1fb3f093e6ac6fd6efa22787bcfaa816273488e26c8f2e3d152a305a05a` |
+| openscreen-cli | `41f4a87ca0cfee941ef4a95c7de559ad36694a95ac282f99cd5ca6df89668a29` |
+| openscreen-mcp | `bb24e410dae7d40a9fd3155e675105f83d5e9c25b82d4e3673a59897024e9f9e` |
+| openscreen-pipewire-helper | `5da9f2a6d4efea8d4869e6473c1e50874584893730087a6284bbd88b483cb253` |
+
+- A fresh mouse selection of “one two three” in A and Backspace left a narration
+  mute covering 1.000–2.200 s in the saved project. A newly exported MP4 decoded
+  to zero samples in 1.050–2.150 s. The next phrase and the same words on duplicate D
+  measured −16.93 and −13.80 dBFS RMS, unchanged. Saved project SHA-256
+  `b7dfe361fa0c32132c11d592bd4b1190073618bb37bb21a5b10036c5548e1505`,
+  MP4 SHA-256 `0e45f83a26887279d5f572f3f898edb104ee2a81231202f710ebc4cd79b57ca4`.
+- The compositor unit test for an erased duplicate and a retained replacement passed.
+  The stdio test binary built from this archive ran 13/13 in 16.72 s against the
+  packaged CLI, MCP, FFmpeg and Whisper helper, including the read-only policy case.
+  The headless MP4 still matched the 4.4 s file above. A shared debug target
+  initially mixed two Cargo workspaces on a subsequent rebuild. The run used
+  the test binary built successfully by `cargo test --no-run` before that conflict.
+- Clicking the middle of the last dotted interval selected Overtype and sought to
+  37.0 s. The recorder continued after the 38.0 s endpoint. Its timer read 4.2 s
+  for a one-second gap when the operator cancelled. This is a failed TR3-18 boundary
+  check on this package. See `rc33-last-mic-overrun`.
+
+### Microphone correction before the next package
+
+- A development build tested a recording started inside C at 18.000 s, with 6 s left.
+  FFmpeg's time-only limit recorded 6.001875 s and incorrectly created a second
+  attachment on D. The revised code takes the available interval from the shared
+  `recording_limit`, limits the 16 kHz PCM by sample count and drives the paused
+  preview from recorded samples. The original playback gain is never changed.
+- With development GTK SHA-256
+  `67baa18ca2bd3f6a3512639ce7effbb5029e15af2084e03c196db3a2af9bae10`,
+  37 GTK tests passed and the isolated microphone repeated the boundary case.
+  The 96,000-sample take ended automatically at 24.000 s. Whisper produced
+  “This is a new recording.” before the modal decision. Keeping it persisted one
+  18,000–24,000 ms attachment to C. D retained its original asset. Playback contained
+  1.326 s of speech and Undo removed the take.
+- On a selection covering speech in A the paused preview moved silently during
+  capture. The monitor recorded 5.044 s of silence. Escape returned to 1.000 s.
+  Play then reproduced the original speech at −4.6 dB peak. No mute or attachment
+  remained in the saved file. Evidence labels are `rc35-auto` and `rc35-cancel`.
+
+## Release branch at bd3387a0
+
+The Linux archive from `bd3387a019fe7ccac1c4ae9ba5cb2fd2f5f9fbeb`
+was unpacked as `qa36`. The transferred files in `linux-pass7` matched the Vivo's
+checksums. Evidence includes `proof-36.tgz`, `qa-logs-rc36-mute-fresh.tgz`,
+`rc36-muted.log`, `rc36-wallpaper.jpg` and screenshots prefixed `rc36-`.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Linux tarball, 134,381,308 bytes | `27c78eaf972cffbedce83f3bc400602b3bbba7f07d5a8eb4cf33ba61569d1dd5` |
+| openscreen-linux | `05026c634bbc9c80c401ac9ffbb40aa16cd226ba221c1a47a044b8b8751f0c08` |
+| openscreen-cli | `87406e5ea82606d914fb6fa13900787b25dc559d023f5198b2e472e493d659d4` |
+| openscreen-mcp | `04157319aa7413121b0cb715205d4cd3ace57c82bef156e42767c7b4cedb7061` |
+| openscreen-pipewire-helper | `f0ec0888e713ec7e00dd0024d9cad1edfb5b5c929c60621af3fdb1c227b9d483` |
+| MCP MP4 | `6561af81e350d0bb1e99e61411f241307f0a2214cc3cc96d38d2e67efdda59aa` |
+
+- X11 entire-screen capture with the packaged helper reached the editor with
+  10.3 seconds of footage and saved. The HUD appeared on this test recording.
+- Fresh selection of three words in A, Backspace, save and export yielded MP4
+  `0e45f83a26887279d5f572f3f898edb104ee2a81231202f710ebc4cd79b57ca4`.
+  Decoded audio from 1.05–2.15 s was silent. Another phrase in A measured
+  −16.93 dBFS RMS. The matching passage in duplicate D measured −13.80 dBFS.
+  Clicking the left marker removed the mute and erased-word history. Playback
+  peaked at −4.6 dBFS.
+- Ctrl+M in silence at 18 s, synthetic Pulse input, automatic stop and Keep voice
+  saved a single `narration` track in C at 18–24 s. Playback peaked at −7.2 dBFS.
+  Undo restored the silence. The saved take fixture hashed to
+  `e100aa430e3937cb2bcff6e077fd2770e8c9f8a91027eea712733b9e1ad6c823`.
+- Clicking D while A was transcribing completed with 22 words on A and zero
+  on D. The 2.5.0 project reopened with its zoom and cut. Its new 1920×1080
+  30 fps MP4 lasted 5.833 s, showed the wallpaper and zoom, and hashed to
+  `1ac1df0f733e3ac007fd7d40a0032eebfde32c9f3ca37856113dca6c52f4831f`.
+- Clippy succeeded, 37 Linux tests passed, the compositor erase test passed,
+  and 13/13 stdio cases passed using the packaged binaries in 16.28 s.
+- On this build the Audio, Speed, Focus, Auto-zoom and Layout tools accepted
+  clicks without performing actions. The old detached voiceover panel was still
+  visible. A new small-source regression test also exposed an aspect error.
+
+### Linux controls and export corrections following bd3387a0
+
+- The development GUI imported a WAV as `music` at the playhead. A 1.5× speed
+  edit spanning A/B saved one range and two asset-linked entries. A layout
+  change persisted in separate regions. The audio and layout strips were
+  visible simultaneously. M, S and C reached the corresponding tools. Auto-focus
+  reported the missing zoom, then updated zoom focus. Auto-zoom explained the
+  lack of click clusters. The Audio inspector no longer offered a voiceover
+  synthesizer. New voices are edited from Transcript.
+- On development binary `198d5a1467124606ea9bfc9abcf22eedddf89194b95b17483134b21c30a779e6`,
+  moving the WAV pill shifted its start to 1.561 s. Source export of a silent
+  320×180 fixture preserved 320×180 at 30 fps for exactly 6 s. FFmpeg detected
+  sound only at 2.285–3.617 s inside the moved 1.561–3.821 s track. File hash
+  `416304bd89641aae83ff4b0cc50f3c07b8e2fd7859a854371995e25f12969eb8`.
+- Caption translation has no confirmation flow for an external LLM in this
+  Linux preview. The inactive controls were replaced with a notice. No service
+  request was sent. Clippy and 41 Linux tests passed on the updated sources.
+
+## Release branch at 5a2519b5
+
+A fresh archive of `5a2519b5e8695bf75e12a889e3fc1c45ade9ce75`
+was unpacked as `qa38`. The transferred tarball and hashes in `linux-pass8`
+matched the Vivo. Linux tests passed 41/41, Clippy passed, and the stdio
+harness passed 13/13 in 17.72 s with the packaged binaries. The separate
+compositor erase test also passed. Logs and synthesized evidence are in
+`proof-38.tgz` and screenshots prefixed `rc38-`.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Linux tarball, 134,425,731 bytes | `508e37f7843430cc2fd768061f7cac6998d9062330b805003edaa841c2199df5` |
+| openscreen-linux | `c26927b200b5d3d4cf97854a4411b17b050768c2342b6ea88d80ed43c0902fab` |
+| openscreen-cli | `adbab1336d864e8faa543883c5095cc427361f0b1a3237e6388f210d2f943eaa` |
+| openscreen-mcp | `e788ab4f46f03f9959dbee8b90a4315c1114ba0c10e00e4831f713f4dec01f20` |
+| openscreen-pipewire-helper | `02c565a43010ea06f67cabea1f027f47c86b3b773a4c9b8252875016278f4c48` |
+
+- A one-letter drag over the “o” in “one”, Shift+O and save reproduced
+  separate “O” and “ne” tokens before the fix. On this package A saved one
+  “One” token at 1.0–1.4 s and D retained “one”. The 38 s H.264/AAC export
+  hashed to `863bdf7a61fe0ef8b1ef930b28ddc36fba938a131278879349264fbc55403497`.
+  Frame 39 showed “One two three” and frame 759 showed “one two three”.
+  Compare `rc38-letter.png`.
+- On the 320×180 clip without an audio stream the older build prompted
+  for a key. This one prompted for a voice sample or a model with a preset
+  voice, and opened Voice & Lip-Sync. Bulk Voice and Camera respected a
+  previous exclusion of “two”. No generation was submitted.
+- Starting from A–E, add 1.5 s at 1.5×, then cut 1.5 s upstream. Ctrl+End
+  and typing “final” added H with 0.4 s. Five Backspaces preserved the
+  full hold as silence. Ctrl+End and two Ctrl+Backspaces cut H and the
+  preceding 1.0 s of E. Both trims persisted in `gtk37c-eof.openscreen`.
+  The final visible transcript interval started at 34.0 s and playback
+  stopped at 35.0 s. The displayed total incorrectly stayed at 36.4 s.
+  Export of the control fixture had 1,050 frames at 30 fps (35.0 s).
+  Opening the same fixture in build `0703018f6754ca5ad2925f68662cc47a3cb643ed118c7a11fe7c4b555a627509`
+  with the shared transport calculation displayed 35.0 / 35.0 s.
+- The fresh mute reproduced a bit-identical MP4 to the bd3387a0 run. Restored
+  speech peaked at −4.6 dBFS. The microphone take stayed inside 18–24 s on C,
+  peaked at −7.2 dBFS and was undone. Transcribing A while selecting D completed
+  with 22 words on A and zero on D.
+- Repeating the WAV import and move on the package yielded the same 320×180
+  export hash as the development binary. At 125% GTK font scale the French
+  record button and transcript footer were readable. A 41-item media library
+  scrolled to its last item. Searching for “Footage 32” returned just that card.
+  **Failed** dragging “Footage 41” to the media workspace strip left one clip
+  in the saved timeline. The strip invited a drop but did not accept one.
+
+## Release branch at b052770b
+
+The 18 December run used a new Git archive of
+`b052770bfdcc4a49ba415304f709db7807a96375` and extracted its distributable
+on the X11 QA desktop as `qa40`. Windows verified the transferred files under
+`linux-pass9` against the Vivo's checksums. The CLI and GUI identified themselves
+as 3.0.0-rc.1. No publishing or updater step ran.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Linux tarball, 134,423,182 bytes | `cebed1a5f537d9b30382085e386be64c890e30be9c962c5de8ebc4a3aa3d7d47` |
+| openscreen-linux | `dbb1163949b6c84469e3c54e30494f9a0ae75b2d979b938228fd87860b50538b` |
+| openscreen-cli | `5ffa66567df78bfd6b3437f4121530d1157313d78f24044a87e9d9b7eb41afa6` |
+| openscreen-mcp | `9a8d4f858d8ade3196379e47238990495d6fc79379129bb13e0a5d88ec5583ab` |
+| openscreen-pipewire-helper | `1839cc8fa0d61782e3c7ce54b632eb223018c87571e4f89c5a892ccb25c6167a` |
+| MCP MP4 | `6561af81e350d0bb1e99e61411f241307f0a2214cc3cc96d38d2e67efdda59aa` |
+| GTK duplicated clip captions MP4 | `863bdf7a61fe0ef8b1ef930b28ddc36fba938a131278879349264fbc55403497` |
+
+- **Automated**. AppStream and package validation, Clippy, 42 Linux tests and
+  the dedicated compositor erase test passed. The 13 stdio tests passed in
+  17.83 s with the packaged CLI/MCP, FFmpeg and Whisper helper, including
+  320×180 and 180×320 export. Logs are in `proof-40.tgz`.
+- **Typing and captions**. A new drag selection of “o” and Shift+O kept a
+  single token timed 1.0–1.4 s. The duplicate retained the original. The
+  38.000 s, 1,140-frame video in `linux-evidence9` is fully synthetic.
+  Frame 39 reads “One two three” and frame 759 reads “one two three”.
+- **Time and cuts**. Replayed the complete six-clip end-cut case. The seek
+  into C at 19 s raw displayed 17.0 s after the upstream speed and cut.
+  E's last pause accepted Overtype and Ctrl+End inserted H after its full
+  duration. Five Backspaces kept the 0.4 s hold as silence. Two consecutive
+  Ctrl+Backspaces collapsed H and the preceding second. The last visible row
+  started at 34.0 s. The transport read 35.0 / 35.0 and the decoded MP4
+  contained 1,050 frames at 30 fps and 35.000 s of AAC. Its hash was
+  `29cf390509a292c94caf9cc59031a413c41d1ea70dc31f9b49608dd7123b58f6`.
+- **Sound and isolation**. A fresh Backspace selection on A yielded the same
+  mute export hash as bd3387a0. Audio was silent inside A's 1.05–2.15 s range.
+  The corresponding duplicate phrase retained −13.80 dBFS RMS. The marker
+  restored speech at −4.6 dBFS peak. Ctrl+M stopped at the end of C and
+  saved a single 18–24 s narration take. The synthetic phrase played at
+  −7.2 dBFS peak. Undo removed it. A separate local Whisper run placed 22
+  words in A and zero in D despite changing clip during recognition.
+- **Capture, migration and music**. The X11 HUD recorded 7.883 s at
+  1280×720 and brought up the editor with automatic zooms. The 2.5.0
+  fixture exported 175 frames at 1920×1080 with the default wallpaper.
+  Adding the WAV bed and moving it in the timeline preserved 320×180
+  resolution and produced 180 frames with six seconds of AAC. Its MP4 hash
+  was `416304bd89641aae83ff4b0cc50f3c07b8e2fd7859a854371995e25f12969eb8`.
+- **Media library failure reproduced**. Scrolling to item 41 worked, but
+  dragging it to the strip followed by Save still left only clip C in
+  the saved document. The 2.5.0 reference is `handleDropAsset` in
+  `src/components/ai-edition/NewEditorShell.tsx`. A video adds a full
+  occurrence at the end. An existing music track is reused.
+
+### Check of the library correction after b052770b
+
+The GTK development executable
+`8b5505f8940af97ce5c6fb55264c2e5ff9437a5cdd8ce0dbfdb45dab78763cd3`
+accepted a drag of item 41 into the strip. Saving yielded C followed by
+lib41, each 6.0 s. Dragging the new clip to the front preserved its ID.
+Undo restored the order and another Undo removed the copy. Dropping A
+near the start of the trimmed project appended A at 38.4–48.4 raw seconds.
+Its six word references, AAC mono source at 48 kHz and camera were present.
+The three existing cuts remained scoped to their original clips. Reopening
+showed 45.0 s of programme time, up from 35.0. Linux checks passed 44/44,
+including MP4 imports with and without an audio stream and a double drop
+of one audio asset. Clippy passed for the Linux crate.
+
+## Release branch at 0eb4370a
+
+Built from `0eb4370a2c0a3ec1d7979d35353c460dcd18af78` and extracted as
+`qa42`. The transferred tarball and hashes are in `linux-pass10`.
+The command logs and synthetic exports are in `linux-evidence10`.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Linux tarball, 134,428,363 bytes | `c0ea2dba46962a824780b336749ef3ae3c714b907b0b07544b011e485f4cb519` |
+| openscreen-linux | `6407d86008cd22e3bd045f4971179a7b9b0af3d3b135b73e356afbb36c062f35` |
+| openscreen-cli | `3a1423b1a8042808096cb8a44b8ac720579155fe458a3a46f09ec7aeb3785305` |
+| openscreen-mcp | `27816fd05145eb9449037608d05bd3f41a23aa0fb929c009220c22a8af77e1b6` |
+| openscreen-pipewire-helper | `84dde8e53d35023b02f719c66a187cae9210e89ac69463f71510573748d3ea7c` |
+| Six 16× CLI/MCP exports | `e6a76384374d52814b67e53f93e441e03d1fa425bce1750ad73252838e87a2df` |
+| GTK 16× MP4 | `d92ef8f3f5e550ddb6dde60a034479dc8002644e6daf06538aac5b29bd37eadf` |
+
+- AppStream and package validation, Clippy, 44 Linux tests, compositor erase
+  and all 13 packaged stdio cases passed. The stdio run took 18.18 s.
+- A 2.5.0 project contains an 18 s movie with a 16× region from 1 to 17 s.
+  At b052770b the migrated document showed 8× and exported 4 s from GTK,
+  CLI and MCP. Here the GTK pill reads 16× and the player reads 3.0 s.
+  GTK, CLI and MCP exported 72 frames at 24 fps and 320×180. The probe
+  counted 24 blue, 12 red, 12 green and 24 yellow frames. The decoded
+  audio contained the four expected frequencies at 330, 440, 550 and
+  660 Hz. CLI and MCP also passed on canonical-only and legacy-only inputs.
+  The probe, input and reports are in `speed42.tgz`.
+- Editing one letter and exporting captions, two consecutive end cuts,
+  and erasing a fresh three-word selection yielded the same MP4 hashes as
+  b052770b. Restoring the selection recovered the original sound with a
+  −4.6 dBFS peak. Export progress still used the pre-speed frame count.
+- Ctrl+M at 18 s recorded only to 24 s, showed the words before review,
+  and kept the voice at −7.2 dBFS peak. Undo removed it. A local
+  transcription while navigating to D left all 22 new words on A.
+  The HUD recorded 6.317 s at 1280×720. The 2.5.0 and WAV-bed exports
+  matched the b052770b hashes. Dropping that same WAV card again preserved
+  the single music track at 1.561–3.821 s.
+- The package passed the library test from item 41 through reorder and
+  both Undos. It appended A's complete source at 38.4 s raw after the
+  terminal cuts, with six word references, AAC and camera preserved.
+  Reopening showed the words of the new occurrence and a 45.0 s programme.
+- **Progress failure**. At 1920×1080 and 60 fps the 16× test produced
+  180 frames. A sequence of 452-pixel-wide desktop screenshots measured
+  4, 23 and 52 green pixels out of 322 before completion jumped to 322.
+  The calculated denominator still used 18 s of source time.
+- **TR3-20 long take**. Inserting in A held the playhead at 1.533 s. The
+  isolated Pulse input played a synthetic sentence group three times
+  followed by a unique ending. Local Whisper displayed the text after
+  stopping the microphone. Choosing Text only added one 33.05 s hold
+  with 71 references in the expected order, three occurrences of the group,
+  and exactly one final “This is a new recording.” No audio track was attached.
+
+## Release branch at 43624a26
+
+**Partial. Hold promotion.** The source was
+`43624a262c84ea53df31960fc2587079fddc111b` from `release/v3.0.0`.
+The QA user ran the extracted bundle as `qa43` on X11. The source archive
+was generated from that commit with the Linux build inputs only. Its SHA-256
+was `789749a12d5bb57a6bc845b2e2a715a0f4b2030e9158aadf82ed3e5d58826b17`.
+The CLI and editor reported 3.0.0-rc.1. The files on the Windows host
+in `linux-pass11` matched both the Linux build and the QA copy. A copy
+under Downloads on the Vivo passed the full packaged hash manifest.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Linux tarball, 134,432,334 bytes | `b7e7b37d2fbcb6c865de18726e3a83d7d74bbbd682aa50d4d523a3e5f5bff5df` |
+| openscreen-linux | `277a4c5c951a91ec766150f9fbe1fe952eb8cc69c9a3ae2b6173c1df058816b9` |
+| openscreen-cli | `603859e5bab28f0616ce908ebc2b200a63bd51f211e217b5e54da767aab9feb9` |
+| openscreen-mcp | `df35359f1b00201b490b4cefe1df43fb56b19b401bcd70dccbffd9dad2803574` |
+| openscreen-pipewire-helper | `16a24c238d6f07dd1e9d1c5379bb1ca5546834e844cdd6c26c51e1f07500a9a0` |
+| GTK 1080p60 progress MP4 | `5a955adc8214c30941f5f7b166bd0fca3ff544c6e1f7a73b9d26f82376de63fe` |
+| GTK duplicate captions MP4 | `863bdf7a61fe0ef8b1ef930b28ddc36fba938a131278879349264fbc55403497` |
+| MCP narration MP4 | `6561af81e350d0bb1e99e61411f241307f0a2214cc3cc96d38d2e67efdda59aa` |
+| MCP Whisper SRT | `427b7b5c4ee05ca88703fdd3fa53ae6ac6a8bc928382e1241815a826651116e4` |
+
+### Rechecks on the extracted bundle
+
+- **Build and headless checks**. AppStream validation, Linux Clippy, 44
+  Linux checks, two core export tests and the compositor erase test passed.
+  All 13 stdio scenarios ran with the packaged binaries in 17.57 s.
+  Six CLI and MCP exports of the 16× reference passed again. GTK also
+  exported the same sequence of 24, 12, 12 and 24 coloured frames at
+  320×180 with the same four audio tones as the previous build.
+- **Progress**. With the migrated 2.5.0 movie open, select Export, 1080p
+  and 60 fps. Sixteen desktop snapshots of the same bar measured its
+  fill against the same 322-pixel width. Distinct readings were 16, 23,
+  65, 103, 151, 193, 235, 280, 318 and 322 pixels. The percentage moved
+  through 20, 47, 73 and 99 before reaching 100. The GTK dialog begins at
+  a fixed 5%. An initial backward step observed on the previous build
+  did not occur in this run. The file contained 180 H.264 frames and
+  3 s of AAC and matched the previous export byte for byte.
+- **Transcript and captions**. Replacing the first letter of “one” on A
+  yielded one timed word from 1.0 to 1.4 s. The first caption read
+  “One two three” and the duplicate read “one two three”. The exported
+  1,140 frames at 30 fps retained that distinction.
+- **Cuts and microphone**. The compounded speed and trim seek showed 17.0 s
+  at 19 s raw. Inserting “final” at Ctrl+End left a 0.4 s hold after five
+  plain Backspaces. Two successive Ctrl+Backspaces removed the hold and
+  the prior second from the programme. The last visible row started at
+  34.0 s. The player stopped at 35.0 / 35.0 and the decoded file had
+  1,050 frames at 30 fps. Erasing a fresh three-word selection muted A
+  between 1.05 and 2.15 s at the measurement floor of −160 dBFS. D retained
+  −13.8 dBFS RMS. The margin restored A and its speech at −4.6 dBFS peak.
+  On C the automatic recording stop kept the take within 18–24 s. The
+  text appeared before review. Keeping the take and playing it produced
+  −7.2 dBFS peak. Undo removed it. A concurrent change of selection during
+  local recognition left 22 words on A and zero on D.
+- **Capture**. From the X11 HUD, record the monitor with audio off,
+  make two clicks, stop and save. The recording contained 8.467 s of
+  1280×720 H.264 at 60 fps. The saved project had a system-owned recording
+  clip, one auto-zoom and no audio stream. The isolated test desktop
+  included the recording controls.
+- **Migration, media and undo**. The 2.5.0 project rendered 175 frames at
+  1920×1080 with the correct default wallpaper. Importing and moving the
+  WAV preserved 320×180 for the short fixture. Dropping its music card
+  again left one music track at 1.561–3.821 s. Scrolling to item 41,
+  dropping it on the strip, dragging the new clip to the front and invoking
+  Undo twice produced the same four saved orders as the development check.
+  On the trimmed project a third occurrence of A kept six word references
+  and its AAC and camera sources. The three prior trims were still scoped
+  to A, E and the hold. After reopening, the added occurrence occupied
+  38.4–48.4 s raw. Its text was visible and the player showed 45.0 s.
+- **Media choices and French scaling**. At 125% GTK font scale the three
+  top tabs and the French start-recording button fitted. With a text-only
+  project, bulk voice and camera preserved the exception on “two”. The
+  contextual controls then re-included that word independently for each
+  medium. Generate opened the French Voice & Lip-Sync settings without
+  a key, with the localized reading text, an unavailable-camera warning
+  and a disabled 10 s recording button. No generation ran.
+- **Residual wording issue on TR3-23**. On a new A–E project with a 1 s H
+  at the end, bulk camera requested B. Deselecting B in context and
+  repeating bulk camera preserved all three excluded words. The status
+  incorrectly stated that every passage already had a camera or a queued
+  generation. Re-enabling B in context restored all three requests.
+  The six snapshots in `bulk-43.tgz` show the correct saved state.
+- **Additional release cases**. Overtype of just the middle letter in
+  “two” rendered “One too three”, with the caret between the two o's.
+  The second word remained timed 1.4–1.8 s. After reopening, D still
+  displayed “one two three”. With six explicit references on A and D,
+  dragging in A again and saving and reopening left six references in
+  source order on each of the three occurrences. Capitalizing the newly
+  appended occurrence changed its asset only. A second run with a tail
+  cut from 8 to 10 s on A preserved that cut only on A.
+- Cutting two seconds from the 4 s final E, then cutting all of E, moved
+  both clock values from 38 to 36 and 34 s. The export held 1,020 frames
+  and 34.0 s of AAC. Reopening and clicking the marker restored all four
+  seconds, 1,140 frames and 38.0 s of AAC. On the speed fixture the
+  terminal marker restored H and the end of E together, moving the clock
+  from 35.0 to 36.4 s. The restored export agreed at 1,092 frames.
+
+## Release branch at aedae1fa
+
+**Partial. Hold promotion.** The source is
+`aedae1fa309a1628f9233fe8e8a49449a4e399ab` from `release/v3.0.0`.
+The Linux SDK download passed its pinned SHA-256 verification. The local
+recognition runtimes came from the verified 43624a26 bundle. The shared
+core passed all 53 unit tests on the Vivo, including the French and English
+empty-result messages for explicitly excluded voice and camera passages.
+The separate compositor test for muting the duplicate while preserving
+its replacement take also passed.
+
+The selected build sources archived from that SHA had the checksum
+`ecac3186a83114338c4c8660020cae2c74be7341ca8d8592c72448622efe6f57`.
+The SDK, precompiled voice recognition runtimes and Cargo caches lived
+outside the source archive. The build, release staging and GUI tests used
+separate directories.
+
+The bundle passed validation and the nine packaged hashes matched the copy
+in Downloads on the Vivo. The Linux build, X11 QA account (`qa44`) and
+Windows host (`linux-pass12`) had the same tarball. Both the extracted
+editor and CLI identified themselves as version `3.0.0-rc.1`.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Linux tarball, 134,433,323 bytes | `4fd2eb03d6f0d6576945ce7b8aa121595c758c8c634c9eb0e7faea7089e6f46d` |
+| openscreen-linux | `c7f5d481a3a7f33feee76df479bee9ba22ba20ce07982e2c276e50410fc71988` |
+| openscreen-cli | `4ab3d10cf5e041fa979fc3e52bd3e7d5c52c2093a86ce1548462e55968058275` |
+| openscreen-mcp | `7b4a15287e031fca5fbe8180eb75654e22d4e9098a105799eb9797d4b48c7b6c` |
+| openscreen-pipewire-helper | `2ee41084fe7bf6d390ae2c003424f6d004f70e9d273dfd40dcb1be7024501341` |
+| GTK 1080p60 progress MP4 | `5a955adc8214c30941f5f7b166bd0fca3ff544c6e1f7a73b9d26f82376de63fe` |
+| GTK duplicate captions MP4 | `863bdf7a61fe0ef8b1ef930b28ddc36fba938a131278879349264fbc55403497` |
+| MCP narration MP4 | `6561af81e350d0bb1e99e61411f241307f0a2214cc3cc96d38d2e67efdda59aa` |
+| MCP Whisper SRT | `427b7b5c4ee05ca88703fdd3fa53ae6ac6a8bc928382e1241815a826651116e4` |
+| All six 16× CLI and MCP exports | `e6a76384374d52814b67e53f93e441e03d1fa425bce1750ad73252838e87a2df` |
+
+### Checks on the extracted package
+
+- **Linux and headless tests** — AppStream validation, Linux Clippy and
+  44 Linux tests passed. The compositor dependency still emitted warnings.
+  All 13 stdio tests passed in 17.79 s. The separate 16× probe decoded all
+  six combinations of CLI and MCP with canonical, legacy and migrated
+  projects. Each returned 24 blue, 12 red, 12 green and 24 yellow frames,
+  and 3.008 s of audio with the expected 330, 440, 550 and 660 Hz tones.
+- **Progress** — Export the migrated 2.5.0 project at 1080p60. The same
+  bar in 16 screenshots advanced through 16, 161, 206, 244, 286, 318 and
+  322 pixels, reaching 100% without a backward step. The file contained
+  180 frames with 3.0 s of H.264 and AAC.
+- **Excluded passages** — On a silent script with “two” explicitly excluded,
+  click + Voice and + Camera twice each. Both actions kept “one” and
+  “three” requested and “two” excluded. The repeat messages correctly
+  acknowledged the exclusions in English and French. On the French UI at
+  125% scaling, the contextual controls re-enabled both requests for “two”.
+  The saved document contained three retakes with three camera requests.
+  Generate opened the French voice and lip-sync settings before any paid
+  work. The sample text was in French and the panel reported no camera.
+- **Caption edit on a duplicate** — Replacing just the first “o” in “one”
+  produced “One” between 1.0 and 1.4 s on A. The 1,140-frame export
+  displayed “One two three” on A and “one two three” on D. The 320×180
+  GTK export of the migrated 16× reference also matched all four colour
+  runs and tones.
+- **Trimmed hold** — This run placed a 1.5× speed range completely
+  inside the first 1.5 s trim. The 38 s programme therefore measured
+  36.5 s before inserting “final” at the end. Backspacing the five
+  characters left the 0.4 s hold intact. Two Ctrl+Backspaces cut that
+  hold and one more second on E. The player reached 35.5 / 35.5,
+  the last visible row started at 34.5, and the exported H.264 and AAC
+  agreed at 35.5 s with 1,065 video frames.
+- **Mixed, excluded and blank transcripts** — With A–E and H, the
+  camera request applied to B's three words. Turning it off then filling
+  again left those three flags off. The contextual action restored them.
+  A separate text-only project with every passage explicitly excluded
+  returned the exclusion messages in English and French, retained three
+  `keepVoice` flags and three false `cameraRequested` flags and added no job.
+  An empty transcript prompted the user to type or transcribe first.
+  A fully filmed and recorded version left all six ASR words intact.
+- **Sound and speech** — Erasing the first three words on A yielded
+  −160 dBFS over 1.05–2.15 s of the exported file, with −13.8 dBFS RMS
+  on D. The margin restored the text and measured −4.6 dBFS peak.
+  On C the recording ended automatically at 24 s after starting at 18 s.
+  All five words appeared before review. Keeping the take gave −7.2 dBFS
+  peak on playback. Undo removed it. Changing selection during a separate
+  local transcription yielded 22 words on A and none on D.
+- **Capture** — The 6.383 s X11 recording had 1280×720 H.264 at 60 fps,
+  no audio and a system-owned clip. The cursor sidecar held 305 samples
+  with two matching click and release pairs. No auto-zoom appeared in
+  that short project. The final click was inside the one-second stop guard.
+- **Migration, media and undo** — The 2.5.0 project returned 175 frames at
+  1080p30 with the expected wallpaper. A WAV placed at 1.561 s rendered
+  in the 320×180 output. Re-dropping the WAV added no video. Scrolling
+  to item 41 enabled a new clip, reordering and two undo steps. Dropping
+  A into the project with a terminal trim added the whole video at
+  38.4–48.4 s raw, with six word references, AAC and the same camera file.
+  On reopen the programme duration read 45.5 s.
+
+The archive and 91 desktop screenshots are in the local `linux-pass12`
+and `linux-evidence12` folders. The latter also contains the recorded MP4
+and its cursor telemetry in `gui-fixtures-44.tgz`.
+
+## Release branch at 5c1f76f5
+
+**Partial. Hold promotion.** The Linux package came from
+`5c1f76f5c9274ac6bf92e4f1c737b0a5256a0bec`. The diff from the preceding
+build only touched the Windows and macOS clients. The selected source
+archive had SHA-256
+`21284be47d91f81a67a9cfb1221d6739bccb39b99db9811c5120dd5c0bc28591`.
+The Vivo, isolated QA desktop and Windows host agreed on the tarball.
+The extracted binaries reported version `3.0.0-rc.1`.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Linux tarball, 134,436,355 bytes | `a9f18539c392faa30008341a9a3aabf87fe35453bfd71082c6b8dc99bece4e6e` |
+| openscreen-linux | `7d8b7e9f58b9b4bbaf168a187d1c2f48d28552a6ab826934756ad60e282f2f13` |
+| openscreen-cli | `4ab3d10cf5e041fa979fc3e52bd3e7d5c52c2093a86ce1548462e55968058275` |
+| openscreen-mcp | `7b4a15287e031fca5fbe8180eb75654e22d4e9098a105799eb9797d4b48c7b6c` |
+| openscreen-pipewire-helper | `7f9df9dd6efb4db54ab0021288aa0f90d1b7f6b7b21c059bae9efaa930d8bf10` |
+
+### Linux build and execution
+
+A warm build with separate Cargo targets compiled GTK in 3 min 39 s
+and the capture helper in 54 s. In parallel the two headless binaries
+took 5 min 15 s. AppStream validation, Linux Clippy, 44 Linux tests,
+53 core tests and the focused compositor erase test passed. The
+compositor dependency continued to emit warnings.
+
+The 13 stdio tests passed twice, in 18.58 s from staging and in 21.14 s
+after extracting the tarball. The staged and extracted directories matched
+in a recursive file comparison. The narration MP4, Whisper SRT and six
+16× CLI/MCP outputs reproduced the SHA-256 values listed for aedae1fa.
+
+### Checks on the extracted package
+
+- **Export and timing** — All 16 desktop samples were monotonic. The
+  322-pixel progress bar filled through 16, 33, 71, 113, 151, 187, 232,
+  270, 312 and 322 pixels during the 1080p60 run. The exported video
+  had 180 frames with 3.0 s of H.264 and AAC. A second GTK export at
+  320×180 and 24 fps preserved all four colour runs and frequencies.
+- **Voice and camera** — A repeat fill kept “two” excluded while
+  requesting “one” and “three”. Both controls reported the exclusion in
+  English and French. The contextual commands on the middle word changed
+  all three words to pending retakes with camera requested. Generate
+  opened the French settings and showed the missing camera and provider.
+- **Transcript and microphone** — The 38 s caption export preserved
+  the isolated spelling edit. The repeat cuts after the final hold
+  gave exactly 35.0 s and 1,050 frames with a separate speed range.
+  The fresh A mute reached −160 dBFS while D remained at −13.8 dBFS.
+  The margin restored A at −4.6 dBFS peak. C recorded from 18.0 to
+  24.0 s, showed the transcript before review, and played the accepted
+  take at −7.2 dBFS peak. The separate recognition run transcribed
+  the selected occurrence even after switching to its duplicate.
+- **Capture and media** — Leaving time after the second click yielded
+  a 14.217 s X11 capture with 613 cursor samples, both click pairs
+  and one auto-zoom. The 2.5.0 export produced 175 frames at 1080p30
+  with the expected wallpaper. Media item 41 supported adding, moving and
+  undo. Adding A after the terminal trim reopened at 45.0 s programme time.
+
+The first time-based checks on the mute and 2.5.0 exports read the
+previous export while the next build occupied the CPU. Those readings
+were discarded. The checks above waited for a new file and its expected
+duration. The first drag of A was also retried after the media grid
+finished drawing. The archive is in `linux-pass13` and the proof is in
+`linux-evidence13`, including `mcp-tar45.tgz` for the separate extraction.
+
+## Release branch at 79b926b6
+
+**Partial. Hold promotion.** The final Linux candidate came from
+`79b926b654b38b2d0efad0e6740ecafb003d6302`. Only the Windows export
+pipeline changed from 5c1f76f5. The selected source archive had SHA-256
+`7fbbc7e618824a77b40b3679003ce4dcb37dfdd535496c69491caff243a7ca3c`.
+The tarball checksum matched on the Linux build host, the QA account
+and the Windows host. The separately extracted CLI/MCP folder matched
+the Downloads copy in a recursive comparison. All nine manifest entries
+passed including FFmpeg, Whisper, the font and the wallpaper.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Linux tarball, 134,430,906 bytes | `fd0e051e59ada27d3ea135c9964d9ca17c7cbc3122c9f20625c1bf59cdaa6d04` |
+| openscreen-linux | `600c18e4487a6688bebedaba0c3345a38c8e58eb600ee6617c71155e85b07eb4` |
+| openscreen-cli | `4ab3d10cf5e041fa979fc3e52bd3e7d5c52c2093a86ce1548462e55968058275` |
+| openscreen-mcp | `7b4a15287e031fca5fbe8180eb75654e22d4e9098a105799eb9797d4b48c7b6c` |
+| openscreen-pipewire-helper | `1869cde3d3cf39ac3f9cfeefda422c031586dedf7946922daf772fe4513db9d5` |
+| GTK progress MP4 | `5a955adc8214c30941f5f7b166bd0fca3ff544c6e1f7a73b9d26f82376de63fe` |
+| GTK final hold and trim MP4 | `29cf390509a292c94caf9cc59031a413c41d1ea70dc31f9b49608dd7123b58f6` |
+| GTK duplicate mute MP4 | `0e45f83a26887279d5f572f3f898edb104ee2a81231202f710ebc4cd79b57ca4` |
+| GTK duplicate captions MP4 | `863bdf7a61fe0ef8b1ef930b28ddc36fba938a131278879349264fbc55403497` |
+| MCP narration MP4 | `6561af81e350d0bb1e99e61411f241307f0a2214cc3cc96d38d2e67efdda59aa` |
+| MCP Whisper SRT | `427b7b5c4ee05ca88703fdd3fa53ae6ac6a8bc928382e1241815a826651116e4` |
+| All six 16× CLI and MCP exports | `e6a76384374d52814b67e53f93e441e03d1fa425bce1750ad73252838e87a2df` |
+
+### Final package checks
+
+- **Build** — GTK built in 4 min 06 s, the capture helper in 58 s and
+  the headless executables in 5 min 47 s in parallel. The first GTK test
+  build ran out of tmpfs space. Moving part of the test cache allowed
+  all 44 Linux tests to pass. AppStream validation, Linux Clippy, 53 core
+  tests and the compositor erase test passed. The compositor dependency
+  emitted warnings.
+- **Headless** — All 13 stdio tests passed on executables extracted
+  from the tarball in 19.84 s. Six separate 16× CLI and MCP exports
+  each contained 24 blue, 12 red, 12 green and 24 yellow frames plus
+  the 330, 440, 550 and 660 Hz tones.
+- **Export progress** — The 16-frame sample caught a brief backward step
+  in the GTK progress bar on this package. The default 5% fell to 1%
+  on the first frame callback, then advanced past 19%, 35%, 52%, 85%
+  and 99% to completion. The 16× movie had 180 frames at 1080p60.
+  Its 320×180, 24 fps counterpart reproduced the expected colours
+  and tones. The initial display issue is still present in this RC.
+- **Duplicate and timing** — A's caption began with “One”, D's with
+  “one”, in the preview and decoded 38 s export. With separate speed
+  and trim ranges, Ctrl+End reached 36 s. Typing “final” added 0.4 s.
+  Plain Backspace left that hold behind, two Ctrl+Backspaces then
+  removed the hold and one more second. The displayed end and decoded
+  output both measured 35.0 s, with 1,050 frames at 30 fps.
+- **Sound** — Three selected words and their audio were removed only
+  from A. The exported 1.05–2.15 s interval measured −160 dBFS and D
+  measured −13.8 dBFS RMS. The margin restored the words and audible
+  playback at −4.6 dBFS peak. The microphone action on C stopped at
+  24 s after starting at 18 s. Words appeared before the modal.
+  The accepted take played at −7.2 dBFS peak and Undo removed it.
+  Navigating from A to D during a new local transcription kept all
+  22 words on A.
+- **Capture** — The 9.433 s 1280×720 X11 recording at 60 fps contained
+  457 cursor samples, both click pairs and one auto-zoom. The last
+  sample included the HUD stop click. The test desktop was isolated
+  and the capture controls appeared in the recording. The MP4 has
+  SHA-256 `fc9b9eca4972648b278e6f0fb578e6640e26e6864ec44be478db77af3a043eb7`.
+- **Migration and audio import** — The 2.5.0 project again rendered 175
+  frames at 1080p30 with the expected wallpaper. The music import moved
+  to 1.561 s and the six-second MP4 retained dimensions of 320×180.
+- **Exclusions** — The mixed A–E/H project added camera requests only
+  on the three words in B. Removing this request, refilling and then
+  restoring through the contextual option gave three false flags,
+  three false flags and three true flags respectively. On the silent
+  text project, filling voice and camera twice kept the explicit
+  exception on “two”. Re-including it set all three requests. With
+  all passages excluded, both English and French runs preserved
+  the exclusions and showed the expected message. Blank and already
+  populated projects produced distinct messages and no jobs.
+  With no key, Generate opened the French voice and lip-sync settings.
+- **Media library and user audio** — Item 41 became reachable by
+  scrolling. Dragging it onto the timeline added that clip. Reordering
+  and two undo steps restored the starting video. Re-dropping the WAV
+  left one music track. Dropping A after the terminal cut used the full
+  38.4–48.4 s raw interval, the six word references, AAC and the same
+  camera reference. The reopened timeline showed a 45.0 s programme.
+- **Word and occurrence boundaries** — Replacing the middle letter
+  in “two” with “o” kept “too” between 1.4 and 1.8 s as one word.
+  D still displayed “two” after reopening. On fixtures with and without
+  a final trim on A, the newly appended occurrence retained all six
+  word references. Editing it after reopening left A and D unchanged.
+- **Whole final clip** — Four consecutive Ctrl+Backspaces cut E's four
+  seconds. The 34 s export contained 1,020 frames. After reopening,
+  one click on the margin marker restored E. The transport showed
+  38.0 / 38.0 and the next export had 1,140 frames and 38 s of AAC.
+- **Diagnostics** — The speed test logged FFmpeg's deprecation of the
+  `sample_fmts` option in the tempo filter. Format negotiation continued
+  and the decoded 24 fps movie passed the four-tone probe.
+
+The archive and checksum are in `linux-pass14`. The QA evidence includes
+108 desktop screenshots, the two recordings of the final trim and its
+restoration, probe logs and the X11 recording with its cursor telemetry.
+
+### Limits of the Linux evidence
+
+The 32 Transcript rows above cover the candidate series. The last build
+was checked on the cases listed in this section. The remaining partial
+rows and skipped cases still apply. In particular, access to the isolated X11
+desktop did not give control of GNOME's Wayland capture picker or the physical
+camera and microphone. A Pulse monitor exercised the real input path with
+a known signal. Local Whisper and cached synthetic samples exercised the
+offline workflow. No live synthesis or remote lip-sync request was made.
+Provider spending, live navigation and cancellation, late jobs, full avatar
+restoration and long-loop visual quality remain open. Linux translation
+remains unavailable in this candidate. No updater or stable promotion was run.
+
+The local evidence directory `linux-evidence14` contains `proof-46.tgz`
+for packaged and build checks, `speed46.tgz` for the six CLI/MCP cases,
+`gui-46.zip` for the desktop images, and the synthetic caption and
+1080p60 progress exports. Frame and audio claims use decoded streams.
+
+## Progress fix outside the frozen package
+
+The follow-up at `6f994d8f1` starts the bar at zero, accepts only increasing
+progress and reserves 100% for successful completion. The targeted test,
+all 35 GTK library tests and Clippy passed. On the Vivo X11 desktop the
+36 screenshots in `linux-progress-dev/screens-dev47.zip` show no reversal.
+The measured bar in `progress-47.csv` includes widths of 0, 33, 113, 187,
+267 and 322 pixels. The 1080p60 output contained 180 frames. SHA-256
+`5a955adc8214c30941f5f7b166bd0fca3ff544c6e1f7a73b9d26f82376de63fe`
+matches the package's output. Only progress reporting changed in this check.

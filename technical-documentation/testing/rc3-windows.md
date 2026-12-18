@@ -1,0 +1,710 @@
+# OpenScreen 3.0.0-rc.1 on Windows
+
+**2026-12-18 · Partial.** This is a working qualification log. Each pass applies to the
+archive identified below. The same product version appears on multiple test builds.
+Retest each failure on the frozen candidate before making a release decision.
+
+## Environment and inputs
+
+Real OS input and screenshots on the dedicated Windows 11 Enterprise LTSC 24H2 x64
+VirtualBox guest at 1024 × 768. Two virtual CPUs, 6 GB RAM, no 3D acceleration. The guest
+has a null audio backend, input forwarding disabled and no camera. Each portable build gets
+its own settings and project directory. The recording HUD was visible during testing.
+Only disposable recordings and synthetic inputs were used.
+
+The [Transcript checks](transcript-v3.md) use a 45 s project. A is a 12 s counter with
+speech and a green clock as the camera. B is 6 s of speech. C is 10 s of silence.
+D is a second occurrence of A. E is 5 s with the clock and no speech. H denotes an
+inserted hold. The gallery variant has 16 items. Individual screenshots are identified
+by their local case name below. No desktop captures or user profiles ship with the app.
+
+## Window, timeline and transcript regressions
+
+| Pass | Source | SHA-256 of portable ZIP |
+|---|---|---|
+| W1 | Working tree at `536ad7e8d` | `bbe69efd6f7a880dfd0c8bece20fad6fb6ae9bae2f2947f6b4eaef5bd75292c4` |
+| W2 | Working tree at `536ad7e8d` with fixes | `61ffd4b400e4ae936d203b696bb87a834a95ffd66f92e897eb03c7cd3fccb4dd` |
+| W3 | `24f65895c975e508085171452d38e51d29086264` | `d2ae3f8294b71ba6253cd8c59da82aeaddbcde0f5de2d32d9a1a05678a658437` |
+
+- W1 opened partly outside the work area. Maximizing exposed the controls. French labels
+  were clipped or untranslated. W2 opened inside the work area and showed the complete
+  start button and settings. The clip inspector still overlapped after resizing.
+  W3 fixed that layout at 720 usable pixels (`p3-clip-layout`).
+- W1 recorded a real screen through the HUD. Typing over silence left the 9.35 s clip
+  intact. Insert produced three clips and 10.8 s. Plain backspace preserved duration.
+  A second consecutive Ctrl+Backspace cut the following silence. After fixing the
+  caret anchor, W2 shortened 47.6 → 47.1 → 46.6 s inside H. Dragging its trim handle
+  kept Transcript open. Restoring from the margin returned to 47.6 s.
+- W1 camera preparation redirected to settings without a key. No camera gave a visible
+  message. W3 recorded silence, showed elapsed time and a meter, then returned an
+  explicit quiet-microphone error (`p3-mic-error`).
+- W2 entered accented text and extended only the 0.1 s shortfall. The menu could obscure
+  the caret and generation looked available during the shortfall. A one-second cut in
+  the final pause and its restoration left the play time unchanged after restoration.
+  Typing “Démo vidéo” five seconds into C used existing footage. Inserting “Pause” into
+  that text added 0.4 s. Reopening kept 48.1 s and six requested passages.
+- W2 scrolled through the last media card and import action. The blur slider moved
+  from 0 to 63 to 19 with live preview. Both splitters responded to dragging.
+- W3 Ctrl+End followed by “Fin” wrote into the last pause at 6.1 s on a 6.9 s project.
+  A failing regression test reproduced the shared offset error. The final pause now
+  has distinct start and end offsets for both keyboard and microphone.
+
+## Same recording in 2.5.0 and V3
+
+The official Windows 2.5.0 installer has SHA-256
+`86b5ccda1f05824b6d34da515f3f343e52472f962a9e9474f6200889f437c29d`.
+The baseline HUD recorded 7.634367 s. The editor added a cut from 2.07152 to 2.816336 s.
+Save and export produced a schema 9 project without legacy settings and a 6.9 s MP4.
+The original project stayed unchanged, SHA-256
+`e2a870ad4ad477bbe0818e52b14b9e2e0e7a7750f6ffa319d88594afc06ffaf0`.
+Use a fresh copy for each pass.
+
+W3 restored the trim and the transcript marker at 2.1 s. The two exports contained
+207 frames each at 30 fps, 1368 × 1080 H.264 with AAC. Image inspection found a flat
+dark background instead of the default wallpaper. The shared scene builder now falls
+back to wallpaper 11 only when no background was saved. An explicit solid color stays
+intact.
+
+| Export | SHA-256 | Checks |
+|---|---|---|
+| 2.5.0 | `1252cf1efbec5f405df64492c8d368d5e1a3af7b87e8116b16b390c806a16f4f` | Baseline with one cut |
+| W3 | `e877c2cb94b4c6385015e6c6822c3408fab05cdea895f410f958c75d494d7ccf` | Timing matches, background fails |
+| W2 multi-clip | `f3b576a106cd30ba1d79a0c0aef1d93a8e00e605b0c65fcd8371313236fa148c` | 1443 frames at 30 fps, 584 × 360 H.264/AAC. Counter freezes at A 0.84 and C 5.76. Camera absent on B and C, present again on D. Captions split around the insertion. |
+
+## W4 on the integration revision
+
+The ZIP from `aaa66cfdc0228f4b0b1fdd1dc6d404eb7a3dd8a7` had SHA-256
+`25716a78556c1bd284eab1329befe4c9528c7b4e7e0161d9d3ce7afafce7a96c`.
+The guest checked the transfer hash, version and schema. The original 2.5.0 project was
+copied again. Its re-export `44e108dccea66cba12ab5cb957536c557e0141fd2e560c2983f3965f3de3cde5`
+returned the original wallpaper at 0, 2, 4 and 6 s with unchanged dimensions and duration.
+
+- **TR3-07 failed.** Ctrl+End now selected Insert and appended “Fin” at 6.9 s. The timeline
+  grew to 7.3 s, but FFmpeg could not select stream 0:v:0 for the freeze. This affected
+  variable frame rate input at EOF. Reproduce in the packaged app or run MCP-12 using the
+  exported QA source and a copy of the saved project.
+- **TR3-17 failed.** In a copy of A–E without transcripts, the local Whisper button recognized
+  six words in A. The result still belonged to the asset shared by A and D, and neither
+  occurrence had word references. Inspect the saved JSON as well as the picture.
+- **MCP.** A separate Rust harness ran against both packaged binaries on the guest,
+  without a developer PATH. All nine cases then implemented passed in 130.78 s. They
+  included real local recognition, migration, cached voice and camera, and reconstruction
+  of a missing hold. The MP4 had SHA-256
+  `70661ec357381aa876483a66be368bcee53974ac9b8c429f416fc262f1bd0d45`.
+  These results do not cover the later avatar, end frame and consent tests.
+- During the next desktop pass the VM lost its session. The hypervisor reported a Windows
+  bug check 0xA followed by a boot stall. The cause was undetermined. Record any retest
+  against its own archive rather than inferring a pass from the earlier session.
+
+## W5 on the first release branch revision
+
+The portable ZIP at `c790f2d96c4e70b4d9fc63f3c8e58e19f15e8e53` was verified on the
+guest after Windows restarted in automatic recovery. Its SHA-256 was
+`50baf8500d173e47ec30092287450fb67f6aeb7ede2f86e7bcb5c4b911aa2aeb`.
+The original 2.5.0 project still matched its initial hash. A cold start and the normal
+Windows restart option recovered the session. No snapshot was rolled back.
+
+- **TR3-07, last frame retested.** In a fresh copy of the 2.5.0 project, Ctrl+End and
+  typing “Fin” at 6.9 s produced a separate hold ending at 7.3 s. Saved and exported
+  at 1368 × 1080, 30 fps. The MP4 decoded for 7.3 s. The last picture and wallpaper
+  were visible at 6.6, 6.8, 7.0 and 7.2 s. SHA-256
+  `93897c014b6d989ed0e7f6a3e15a742acb61ec6b86abae872925663eaac66f2e`.
+- **TR3-17, local recognition retested.** Started local Whisper in A, then clicked D at
+  28.0 s during recognition and saved with D selected. On disk A used a separate asset
+  and had six word references. D kept its asset with zero references. The other clips
+  also had zero. Selecting A displayed the expected six words. See
+  `p5-local-stt-move` and `p5-local-stt-saved`.
+- The host harness passed the first 12 packaged stdio checks. The new read-only check
+  failed on this archive. A legacy avatar action reached provider setup without edit
+  permission. The subsequent fix rejects these operations before examining credentials.
+  No API key was configured and no paid request was made.
+
+### Cached media in the desktop app
+
+A separate test program used the same synthetic media inputs as MCP-03 and retained
+the temporary project for the real editor. It invoked the packaged MCP server without
+credentials. The insert “Bienvenue” had a 660 Hz tone and a blue PiP for 0.4 s before
+4 s of moving footage. This is a cache and layering check, not a likeness test.
+
+- Clicked the voice marker at 0.0 s. The saved project retained two clips and the typed
+  word. It had zero audio tracks, with animated webcam still enabled. **+ Voice** and
+  **Generate** offered two cached items. Confirmed and opened Media, then returned
+  to Transcript. Both markers were visible again.
+- Clicked the camera marker. The overlay disappeared. The saved file kept one voice
+  track, switched the insert to `hide-webcam` and removed the animation path.
+  **+ Camera** and **Generate** showed “1 en cache · Voix conservée”.
+  Confirmation restored the picture and both markers without changing the text, voice
+  track count or 4.4 s duration. See `p5-camera-only-cached` and
+  `p5-applied-camera-only`. The cached run was too short to qualify slow cloud jobs.
+
+## W6 on the release branch
+
+Verified the Windows product version and portable ZIP from
+`aba007c303b129588fba22be8dfc4ff4feb64571` after transfer to the guest. SHA-256
+`63477a5e74d81bc3276473c8e36d1b927fcdf9474e9cbaad9a6bfa10373e1b70`.
+
+### Erase and restore in a multiclip export
+
+Selected “One two” in A and pressed Backspace. The saved document had a single
+narration mute at 0.500–2.533 s. Word counts went from 6 to 4 in A and stayed at
+6 in D. Clicking the first voice marker restored “One” alone and moved the start of
+the mute to 1.517 s. Clicking the next marker restored “two”, removed the mute and
+returned A to six references. Each state was saved and inspected.
+
+Both desktop exports were 45.000 s, 584 × 360, 1,350 frames at 30 fps. The decoded
+video had the same SHA-256 in both files,
+`e8a747eeae0c2d6ec60cb6a6cb0e6fb4c1d12a8840edbceac4f2f80d6a8695db`.
+Video inspection showed the same screen and camera clocks on A and D. The audio
+was decoded to mono, signed 16-bit PCM at 48 kHz. RMS levels were measured inside
+the edits to avoid the AAC transition at each boundary.
+
+| Passage | After erase | After restore |
+|---|---:|---:|
+| A, 0.57–2.46 s | 0.000 | 3449.062 |
+| D, 28.57–30.46 s | 3450.151 | 3448.275 |
+| Following speech in A, 2.65–4.00 s | 2327.640 | 2327.292 |
+
+The two MP4 digests were `64f184f34185276af033268efc6b3f19c9435fa6a8e572925b1fc940ab5d0cc9`
+and `9132bfe3d82cbb9f37713d74d027a2d163ad3a3d2f22d5ae0169271df568b3a1`.
+The original visual test names are `p6-mute-phrase`, `p6-restore-click` and
+`p6-restore-click2`.
+
+### Microphone
+
+With the guest's null input, Ctrl+M in the first half-second pause stopped automatically
+and displayed the French quiet microphone message. Switching to Insert and pressing
+Ctrl+M again showed the fixed picture, elapsed time, level meter, Cancel and Stop.
+Esc then Save left five clips, no new audio, no hold and no mute. This exercises the
+negative path and cancellation during capture. It does not exercise a live microphone.
+
+### Trims, duplicate clips, speed and audio
+
+Duplicated D with Ctrl+D, extending the project to 57 s. Dragging the right trim
+handle across C and D produced one 4.218 s red pill. The saved source intervals
+were 8.701–10.000 s on C and 0.000–2.919 s on D. Moving D past its duplicate moved
+its start from 28 s to 40 s. Two pills were then visible. The same trim IDs and
+source intervals stayed on their respective clips. Moving D back joined the pills.
+One click on the margin marker cleared both trims and restored the 57 s duration.
+
+At 26.468 s, adding a 1.5× speed region shortened the composition to 56.5 s.
+Extending the region to 32.148 s across C and D and setting 2× gave 54.2 s.
+The Windows inspector lacked the 2.5.0 slow and custom speeds. A WAV imported
+via the audio picker persisted as music on D at 32.911 s, independent of narration.
+
+The guest stdio run passed 12 of 13 cases. The redirected cache case failed while
+setting up the test junction. It needed to run on a clean Windows PATH and inspect
+the link without traversing it.
+
+## W7 on the release branch
+
+Verified the ZIP from `bd3387a019fe7ccac1c4ae9ba5cb2fd2f5f9fbeb`, SHA-256
+`05c45ff4b69aa970a0080e6e6361af7df76594bce2d8584bad733d6657258940`.
+All 13 [stdio cases](transcript-v3.md#headless-companion-checks) passed on the guest
+in 60.50 s. The separate GitHub runner exposed a difference in the short and long
+names of the same temporary folder. Reproduced on Windows by passing the actual
+short name as TEMP. Retest both path forms on the next revision.
+
+### Independent generated media on duplicated holds
+
+In an isolated profile, loaded a local synthetic voice and camera from the cache,
+duplicated the 0.4 s insertion, removed camera on the first instance and voice on
+the second. Both kept the word “Bienvenue”. Saved the project and exported
+`p7-layers.mp4` (SHA-256
+`3eafc1be0ec5e5b67fbdfa9738a837e77503d6ae661e2acc81cb3128ccb4a89a`).
+The file contained 144 frames at 30 fps. The first hold had a decoded tone
+(RMS 4935.74), the second hold and remaining footage had silence. The blue camera
+was absent through frame 12. It eased in over six frames, was fully visible from
+18 to 23, then disappeared at frame 24. This agrees with the 0.2 s transition on
+return from a clip without a webcam.
+
+**Failed dimensions.** The export panel offered 320 × 180 but the encoder used
+320 × 240. A native D3D11 test failed with 230,400 RGB bytes instead of 172,800.
+After removing the independent minimum height, both real export tests passed.
+
+### Speed control follow-up
+
+With a development build on the VM, typing “1,125” gave 1.125× on both parts of
+the same speed region. Escape abandoned a draft of “6”. The half-speed preset
+extended the timeline to 62.7 s. Undo returned both persisted regions to 1.125×.
+The shared V3 range at W7 was 0.25× through 8×. The effective upper bound
+in 2.5.0 was 16×, as defined in SETTING_BOUNDS.playbackSpeed. W9 exercises
+the resulting regression in older projects.
+
+## W8 on the release branch
+
+Verified the Windows ZIP from `5a2519b5e8695bf75e12a889e3fc1c45ade9ce75`, SHA-256
+`b2757c3228ee8d318bd01bdda1e03ff4b2536b067190e5b5e3e637235edbdc09`.
+The guest passed all 13 packaged stdio checks in 45.67 s. The harness had SHA-256
+`979c95b1a35633537dcc093e87b0f642af138be46e9f6809571bb8a4b7d6b34d`.
+The host repeated the short TEMP name regression. Both the short form and the ordinary
+path passed. The CLI and MCP checks covered portrait and landscape output and rejected
+out-of-range dimensions on both axes.
+
+- **TR3-06/09.** Selected only the initial “O” of “One” using Shift+Right and typed
+  “o”. A still had six words. Its new transcript started with “one”, D still had “One”
+  on its own asset. One click in the left margin restored the original word on A.
+  Two regression tests first failed with “w elcome” and “Wel l hell o”. They now check
+  spelling, timing, continuing to type, backspacing, saving, reloading and restoring.
+- **TR3-29/30/32.** Repeated W7's two-hold test using native desktop controls. The app
+  wrote the requested 320 × 180 file. FFprobe and video analysis confirmed 144 frames,
+  30 fps, 4.8 s. The decoded blue overlay grew from 62 pixels on frame 14 to 1,373 on
+  frame 18. The two hold interiors measured 4935.744 and 0.000 RMS respectively. The
+  remaining footage was silent. SHA-256 of `p8-layers.mp4` was
+  `f8b1fb251aba62ed21b167c72de4101b0ae284d6ebc88cbb36d7da6015771041`.
+
+### Tail of the timeline
+
+Pressed Ctrl+End and typed “final”. A new 0.4 s hold followed E at 45.0 s.
+Five plain Backspaces removed its five characters, preserved the 45.4 s total, left
+zero word references in H and wrote a 0.4 s narration mute. Ctrl+End followed by
+two successive Ctrl+Backspaces cut H and the last second of E. Both source intervals
+were correct. A single scissors marker in the margin restored both trims and retained
+the original mute.
+
+**Failed transport display.** A click near the right edge of the trimmed ruler showed
+45.0 / 44.0 in W8. The saved project before restoration has SHA-256
+`3a1afeee35fd3cbf1fc2f58f1052121bbaee72bc6ed3686ba1fd2c7dcd349f97`.
+The corresponding macOS and Linux cases also counted the trimmed tail in the displayed
+total. The raw timeline projection in 2.5.0 intentionally retains overhang for mixing
+audio. All three native transports now have a separate, bounded readout based on the
+same walk of kept spans. Regression cases cover a speed region and a fully cut timeline.
+
+### Across clips
+
+In a fresh copy dragged from “six.” in A to the end of “The second” in B.
+Pasted “Un deux trois quatre” once. The result was “Un deux trois” on A and
+“quatre” on B. The clip boundary stayed at 12 s. D retained the original six words
+and the project remained 45 s. Saved after the edit, undo and redo. Undo restored
+the original shared asset and B's nine references. Redo restored the edited A asset
+and eight references on B, with D unaffected.
+
+## W9 on the release branch
+
+Verified `b052770bfdcc4a49ba415304f709db7807a96375` on the guest. ZIP SHA-256
+`8c5c550c511907df874ff7c91bc42c2c11d1d0274811214c1bc2804a2f997b95`.
+All 13 packaged stdio checks passed in 50.90 s. The harness had SHA-256
+`f6c191f03136034f3bfd73e14f7bf8f7a5b650784b7f615677b12046bccd94a4`.
+
+- Reopened the exact W8 tail-cut project. The right edge now read 44.0 / 44.0.
+  A single margin click restored the 45.4 s raw montage. Undo and redo followed
+  by save retained the narration mute, with no residual cut.
+- On a fresh untranscribed project, started Whisper in A, then selected D. The saved
+  result gave A its own asset with six references and D zero. The Transcript remained
+  open with the playhead at the start of D.
+- **Failed gallery insertion.** Scroll reached card P. Dragging P onto the strip
+  appended the full ten seconds. Dragging A onto the middle of the strip appended
+  a 12 s clip at 165 s with zero references. The other two occurrences of the same
+  source had six references each.
+- **Failed 2.5 speed import on the host.** The 18 s test source had 16× on seconds
+  1–17. The imported legacy field was 16 while its newly materialized range said 8×.
+  Three input forms through CLI and MCP each produced 96 frames at 24 fps instead
+  of 72. Both the raw-to-output clock and the inverse mapping now have tests for
+  the 16× case. The direct application control follows the two-decimal rounding in
+  2.5.0. Use the original project for the retest to avoid inheriting the old limit.
+
+## W10 on the release branch
+
+Verified `0eb4370a2c0a3ec1d7979d35353c460dcd18af78`. ZIP SHA-256
+`c229b02a150387f0ff52b1468eb7290211c3f1df2b9cb9e2ae87f651ad63fbb6`.
+The guest ran all 13 packaged MCP tests in 61.66 s. Runner SHA-256
+`9fdf2b0311e71025204580b2a00b5c56d9ed33fa2372163e9d079937f27c748b`.
+The MP4 and Whisper SRT matched the previous guest run.
+
+- Retested the failed W9 library operation. Dropped A into the middle of the strip,
+  then used **Add to timeline** with the same footage. Both new clips were appended.
+  The four occurrences at 0, 28, 155 and 167 s each had six references. Saved,
+  quit, reopened and used Ctrl+End. The preview showed A's last frame at 11.960 s
+  and a transport time of 2:59.0 / 2:59.0. Changed “Four” to “four” in the last
+  occurrence with Shift+Right. That clip gained its own asset. The other three
+  kept their shared source and the original capital letter.
+- Retested the speed field on a selection across C and D. The 16× entry persisted
+  on both halves. French “1,125” became 1.13×. Undo and abandoning a draft of
+  “6” with Escape restored 16×. The project showed 51.7 s at 16×. All six
+  headless retests at 16× produced 72 frames each on the Windows host.
+- A separate [Mac comparison](rc3-macos.md) exposed an incorrect progress total.
+  The native export planner used the duration after cuts and before speed changes.
+  The first failing Rust assertion expected 240 frames and got 300. W11 shares
+  the frame calculation already used by the Windows progress display. The audio,
+  compositor and encoded timeline are unchanged.
+
+### Recovery after retyping
+
+Used the correction and restoration controls in the actual panel in French.
+
+- Replaced one letter in “One”, enabled **Voice**, deselected **Camera** and
+  requested a review. The combined settings page explained the missing key. The
+  10 s recording button reported the missing camera in French. Back returned
+  to the review, then the original panel. No provider received a request.
+- Restored the first word and replaced only the “w” of “two” with “o”. A saved
+  “One too three.” and D retained “One two three.” Both had six references.
+  Deleting text across a word boundary produced a voice marker and a separate
+  correction marker. The two successive margin clicks recovered “One two”.
+- Selected only “One” and erased it with Backspace. Typed “Un” in Overtype,
+  saved, quit and reopened. The saved mute was 0.500–1.517 s and the original
+  was still recoverable. Clicking the marker recovered “One”, cleared the mute,
+  retained 45.0 s and left D unchanged. See `p10-erase-retype` and
+  `p10-reopen-over`.
+
+## W11 on the release branch
+
+**3.0.0-rc.1** · [43624a262c84ea53df31960fc2587079fddc111b](https://github.com/getopenscreen/openscreen/commit/43624a262c84ea53df31960fc2587079fddc111b).
+The Windows x64 portable ZIP matched SHA-256
+`4bbb598023c891387a31850c76fe98bc74a8f11179e41e3ea3ac26a7be3d74b6`
+on the build host and on the VM. Extracted 244 files, checked the GUI version,
+validated the project with the extracted CLI and used a separate profile.
+
+The host suite passed 326 tests across the app, core, CLI, MCP, evaluation
+and Windows crates. The export plan regression now gives 240 and 75 frames
+in the two test cases. Four additional media tests passed with the native
+runtime. They cover D3D11 camera restoration and a trimmed hold, a decodable
+FFmpeg still and selective voice muting in a duplicate with replacement audio.
+Physical camera streaming was excluded on the host.
+
+### W11 checks on the VM
+
+- All 13 [MCP checks](transcript-v3.md#headless-companion-checks) passed against
+  the extracted binaries in 55.80 s, including the local Whisper model. Harness
+  SHA-256 `409ebf6b894cb09ddb4515e9190c288218d3299e81d1a7d9bd1ae2615db23ddd`.
+  The VM MP4 was `70661ec357381aa876483a66be368bcee53974ac9b8c429f416fc262f1bd0d45`.
+  The SRT was `153603d159e6de2659f0be8b7821f3ccb769e1121efbede3a7d29df3ee7cb2ad`.
+  The Windows host passed the same 13 checks in 14.31 s. Independent decoding
+  of the host MP4 found the blue camera in frames 0–9 at 25 fps. Its 0.4 s hold
+  had RMS 4935.74. The remaining footage measured 0.00 RMS. Video inspection
+  verified the disappearance of the overlay at 0.4 s and the counter advancing.
+- **Gallery**. Repeated the drag and add actions. Four occurrences of A at 0,
+  28, 155 and 167 s kept six references each. Total duration 179.0 s.
+- **Correction**. Selected just the middle letter of “two” with the keyboard
+  and entered “o”. A read “One too three.”, D read “One two three.” and
+  both had six references. Restoring A returned the original words.
+- **Final hold**. Inserted “final” at 45.0 s with Ctrl+End. Five plain
+  Backspaces removed its five characters. The 0.4 s hold remained, with zero
+  word references and a mute. Two consecutive Ctrl+Backspaces cut H and the
+  last second of E. The readout was 44.0 / 44.0 with one red pill and two
+  saved source intervals. Clicking the margin restored 45.4 s with no trims
+  and retained the mute. See `p11-end-cut` and `p11-restore-cut`.
+- **Recognition in the background**. Started local Whisper in A, selected
+  D and saved. Only A had a new asset and six recognized words. B, C, D
+  and E had zero. The active clip was D at 28.0 s with Transcript still open.
+
+### Independent voice and camera in W11
+
+Opened the synthetic cache fixture in the editor. Clicking the camera marker removed
+the overlay and left one narration track. **+ Camera** and **Generate** offered
+“1 en cache · Voix conservée”. Confirmed, switched to Media, returned to Edit
+and saved. The original narration ID was unchanged and the camera was visible again.
+The request completed too quickly to certify responsiveness during a long request.
+
+Duplicated the hold. Removed the first camera and the second voice, saved and
+exported in the GUI using **Source** at 30 fps. Both occurrences retained
+“Bienvenue”. The first had the only narration track. The second had the only
+camera. Video inspection and independent RGB and PCM measurements on
+`p11-layers.mp4` found 144 frames at 320 × 180 and exactly 4.8 s of audio.
+The tone in the first hold measured 4935.744 RMS. The second hold and remaining
+footage measured 0.000. The blue camera appeared on frames 14–23 only, with the
+expected transition. MP4 SHA-256
+`f8b1fb251aba62ed21b167c72de4101b0ae284d6ebc88cbb36d7da6015771041`.
+
+### 2.5 import and new recording
+
+**Pass for the legacy project**. Opened an isolated copy of the 2.5.0 capture in W11.
+The existing 0.745 s trim survived. Ctrl+End and typing “Fin” extended playback from
+6.9 to 7.3 s. The GUI export contained 219 H.264 frames at 30 fps, 1368 × 1080 and
+7.300 s of AAC. Its SHA-256 matched the earlier successful W5 export exactly.
+
+**New recording**. The French Record tab displayed the complete start label and
+description at 1024 × 768. Selected the real VM display, recorded through the HUD,
+paused, resumed, stopped and reopened in Transcript. The take was 18.9 s. In Overtype,
+“Démo vidéo” occupied 5–6 and 6–7 s without changing duration.
+
+**Cursor regression**. With editable cursor enabled the new recording had an empty
+56-byte cursor file. This was also true of the first W1 capture. Running the same
+bundled sampler for four seconds on the isolated VM produced 246 samples including two
+clicks. Windows reported a hidden cursor with a null handle for each one. The Rust reader
+had required a string, so it dropped every sample. The 2.5.0 reader accepts null and
+preserves the hidden flag. The first new unit test reproduced the deserialization error.
+
+### Reproducing the timestamp and first-frame errors before W12
+
+The initial fix restored 727 samples, but timestamps ended at 8.194 s for a 12.440 s
+recording. The guest's synchronized wall clock advanced only 3.076 s during a four-second
+sampler run. Windows capture uses a monotonic timer. Using it to time the incoming
+sampler events and the HUD pauses gave 791 samples ending at 12.898 s for 12.930 s of
+video. Hidden clicks did not produce unintended auto-zooms.
+
+The first sample arrived at 13.8004 ms. Decoding the first two video frames revealed
+a large arrow in frame zero only. The new recording writer carries the last cursor
+state before recording into frame zero as a move, so a hidden pointer stays hidden
+and the Record click is never replayed. The unit test covers that boundary as well
+as hidden clicks, visible handles, startup, multiple pauses and encoder shutdown.
+
+## W12 on the release branch
+
+[Source aedae1fa309a1628f9233fe8e8a49449a4e399ab](https://github.com/getopenscreen/openscreen/commit/aedae1fa309a1628f9233fe8e8a49449a4e399ab).
+
+W12 includes the cursor timing correction and feedback for an explicit voice or camera
+exclusion. The revision passed 330 host tests in the same suite as W11 and four
+additional media checks. All ten Windows capture tests passed. The opt-in cases cover
+real encoding, mixing and decoding on the build host. The hardware camera test stayed
+off. Clippy passed for the six crates without the optional FFmpeg features. The
+compositor build has existing warnings.
+
+The portable ZIP had SHA-256
+`5821c7438b3898d4cf2bf8a3799aab80e8a2d34de188a0df2672015b8d87e2c0`.
+All 13 [stdio cases](transcript-v3.md) passed against its CLI and MCP in the guest
+in 49.99 s. The rendered MP4 and SRT matched the previous pass byte for byte.
+
+### Recording and cursor timing on W12
+
+The desktop run used Display 1, all audio inputs off, editable cursor on, a pause and
+a resume. The sidecar starts with a hidden move at zero and stores 777 samples in
+time order. The last sample is at 12,600.4866 ms on a 12.65 s clip. Four hidden clicks
+created no automatic zooms. The 912 × 720 export has 380 frames at 30 fps. Comparing
+the same two frames as in the earlier reproduction confirmed that the spurious arrow
+is gone. MP4 SHA-256
+`e38a98724072a8df65422e545f8486e74cde649e0a26a83ca156f003dba97bcb`.
+
+### Editing, generation and legacy media on W12
+
+- Adding footage by dragging and using the tile command produced 18 clips. All four
+  occurrences of A at 0, 28, 155 and 167 s had six word references apiece.
+- Replacing the middle letter of “two” with “o” on A left D unchanged. Restoring voice
+  restored “two”. Typing “final” at the end and pressing Backspace five times left a
+  silent 0.4 s hold. Two successive Ctrl+Backspaces cut that hold and one second of
+  the preceding clip. The document held two clip-relative trims, the timeline showed
+  one continuous cut and the transport read 44.0 / 44.0. Restoring the marker brought
+  the muted hold and 45.4 s duration back.
+- Started local Whisper for A, then selected D while recognition ran. Six words landed
+  on A and zero on D, including after saving. The first save during inference had zero
+  refs on both, which was expected.
+- Restored the camera on a cached insertion to the underlying absence of a camera.
+  Camera-only review offered one cached item and kept the voice. Confirmed, navigated
+  between Media and Edit, duplicated the hold, removed camera on the first instance
+  and voice on the second. Both kept “Bienvenue”. The 320 × 180 export has 144 frames.
+  Blue camera pixels appear only in frames 14–23. PCM RMS was 4,935.744 on the first
+  hold and zero on the second and the tail. Independent video review at 0.1, 0.6
+  and 0.93 s confirmed the camera appeared only on the duplicate. SHA-256
+  `f8b1fb251aba62ed21b167c72de4101b0ae284d6ebc88cbb36d7da6015771041`.
+- Opened a new copy of the stable 2.5.0 project, retained its 7.634367 s source
+  and 2.07152–2.816336 s trim, then inserted “Fin” at the end. The export is
+  1368 × 1080 at 30 fps with 219 frames and 7.30 s of audio. SHA-256
+  `93897c014b6d989ed0e7f6a3e15a742acb61ec6b86abae872925663eaac66f2e`.
+
+### Silent recording follow-up
+
+With automatic transcription enabled and no models installed, a recording made with
+both inputs off could start a Whisper model download. Missing audio metadata by itself
+cannot distinguish old projects from video-only files. The Windows worker now probes
+those files before fetching a model. An unknown result keeps the previous fallback.
+
+In a separate development build with executable SHA-256
+`a633f3449e3047b99b4140a5f7a6252309fffbf065f09d201270656d936082a6`,
+a fresh 12.7 s silent capture started no model download. Manual transcription showed
+“Cette vidéo ne contient aucune piste audio.” No model or partial file appeared in
+the clean profile. The regression test also covers legacy media with audio, an
+inconclusive probe and known audio tracks.
+
+## W13 on the release branch
+
+[Source 5c1f76f5c9274ac6bf92e4f1c737b0a5256a0bec](https://github.com/getopenscreen/openscreen/commit/5c1f76f5c9274ac6bf92e4f1c737b0a5256a0bec).
+The ZIP matched SHA-256
+`9ac92e846de0b76d2701abf6d36855e832966a0c8bb686777f762fc35b9ff8d8`
+on both machines. The extracted editor reported 3.0.0-rc.1. The VM ran all 13 packaged
+MCP tests in 54.29 s. A new profile without Whisper models recorded Display 1 with audio
+disabled. The sidecar had 785 monotonic samples through 12,732.8985 ms on a 12.78 s
+clip. Automatic transcription downloaded nothing. The manual command displayed the
+French missing-audio explanation above the button. An inventory found no model or
+partial file. A file with real speech still passed through the separate Whisper check.
+
+### Reproducing the decoder failure
+
+The six-crate host suite passed 331 tests, and the additional four checks above passed.
+A separate run of the full Windows compositor library failed one out of 583.
+`pipeline_windows::tests::current_frame_requires_pixels_and_recovers_after_eof_seek`
+also failed alone on the hardware decoder. Decode a real H.264 frame and seek to 10 s,
+past the last frame of the short test clip. The seek returned no result, but the
+previous picture still came back from `cur_frame()`. The lookahead had reached EOF in
+a different buffer. The last uploaded CPU texture could also outlive its input frame.
+
+The correction drops the decoded picture on an unsuccessful plain seek. It preserves
+the last timestamp for deliberate holds. A playback peek at EOF must still preserve
+the displayed frame. The extended regression now exercises all three operations in
+sequence and checks that seeking back to zero works. The normal playback and export
+paths can still hold the last webcam frame past the end of a shorter camera track.
+
+## W14 on the release branch
+
+[Source 79b926b654b38b2d0efad0e6740ecafb003d6302](https://github.com/getopenscreen/openscreen/commit/79b926b654b38b2d0efad0e6740ecafb003d6302).
+The source change is confined to the Windows decoder. Its 23 targeted tests passed,
+including recovery from EOF, an explicit hold after a plain seek and switching to a
+clip with a shorter camera track. The full Windows compositor rerun passed 583/583
+without skips. The six other Rust crates passed 331 tests on the host. The three
+opt-in hold and layer render checks also passed. The separate packaged stdio run
+covers the local Whisper case. Hardware camera input was unavailable on the VM.
+
+### Short webcam and a later occurrence of the first clip
+
+The case uses one second of C, 2.4 s of E, then a different occurrence of C for
+one second. The camera on E is a separate 320 × 240 H.264 recording at 25 fps.
+It has ten red frames followed by ten green frames and no audio. Its SHA-256 is
+`f4cdef25a8ea275e46ced7d030a395873ca3ca7911c381c83a0df8427eb1a1bd`.
+That leaves 1.6 s of E after the camera ends. Before the fix, the W13 GUI already
+showed green at 2.8 s when seeking backwards from C and red at 1.2 s. The failing
+case concerned the decoder API for plain seeks. The desktop comparison checks that
+the intentional hold still works.
+
+The ZIP from the draft release was checked again on the VM. Scrubbing back from the
+last C reached green at 2.8 s, then red at 1.2 s. Playback reached 4.4 s and seeking
+back to 2.8 s held the green frame again. The camera appeared only over E in the
+export. Decoding the 132 output frames at 30 fps revealed a one-frame delay **inside**
+E. At frame 42 the camera still showed red. The first green frame was frame 43,
+although source frame 10 falls exactly at 0.4 s in E. See the [follow-up](#windows-checks-after-the-cut).
+
+### W14 package and headless checks
+
+The x64 ZIP contains 244 files. SHA-256 on both sides of the transfer was
+`01fb1b9e1ecbba795562446e0d24a18cf24d29f8661971027d4041b3009a09f5`.
+An isolated test executable (SHA-256
+`395fb437dcfb9adb4eaa4fc8e4616f49a180a522799544028151889efdc93e84`)
+drove the packaged servers over stdio on the VM. All [13 companion cases](rc3-mcp.md#release-retest-79b926b6)
+passed in 64.53 s, including the opt-in cases and local speech recognition.
+The MP4 hash was `70661ec357381aa876483a66be368bcee53974ac9b8c429f416fc262f1bd0d45`.
+The SRT hash was `153603d159e6de2659f0be8b7821f3ccb769e1121efbede3a7d29df3ee7cb2ad`.
+
+### W14 desktop checks
+
+- The French start-recording button fit at 1024 × 768. Capture used WGC with
+  microphone and system audio disabled. The HUD paused and resumed. The 16.5 s
+  recording contained 990 ordered cursor samples through 16440.9188 ms, beginning
+  with a hidden move at zero. Four hidden clicks created no automatic zoom.
+  Neither of the first two exported frames showed a cursor flash. Asking for
+  transcription explicitly explained the missing audio in French, above the action.
+  The empty profile still had zero downloaded model files.
+- With 16 gallery tiles, dragging a tile to the timeline created the 17th clip.
+  After a control timeout we inspected the project before repeating any input.
+  It still had 17 clips. Scrolling reached P and the import action. Adding from
+  the gallery yielded 18 clips. Six words per occurrence were anchored separately
+  at 0, 28, 155 and 167 s. The French vocabulary hint was clipped in the details
+  panel. The separate development check below covers the fix.
+- With Shift+Right, changing the middle letter of “two” made “One too three” in A
+  and left D alone. The margin action restored “two”. At the end, typing “final”
+  then pressing Backspace five times kept the silent inserted hold H at 45–45.4 s.
+  Two Ctrl+Backspace presses cut 0.4 s of H and 1 s of E. The two local trims
+  appeared as one timeline region and playback showed 44/44 s. Restoring from the
+  margin returned the project to 45.4 s with H still muted and both trims gone.
+- Starting transcription in A and switching to D while it ran left six recognized
+  words in A and none in D. The two occurrences remained independent.
+- In the synthetic “Bienvenue” project we removed the first camera layer and
+  requested just the camera. The review showed “1 en cache” and “Voix conservée”.
+  After confirmation we navigated through Media and Edit. The camera returned
+  and the audio track kept its ID. After Ctrl+D we removed the camera on the first
+  copy and the voice on the second. Saving and reopening preserved the two words
+  and a blue camera on the second copy only. Its pixels were present on frames
+  14–23. The first voice measured 4935.744 RMS, the second and the tail measured
+  zero. This uses synthetic cached layers. It does not test a long provider job.
+- A fresh copy of the 2.5.0 project kept the 7.634367 s source and its
+  2.07152–2.816336292682927 s trim. Typing “Fin” at the end added a 0.4 s hold.
+  Both this MP4 and the independent layer MP4 matched W12 byte for byte.
+
+| W14 export | Decoded picture | SHA-256 |
+|---|---|---|
+| Cursor | 912 × 720, 495 frames, 16.5 s | `2f51fe04245c230b4e3ed1f31ceb556048463624b5e9c0349a9ba64d1a3668a8` |
+| Short webcam | 584 × 360, 132 frames, 4.4 s | `99a98a55e9f9a2b88f7531283d58066bb55bfa242b1582a280bfb8a0a794ba8f` |
+| Layers | 320 × 180, 144 frames, 4.8 s | `f8b1fb251aba62ed21b167c72de4101b0ae284d6ebc88cbb36d7da6015771041` |
+| 2.5.0 import | 1368 × 1080, 219 frames, 7.3 s | `93897c014b6d989ed0e7f6a3e15a742acb61ec6b86abae872925663eaac66f2e` |
+
+### Windows checks after the cut
+
+These checks use separate development executables. The release tag and ZIP still
+contain the W14 behaviour.
+
+- The media details fix in `139f988f8` passed 186 Windows tests, including a
+  DirectWrite measurement across all 18 locales. Two optional checks were ignored
+  and the hardware camera case was filtered out. Clippy passed. The executable
+  (`6c2b2f4e779f9b97cce2ec9e1a6489cdf39a03bd4d9a903abe205e99aef45468`)
+  showed “6 mots (en)” for A and “Aucune transcription” for P. “Ex. OpenScreen”
+  fit at 1024 × 768. Clicking the action on P increased the clip count from 16
+  to 17 and the duration from 155 to 165 s.
+- The timing fix in `8f35ab65e` reproduced the late transition with a unit test
+  before the fix. At 30 fps the subtraction `42 / 30 - 1` is slightly smaller than
+  the camera timestamp `10 / 25`. The shared frame comparison now allows 1 ns of
+  roundoff. An update 1 microsecond in the future still waits. All 584 compositor
+  tests passed with no skips. With the new executable
+  (`c5df69f8ff7750801fef52157dd9faa098942d658059fe63ebc59c1156273404`)
+  we reopened a copy of the same project in the VM and exported at Source, 30 fps.
+  Sampling the camera at (91%, 83%) on all 132 frames gave 30 without camera,
+  12 red, 60 green and 30 without camera. On W14 the middle counts were 13 and 59.
+  Visual review matched the decoded pixels. The corrected file has SHA-256
+  `433b954f003ea977431e3897bf809a29f64c0b6952efcd8d6b90032af762d7b3`.
+- [The hosted Windows build](https://github.com/getopenscreen/openscreen/actions/runs/50218057525)
+  failed during offline Cargo metadata collection for the licence inventory.
+  A build of the two executables had not downloaded `convert_case 0.6.0`.
+  In a clean Cargo home, fetching the locked Windows workspace before the same
+  offline command resolved all 200 packages. The integration workflow includes
+  this change at `909b07cae`. The draft uses the verified local W14 ZIP.
+
+After fetching into an empty Cargo home, we repackaged the original binaries
+with Cargo in offline mode. All 244 files passed verification. The ZIP matched
+W14 exactly.
+
+### Keyboard, held clips and media choices
+
+**On the frozen ZIP.** TR3-16 used a new 7.6 s insertion with 18 words after E.
+Six consecutive Ctrl+Backspace presses inside it brought the programme to 49.8 s.
+Dragging the left and right cut handles changed the duration to 48.3 and 49.9 s
+respectively. Both gestures kept Transcript open. Restoring from the margin
+recovered 52.6 s. Removing the inserted clip from the timeline yielded 45 s.
+Undo restored all six clips, the full inserted script, its 18 word references
+and the last picture of E.
+
+TR3-03 covered dragging across a wrap, Shift+Right, replacing a selection with
+accented words, undo, redo, copy and paste of “ Café”, Home and End with Ctrl.
+Two presses of Ctrl+Space at a leading pause stopped playback immediately
+and inserted two spaces as a synthetic word at 0–0.5 s. A clean project confirmed
+that A detached from D. The two clips had seven and six references respectively.
+The UI counted one new generation. No provider request was made.
+
+**On integration only.** The following Windows executables were checked separately.
+
+- `9a0d052f0` filters Ctrl+Space before Win32 translates it into text. The executable
+  (`d817eed41568d9ec1dedc19205704253ba4d1fadf6c10225b91d66163b202322`)
+  played to 3.8 s and paused with both occurrences still linked, six references
+  each and no pending media. A second run with a letter selected preserved the
+  selection. The two saved projects, compared after initial serialization without
+  project metadata, had the same content hash. Typing “cafe tea” with ordinary
+  space produced two words and one space. An additional hold containing just a
+  space raised the counter from one to two, even though review ignores blank text.
+- `9ea6300d5` keeps whitespace editable and excludes it from both media choices.
+  In a new copy, the executable
+  (`d7473e0d64b5785627aa593428cc0b0145d3a93154ea67e1f1f28a42bacd5b6f`)
+  kept a 0.4 s blank hold with no pending work. Typing “Hello” in place changed
+  the count to one at the same duration. Playback and pause preserved the content
+  hash again. A regression test failed before this change and passed afterwards.
+  Clippy, 335 standard tests across six crates and the three opt-in render checks
+  passed on the host. The hardware camera check was filtered. The separate
+  [14-case stdio run](rc3-mcp.md#additional-test-after-the-cut) covered local Whisper.
+
+## Windows coverage and remaining work
+
+The following is cumulative desktop coverage across W1–W14. Every earlier result
+belongs to the build identified above. The open items also apply to W14. “Partial”
+means that at least one substep is missing, even if an automated test for it passes.
+
+| Cases | Status | Scope and remaining work |
+|---|---|---|
+| TR3-01–05 | Partial | Continuous sheet, clip selection, holds, seeking, scrolling, French text, splitters and edits across wraps exercised. Ctrl+Space failed on W14 and passed on integration. Repeat tooltips and keyboard selections at different scales. |
+| TR3-06–11 | Partial | Character corrections, pauses, insertion, a shortfall, A/B replacement and an independent D exercised. Full caption style and playback permutations in both modes remain. |
+| TR3-12–17 | Partial | Erase, retyping, restored words, repeated cuts, final pause, both clip ownership and gallery operations exercised. Both cut handles passed on H. Test sustained key repeat and every modifier on split and rejoined clips. |
+| TR3-18–21 | Partial, input blocked | Null input, timer, meter, quiet-input error and capture cancellation exercised. Actual dictation, review, retry, cancellation during recognition and listening to the recorded take require a working input. The MCP WAV check only exercises file ingestion. |
+| TR3-22–25 | Partial | Requests, independent layer choices, missing setup, camera-only reuse, local cached confirmation and error states exercised. No physical camera sample or comparison of all fallback sources. |
+| TR3-26–28 | Skipped | No live provider spend authorized. No real job during unrelated edits, remote cancellation or project switch. |
+| TR3-29–30 | Partial | Cache-only reuse, independent voice and camera restoration and silent holds exercised. Real facial motion, long loops, every model and cache transition remain open. |
+| TR3-31–32 | Partial | Reopening and decoded MP4 comparisons covered legacy and native projects. The full composite with dictated audio and newly rendered avatar, both caption states and all edit boundaries remains open. |
+
+The broader [desktop checklist](manual-e2e-checklist.md) is also partial. Untested
+items include actual webcam and microphone hardware, system audio quality, multiple
+displays, driver-specific hardware encoding, ARM64, clean-machine installation and
+updates, low disk refusal, destructive project management, all themes and accessibility
+combinations, the full annotation and effects matrix, GIF variations, chat providers
+and the external MCP client workflow. The VM runs a headless hypervisor display.
+A physical, visible cursor and live automatic zoom still need their own capture pass.
+No stable promotion or launch approval follows from these checks.

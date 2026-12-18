@@ -52,6 +52,7 @@ who reads and writes the project document.
 | [writing-tests.md](testing/writing-tests.md) | Unit, browser and end-to-end tests: which to write, where, how to run them |
 | [manual-e2e-checklist.md](testing/manual-e2e-checklist.md) | What automated tests cannot reach — real capture, a real webcam, the tray, export |
 | [Transcript V3 desktop checks](testing/transcript-v3.md) | TR3-01 through TR3-32, part of the Computer Use release pass on Windows, macOS and Linux |
+| [3.0.0-rc.1 qualification](testing/manual-e2e-checklist.md#native-300-release-candidates) | [Windows](testing/rc3-windows.md), [Mac](testing/rc3-macos.md), [Vivo Linux](testing/rc3-linux.md) and [CLI and MCP](testing/rc3-mcp.md) results, limitations and retests |
 | [native-cursor-diagnostics.md](testing/native-cursor-diagnostics.md) | Windows and macOS cursor sampler tools and how to read their reports |
 | [performance-ab.md](testing/performance-ab.md) | Comparing the smoothness and speed of two packaged builds, and the results log |
 

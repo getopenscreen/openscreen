@@ -14,6 +14,16 @@ Sections and checks marked **post-2.0.0** cover what has landed on `main` since 
 
 ## Native 3.0.0 release candidates
 
+**18 December 2026 · Partial. Keep the candidate in draft.**
+[3.0.0-rc.1](https://github.com/getopenscreen/openscreen/tree/79b926b654b38b2d0efad0e6740ecafb003d6302)
+is the frozen revision. See the [Windows VM](rc3-windows.md#w14-on-the-release-branch),
+[Mac](rc3-macos.md#fourteenth-release-check), [Vivo](rc3-linux.md#release-branch-at-79b926b6)
+and [headless](rc3-mcp.md#release-retest-79b926b6) reports. The desktop reports
+identify fixes tested after the cut. The three release archives do not include those
+fixes. Verify the next packaged builds before publication. Outstanding checks include
+physical devices, macOS capture permission, the Wayland portal and fresh voice and
+lip-sync generation, cancellation and recovery.
+
 Run the full applicable desktop pass on the **Windows VM, Mac and Vivo Linux desktop**, including
 the [32 Transcript V3 checks](transcript-v3.md). Use **2.5.0** as the comparison build for retained
 behaviour. For intentional changes follow [Transcript V3](../architecture/transcript-v3.md).
@@ -299,6 +309,15 @@ The transport sits in the timeline header: Play (which becomes Pause) and the ti
 - [ ] **post-2.0.0** — Play past the last clip and confirm the preview holds the last clip's own last frame instead of wrapping to the first clip, and that a later seek shows the right clip (#997).
 - [ ] Play through the end of the last clip and confirm playback stops at the total time and `data-is-playing` returns to `false`.
 - [ ] With a webcam recording, confirm the webcam picture-in-picture appears aligned with the screen content.
+- [ ] **Native 3.0.0, camera shorter than screen.** Put a 2.4 s screen clip between two
+  one-second clips without a camera. Give only the middle clip a 25 fps camera track
+  with 10 red frames followed by 10 green frames. Seek backwards from the last clip to
+  2.8 s. The camera should hold green. Seek to 1.2 s, play forwards and export. Verify
+  red at 1.2 s, green at 1.6 and 2.8 s, and no camera at 0.5 or 4 s. Repeat the seek
+  after reaching the end of playback. Check the last frame of the correct occurrence.
+  Decode the 30 fps export. Count 30 frames without a camera, then 12 red, 60 green
+  and 30 without a camera. The switch must land at frame 42 (zero-based), exactly 1.4 s.
+  Inspect the camera interior on every frame. Checking a few stills can miss a late switch.
 - [ ] Add a full-camera segment, scrub into it, and confirm the webcam grows to fullscreen then returns at the segment end.
 - [ ] Confirm the preview's webcam, cursor, background, and region effects remain synchronized while scrubbing.
 
@@ -356,6 +375,16 @@ The timeline toolbar adds each kind at the current time: *Add a zoom* (`Z`), *Ad
 - [ ] Pick each speed in the *Playback speed* row (0.5×, 1×, 1.5×, 2×, 4×) and confirm the lane label and preview timing change.
 - [ ] Enter a custom speed in the *Custom speed* field, commit it, and confirm the value is kept, with no preset pressed.
 - [ ] Play across a speed region and confirm the preview reflects the region's speed.
+- [ ] **Native 3.0.0, comparison with 2.5.0.** Give an 18 s test source four distinct colours
+  and tones, with boundaries at 1, 9 and 17 s. Set 1–17 s to 16×. Save and reopen. Check both
+  the legacy region and its native projection retain 16×. Export at 24 fps from each supported
+  editor, the CLI and the MCP server. Expect 72 frames in 3 s, split 24, 12, 12 and 24, with
+  the same four tones in order. Record the source, platform and actual MP4 durations. A 96-frame
+  export indicates an 8× limit. Include a project imported from 2.5.0 in this check.
+- [ ] Apply a speed region across two clips. In the French custom field enter `1,125` and
+  commit. Check both halves saved as 1.13×. Undo, type a different speed and press Escape.
+  The original speed and duration must survive save and reopen. Test the upper and lower
+  limits (16× and 0.25×), including out-of-range input and the effect on the end readout.
 - [ ] Select a speed region and activate *Delete speed region*; confirm normal speed returns.
 - [ ] Activate *Add text, an arrow, an image or a blur at the current time* and confirm an annotation region appears.
 - [ ] Select a text annotation, replace its text, and confirm the new text appears in the preview, its box fitted to the text.
@@ -454,6 +483,13 @@ the fades. Export and probe.
 - [ ] Ask the assistant to add a music bed and confirm it places one on the correct lane; ask it to remove it and confirm the pill and its asset both go.
 
 ## Transcript and captions
+
+- [ ] **Native Windows, a recording without audio.** In an empty test profile with
+  automatic transcription enabled, disable both audio inputs and record the screen.
+  Opening the editor should not start a model download. Request transcription manually.
+  Verify the no-audio explanation and the absence of partial downloads. On a separate
+  project with a local model installed, repeat with real speech and missing project
+  audio metadata. A probe of the file should let recognition proceed.
 
 ### Native V3
 
@@ -1055,6 +1091,15 @@ Edits are saved as they land. The dot after the project name reads "Unsaved" (ho
 
 ### Windows
 
+- [ ] **Native 3.0.0, editable cursor.** With the option on, start a display capture.
+  Click at least twice near the centre, pause, resume, move and click again, then stop.
+  Check the adjacent MP4 cursor JSON. Confirm a nonempty sample list, click coordinates,
+  increasing timestamps without the pause interval and the correct final time. Repeat on
+  a desktop where Windows reports a hidden pointer. A null handle must still preserve
+  samples and clicks with a null asset ID and hidden visibility. No auto-zoom should fire
+  for a hidden click. Separately verify a visible cursor, its image and an eligible click
+  cluster with auto-zoom enabled. Import from 2.5.0 and compare preview and MP4 playback.
+
 - [ ] Run the complete capture-to-export flow on real Windows with the packaged build.
 - [ ] Confirm a screen source and a single-window source both produce non-black video.
 - [ ] Confirm the system tray icon appears and changes to a recording state while recording.
@@ -1370,3 +1415,41 @@ These checks are the human slice: an agent cannot click Apple's picker (see abov
 | 2026-12-17 | Native `536ad7e8d` + local changes, `3.0.0-preview.1` ZIP `760fffc0bf43` | Windows x64, 1440×900, French | **Partial** | On two disposable three-clip projects (test exe `0fce58f4f94f`), reproduced the previously inert footer with an explicitly muted 3.2 s insert and a partially excluded camera. Reactivating each medium showed checks, accurate status, one voice and one camera in the review. A recorded word marked for retake and the insert used the same violet text. Only requested camera words had the blue underline. Verified the ordinary plus actions in reverse order, preservation of earlier exclusions and undo of only the last camera choice. Returned without billing. Repeated camera then voice reactivation on final path-remapped executable `72c3a796e296`. Both status checks, violet text and independent camera underline appeared. French and Arabic startup checks and source project hashes passed. 249 automated tests passed including export, layout, fill, undo and camera restoration. Skipped live devices, billable services, other platforms and remaining checklist outside this change. No promotion. |
 | 2026-12-17 | Native `536ad7e8d` + local changes, `3.0.0-preview.1` ZIP `39c18d35f887` | Windows x64, 1440×900, French | **Partial** | On a disposable three-clip project, reproduced restoration of a typo and loss of the previous word. With exe `416df8ad15ca`, all three spurious restore markers disappeared from the two typed inserts. On a second copy, a local test WAV stood in for generated speech on clip 2. Removed it one line at a time with the violet markers. The other line stayed active until clicked. After save, the track was gone and the entire timeline and transcripts were unchanged. French and Arabic startup checks and source project hashes passed. 251 automated tests passed including duplicated clips, undo and restoration of retained microphone takes. Skipped live devices, billable services, other platforms and remaining checklist outside this fix. No promotion. |
 | 2026-12-17 | Native `536ad7e8d` + local changes, `3.0.0-preview.1` ZIP `fc765f673d12` | Windows x64, 1440×900, French | **Partial** | In an isolated test window (`c90ac4d35a4b`), delayed delivery of a two-voice local render. Verified read-only text, seeking, play and pause, keyboard zoom, undo and redo, switching Media and Edit, the progress dot and reopening Transcript. Both voices applied while Composition stayed open. The 2.2× zoom, 35% background blur and playhead survived. Undo removed both voices together. On another copy Escape kept generation running and explicit Cancel left the file unchanged. Final exe `2a2ca98a1256` reused both cached WAVs from the confirmation panel. Checked identical tab widths and hit targets in 18 locales at four sizes, French and Arabic startup and unchanged source project hashes. All 256 automated tests passed serially with two exports. One first-frame timeout during parallel testing passed in series and twice in isolation. Skipped live devices, billable services, other platforms and remaining checklist outside this change. No promotion. |
+| 2026-12-18 | 2.5.0 `86b5ccda1f05` | Windows 11 x64 VM | **Partial** | [Baseline](rc3-windows.md#same-recording-in-250-and-v3) for HUD recording, cut, save and MP4. No webcam, physical mic or other desktop checks in this comparison. |
+| 2026-12-18 | 2.5.0 | macOS 27.0.1 M1 | **Partial** | [Baseline](rc3-macos.md#comparison-with-250) on a copy of the same recording. No physical input or full release pass. |
+| 2026-12-18 | 2.5.0 Debian package | Vivo Ubuntu 24.04 x64, X11 | **Partial** | [Baseline](rc3-linux.md) on the isolated desktop. Wayland permission, hardware capture and the rest of the release checklist excluded. |
+| 2026-12-18 | Native W1 `bbe69efd6f7a` | Windows 11 x64 VM | **Partial** | [Regression log](rc3-windows.md#window-timeline-and-transcript-regressions). Window placement failed. Screen capture and typing exercised. No physical mic, camera, paid jobs or full release pass. |
+| 2026-12-18 | Native W2 `61ffd4b400e4` | Windows 11 x64 VM | **Partial** | [Regression log](rc3-windows.md#window-timeline-and-transcript-regressions). Repeated trim and restore retested. Inspector overlap remained. No physical mic, camera, paid jobs or full release pass. |
+| 2026-12-18 | Native W3 `d2ae3f8294b7` | Windows 11 x64 VM | **Partial** | [Regression log](rc3-windows.md#window-timeline-and-transcript-regressions). French controls, narrow inspector and null-mic error retested. No physical mic, camera, paid jobs or full release pass. |
+| 2026-12-18 | 3.0.0-rc.1 `aaa66cfdc` | Windows 11 x64 VM | **Partial** | [W4](rc3-windows.md#w4-on-the-integration-revision) verified the 2.5.0 wallpaper and export. The VM later entered recovery. No physical inputs or paid jobs. |
+| 2026-12-18 | 3.0.0-rc.1 `aaa66cfdc` | macOS 27.0.1 M1 | **Partial** | [DMG and earlier working builds](rc3-macos.md#tested-builds) with editor, migration and export checks. Screen, mic, camera and live provider checks incomplete. |
+| 2026-12-18 | 3.0.0-rc.1 `aaa66cfdc` | Vivo Ubuntu 24.04 x64, X11 | **Partial** | [Frozen integration checks](rc3-linux.md#regression-log) on the X11 desktop. Wayland, physical inputs and paid jobs excluded. |
+| 2026-12-18 | 3.0.0-rc.1 `c790f2d9` | Windows 11 x64 VM | **Partial** | [Run and omissions](rc3-windows.md#w5-on-the-first-release-branch-revision). Recovered the guest, rechecked legacy import and final holds. No physical mic, camera or live provider. |
+| 2026-12-18 | 3.0.0-rc.1 `c790f2d9` | Vivo Ubuntu 24.04 x64, X11 | **Partial** | [Run and omissions](rc3-linux.md#release-branch-at-c790f2d9). Replayed the packaged build on the Vivo. Wayland consent, physical devices and live provider incomplete. |
+| 2026-12-18 | 3.0.0-rc.1 `aba007c3` | Windows 11 x64 VM | **Partial** | [Run and omissions](rc3-windows.md#w6-on-the-release-branch). Tested single-occurrence mute and restoration in a decoded export. No physical mic, camera or live provider. |
+| 2026-12-18 | 3.0.0-rc.1 `aba007c3` | macOS 27.0.1 M1 | **Partial** | [Run and omissions](rc3-macos.md#release-branch-verification). Tested first packaged release and shared narration actions. Screen and mic access, physical camera and live provider incomplete. |
+| 2026-12-18 | 3.0.0-rc.1 `aba007c3` | Vivo Ubuntu 24.04 x64, X11 | **Partial** | [Run and omissions](rc3-linux.md#release-branch-at-aba007c3). The recording test exposed a cross-clip overrun. Wayland consent, physical devices and live provider incomplete. |
+| 2026-12-18 | 3.0.0-rc.1 `bd3387a0` | Windows 11 x64 VM | **Partial** | [Run and omissions](rc3-windows.md#w7-on-the-release-branch). Passed 13 MCP checks. A short TEMP path failed in CI. No physical mic, camera or live provider. |
+| 2026-12-18 | 3.0.0-rc.1 `bd3387a0` | macOS 27.0.1 M1 | **Partial** | [Run and omissions](rc3-macos.md#release-retest-of-dictation-bounds-and-legacy-projects). Rechecked dictation limits and migration. Screen and mic access, physical camera and live provider incomplete. |
+| 2026-12-18 | 3.0.0-rc.1 `bd3387a0` | Vivo Ubuntu 24.04 x64, X11 | **Partial** | [Run and omissions](rc3-linux.md#release-branch-at-bd3387a0). Replayed microphone bounds with a synthetic source. Wayland consent, physical devices and live provider incomplete. |
+| 2026-12-18 | 3.0.0-rc.1 `5a2519b5` | Windows 11 x64 VM | **Partial** | [Run and omissions](rc3-windows.md#w8-on-the-release-branch). Rechecked TEMP aliases and small-frame export. End clock still wrong after cuts. No physical mic, camera or live provider. |
+| 2026-12-18 | 3.0.0-rc.1 `5a2519b5` | macOS 27.0.1 M1 | **Partial** | [Run and omissions](rc3-macos.md#eighth-release-check). Checked the speed inspector and keyboard editing. Screen and mic access, physical camera and live provider incomplete. |
+| 2026-12-18 | 3.0.0-rc.1 `5a2519b5` | Vivo Ubuntu 24.04 x64, X11 | **Partial** | [Run and omissions](rc3-linux.md#release-branch-at-5a2519b5). GTK controls, local rendering and MCP exercised. Wayland consent, physical devices and live provider incomplete. |
+| 2026-12-18 | 3.0.0-rc.1 `b052770b` | Windows 11 x64 VM | **Partial** | [Run and omissions](rc3-windows.md#w9-on-the-release-branch). Retested transport time and final-cut restoration. No physical mic, camera or live provider. |
+| 2026-12-18 | 3.0.0-rc.1 `b052770b` | macOS 27.0.1 M1 | **Partial** | [Run and omissions](rc3-macos.md#ninth-release-check). Retested the final-cut clock. Screen and mic access, physical camera and live provider incomplete. |
+| 2026-12-18 | 3.0.0-rc.1 `b052770b` | Vivo Ubuntu 24.04 x64, X11 | **Partial** | [Run and omissions](rc3-linux.md#release-branch-at-b052770b). Retested duration and timeline edits. Wayland consent, physical devices and live provider incomplete. |
+| 2026-12-18 | 3.0.0-rc.1 `0eb4370a` | Windows 11 x64 VM | **Partial** | [Run and omissions](rc3-windows.md#w10-on-the-release-branch). Rechecked 16×, gallery appends and restored text. No physical mic, camera or live provider. |
+| 2026-12-18 | 3.0.0-rc.1 `0eb4370a` | macOS 27.0.1 M1 | **Partial** | [Run and omissions](rc3-macos.md#tenth-release-check). Checked legacy speed and decoded exports. Screen and mic access, physical camera and live provider incomplete. |
+| 2026-12-18 | 3.0.0-rc.1 `0eb4370a` | Vivo Ubuntu 24.04 x64, X11 | **Partial** | [Run and omissions](rc3-linux.md#release-branch-at-0eb4370a). Checked 16× exports and the gallery. Wayland consent, physical devices and live provider incomplete. |
+| 2026-12-18 | 3.0.0-rc.1 `43624a26` | Windows 11 x64 VM | **Partial** | [Run and omissions](rc3-windows.md#w11-on-the-release-branch). Rechecked export progress. The hidden-cursor recording exposed a timing defect. No physical mic, camera or live provider. |
+| 2026-12-18 | 3.0.0-rc.1 `43624a26` | macOS 27.0.1 M1 | **Partial** | [Run and omissions](rc3-macos.md#eleventh-release-check). Rechecked export progress and frame totals. Screen and mic access, physical camera and live provider incomplete. |
+| 2026-12-18 | 3.0.0-rc.1 `43624a26` | Vivo Ubuntu 24.04 x64, X11 | **Partial** | [Run and omissions](rc3-linux.md#release-branch-at-43624a26). Checked GTK export progress and terminal cuts. Wayland consent, physical devices and live provider incomplete. |
+| 2026-12-18 | 3.0.0-rc.1 `aedae1fa` | Windows 11 x64 VM | **Partial** | [Run and omissions](rc3-windows.md#w12-on-the-release-branch). First-frame cursor, gallery, local recognition, camera-only cache, layer removal and 2.5 import passed. Silent files could start model downloads. No physical mic, camera or live provider. |
+| 2026-12-18 | 3.0.0-rc.1 `aedae1fa` | macOS 27.0.1 M1 | **Partial** | [Run and omissions](rc3-macos.md#twelfth-release-check). Exclusions preserved. The toolbar lacked the expected confirmation. Screen and mic access, physical camera and live provider incomplete. |
+| 2026-12-18 | 3.0.0-rc.1 `aedae1fa` | Vivo Ubuntu 24.04 x64, X11 | **Partial** | [Run and omissions](rc3-linux.md#release-branch-at-aedae1fa). Exclusion feedback, clip-specific captions, mute/restore and export time checked. Wayland consent, physical devices and live provider incomplete. |
+| 2026-12-18 | 3.0.0-rc.1 `5c1f76f5` | Windows 11 x64 VM | **Partial** | [Run and omissions](rc3-windows.md#w13-on-the-release-branch). A silent capture now skips the download. The Windows compositor failed one of 583 tests on a seek past EOF. No physical mic, camera or live provider. |
+| 2026-12-18 | 3.0.0-rc.1 `5c1f76f5` | macOS 27.0.1 M1 | **Partial** | [Run and omissions](rc3-macos.md#thirteenth-release-check). Rechecked English and French feedback, exclusions and 16× rendering. Screen and mic access, physical camera and live provider incomplete. |
+| 2026-12-18 | 3.0.0-rc.1 `5c1f76f5` | Vivo Ubuntu 24.04 x64, X11 | **Partial** | [Run and omissions](rc3-linux.md#release-branch-at-5c1f76f5). Retested packaged CLI, MCP, GTK and duration after two cuts. Wayland consent, physical devices and live provider incomplete. |
+| 2026-12-18 | v3.0.0-rc.1 `79b926b654b38b2d0efad0e6740ecafb003d6302` | Windows 11 x64 VM, ZIP `01fb1b9e1ecb` | **Partial** | [Desktop and export results](rc3-windows.md#w14-on-the-release-branch). WGC, cursor, local STT, MCP 13/13, 2.5 import, duplicate layers and cuts. Ctrl+Space altered the transcript. A one-frame camera delay, a clipped media hint and a hosted packaging failure were also observed. [Fixes tested separately](rc3-windows.md#windows-checks-after-the-cut). No working mic, webcam or live provider. |
+| 2026-12-18 | v3.0.0-rc.1 `79b926b654b38b2d0efad0e6740ecafb003d6302` | macOS 27.0.1 M1, DMG `49ebccf52542` | **Partial** | [Results and omissions](rc3-macos.md#fourteenth-release-check). Eleven GUI exports, 2.5 comparison, MCP 13/13. French recording controls and caption click targets fixed after the cut. Screen and mic access denied, physical camera unavailable, live provider skipped. |
+| 2026-12-18 | v3.0.0-rc.1 `79b926b654b38b2d0efad0e6740ecafb003d6302` | Vivo Ubuntu 24.04 x64, X11, archive `fd0e051e59ad` | **Partial** | [Results and omissions](rc3-linux.md#release-branch-at-79b926b6). Capture, cursor, software audio, GTK 44/44 and MCP 13/13. [Progress bar corrected after the cut](rc3-linux.md#progress-fix-outside-the-frozen-package). Physical Wayland portal awaiting local consent, physical devices unverified, live provider skipped. |

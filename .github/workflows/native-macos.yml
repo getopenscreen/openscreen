@@ -10,6 +10,7 @@ on:
       - "public/fonts/**"
       - "public/cursors/**"
       - "public/sounds/**"
+      - "public/mediapipe/**"
       - "src/assets/openscreen-mark.png"
       - "src/i18n/locales/**"
       - ".github/workflows/native-macos.yml"
@@ -71,6 +72,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash scripts/stage-whisper-stt.sh darwin-${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}
+      - name: Stage ONNX Runtime for webcam background segmentation
+        run: node scripts/fetch-onnxruntime.mjs
       - name: Test the macOS narration bridge and build the shared editor
         run: |
           cd crates
@@ -103,6 +106,10 @@ jobs:
           test -f "$RESOURCES/fonts/Inter-Regular.ttf"
           test -f "$RESOURCES/cursors/default/arrow.png"
           test -f "$RESOURCES/sounds/click-down.wav"
+          test -f "$RESOURCES/mediapipe/selfie_segmentation/selfie_segmentation_landscape.onnx"
+          if [ "${{ runner.arch }}" = "ARM64" ]; then
+            test -f "${RUNNER_TEMP}/macos-native-dist/OpenScreen.app/Contents/Frameworks/libonnxruntime.dylib"
+          fi
           hdiutil verify "${RUNNER_TEMP}/macos-native-dist/OpenScreen-macOS-native.dmg"
           cd "${RUNNER_TEMP}/macos-native-dist"
           VERSION="$(OpenScreen.app/Contents/MacOS/OpenScreenApp --version)"

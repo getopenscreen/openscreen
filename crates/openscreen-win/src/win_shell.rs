@@ -14255,7 +14255,11 @@ fn write_diagnostics_bundle(state: &EditorPilotState) -> String {
                 .arg(arg)
                 .creation_flags(0x0800_0000)
                 .spawn();
-            format!("Diagnostics saved: {}", out_path.display())
+            let name = out_path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("diagnostics.zip");
+            format!("Diagnostics saved: {name}")
         }
         Err(err) => format!("Failed to write diagnostics ZIP: {err}"),
     }

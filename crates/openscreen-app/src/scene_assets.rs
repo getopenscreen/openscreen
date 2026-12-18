@@ -81,6 +81,7 @@ pub fn build_click_sound_for_document(doc: &AxcutDocument, gain_db: f32) -> Scen
 
     let mut visible_clips = openscreen_core::scene::resolve_visible_clips(doc);
     visible_clips.sort_by(|a, b| a.timeline_start_sec.total_cmp(&b.timeline_start_sec));
+    let speeds = openscreen_core::audio_live::doc_speed_spans(doc);
 
     let mut hits: Vec<SceneClickHit> = Vec::new();
     let mut programme_cursor_sec = 0.0_f64;
@@ -89,6 +90,7 @@ pub fn build_click_sound_for_document(doc: &AxcutDocument, gain_db: f32) -> Scen
         let clip_dur = (clip.source_end_sec.unwrap_or(clip.source_start_sec + (clip.timeline_end_sec - clip.timeline_start_sec))
             - clip.source_start_sec)
             .max(0.0);
+        let raw_span = openscreen_core::timeline::segment_raw_span_sec(clip, &doc.timeline.clips);
         if let Some(asset) = doc.assets.iter().find(|a| a.id == clip.asset_id) {
             let mut pts = load_cursor_points_for_media(&asset.original_path);
             pts.sort_by(|a, b| a.time_ms.total_cmp(&b.time_ms));
@@ -107,7 +109,13 @@ pub fn build_click_sound_for_document(doc: &AxcutDocument, gain_db: f32) -> Scen
                 if src_sec < clip.source_start_sec || src_sec > src_end {
                     return;
                 }
-                let t = programme_cursor_sec + (src_sec - clip.source_start_sec);
+                let raw_sec = raw_span.start_sec + (src_sec - clip.source_start_sec);
+                let t = programme_cursor_sec
+                    + openscreen_core::timeline::output_duration_of_raw_span(
+                        raw_span.start_sec,
+                        raw_sec,
+                        &speeds,
+                    );
                 hits.push(SceneClickHit {
                     time_sec: t.max(0.0),
                     gain: (base_gain * gain_scale).clamp(0.0, 2.0),
@@ -137,7 +145,11 @@ pub fn build_click_sound_for_document(doc: &AxcutDocument, gain_db: f32) -> Scen
                 push_src(rel_ms, base_gain * 0.7, true);
             }
         }
-        programme_cursor_sec += clip_dur;
+        programme_cursor_sec += openscreen_core::timeline::output_duration_of_raw_span(
+            raw_span.start_sec,
+            raw_span.start_sec + clip_dur,
+            &speeds,
+        );
     }
 
     hits.sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
@@ -263,5 +275,100 @@ mod tests {
         for sprite in scene.cursor.cursor_sprites.values() {
             assert!(Path::new(&sprite.path).is_file(), "missing {}", sprite.path);
         }
+    }
+
+    #[test]
+    fn build_click_sound_honors_trims_and_speed_regions() {
+        let dir = std::env::temp_dir().join(format!(
+            "openscreen-click-speed-{}",
+            openscreen_core::store::next_unique_id("t")
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let video_path = dir.join("take.mp4");
+        std::fs::write(&video_path, b"stub").unwrap();
+        let sidecar_path = format!("{}.cursor.json", video_path.display());
+        std::fs::write(
+            &sidecar_path,
+            serde_json::json!({
+                "samples": [
+                    { "timeMs": 1000.0, "interactionType": "click" },
+                    { "timeMs": 1100.0, "interactionType": "mouseup" },
+                    { "timeMs": 2500.0, "interactionType": "click" },
+                    { "timeMs": 2600.0, "interactionType": "mouseup" },
+                    { "timeMs": 4000.0, "interactionType": "click" },
+                    { "timeMs": 4100.0, "interactionType": "mouseup" },
+                    { "timeMs": 8000.0, "interactionType": "click" },
+                    { "timeMs": 8100.0, "interactionType": "mouseup" }
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let mut doc = create_empty_document("cs", "Click Speed", "2026-12-18T12:00:00Z");
+        doc.assets.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "a1",
+                "kind": "video",
+                "label": "take.mp4",
+                "originalPath": video_path.to_string_lossy().into_owned(),
+                "durationSec": 10.0,
+                "video": { "width": 1280, "height": 720, "fps": 30.0 }
+            }))
+            .unwrap(),
+        );
+        doc.timeline.clips.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "c1",
+                "assetId": "a1",
+                "sourceStartSec": 0.0,
+                "sourceEndSec": 10.0,
+                "timelineStartSec": 0.0,
+                "timelineEndSec": 10.0,
+                "origin": "user"
+            }))
+            .unwrap(),
+        );
+        // Trim [2..3s] and 2.0x speed over [0..6s]:
+        //   click@1.0s -> 0.50s (release@1.1s -> 0.55s)
+        //   click@2.5s -> suppressed (trimmed)
+        //   click@4.0s -> [0..2]@2x (1.0s) + [3..4]@2x (0.5s) = 1.50s (release -> 1.55s)
+        //   click@8.0s -> [0..2]@2x (1.0s) + [3..6]@2x (1.5s) + [6..8]@1x (2.0s) = 4.50s (release -> 4.60s)
+        doc.timeline.trim_ranges.push(openscreen_core::document::AxcutTrimRange {
+            id: "t1".into(),
+            asset_id: "a1".into(),
+            clip_id: Some("c1".into()),
+            start_sec: 2.0,
+            end_sec: 3.0,
+            reason: "cut".into(),
+            origin: openscreen_core::document::RegionOrigin::User,
+        });
+        doc.legacy_editor = Some(serde_json::json!({
+            "speedRegions": [{ "id": "s1", "clipId": "c1", "startMs": 0, "endMs": 6000, "speed": 2.0 }],
+            "cursorShow": true,
+            "cursorClickSound": true
+        }));
+
+        let cs = build_click_sound_for_document(&doc, 0.0);
+        let presses: Vec<f64> = cs.hits.iter().filter(|h| !h.release).map(|h| h.time_sec).collect();
+        let releases: Vec<f64> = cs.hits.iter().filter(|h| h.release).map(|h| h.time_sec).collect();
+        assert_eq!(presses.len(), 3, "trimmed click must be omitted: {presses:?}");
+        assert!((presses[0] - 0.50).abs() < 1e-6, "press 0: {presses:?}");
+        assert!((presses[1] - 1.50).abs() < 1e-6, "press 1: {presses:?}");
+        assert!((presses[2] - 4.50).abs() < 1e-6, "press 2: {presses:?}");
+        assert!((releases[0] - 0.55).abs() < 1e-6, "release 0: {releases:?}");
+        assert!((releases[1] - 1.55).abs() < 1e-6, "release 1: {releases:?}");
+        assert!((releases[2] - 4.60).abs() < 1e-6, "release 2: {releases:?}");
+
+        // Turning cursorShow off suppresses all click hits in resolved scene.
+        doc.legacy_editor.as_mut().unwrap()["cursorShow"] = serde_json::json!(false);
+        let mut scene = build_scene_description(
+            &doc,
+            SceneOutput { width: 1280, height: 720, fps: Some(30.0) },
+        );
+        resolve_scene_assets_for_document(&doc, &mut scene);
+        assert!(scene.click_sound.hits.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

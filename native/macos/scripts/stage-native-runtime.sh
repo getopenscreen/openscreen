@@ -46,6 +46,16 @@ cp "$stt/whisper-stt-server" "$bin/"
 for file in "$stt"/lib{ggml*,whisper*,parakeet*}.dylib; do
   if [[ -f "$file" ]]; then cp -L "$file" "$bin/"; fi
 done
+if [[ -f "$stt/libonnxruntime.dylib" ]]; then
+  cp -L "$stt/libonnxruntime.dylib" "$libs/libonnxruntime.dylib"
+  chmod u+w "$libs/libonnxruntime.dylib"
+  install_name_tool -id "@rpath/libonnxruntime.dylib" "$libs/libonnxruntime.dylib"
+  if otool -L "$libs/libonnxruntime.dylib" | sed 1d | grep -E '[[:space:]]/(Users|opt|usr/local|private|tmp)/' >/dev/null; then
+    echo "Unexpected external runtime dependency: $libs/libonnxruntime.dylib" >&2
+    exit 1
+  fi
+  codesign --force --sign - "$libs/libonnxruntime.dylib"
+fi
 "$bin/ffmpeg" -version >/dev/null
 "$bin/ffprobe" -version >/dev/null
 # The server has no --help flag. Its model check proves dyld loaded all STT libraries.

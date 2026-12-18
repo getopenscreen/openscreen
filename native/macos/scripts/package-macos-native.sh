@@ -81,7 +81,7 @@ bash "$SCRIPT_DIR/stage-native-runtime.sh" "$CONTENTS_DIR" "$MAC_FFMPEG_DIR" "$S
 
 # The app and both CLI entry points resolve these shared render assets
 # relative to Contents/MacOS. Preserve font licence files in the package.
-for assets in wallpapers fonts cursors sounds; do
+for assets in wallpapers fonts cursors sounds mediapipe; do
   cp -R "${REPO_ROOT}/public/$assets" "${RESOURCES_DIR}/$assets"
 done
 

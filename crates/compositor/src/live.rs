@@ -33,7 +33,7 @@ use crate::pipeline::Decoder;
 #[cfg(windows)]
 use crate::shared_frames::SharedRing;
 use crate::shared_frames::{SharedFrame, SlotBook};
-use crate::timeline_walk::{frame_step, FrameStep, NextFrameTime};
+use crate::timeline_walk::{frame_is_due, frame_step, FrameStep, NextFrameTime};
 use anyhow::Result;
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -572,7 +572,7 @@ impl Player {
             return Ok(true);
         }
         Ok(match self.sdec.peek_next_time_sec()? {
-            NextFrameTime::At(t) => t >= end_sec && t <= target_source_time,
+            NextFrameTime::At(t) => t >= end_sec && frame_is_due(t, target_source_time),
             NextFrameTime::Eof => true,
             NextFrameTime::Unknown => false,
         })
@@ -618,7 +618,9 @@ impl Player {
             // la dernière frame. Le reste — « due » vs « pas encore due » — est la même
             // règle, `>`/`<=` compris.
             match self.sdec.peek_next_time_sec()? {
-                NextFrameTime::At(t) if t <= target_source_time => self.sdec.commit_peek()?,
+                NextFrameTime::At(t) if frame_is_due(t, target_source_time) => {
+                    self.sdec.commit_peek()?
+                }
                 NextFrameTime::At(_) => return Ok(false), // pas encore due : on tient la courante.
                 // pts inexploitable : impossible de dire si elle est due. `step()` n'adopte
                 // qu'une frame écran par appel, donc l'adopter revient exactement à

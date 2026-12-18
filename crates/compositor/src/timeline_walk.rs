@@ -58,6 +58,12 @@ pub(crate) enum FrameStep {
     Hold,
 }
 
+/// The same instant can differ by a few ULPs after subtracting a clip start
+/// or adding a webcam offset. Allow one nanosecond for those roundoff errors.
+pub(crate) fn frame_is_due(pts_sec: f64, target_sec: f64) -> bool {
+    pts_sec <= target_sec + 1e-9
+}
+
 /// Décision pure de la sémantique de hold — extraite pour être testable sans ffmpeg ni
 /// fichier, parce que c'est ici que vivent les cas limites (EOF, pts inconnu, et la
 /// frontière exacte « due » vs « pas encore due »).
@@ -72,7 +78,7 @@ pub(crate) fn frame_step(next: NextFrameTime, offset_sec: f64, target_sec: f64) 
         NextFrameTime::Unknown => FrameStep::CommitAndStop,
         // `>` et non `>=` : une frame dont le pts vaut EXACTEMENT la cible est due
         // (« la dernière frame dont le pts est ≤ t »).
-        NextFrameTime::At(t) if t + offset_sec > target_sec => FrameStep::Hold,
+        NextFrameTime::At(t) if !frame_is_due(t + offset_sec, target_sec) => FrameStep::Hold,
         NextFrameTime::At(_) => FrameStep::Commit,
     }
 }
@@ -288,7 +294,7 @@ unsafe fn catch_up(dec: &mut Decoder, target: f64, clip_start: f64) -> Result<()
     // (a still screen), so the held frame is already the one a walk without skips shows. A seek
     // would round forward onto that future update.
     match dec.peek_next_time_sec()? {
-        NextFrameTime::At(next) if next > target => return Ok(()),
+        NextFrameTime::At(next) if !frame_is_due(next, target) => return Ok(()),
         NextFrameTime::Eof => return Ok(()),
         // Due: adopt it now. A seek clears the lookahead, and one that reuses the current
         // frame (`seek_to`'s same-frame path) would then skip this update for good.
@@ -304,7 +310,7 @@ unsafe fn catch_up(dec: &mut Decoder, target: f64, clip_start: f64) -> Result<()
     loop {
         let from = (target - back).max(clip_start);
         let frame = dec.seek_to(from)?;
-        if from <= clip_start || (!frame.is_null() && dec.cur_time_sec() <= target) {
+        if from <= clip_start || (!frame.is_null() && frame_is_due(dec.cur_time_sec(), target)) {
             return Ok(());
         }
         back *= 2.0;
@@ -336,7 +342,7 @@ pub(crate) unsafe fn seek_indexed(
         if current < target - timebase * 0.5 {
             return decode_seek_forward(decoder, target, timebase);
         }
-        if current <= target || from == 0.0 {
+        if frame_is_due(current, target) || from == 0.0 {
             return Ok(first);
         }
         back = (back * 2.0).max(CLIP_START_TAIL_TOLERANCE_SEC);
@@ -356,7 +362,8 @@ pub(crate) unsafe fn decode_seek_forward(
         let current = decoder.cur_time_sec();
         match next {
             NextFrameTime::At(next)
-                if current <= target && target < next
+                if frame_is_due(current, target)
+                    && !frame_is_due(next, target)
                     && next - current > CLIP_START_TAIL_TOLERANCE_SEC =>
             {
                 return Ok(decoder.cur_frame());
@@ -432,7 +439,7 @@ unsafe fn seek_clip_start(
             // after the cut confirms an interior gap in the stream.
             return Ok(matches!(
                 decoder.peek_next_time_sec()?,
-                NextFrameTime::At(next) if next > target
+                NextFrameTime::At(next) if !frame_is_due(next, target)
             ));
         }
         return Ok(accepted);
@@ -975,6 +982,25 @@ mod tests {
         // peut être 10 s plus loin. Elle ne doit surtout pas être adoptée à la seconde 1.
         assert_eq!(frame_step(NextFrameTime::At(10.0), 0.0, 1.0), FrameStep::Hold);
         assert_eq!(frame_step(NextFrameTime::At(10.0), 0.0, 10.0), FrameStep::Commit);
+    }
+
+    #[test]
+    fn aligns_fractional_frame_boundaries_after_a_clip_change() {
+        // At 30 fps, frame 42 is 0.4 s into a clip starting at 1 s.
+        // Frame 10 of its 25 fps camera is due at the same instant.
+        let target = 42.0 / 30.0 - 1.0;
+        assert_eq!(
+            frame_step(NextFrameTime::At(10.0 / 25.0), 0.0, target),
+            FrameStep::Commit
+        );
+        assert_eq!(
+            frame_step(NextFrameTime::At(0.3), 0.1, target),
+            FrameStep::Commit
+        );
+        assert_eq!(
+            frame_step(NextFrameTime::At(0.400001), 0.0, target),
+            FrameStep::Hold
+        );
     }
 
     #[test]

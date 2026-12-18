@@ -2005,7 +2005,12 @@ impl Win32PilotSession {
                 if msg.message == WM_QUIT {
                     return Ok(false);
                 }
-                let _ = TranslateMessage(&msg);
+                let playback_key = msg.message == WM_KEYDOWN
+                    && msg.hwnd == self.editor_hwnd
+                    && narration_input::consumes_playback_key(&self.ctx, msg.wParam.0 as u16);
+                if !playback_key {
+                    let _ = TranslateMessage(&msg);
+                }
                 DispatchMessageW(&msg);
             }
         }

@@ -281,6 +281,22 @@ fn put(ctx: &mut EditorWindowCtx, value: &str) {
     sync(ctx, true);
 }
 
+fn playback_shortcut(vk: u16, ctrl: bool, alt: bool) -> bool {
+    vk == VK_SPACE.0 && ctrl && !alt
+}
+
+// TranslateMessage can queue a printable WM_CHAR for Ctrl+Space. Filter the
+// original keydown before translation, since Ctrl may be up by the time the
+// character is delivered. Still dispatch the keydown to the playback handler.
+pub(super) fn consumes_playback_key(ctx: &EditorWindowCtx, vk: u16) -> bool {
+    if vk != VK_SPACE.0 || !ctx.state.narration.focused || ctx.state.focused_input.is_some() {
+        return false;
+    }
+    let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
+    let alt = unsafe { GetKeyState(VK_MENU.0 as i32) } < 0;
+    available(ctx) && playback_shortcut(vk, ctrl, alt)
+}
+
 pub(super) fn character(ctx: &mut EditorWindowCtx, unit: u16) -> bool {
     if ctx.state.dialog == ActiveDialog::NarrationVoice {
         return true;
@@ -378,8 +394,10 @@ pub(super) fn key(
     if ctrl && vk == 0x53 {
         return false;
     }
-    if ctrl && vk == 0x20 {
-        toggle_play_pause(ctx);
+    if playback_shortcut(vk, ctrl, alt) {
+        if !repeat {
+            toggle_play_pause(ctx);
+        }
         return true;
     }
     if ctrl && vk == VK_RETURN.0 {
@@ -596,5 +614,18 @@ pub(super) fn tick(ctx: &mut EditorWindowCtx) {
         std::thread::spawn(move || {
             let _ = tx.send(job.render());
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_ctrl_space_is_consumed_before_text_translation() {
+        assert!(playback_shortcut(VK_SPACE.0, true, false));
+        assert!(!playback_shortcut(VK_SPACE.0, false, false));
+        assert!(!playback_shortcut(VK_SPACE.0, true, true)); // AltGr
+        assert!(!playback_shortcut(b'V' as u16, true, false));
     }
 }

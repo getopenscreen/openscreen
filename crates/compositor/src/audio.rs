@@ -7,7 +7,7 @@ use crate::ffi::*;
 
 use crate::regions::SpeedSegment;
 use crate::scene::{
-    SceneAudio, SceneAudioTrack, SceneAudioTrackKind, SceneClickHit, SceneClickSound,
+    Scene, SceneAudio, SceneAudioTrack, SceneAudioTrackKind, SceneClickHit, SceneClickSound,
 };
 use anyhow::{bail, Result};
 use std::collections::{HashMap, VecDeque};
@@ -2025,6 +2025,23 @@ pub fn build_audio_concat_plan(
     AudioConcatPlan { total_samples: cursor, segments }
 }
 
+/// All platform encoders use the same programme clock and layer order.
+/// Erasing or replacing speech only removes the original recording. Apply
+/// those intervals after concatenation and before any voice, music or clicks.
+pub(crate) fn assemble_export_audio(
+    clips: Vec<Option<PlanarPcm>>,
+    plan: &AudioConcatPlan,
+    scene: Option<&Scene>,
+) -> PlanarPcm {
+    let mut recording = assemble_owned_pcm(clips, plan);
+    let Some(scene) = scene else {
+        return finish_audio(recording, SceneAudio::default());
+    };
+    mute_recording(&mut recording, &scene.primary_mutes);
+    let with_tracks = mix_external_tracks(recording, &scene.audio_tracks);
+    finish_audio(mix_click_hits(with_tracks, &scene.click_sound), scene.audio)
+}
+
 /// Reuse the clip allocation when one segment covers the whole programme.
 pub(crate) fn assemble_owned_pcm(
     mut clips: Vec<Option<PlanarPcm>>,
@@ -2927,6 +2944,48 @@ mod tests {
             out[0].iter().map(|v| (v * 100.0).round() / 100.0).collect::<Vec<_>>(),
             vec![0.5, 0.75, 0.25, 0.0]
         );
+    }
+
+    #[test]
+    fn export_erases_only_the_duplicate_and_keeps_the_replacement_take() {
+        let mut scene = Scene::from_json(r#"{
+            "clips": [],
+            "layout": {"preset":"picture-in-picture","webcamSize":1,"webcamShape":"circle","webcamMirror":false,"webcamReactiveZoom":false},
+            "effects": {"padding":0,"blur":false,"shadow":0,"roundnessFrac":0,"motionBlur":0},
+            "background": {"kind":"gradient","angleDeg":0,"stops":[]},
+            "zoomRegions": [],
+            "cursor": {"show":false,"size":1,"smoothing":0,"motionBlur":0,"clickBounce":1,"clipToBounds":false,"theme":"default"},
+            "output": {"width":640,"height":360,"fps":25},
+            "primaryMutes": [[0.13,0.19]]
+        }"#).expect("audio scene");
+        let path = std::env::temp_dir().join(format!("openscreen-take-{}.wav", std::process::id()));
+        // Two identical 100 ms clips. Only the copy has a 60 ms mute with a
+        // 20 ms take in the middle. Opposite signs expose any accidental sum.
+        write_wav(&path, &planar(&[-0.125; 960]));
+        scene.audio_tracks.push(SceneAudioTrack {
+            path: path.to_string_lossy().into_owned(),
+            kind: SceneAudioTrackKind::Voiceover,
+            start_sec: 0.15,
+            trim_end_sec: Some(0.02),
+            ..Default::default()
+        });
+        let plan = build_audio_concat_plan(&[3, 3], &[true, true], 30.0);
+        let recording = planar(&[0.25; 4800]);
+        let mixed = assemble_export_audio(
+            vec![Some(recording.clone()), Some(recording)],
+            &plan,
+            Some(&scene),
+        );
+        let _ = std::fs::remove_file(path);
+        for channel in mixed {
+            assert_eq!(channel.len(), 9600);
+            assert!(channel[2880] > 0.2, "original lost its voice");
+            assert!(channel[5760] > 0.2, "unaffected part of the copy");
+            assert!(channel[6240..7200].iter().all(|v| *v == 0.0));
+            assert!(channel[7680] < -0.05, "take was muted or doubled");
+            assert!(channel[8160..9120].iter().all(|v| *v == 0.0));
+            assert!(channel[9120] > 0.2, "recording did not resume");
+        }
     }
 
     #[test]

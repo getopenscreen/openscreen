@@ -2,11 +2,7 @@
 //! Aucun composite. Mesuré au plus extérieur (§10) : Instant (mappe QPC) autour de
 //! tout le run, deux lectures seulement. Rien dans la boucle ne peut fausser le fps.
 
-use crate::audio::{
-    assemble_owned_pcm, build_audio_concat_plan, finish_audio, mix_click_hits,
-    mix_external_tracks, mute_recording,
-    AacEncoder, PlanarPcm,
-};
+use crate::audio::{assemble_export_audio, build_audio_concat_plan, AacEncoder, PlanarPcm};
 use crate::audio_jobs::{decode_and_stretch_clip_audio, ClipAudioJobs};
 use crate::compositor::{Compositor, OUT_H, OUT_W};
 use crate::config::Cfg;
@@ -1855,21 +1851,6 @@ unsafe fn run_multi_inner(
     // La scène (déjà posée par l'appelant via comp.set_scene) pilote le curseur et le
     // fenêtrage par clip ; `walk_composited_timeline` s'en charge.
     let scene = comp.scene_snapshot();
-    let audio_settings = scene.as_ref().map(|scene| scene.audio).unwrap_or_default();
-    // Imported audio tracks (issue #350), cloned out of the borrowed scene.
-    let audio_tracks = scene
-        .as_ref()
-        .map(|scene| scene.audio_tracks.clone())
-        .unwrap_or_default();
-    let primary_mutes = scene
-        .as_ref()
-        .map(|scene| scene.primary_mutes.clone())
-        .unwrap_or_default();
-    // Click hits (the "mouse clicks" toggle), laid on the programme by the app.
-    let click_sound = scene
-        .as_ref()
-        .map(|scene| scene.click_sound.clone())
-        .unwrap_or_default();
 
     // ---- encodeur (choisi à l'exécution, cf. ExportCodec::candidates) + mux ----
     // Backend CPU : pas de pool D3D11 du tout. `av_hwdevice_ctx_init(D3D11VA)` échoue sur
@@ -2014,7 +1995,8 @@ unsafe fn run_multi_inner(
 
     comp.set_cursor_time(None);
     comp.set_timeline_time(None);
-    comp.set_scene(scene);
+    // Audio mixing still reads the original programme after the video pass.
+    comp.set_scene(scene.clone());
 
     {
         let _p = crate::export_probe::scope(crate::export_probe::Stage::Finalize);
@@ -2042,15 +2024,7 @@ unsafe fn run_multi_inner(
     );
     {
         let _p = crate::export_probe::scope(crate::export_probe::Stage::AudioFinish);
-        let mut recording = assemble_owned_pcm(clip_pcm, &audio_plan);
-        mute_recording(&mut recording, &primary_mutes);
-        let assembled_audio = finish_audio(
-            mix_click_hits(
-                mix_external_tracks(recording, &audio_tracks),
-                &click_sound,
-            ),
-            audio_settings,
-        );
+        let assembled_audio = assemble_export_audio(clip_pcm, &audio_plan, scene.as_ref());
         audio_encoder.encode(&assembled_audio, octx)?;
     }
 

@@ -29,11 +29,7 @@
 //! produit du H.264/H.265 avec accélération matérielle — c'est la même chose que les
 //! décodeurs, symétrique.
 
-use crate::audio::{
-    assemble_owned_pcm, build_audio_concat_plan, finish_audio, mix_click_hits,
-    mix_external_tracks,
-    AacEncoder, PlanarPcm,
-};
+use crate::audio::{assemble_export_audio, build_audio_concat_plan, AacEncoder, PlanarPcm};
 use crate::audio_jobs::{decode_and_stretch_clip_audio, ClipAudioJobs};
 use crate::compositor::Compositor;
 use crate::d3d::Gpu;
@@ -1327,17 +1323,6 @@ fn run_multi_inner(
     // exactement le bug de troncature en slow-motion que la doc de `walk_composited_timeline`
     // raconte avoir déjà coûté une fois.
     let scene = comp.scene_snapshot();
-    let audio_settings = scene.as_ref().map(|scene| scene.audio).unwrap_or_default();
-    // Imported audio tracks (issue #350), cloned out of the borrowed scene.
-    let audio_tracks = scene
-        .as_ref()
-        .map(|scene| scene.audio_tracks.clone())
-        .unwrap_or_default();
-    // Click hits (the "mouse clicks" toggle), laid on the programme by the app.
-    let click_sound = scene
-        .as_ref()
-        .map(|scene| scene.click_sound.clone())
-        .unwrap_or_default();
     frames = unsafe {
         crate::timeline_walk::walk_composited_timeline(
             clips,
@@ -1424,13 +1409,7 @@ fn run_multi_inner(
         {
             let _p = crate::export_probe::scope(crate::export_probe::Stage::AudioFinish);
             audio_encoder.encode(
-                &finish_audio(
-                    mix_click_hits(
-                        mix_external_tracks(assemble_owned_pcm(clip_pcm, &plan), &audio_tracks),
-                        &click_sound,
-                    ),
-                    audio_settings,
-                ),
+                &assemble_export_audio(clip_pcm, &plan, scene.as_ref()),
                 octx,
             )?;
         }

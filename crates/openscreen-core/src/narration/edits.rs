@@ -939,8 +939,19 @@ impl<G> Session<'_, G> {
                 if txt.iter().all(|ch| ch.is_whitespace()) {
                     tr.words.remove(idx);
                     let a = before.start_sec.max(c.source_start_sec);
-                    let b = before.end_sec.min(c.resolved_source_end_sec());
-                    remember_word(&mut doc, c, &group, before);
+                    // Erasing adjacent whole words must also silence the
+                    // sound between them. Never bridge a cut, an explicit
+                    // gap, a partial next word or an occurrence boundary.
+                    let b = s.pieces.get(i + 1)
+                        .filter(|next| {
+                            next.clip == p.clip
+                                && !next.gap()
+                                && r.end >= next.range.end
+                                && s.cut_between(p.time.end, next.time.start).is_none()
+                        })
+                        .map_or(before.end_sec, |next| source(c, next.time.start).max(before.end_sec))
+                        .min(c.resolved_source_end_sec());
+                    media::remember_audio_span(&mut doc, c, &group, before, b);
                     silence(&mut doc, &c.id, a, b);
                     caret_time = caret_time.min(p.time.start);
                 } else {

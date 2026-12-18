@@ -69,19 +69,41 @@ pub fn is_original(clip: &AxcutClip, entry: &ErasedNarration) -> bool {
 /// The first edit saves the source word and its audio references, in
 /// occurrence-local time. An overtype or later erasure cannot replace the
 /// original with a draft, even if its word ID or segmentation changed.
-pub fn remember_word(doc: &mut AxcutDocument, clip: &AxcutClip, group: &str, mut word: AxcutWord) {
-    if doc.timeline.erased_narration.iter().any(|e| {
-        is_original(clip, e)
-            && e.word.start_sec < word.end_sec - EPS
-            && e.word.end_sec > word.start_sec + EPS
-    }) {
-        return;
-    }
+pub fn remember_word(doc: &mut AxcutDocument, clip: &AxcutClip, group: &str, word: AxcutWord) {
+    let end = word.end_sec;
+    remember_audio_span(doc, clip, group, word, end);
+}
+
+pub(super) fn remember_audio_span(
+    doc: &mut AxcutDocument,
+    clip: &AxcutClip,
+    group: &str,
+    mut word: AxcutWord,
+    audio_end: f64,
+) {
     word.start_sec = word.start_sec.max(clip.source_start_sec);
     word.end_sec = word.end_sec.min(clip.resolved_source_end_sec());
-    let (a, b) = (word.start_sec, word.end_sec);
+    let b = audio_end.max(word.end_sec).min(clip.resolved_source_end_sec());
+    // A previous spelling correction may have archived just the word.
+    // Append only the newly covered interval to the rightmost original.
+    let saved = doc.timeline.erased_narration.iter_mut()
+        .filter(|e| {
+            is_original(clip, e)
+                && e.word.start_sec < word.end_sec - EPS
+                && e.word.end_sec > word.start_sec + EPS
+        })
+        .max_by(|l, r| l.word.end_sec.total_cmp(&r.word.end_sec));
+    let a = if let Some(e) = saved.as_ref() {
+        let end = e.audio_end_sec.unwrap_or(e.word.end_sec);
+        if b <= end + EPS || (e.word.end_sec - word.end_sec).abs() > EPS {
+            return;
+        }
+        end
+    } else {
+        word.start_sec
+    };
     let base = clip.timeline_start_sec - clip.source_start_sec;
-    let previous_mutes = doc
+    let mut previous_mutes: Vec<_> = doc
         .timeline
         .mute_ranges
         .iter()
@@ -92,7 +114,7 @@ pub fn remember_word(doc: &mut AxcutDocument, clip: &AxcutClip, group: &str, mut
             reason: LANE.to_owned(),
         })
         .collect();
-    let takes = doc
+    let takes: Vec<_> = doc
         .audio_tracks
         .iter()
         .filter(|t| {
@@ -102,9 +124,20 @@ pub fn remember_word(doc: &mut AxcutDocument, clip: &AxcutClip, group: &str, mut
         })
         .cloned()
         .collect();
+    if let Some(entry) = saved {
+        entry.audio_end_sec = Some(b);
+        entry.previous_mutes.append(&mut previous_mutes);
+        for take in takes {
+            if !entry.takes.iter().any(|t| t.id == take.id) {
+                entry.takes.push(take);
+            }
+        }
+        return;
+    }
     let entry = ErasedNarration {
         clip_id: clip.id.clone(),
         group_id: group.to_owned(),
+        audio_end_sec: (b > word.end_sec + EPS).then_some(b),
         word,
         takes,
         previous_mutes,
@@ -115,7 +148,10 @@ pub fn remember_word(doc: &mut AxcutDocument, clip: &AxcutClip, group: &str, mut
 }
 
 pub fn restore_erased_audio(doc: &mut AxcutDocument, clip: &AxcutClip, erased: ErasedNarration) {
-    let (a, b) = (erased.word.start_sec, erased.word.end_sec);
+    let a = erased.word.start_sec;
+    let b = erased.audio_end_sec.unwrap_or(erased.word.end_sec)
+        .max(erased.word.end_sec)
+        .min(clip.resolved_source_end_sec());
     // Drop a replacement only within this original interval. Keep the
     // snapshot in the document until the saved WAV references are rebound.
     let mut current = doc.audio_tracks.iter().filter(|t| {

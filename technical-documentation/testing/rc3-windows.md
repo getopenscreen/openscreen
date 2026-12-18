@@ -955,3 +955,28 @@ matched the reference from the headless test, including the duplicate.
 | H.264 stream in all three exports | `95fe826f06d7307cf41cf4be7f2e4f24c7cf0468f4a65c3c5de2d21d48413fc1` |
 | Original and restored 48 kHz mono float32 PCM | `6964f0f54d679858bf4f1490276727abab2266f068a5bdcdd16263de7cbd0347` |
 | PCM after erasure | `670fd0da5e35415109898cf7d1fd3fca3e229a2213b9eddc719241742b0ca757` |
+
+## Integration package at e0134194
+
+The [Windows workflow](https://github.com/getopenscreen/openscreen/actions/runs/50235090805)
+built artifact 17199463913 from `e01341948f7446c668e502f61af61c9f3ff5593b`.
+On 18 December we checked the outer digest, ZIP checksum, file count (244)
+and the three executables on both host and VM. The Windows ZIP was
+123,870,329 bytes. It is separate from the frozen draft.
+
+| File | SHA-256 |
+| --- | --- |
+| Actions archive | `67a0cc7c9a6ad756649ce312cd6fb66803c6b4638626af8b50525fba01b7bf8a` |
+| Windows ZIP | `4d4113076aa00478498df8f20fed0da298b2a0d2253a9f9e167f4efe5cc162ba` |
+| Editor | `064aec73ba22f3b4b16ca3af7f510bde885811f5e7dc25ca57f2ffd2f15a8928` |
+| CLI | `f5f6256e521a307dc949a678e9f9ae2015f895888638081fe197eef3e2bc8222` |
+| MCP | `f10f1dc374223efb18422bb4276a96f2f393f06487562a32a086a3e4e36ead40` |
+
+The [180° crop](#180-rotation-and-off-centre-crop) opened at 3 px.
+Dragging to the right, applying, saving and reopening Edit clip displayed
+160 px. Playback and pause showed the same inverted counter. The VM's
+456 × 360, 600-frame MP4 matched the local corrected export byte for byte.
+The 14 stdio tests passed on the host in 13.58 s and on the VM in 63.39 s.
+The additional [MCP-15 check](rc3-mcp.md#speed-cuts-and-subtitle-timing)
+subsequently exposed a subtitle timing regression on this ZIP.
+This run did not repeat capture or paid synthesis.

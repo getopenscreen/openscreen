@@ -928,3 +928,63 @@ test passed. Clippy passed for all targets in the six native crates.
 This exercises the provider adapter used by the desktop worker. It
 does not add an MCP stop tool or establish that a live provider stopped
 a model. See [TR3-27](transcript-v3.md#generate-cancel-and-restore).
+
+## Speed, cuts and subtitle timing
+
+On 18 December we edited a 45 s project in the Windows VM using the
+frozen rc.1 ZIP. The five occurrences lasted 12, 6, 10, 12 and 5 s.
+D was a duplicate of A. A played at 2× and B had a cut at 3–5 s in
+its source. The transport read 37 s. Clicking 12 s on the vertical ruler
+showed C at 2 s. Playback crossed from C to D at 20 s. Restoring B put
+the same position in C two seconds later. Undo put the cut back.
+
+At 3 s into C, pressing Ctrl+Delete twice recorded two adjacent source
+intervals at 3–4 and 4–5 s. A single margin marker represented both.
+The transport read 35 s. We saved a copy before restoring the marker.
+Restoration reopened 2 s in C and left B's cut untouched.
+
+The saved copy went through the packaged standalone MCP server using
+the official client over loopback HTTP. Only the test asset paths changed
+between guest and host. Inspection reported two visible cut groups. The
+project and its revision stayed unchanged through SRT, WebVTT and MP4
+exports. **The RC wrote late subtitle files.** It compressed the cuts but
+ignored A's playback speed. The captions embedded in the VM video used
+the correct clock. MCP-15 reproduced the error on the later Windows ZIP
+at `e0134194` too.
+
+| Cue | RC subtitle times in s | Corrected SRT and WebVTT in s | Embedded MP4 frames, end excluded |
+| --- | --- | --- | --- |
+| A, first phrase | 0.500–3.550 | 0.250–1.775 | 8–54 |
+| A, second phrase | 7.100–10.430 | 3.550–5.215 | 107–157 |
+| B before its cut | 12.500–15.000 | 6.500–9.000 | 195–270 |
+| D, first phrase | 24.500–27.550 | 18.500–21.550 | 555–647 |
+| D, second phrase | 31.100–34.430 | 25.100–28.430 | 753–853 |
+
+Both VM exports were 584 × 360 at 30 fps, with 1,050 frames. The
+source counters jumped from B and C at 2.96 s to 5 s at the two joins.
+The duplicate started at output time 18 s, and E at 30 s. To measure
+caption visibility we decoded the images with and without captions as
+grayscale and compared the 304 × 28 area starting at (140, 332) in
+each pair. Mean absolute differences above 5, 8 and 10 on a 0–255
+scale all produced the same five intervals. Each boundary is the first
+frame at or after the corrected subtitle time.
+
+The new core test initially reproduced the problem. It now passes for
+both the native speed range and a legacy project with a second 0.5×
+interval inside a cue. All 55 core tests passed. The two corrected local
+Windows commands passed 15/15 stdio scenarios in 23.54 s. The HTTP run
+produced the five corrected cues above without modifying the project.
+
+| File | SHA-256 |
+| --- | --- |
+| VM desktop with captions | `1d9353f39bccbe2b60dd63935e4afe700b4053728af4e35c66a725528e8bbc23` |
+| VM desktop without captions | `f4c608f49612ca2c4062bb56cc13cfcc0e645c310357fbfacaf13a746e190f2a` |
+| Corrected SRT | `8031ebe4c667f0849213923c85c40f8dbd30b2f709523275704617c8bbfe14f3` |
+| Corrected WebVTT | `00a76279341e889ec1cc4c3c268eb5dfa50b5165f9a3f64242c8acae93cd7198` |
+| Windows MCP-15 harness | `1f81f396595ad31dd1b5d7f37da5f11e245d9f0efa65ef821706026dacd248b6` |
+
+The correction is in [056f9e3e](https://github.com/getopenscreen/openscreen/commit/056f9e3eb748ff9a501e729f2fdccbfac715e1fe).
+The six-crate Windows run passed 343 tests, including cases already counted
+above. Three optional compositor and FFmpeg tests passed separately.
+The 15-case stdio run included the local Whisper test. Clippy passed for
+all six crates. The hardware camera test was excluded.

@@ -180,7 +180,9 @@ Changes affect caption presentation and never schedule speech or camera generati
 
 Use `exportCaptions` with `projectId` and an absolute unused `outputPath` ending in
 `.srt` or `.vtt`. An optional `language` overrides the current setting for this file.
-The output follows the edited timeline, including cuts and repeated occurrences.
+The output follows playback time, including cuts, speed changes and repeated
+occurrences. The frozen rc.1 build omits speed changes from external subtitle
+files. For that regression see [the measured example](../testing/rc3-mcp.md#speed-cuts-and-subtitle-timing).
 Export also works when burn-in is disabled. A successful response includes `cueCount`
 and `bytes`. A project with no timed cues produces an error before creating the file.
 Writing a subtitle file requires edit permission. It does not change the saved project.

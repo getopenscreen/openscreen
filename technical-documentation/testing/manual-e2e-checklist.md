@@ -24,13 +24,14 @@ fixes. Verify the next packaged builds before publication. Outstanding checks in
 physical devices, macOS capture permission, the Wayland portal and fresh voice and
 lip-sync generation, cancellation and recovery.
 
-**Checks after the cut.** On [1720b0e4](rc3-mcp.md#integration-packages-at-1720b0e4),
-all four installations passed the 14 offline MCP scenarios. The Windows VM
-reopened a restored voice take and exported a byte-identical MP4. Mac and
-Linux still had preview problems with rotated clips. See the separate fixes
-and local checks for [Windows](rc3-windows.md#180-rotation-and-off-centre-crop),
-[Mac](rc3-macos.md#crop-and-rotation-after-1720b0e4) and
-[Linux](rc3-linux.md#crop-and-rotation-after-1720b0e4).
+**Checks after the cut.** The [audio fix](rc3-mcp.md#integration-packages-at-1720b0e4)
+restored a recorded take exactly. The later packages at `e0134194` passed
+the rotated crop checks on [Windows](rc3-windows.md#integration-package-at-e0134194),
+[Mac](rc3-macos.md#integration-package-at-e0134194) and
+[Linux](rc3-linux.md#integration-package-at-e0134194), and all four installations
+passed MCP-01–14. [MCP-15](rc3-mcp.md#speed-cuts-and-subtitle-timing)
+then caught a six-second delay in external subtitles on the 35 s test project.
+Repeat this check on every package alongside the embedded captions.
 
 Run the full applicable desktop pass on the **Windows VM, Mac and Vivo Linux desktop**, including
 the [32 Transcript V3 checks](transcript-v3.md). Use **2.5.0** as the comparison build for retained
@@ -1474,3 +1475,8 @@ These checks are the human slice: an agent cannot click Apple's picker (see abov
 | 2026-12-18 | Development `efe3a1f95ec881a73814a0d5b166e2f84b99d1b0` | Windows VM, executable `07ab762c8bb7` | **Partial** | [Rotated crop](rc3-windows.md#180-rotation-and-off-centre-crop) stayed aligned through dragging, save, reopen, playback, pause and MP4. The duplicate stayed upright and intact. Targeted local build, no full package, hardware or paid tests. |
 | 2026-12-18 | Development `977b34d7275da793fb1ea4d7c28d86d32221c197` | Mac M1, executable `86ca27a2056d` | **Partial** | [Four rotated or cropped occurrences](rc3-macos.md#crop-and-rotation-after-1720b0e4), 4:3 content, square crop and overlay passed. Decoded streams matched the CI export. Local build only. Capture and paid services still open. |
 | 2026-12-18 | Development `4e7ed23c5e04c79c8f7e5a5e4eff9f680e5f8ae8` | Vivo Ubuntu 24.04 X11, executable `ae90e9296c5d` | **Partial** | [Rotated crop](rc3-linux.md#crop-and-rotation-after-1720b0e4) passed in two languages, including reopen, independent duplicate and 120/120 decoded frames. Local GTK build only. Separate snapshot modal, Wayland, hardware and paid work untested. |
+| 2026-12-18 | Native 3.0.0-rc.1 `79b926b654b38b2d0efad0e6740ecafb003d6302` | Windows VM and host, ZIP `01fb1b9e1ecb` | **Partial** | [TR3-02 and TR3-14](rc3-mcp.md#speed-cuts-and-subtitle-timing) passed seek, 2× speed, repeat Ctrl+Delete, grouped restore and 35 s MP4. Exported SRT and WebVTT ran six seconds late. Targeted edit only, no devices or live synthesis. |
+| 2026-12-18 | Integration `e01341948f7446c668e502f61af61c9f3ff5593b` | Windows host and VM, ZIP `4d4113076aa0` | **Partial** | [Packaged crop retest](rc3-windows.md#integration-package-at-e0134194) matched the corrected MP4. Both MCP runs passed 14/14. New MCP-15 failed. No live capture or provider. |
+| 2026-12-18 | Integration `e01341948f7446c668e502f61af61c9f3ff5593b` | Mac M1, DMG `7265199ff5e3` | **Partial** | [Packaged retest](rc3-macos.md#integration-package-at-e0134194) passed 12/12 crop comparisons, six dialogs, two full decoded exports and 14/14 stdio. TCC, hardware and live provider checks remain open. |
+| 2026-12-18 | Integration `e01341948f7446c668e502f61af61c9f3ff5593b` | Ubuntu 24.04 Vivo X11, archive `4dff60a8539e` | **Partial** | [GTK crop retest](rc3-linux.md#integration-package-at-e0134194) passed all 360 frames in three exports. CLI minimum 180 px per side. Four loopback provider tests, 14/14 stdio and three audio restores passed. Wayland consent, hardware and live services untested. |
+| 2026-12-18 | Development `056f9e3eb748ff9a501e729f2fdccbfac715e1fe` | Windows host, native debug CLI and MCP | **Partial** | [MCP-15](rc3-mcp.md#speed-cuts-and-subtitle-timing) and 14 other stdio cases passed. All five SRT and WebVTT intervals matched VM MP4 burn-in to the frame. Source build, no device capture or paid provider. |

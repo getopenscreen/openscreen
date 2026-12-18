@@ -79,6 +79,13 @@ speech. A silent audio track is a different case. Confirm the stream layout with
   Seek from a word, the middle of C and the last visible pause. Play across a clip boundary
   and back. The picture, playhead and transcript follow the same passage. Introduce a cut and
   a speed change upstream. Check the displayed playback time again, allowing for rounding.
+  For a timed cross-check use 12, 6, 10, 12 and 5 second clips. Double the
+  speed of A, cut B from 3 to 5 s and place the caret 3 s into silent C.
+  Use Ctrl+Delete twice. Check for one margin marker for the two adjacent cuts
+  on C, two individual source ranges, and a 35 s transport. Restore C from
+  its marker. Playback should return to 37 s and B should keep its own cut.
+  Repeat with captions and compare the five cue boundaries against the
+  [measured MP4 and sidecars](rc3-mcp.md#speed-cuts-and-subtitle-timing).
 - [ ] **TR3-03** Move inside a word with arrows, drag a range over a line wrap, extend with
   `Shift`, copy and paste accented text, then undo and redo. Use `Ctrl+Home` and `Ctrl+End`
   and toggle playback with `Ctrl+Space`. The caret, selected characters and focus stay visible.
@@ -423,6 +430,7 @@ in the command above.
 | MCP-12 | Insert at the very end of a variable-rate recording with a trailing audio-only interval. The last real picture is green after a red sequence. Decode all 12 still frames and check that all are green. With the optional VM fixture, also compare all 12 frames against the last decoded source frame and check the full export duration after the existing cut. |
 | MCP-13 | Launch both stdio entry points without edits in a fresh profile and remove provider keys from the environment. Check all four direct provider tools for an explicit cost warning in `tools/list`. Each must return `consent_required` before checking avatar setup or credentials. Verify the same refusal for paid V3 generation, a review with external samples, voice scheduling, profile updates and camera switching. Check the original project after both runs. |
 | MCP-14 | On a silent clip, write a space and a line break in Overtype. Check the two-character range and empty request list. Fill both media, reopen via the other server and verify the review stays empty. Replace the range with “Hello” and expect one voice request. This case was added after rc.1. |
+| MCP-15 | Give a four-second clip a take at 0.5–1.5 s and duplicate it. Remove seconds 2–3 from the first occurrence and set its speed to 2×. Export SRT from the standalone server and WebVTT from the CLI server. Expect cues at 0.25–0.75 s and 2–3 s with an unchanged project. |
 
 For MCP-03, MCP-05 and MCP-09 check the center of the test pattern on every decoded frame
 and verify motion after the insertion. File duration, a correct audio track and a visible

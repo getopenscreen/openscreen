@@ -1201,3 +1201,72 @@ The shared export renderer and the CI image above were unchanged.
   saved crops, stream digests, screenshots and test results are in
   `mac-crop-dev/modal30-checks`. This local retest did not revisit
   hardware capture or paid services.
+
+## Integration package at e0134194
+
+**Targeted retest passed on 18 December 2026.** The macOS package now
+preserves the crop and rotation in pause, playback and export. The editor
+stayed open after all six dialogs. The 14 headless scenarios also passed.
+
+[Actions run 50235090807](https://github.com/getopenscreen/openscreen/actions/runs/50235090807)
+built `e01341948f7446c668e502f61af61c9f3ff5593b`. The app and CLI report
+`3.0.0-rc.1`. This is a separate post-cut integration build. We checked
+the ARM64 ZIP against the Actions digest, verified the DMG on both hosts,
+mounted it read-only and compared the extracted app with the mounted copy.
+Strict signature verification passed with an ad hoc signature. The test
+machine was an Apple M1 running macOS 27.0.1 (26A434).
+
+| File | SHA-256 |
+| --- | --- |
+| Artifact `17199872125` | `2c5bb262d4c7144979a8d8ae48b42be28d019da749b5da4b2cee20fb06589c4b` |
+| DMG, 49,131,350 bytes | `7265199ff5e33412ba559c82aaf206cff435a0978c3a56ae6768dfb3b2bbebfc` |
+| OpenScreenApp | `05a4a4bbcf6dbecdc329824e040baa2359c52531a06978b2e30b47b62eecb8fb` |
+| openscreen-cli | `426071e596b6a14f0acd1742d391b81b1a535a72142b78fe3e9d7f639a39343a` |
+| openscreen-mcp | `2e0e3be6ecf6c49fe8f669699b02f91f777ddd62c4a2bf625efb28e928522c9a` |
+
+### Desktop and export
+
+- M873–874 used four six-second occurrences of one asymmetric chart.
+  At 2, 8, 14 and 20 s we checked the full picture, the right crop,
+  that crop turned 180°, then the full picture turned 180°. Each view
+  kept the expected orientation before, during and after playback.
+  M897–900 also preserved a half-width crop and uncropped 4:3 video.
+- The color check sampled a 79 × 45 grid inside each picture and
+  compared it with all four exported views. It found the intended
+  framing in 12/12 captures, up from 4/12 on `1720b0e4`. At most 13.2%
+  of thresholded channel values differed from the intended view. The
+  closest alternative differed by at least 43.9%. This checks geometry,
+  allowing for motion and display color conversion.
+- M875–880 closed Export with Cancel and the cross before and after
+  rendering. M881–889 closed Settings and Open project, loaded a
+  fixture, cancelled Shortcuts, imported an MP4, opened a saved
+  recording and cancelled Edit clip. Window 4803 stayed usable.
+- Both H.264/AAC exports contained 720 frames at 1280 × 720, 30 fps,
+  24 s. The complete decoded streams matched each other, the previous
+  CI export and the locally fixed build. Video SHA-256 was
+  `d67cef6333ad626cb34ae6df88e2efa29cf52cfa27d61220be14003a0d44f90b`
+  and audio SHA-256 was
+  `78faf24c79f67e270a58892bf89fc26f46f0ed853041d0f604f69fff19d40fa4`.
+- M891–895 reopened a 360 × 360 selection on a 640-pixel source.
+  It showed X = 229 at 180° and X = 51 at 0°. Reset restored 180°
+  and disabled Apply. A drag to X = 156 saved source X = 124, as
+  required by the 2.5.0 rule `640 - 360 - 156`. Duration stayed at 10 s.
+
+### Headless and coverage limits
+
+The `narration_stdio` harness from the same commit used
+`OPENSCREEN_MCP_BIN_DIR` to target the two extracted binaries.
+All 14 tests passed in 7.24 s with zero skips, including local Whisper,
+duplicate isolation, camera restore, whitespace handling and cached
+media. The insertion export had 110 frames at 25 fps over 4.40 s.
+
+The preceding pass found macOS capture and microphone access denied.
+This targeted retest skipped live capture and paid generation. We did
+not request permissions, change settings or publish any build. We
+released the remote session. Full release qualification remains partial.
+
+The evidence folder `mac-integration-e013` holds the image, metadata,
+`preview-check.json`, `compare-frames.py` and `cie013-checks` with the
+screenshots, project copies, logs and outputs. From that folder run
+`python compare-frames.py cie013-checks/screenshots cie013-checks/matrix32.png M874-ci32 -`
+with NumPy and Pillow to repeat the framing check.

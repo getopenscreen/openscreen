@@ -1131,3 +1131,152 @@ The local `linux-integration-1720/crop-evidence` folder contains the fixture, ar
 and the decoded measurements in `results.json`. The two Python probes use
 relative paths from the isolated QA directory. File hashes are collected
 in `crop-evidence.sha256`.
+
+## Integration package at e0134194
+
+18 December 2026 on the Vivo running Ubuntu 24.04.4 LTS x86_64.
+The GTK checks used the isolated 1280×720 X11 desktop. The existing 3.0.0-rc.1
+package and its results were unchanged.
+
+### Package identity
+
+[Linux Actions run 50235090762](https://github.com/getopenscreen/openscreen/actions/runs/50235090762)
+built `codex/rc3-native-integration` at
+`e01341948f7446c668e502f61af61c9f3ff5593b`. Artifact `17198979209`
+matched the run's head SHA. The ZIP matched the SHA-256 from the Actions API.
+The enclosed archive, the file extracted by `gh run download` and the copy
+transferred to the Vivo matched the supplied checksum. I started the
+packaged `openscreen-linux` directly and checked the executable hashes
+before and after the replay.
+
+| File | SHA-256 |
+| --- | --- |
+| GitHub artifact ZIP | `b0af74931844acc552e4e02c7159022db5c2dd3055cc3d5cd3ef81be6ed93916` |
+| `openscreen-linux-native-3.0.0-rc.1-x86_64.tar.gz` (179,259,455 bytes) | `4dff60a8539e0aa82ab5d7f30c33472b14094e8cecbd3f85dc9a1d8c848c9260` |
+| GTK executable | `77a57f6d6c2925cd9169a1af49949f864fbf9942b0adf68723da365fcdbc8c83` |
+| Packaged CLI | `054e451cf4d7a1b6677a53436ea62a6d5ec30eade478ae134dffaa2f6b793efc` |
+
+### Rotated crop on duplicated footage
+
+**Pass**. The baseline is the rotation suite in
+`v2.5.0:src/components/ai-edition/EditClipModal.test.tsx` from line 362.
+The asymmetric 640×360 source has four coloured quadrants in the selected
+region and a white marker outside it. Both two-second occurrences initially
+use a 50% × 30% source rectangle at (10%, 20%). Only the first is rotated
+180°. The same GTK path on the previous `1720b0e4` CI build showed the
+full upright source and saved the wrong direction of movement.
+
+| Action in the packaged app | Observed result |
+| --- | --- |
+| Select the first clip in the English inspector | The preview shows the turned crop. The panel reads left 40%, top 50%, width 50%, height 30% with 180° selected. |
+| Advance Left and Top by one step each, apply, save | The displayed origin becomes (41%, 51%). The saved source origin is (9%, 19%) within 1e-10. |
+| Apply 0°, then apply 180°, saving each time | All three saved projects retain the same source rectangle. The preview turns with the control. |
+| Close and reopen the saved project in French | The inspector restores (41%, 51%) at 180°. The four sliders and both action buttons fit without scrolling. |
+| Seek to and select the second occurrence | It remains upright at (10%, 20%) throughout the test. The original fixture is unchanged. |
+| Switch to Transcript and Composition after export | Both panels remain accessible. |
+
+Four RGB samples per screenshot checked the quadrant order at six GUI
+checkpoints. The GTK export at source resolution yielded 320×108, 30 fps
+and four seconds. The packaged CLI rendered the same saved project at
+640×216 and the untouched control at 640×360. Decoding all 120 frames
+of each output showed yellow, blue, green, red in reading order on frames
+0–59 and red, green, blue, yellow on frames 60–119. The pattern was
+silent by design. The CLI logged missing audio and kept that silence.
+
+**CLI size limit.** The extra CLI check at the exact GTK source size
+(320×108) returned `Invalid export dimensions or frame rate`. The shared
+CLI and MCP export path enforces the declared minimum of 180 pixels per
+side in `crates/openscreen-mcp/src/tools.rs` and
+`crates/openscreen-app/src/mcp_runtime.rs`. The second CLI run used twice
+the original dimensions to preserve the same aspect ratio. The three
+visual checks compare quadrant order and timing across different output
+dimensions.
+
+| MP4 | SHA-256 |
+| --- | --- |
+| GTK export | `0222ee5945c58fcdc5c348325f9064f072e60e27727feef5a3f2cac975547d60` |
+| CLI export of the saved project | `12fab5da2cbf2de615a0a8fb2e55af8a1bd2d9a2e49cf4284a2927ced4deeaa3` |
+| CLI export of the original fixture | `4308f155b7de82363723740540315dd3add154b8fffd547b86b4c28f1bddb065` |
+
+### Offline cancellation tests
+
+The source tests ran separately from an archive of the same Git commit
+with Rust 1.97.1, an empty temporary home, Cargo offline and no provider
+credentials. I ran the following command.
+
+```sh
+cargo test --offline --locked --manifest-path crates/Cargo.toml -p openscreen-app --lib fal_ -- --nocapture --test-threads=1
+```
+
+All four selected tests passed in 1.74 s. A loopback HTTP server verified
+that cancellation targeted the accepted request. The test covered a queued
+job (HTTP 200), processing (202) and rejected cancellation (400). Local
+processing stopped in each case. The URL checks rejected unrelated queue
+hosts and request IDs. The other cases covered progress and provider
+configuration.
+
+### Evidence and limits
+
+The `evidence` folder contains the run and artifact metadata, checksums,
+desktop captures and input steps, the fixture and saved documents, decoded
+samples, all three MP4s, and Rust test logs. `package-evidence.sha256`
+lists the evidence hashes. The GTK replay used Cairo on X11. It did not
+exercise Wayland capture, physical devices, or the complete release suite.
+No provider request was made. A live provider's billing or cancellation
+semantics are outside the scope of the loopback test.
+
+### Headless checks on the same package
+
+**14 of 14 tests passed in 18.99 seconds.** None failed, were ignored or were filtered out.
+The three extra audio restoration checks also passed on the Vivo running Ubuntu 24.04.4 LTS on 18 December 2026.
+
+This pass used the Linux package from [GitHub Actions run 50235090762](https://github.com/getopenscreen/openscreen/actions/runs/50235090762), artifact `17198979209` for commit `e01341948f7446c668e502f61af61c9f3ff5593b`.
+The SHA-256 digests of the tarball and the five extracted executables matched on Windows and on the Vivo.
+`OPENSCREEN_MCP_BIN_DIR` pointed to the CLI and MCP binaries extracted from the package.
+The `81a4c470` test launcher was reused because `narration_stdio.rs` has the same Git blob
+`ed29fa7c408ff09505c490daed50da36f06e7f61` at both revisions.
+It ran with `--include-ignored --nocapture --test-threads=1` in an isolated profile.
+No display access, provider credentials or paid requests were used.
+
+Local Whisper recognized 22 English words on one duplicate, wrote four timed cues
+and processed a 9.408 s WAV. The hardware H.264 VAAPI export contained 110 frames in
+4.4 s at 25 fps.
+
+#### Restoring a recorded take on the first of two identical clips
+
+The standalone MCP server imported a silent 10 s recording and kept a 3.329 s WAV
+at 1.75 s for “1, 2, 3.” It duplicated the clip, enabled bold captions and exported
+a reference MP4, SRT and WebVTT. Erasing all three words silenced only the first
+occurrence. We read the remaining markers after each restore.
+
+| Client | Restore order | Result |
+| --- | --- | --- |
+| `openscreen-mcp` | First to last | Identical to the reference |
+| `openscreen-cli mcp` | Last to first | Identical to the reference |
+| `openscreen-cli mcp` | Middle word alone | Identical to the reference |
+
+The second clip kept its original word times throughout.
+The 512 × 288 exports each contained 500 frames in 20 s at 25 fps.
+All 3,842,048 bytes of decoded 48 kHz stereo PCM matched the reference, including AAC padding.
+The mono downmix, complete MP4, SRT and WebVTT matched byte for byte in all three cases.
+
+#### SHA-256 digests
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Linux tarball | `4dff60a8539e0aa82ab5d7f30c33472b14094e8cecbd3f85dc9a1d8c848c9260` |
+| CLI | `054e451cf4d7a1b6677a53436ea62a6d5ec30eade478ae134dffaa2f6b793efc` |
+| MCP | `dd4e8240f219c0c00f122bdfc4060c666ec7d1aa5d0c34a31a3da3bc4ab5ae91` |
+| Stdio test launcher | `158ab60b92eb6aa24e00ef0cd9170c016facfea11e9aca805336bfd0397c77b8` |
+| Stdio export | `d108d78c59233b8257d5a23aa1a7ac5cd3eded01f8d34468010163436e4ac313` |
+| Whisper SRT | `427b7b5c4ee05ca88703fdd3fa53ae6ac6a8bc928382e1241815a826651116e4` |
+| Original and restored MP4 | `f3bfa00ceabda7a4050fef753987d2dc5079ff8384e84c1512fea851a58bdf0f` |
+| Decoded stereo PCM | `5958a101e1ff770a1b3c18831b0a8029e3511ccc3f5363ccb8f0a4c7ffad80e1` |
+| Restored SRT | `4a328242a75f2198952f0bbda35a2c7640705cbcef2ddd2155be54dae49422a9` |
+| Restored WebVTT | `20e36933f39ecf12923b0afc425c11d225fa2eccb8cdeaaeeecc0b4de2a4f1a9` |
+| Evidence tarball | `ee46ef62d6aa62fdc633488290e32bc89f71fa0a5c5c7d8febd258d31ea98778` |
+
+The evidence archive (`mcp-evidence/mcp-evidence-e013.tgz`) contains the stdio log (`mcp-evidence/evidence/run.QxQdLx/stdio.log`),
+standalone MCP results (`mcp-evidence/evidence/fixed/results.json`),
+CLI results (`mcp-evidence/evidence/extra/results.json`), scripts, project snapshots and media.
+After transfer, we checked the archive and all 87 file digests.

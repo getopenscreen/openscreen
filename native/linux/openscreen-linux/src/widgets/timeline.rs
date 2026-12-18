@@ -862,20 +862,8 @@ pub fn snapshot_timeline(
 // Keep the raw ruler for cut handles, while the transport and Transcript
 // both display the length and position of the final edited programme.
 fn playback_label(doc: &AxcutDocument, raw_sec: f64) -> String {
-    let speeds = openscreen_core::audio_live::doc_speed_spans(doc);
-    let at = |t| {
-        openscreen_core::timeline::project_raw_timeline_sec_to_playback(
-            &doc.timeline.clips,
-            &doc.timeline.trim_ranges,
-            t,
-            &speeds,
-        )
-    };
-    format!(
-        "{} / {}",
-        format_timecode(at(raw_sec)),
-        format_timecode(at(timeline_span_duration_sec(doc)))
-    )
+    let (at, total) = openscreen_core::audio_live::transport_times(doc, raw_sec);
+    format!("{} / {}", format_timecode(at), format_timecode(total))
 }
 
 fn format_timecode(sec: f64) -> String {

@@ -735,6 +735,17 @@ pub fn project_raw_timeline_sec_to_playback(
     raw_sec: f64,
     speed_spans: &[SpeedSpan],
 ) -> f64 {
+    playback_position_and_duration(clips, trim_ranges, raw_sec, speed_spans).0
+}
+
+/// Return the position and programme duration from one walk of the kept spans.
+/// The mixer's position can intentionally run past the last playable frame.
+pub(crate) fn playback_position_and_duration(
+    clips: &[AxcutClip],
+    trim_ranges: &[AxcutTrimRange],
+    raw_sec: f64,
+    speed_spans: &[SpeedSpan],
+) -> (f64, f64) {
     let raw = if raw_sec.is_finite() { raw_sec.max(0.0) } else { 0.0 };
     let mut out_cursor = 0.0;
     let mut last_raw_end = 0.0;
@@ -748,7 +759,8 @@ pub fn project_raw_timeline_sec_to_playback(
         out_cursor += output_duration_of_raw_span(seg.start_sec, seg.end_sec, speed_spans);
         last_raw_end = seg.end_sec;
     }
-    landed.unwrap_or_else(|| out_cursor + (raw - last_raw_end).max(0.0))
+    let position = landed.unwrap_or_else(|| out_cursor + (raw - last_raw_end).max(0.0));
+    (position, out_cursor)
 }
 
 /// Exact inverse of [`project_raw_timeline_sec_to_playback`]: maps programme seconds `out_sec`

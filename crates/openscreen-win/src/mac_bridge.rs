@@ -144,7 +144,7 @@ fn ruler(doc: &mut openscreen_core::document::AxcutDocument, request: &Value) ->
 #[no_mangle]
 pub unsafe extern "C" fn os_mac_programme_time(doc: *const OsDocument, raw: f64) -> f64 {
     unsafe { doc.as_ref() }.map_or(raw, |d| {
-        openscreen_core::audio_live::project_doc_raw_to_programme_sec(d.doc(), raw)
+        openscreen_core::audio_live::transport_times(d.doc(), raw).0
     })
 }
 

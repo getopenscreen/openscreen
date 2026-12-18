@@ -414,6 +414,18 @@ pub fn total_programme_duration_sec_for_doc(doc: &AxcutDocument) -> f64 {
     total_programme_duration_sec(&doc.timeline.clips, &doc.timeline.trim_ranges, &speeds)
 }
 
+/// Elapsed and total playback seconds for editor clocks. The mixer keeps raw
+/// overhang to skip audio past the last frame. A transport instead stops at
+/// the last kept frame, including when a trim removes the entire final clip.
+pub fn transport_times(doc: &AxcutDocument, raw_sec: f64) -> (f64, f64) {
+    let speeds = doc_speed_spans(doc);
+    let clips = &doc.timeline.clips;
+    let trims = &doc.timeline.trim_ranges;
+    let (elapsed, total) =
+        crate::timeline::playback_position_and_duration(clips, trims, raw_sec, &speeds);
+    (elapsed.min(total), total)
+}
+
 /// First playable RAW timestamp (non-zero when the head of clip 0 is trimmed).
 pub fn first_kept_raw_start_sec(doc: &AxcutDocument) -> f64 {
     kept_raw_spans(&doc.timeline.clips, &doc.timeline.trim_ranges)
@@ -1026,6 +1038,18 @@ mod tests {
         assert!((first_kept_raw_start_sec(&doc) - 1.0).abs() < 1e-6);
         assert!((last_kept_raw_end_sec(&doc) - 10.0).abs() < 1e-6);
         assert!((total_programme_duration_sec_for_doc(&doc) - 6.0).abs() < 1e-6);
+
+        // Transport cannot show more than the exported duration. Mixer tracks
+        // inside or beyond a trailing trim must still land past programme end.
+        assert_eq!(transport_times(&doc, 0.0), (0.0, 6.0));
+        assert_eq!(transport_times(&doc, 9.0), (5.0, 6.0));
+        assert_eq!(transport_times(&doc, 11.0), (6.0, 6.0));
+        assert_eq!(transport_times(&doc, 12.0), (6.0, 6.0));
+        assert_eq!(project_doc_raw_to_programme_sec(&doc, 12.0), 8.0);
+        let mut removed = doc.clone();
+        removed.timeline.trim_ranges[0].start_sec = 0.0;
+        removed.timeline.trim_ranges[0].end_sec = 12.0;
+        assert_eq!(transport_times(&removed, 12.0), (0.0, 0.0));
 
         // Seeking into the tail cut [10, 12] works when paused (v2.5.0 parity)
         let mut clock = MasterAvClock::default();

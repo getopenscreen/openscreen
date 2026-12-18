@@ -860,9 +860,7 @@ impl<G> Session<'_, G> {
         for (i, p) in s.pieces.iter().enumerate() {
             let lo = r.start.max(p.range.start);
             let hi = r.end.min(p.range.end);
-            let includes_gap = p.gap()
-                && (r.contains(&p.range.start)
-                    || (!single && r.end == s.text.len() && p.range.start == r.end));
+            let includes_gap = p.gap() && r.contains(&p.range.start);
             if target.is_some_and(|j| j != i) || (target.is_none() && !includes_gap && lo >= hi) {
                 continue;
             }

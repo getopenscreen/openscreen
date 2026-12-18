@@ -106,7 +106,7 @@ impl OpenScreenAppWindow {
         let doc = Rc::new(RefCell::new(initial_doc.unwrap_or_else(|| {
             create_empty_document(next_unique_id("proj"), "Untitled Project", now_iso8601())
         })));
-        openscreen_app::media_probe::resolve_legacy_duration(&mut doc.borrow_mut());
+        openscreen_app::media_probe::prepare_document(&mut doc.borrow_mut());
         let theme_mode = ThemeMode::Dark;
         let tokens = Rc::new(RefCell::new(apply_adwaita_theme(theme_mode)));
         let locale = gtk4::glib::language_names().first()
@@ -577,6 +577,20 @@ impl OpenScreenAppWindow {
             Rc::clone(&rtl_flag),
             Rc::clone(&tokens),
             TimelineCallbacks {
+                on_edit: {
+                    let doc = Rc::clone(&doc);
+                    let history = Rc::clone(&history);
+                    let changed = Rc::clone(&on_doc_changed);
+                    let parent = window.clone();
+                    Rc::new(move |edit| {
+                        let outcome = edit.apply(&mut doc.borrow_mut(), &mut history.borrow_mut());
+                        if let Err(err) = outcome {
+                            gtk4::AlertDialog::builder().message(err.to_string()).build().show(Some(&parent));
+                        } else {
+                            changed();
+                        }
+                    })
+                },
                 on_seek: Rc::clone(&on_seek),
                 on_scrub_state: {
                     let sc_ref = Rc::clone(&scrubbing);
@@ -1145,7 +1159,7 @@ impl OpenScreenAppWindow {
                                 if let Some(path) = file.path() {
                                     if let Ok(raw) = std::fs::read_to_string(&path) {
                                         if let Ok(mut parsed) = parse_document_file(&raw) {
-                                            openscreen_app::media_probe::resolve_legacy_duration(&mut parsed);
+                                            openscreen_app::media_probe::prepare_document(&mut parsed);
                                             *d_ref.borrow_mut() = parsed;
                                             ch_cb();
                                         }
@@ -1170,7 +1184,7 @@ impl OpenScreenAppWindow {
                                 if path.extension().and_then(|e| e.to_str()) == Some("openscreen") {
                                     if let Ok(raw) = std::fs::read_to_string(&path) {
                                         if let Ok(mut parsed) = parse_document_file(&raw) {
-                                            openscreen_app::media_probe::resolve_legacy_duration(&mut parsed);
+                                            openscreen_app::media_probe::prepare_document(&mut parsed);
                                             *d_ref.borrow_mut() = parsed;
                                             ch_cb();
                                             return;

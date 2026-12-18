@@ -27,6 +27,9 @@ use crate::timeline::{
     Interval,
 };
 
+/// Shared fallback for projects without a stored wallpaper (including v2.5).
+pub const DEFAULT_WALLPAPER: &str = "/wallpapers/wallpaper11.jpg";
+
 /// Reference short-side pixels for `roundnessFrac` (`paramUnits.ts`).
 pub const ROUNDNESS_REFERENCE_PX: f32 = 1080.0;
 
@@ -1115,7 +1118,7 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
     let wallpaper = legacy
         .and_then(|m| m.get("wallpaper"))
         .and_then(Value::as_str)
-        .unwrap_or("#1e1e2e");
+        .unwrap_or(DEFAULT_WALLPAPER);
 
     let background = parse_background_value(
         wallpaper,
@@ -2661,6 +2664,21 @@ fn compute_resolved_clip_layout(
 mod tests {
     use super::*;
     use crate::document::create_empty_document;
+
+    #[test]
+    fn stable_project_without_legacy_settings_keeps_the_default_wallpaper() {
+        let mut doc = narration_fixture();
+        let background = |doc: &AxcutDocument| {
+            build_scene_description(doc, SceneOutput { width: 1368, height: 1080, fps: Some(30.) }).background
+        };
+        for legacy in [None, Some(serde_json::json!({"padding": 50}))] {
+            doc.legacy_editor = legacy;
+            assert!(matches!(background(&doc), SceneBackground::Image { path, .. }
+                if path == "/wallpapers/wallpaper11.jpg"));
+        }
+        doc.legacy_editor = Some(serde_json::json!({"wallpaper":"#1e1e2e"}));
+        assert!(matches!(background(&doc), SceneBackground::Color { color } if color == "#1e1e2e"));
+    }
 
     fn narration_fixture() -> AxcutDocument {
         use crate::document::{AxcutRange, AxcutTrimRange, RegionOrigin};

@@ -61,9 +61,19 @@ public struct SourceSelectorView: View {
                     Image(systemName: "rectangle.dashed")
                         .font(.largeTitle)
                         .foregroundStyle(.secondary)
-                    Text("No shareable sources detected yet.")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                    if let reason = capture.lastError {
+                        Text(reason)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                        Button("Review macOS Permissions…") {
+                            PermissionsWindowController.shared.show()
+                        }
+                    } else {
+                        Text("No shareable sources detected yet.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
                     Button("Refresh Sources") {
                         Task { await capture.refreshShareableSources() }
                     }

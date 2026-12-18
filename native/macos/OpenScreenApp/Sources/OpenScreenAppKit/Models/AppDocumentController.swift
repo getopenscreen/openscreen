@@ -2,6 +2,52 @@ import Foundation
 import OpenScreenCoreBridge
 import SwiftUI
 
+struct TimelinePreview: Decodable {
+    struct Clip: Decodable {
+        let startSec: Double
+        let endSec: Double
+        let sourceSec: Double
+        let path: String?
+        let camera: String?
+        let offset: Double
+        let heldFrame: Double?
+        let rotation: Int?
+
+        func sourceTime(_ rawSec: Double) -> Double {
+            sourceSec + min(max(0, rawSec - startSec), max(0, endSec - startSec - 0.01))
+        }
+    }
+
+    struct Cue: Decodable {
+        let startSec: Double
+        let endSec: Double
+        let text: String
+    }
+
+    struct Style: Decodable {
+        let enabled: Bool
+        let backgroundEnabled: Bool
+        let backgroundColor: String
+        let backgroundOpacity: Double
+        let fontWeight: String
+        let fontSize: Double
+        let color: String
+    }
+
+    let clips: [Clip]
+    let cues: [Cue]
+    let style: Style
+    let styleID: String?
+
+    func at(_ rawSec: Double) -> Clip? {
+        clips.first(where: { $0.endSec > rawSec }) ?? clips.last
+    }
+
+    func caption(at rawSec: Double) -> String? {
+        cues.first { $0.startSec <= rawSec && rawSec < $0.endSec }?.text
+    }
+}
+
 struct TrimPill: Identifiable, Decodable, Equatable {
     let id: String
     let startSec: Double
@@ -18,7 +64,7 @@ public final class AppDocumentController: ObservableObject {
     private var coreDocument: OpenScreenDocument?
     private var commandHistory = OpenScreenCommandHistory()
 
-    @Published public var document: AxcutDocumentModel
+    @Published public var document: AxcutDocumentModel { didSet { previewCache = nil } }
     @Published public var projects: [ProjectSummaryDTO] = []
     @Published public var currentProjectURL: URL?
     @Published public var mode: EditorMode = .edit
@@ -419,6 +465,12 @@ public final class AppDocumentController: ObservableObject {
                         decoded.assets[idx].cameraTrack?.sourcePath = resolved
                     }
                 }
+            }
+            if !decoded.timeline.captionRanges.isEmpty || decoded.timeline.clips.contains(where: { $0.insertedSpeech != nil }) ||
+                (decoded.timeline.clips.count == 1 && decoded.timeline.clips[0].timelineEndSec <= 0) {
+                let candidate = try OpenScreenDocument(json: String(decoding: try JSONEncoder().encode(decoded), as: UTF8.self))
+                _ = try NarrationCursor().step(document: candidate, request: ["resolveLegacy": true])
+                decoded = try JSONDecoder().decode(AxcutDocumentModel.self, from: Data(try candidate.toJSON().utf8))
             }
             self.document = decoded
             self.currentProjectURL = url
@@ -1367,6 +1419,36 @@ public final class AppDocumentController: ObservableObject {
             doc.annotations[idx].startMs = clampedStart
             doc.annotations[idx].endMs = clampedStart + dur
         }
+    }
+
+    private var previewCache: TimelinePreview?
+
+    /// The core resolves the same camera segments, holds, trims, and subtitle
+    /// words as export. Decoding the projection only happens after an edit.
+    var previewPlan: TimelinePreview? {
+        if let previewCache { return previewCache }
+        guard let coreDocument else { return nil }
+        do {
+            let json = try NarrationCursor().step(document: coreDocument, request: ["preview": true])
+            let plan = try JSONDecoder().decode(TimelinePreview.self, from: Data(json.utf8))
+            previewCache = plan
+            return plan
+        } catch { return nil }
+    }
+
+    var previewClip: TimelinePreview.Clip? {
+        previewPlan?.at(timelineSec)
+    }
+
+    func configureCaptions(enabled: Bool, style: String? = nil) {
+        do {
+            let scratch = try OpenScreenDocument(json: makeSnapshot())
+            var edit: [String: Any] = ["enabled": enabled]
+            if let style { edit["style"] = style }
+            _ = try NarrationCursor().step(document: scratch, request: ["captions": edit])
+            let updated = try JSONDecoder().decode(AxcutDocumentModel.self, from: Data(try scratch.toJSON().utf8))
+            mutate { $0 = updated }
+        } catch { lastError = error.localizedDescription }
     }
 
     func programmeTime(_ raw: Double) -> Double {

@@ -9,6 +9,7 @@ public struct FloatingInspectorView: View {
     @ObservedObject var controller: AppDocumentController
     @ObservedObject var i18n: LocalizationManager
     @ObservedObject var services: AppServicesStore
+    public var panelWidth: CGFloat?
     public var scrollToBottom: Bool
     @Binding var showCaptionsSubpane: Bool
     public var onEditClip: (String) -> Void
@@ -21,6 +22,7 @@ public struct FloatingInspectorView: View {
         controller: AppDocumentController,
         i18n: LocalizationManager,
         services: AppServicesStore = .shared,
+        panelWidth: CGFloat? = nil,
         scrollToBottom: Bool = false,
         showCaptionsSubpane: Binding<Bool> = .constant(false),
         onEditClip: @escaping (String) -> Void = { _ in },
@@ -29,6 +31,7 @@ public struct FloatingInspectorView: View {
         self.controller = controller
         self.i18n = i18n
         self.services = services
+        self.panelWidth = panelWidth
         self.scrollToBottom = scrollToBottom
         self._showCaptionsSubpane = showCaptionsSubpane
         self.onEditClip = onEditClip
@@ -133,7 +136,7 @@ public struct FloatingInspectorView: View {
                         }
                     }
                 }
-                .frame(width: showingNarration ? 434 : p.inspectorW, alignment: .top)
+                .frame(width: panelWidth ?? (showingNarration ? 434 : p.inspectorW), alignment: .top)
                 .frame(maxHeight: showingNarration ? .infinity : (isCompactAutoHeightPane ? nil : 409), alignment: .top)
                 .background(p.surface1, in: RoundedRectangle(cornerRadius: 16))
                 .overlay(RoundedRectangle(cornerRadius: 16).stroke(p.border, lineWidth: 1))
@@ -206,11 +209,15 @@ public struct FloatingInspectorView: View {
         .padding(.top, 19)
         .padding(.trailing, 20)
         .onAppear { loadWebcamCropThumbIfNeeded() }
+        .onChange(of: controller.previewClip?.camera) { _ in
+            webcamCropThumb = nil
+            loadWebcamCropThumbIfNeeded()
+        }
     }
 
     private func loadWebcamCropThumbIfNeeded() {
         guard webcamCropThumb == nil,
-              let path = controller.document.assets.first(where: { $0.kind == .video })?.cameraTrack?.sourcePath,
+              let path = controller.previewClip?.camera,
               FileManager.default.fileExists(atPath: path) else { return }
         DispatchQueue.global(qos: .userInitiated).async {
             let asset = AVURLAsset(url: URL(fileURLWithPath: path))
@@ -220,7 +227,7 @@ public struct FloatingInspectorView: View {
             if let cg = try? gen.copyCGImage(at: .zero, actualTime: nil) {
                 let img = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
                 DispatchQueue.main.async {
-                    webcamCropThumb = img
+                    if controller.previewClip?.camera == path { webcamCropThumb = img }
                 }
             }
         }
@@ -250,13 +257,13 @@ public struct FloatingInspectorView: View {
     private func facetHeader(palette p: ResolvedThemePalette) -> some View {
         let isCaptions = controller.selectedFacet == .transcript && showCaptionsSubpane
         let title: String = {
-            if isCaptions { return "Captions" }
+            if isCaptions { return i18n.string("facet.captions") }
             switch controller.selectedFacet {
             case .effects, .background: return "Composition"
             case .layout: return "Camera layout"
             case .audio: return "Audio"
             case .cursor: return "Cursor"
-            case .transcript: return "Transcript"
+            case .transcript: return i18n.string("facet.transcript")
             }
         }()
         let iconName: String = {
@@ -284,7 +291,7 @@ public struct FloatingInspectorView: View {
                 } label: {
                     HStack(spacing: 5) {
                         LucideIconView("captions", size: 13, strokeWidth: 2.0, fallback: "captions.bubble")
-                        Text("Captions")
+                        Text(i18n.string("facet.captions"))
                             .font(.system(size: 12, weight: .medium))
                     }
                     .foregroundStyle(p.fg2)

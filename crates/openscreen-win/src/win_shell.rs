@@ -12189,7 +12189,7 @@ fn complete_wgc_recording_stop(
                 }
                 // Configure default v2.5.0 appearance (`aspectRatio: "auto"`) & enable webcam layer if captured.
                 let mut legacy = serde_json::json!({
-                    "wallpaper": "/wallpapers/wallpaper11.jpg",
+                    "wallpaper": openscreen_core::scene::DEFAULT_WALLPAPER,
                     "padding": 50,
                     "borderRadius": 12,
                     "shadowIntensity": 0.6,

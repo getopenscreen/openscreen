@@ -390,6 +390,7 @@ pub fn relink_document_media(
             }
         }
     }
+    crate::narration_clips::relocate_missing_holds(&mut doc);
     doc
 }
 

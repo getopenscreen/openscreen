@@ -179,6 +179,7 @@ fn s01_composition_wallpaper_frame_blur_and_real_assets() {
     let mut doc = make_rich_doc();
     // Verify real bundled wallpapers exist on disk for swatch grid & stage rendering
     assert!(resolve_wallpaper_path("/wallpapers/wallpaper9.jpg").is_some());
+    assert!(resolve_wallpaper_path(openscreen_core::scene::DEFAULT_WALLPAPER).is_some());
     assert!(resolve_wallpaper_path("/wallpapers/thumbs/wallpaper1.jpg").is_some());
     assert!(resolve_wallpaper_path("/wallpapers/thumbs/wallpaper18.jpg").is_some());
 

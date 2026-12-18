@@ -145,6 +145,70 @@ pub fn holds_dir() -> PathBuf {
     default_app_config_dir().join("narration-holds")
 }
 
+/// Internal IDs come from store::next_unique_id. Parsing both components
+/// excludes path separators, drive names, alternate streams and empty IDs.
+fn internal_id(value: &str, prefix: &str) -> bool {
+    let Some((timestamp, seq)) = value.strip_prefix(prefix).and_then(|id| id.split_once('_'))
+    else {
+        return false;
+    };
+    (1..=32).contains(&timestamp.len())
+        && timestamp.bytes().all(|b| b.is_ascii_hexdigit())
+        && (1..=20).contains(&seq.len())
+        && seq.bytes().all(|b| b.is_ascii_digit())
+}
+
+pub fn is_hold_filename(name: &str) -> bool {
+    name.strip_suffix(".mp4")
+        .is_some_and(|stem| internal_id(stem, "freeze_"))
+}
+
+/// A project can outlive its old machine or XDG profile. Keep available
+/// recordings, linked media and proxies untouched. Rebase only a missing,
+/// native freeze with a parent recording. The validated immutable basename
+/// stays the same across repeated reads, duplicates and checkpoint restores.
+/// No directories or files are created while opening a document.
+pub fn relocate_missing_holds(doc: &mut AxcutDocument) {
+    let root = holds_dir();
+    for clip in &doc.timeline.clips {
+        let Some(meta) = &clip.inserted_speech else {
+            continue;
+        };
+        if meta.provider != PROVIDER
+            || meta.mode != InsertedSpeechMode::SubtitleOnly
+            || !internal_id(&clip.asset_id, "ext:synth_")
+            || meta.parent_source_asset_id == clip.asset_id
+            || !doc
+                .assets
+                .iter()
+                .any(|a| a.id == meta.parent_source_asset_id && a.kind == AssetKind::Video)
+        {
+            continue;
+        }
+        let Some(dest) = doc
+            .assets
+            .iter_mut()
+            .find(|a| a.id == clip.asset_id && a.kind == AssetKind::Video)
+        else {
+            continue;
+        };
+        // A Windows project may be opened on Unix, or the reverse. Never
+        // use the old parent directory as an output directory.
+        let mut parts = dest.original_path.rsplit(['/', '\\']);
+        let Some(name) = parts.next().filter(|name| is_hold_filename(name)) else {
+            continue;
+        };
+        if parts.next() != Some("narration-holds") || parts.any(|part| part == "..") {
+            continue;
+        }
+        let local = root.join(name);
+        let old = std::path::Path::new(&dest.original_path);
+        if old != local && !old.is_file() {
+            dest.original_path = local.to_string_lossy().into_owned();
+        }
+    }
+}
+
 fn new_path() -> String {
     holds_dir()
         .join(next_unique_id("freeze"))

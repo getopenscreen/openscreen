@@ -23,9 +23,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
+#[cfg(test)]
 use openscreen_core::audio_live::raw_timeline_duration_sec;
 use openscreen_core::document::{
-    AssetKind, AxcutAsset, AxcutAssetAudio, AxcutAssetVideo, AxcutCameraTrack, AxcutClip,
+    AssetKind, AxcutAssetAudio, AxcutAssetVideo, AxcutCameraTrack, AxcutClip,
     AxcutDocument, RegionOrigin,
 };
 use openscreen_core::store::{
@@ -1529,70 +1530,8 @@ pub fn append_capture_to_document(
         .or(duration_sec)
         .unwrap_or(1.0)
         .max(0.2);
-    let asset_id = next_unique_id("asset_rec");
-    let clip_id = next_unique_id("clip");
-    let label = capture
-        .screen_path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("Recorded take")
-        .to_string();
-    let camera_track = capture.webcam_path.as_ref().map(|cam| {
-        let cam_probe = probe_media_metadata(cam);
-        AxcutCameraTrack {
-            source_path: cam.to_string_lossy().into_owned(),
-            start_ms: 0.0,
-            offset_ms: 0,
-            visible: true,
-            width: cam_probe.as_ref().map(|p| p.width).filter(|&w| w > 0),
-            height: cam_probe.as_ref().map(|p| p.height).filter(|&h| h > 0),
-            ..Default::default()
-        }
-    });
-    let video = probed
-        .as_ref()
-        .filter(|p| p.width > 0 && p.height > 0)
-        .map(|p| AxcutAssetVideo {
-            codec: p.codec.clone(),
-            width: p.width,
-            height: p.height,
-            fps: p.fps,
-        });
-    let audio = probed.as_ref().filter(|p| p.has_audio).map(|_| AxcutAssetAudio {
-        codec: "aac".into(),
-        sample_rate: 48_000,
-        channels: 2,
-    });
-    doc.assets.push(AxcutAsset {
-        id: asset_id.clone(),
-        kind: AssetKind::Video,
-        label: label.clone(),
-        original_path: capture.screen_path.to_string_lossy().into_owned(),
-        proxy_path: None,
-        waveform_path: None,
-        duration_sec: Some(dur),
-        size_bytes: std::fs::metadata(&capture.screen_path).ok().map(|m| m.len()),
-        video,
-        audio,
-        transcription_failure: None,
-        camera_track,
-    });
-    let start_sec = raw_timeline_duration_sec(doc).max(0.0);
-    doc.timeline.clips.push(AxcutClip {
-        id: clip_id.clone(),
-        asset_id: asset_id.clone(),
-        source_start_sec: 0.0,
-        source_end_sec: Some(dur),
-        timeline_start_sec: start_sec,
-        timeline_end_sec: start_sec + dur,
-        word_refs: Vec::new(),
-        origin: RegionOrigin::User,
-        reason: label,
-        crop_region: None,
-        rotation: None,
-        inserted_speech: None,
-    });
-    (asset_id, clip_id)
+    let camera = capture.webcam_path.as_deref().map(|path| (path, probe_media_metadata(path)));
+    openscreen_app::media_probe::append_recording(doc, &capture.screen_path, dur, probed, camera)
 }
 
 // ── Sibling Native Helper Resolution (Works from ANY Working Directory!) ────

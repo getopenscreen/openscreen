@@ -291,7 +291,7 @@ public final class AppServicesStore: ObservableObject {
             annotations: doc?.annotations.count ?? 0,
             audioTracks: doc?.audioTracks.count ?? 0,
             wallpaper: controller?.composition.wallpaperValue ?? "",
-            captionsEnabled: !(doc?.timeline.captionRanges.isEmpty ?? true)
+            captionsEnabled: controller?.previewPlan?.style.enabled ?? false
         )
         return try OpenScreenAppServices.buildDiagnosticsZip(snapshot: snap)
     }

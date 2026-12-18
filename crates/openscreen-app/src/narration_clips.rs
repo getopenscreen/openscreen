@@ -100,15 +100,14 @@ impl HoldRender {
 
     /// Run off the UI thread. Only publish the final filename once FFmpeg exits.
     pub fn render(&self) -> Result<()> {
+        let root = holds_dir();
         ensure!(
-            self.output.parent() == Some(holds_dir().as_path())
+            self.output.parent() == Some(root.as_path())
                 && self
                     .output
-                    .file_stem()
+                    .file_name()
                     .and_then(|s| s.to_str())
-                    .and_then(|s| s.strip_prefix("freeze_"))
-                    .is_some_and(|id| id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'_'))
-                && self.output.extension().is_some_and(|ext| ext == "mp4"),
+                    .is_some_and(is_hold_filename),
             "invalid narration output"
         );
         if self.output.is_file() {
@@ -118,6 +117,16 @@ impl HoldRender {
             self.source.is_file(),
             "missing source video {}",
             self.source.display()
+        );
+        // A linked cache directory must not redirect FFmpeg outside the
+        // active profile. Compare canonical paths to cover junctions too.
+        std::fs::create_dir_all(&root)?;
+        let config = root
+            .parent()
+            .context("missing narration configuration directory")?;
+        ensure!(
+            root.canonicalize()? == config.canonicalize()?.join("narration-holds"),
+            "invalid narration cache directory"
         );
         let stage = self
             .output

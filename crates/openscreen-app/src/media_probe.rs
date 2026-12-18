@@ -137,6 +137,124 @@ pub fn probe_media_metadata(path: &Path) -> Option<ProbedMediaInfo> {
     parse_ffmpeg_probe_output(&stderr)
 }
 
+/// Import requires real metadata. A live capture can instead use its elapsed
+/// time as a fallback if the finished file is not probeable yet.
+pub fn import_recording(
+    doc: &mut AxcutDocument,
+    path: &Path,
+    camera: Option<&Path>,
+) -> anyhow::Result<serde_json::Value> {
+    use anyhow::{ensure, Context};
+    fn video(path: &Path) -> anyhow::Result<ProbedMediaInfo> {
+        ensure!(
+            path.is_absolute() && path.is_file(),
+            "Choose an absolute path to a local recording"
+        );
+        let probe = probe_media_metadata(path).context(
+            "Cannot inspect the recording. Check the file and local FFmpeg installation",
+        )?;
+        ensure!(
+            probe.width > 0 && probe.height > 0 && probe.duration_sec.is_some(),
+            "Expected a video with a known duration"
+        );
+        Ok(probe)
+    }
+    let probe = video(path)?;
+    let duration = probe.duration_sec.context("Unknown recording duration")?;
+    let has_audio = probe.has_audio;
+    let cam = if let Some(source) = camera {
+        Some((source, Some(video(source)?)))
+    } else {
+        None
+    };
+    let (asset, clip) = append_recording(doc, path, duration, Some(probe), cam);
+    Ok(
+        serde_json::json!({"assetId":asset,"clipId":clip,"durationSec":duration,"hasAudio":has_audio,"hasCamera":camera.is_some()}),
+    )
+}
+
+/// Append footage as a single occurrence, keeping the files in place. Both
+/// captured and imported recordings use the same timeline and camera mapping.
+pub fn append_recording(
+    doc: &mut AxcutDocument,
+    screen_path: &Path,
+    dur: f64,
+    probed: Option<ProbedMediaInfo>,
+    camera: Option<(&Path, Option<ProbedMediaInfo>)>,
+) -> (String, String) {
+    use openscreen_core::{
+        audio_live::raw_timeline_duration_sec,
+        document::{AxcutAsset, AxcutCameraTrack, AxcutClip, RegionOrigin},
+        store::next_unique_id,
+    };
+    let asset_id = next_unique_id("asset_rec");
+    let clip_id = next_unique_id("clip");
+    let label = screen_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("Recorded take")
+        .to_string();
+    let camera_track = camera.map(|(cam, cam_probe)| AxcutCameraTrack {
+        source_path: cam.to_string_lossy().into_owned(),
+        start_ms: 0.0,
+        offset_ms: 0,
+        visible: true,
+        width: cam_probe.as_ref().map(|p| p.width).filter(|&w| w > 0),
+        height: cam_probe.as_ref().map(|p| p.height).filter(|&h| h > 0),
+        ..Default::default()
+    });
+    let video = probed
+        .as_ref()
+        .filter(|p| p.width > 0 && p.height > 0)
+        .map(|p| AxcutAssetVideo {
+            codec: p.codec.clone(),
+            width: p.width,
+            height: p.height,
+            fps: p.fps,
+        });
+    let audio = probed.and_then(|p| p.audio);
+    if doc.project.primary_asset_id.is_none() {
+        doc.project.primary_asset_id = Some(asset_id.clone());
+    }
+    doc.assets.push(AxcutAsset {
+        id: asset_id.clone(),
+        kind: AssetKind::Video,
+        label: label.clone(),
+        original_path: screen_path.to_string_lossy().into_owned(),
+        proxy_path: None,
+        waveform_path: None,
+        duration_sec: Some(dur),
+        size_bytes: std::fs::metadata(screen_path).ok().map(|m| m.len()),
+        video,
+        audio,
+        transcription_failure: None,
+        camera_track,
+    });
+    let start_sec = raw_timeline_duration_sec(doc).max(0.0);
+    doc.timeline.clips.push(AxcutClip {
+        id: clip_id.clone(),
+        asset_id: asset_id.clone(),
+        source_start_sec: 0.0,
+        source_end_sec: Some(dur),
+        timeline_start_sec: start_sec,
+        timeline_end_sec: start_sec + dur,
+        word_refs: Vec::new(),
+        origin: RegionOrigin::User,
+        reason: label,
+        crop_region: None,
+        rotation: None,
+        inserted_speech: None,
+    });
+    (asset_id, clip_id)
+}
+
+/// Native entry points can load JSON directly, without ProjectStore. Keep
+/// their in-memory media paths identical to those returned by the store.
+pub fn prepare_document(doc: &mut AxcutDocument) {
+    openscreen_core::narration_clips::relocate_missing_holds(doc);
+    resolve_legacy_duration(doc);
+}
+
 /// A legacy single-recording project has no clip duration until a host
 /// reads the file. Only resolve that empty clip. In particular a real
 /// trimmed recording or a multiclip timeline must keep its exact bounds.

@@ -145,8 +145,6 @@ public struct TranscriptEditorView: View {
     @Binding var showCaptionsSubpane: Bool
     @ObservedObject private var narration: NarrationModel
     private var openSettings: () -> Void
-    @State private var captionFontSize: Double = 36
-    @State private var captionPosition: String = "Bottom"
 
     public init(
         controller: AppDocumentController,
@@ -180,25 +178,30 @@ public struct TranscriptEditorView: View {
 
     private var fr: Bool { i18n.currentLocale.hasPrefix("fr") }
 
-    private var missingTranscript: AxcutAssetModel? {
+    private var missingTranscript: (clipID: String, asset: AxcutAssetModel, number: Int)? {
         let doc = controller.document
-        for clip in doc.timeline.clips where !doc.transcripts.contains(where: { $0.assetId == clip.assetId }) {
-            if let asset = doc.assets.first(where: { $0.id == clip.assetId }), asset.audio != nil {
-                return asset
-            }
+        let missing = doc.timeline.clips.enumerated().compactMap { index, clip -> (String, AxcutAssetModel, Int)? in
+            guard clip.insertedSpeech == nil, clip.wordRefs.isEmpty,
+                  doc.transcript?.assetId != clip.assetId,
+                  !doc.transcripts.contains(where: { $0.assetId == clip.assetId }),
+                  let asset = doc.assets.first(where: { $0.id == clip.assetId }), asset.audio != nil else { return nil }
+            return (clip.id, asset, index + 1)
         }
-        return nil
+        if case let .clip(id) = controller.selection, let selected = missing.first(where: { $0.0 == id }) {
+            return selected
+        }
+        return missing.first
     }
 
     private func transcriptSubpane(palette p: ResolvedThemePalette) -> some View {
         VStack(spacing: 7) {
-            if let asset = missingTranscript, !narration.busy {
+            if let target = missingTranscript, !narration.busy {
                 HStack {
-                    Text(asset.label).lineLimit(1).font(.caption).foregroundStyle(p.muted)
+                    Text("#\(target.number) · \(target.asset.label)").lineLimit(1).font(.caption).foregroundStyle(p.muted)
                     Spacer()
                     Button(fr ? "Transcrire" : "Transcribe") {
-                        narration.transcribe(path: asset.originalPath, duration: asset.durationSec ?? 0,
-                            language: "auto", assetID: asset.id)
+                        narration.transcribe(path: target.asset.originalPath, duration: target.asset.durationSec ?? 0,
+                            language: "auto", clipID: target.clipID)
                     }
                     .controlSize(.small)
                 }
@@ -253,7 +256,7 @@ public struct TranscriptEditorView: View {
                 .help(fr ? "Enregistrer · ⌃M" : "Record · ⌃M")
                 .disabled(narration.operation != nil)
                 if !narration.recording {
-                    Button { narration.reviewMedia(store: services.secretStore) } label: {
+                    Button { narration.reviewMedia(store: services.secretStore, fr: fr) } label: {
                         Label(fr ? "Générer" : "Generate", systemImage: "sparkles")
                     }
                     .buttonStyle(.borderedProminent).tint(p.brand)
@@ -302,7 +305,7 @@ public struct TranscriptEditorView: View {
                         Button(fr ? "Retour" : "Back") { narration.review = nil }
                         Spacer()
                         if review.ready {
-                            Button(fr ? "Générer" : "Generate") { narration.generate(store: services.secretStore) }
+                            Button(fr ? "Générer" : "Generate") { narration.generate(store: services.secretStore, fr: fr) }
                                 .buttonStyle(.borderedProminent).tint(p.brand)
                         } else if review.setup != nil {
                             Button(fr ? "Réglages" : "Settings") {
@@ -320,33 +323,13 @@ public struct TranscriptEditorView: View {
         let hasTranscript = hasV9Transcripts
         return VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text("Show captions")
+                Text(fr ? "Afficher les sous-titres" : "Show captions")
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(p.fg2)
                 Spacer()
                 Toggle("", isOn: Binding(
-                    get: { !controller.document.timeline.captionRanges.isEmpty },
-                    set: { enabled in
-                        if enabled && hasTranscript {
-                            let words = controller.transcriptWordsFromCore()
-                            var ranges: [AxcutRangeModel] = []
-                            var idx = 0
-                            while idx < words.count {
-                                let slice = words[idx..<min(words.count, idx + 5)]
-                                if let first = slice.first, let last = slice.last {
-                                    ranges.append(AxcutRangeModel(
-                                        startSec: first.timelineStartSec,
-                                        endSec: last.timelineEndSec,
-                                        reason: slice.map(\.text).joined(separator: " ")
-                                    ))
-                                }
-                                idx += 5
-                            }
-                            controller.mutate { $0.timeline.captionRanges = ranges }
-                        } else {
-                            controller.mutate { $0.timeline.captionRanges = [] }
-                        }
-                    }
+                    get: { controller.previewPlan?.style.enabled == true },
+                    set: { controller.configureCaptions(enabled: $0) }
                 ))
                 .labelsHidden()
                 .toggleStyle(.switch)
@@ -356,7 +339,7 @@ public struct TranscriptEditorView: View {
             }
 
             if !hasTranscript {
-                Text("Captions are read from the media transcript. Transcribe this video to turn them on.")
+                Text(fr ? "Transcrivez la vidéo pour afficher les sous-titres." : "Transcribe this video to turn on captions.")
                     .font(.system(size: 12))
                     .foregroundStyle(p.muted)
                     .lineSpacing(2)
@@ -374,9 +357,10 @@ public struct TranscriptEditorView: View {
                     .foregroundStyle(p.fg2)
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
                     ForEach(["Classic", "Bold", "Minimal", "Light"], id: \.self) { styleName in
-                        let active = captionPosition == styleName || (captionPosition == "Bottom" && styleName == "Classic")
-                        Button(styleName) {
-                            captionPosition = styleName
+                        let active = controller.previewPlan?.styleID == styleName.lowercased()
+                        let labels = ["Classic": "Classique", "Bold": "Gras", "Light": "Clair"]
+                        Button(fr ? (labels[styleName] ?? styleName) : styleName) {
+                            controller.configureCaptions(enabled: true, style: styleName)
                         }
                         .font(.system(size: 12.5, weight: .medium))
                         .foregroundStyle(active ? p.fgEmphasis : p.fg2)
@@ -389,7 +373,7 @@ public struct TranscriptEditorView: View {
             }
 
             VStack(alignment: .leading, spacing: 8) {
-                Text("Language")
+                Text(fr ? "Langue" : "Language")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(p.fg2)
                 HStack(spacing: 8) {
@@ -409,7 +393,7 @@ public struct TranscriptEditorView: View {
 
                     HStack(spacing: 5) {
                         LucideIconView("languages", size: 13, strokeWidth: 1.9, fallback: "globe")
-                        Text("Translate")
+                        Text(fr ? "Traduire" : "Translate")
                             .font(.system(size: 12.5, weight: .medium))
                     }
                     .foregroundStyle(p.muted)
@@ -417,7 +401,7 @@ public struct TranscriptEditorView: View {
                     .frame(height: 34)
                     .background(p.surface2, in: RoundedRectangle(cornerRadius: 8))
                 }
-                Text("Translations are stored beside the transcript, never in it — the original text and its timings stay untouched.")
+                Text(fr ? "Les traductions conservent le texte original et ses repères temporels." : "Translations preserve the original words and timings.")
                     .font(.system(size: 11.5))
                     .foregroundStyle(p.muted)
                     .lineSpacing(2)

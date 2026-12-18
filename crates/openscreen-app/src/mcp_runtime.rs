@@ -251,7 +251,7 @@ pub fn export_snapshot(
 /// handle, so provider keys must be supplied by the launching environment.
 pub fn headless_server(store: ProjectStore, allow_edits: bool) -> McpServer {
     let mut server = McpServer::new(store, allow_edits);
-    server.ctx.media_probe = Some(crate::media_probe::resolve_legacy_duration);
+    server.ctx.media_probe = Some(crate::media_probe::prepare_document);
     #[cfg(feature = "compositor-bridge")]
     {
         server.ctx.exporter = Some(export_snapshot);
@@ -285,24 +285,29 @@ pub struct AppMcpSpeechBackend {
 
 impl AppMcpSpeechBackend {
     pub fn review_narration(&self, doc: &AxcutDocument) -> anyhow::Result<Value> {
+        self.review_narration_localized(doc, false)
+    }
+
+    pub fn review_narration_localized(&self, doc: &AxcutDocument, fr: bool) -> anyhow::Result<Value> {
         let plan = match self.plan(doc) {
             Ok(p) => p,
             Err(e) if e.is::<narration_media::Setup>() => {
                 let setup = e.downcast::<narration_media::Setup>()?;
                 return Ok(
-                    json!({"ready":false, "setup":setup.hint(false,!self.provider_configured("fal"))}),
+                    json!({"ready":false, "setup":setup.hint(fr,!self.provider_configured("fal"))}),
                 );
             }
             Err(e) => return Err(e),
         };
         let mut review = plan.review_json();
         review["reviewId"] = json!(plan.review_id());
+        review["summary"] = json!(narration_media::summary(fr, &plan));
         let configured = !plan.needs_key() || self.provider_configured("fal");
         let setup = narration_media::check_setup(&plan, configured).err();
         review["ready"] = json!(setup.is_none() && !plan.empty());
         if let Some(err) = setup {
             let reason = err.downcast::<narration_media::Setup>()?;
-            review["setup"] = json!(reason.hint(false, !configured));
+            review["setup"] = json!(reason.hint(fr, !configured));
         }
         Ok(review)
     }
@@ -328,6 +333,25 @@ impl AppMcpSpeechBackend {
         cancel: &AtomicBool,
         report: impl Fn(narration_generate::Update),
     ) -> anyhow::Result<Value> {
+        let (id,plan) = self.render_narration_plan_with_progress(
+            doc, allow_paid, review_id, cancel, report,
+        )?;
+        *doc = narration_media::apply(doc.clone(), &plan)?;
+        Ok(
+            json!({"applied":true,"reviewId":id,"voicePassages":plan.voices.len(),"cameraClips":plan.cameras.len(),"skippedWithoutAudio":plan.missing_voice_count()}),
+        )
+    }
+
+    /// Background workers can retain the plan and reconcile it with the
+    /// latest timeline before committing, without replacing concurrent edits.
+    pub fn render_narration_plan_with_progress(
+        &self,
+        doc: &AxcutDocument,
+        allow_paid: bool,
+        review_id: Option<&str>,
+        cancel: &AtomicBool,
+        report: impl Fn(narration_generate::Update),
+    ) -> anyhow::Result<(String, narration_media::Plan)> {
         ensure!(!cancel.load(Ordering::Relaxed), "Generation cancelled");
         report(narration_generate::Update::Task(narration_generate::Task::Check, 0, 1));
         let plan = self.plan(doc)?;
@@ -355,10 +379,7 @@ impl AppMcpSpeechBackend {
             key.as_ref(),
         )?;
         ensure!(!cancel.load(Ordering::Relaxed), "Generation cancelled");
-        *doc = narration_media::apply(doc.clone(), &plan)?;
-        Ok(
-            json!({"applied":true,"reviewId":id,"voicePassages":plan.voices.len(),"cameraClips":plan.cameras.len(),"skippedWithoutAudio":plan.missing_voice_count()}),
-        )
+        Ok((id, plan))
     }
 
     fn plan(&self, doc: &AxcutDocument) -> anyhow::Result<narration_media::Plan> {
@@ -451,6 +472,20 @@ impl AppMcpSpeechBackend {
 }
 
 impl McpSpeechBackend for AppMcpSpeechBackend {
+    fn import_recording(&self, doc: &mut AxcutDocument, path: &Path,
+                        camera: Option<&Path>) -> anyhow::Result<Value> {
+        crate::media_probe::import_recording(doc, path, camera)
+    }
+
+    fn transcribe_file(&self, path: &str, language: Option<&str>, prompt: Option<&str>) -> anyhow::Result<Value> {
+        crate::local_stt::transcribe_file(&self.config_dir, path, language, prompt)
+    }
+
+    fn transcribe_clip(&self, doc: &mut AxcutDocument, clip_id: &str,
+                       language: Option<&str>, prompt: Option<&str>) -> anyhow::Result<Value> {
+        crate::local_stt::transcribe_clip(&self.config_dir, doc, clip_id, language, prompt)
+    }
+
     fn validate_narration_take(&self, path: &Path, duration_sec: f64) -> anyhow::Result<()> {
         ensure!(
             path.is_absolute() && path.is_file(),
@@ -1367,7 +1402,7 @@ impl McpRuntimeController {
 
         let store = ProjectStore::new(&self.projects_dir);
         let mut srv = McpServer::new(store, settings.allow_edits);
-        srv.ctx.media_probe = Some(crate::media_probe::resolve_legacy_duration);
+        srv.ctx.media_probe = Some(crate::media_probe::prepare_document);
         #[cfg(feature = "compositor-bridge")]
         {
             srv.ctx.exporter = Some(export_snapshot);

@@ -11,7 +11,7 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use openscreen_app::{mcp_runtime::headless_server, media_probe::resolve_legacy_duration};
+use openscreen_app::{mcp_runtime::headless_server, media_probe::prepare_document};
 use openscreen_core::document::{
     migrate_v2_project_to_axcut_document, parse_document_file, validate_document, AxcutDocument,
 };
@@ -322,7 +322,7 @@ fn cmd_validate(args: &[String], out: &mut dyn Write) -> Result<i32> {
 
 fn resolve_project_media(doc: AxcutDocument, path: &Path) -> AxcutDocument {
     let mut doc = openscreen_core::store::relink_document_media(doc, None, path.parent());
-    resolve_legacy_duration(&mut doc);
+    prepare_document(&mut doc);
     doc
 }
 

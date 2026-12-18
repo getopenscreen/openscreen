@@ -33,6 +33,43 @@ migrated project with a single zero-length clip is probed on load as well. A rea
 an export keeps the saved project unchanged. A successful edit persists the resolved
 metadata. Relink missing footage before attempting to export it.
 
+If a project moves to another profile or machine, the loader first looks for available
+recordings and explicitly relinked files. A missing freeze-frame file created by Transcript
+is mapped to the current profile's `narration-holds` directory in memory. An edit or video
+export can rebuild it from the parent recording. The previous profile is left untouched.
+Missing user footage still requires relinking. Keep the parent recording available even
+when all you use from it is a still frame.
+
+### Start from an existing recording
+
+For a project that has already been saved, go directly to [editing one occurrence](#edit-one-occurrence).
+For a new project, use these tools in the same MCP session with edits enabled.
+
+1. Call `createProject` with `{"title":"Screen demo"}`. Keep the returned `projectId` and
+   call `createCheckpoint` with it. The server allocates a fresh ID even for a repeated title.
+2. Call `importRecording` with `projectId`, `path` and an optional `cameraPath`. Supply absolute
+   paths to the screen video and its separate webcam video. The tool appends one clip and
+   reports its `clipId`, `assetId`, `durationSec`, `hasAudio` and `hasCamera`. Keep both files
+   available. Repeat to append more recordings. FFmpeg must be able to read each video's
+   dimensions and duration.
+3. For a recording with speech, call `transcribeClip` with `projectId` and `clipId`. Optionally
+   pass a Whisper `language` code and a vocabulary `prompt`. With no language set, Whisper
+   detects it. The tool recognizes the screen recording's audio, stores timed words for the
+   selected occurrence and returns a word count. A duplicate retains its own transcript.
+   Existing text, erased narration and inserted clips are protected against re-transcription.
+   Use `getNarration` to read the new text and word offsets.
+4. For a recording without speech, place a `write` in a pause or use a separate WAV as a
+   `take`. To recognize an audio or video file without changing a project, call
+   `transcribeFile` with its absolute `path` and optional `language` and `prompt`. It returns
+   `text`, `segments` with word timings, `detectedLanguage` and `durationSec`. For a WAV,
+   pass its returned text and duration unchanged to `take` with the original path as
+   `voicePath`. That retains the recording. Omitting `voicePath` keeps the supplied text.
+
+Both recognition tools require local FFmpeg, `whisper-stt-server` and an installed Whisper
+model. They do not download models or send audio to a provider. The file-based tool requires
+`--allow-edits` because it reads a file outside the project. It needs no project or checkpoint.
+Microphone capture and camera setup remain desktop operations.
+
 ### Edit one occurrence
 
 1. Call `listProjects`, choose the saved project ID, close it in the editor and call
@@ -113,6 +150,35 @@ estimated shortfall for the current typing run. After an extension, `extendedByS
 reports the extra screen time. Insertions already create their own holds. A selection
 spanning several clips keeps its existing windows. To extend one window, edit it separately.
 
+### Set captions and export subtitle files
+
+`getCaptionSettings` takes `projectId` and returns the effective `settings`, matching
+`style` and available `translations`. After a checkpoint, call `setCaptionSettings` with
+the properties to change. Named styles are `classic`, `bold`, `minimal` and `light`.
+Overrides apply after the style. For example, to enable captions, place them at the top
+and limit each cue to six words, use the following arguments.
+
+```json
+{
+  "projectId": "demo",
+  "enabled": true,
+  "style": "bold",
+  "anchorV": "top",
+  "maxWordsPerLine": 6
+}
+```
+
+The tool schema lists the other position, font size, colour, background and line-length
+controls. Use `language` for an existing translation or `null` for the source transcript.
+Changes affect caption presentation and never schedule speech or camera generation.
+
+Use `exportCaptions` with `projectId` and an absolute unused `outputPath` ending in
+`.srt` or `.vtt`. An optional `language` overrides the current setting for this file.
+The output follows the edited timeline, including cuts and repeated occurrences.
+Export also works when burn-in is disabled. A successful response includes `cueCount`
+and `bytes`. A project with no timed cues produces an error before creating the file.
+Writing a subtitle file requires edit permission. It does not change the saved project.
+
 ### Review, render and export
 
 For lip-sync use available filmed camera footage or call `configureAvatar` with a consented
@@ -138,7 +204,9 @@ The native CLI also accepts
 The compositor feature is required for video export. Run
 `cargo test --locked -p openscreen-cli --features compositor-bridge --test narration_stdio`
 with FFmpeg available to exercise both real child processes, a temporary project and synthetic
-cache entries. This checks local rendering, cache use and provider refusal. An actual provider
+cache entries. The [headless test instructions](../testing/transcript-v3.md#headless-companion-checks)
+include the separate local Whisper run. This checks local rendering, cache use and provider refusal.
+An actual provider
 response and a live microphone still need their own [desktop checks](../testing/transcript-v3.md).
 
 ## Electron 2.5 server

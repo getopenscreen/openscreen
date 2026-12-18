@@ -25,7 +25,7 @@ use openscreen_core::document::{
 use openscreen_core::export::ExportFormat;
 use openscreen_core::scene::{build_scene_description, SceneDescription, SceneOutput};
 use openscreen_core::store::now_iso8601;
-use openscreen_core::timeline::coalesced_trim_groups;
+use openscreen_core::timeline::pills as timeline_pills;
 use serde::{Deserialize, Serialize};
 
 use crate::i18n::LocaleCatalog;
@@ -196,9 +196,10 @@ impl V4TimelineModel {
         // Exact v2.5.0 DrawingArea vertical layout (total height = 342px: 42px ruler + 300px tracks):
         // Calibrated to +/-0 px against 02_editor_dark.png pixel bands
         // Lane 0 (y = 87, h = 22): Annotations (amber)
-        for ann in &doc.annotations {
-            let s = ann.start_ms / 1000.0;
-            let e = ann.end_ms / 1000.0;
+        for pill in timeline_pills::region_pills(&doc.annotations) {
+            let ann = &pill.member;
+            let s = pill.start;
+            let e = pill.end;
             let (x, w) = make_span_x(s, e);
             pills.push(TimelinePill {
                 id: ann.id.clone(),
@@ -217,22 +218,16 @@ impl V4TimelineModel {
         }
 
         // Lane 1 (y = 119, h = 22): Speed (orange)
-        for (idx, sp) in doc.timeline.speed_ranges.iter().enumerate() {
-            let (x, w) = make_span_x(sp.start_sec, sp.end_sec);
-            let speed_val = sp
-                .reason
-                .trim_end_matches('x')
-                .trim_end_matches('×')
-                .parse::<f64>()
-                .unwrap_or(1.5)
-                .max(0.25);
-            let eff_dur = (sp.end_sec - sp.start_sec).max(0.0) / speed_val;
+        for pill in timeline_pills::speed_pills(&doc.timeline.speed_ranges) {
+            let (x, w) = make_span_x(pill.start, pill.end);
+            let multiplier = pill.identity.parse::<f64>().unwrap_or(1.).max(0.25);
+            let effective = (pill.end - pill.start) / multiplier;
             pills.push(TimelinePill {
-                id: format!("speed_{idx}"),
+                id: pill.ids[0].clone(),
                 lane: TimelineTrackLane::Speed,
-                label: format!("{speed_val:.1}× · {}", fmt_pill_time(eff_dur)),
-                start_sec: sp.start_sec,
-                end_sec: sp.end_sec,
+                label: format!("{multiplier:.1}× · {}", fmt_pill_time(effective)),
+                start_sec: pill.start,
+                end_sec: pill.end,
                 x,
                 y: 119.0,
                 width: w,
@@ -241,7 +236,7 @@ impl V4TimelineModel {
         }
 
         // Lane 2 (y = 148, h = 22): Trim (red)
-        for tr in coalesced_trim_groups(&doc.timeline.trim_ranges, &doc.timeline.clips, 0.001) {
+        for tr in timeline_pills::trim_pills(doc) {
             let (x, w) = make_span_x(tr.start, tr.end);
             pills.push(TimelinePill {
                 id: tr.ids.first().cloned().unwrap_or_else(|| "trim".to_string()),
@@ -257,9 +252,10 @@ impl V4TimelineModel {
         }
 
         // Lane 3 (y = 176, h = 22): Zoom (blue)
-        for z in &doc.zoom_ranges {
-            let s = z.start_ms / 1000.0;
-            let e = z.end_ms / 1000.0;
+        for pill in timeline_pills::region_pills(&doc.zoom_ranges) {
+            let z = &pill.member;
+            let s = pill.start;
+            let e = pill.end;
             let (x, w) = make_span_x(s, e);
             let factor = match z.depth {
                 1 => 1.25,
@@ -303,9 +299,10 @@ impl V4TimelineModel {
 
         // Lane 5 (y = 204, h = 22): Layout regions (if any)
         if let Some(layout_regions) = &doc.layout_regions {
-            for lr in layout_regions {
-                let s = lr.start_ms / 1000.0;
-                let e = lr.end_ms / 1000.0;
+            for pill in timeline_pills::region_pills(layout_regions) {
+                let lr = &pill.member;
+                let s = pill.start;
+                let e = pill.end;
                 let (x, w) = make_span_x(s, e);
                 pills.push(TimelinePill {
                     id: lr.id.clone(),
@@ -968,8 +965,9 @@ pub fn add_trim_with_history(
     history.apply(
         doc,
         DocumentCommand::TrimClip {
-            asset_id: doc.assets.first().map(|a| a.id.clone()),
-            clip_id: doc.timeline.clips.first().map(|c| c.id.clone()),
+            // The core fans out raw spans to clip-local fragments.
+            asset_id: None,
+            clip_id: None,
             start_sec: lo,
             end_sec: hi,
             reason: Some("user-trim".to_string()),

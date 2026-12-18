@@ -14,6 +14,58 @@ public enum EditorModalKind: Equatable, Sendable {
     case editClip(String, dragged: Bool)
 }
 
+/// Keep the rail clear of the picture and leave room for every timeline lane.
+/// The requested sizes survive facet changes and temporary window constraints.
+struct EditorPanelLayout {
+    static func width(_ requested: CGFloat, shellWidth: CGFloat, chatOpen: Bool, transcript: Bool) -> CGFloat {
+        let minimum: CGFloat = transcript ? 374 : 310
+        let reserved: CGFloat = 324 + (chatOpen ? 392 : 0)
+        return min(max(minimum, requested), max(minimum, shellWidth - reserved))
+    }
+
+    static func height(_ requested: CGFloat, shellHeight: CGFloat) -> CGFloat {
+        min(max(348, requested), max(348, shellHeight - 332))
+    }
+}
+
+private struct EditorResizeHandle: View {
+    let horizontal: Bool
+    let size: CGFloat
+    let tint: Color
+    let resize: (CGFloat) -> Void
+    @State private var initial: CGFloat?
+    @State private var hover = false
+
+    var body: some View {
+        Capsule()
+            .fill(tint.opacity(hover || initial != nil ? 0.9 : 0.34))
+            .frame(width: horizontal ? 3 : 38, height: horizontal ? 38 : 3)
+            .frame(width: horizontal ? 10 : nil, height: horizontal ? nil : 10)
+            .frame(maxWidth: horizontal ? nil : .infinity, maxHeight: horizontal ? .infinity : nil)
+            .contentShape(Rectangle())
+            .onHover { inside in
+                hover = inside
+                if inside {
+                    (horizontal ? NSCursor.resizeLeftRight : NSCursor.resizeUpDown).push()
+                } else {
+                    NSCursor.pop()
+                }
+            }
+            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .onChanged { drag in
+                    let origin = initial ?? size
+                    initial = origin
+                    resize(origin - (horizontal ? drag.translation.width : drag.translation.height))
+                }
+                .onEnded { _ in initial = nil }
+            )
+            .accessibilityLabel(horizontal ? "Resize inspector" : "Resize timeline")
+            .accessibilityAdjustableAction { direction in
+                resize(size + (direction == .increment ? 12 : -12))
+            }
+    }
+}
+
 public struct EditorShellView: View {
     @ObservedObject var controller: AppDocumentController
     @ObservedObject var i18n: LocalizationManager
@@ -28,6 +80,22 @@ public struct EditorShellView: View {
     @State private var recAutoZoom: Bool = true
     @State private var recHideDesktopIcons: Bool = false
     @State private var showRecSourcePicker: Bool = false
+    @State private var shellSize = CGSize(width: 1438, height: 898)
+    @State private var transcriptWidth: CGFloat = 434
+    @State private var regularWidth: CGFloat?
+    @State private var timelineHeight: CGFloat = 392
+
+    private var inspectorWidth: CGFloat {
+        let transcript = controller.selectedFacet == .transcript
+        let width = transcript ? transcriptWidth : (regularWidth ?? services.palette.inspectorW)
+        return EditorPanelLayout.width(width, shellWidth: shellSize.width,
+                                       chatOpen: controller.chatOpen, transcript: transcript)
+    }
+
+    private var fittedTimelineHeight: CGFloat {
+        EditorPanelLayout.height(timelineHeight, shellHeight: shellSize.height)
+    }
+
     public var onHandoffToHudRecord: ((Bool) -> Void)?
 
     public init(
@@ -109,11 +177,24 @@ public struct EditorShellView: View {
                                 controller: controller,
                                 i18n: i18n,
                                 services: services,
+                                panelWidth: inspectorWidth,
                                 scrollToBottom: inspectorScrollBottom,
                                 showCaptionsSubpane: $showCaptionsSubpane,
                                 onEditClip: { clipId in activeModal = .editClip(clipId, dragged: false) },
                                 onOpenAiSettings: { activeModal = .aiSettings }
                             )
+                            .overlay(alignment: .leading) {
+                                if controller.inspectorOpen {
+                                    EditorResizeHandle(horizontal: true, size: inspectorWidth, tint: p.muted) { width in
+                                        if controller.selectedFacet == .transcript {
+                                            transcriptWidth = width
+                                        } else {
+                                            regularWidth = width
+                                        }
+                                    }
+                                    .offset(x: -9)
+                                }
+                            }
                         }
                     }
                 }
@@ -124,7 +205,15 @@ public struct EditorShellView: View {
                         .fill(p.shellRule)
                         .frame(height: 1)
                     V4TimelineView(controller: controller, i18n: i18n, services: services)
-                        .frame(height: controller.mode == .media ? 188 : 392)
+                        .frame(height: controller.mode == .media ? 188 : fittedTimelineHeight)
+                        .overlay(alignment: .top) {
+                            if controller.mode == .edit {
+                                EditorResizeHandle(horizontal: false, size: fittedTimelineHeight, tint: p.muted) { height in
+                                    timelineHeight = height
+                                }
+                                .offset(y: -5)
+                            }
+                        }
                 }
             }
             .background(p.bg)
@@ -179,6 +268,18 @@ public struct EditorShellView: View {
                 }
             }
         }
+        .background(GeometryReader { proxy in
+            Color.clear.onAppear { shellSize = proxy.size }
+                .onChange(of: proxy.size) { shellSize = $0 }
+        })
+        .background(Button("") {
+            if activeModal == .none {
+                controller.saveProject()
+                openMenu = .none
+            }
+        }
+        .keyboardShortcut("s", modifiers: .command)
+        .hidden())
         .ignoresSafeArea(.all)
         .environment(\.layoutDirection, i18n.layoutDirection)
         .preferredColorScheme(services.darkMode ? .dark : .light)
@@ -216,13 +317,8 @@ public struct EditorShellView: View {
         case .media:
             mediaStage
         case .edit:
-            // Exact Legacy PreviewFrame placement:
-            // When inspector open: free stage width = 1040 (1438 - 398), height = 447 ->
-            // padding(.vertical, 15) gives 417px height -> 683x417 centered at x=177, y=73!
-            // When chat open (392px) + inspector open (398px): free stage width = 648 ->
-            // padding(.horizontal, 9) gives 630x385 centered at x=408, y=89!
             MetalPreviewContainerView(controller: controller, webcam: webcam)
-                .padding(.trailing, controller.inspectorOpen ? (controller.selectedFacet == .transcript ? 522 : 401) : 82)
+                .padding(.trailing, controller.inspectorOpen ? inspectorWidth + 88 : 82)
                 .padding(.top, 14)
                 .padding(.bottom, 15)
         case .rec:
@@ -489,13 +585,13 @@ public struct EditorShellView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            // Centered Footer: Cancel + Start recording (`176x52`, mint `#10b981`) + caption
+            // Let longer translations determine the recording button width.
             VStack(spacing: 10) {
                 HStack(spacing: 12) {
                     Button {
                         controller.mode = .edit
                     } label: {
-                        Text("Cancel")
+                        Text(i18n.string("rec.cancel"))
                             .font(.system(size: 13.5, weight: .medium))
                             .foregroundStyle(p.fg2)
                             .padding(.horizontal, 20)
@@ -512,17 +608,19 @@ public struct EditorShellView: View {
                             Circle()
                                 .fill(Color.white)
                                 .frame(width: 9, height: 9)
-                            Text("Start recording")
+                            Text(i18n.string("rec.start"))
                                 .font(.system(size: 14, weight: .semibold))
                                 .foregroundStyle(p.accentOn)
                         }
-                        .frame(width: 176, height: 52)
+                        .fixedSize(horizontal: true, vertical: true)
+                        .padding(.horizontal, 18)
+                        .frame(minWidth: 176, minHeight: 52)
                         .background(p.brand, in: RoundedRectangle(cornerRadius: 13))
                     }
                     .buttonStyle(.plain)
                 }
 
-                Text("Opens the recording bar and closes this editor window.")
+                Text(i18n.string("rec.hint"))
                     .font(.system(size: 12))
                     .foregroundStyle(p.muted)
             }

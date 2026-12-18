@@ -151,11 +151,16 @@ impl Fixture {
         mut args: Value,
         expect_error: bool,
     ) -> Result<Value> {
-        if name != "configureAvatar" {
+        if !matches!(name, "configureAvatar" | "createProject" | "transcribeFile")
+            && args.get("projectId").is_none()
+        {
             args["projectId"] = json!("p");
         }
         let result = self.rpc(
-            name == "getNarration" || name == "generateNarration",
+            matches!(
+                name,
+                "getNarration" | "generateNarration" | "exportCaptions"
+            ),
             edits,
             json!({
                 "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}
@@ -194,6 +199,13 @@ fn commands_roundtrip_through_both_stdio_entry_points() -> Result<()> {
     )?;
     let tools = list["tools"].as_array().context("missing tools")?;
     for name in [
+        "createProject",
+        "importRecording",
+        "transcribeFile",
+        "transcribeClip",
+        "getCaptionSettings",
+        "setCaptionSettings",
+        "exportCaptions",
         "getNarration",
         "editNarration",
         "reviewNarration",
@@ -593,6 +605,9 @@ fn legacy_project_duration_is_resolved_for_cli_and_mcp_without_rewriting_the_inp
             serde_json::from_slice::<Value>(&export.stdout)?["frames"],
             50
         );
+        for name in ["mcp.mp4", "cli.mp4"] {
+            check_screen_content(&exe, &f.root.join(name), 50, 0)?;
+        }
     }
     assert_eq!(f.doc()?, saved);
     f.checkpoint()?;
@@ -764,6 +779,71 @@ fn headless_insertion_and_cached_voice_camera_render_real_media() -> Result<()> 
     Ok(())
 }
 
+/// A decoder failure can yield a well-formed MP4 with the correct duration,
+/// audio and webcam overlay, followed by black video. Sample the center of the
+/// actual screen (away from the wallpaper and camera) on *every* decoded frame.
+#[cfg(feature = "compositor-bridge")]
+fn check_screen_content(exe: &Path, path: &Path, frames: usize, hold: usize) -> Result<()> {
+    let output = Command::new(exe)
+        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-i"])
+        .arg(path)
+        .args([
+            "-map",
+            "0:v:0",
+            "-vf",
+            "scale=320:240,crop=160:120:80:60,scale=32:24,format=rgb24",
+            "-f",
+            "rawvideo",
+            "pipe:1",
+        ])
+        .output()?;
+    ensure!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    const PIXELS: usize = 32 * 24;
+    let (screen, tail) = output.stdout.as_chunks::<{ PIXELS * 3 }>();
+    ensure!(
+        screen.len() == frames && tail.is_empty(),
+        "{}: expected {frames} frames, decoded {}",
+        path.display(),
+        screen.len()
+    );
+    for (i, frame) in screen.iter().enumerate() {
+        // testsrc2 fills the central half of the source with saturated bars,
+        // even at peak zoom. Leave headroom for codec / colour-space differences.
+        let colorful = frame
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .filter(|[r, g, b]| r.max(g).max(b) - r.min(g).min(b) > 60)
+            .count();
+        ensure!(
+            colorful > PIXELS / 10,
+            "{}: missing screen content at frame {i} ({} s), {colorful}/{PIXELS} colored pixels",
+            path.display(),
+            i as f64 / 25.
+        );
+    }
+    let moving = &screen[hold..];
+    let change = |frame: &[u8; PIXELS * 3]| {
+        frame
+            .iter()
+            .zip(&moving[0])
+            .map(|(a, b)| a.abs_diff(*b) as usize)
+            .sum::<usize>()
+    };
+    ensure!(
+        moving[moving.len() / 2..]
+            .iter()
+            .any(|frame| change(frame) > PIXELS * 3 * 2),
+        "{}: screen remained frozen after frame {hold}",
+        path.display()
+    );
+    Ok(())
+}
+
 #[cfg(feature = "compositor-bridge")]
 fn check_export(f: &Fixture, exe: &Path) -> Result<()> {
     let path = f.root.join("out.mp4");
@@ -807,14 +887,7 @@ fn check_export(f: &Fixture, exe: &Path) -> Result<()> {
         );
         Ok(out.stdout)
     };
-    let frames = decode(&[
-        "-map", "0:v:0", "-s", "2x2", "-pix_fmt", "rgb24", "-f", "rawvideo",
-    ])?;
-    let seconds = frames.len() as f64 / 12. / 25.;
-    ensure!(
-        (seconds - duration).abs() < 0.1,
-        "Expected {duration} s, decoded {seconds} s"
-    );
+    check_screen_content(exe, &path, (duration * 25.).round() as usize, 10)?;
     // The test camera is solid blue in the lower right for 400 ms. It
     // must not leak into the main clip that starts at frame 10.
     let pip = decode(&[
@@ -864,5 +937,442 @@ fn check_export(f: &Fixture, exe: &Path) -> Result<()> {
             serde_json::to_string_pretty(&report)?,
         )?;
     }
+    Ok(())
+}
+
+#[test]
+fn create_import_and_export_subtitles_without_overwriting_media() -> Result<()> {
+    let Some(exe) = settings_store::find_ffmpeg_binary() else {
+        eprintln!("FFmpeg missing, skipping headless import integration");
+        return Ok(());
+    };
+    let f = Fixture::new()?;
+    let title = json!({"title":"Sous-titres V3"});
+    assert_eq!(
+        f.call_as(false, "createProject", title.clone(), true)?["error"],
+        "consent_required"
+    );
+    let project = f.call("createProject", title)?;
+    let id = project["projectId"].as_str().context("project ID")?;
+    let video = f.root.join("import.mp4");
+    let cam = f.root.join("cam.mp4");
+    ffmpeg(
+        &exe,
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=320x240:rate=25:duration=2",
+            "-c:v",
+            "mpeg4",
+        ],
+        &video,
+    )?;
+    ffmpeg(
+        &exe,
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=red:size=160x90:rate=25:duration=2",
+            "-c:v",
+            "mpeg4",
+        ],
+        &cam,
+    )?;
+    let original = fs::read(&video)?;
+    let args = json!({"projectId":id,"path":video,"cameraPath":cam});
+    assert_eq!(
+        f.call_as(true, "importRecording", args.clone(), true)?["error"],
+        "checkpoint_required"
+    );
+    f.call("createCheckpoint", json!({"projectId":id}))?;
+    let bad = json!({"projectId":id,"path":video,"cameraPath":f.root.join("missing.mp4")});
+    f.call_as(true, "importRecording", bad, true)?;
+    assert!(f.store.get_project(id)?.timeline.clips.is_empty());
+    let first = f.call("importRecording", args)?;
+    assert_eq!(first["hasAudio"], false);
+    assert_eq!(first["hasCamera"], true);
+    let voice = json!({"projectId":id,"clipId":first["clipId"]});
+    let err = f.call_as(true, "transcribeClip", voice.clone(), true)?;
+    assert!(err.to_string().contains("No audio"), "{err}");
+    f.call("importRecording", json!({"projectId":id,"path":video}))?;
+    let doc = f.store.get_project(id)?;
+    assert_eq!(doc.timeline.clips.len(), 2);
+    assert_eq!(doc.timeline.clips[1].timeline_start_sec, 2.);
+    assert_eq!(
+        doc.project.primary_asset_id.as_deref(),
+        first["assetId"].as_str()
+    );
+    assert_eq!(
+        doc.assets[0].camera_track.as_ref().unwrap().width,
+        Some(160)
+    );
+    assert!(doc.assets[1].camera_track.is_none());
+    let output = f.root.join("captions.srt");
+    let srt = json!({"projectId":id,"outputPath":output});
+    f.call_as(true, "exportCaptions", srt.clone(), true)?;
+    assert!(!output.exists());
+    f.call("editNarration",json!({"projectId":id,"edit":{"op":"take","atSec":0.0,"durationSec":1.0,"mode":"overtype","text":"Bonjour le monde"}}))?;
+    f.call("editNarration",json!({"projectId":id,"edit":{"op":"take","atSec":2.0,"durationSec":1.0,"mode":"overtype","text":"À bientôt"}}))?;
+    let err = f.call_as(true, "transcribeClip", voice, true)?;
+    assert!(
+        err.to_string().contains("already has a transcript"),
+        "{err}"
+    );
+    let prefs =
+        json!({"projectId":id,"enabled":true,"style":"bold","anchorV":"top","maxWordsPerLine":6});
+    assert_eq!(
+        f.call_as(false, "setCaptionSettings", prefs.clone(), true)?["error"],
+        "consent_required"
+    );
+    let state = f.call("setCaptionSettings", prefs)?;
+    assert_eq!(state["style"], "bold");
+    assert_eq!(state["settings"]["enabled"], true);
+    assert_eq!(state["settings"]["anchorV"], "top");
+    f.call_as(
+        true,
+        "setCaptionSettings",
+        json!({"projectId":id,"language":"missing"}),
+        true,
+    )?;
+    f.call_as(
+        true,
+        "setCaptionSettings",
+        json!({"projectId":id,"fontSize":2}),
+        true,
+    )?;
+    f.call_as(
+        true,
+        "setCaptionSettings",
+        json!({"projectId":id,"backgroundColor":"#🎬ab"}),
+        true,
+    )?;
+    assert_eq!(
+        f.call_as(false, "getCaptionSettings", json!({"projectId":id}), false)?,
+        state
+    );
+    assert_eq!(
+        f.call_as(false, "exportCaptions", srt.clone(), true)?["error"],
+        "consent_required"
+    );
+    f.call_as(
+        true,
+        "exportCaptions",
+        json!({"projectId":id,"outputPath":video}),
+        true,
+    )?;
+    let saved = f.call("exportCaptions", srt.clone())?;
+    assert_eq!(saved["cueCount"], 2);
+    let contents = fs::read_to_string(&output)?;
+    assert!(
+        contents.starts_with("1\n00:00:00,000 --> ")
+            && contents.contains("Bonjour le monde")
+            && contents.contains("00:00:02,000 --> ")
+            && contents.contains("À bientôt"),
+        "{contents}"
+    );
+    fs::write(&output, "keep me")?;
+    f.call_as(true, "exportCaptions", srt, true)?;
+    assert_eq!(fs::read_to_string(&output)?, "keep me");
+    let vtt = f.root.join("captions.vtt");
+    f.call(
+        "setCaptionSettings",
+        json!({"projectId":id,"enabled":false}),
+    )?;
+    f.call(
+        "exportCaptions",
+        json!({"projectId":id,"outputPath":vtt,"language":null}),
+    )?;
+    let contents = fs::read_to_string(vtt)?;
+    assert!(
+        contents.starts_with("WEBVTT\n\n00:00:00.000 --> ") && contents.contains("À bientôt"),
+        "{contents}"
+    );
+    assert_eq!(fs::read(video)?, original);
+    Ok(())
+}
+
+#[test]
+#[ignore = "Requires a local Whisper model, whisper-stt-server, FFmpeg and an English speech video"]
+fn local_whisper_recognizes_one_duplicate_and_exports_timed_words() -> Result<()> {
+    let f = Fixture::new()?;
+    let source = PathBuf::from(std::env::var("OPENSCREEN_MCP_STT_MEDIA")?);
+    let model = PathBuf::from(std::env::var("OPENSCREEN_MCP_WHISPER_MODEL")?);
+    let root = f.config.join("stt-models/whisper-ggml");
+    fs::create_dir_all(&root)?;
+    let installed = root.join(model.file_name().context("model name")?);
+    if fs::hard_link(&model, &installed).is_err() {
+        fs::copy(model, installed)?;
+    }
+    let project = f.call("createProject", json!({"title":"Whisper E2E"}))?;
+    let id = project["projectId"].as_str().context("new project")?;
+    f.call("createCheckpoint", json!({"projectId":id}))?;
+    let first = f.call("importRecording", json!({"projectId":id,"path":source}))?;
+    assert_eq!(first["hasAudio"], true);
+    let duration = first["durationSec"].as_f64().context("duration")?;
+    f.call(
+        "editNarration",
+        json!({"projectId":id,"edit":{"op":"duplicate","clipId":first["clipId"]}}),
+    )?;
+    let doc = f.store.get_project(id)?;
+    let second = &doc.timeline.clips[1].id;
+    let args = json!({"projectId":id,"clipId":second,"language":"en"});
+    assert_eq!(
+        f.call_as(false, "transcribeClip", args.clone(), true)?["error"],
+        "consent_required"
+    );
+    let result = f.call("transcribeClip", args.clone())?;
+    assert!(result["wordCount"].as_u64().unwrap_or(0) > 5, "{result}");
+    let doc = f.store.get_project(id)?;
+    assert!(doc.timeline.clips[0].word_refs.is_empty());
+    assert_ne!(
+        doc.timeline.clips[0].asset_id,
+        doc.timeline.clips[1].asset_id
+    );
+    assert_eq!(
+        doc.timeline.clips[1].word_refs.len() as u64,
+        result["wordCount"].as_u64().unwrap()
+    );
+    assert_eq!(doc.transcripts.len(), 1);
+    let sheet = f.call("getNarration", json!({"projectId":id}))?;
+    let words = sheet["pieces"]
+        .as_array()
+        .context("pieces")?
+        .iter()
+        .filter(|piece| piece["silence"] == false)
+        .collect::<Vec<_>>();
+    assert!(
+        !words.is_empty()
+            && words.iter().all(|word| word["clipId"] == *second
+                && word["startSec"].as_f64().unwrap_or_default() >= duration),
+        "{sheet}"
+    );
+    let content = sheet["text"].as_str().context("text")?.to_lowercase();
+    assert!(
+        content.contains("screen") && content.contains("video"),
+        "{content}"
+    );
+    f.call_as(true, "transcribeClip", args, true)?;
+    let output = f.root.join("whisper.srt");
+    let stats = f.call(
+        "exportCaptions",
+        json!({"projectId":id,"outputPath":output}),
+    )?;
+    let text = fs::read_to_string(&output)?;
+    assert!(
+        text.to_lowercase().contains("video") && text.contains(" --> "),
+        "{text}"
+    );
+    if let Some(dir) = std::env::var_os("OPENSCREEN_MCP_ARTIFACTS") {
+        let path = Path::new(&dir);
+        fs::create_dir_all(path)?;
+        fs::copy(&output, path.join("mcp-whisper.srt"))?;
+    }
+    let wave = f.root.join("audio.wav");
+    let ff = settings_store::find_ffmpeg_binary().context("FFmpeg")?;
+    ffmpeg(
+        &ff,
+        &[
+            "-i",
+            source.to_str().context("media path")?,
+            "-vn",
+            "-ar",
+            "16000",
+            "-ac",
+            "1",
+            "-c:a",
+            "pcm_s16le",
+        ],
+        &wave,
+    )?;
+    let path = json!({"path":wave,"language":"en"});
+    assert_eq!(
+        f.call_as(false, "transcribeFile", path.clone(), true)?["error"],
+        "consent_required"
+    );
+    let raw = f.call("transcribeFile", path)?;
+    assert!(
+        raw["text"]
+            .as_str()
+            .context("WAV text")?
+            .to_lowercase()
+            .contains("video"),
+        "{raw}"
+    );
+    assert_eq!(
+        raw["durationSec"],
+        json!(settings_store::measure_wav_duration_sec(&fs::read(&wave)?))
+    );
+    let take=f.call("editNarration",json!({"projectId":id,"edit":{"op":"take","atSec":0.0,"durationSec":raw["durationSec"],"mode":"overtype","text":raw["text"],"voicePath":wave}}))?;
+    assert!(take["pieces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|piece| piece["hasVoice"] == true
+            && piece["startSec"].as_f64().unwrap_or_default() < duration));
+    eprintln!(
+        "Local Whisper MP4: {result}, {stats}. WAV take: {} s",
+        raw["durationSec"]
+    );
+    Ok(())
+}
+
+#[test]
+fn missing_internal_holds_move_to_the_current_profile_before_edit_or_export() -> Result<()> {
+    use openscreen_core::narration_clips::{duplicate_clip, insert_hold};
+    let Some(exe) = settings_store::find_ffmpeg_binary() else {
+        eprintln!("FFmpeg missing, skipping relocated hold integration");
+        return Ok(());
+    };
+    let f = Fixture::new()?;
+    let screen = f.root.join("screen.mp4");
+    ffmpeg(
+        &exe,
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=320x240:rate=25:duration=4",
+            "-c:v",
+            "mpeg4",
+        ],
+        &screen,
+    )?;
+    let mut doc = f.doc()?;
+    let id = doc.timeline.clips[0].id.clone();
+    let hold = insert_hold(&mut doc, &id, 1.4, 0.8)?;
+    let duplicate = duplicate_clip(&mut doc, &hold)?;
+    let asset_id = doc
+        .timeline
+        .clips
+        .iter()
+        .find(|c| c.id == hold)
+        .unwrap()
+        .asset_id
+        .clone();
+    let media = doc.assets.iter_mut().find(|a| a.id == asset_id).unwrap();
+    let name = Path::new(&media.original_path)
+        .file_name()
+        .unwrap()
+        .to_owned();
+    let previous = f.root.join("retired-profile").join("narration-holds");
+    let missing = previous.join(&name);
+    media.original_path = missing.to_string_lossy().into();
+    let current = f.config.join("narration-holds").join(&name);
+    let doc = f.store.save_project(doc)?;
+    let project = f.store.file_for("p");
+    let saved = fs::read(&project)?;
+    let view = f.call("getNarration", json!({}))?;
+    let end = view["pieces"]
+        .as_array()
+        .and_then(|pieces| pieces.last())
+        .and_then(|p| p["endSec"].as_f64())
+        .context("last timestamp")?;
+    ensure!((end - 5.6).abs() < 0.001, "{view}");
+    assert!(!current.exists() && !previous.exists());
+    assert_eq!(saved, fs::read(&project)?);
+    #[cfg(feature = "compositor-bridge")]
+    {
+        let out = f.root.join("portable.mp4");
+        let result = f.call(
+            "exportVideo",
+            json!({"outputPath":out,"width":320,"height":240,"fps":25}),
+        )?;
+        assert_eq!(result["frames"], 140);
+        check_screen_content(&exe, &out, 140, 0)?;
+        assert!(current.is_file());
+        assert!(!previous.exists());
+        assert_eq!(saved, fs::read(&project)?);
+        fs::remove_file(&current)?;
+    }
+    f.checkpoint()?;
+    f.edit(json!({"op":"duplicate","clipId":duplicate}))?;
+    assert!(current.is_file() && !previous.exists());
+    let saved: AxcutDocument = serde_json::from_slice(&fs::read(&project)?)?;
+    assert_eq!(saved.assets.iter().filter(|a| a.id == asset_id).count(), 1);
+    let restored = saved.assets.iter().find(|a| a.id == asset_id).unwrap();
+    assert_eq!(Path::new(&restored.original_path), current);
+    assert_eq!(
+        saved
+            .timeline
+            .clips
+            .iter()
+            .filter(|c| c.asset_id == asset_id)
+            .count(),
+        3
+    );
+    let recovered = fs::read(&current)?;
+    let mut invalid = doc.clone();
+    for target in [
+        f.root.join("other").join(&name),
+        previous.join("freeze_abc.mp4"),
+        previous.join("..").join("narration-holds").join(&name),
+    ] {
+        invalid
+            .assets
+            .iter_mut()
+            .find(|a| a.id == asset_id)
+            .unwrap()
+            .original_path = target.to_string_lossy().into();
+        f.store.save_project(invalid.clone())?;
+        let original = fs::read(&project)?;
+        let err = f.call_as(
+            true,
+            "editNarration",
+            json!({"edit":{"op":"duplicate","clipId":hold}}),
+            true,
+        )?;
+        ensure!(
+            err.to_string().contains("invalid narration output"),
+            "{err}"
+        );
+        assert_eq!(fs::read(&project)?, original);
+        assert!(!target.exists() && !previous.exists());
+        assert_eq!(fs::read(&current)?, recovered);
+    }
+    // Explicitly linked or bundled footage must survive even if it lives
+    // under the name of a retired profile.
+    fs::create_dir_all(&previous)?;
+    fs::copy(&current, &missing)?;
+    let mut linked = doc;
+    openscreen_app::media_probe::prepare_document(&mut linked);
+    assert_eq!(
+        Path::new(
+            &linked
+                .assets
+                .iter()
+                .find(|a| a.id == asset_id)
+                .unwrap()
+                .original_path
+        ),
+        missing
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_hold_cache_cannot_redirect_a_new_render_to_another_directory() -> Result<()> {
+    use std::os::unix::fs::symlink;
+    let f = Fixture::new()?;
+    fs::write(f.root.join("screen.mp4"), b"no decoder should be reached")?;
+    let foreign = f.root.join("foreign");
+    fs::create_dir(&foreign)?;
+    symlink(&foreign, f.config.join("narration-holds"))?;
+    f.checkpoint()?;
+    let err = f.call_as(
+        true,
+        "editNarration",
+        json!({"edit":{"op":"write","mode":"insert","target":{"start":0,"end":0},"text":"hello"}}),
+        true,
+    )?;
+    ensure!(
+        err.to_string()
+            .contains("invalid narration cache directory"),
+        "{err}"
+    );
+    assert!(foreign.read_dir()?.next().is_none());
+    assert_eq!(f.doc()?.timeline.clips.len(), 1);
     Ok(())
 }

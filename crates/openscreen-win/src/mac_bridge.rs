@@ -139,16 +139,7 @@ fn preview_plan(doc: &openscreen_core::document::AxcutDocument) -> Value {
             "camera":camera.map(|c|c.path),"offset":camera.map_or(0.,|c|c.offset_ms as f64/1000.)})
         })
         .collect();
-    let mut settings = captions::read_caption_settings(doc);
-    if !doc.timeline.caption_ranges.is_empty()
-        && doc
-            .legacy_editor
-            .as_ref()
-            .and_then(|l| l.get("captions").or_else(|| l.get("captionSettings")))
-            .is_none()
-    {
-        settings.enabled = true;
-    }
+    let settings = captions::read_caption_settings(doc);
     let cues: Vec<_> = if settings.enabled {
         captions::derive_caption_cues(doc, &settings)
             .iter()
@@ -166,7 +157,7 @@ fn preview_plan(doc: &openscreen_core::document::AxcutDocument) -> Value {
     } else {
         vec![]
     };
-    json!({"clips":clips,"cues":cues,"style":settings})
+    json!({"clips":clips,"cues":cues,"style":settings, "styleID":settings.active_style_id()})
 }
 
 fn step(
@@ -175,7 +166,23 @@ fn step(
     input: Value,
 ) -> Result<Value> {
     if input["resolveLegacy"] == true {
-        openscreen_app::media_probe::resolve_legacy_duration(doc);
+        use openscreen_core::captions::{read_caption_settings, write_caption_settings};
+        openscreen_app::media_probe::prepare_document(doc);
+        // Earlier Mac builds used non-empty caption ranges as a visibility
+        // toggle. Migrate once in memory so playback and export agree even
+        // before the user visits Captions. An explicit setting wins.
+        if !doc.timeline.caption_ranges.is_empty()
+            && doc
+                .legacy_editor
+                .as_ref()
+                .and_then(|l| l.get("captions").or_else(|| l.get("captionSettings")))
+                .is_none()
+        {
+            let mut settings = read_caption_settings(doc);
+            settings.enabled = true;
+            write_caption_settings(doc, &settings);
+            doc.timeline.caption_ranges.clear();
+        }
         return Ok(Value::Null);
     }
     if input["preview"] == true {
@@ -235,8 +242,17 @@ fn step(
         }
         return Ok(json!({}));
     }
+    if let Some(id) = input["transcribeClip"].as_str() {
+        return openscreen_app::local_stt::transcribe_clip(
+            &openscreen_app::settings_store::default_app_config_dir(),
+            doc,
+            id,
+            input["language"].as_str(),
+            input["prompt"].as_str(),
+        );
+    }
     if let Some(path) = input["transcribe"].as_str() {
-        return recognize(
+        return openscreen_app::local_stt::recognize(
             path,
             input["language"].as_str(),
             input["prompt"].as_str(),
@@ -265,7 +281,13 @@ fn step(
                 s.narration.place(&sheet, target.start, false);
                 s.narration.caret = target.end;
             }
-            if let NarrationEdit::Write { mode, text, .. } = &command {
+            if let NarrationEdit::Write {
+                mode,
+                text,
+                extend_if_needed,
+                ..
+            } = &command
+            {
                 let next = if *mode == NarrationMode::Insert {
                     Mode::Insert
                 } else {
@@ -275,6 +297,10 @@ fn step(
                     s.narration.switch(next);
                 }
                 s.narration_type(text)?;
+                if *extend_if_needed && s.narration_shortage() > narration::EPS {
+                    let current = Sheet::new(s.doc);
+                    s.apply(&current, narration::Action::Extend)?;
+                }
             } else {
                 s.narration_erase(
                     !input["forward"].as_bool().unwrap_or(false),
@@ -423,48 +449,41 @@ mod export {
     }
 }
 
-/// Pipe output is not seekable. FFmpeg normally writes 0xffffffff as the
-/// RIFF and data lengths there. The local decoder uses these sizes to size
-/// its buffers and would process hours of zeros on a six-second clip.
-fn wav_for_whisper(pcm: &[u8]) -> Result<Vec<u8>> {
-    ensure!(
-        pcm.len() % 2 == 0 && pcm.len() <= 32_000 * 92,
-        "Unexpected PCM length"
-    );
-    let bytes = u32::try_from(pcm.len())?;
-    let mut wav = Vec::with_capacity(44 + pcm.len());
-    wav.extend_from_slice(b"RIFF");
-    wav.extend_from_slice(&(bytes + 36).to_le_bytes());
-    wav.extend_from_slice(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
-    wav.extend_from_slice(&16_000u32.to_le_bytes());
-    wav.extend_from_slice(&32_000u32.to_le_bytes());
-    wav.extend_from_slice(b"\x02\0\x10\0data");
-    wav.extend_from_slice(&bytes.to_le_bytes());
-    wav.extend_from_slice(pcm);
-    Ok(wav)
-}
-
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+/// The worker never writes to the editor. Its completed plan is consumed
+/// on the UI thread after rechecking the target occurrences against the
+/// current project, including changes made while rendering.
+#[derive(Default)]
+pub struct MacBatch {
+    cancel: AtomicBool,
+    completed: std::sync::Mutex<
+        Option<(
+            openscreen_core::document::AxcutDocument,
+            openscreen_app::narration_media::Plan,
+        )>,
+    >,
+}
+
 #[no_mangle]
-pub extern "C" fn os_mac_batch_create() -> *mut AtomicBool {
-    Box::into_raw(Box::new(AtomicBool::new(false)))
+pub extern "C" fn os_mac_batch_create() -> *mut MacBatch {
+    Box::into_raw(Box::default())
 }
 
 /// # Safety
 /// Caller retains the live cancellation token.
 #[no_mangle]
-pub unsafe extern "C" fn os_mac_batch_cancel(control: *const AtomicBool) {
+pub unsafe extern "C" fn os_mac_batch_cancel(control: *const MacBatch) {
     if let Some(ctrl) = unsafe { control.as_ref() } {
-        ctrl.store(true, Ordering::Relaxed);
+        ctrl.cancel.store(true, Ordering::Relaxed);
     }
 }
 
 /// # Safety
 /// A live, now unused token from os_mac_batch_create, or null.
 #[no_mangle]
-pub unsafe extern "C" fn os_mac_batch_destroy(control: *mut AtomicBool) {
+pub unsafe extern "C" fn os_mac_batch_destroy(control: *mut MacBatch) {
     if !control.is_null() {
         drop(unsafe { Box::from_raw(control) });
     }
@@ -559,101 +578,6 @@ pub unsafe extern "C" fn os_mac_presenter(
     })())
 }
 
-/// A fresh, private loopback server keeps raw media local. FFmpeg works in
-/// bounded chunks, including when a long screen recording is imported.
-fn recognize(
-    path: &str,
-    language: Option<&str>,
-    prompt: Option<&str>,
-    duration: Option<f64>,
-) -> Result<Value> {
-    use openscreen_app::{settings_store as cfg, transcript_ops};
-    use openscreen_core::stt::{self, SttBackend, SttTransport};
-    use std::{process::Command, sync::atomic::AtomicBool};
-    ensure!(
-        std::path::Path::new(path).is_file(),
-        "Recording unavailable"
-    );
-    let ffmpeg = cfg::find_ffmpeg_binary().context("FFmpeg unavailable")?;
-    let server = transcript_ops::spawn_managed_whisper_server(
-        &cfg::default_app_config_dir(),
-        None,
-        &AtomicBool::new(false),
-    )?;
-    let transport = stt::TcpWhisperTransport::new("127.0.0.1", server.port);
-    let mut segments = Vec::new();
-    let mut detected = None;
-    let duration = duration
-        .filter(|v| v.is_finite() && *v > 0.)
-        .context("Unknown audio duration")?;
-    for (n, span) in stt::plan_audio_chunks(duration, 90.).iter().enumerate() {
-        let dt = span.end_sec - span.start_sec;
-        let output = Command::new(&ffmpeg)
-            .args([
-                "-hide_banner",
-                "-nostdin",
-                "-loglevel",
-                "error",
-                "-ss",
-                &span.start_sec.to_string(),
-                "-i",
-                path,
-                "-t",
-                &dt.to_string(),
-                "-vn",
-                "-ac",
-                "1",
-                "-ar",
-                "16000",
-                "-acodec",
-                "pcm_s16le",
-                "-f",
-                "s16le",
-                "pipe:1",
-            ])
-            .output()?;
-        ensure!(
-            output.status.success() && output.stdout.len() > 80,
-            "Audio unavailable: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let raw = transport.infer(
-            &wav_for_whisper(&output.stdout)?,
-            "audio.wav",
-            language,
-            prompt,
-        )?;
-        let inferred = stt::normalize_whisper_inference(
-            path.into(),
-            if server.cpu_fallback {
-                SttBackend::WhispercppCpu
-            } else {
-                SttBackend::WhispercppMetal
-            },
-            raw,
-            None,
-            Some(dt),
-            Default::default(),
-        );
-        if detected.is_none() {
-            detected = inferred.detected_language;
-        }
-        for (i, mut seg) in inferred.segments.into_iter().enumerate() {
-            seg.id = format!("seg_{n}_{i}");
-            seg.start_sec += span.start_sec;
-            seg.end_sec += span.start_sec;
-            for (j, word) in seg.words.iter_mut().enumerate() {
-                word.id = format!("word_{n}_{i}_{j}");
-                word.start_sec += span.start_sec;
-                word.end_sec += span.start_sec;
-            }
-            segments.push(seg);
-        }
-    }
-    ensure!(!segments.is_empty(), "No speech detected");
-    Ok(json!({"assetPath":path,"detectedLanguage":detected,"segments":segments}))
-}
-
 /// Review and generation use the exact same plan, consent and stale-cache checks
 /// as MCP. The secret passes separately from JSON, never through an edit or log.
 ///
@@ -666,7 +590,8 @@ pub unsafe extern "C" fn os_mac_narration_media(
     key: *const c_char,
     review: *const c_char,
     allow_paid: bool,
-    control: *const AtomicBool,
+    fr: bool,
+    control: *const MacBatch,
     context: *mut c_void,
     progress: extern "C" fn(*mut c_void, *const c_char),
     out: *mut OsOwnedStr,
@@ -689,21 +614,21 @@ pub unsafe extern "C" fn os_mac_narration_media(
         }
         let backend = narration_backend(cfg::default_app_config_dir(), Some(vault));
         let result = if review.is_null() {
-            backend.review_narration(doc.doc())?
+            backend.review_narration_localized(doc.doc(), fr)?
         } else {
             let review_id = unsafe { CStr::from_ptr(review) }.to_str()?;
-            let cancel = unsafe { control.as_ref() }.context("Missing cancel token")?;
+            let batch = unsafe { control.as_ref() }.context("Missing cancel token")?;
             use openscreen_app::narration_generate::Update;
-            backend.generate_narration_with_progress(
-                doc.doc_mut(),
+            let (id, plan) = backend.render_narration_plan_with_progress(
+                doc.doc(),
                 allow_paid,
                 Some(review_id),
-                cancel,
+                &batch.cancel,
                 |event| {
                     let description = match event {
-                        Update::Cancel => "Cancelling…".to_owned(),
+                        Update::Cancel => if fr { "Annulation…" } else { "Cancelling…" }.to_owned(),
                         Update::Task(task, current, total) => {
-                            format!("{} · {current}/{total}", task.stage().label(false))
+                            format!("{} · {current}/{total}", task.stage().label(fr))
                         }
                         Update::Remote(status) => format!("fal.ai · {status:?}"),
                     };
@@ -711,9 +636,50 @@ pub unsafe extern "C" fn os_mac_narration_media(
                         progress(context, msg.as_ptr());
                     }
                 },
-            )?
+            )?;
+            *batch
+                .completed
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Cannot save media plan"))? =
+                Some((doc.doc().clone(), plan));
+            json!({"reviewId":id})
         };
         *out = OsOwnedStr::from_string(serde_json::to_string(&result)?);
+        Ok(())
+    })())
+}
+
+/// # Safety
+/// Keep the batch alive and the current document exclusively borrowed.
+/// On success the caller frees the result using os_str_free.
+#[no_mangle]
+pub unsafe extern "C" fn os_mac_narration_apply(
+    control: *const MacBatch,
+    current: *mut OsDocument,
+    out: *mut OsOwnedStr,
+) -> OsStatus {
+    status((|| {
+        let batch = unsafe { control.as_ref() }.context("Missing batch")?;
+        let current = unsafe { current.as_mut() }
+            .context("Missing document")?
+            .doc_mut();
+        let out = unsafe { out.as_mut() }.context("Missing result storage")?;
+        ensure!(
+            !batch.cancel.load(Ordering::Relaxed),
+            "Generation cancelled"
+        );
+        let (before, mut plan) = batch
+            .completed
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Cannot access media plan"))?
+            .take()
+            .context("No completed media")?;
+        let skipped = plan.retain_current(&before, current);
+        let applied = !plan.empty();
+        if applied {
+            *current = openscreen_app::narration_media::apply(current.clone(), &plan)?;
+        }
+        *out = OsOwnedStr::from_string(json!({"applied":applied,"skipped":skipped}).to_string());
         Ok(())
     })())
 }
@@ -722,18 +688,6 @@ pub unsafe extern "C" fn os_mac_narration_media(
 mod tests {
     use super::*;
     use openscreen_core::document::*;
-
-    #[test]
-    fn mac_whisper_wav_header_describes_only_real_samples() {
-        let wav = wav_for_whisper(&vec![0; 6 * 32000]).unwrap();
-        assert_eq!(wav.len(), 44 + 6 * 32000);
-        assert_eq!(&wav[4..8], &192036u32.to_le_bytes());
-        assert_eq!(&wav[40..44], &192000u32.to_le_bytes());
-        assert_eq!(
-            openscreen_app::settings_store::measure_wav_duration_sec(&wav),
-            Some(6.)
-        );
-    }
 
     fn fixture() -> AxcutDocument {
         let mut doc = create_empty_document("mac", "Editing", "2026-01-01T00:00:00Z");
@@ -769,6 +723,30 @@ mod tests {
             });
         }
         doc
+    }
+
+    #[test]
+    fn mac_legacy_caption_toggle_migrates_to_the_shared_export_settings() {
+        use openscreen_core::captions::{read_caption_settings, write_caption_settings};
+        let mut doc = fixture();
+        let mut cursor = Editor::default();
+        let range = AxcutRange {
+            start_sec: 0.1,
+            end_sec: 2.,
+            reason: "archived text".into(),
+        };
+        doc.timeline.caption_ranges.push(range.clone());
+        step(&mut doc, &mut cursor, json!({"resolveLegacy":true})).unwrap();
+        assert!(read_caption_settings(&doc).enabled);
+        assert!(doc.timeline.caption_ranges.is_empty());
+        assert_eq!(preview_plan(&doc)["style"]["enabled"], true);
+        let mut disabled = read_caption_settings(&doc);
+        disabled.enabled = false;
+        write_caption_settings(&mut doc, &disabled);
+        doc.timeline.caption_ranges.push(range);
+        step(&mut doc, &mut cursor, json!({"resolveLegacy":true})).unwrap();
+        assert!(!read_caption_settings(&doc).enabled);
+        assert_eq!(preview_plan(&doc)["style"]["enabled"], false);
     }
 
     #[test]

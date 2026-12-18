@@ -79,6 +79,7 @@ install -m 0644 "$ROOT_DIR/public/mediapipe/selfie_segmentation/selfie_segmentat
 cp -R "$ROOT_DIR/public/wallpapers" "$STAGE_DIR/usr/share/openscreen/public/"
 cp -R "$ROOT_DIR/src/i18n/locales" "$STAGE_DIR/usr/share/openscreen/"
 test -r "$STAGE_DIR/usr/share/openscreen/public/wallpapers/wallpaper9.jpg"
+test -r "$STAGE_DIR/usr/share/openscreen/public/wallpapers/wallpaper11.jpg"
 test -d "$STAGE_DIR/usr/share/openscreen/locales/en"
 install -m 0644 "$PACKAGING_DIR/com.getopenscreen.OpenScreen.desktop" \
   "$STAGE_DIR/usr/share/applications/com.getopenscreen.OpenScreen.desktop"

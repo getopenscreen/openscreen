@@ -8,6 +8,16 @@ import XCTest
 @testable import OpenScreenAppKit
 
 final class OpenScreenAppTests: XCTestCase {
+    func testPanelResizePreservesSpaceForThePreviewAndTimelineLanes() {
+        let wide = EditorPanelLayout.width(600, shellWidth: 1438, chatOpen: false, transcript: true)
+        XCTAssertEqual(wide, 600)
+        XCTAssertEqual(EditorPanelLayout.width(wide, shellWidth: 1200, chatOpen: true, transcript: true), 484)
+        XCTAssertEqual(EditorPanelLayout.width(100, shellWidth: 940, chatOpen: true, transcript: true), 374)
+        XCTAssertEqual(EditorPanelLayout.height(900, shellHeight: 898), 566)
+        XCTAssertEqual(EditorPanelLayout.height(20, shellHeight: 898), 348)
+        XCTAssertEqual(EditorPanelLayout.height(392, shellHeight: 898), 392)
+    }
+
     func testNarrationOffsetsKeepSurrogatePairsAndAccents() {
         let map = NarrationIndices("é🟢e\u{301}")
         XCTAssertEqual(map.utf16(2), 3)

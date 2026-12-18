@@ -65,7 +65,7 @@ public final class NativeNarrationBatch: @unchecked Sendable {
     deinit { os_mac_batch_destroy(handle) }
     public func cancel() { os_mac_batch_cancel(handle) }
 
-    public func run(document: OpenScreenDocument, key: String, reviewID: String? = nil, authorized: Bool = false) throws -> String {
+    public func run(document: OpenScreenDocument, key: String, reviewID: String? = nil, authorized: Bool = false, fr: Bool = false) throws -> String {
         var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
         let progress: @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?) -> Void = { context, message in
             guard let context, let message else { return }
@@ -75,13 +75,25 @@ public final class NativeNarrationBatch: @unchecked Sendable {
         try key.withCString { secret in
             if let reviewID {
                 try reviewID.withCString { id in
-                    try checkStatus(os_mac_narration_media(document.handle, secret, id, authorized, handle, context, progress, &owned))
+                    try checkStatus(os_mac_narration_media(document.handle, secret, id, authorized, fr, handle, context, progress, &owned))
                 }
             } else {
-                try checkStatus(os_mac_narration_media(document.handle, secret, nil, false, handle, context, progress, &owned))
+                try checkStatus(os_mac_narration_media(document.handle, secret, nil, false, fr, handle, context, progress, &owned))
             }
         }
         return consumeOwnedString(owned)
+    }
+
+    public struct Application: Decodable {
+        public let applied: Bool
+        public let skipped: Bool
+    }
+
+    public func apply(to document: OpenScreenDocument) throws -> Application {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try checkStatus(os_mac_narration_apply(handle, document.handle, &owned))
+        let response = consumeOwnedString(owned)
+        return try JSONDecoder().decode(Application.self, from: Data(response.utf8))
     }
 }
 

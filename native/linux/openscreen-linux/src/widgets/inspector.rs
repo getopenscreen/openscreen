@@ -681,7 +681,7 @@ fn build_effects_page(
         .as_ref()
         .and_then(|v| v.get("wallpaper"))
         .and_then(|v| v.as_str())
-        .unwrap_or("/wallpapers/wallpaper9.jpg")
+        .unwrap_or(openscreen_core::scene::DEFAULT_WALLPAPER)
         .to_string();
 
     for idx in 1..=18usize {

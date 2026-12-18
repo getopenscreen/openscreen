@@ -19,6 +19,7 @@ pub mod auto_zoom;
 pub mod avatar_store;
 pub mod chat_store;
 pub mod ffi;
+pub mod local_stt;
 pub mod lucide_data;
 pub mod mcp_runtime;
 pub mod media_probe;

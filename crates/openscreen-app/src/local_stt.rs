@@ -1,0 +1,308 @@
+//! Local recognition for the native app and headless transcript tools.
+use anyhow::{ensure, Context, Result};
+use openscreen_core::stt::SttPhraseSegment;
+use serde_json::{json, Value};
+use std::path::Path;
+
+/// Pipe output is not seekable. FFmpeg normally writes 0xffffffff as the
+/// RIFF and data lengths there. The local decoder uses these sizes to size
+/// its buffers and would process hours of zeros on a six-second clip.
+fn wav_for_whisper(pcm: &[u8]) -> Result<Vec<u8>> {
+    // The chunk planner can merge a final tail of up to 15% into a 90 s chunk.
+    ensure!(
+        pcm.len().is_multiple_of(2) && pcm.len() <= 32_000 * 104,
+        "Unexpected PCM length"
+    );
+    let bytes = u32::try_from(pcm.len())?;
+    let mut wav = Vec::with_capacity(44 + pcm.len());
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(bytes + 36).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+    wav.extend_from_slice(&16_000u32.to_le_bytes());
+    wav.extend_from_slice(&32_000u32.to_le_bytes());
+    wav.extend_from_slice(b"\x02\0\x10\0data");
+    wav.extend_from_slice(&bytes.to_le_bytes());
+    wav.extend_from_slice(pcm);
+    Ok(wav)
+}
+
+/// A fresh, private loopback server keeps raw media local. FFmpeg works in
+/// bounded chunks, including when a long screen recording is imported.
+fn recognize_segments(
+    config_dir: &Path,
+    path: &str,
+    language: Option<&str>,
+    prompt: Option<&str>,
+    duration: Option<f64>,
+) -> Result<(Option<String>, Vec<SttPhraseSegment>)> {
+    use crate::{settings_store as cfg, transcript_ops};
+    use openscreen_core::stt::{self, SttBackend, SttTransport};
+    use std::{process::Command, sync::atomic::AtomicBool};
+    ensure!(
+        std::path::Path::new(path).is_file(),
+        "Recording unavailable"
+    );
+    let ffmpeg = cfg::find_ffmpeg_binary().context("FFmpeg unavailable")?;
+    let server =
+        transcript_ops::spawn_managed_whisper_server(config_dir, None, &AtomicBool::new(false))?;
+    let transport = stt::TcpWhisperTransport::new("127.0.0.1", server.port);
+    let mut segments = Vec::new();
+    let mut detected = None;
+    let duration = duration
+        .filter(|v| v.is_finite() && *v > 0.)
+        .context("Unknown audio duration")?;
+    for (n, span) in stt::plan_audio_chunks(duration, 90.).iter().enumerate() {
+        let dt = span.end_sec - span.start_sec;
+        let mut command = Command::new(&ffmpeg);
+        cfg::configure_hidden_command(&mut command);
+        let output = command
+            .args([
+                "-hide_banner",
+                "-nostdin",
+                "-loglevel",
+                "error",
+                "-protocol_whitelist",
+                "file",
+                "-ss",
+                &span.start_sec.to_string(),
+                "-i",
+                path,
+                "-t",
+                &dt.to_string(),
+                "-vn",
+                "-ac",
+                "1",
+                "-ar",
+                "16000",
+                "-acodec",
+                "pcm_s16le",
+                "-f",
+                "s16le",
+                "pipe:1",
+            ])
+            .output()?;
+        ensure!(
+            output.status.success() && output.stdout.len() > 80,
+            "Audio unavailable: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let raw = transport.infer(
+            &wav_for_whisper(&output.stdout)?,
+            "audio.wav",
+            language,
+            prompt,
+        )?;
+        let inferred = stt::normalize_whisper_inference(
+            path.into(),
+            if server.cpu_fallback {
+                SttBackend::WhispercppCpu
+            } else if cfg!(target_os = "macos") {
+                SttBackend::WhispercppMetal
+            } else {
+                SttBackend::WhispercppVulkan
+            },
+            raw,
+            None,
+            Some(dt),
+            Default::default(),
+        );
+        if detected.is_none() {
+            detected = inferred.detected_language;
+        }
+        for (i, mut seg) in inferred.segments.into_iter().enumerate() {
+            seg.id = format!("seg_{n}_{i}");
+            seg.start_sec += span.start_sec;
+            seg.end_sec += span.start_sec;
+            for (j, word) in seg.words.iter_mut().enumerate() {
+                word.id = format!("word_{n}_{i}_{j}");
+                word.start_sec += span.start_sec;
+                word.end_sec += span.start_sec;
+            }
+            segments.push(seg);
+        }
+    }
+    ensure!(!segments.is_empty(), "No speech detected");
+    Ok((detected, segments))
+}
+
+fn recording_duration(source: &Path) -> Result<f64> {
+    ensure!(
+        source.is_absolute() && source.is_file(),
+        "Cannot locate the recording"
+    );
+    let probe = crate::media_probe::probe_media_metadata(source)
+        .context("Cannot inspect the recording. Check local FFmpeg")?;
+    ensure!(probe.has_audio, "No audio stream in the recording");
+    if source
+        .extension()
+        .is_some_and(|s| s.eq_ignore_ascii_case("wav"))
+    {
+        // FFmpeg reports container duration to centiseconds. Use the same
+        // sample-precise duration as a retained narration take.
+        return crate::settings_store::measure_wav_duration_sec(&std::fs::read(source)?)
+            .context("Invalid WAV recording");
+    }
+    probe.duration_sec.context("Unknown recording duration")
+}
+
+pub fn transcribe_file(
+    config_dir: &Path,
+    path: &str,
+    language: Option<&str>,
+    prompt: Option<&str>,
+) -> Result<Value> {
+    let duration = recording_duration(Path::new(path))?;
+    let (detected, segments) =
+        recognize_segments(config_dir, path, language, prompt, Some(duration))?;
+    let text = segments
+        .iter()
+        .map(|s| s.text.trim())
+        .collect::<Vec<_>>()
+        .join(" ");
+    Ok(json!({"text":text,"durationSec":duration,"detectedLanguage":detected,"segments":segments}))
+}
+
+/// Import recognition into just one occurrence. Re-transcribing edited text
+/// would lose corrections and media requests, so it requires a fresh clip.
+pub fn transcribe_clip(
+    config_dir: &Path,
+    doc: &mut openscreen_core::document::AxcutDocument,
+    clip_id: &str,
+    language: Option<&str>,
+    prompt: Option<&str>,
+) -> Result<Value> {
+    use openscreen_core::{
+        document::{
+            AxcutTranscript, AxcutTranscriptSegment, AxcutWord, TranscriptSegmentKind, WordSource,
+        },
+        narration_clips::isolate_clip,
+        timeline::sync_clip_words,
+    };
+    let idx = doc
+        .timeline
+        .clips
+        .iter()
+        .position(|clip| clip.id == clip_id)
+        .context("Unknown clipId")?;
+    let clip = &doc.timeline.clips[idx];
+    ensure!(
+        clip.inserted_speech.is_none(),
+        "Choose recorded footage, not an inserted clip"
+    );
+    ensure!(
+        clip.word_refs.is_empty()
+            && !doc
+                .timeline
+                .erased_narration
+                .iter()
+                .any(|e| e.clip_id == clip_id)
+            && !doc
+                .transcripts
+                .iter()
+                .chain(doc.transcript.iter())
+                .any(|t| t.asset_id == clip.asset_id),
+        "This clip already has a transcript. Import a fresh occurrence or edit the existing text"
+    );
+    let asset = doc
+        .assets
+        .iter()
+        .find(|a| a.id == clip.asset_id)
+        .context("Missing clip asset")?;
+    let duration = recording_duration(Path::new(&asset.original_path))?;
+    let (detected, segments) = recognize_segments(
+        config_dir,
+        &asset.original_path,
+        language,
+        prompt,
+        Some(duration),
+    )?;
+    let asset_id = isolate_clip(doc, clip_id)?;
+    let mut tr = AxcutTranscript {
+        asset_id: asset_id.clone(),
+        language: detected
+            .or_else(|| language.map(str::to_owned))
+            .unwrap_or_else(|| "auto".into()),
+        source_dsl_path: None,
+        source_json_path: None,
+        words: Vec::new(),
+        segments: Vec::with_capacity(segments.len()),
+    };
+    for seg in segments {
+        let id = format!("{asset_id}_{}", seg.id);
+        let mut word_ids = Vec::with_capacity(seg.words.len());
+        for word in seg.words {
+            let word_id = format!("{asset_id}_{}", word.id);
+            word_ids.push(word_id.clone());
+            tr.words.push(AxcutWord {
+                id: word_id,
+                segment_id: id.clone(),
+                start_sec: word.start_sec,
+                end_sec: word.end_sec,
+                text: word.text,
+                original_text: None,
+                source: Some(WordSource::Asr),
+                camera_requested: None,
+                keep_voice: false,
+            });
+        }
+        tr.segments.push(AxcutTranscriptSegment {
+            id,
+            kind: TranscriptSegmentKind::Speech,
+            start_sec: seg.start_sec,
+            end_sec: seg.end_sec,
+            text: seg.text,
+            word_ids,
+        });
+    }
+    let clip = &mut doc.timeline.clips[idx];
+    sync_clip_words(clip, &tr);
+    ensure!(!clip.word_refs.is_empty(), "No timed speech in this clip");
+    let summary = json!({"clipId":clip_id,"assetId":asset_id,"language":tr.language,"wordCount":clip.word_refs.len()});
+    if doc.project.primary_asset_id.as_deref() == Some(&asset_id) {
+        doc.transcript = Some(tr.clone());
+    }
+    doc.transcripts.push(tr);
+    if let Some(asset) = doc.assets.iter_mut().find(|a| a.id == asset_id) {
+        asset.transcription_failure = None;
+    }
+    Ok(summary)
+}
+
+/// JSON response used by the macOS editor bridge.
+pub fn recognize(
+    path: &str,
+    language: Option<&str>,
+    prompt: Option<&str>,
+    duration: Option<f64>,
+) -> Result<Value> {
+    let (detected, segments) = recognize_segments(
+        &crate::settings_store::default_app_config_dir(),
+        path,
+        language,
+        prompt,
+        duration,
+    )?;
+    Ok(json!({"assetPath":path,"detectedLanguage":detected,"segments":segments}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn whisper_wav_header_describes_only_real_samples() {
+        let wav = wav_for_whisper(&vec![0; 6 * 32000]).unwrap();
+        assert_eq!(wav.len(), 44 + 6 * 32000);
+        assert_eq!(&wav[4..8], &192036u32.to_le_bytes());
+        assert_eq!(&wav[40..44], &192000u32.to_le_bytes());
+        assert_eq!(
+            crate::settings_store::measure_wav_duration_sec(&wav),
+            Some(6.)
+        );
+    }
+
+    #[test]
+    fn wav_allows_a_short_tail_merged_into_the_last_chunk() {
+        assert!(wav_for_whisper(&vec![0; 103 * 32_000]).is_ok());
+        assert!(wav_for_whisper(&[0; 3]).is_err());
+    }
+}

@@ -179,20 +179,21 @@ final class NarrationModel: ObservableObject {
         }
     }
 
-    func reviewMedia(store: SecretStoreProtocol) {
+    func reviewMedia(store: SecretStoreProtocol, fr: Bool) {
         guard !busy, let controller else { return }
         do {
             let document = try OpenScreenDocument(json: controller.makeSnapshot())
             let key = try store.getSecret(account: OpenScreenSecretAccounts.llmProvider("fal")) ?? ""
-            let raw = try NativeNarrationBatch().run(document: document, key: key)
+            let raw = try NativeNarrationBatch().run(document: document, key: key, fr: fr)
             review = try JSONDecoder().decode(NarrationReview.self, from: Data(raw.utf8))
         } catch { notice = error.localizedDescription }
     }
 
-    func generate(store: SecretStoreProtocol) {
+    func generate(store: SecretStoreProtocol, fr: Bool) {
         guard !busy, let controller, let review, review.ready, let id = review.reviewId else { return }
         self.review = nil
-        let prior = controller.document
+        let priorProject = controller.document.project.id
+        let priorURL = controller.currentProjectURL
         do {
             let snapshot = try controller.makeSnapshot()
             let key = try store.getSecret(account: OpenScreenSecretAccounts.llmProvider("fal")) ?? ""
@@ -205,80 +206,90 @@ final class NarrationModel: ObservableObject {
             }
             batch = worker
             Task {
-                defer { batch = nil; operation = nil }
+                defer {
+                    batch = nil
+                    operation = nil
+                    let message = notice
+                    reload(controller)
+                    if let message { notice = message }
+                }
                 do {
-                    let completed = try await Task.detached {
+                    try await Task.detached {
                         let doc = try OpenScreenDocument(json: snapshot)
-                        _ = try worker.run(document: doc, key: key, reviewID: id, authorized: review.paid == true)
-                        return try JSONDecoder().decode(AxcutDocumentModel.self, from: Data(try doc.toJSON().utf8))
+                        _ = try worker.run(document: doc, key: key, reviewID: id,
+                                           authorized: review.paid == true, fr: fr)
                     }.value
-                    let current = controller.document
-                    guard current.project.id == prior.project.id, current.timeline.clips == prior.timeline.clips,
-                          current.timeline.trimRanges == prior.timeline.trimRanges, current.assets == prior.assets,
-                          current.audioTracks == prior.audioTracks, current.transcripts == prior.transcripts else {
-                        notice = "Media cached. Review the changed timeline before applying."
-                        return
+                    guard controller.document.project.id == priorProject, controller.currentProjectURL == priorURL else { return }
+                    let current = try OpenScreenDocument(json: controller.makeSnapshot())
+                    let result = try worker.apply(to: current)
+                    if result.applied {
+                        let data = Data(try current.toJSON().utf8)
+                        let completed = try JSONDecoder().decode(AxcutDocumentModel.self, from: data)
+                        controller.mutate { $0 = completed }
                     }
-                    controller.mutate {
-                        $0.assets = completed.assets
-                        $0.transcripts = completed.transcripts
-                        $0.transcript = completed.transcript
-                        $0.audioTracks = completed.audioTracks
-                        $0.timeline.clips = completed.timeline.clips
-                        $0.timeline.erasedNarration = completed.timeline.erasedNarration
-                        $0.timeline.muteRanges = completed.timeline.muteRanges
+                    if result.skipped {
+                        notice = fr ? "Les passages modifiés ont été ignorés. Les médias restent en cache." :
+                            "Changed passages were skipped. Their media remain cached."
                     }
                 } catch { notice = error.localizedDescription }
             }
         } catch { notice = error.localizedDescription }
     }
 
-    func transcribe(path: String, duration: Double, language: String, assetID: String? = nil) {
-        guard let controller else { return }
+    func transcribe(path: String, duration: Double, language: String, clipID: String? = nil) {
+        guard !busy, let controller else { return }
+        let fr = LocalizationManager.shared.currentLocale.hasPrefix("fr")
         do {
             let snapshot = try controller.makeSnapshot()
-            let project = controller.document.project
-            operation = "Transcribing locally…"
+            let prior = controller.document
+            let priorURL = controller.currentProjectURL
+            operation = fr ? "Transcription locale…" : "Transcribing locally…"
             recognition = Task {
                 defer { operation = nil; recognition = nil }
                 do {
-                    let response = try await Task.detached {
+                    let result = try await Task.detached {
                         let doc = try OpenScreenDocument(json: snapshot)
-                        let raw = try NarrationCursor().step(document: doc, request: [
-                            "transcribe": path, "duration": duration,
-                            "language": language, "prompt": project.vocabulary ?? ""
-                        ])
-                        return try JSONDecoder().decode(SttTranscribeResponseDTO.self, from: Data(raw.utf8))
+                        var request: [String: Any] = ["language": language, "prompt": prior.project.vocabulary ?? ""]
+                        if let clipID {
+                            request["transcribeClip"] = clipID
+                        } else {
+                            request["transcribe"] = path
+                            request["duration"] = duration
+                        }
+                        let raw = try NarrationCursor().step(document: doc, request: request)
+                        return clipID == nil ? raw : try doc.toJSON()
                     }.value
-                    guard !Task.isCancelled, controller.document.project.id == project.id else { return }
+                    guard !Task.isCancelled, controller.document.project.id == prior.project.id,
+                          controller.currentProjectURL == priorURL else { return }
                     operation = nil
-                    if let id = assetID {
-                        guard controller.document.assets.contains(where: { $0.id == id && $0.originalPath == path }) else { return }
-                        let segments = response.segments.map { seg in
-                            AxcutTranscriptSegmentModel(id: seg.id, kind: .speech, startSec: seg.startSec,
-                                endSec: seg.endSec, text: seg.text, wordIds: seg.words.map(\.id))
-                        }
-                        let words = response.segments.flatMap { seg in
-                            seg.words.map {
-                                AxcutWordModel(id: $0.id, segmentId: seg.id, startSec: $0.startSec,
-                                    endSec: $0.endSec, text: $0.text, originalText: nil, source: .asr)
-                            }
-                        }
-                        let tr = AxcutTranscriptModel(assetId: id, language: response.detectedLanguage ?? language,
-                            segments: segments, words: words)
+                    guard prior.timeline.clips == controller.document.timeline.clips,
+                          prior.assets == controller.document.assets,
+                          prior.transcripts == controller.document.transcripts else {
+                        notice = fr ? "Le montage a changé. Relancez la transcription." :
+                            "The timeline changed. Please transcribe again."
+                        return
+                    }
+                    if clipID != nil {
+                        // Same occurrence-local import as the MCP transcribeClip tool.
+                        let updated = try JSONDecoder().decode(AxcutDocumentModel.self, from: Data(result.utf8))
                         controller.mutate {
-                            $0.transcripts.removeAll { $0.assetId == id }
-                            $0.transcripts.append(tr)
-                            if $0.transcript?.assetId == id || $0.transcript == nil { $0.transcript = tr }
+                            $0.assets = updated.assets
+                            $0.transcripts = updated.transcripts
+                            $0.transcript = updated.transcript
+                            $0.timeline.clips = updated.timeline.clips
                         }
+                        reload(controller)
                     } else {
+                        let response = try JSONDecoder().decode(SttTranscribeResponseDTO.self, from: Data(result.utf8))
                         let text = response.segments.map(\.text).joined(separator: " ")
                         if perform(["take": ["start": takeStart, "duration": takeDuration,
                                             "insert": takeInserts, "text": text]]) != nil {
                             reviewAudio = true
                         }
                     }
-                } catch { notice = error.localizedDescription }
+                } catch {
+                    if !Task.isCancelled { notice = error.localizedDescription }
+                }
             }
         } catch { notice = error.localizedDescription }
     }
@@ -289,14 +300,15 @@ final class NarrationModel: ObservableObject {
             return
         }
         guard !busy, let controller, let sheet else { return }
+        let fr = language.hasPrefix("fr")
         let offset = editor?.selection.lowerBound ?? sheet.offset(at: controller.timelineSec)
         takeStart = sheet.position(offset)
         takeInserts = editor?.insertMode ?? false
         let limit = takeInserts ? 600 : max(0, controller.totalDurationSec - takeStart)
-        guard limit > 0 else { notice = "Choose Insert to extend the video."; return }
+        guard limit > 0 else { notice = fr ? "Choisissez Insertion pour prolonger la vidéo." : "Choose Insert to extend the video."; return }
         Task {
             let allowed = await AVCaptureDevice.requestAccess(for: .audio)
-            guard allowed else { notice = "Allow microphone access in System Settings."; return }
+            guard allowed else { notice = fr ? "Autorisez le micro dans Réglages Système." : "Allow microphone access in System Settings."; return }
             do {
                 let folder = AppServicesStore.shared.recordingsDirectory
                 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -306,7 +318,7 @@ final class NarrationModel: ObservableObject {
                     AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 16
                 ])
                 mic.isMeteringEnabled = true
-                guard mic.record() else { notice = "Microphone unavailable."; return }
+                guard mic.record() else { notice = fr ? "Micro indisponible." : "Microphone unavailable."; return }
                 takeURL = file
                 recorder = mic
                 elapsed = 0
@@ -341,6 +353,12 @@ final class NarrationModel: ObservableObject {
         controller.muteRecording = preTakeMute
         controller.refreshAudioMix()
         recording = false
+        guard takeDuration >= 0.25 else {
+            notice = language.hasPrefix("fr") ? "Prise trop courte. Réessayez." : "Recording too short. Try again."
+            try? FileManager.default.removeItem(at: url)
+            takeURL = nil
+            return
+        }
         transcribe(path: url.path, duration: takeDuration, language: language)
     }
 

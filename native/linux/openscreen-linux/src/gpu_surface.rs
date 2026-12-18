@@ -401,7 +401,7 @@ impl InteractivePreviewStage {
                 let wallpaper_spec = le
                     .and_then(|v| v.get("wallpaper"))
                     .and_then(|v| v.as_str())
-                    .unwrap_or("/wallpapers/wallpaper9.jpg")
+                    .unwrap_or(openscreen_core::scene::DEFAULT_WALLPAPER)
                     .to_string();
 
                 // Exact v2.5.0 stage composition geometry:

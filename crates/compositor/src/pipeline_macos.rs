@@ -126,12 +126,12 @@ pub struct Decoder {
     /// vient d'être jeté (ouverture, seek). Sert au chemin rapide de `seek_to` — symétrique
     /// de `pipeline_windows::Decoder::cur_pts`.
     cur_pts: Option<i64>,
-    /// Backend « software fallback » uniquement : convertit la frame système en NV12 +
-    /// CVPixelBufferRef IOSurface-backed, et la présente sous le même contrat que
-    /// VideoToolbox (`compositor_macos::nv12_srvs` reconnaît le sentinel `AV_PIX_FMT_D3D11`
-    /// qu'on pose dans `data[0]`). `None` quand VideoToolbox couvre le codec — le décodeur
-    /// rend alors directement la frame VideoToolbox.
-    cpu: Option<crate::mac_frames::CpuFrames>,
+    /// FFmpeg can reject a VideoToolbox session at first packet even when the
+    /// codec advertises hardware support. Only the actual decoded surface
+    /// determines whether Metal needs the NV12 conversion. Pixel buffers and
+    /// swscale are allocated lazily on the first software frame.
+    cpu: crate::mac_frames::CpuFrames,
+    presenting_videotoolbox: bool,
     /// Buffer de lookahead pour `peek_next_time_sec` : une frame décodée à l'avance, pas
     /// encore promue en frame courante. Sépare "voir le pts de la frame suivante" de
     /// "l'adopter" — condition de la sémantique "hold" (cf. `timeline_walk::advance_decoder_to`
@@ -301,9 +301,8 @@ impl Decoder {
                 _ => true,
             };
             // A VideoToolbox device can be created even when this codec has no
-            // VideoToolbox decoder (notably VP8). In that case get_format selects
-            // CPU frames, but cpu=None would send them straight to the Metal
-            // compositor without its required NV12/CVPixelBuffer conversion.
+            // VideoToolbox decoder (notably VP8). Do not try to negotiate
+            // an unsupported hardware decoder in that case.
             let r = if want_hw && codec_supports_videotoolbox(dec) {
                 crate::ffi::av_hwdevice_ctx_create(
                     &mut hwdev,
@@ -327,21 +326,13 @@ impl Decoder {
                 (*codecpar).format,
                 intent,
             );
-            let cpu = if r != 0 {
-                // Pas de VideoToolbox sur ce codec : fallback software. `get_format` est
-                // laissé à NULL (libavcodec choisit son format de sortie, ici NV12 via
-                // `*->sw_pix_fmt` = `AV_PIX_FMT_NV12` ou autre). `mac_frames::CpuFrames`
-                // convertit alors vers NV12 + CVPixelBufferRef.
+            let cpu = crate::mac_frames::CpuFrames::new(gpu)?;
+            if r != 0 {
                 (*dctx).thread_count = 0;
-                Some(crate::mac_frames::CpuFrames::new(gpu)?)
             } else {
-                // VideoToolbox prêt. On attache le hw_device_ctx + `get_format` qui
-                // retourne `AV_PIX_FMT_VIDEOTOOLBOX` quand le codec est supporté.
                 (*dctx).hw_device_ctx = crate::ffi::av_buffer_ref(hwdev);
                 (*dctx).get_format = Some(get_hw_format_macos);
-                // Pas de repli logiciel sur ce chemin : VideoToolbox rend les frames.
-                None
-            };
+            }
 
             crate::ffi::averr(
                 crate::ffi::avcodec_open2(dctx, dec, ptr::null_mut()),
@@ -358,6 +349,7 @@ impl Decoder {
                 sent_eof: false,
                 cur_pts: None,
                 cpu,
+                presenting_videotoolbox: r == 0,
                 peek_frame: crate::ffi::av_frame_alloc(),
                 has_peek: false,
             })
@@ -477,12 +469,7 @@ impl Decoder {
         if !self.receive_into(self.frame)? {
             return Ok(ptr::null_mut());
         }
-        let pts = (*self.frame).best_effort_timestamp;
-        self.cur_pts = if pts == i64::MIN { None } else { Some(pts) };
-        match &mut self.cpu {
-            Some(cpu) => cpu.present(self.frame),
-            None => Ok(self.frame),
-        }
+        self.present_current()
     }
 
     /// Décode dans `into` (buffer courant ou de lookahead) jusqu'à obtenir une frame ou
@@ -556,18 +543,28 @@ impl Decoder {
         }
         std::mem::swap(&mut self.frame, &mut self.peek_frame);
         self.has_peek = false;
+        self.present_current()
+    }
+
+    /// Called only after a frame is committed. A peek must not change the
+    /// currently displayed surface or overwrite the held frame.
+    unsafe fn present_current(&mut self) -> Result<*mut crate::ffi::AVFrame> {
         let pts = (*self.frame).best_effort_timestamp;
         self.cur_pts = if pts == i64::MIN { None } else { Some(pts) };
-        match &mut self.cpu {
-            Some(cpu) => cpu.present(self.frame),
-            None => Ok(self.frame),
+        self.presenting_videotoolbox =
+            (*self.frame).format == crate::ffi::AVPixelFormat::AV_PIX_FMT_VIDEOTOOLBOX as i32;
+        if self.presenting_videotoolbox {
+            Ok(self.frame)
+        } else {
+            self.cpu.present(self.frame)
         }
     }
 
     pub unsafe fn cur_frame(&self) -> *mut crate::ffi::AVFrame {
-        match &self.cpu {
-            Some(cpu) => cpu.current(),
-            None => self.frame,
+        if self.presenting_videotoolbox {
+            self.frame
+        } else {
+            self.cpu.current()
         }
     }
 
@@ -578,7 +575,7 @@ impl Decoder {
     /// logiciel si `av_hwdevice_ctx_create` échoue, et un bench qui mesure l'autre chemin
     /// que celui qu'il croit mesurer est pire qu'un bench qui échoue.
     pub fn uses_videotoolbox(&self) -> bool {
-        self.cpu.is_none()
+        self.presenting_videotoolbox
     }
 
     /// Temps (s) de la frame courante, via son pts. 0 si pas de pts fiable.
@@ -679,7 +676,9 @@ unsafe extern "C" fn get_hw_format_macos(
 }
 
 unsafe fn codec_supports_videotoolbox(codec: *const crate::ffi::AVCodec) -> bool {
-    if codec.is_null() {
+    // MPEG-4 Part 2 is advertised by FFmpeg even on Macs where the VT
+    // session cannot be created. Prefer its software decoder from the start.
+    if codec.is_null() || (*codec).id == crate::ffi::AVCodecID::AV_CODEC_ID_MPEG4 {
         return false;
     }
     let mut index = 0;
@@ -703,14 +702,18 @@ mod webcam_decode_tests {
     use crate::ffi::{avcodec_find_decoder, AVCodecID};
 
     #[test]
-    fn vp8_uses_cpu_presentation_while_h264_can_use_videotoolbox() {
+    fn vp8_and_mpeg4_use_cpu_but_h264_and_hevc_can_use_videotoolbox() {
         unsafe {
             let vp8 = avcodec_find_decoder(AVCodecID::AV_CODEC_ID_VP8);
             let h264 = avcodec_find_decoder(AVCodecID::AV_CODEC_ID_H264);
+            let mpeg4 = avcodec_find_decoder(AVCodecID::AV_CODEC_ID_MPEG4);
+            let hevc = avcodec_find_decoder(AVCodecID::AV_CODEC_ID_HEVC);
             assert!(!vp8.is_null());
-            assert!(!h264.is_null());
+            assert!(!mpeg4.is_null());
             assert!(!codec_supports_videotoolbox(vp8));
+            assert!(!codec_supports_videotoolbox(mpeg4));
             assert!(codec_supports_videotoolbox(h264));
+            assert!(codec_supports_videotoolbox(hevc));
         }
     }
 }

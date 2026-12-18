@@ -102,7 +102,7 @@ pub fn builtin_style_presets() -> Vec<StylePresetEntry> {
         builtin: true,
         default_for_new: false,
         appearance: StylePresetAppearance {
-            wallpaper_value: "/wallpapers/wallpaper11.jpg".to_owned(),
+            wallpaper_value: openscreen_core::scene::DEFAULT_WALLPAPER.to_owned(),
             wallpaper_motion: WallpaperMotionKind::None,
             bg_blur_pct: 0.0,
             aspect_ratio: spec.ratio.to_owned(),

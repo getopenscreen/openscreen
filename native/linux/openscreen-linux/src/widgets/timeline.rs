@@ -13,9 +13,15 @@ use openscreen_core::document::AxcutDocument;
 
 use crate::icons::lucide_image;
 use crate::theme::{RgbaColorGtkExt, ThemeTokens};
-use crate::ui_state::{timeline_span_duration_sec, TimelineSelection, TimelineTrackLane, V4TimelineModel};
+use crate::ui_state::{
+    timeline_span_duration_sec, TimelineSelection, TimelineTrackLane, V4TimelineModel,
+};
+
+mod edit;
+pub use edit::TimelineEdit;
 
 pub struct TimelineCallbacks {
+    pub on_edit: Rc<dyn Fn(TimelineEdit)>,
     pub on_seek: Rc<dyn Fn(f64)>,
     pub on_scrub_state: Rc<dyn Fn(bool)>,
     pub on_select: Rc<dyn Fn(Option<TimelineSelection>)>,
@@ -81,7 +87,11 @@ impl V4TimelineWidget {
         };
 
         let auto_zoom_btn = make_tool_btn(VectorIcon::Wand2, "tools-wizard-symbolic", "Auto-zoom");
-        let split_btn = make_tool_btn(VectorIcon::Scissors, "edit-cut-symbolic", "Split clip at playhead");
+        let split_btn = make_tool_btn(
+            VectorIcon::Scissors,
+            "edit-cut-symbolic",
+            "Split clip at playhead",
+        );
         {
             let sec_ref = Rc::clone(&timeline_sec);
             let cb = Rc::clone(&on_split_at);
@@ -99,20 +109,44 @@ impl V4TimelineWidget {
             annotate_btn.connect_clicked(move |_| cb(*sec_ref.borrow()));
         }
 
-        let audio_btn = make_tool_btn(VectorIcon::AudioLines, "audio-x-generic-symbolic", "Add audio (M)");
-        let speed_btn = make_tool_btn(VectorIcon::Clock, "preferences-system-time-symbolic", "Add speed (S)");
+        let audio_btn = make_tool_btn(
+            VectorIcon::AudioLines,
+            "audio-x-generic-symbolic",
+            "Add audio (M)",
+        );
+        let speed_btn = make_tool_btn(
+            VectorIcon::Clock,
+            "preferences-system-time-symbolic",
+            "Add speed (S)",
+        );
 
-        let zoom_btn = make_tool_btn(VectorIcon::ZoomIn, "zoom-in-symbolic", "Add zoom region (Z)");
+        let zoom_btn = make_tool_btn(
+            VectorIcon::ZoomIn,
+            "zoom-in-symbolic",
+            "Add zoom region (Z)",
+        );
         {
             let sec_ref = Rc::clone(&timeline_sec);
             let cb = Rc::clone(&on_add_zoom);
             zoom_btn.connect_clicked(move |_| cb(*sec_ref.borrow()));
         }
 
-        let focus_btn = make_tool_btn(VectorIcon::Crosshair, "find-location-symbolic", "Center focus");
-        let layout_btn = make_tool_btn(VectorIcon::PanelsTopLeft, "view-grid-symbolic", "Change layout here (C)");
+        let focus_btn = make_tool_btn(
+            VectorIcon::Crosshair,
+            "find-location-symbolic",
+            "Center focus",
+        );
+        let layout_btn = make_tool_btn(
+            VectorIcon::PanelsTopLeft,
+            "view-grid-symbolic",
+            "Change layout here (C)",
+        );
 
-        let trim_btn = make_tool_btn(VectorIcon::Eraser, "edit-delete-symbolic", "Add trim cut (T)");
+        let trim_btn = make_tool_btn(
+            VectorIcon::Eraser,
+            "edit-delete-symbolic",
+            "Add trim cut (T)",
+        );
         {
             let sec_ref = Rc::clone(&timeline_sec);
             let cb = Rc::clone(&on_add_trim);
@@ -169,12 +203,7 @@ impl V4TimelineWidget {
             let cb = Rc::clone(&on_toggle_play);
             play_btn.connect_clicked(move |_| cb());
         }
-        let total_dur = timeline_span_duration_sec(&doc.borrow());
-        let timecode_label = gtk4::Label::new(Some(&format!(
-            "{} / {}",
-            format_timecode(0.0),
-            format_timecode(total_dur)
-        )));
+        let timecode_label = gtk4::Label::new(Some(&playback_label(&doc.borrow(), 0.)));
         timecode_label.add_css_class("monospace");
         timecode_label.add_css_class("openscreen-timecode");
         center_box.append(&play_btn);
@@ -196,12 +225,16 @@ impl V4TimelineWidget {
         drawing_area.set_hexpand(true);
         drawing_area.set_vexpand(true);
         drawing_area.set_content_height(177);
+        drawing_area.set_focusable(true);
+        let movement = Rc::new(RefCell::new(None::<edit::Drag>));
+        let clip_selection = Rc::new(RefCell::new(None::<String>));
 
         {
             let doc_ref = Rc::clone(&doc);
             let sec_ref = Rc::clone(&timeline_sec);
             let rtl_ref = Rc::clone(&rtl);
             let tok_ref = Rc::clone(&tokens);
+            let movement = Rc::clone(&movement);
             drawing_area.set_draw_func(move |_area, cr, width, height| {
                 let tok = *tok_ref.borrow();
                 let model = V4TimelineModel::build(
@@ -212,6 +245,9 @@ impl V4TimelineWidget {
                     1.0,
                 );
                 draw_timeline_cairo(cr, width as f64, height as f64, &model, &tok);
+                if let Some(drag) = movement.borrow().as_ref() {
+                    drag.draw(&model, cr, width as f64);
+                }
             });
         }
 
@@ -224,7 +260,10 @@ impl V4TimelineWidget {
             let area_ref = drawing_area.clone();
             let tc_ref = timecode_label.clone();
             let seek_cb = Rc::clone(&on_seek);
+            let selected = Rc::clone(&clip_selection);
             click.connect_pressed(move |_gesture, _n, x, y| {
+                area_ref.grab_focus();
+                selected.replace(None);
                 let width = area_ref.width() as f64;
                 let doc_b = doc_ref.borrow();
                 let mut model = V4TimelineModel::build(
@@ -237,10 +276,18 @@ impl V4TimelineWidget {
                 fit_lanes(&mut model, f64::from(area_ref.height()));
                 if let Some(pill) = model.hit_test_pill(x, y) {
                     let sel = match pill.lane {
-                        TimelineTrackLane::Clip => TimelineSelection::Clip(pill.id.clone()),
+                        TimelineTrackLane::Clip => {
+                            selected.replace(Some(pill.id.clone()));
+                            TimelineSelection::Clip(pill.id.clone())
+                        }
                         TimelineTrackLane::Zoom => TimelineSelection::Zoom(pill.id.clone()),
                         TimelineTrackLane::Trim => TimelineSelection::Trim(pill.id.clone()),
-                        TimelineTrackLane::Speed => TimelineSelection::Speed(0),
+                        TimelineTrackLane::Speed => TimelineSelection::Speed(
+                            pill.id
+                                .trim_start_matches("speed_")
+                                .parse()
+                                .unwrap_or_default(),
+                        ),
                         TimelineTrackLane::Annotation => {
                             TimelineSelection::Annotation(pill.id.clone())
                         }
@@ -255,14 +302,9 @@ impl V4TimelineWidget {
                     on_select(Some(sel));
                 } else {
                     let next_sec = model.sec_from_x(x, width);
-                    let total = model.duration_sec;
                     drop(doc_b);
                     *sec_ref.borrow_mut() = next_sec;
-                    tc_ref.set_text(&format!(
-                        "{} / {}",
-                        format_timecode(next_sec),
-                        format_timecode(total)
-                    ));
+                    tc_ref.set_text(&playback_label(&doc_ref.borrow(), next_sec));
                     on_select(None);
                     seek_cb(next_sec);
                 }
@@ -270,6 +312,79 @@ impl V4TimelineWidget {
             });
         }
         drawing_area.add_controller(click);
+        let key = gtk4::EventControllerKey::new();
+        {
+            let selected = Rc::clone(&clip_selection);
+            let edit = Rc::clone(&callbacks.on_edit);
+            key.connect_key_pressed(move |_, key, _, mods| {
+                use gtk4::{gdk, glib::Propagation};
+                let Some(id) = selected.borrow().clone() else {
+                    return Propagation::Proceed;
+                };
+                match key {
+                    gdk::Key::Delete | gdk::Key::KP_Delete => {
+                        selected.replace(None);
+                        edit(TimelineEdit::Delete(id));
+                    }
+                    gdk::Key::d | gdk::Key::D if mods.contains(gdk::ModifierType::CONTROL_MASK) => {
+                        edit(TimelineEdit::Duplicate(id));
+                    }
+                    _ => return Propagation::Proceed,
+                }
+                Propagation::Stop
+            });
+        }
+        drawing_area.add_controller(key);
+        let context = gtk4::GestureClick::new();
+        context.set_button(3);
+        {
+            let area = drawing_area.clone();
+            let edit = Rc::clone(&callbacks.on_edit);
+            let doc = Rc::clone(&doc);
+            let rtl = Rc::clone(&rtl);
+            context.connect_pressed(move |_, _, x, y| {
+                let mut model = V4TimelineModel::build(
+                    &doc.borrow(),
+                    0.,
+                    area.width() as f64,
+                    *rtl.borrow(),
+                    1.,
+                );
+                fit_lanes(&mut model, area.height() as f64);
+                let Some(p) = model
+                    .hit_test_pill(x, y)
+                    .filter(|p| p.lane == TimelineTrackLane::Clip)
+                else {
+                    return;
+                };
+                let menu = gtk4::Popover::new();
+                menu.set_parent(&area);
+                menu.set_pointing_to(Some(&gtk4::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+                let buttons = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+                for (title, duplicate) in [("Duplicate   Ctrl+D", true), ("Delete   Del", false)] {
+                    let b = gtk4::Button::with_label(title);
+                    b.add_css_class("flat");
+                    let id = p.id.clone();
+                    let edit = Rc::clone(&edit);
+                    let weak = menu.downgrade();
+                    b.connect_clicked(move |_| {
+                        if let Some(menu) = weak.upgrade() {
+                            menu.popdown();
+                        }
+                        edit(if duplicate {
+                            TimelineEdit::Duplicate(id.clone())
+                        } else {
+                            TimelineEdit::Delete(id.clone())
+                        });
+                    });
+                    buttons.append(&b);
+                }
+                menu.set_child(Some(&buttons));
+                menu.connect_closed(|menu| menu.unparent());
+                menu.popup();
+            });
+        }
+        drawing_area.add_controller(context);
 
         // Drag gesture for continuous 60+ FPS playhead scrubbing (zero a11y/tree rebuilds!)
         let drag = gtk4::GestureDrag::new();
@@ -277,8 +392,25 @@ impl V4TimelineWidget {
         {
             let sx = Rc::clone(&drag_start_x);
             let scrub_cb = Rc::clone(&on_scrub_state);
-            drag.connect_drag_begin(move |_g, start_x, _start_y| {
+            let movement = Rc::clone(&movement);
+            let doc = Rc::clone(&doc);
+            let rtl = Rc::clone(&rtl);
+            let area = drawing_area.clone();
+            drag.connect_drag_begin(move |_g, start_x, start_y| {
                 *sx.borrow_mut() = start_x;
+                let mut model = V4TimelineModel::build(
+                    &doc.borrow(),
+                    0.,
+                    area.width() as f64,
+                    *rtl.borrow(),
+                    1.,
+                );
+                fit_lanes(&mut model, area.height() as f64);
+                movement.replace(
+                    model
+                        .hit_test_pill(start_x, start_y)
+                        .and_then(|p| edit::Drag::new(p, start_x)),
+                );
                 scrub_cb(true);
             });
         }
@@ -290,10 +422,16 @@ impl V4TimelineWidget {
             let area_ref = drawing_area.clone();
             let tc_ref = timecode_label.clone();
             let seek_cb = Rc::clone(&on_seek);
+            let movement = Rc::clone(&movement);
             drag.connect_drag_update(move |_g, offset_x, _offset_y| {
+                if let Some(target) = movement.borrow_mut().as_mut() {
+                    target.delta = offset_x;
+                    area_ref.queue_draw();
+                    return;
+                }
                 let width = area_ref.width() as f64;
                 let cur_x = *sx.borrow() + offset_x;
-                let (next_sec, total) = {
+                let next_sec = {
                     let d = doc_ref.borrow();
                     let dur = timeline_span_duration_sec(&d).max(1.0);
                     let usable_w = (width - 36.0).max(120.0);
@@ -303,22 +441,31 @@ impl V4TimelineWidget {
                     } else {
                         raw_frac
                     };
-                    (frac * dur, dur)
+                    frac * dur
                 };
                 *sec_ref.borrow_mut() = next_sec;
-                tc_ref.set_text(&format!(
-                    "{} / {}",
-                    format_timecode(next_sec),
-                    format_timecode(total)
-                ));
+                tc_ref.set_text(&playback_label(&doc_ref.borrow(), next_sec));
                 seek_cb(next_sec);
                 area_ref.queue_draw();
             });
         }
         {
             let scrub_cb = Rc::clone(&on_scrub_state);
-            drag.connect_drag_end(move |_g, _ox, _oy| {
+            let doc = Rc::clone(&doc);
+            let rtl = Rc::clone(&rtl);
+            let area = drawing_area.clone();
+            let on_edit = callbacks.on_edit;
+            drag.connect_drag_end(move |_g, ox, _oy| {
                 scrub_cb(false);
+                if let Some(mut action) = movement.take() {
+                    let width = area.width() as f64;
+                    let model = V4TimelineModel::build(&doc.borrow(), 0., width, *rtl.borrow(), 1.);
+                    action.delta = ox;
+                    if let Some(op) = action.apply(&model, width) {
+                        on_edit(op);
+                    }
+                    area.queue_draw();
+                }
             });
         }
         drawing_area.add_controller(drag);
@@ -340,12 +487,8 @@ impl V4TimelineWidget {
     }
 
     pub fn refresh(&self, sec: f64, playing: bool) {
-        let total = timeline_span_duration_sec(&self.doc.borrow());
-        self.timecode_label.set_text(&format!(
-            "{} / {}",
-            format_timecode(sec),
-            format_timecode(total)
-        ));
+        self.timecode_label
+            .set_text(&playback_label(&self.doc.borrow(), sec));
         self.play_btn.set_child(Some(&lucide_image(
             if playing {
                 VectorIcon::Pause
@@ -365,12 +508,8 @@ impl V4TimelineWidget {
 
     /// Lightweight playhead-only redraw used during live 60fps playback / scrub without touching buttons.
     pub fn refresh_playhead_fast(&self, sec: f64) {
-        let total = timeline_span_duration_sec(&self.doc.borrow());
-        self.timecode_label.set_text(&format!(
-            "{} / {}",
-            format_timecode(sec),
-            format_timecode(total)
-        ));
+        self.timecode_label
+            .set_text(&playback_label(&self.doc.borrow(), sec));
         self.drawing_area.queue_draw();
     }
 }
@@ -529,7 +668,9 @@ pub fn draw_timeline_cairo(
                 cr.rectangle(pill.x - tail, pill.y + 4.0, tail, pill.height - 8.0);
                 let _ = cr.fill();
             }
-            let rtail = 88.0_f64.min((width - margin_x) - (pill.x + pill.width)).max(0.0);
+            let rtail = 88.0_f64
+                .min((width - margin_x) - (pill.x + pill.width))
+                .max(0.0);
             if rtail > 4.0 {
                 let rg = gtk4::cairo::LinearGradient::new(
                     pill.x + pill.width,
@@ -622,7 +763,12 @@ pub fn draw_timeline_cairo(
             );
             cr.set_font_size(11.0);
             let _ = cr.save();
-            cr.rectangle(pill.x + 6.0, pill.y, (pill.width - 10.0).max(0.0), pill.height);
+            cr.rectangle(
+                pill.x + 6.0,
+                pill.y,
+                (pill.width - 10.0).max(0.0),
+                pill.height,
+            );
             cr.clip();
             cr.move_to(pill.x + 12.0, pill.y + pill.height * 0.5 + 4.0);
             let _ = cr.show_text(&pill.label);
@@ -636,7 +782,14 @@ pub fn draw_timeline_cairo(
     sg.add_color_stop_rgb(0.0, 0.553, 0.545, 0.761);
     sg.add_color_stop_rgb(1.0, 0.439, 0.408, 0.690);
     let _ = cr.set_source(&sg);
-    rounded_rect_path(cr, margin_x, sb_y, usable_w, (height * 0.038).min(13.0), 3.0);
+    rounded_rect_path(
+        cr,
+        margin_x,
+        sb_y,
+        usable_w,
+        (height * 0.038).min(13.0),
+        3.0,
+    );
     let _ = cr.fill();
 
     // Playhead (#6c55ff) with rounded top cap handle
@@ -673,6 +826,25 @@ pub fn snapshot_timeline(
     let cr = snapshot.append_cairo(&bounds);
     draw_timeline_cairo(&cr, width as f64, height as f64, model, tok);
     snapshot
+}
+
+// Keep the raw ruler for cut handles, while the transport and Transcript
+// both display the length and position of the final edited programme.
+fn playback_label(doc: &AxcutDocument, raw_sec: f64) -> String {
+    let speeds = openscreen_core::audio_live::doc_speed_spans(doc);
+    let at = |t| {
+        openscreen_core::timeline::project_raw_timeline_sec_to_playback(
+            &doc.timeline.clips,
+            &doc.timeline.trim_ranges,
+            t,
+            &speeds,
+        )
+    };
+    format!(
+        "{} / {}",
+        format_timecode(at(raw_sec)),
+        format_timecode(at(timeline_span_duration_sec(doc)))
+    )
 }
 
 fn format_timecode(sec: f64) -> String {

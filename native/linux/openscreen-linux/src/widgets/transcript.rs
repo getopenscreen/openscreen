@@ -81,6 +81,19 @@ struct Marker {
     label: &'static str,
 }
 
+/// Keep the unchanged GtkTextBuffer paragraphs in place. Replacing the whole
+/// buffer on every keystroke discards the viewport, including the active line.
+fn changed_span(old: &[char], new: &[char]) -> (usize, usize, usize) {
+    let prefix = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let suffix = old[prefix..]
+        .iter()
+        .rev()
+        .zip(new[prefix..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    (prefix, old.len() - suffix, new.len() - suffix)
+}
+
 fn button(label: &str) -> gtk4::Button {
     let b = gtk4::Button::with_label(label);
     b.add_css_class("flat");
@@ -345,6 +358,7 @@ impl TranscriptPaneWidget {
             }
         });
         pane.refresh(false);
+        pane.schedule_holds();
         let widget = Self { root, ui: pane };
         widget.apply_locale();
         widget
@@ -451,6 +465,7 @@ impl TranscriptPaneWidget {
     pub fn refresh(&self) {
         if !self.ui.own_change.get() {
             self.ui.refresh(false);
+            self.ui.schedule_holds();
         }
     }
 }
@@ -481,7 +496,18 @@ impl Pane {
         n.caret = n.caret.min(s.text.len());
         n.anchor = n.anchor.min(s.text.len());
         let to_iter = |i| b.iter_at_offset(i as i32);
-        b.set_text(&s.text.iter().collect::<String>());
+        let (start, old_end, new_end) = changed_span(&self.snapshot().text, &s.text);
+        if start < old_end {
+            b.delete(&mut to_iter(start), &mut to_iter(old_end));
+        }
+        if start < new_end {
+            b.insert(
+                &mut to_iter(start),
+                &s.text[start..new_end].iter().collect::<String>(),
+            );
+        }
+        // Voice and camera flags can change without altering a single character.
+        b.remove_all_tags(&b.start_iter(), &b.end_iter());
         for p in &s.pieces {
             let tag = if p.generated || p.synth {
                 Some("speech")
@@ -737,9 +763,13 @@ impl Pane {
             };
             let jobs: Vec<_> = {
                 let d = p.doc.borrow();
+                // Splitting or duplicating a hold can leave multiple clips
+                // sharing one still file. Rebuild that file once after import.
+                let mut seen = std::collections::HashSet::new();
                 d.timeline
                     .clips
                     .iter()
+                    .filter(|c| c.inserted_speech.is_some() && seen.insert(&c.asset_id))
                     .filter_map(|c| pending_hold(&d, &c.id))
                     .collect()
             };
@@ -956,5 +986,26 @@ impl Pane {
             Stop
         });
         self.view.add_controller(key);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::changed_span;
+
+    #[test]
+    fn edits_preserve_surrounding_timed_paragraphs_and_unicode_offsets() {
+        let span = |a: &str, b: &str| {
+            changed_span(
+                &a.chars().collect::<Vec<_>>(),
+                &b.chars().collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(span("é\n📹 bon\nfin", "é\n📹 café\nfin"), (4, 7, 8));
+        assert_eq!(span("mot\n\nfin", "mot\nvoix\nfin"), (4, 4, 8));
+        assert_eq!(span("phrase", "phrase"), (6, 6, 6));
+        assert_eq!(span("a\n\n\nb", "a\nb"), (2, 4, 2));
+        assert_eq!(span("", "é"), (0, 0, 1));
+        assert_eq!(span("é", ""), (0, 1, 0));
     }
 }

@@ -209,6 +209,87 @@ actions. Key names below follow the Windows UI.
   captions off and export again. Check the expected duration delta, underlying picture,
   unchanged neighbouring media and absence of captions in the decoded file.
 
+## Headless companion checks
+
+Run these checks alongside the desktop cases. They launch both [native MCP entry points](../architecture/mcp-server.md#native-v3-transcript-and-media)
+over stdio and inspect saved projects and decoded media. They provide no Computer Use coverage.
+Use a scratch project directory. Keep a clean copy of all source recordings.
+
+From `crates/`, with the platform FFmpeg SDK and executable available, run the following command.
+Inspect the log for FFmpeg skips. Mark any skipped media case explicitly, even if Cargo exits successfully.
+
+```sh
+cargo test --locked -p openscreen-cli --features compositor-bridge --test narration_stdio -- --nocapture --test-threads=1
+```
+
+The local Whisper check is opt-in. Install the native `whisper-stt-server` and a compatible
+`ggml-*.bin` model first. Set `OPENSCREEN_MCP_WHISPER_MODEL` to its absolute path and
+`OPENSCREEN_MCP_STT_MEDIA` to a short MP4 with clear English speech including “screen” and
+“video”. For a reproducible text use “Welcome to the screen recording editor. Today we will
+create a short video. You can change the captions and save the video.” Use synthetic test
+media. Set `OPENSCREEN_MCP_ARTIFACTS` to a fresh evidence directory to retain the exported
+MP4, export metadata and Whisper SRT.
+
+```sh
+cargo test --locked -p openscreen-cli --features compositor-bridge --test narration_stdio -- local_whisper --ignored --nocapture --test-threads=1
+```
+
+| Case | Expected result |
+|---|---|
+| MCP-01 | Both binaries initialize with the native version. Unicode offsets, checkpoint and revision checks, cuts, restoration and edits on a duplicate survive reloading. |
+| MCP-02 | A WAV take retains its source. Text-only keeps the supplied words. A mismatched duration is rejected. |
+| MCP-03 | An insertion produces real frozen footage. Local cached voice and camera render with no API key. Camera-only works independently. A missing authorization or stale plan stops provider work. Restoring one layer leaves the other intact. Decode the MP4 and check audio, frame count, duration and camera placement. Record media `fps` separately from `throughputFps`. |
+| MCP-04 | Removing one camera marker restores the complete multi-word passage including its pause and leaves the duplicate unchanged. |
+| MCP-05 | Migrate the 2.5.0 single-recording project shape, resolve the actual duration, keep the input intact and export it through CLI and MCP. |
+| MCP-06 | After a two-second pause, preview overtyping eight words into two seconds. Apply `extendIfNeeded` to add only the 1.2 s shortfall. Check the following clip's position, stale revisions and rollback. |
+| MCP-07 | Create a project, import two recordings including a separate webcam, reject a silent transcription, edit caption style and export SRT and WebVTT. Check both clip timestamps, disabled burn-in and refusal to overwrite files. |
+| MCP-08 | With the local model, transcribe the second occurrence of a recording, verify source isolation and export timed SRT. Decode a WAV, run `transcribeFile`, then attach it via `take` using the exact returned duration and text. |
+| MCP-09 | Open a project from a previous profile with a missing freeze frame and two linked occurrences. Confirm inspection creates no file. Export 140 frames, regenerate on edit, duplicate the hold and verify that the original profile is untouched. Malformed or unrelated paths cannot be used as output. Existing linked footage stays in place. |
+| MCP-10 | On Unix redirect the cache directory with a symlink. On Windows run the equivalent check with an NTFS junction in a disposable profile. A new insert must fail before rendering. The linked target remains empty and the timeline stays unchanged. |
+
+For MCP-03, MCP-05 and MCP-09 check the center of the test pattern on every decoded frame
+and verify motion after the insertion. File duration, a correct audio track and a visible
+camera can all survive a failed screen decode. A black or permanently frozen main clip fails.
+
+The tests use synthetic cached media and remove provider keys from the child processes.
+They leave live synthesis, lip-sync quality, physical device access, UI interaction and cancellation
+during a paid request to the corresponding desktop checks above.
+
+### Headless test evidence
+
+These entries describe source builds of 3.0.0-rc.1. The desktop release log tracks the
+packaged builds separately. A short set of passing checks does not cover later additions.
+
+| Build and platform | Observed coverage |
+|---|---|
+| Windows host, `24f65895c975e508085171452d38e51d29086264` | MCP-01 through MCP-06 passed. NVENC H.264 and AAC, 110 frames at 25 fps, 4.4 s. The decoded MP4 contained the expected 660 Hz tone and camera overlay. MP4 SHA-256 `32d4898674be7d110cf52a49513da2014b13f3a99dd03816434151f9236595e3`. This was a host run outside the Windows VM. |
+| Linux Vivo, `239896455f4fee889f1dfbf63fa8bb238c6cdd10` | MCP-01 through MCP-05 passed. VAAPI H.264, 25 fps, 4.4 s. MP4 SHA-256 `78b42292d0963bd25462566513bfe3df30a6f51c505b1bca20f4b568dbd2c1e0`. |
+| Apple M1, macOS 27.0.1, working build `cliMac4`, 18 December 2026 at 01:17 Paris time | MCP-01 through MCP-06 passed. MP4 SHA-256 `5b301d7bec45f00204703902eb551a5d001e0a3ad13609391dda59f399c8d5ef`. The working copy had no pinned commit. |
+
+On 18 December 2026 the following working builds also ran MCP-07 and the opt-in MCP-08.
+The fixture was a synthetic English recording with SHA-256
+`c2b62330eb58791d0caf7b49952689cbd0efbc2f44c02d80874737910c763771`.
+The hashes identify the tested executables, including changes made after the preceding commits.
+
+| Platform and build | `openscreen-mcp` SHA-256 | Checks |
+|---|---|---|
+| Windows host, 01:31 Paris time | `d58e2c93a241e8b2227926c77262eb3548c3feef1b50dae93187ecb150c9c0f4` | MCP-01 through MCP-08 passed, including a 9.408 s WAV take. |
+| Vivo, Ubuntu 24.04.4, 01:31 Paris time | `0bcff87ece905c8b86882b066920d1502aaf13133c9b0bfb7436d8f60afc266a` | MCP-01 through MCP-08 passed, including a 9.408 s WAV take. |
+| Apple M1, macOS 27.0.1, `cliMac5` | `b6b19d36c3b3dd128417e9f9b5475de12e0b2624f69a5a7b42aea0aa4cacccbe` | MCP-01 through MCP-08 completed. The image check below invalidated the MCP-03 result on this build. |
+
+The Mac `cliMac5` export had a 3.96 s black screen after the 0.4 s insertion. The earlier
+test had only checked frame count, camera placement and audio. After fixing the MPEG-4
+Part 2 decoder selection, `cliMac6` passed MCP-01 through MCP-08 with the additional image
+and motion checks. FFmpeg found no black spans. The retested MCP executable SHA-256 was
+`25eb524c346c1f862392d077a3169b39c40a3cfbd5ddee38abcfb2dff1a445a8`.
+The exported MP4 SHA-256 was `786a615e06e90dfd9db3e2297f2e1efa4d8a9a2fc666454da8e2a96ee1becf82`.
+
+All three runs returned the same 22 words across four cues. The first cue began at 9.870 s
+on the second occurrence. The last cue ended at 17.770 s. The boundary between cues two and
+three differed by 80 ms, at 14.630 s on Windows and macOS and 14.710 s on Linux. For local
+speech recognition compare the words, cue order and timestamps across devices. A checksum
+difference alone cannot distinguish a timing change from a missing word.
+
 ## Record the outcome
 
 Append a row to the [main results log](manual-e2e-checklist.md#results-log) for each build and

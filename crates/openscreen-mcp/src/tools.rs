@@ -24,6 +24,7 @@ use openscreen_core::store::{next_unique_id, ProjectStore, SaveIfUnchangedOutcom
 use openscreen_core::timeline::{pills, resequence_clips, SpanBounds};
 
 mod narration;
+mod transcript;
 
 pub const MCP_EDITS_SETTING: &str = "mcpEditsEnabled";
 
@@ -246,6 +247,17 @@ pub struct McpGenerateAvatarTimelineOutcome {
 /// redacted vault status and invoke real TTS synthesis + FFmpeg clip building + Pipeline B
 /// personal avatar generation without introducing a circular crate dependency.
 pub trait McpSpeechBackend: Send + Sync {
+    fn import_recording(&self, _doc: &mut AxcutDocument, _path: &std::path::Path,
+                        _camera: Option<&std::path::Path>) -> Result<Value> {
+        bail!("The host has no recording importer")
+    }
+    fn transcribe_file(&self, _path: &str, _language: Option<&str>, _prompt: Option<&str>) -> Result<Value> {
+        bail!("The host has no local transcription service")
+    }
+    fn transcribe_clip(&self, _doc: &mut AxcutDocument, _clip_id: &str,
+                       _language: Option<&str>, _prompt: Option<&str>) -> Result<Value> {
+        bail!("The host has no local transcription service")
+    }
     fn validate_narration_take(&self, _path: &std::path::Path, _duration_sec: f64) -> Result<()> {
         bail!("The host has no WAV validator")
     }
@@ -396,6 +408,7 @@ impl McpCoreContext {
 
 pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
     let mut tools = Vec::from(narration::definitions());
+    tools.extend(transcript::definitions());
     tools.extend([
         McpToolDefinition {
             name: "listProjects",
@@ -958,6 +971,8 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
         "getNarration" | "editNarration" | "reviewNarration" | "generateNarration" => {
             narration::call(ctx, name, args)
         }
+        "createProject" | "importRecording" | "transcribeFile" | "transcribeClip" | "getCaptionSettings"
+        | "setCaptionSettings" | "exportCaptions" => transcript::call(ctx, name, args),
         "listProjects" => {
             let open_id = ctx.store.project_open_in_editor()?;
             let projects: Vec<Value> = ctx

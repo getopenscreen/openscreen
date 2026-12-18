@@ -3881,7 +3881,7 @@ impl EditorPilotState {
                     return format!("linear-gradient(135deg, {s0}, {s1})");
                 }
             }
-            "/wallpapers/wallpaper11.jpg".to_string()
+            openscreen_core::scene::DEFAULT_WALLPAPER.to_string()
         });
         let bg_tab = if legacy.and_then(|m| m.get("wallpaperGradient")).is_some()
             || wallpaper_value.starts_with("linear-gradient(")
@@ -7040,7 +7040,7 @@ impl EditorPilotState {
                     return format!("linear-gradient(135deg, {s0}, {s1})");
                 }
             }
-            "/wallpapers/wallpaper11.jpg".to_string()
+            openscreen_core::scene::DEFAULT_WALLPAPER.to_string()
         });
         self.bg_tab = if legacy.and_then(|m| m.get("wallpaperGradient")).is_some()
             || self.wallpaper_value.starts_with("linear-gradient(")
@@ -10935,7 +10935,7 @@ pub fn load_document_any_version(raw_json: &str, fallback_title: &str) -> anyhow
             &crate::capture::utc_iso_now(),
         )
     })?;
-    openscreen_app::media_probe::resolve_legacy_duration(&mut doc);
+    openscreen_app::media_probe::prepare_document(&mut doc);
     Ok(doc)
 }
 

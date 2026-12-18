@@ -466,6 +466,27 @@ fn overtype_can_cross_a_space_within_speech_and_keeps_cue_order() {
 }
 
 #[test]
+fn trailing_silence_keeps_its_start_and_a_distinct_end_for_typing_and_mic() {
+    let mut st = state();
+    let s = Sheet::new(&st.doc);
+    let last = s.pieces.last().unwrap();
+    assert!(last.gap());
+    let end = duration(&st);
+    assert!((s.at(last.range.start) - last.time.start).abs() < EPS);
+    assert_eq!(s.at_time(end), s.text.len());
+    assert!((s.at(s.text.len()) - end).abs() < EPS);
+    st.narration_place(&s, last.range.start, false);
+    assert_eq!(st.narration.mode, Mode::Overtype);
+    st.narration_place(&s, s.text.len(), false);
+    let (a, available, insert) = st.narration_target(&s);
+    assert!(insert && (a - end).abs() < EPS && available < EPS);
+    st.narration_type("Suite").unwrap();
+    let hold = st.doc.timeline.clips.last().unwrap();
+    assert!(hold.is_synth_speech());
+    assert!((hold.timeline_start_sec - end).abs() < EPS);
+}
+
+#[test]
 fn pressing_insert_in_a_precise_silence_preserves_the_anchor() {
     let mut st = state();
     let s = Sheet::new(&st.doc);

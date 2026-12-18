@@ -89,7 +89,10 @@ jobs:
             Pop-Location
             exit $LASTEXITCODE
           }
-          cargo test -p openscreen-win --features compositor-bridge
+          cargo test --locked -p openscreen-win --features compositor-bridge
+          if ($LASTEXITCODE -eq 0) {
+            cargo test --locked -p openscreen-cli --features compositor-bridge --test narration_stdio
+          }
           $code = $LASTEXITCODE
           Pop-Location
           exit $code
@@ -99,6 +102,11 @@ jobs:
 
       - name: Stage ONNX Runtime
         run: npm run fetch:onnxruntime
+
+      # ggml-base and ggml-cpu import VCOMP140.dll. Stage it before the
+      # loader smoke test, which deliberately strips the runner's PATH.
+      - name: Stage Windows runtime for Whisper
+        run: npm run stage:vcomp -- --arch=x64
 
       - name: Stage Whisper matching this revision
         shell: bash

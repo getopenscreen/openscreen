@@ -1,0 +1,307 @@
+//! Hit-test the displayed pill, then commit a single edit in raw timeline
+//! coordinates. Fragmentation and clip-link updates belong to the core.
+use crate::ui_state::{TimelinePill, TimelineTrackLane as Lane, V4TimelineModel};
+use anyhow::{ensure, Result};
+use openscreen_core::{
+    commands::{CommandHistory, DocumentCommand},
+    document::{AxcutClip, AxcutDocument},
+    timeline::{
+        clamp_span_against_neighbours,
+        pills::{self, EditableRegion},
+        SpanBounds,
+    },
+};
+
+pub enum TimelineEdit {
+    Reorder(String, usize),
+    Duplicate(String),
+    Delete(String),
+    Resize(Lane, String, SpanBounds),
+}
+
+fn replace_region<T: EditableRegion>(
+    clips: &[AxcutClip],
+    regions: &mut Vec<T>,
+    id: &str,
+    span: SpanBounds,
+) -> Result<()> {
+    let member = regions
+        .iter()
+        .find(|r| r.region_id() == id)
+        .ok_or_else(|| anyhow::anyhow!("Region was deleted"))?;
+    let parts = pills::region_fragments(clips, member, span);
+    ensure!(!parts.is_empty(), "No footage at this position");
+    pills::remove_region_pill(regions, id);
+    regions.extend(parts);
+    Ok(())
+}
+
+impl TimelineEdit {
+    pub fn apply(self, doc: &mut AxcutDocument, history: &mut CommandHistory) -> Result<()> {
+        match self {
+            Self::Reorder(clip_id, to_index) => {
+                if doc
+                    .timeline
+                    .clips
+                    .get(to_index)
+                    .is_some_and(|c| c.id == clip_id)
+                {
+                    return Ok(());
+                }
+                history.apply(doc, DocumentCommand::ReorderClip { clip_id, to_index })?;
+            }
+            Self::Delete(clip_id) => {
+                history.apply(doc, DocumentCommand::DeleteClip { clip_id })?;
+            }
+            Self::Duplicate(id) => {
+                let mut next = doc.clone();
+                openscreen_core::narration_clips::duplicate_clip(&mut next, &id)?;
+                history.push_snapshot("Duplicate clip", std::mem::replace(doc, next));
+            }
+            Self::Resize(lane, id, span) => {
+                let mut next = doc.clone();
+                let clips = &next.timeline.clips;
+                match lane {
+                    Lane::Trim => {
+                        let trim = next
+                            .timeline
+                            .trim_ranges
+                            .iter()
+                            .find(|t| t.id == id)
+                            .ok_or_else(|| anyhow::anyhow!("Cut was deleted"))?;
+                        let parts = pills::trim_fragments(clips, trim, span);
+                        ensure!(!parts.is_empty(), "No footage at this position");
+                        pills::remove_trim_pill(&mut next, &id);
+                        next.timeline.trim_ranges.extend(parts);
+                    }
+                    Lane::Annotation => replace_region(clips, &mut next.annotations, &id, span)?,
+                    Lane::Zoom => replace_region(clips, &mut next.zoom_ranges, &id, span)?,
+                    Lane::Layout => {
+                        if let Some(regions) = &mut next.layout_regions {
+                            replace_region(clips, regions, &id, span)?;
+                        }
+                    }
+                    Lane::Speed => {
+                        let group = pills::speed_pills(&next.timeline.speed_ranges)
+                            .into_iter()
+                            .find(|g| g.ids.contains(&id))
+                            .ok_or_else(|| anyhow::anyhow!("Speed range was deleted"))?;
+                        let i: usize = id.trim_start_matches("speed_").parse()?;
+                        let mut range = next.timeline.speed_ranges[i].clone();
+                        range.start_sec = span.start;
+                        range.end_sec = span.end;
+                        next.timeline.speed_ranges = next
+                            .timeline
+                            .speed_ranges
+                            .into_iter()
+                            .enumerate()
+                            .filter(|(i, _)| !group.ids.contains(&format!("speed_{i}")))
+                            .map(|(_, r)| r)
+                            .collect();
+                        next.timeline.speed_ranges.push(range);
+                        pills::sync_speed_cache(&mut next);
+                    }
+                    Lane::AudioTrack | Lane::Clip => return Ok(()),
+                }
+                history.push_snapshot("Adjust timeline", std::mem::replace(doc, next));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Handle {
+    Left,
+    Right,
+    Body,
+}
+
+pub(super) struct Drag {
+    pill: TimelinePill,
+    handle: Handle,
+    pointer: f64,
+    pub delta: f64,
+}
+
+impl Drag {
+    pub fn new(pill: &TimelinePill, pointer: f64) -> Option<Self> {
+        if pill.lane == Lane::AudioTrack {
+            return None;
+        }
+        let edge = 6_f64.min(0.45 * pill.width);
+        let handle = if pill.lane == Lane::Clip {
+            Handle::Body
+        } else if pointer < pill.x + edge {
+            Handle::Left
+        } else if pointer > pill.x + pill.width - edge {
+            Handle::Right
+        } else {
+            Handle::Body
+        };
+        Some(Self {
+            pill: pill.clone(),
+            handle,
+            pointer,
+            delta: 0.,
+        })
+    }
+
+    fn destination(&self, model: &V4TimelineModel, width: f64) -> usize {
+        let t = model.sec_from_x(self.pointer + self.delta, width);
+        model
+            .pills
+            .iter()
+            .filter(|p| {
+                p.lane == Lane::Clip && p.id != self.pill.id && t >= (p.start_sec + p.end_sec) * 0.5
+            })
+            .count()
+    }
+
+    fn span(&self, model: &V4TimelineModel, width: f64) -> SpanBounds {
+        let p = &self.pill;
+        let delta = self.delta * model.duration_sec / (width - 40.).max(120.)
+            * if model.rtl { -1. } else { 1. };
+        let from = SpanBounds {
+            start: p.start_sec,
+            end: p.end_sec,
+        };
+        let mut target = from;
+        let min = 0.02_f64.min(p.end_sec - p.start_sec);
+        if self.handle == Handle::Body {
+            let shift = delta.clamp(-p.start_sec, (model.duration_sec - p.end_sec).max(0.));
+            target.start += shift;
+            target.end += shift;
+        } else if (self.handle == Handle::Left) != model.rtl {
+            target.start = (p.start_sec + delta).clamp(0., (p.end_sec - min).max(0.));
+        } else {
+            target.end = (p.end_sec + delta)
+                .clamp(p.start_sec + min, model.duration_sec.max(p.start_sec + min));
+        }
+        let walls: Vec<_> = model
+            .pills
+            .iter()
+            .filter(|q| q.lane == p.lane && q.id != p.id)
+            .map(|q| SpanBounds {
+                start: q.start_sec,
+                end: q.end_sec,
+            })
+            .collect();
+        clamp_span_against_neighbours(target, &walls, from)
+    }
+
+    pub fn apply(self, model: &V4TimelineModel, width: f64) -> Option<TimelineEdit> {
+        if self.delta.abs() < 3. {
+            return None;
+        }
+        if self.pill.lane == Lane::Clip {
+            let index = self.destination(model, width);
+            Some(TimelineEdit::Reorder(self.pill.id, index))
+        } else {
+            let span = self.span(model, width);
+            Some(TimelineEdit::Resize(self.pill.lane, self.pill.id, span))
+        }
+    }
+
+    pub fn draw(&self, model: &V4TimelineModel, cr: &gtk4::cairo::Context, width: f64) {
+        if self.delta.abs() < 3. {
+            return;
+        }
+        let p = &self.pill;
+        let _ = cr.save();
+        cr.set_source_rgba(0.04, 0.06, 0.10, 0.65);
+        cr.rectangle(p.x, p.y, p.width, p.height);
+        let _ = cr.fill();
+        let (x, w) = if p.lane == Lane::Clip {
+            let i = self.destination(model, width);
+            let others: Vec<_> = model
+                .pills
+                .iter()
+                .filter(|q| q.lane == Lane::Clip && q.id != p.id)
+                .collect();
+            let marker = others
+                .get(i)
+                .map(|q| if model.rtl { q.x + q.width } else { q.x })
+                .unwrap_or(if model.rtl { 20. } else { width - 20. });
+            cr.set_source_rgb(0.82, 0.96, 1.);
+            cr.rectangle(marker - 2., p.y - 6., 4., p.height + 12.);
+            let _ = cr.fill();
+            (p.x + self.delta, p.width)
+        } else {
+            let span = self.span(model, width);
+            let scale = (width - 40.).max(120.) / model.duration_sec;
+            let x = if model.rtl {
+                width - 20. - span.end * scale
+            } else {
+                20. + span.start * scale
+            };
+            (x, (span.end - span.start) * scale)
+        };
+        let y = if p.lane == Lane::Clip { p.y - 5. } else { p.y };
+        if p.lane == Lane::Trim {
+            cr.set_source_rgba(0.95, 0.32, 0.31, 0.94);
+        } else {
+            cr.set_source_rgba(0.14, 0.78, 0.56, 0.94);
+        }
+        cr.rectangle(x, y, w, p.height);
+        let _ = cr.fill_preserve();
+        cr.set_source_rgb(0.9, 1., 1.);
+        cr.set_line_width(1.5);
+        let _ = cr.stroke();
+        if w > 60. {
+            cr.rectangle(x, y, w, p.height);
+            cr.clip();
+            cr.move_to(x + 8., y + p.height * 0.5 + 4.);
+            cr.set_source_rgb(0.05, 0.06, 0.1);
+            let _ = cr.show_text(&p.label);
+        }
+        let _ = cr.restore();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui_state::add_trim_with_history;
+    use openscreen_core::document::{create_empty_document, RegionOrigin};
+
+    #[test]
+    fn resize_across_clips_reorder_and_recover_with_undo() {
+        let mut doc = create_empty_document("test", "Timeline", "2026-01-01T00:00:00Z");
+        for (i, id) in ["a", "b", "c"].into_iter().enumerate() {
+            doc.timeline.clips.push(AxcutClip {
+                id: id.into(),
+                asset_id: "shared".into(),
+                source_start_sec: 2.,
+                source_end_sec: Some(6.),
+                timeline_start_sec: i as f64 * 4.,
+                timeline_end_sec: (i + 1) as f64 * 4.,
+                word_refs: Vec::new(),
+                origin: RegionOrigin::User,
+                reason: "test".into(),
+                crop_region: None,
+                rotation: None,
+                inserted_speech: None,
+            });
+        }
+        let mut history = CommandHistory::new(10);
+        add_trim_with_history(&mut history, &mut doc, 3., 4.5).unwrap();
+        let id = doc.timeline.trim_ranges[0].id.clone();
+        assert_eq!(doc.timeline.trim_ranges.len(), 2);
+        let span = SpanBounds { start: 3., end: 6. };
+        TimelineEdit::Resize(Lane::Trim, id, span)
+            .apply(&mut doc, &mut history)
+            .unwrap();
+        assert_eq!(pills::trim_pills(&doc).len(), 1);
+        assert_eq!(doc.timeline.trim_ranges[1].clip_id.as_deref(), Some("b"));
+        assert_eq!(doc.timeline.trim_ranges[1].end_sec, 4.);
+        TimelineEdit::Reorder("c".into(), 1)
+            .apply(&mut doc, &mut history)
+            .unwrap();
+        let groups = pills::trim_pills(&doc);
+        assert_eq!(groups.len(), 2);
+        assert_eq!((groups[0].start, groups[1].start), (3., 8.));
+        history.undo(&mut doc);
+        assert_eq!(pills::trim_pills(&doc).len(), 1);
+    }
+}

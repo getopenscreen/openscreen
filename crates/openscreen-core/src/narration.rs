@@ -469,6 +469,13 @@ impl Sheet {
                 (last - c.timeline_start_sec).abs() < EPS,
             );
         }
+        // Interior gap rows have a separator after them. Give the last gap
+        // a single blank so its start and the end-of-project caret have
+        // distinct offsets, without adding a row or changing earlier offsets.
+        if let Some(last) = out.pieces.last_mut().filter(|p| p.gap()) {
+            out.text.push(' ');
+            last.range.end = out.text.len();
+        }
         out.cuts = coalesce_by_identity(&cut_spans, DEFAULT_COALESCE_EPSILON_SEC)
             .into_iter()
             .map(|g| g.start..g.end)
@@ -506,6 +513,9 @@ impl Sheet {
         let Some(p) = self.pieces.get(i) else {
             return 0;
         };
+        if p.gap() && t < p.time.end - EPS {
+            return p.range.start;
+        }
         let f = ((t - p.time.start) / (p.time.end - p.time.start).max(EPS)).clamp(0., 1.);
         p.range.start + (f * p.range.len() as f64).round() as usize
     }
@@ -527,7 +537,7 @@ impl Sheet {
         })
     }
 
-    /// A dotted interval has no characters. Backspace on that interval
+    /// A dotted interval has no words. Backspace on that interval
     /// (or at the start of the first word after it) removes only that gap.
     /// A mixed selection is still an ordinary, duration-preserving text edit.
     pub fn backspace_on_silence(&self, r: Range<usize>) -> bool {
@@ -590,11 +600,7 @@ impl Sheet {
 
     pub fn selection_time(&self, r: Range<usize>) -> Range<f64> {
         let start = self.at(r.start);
-        let mut stop = self.at(r.end);
-        if r.end == self.text.len() && self.pieces.last().is_some_and(Piece::gap) && !r.is_empty() {
-            stop = self.pieces.last().unwrap().time.end;
-        }
-        start..stop.max(start)
+        start..self.at(r.end).max(start)
     }
 }
 
@@ -607,7 +613,9 @@ impl<G> Editor<Option<G>> {
         if !extend {
             n.anchor = n.caret;
         }
-        n.mode = if n.anchor != n.caret || sheet.piece(n.caret).is_some_and(Piece::gap) {
+        n.mode = if n.anchor != n.caret
+            || (n.caret < sheet.text.len() && sheet.piece(n.caret).is_some_and(Piece::gap))
+        {
             Mode::Overtype
         } else {
             Mode::Insert
@@ -642,7 +650,7 @@ impl<G> Editor<Option<G>> {
         let chosen = if n.focused {
             n.mode == Mode::Insert
         } else {
-            !p.gap()
+            !p.gap() || i == s.text.len()
         };
         let end = if n.focused && !r.is_empty() {
             s.selection_time(r).end

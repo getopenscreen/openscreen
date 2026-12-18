@@ -15,6 +15,7 @@ typedef struct OsMacBatch OsMacBatch;
 OsMacBatch *os_mac_batch_create(void);
 void os_mac_batch_cancel(const OsMacBatch *);
 void os_mac_batch_destroy(OsMacBatch *);
-OsStatus os_mac_narration_media(OsDocument *, const char *, const char *, bool, const OsMacBatch *, void *, void (*)(void *, const char *), OsOwnedStr *);
+OsStatus os_mac_narration_media(OsDocument *, const char *, const char *, bool, bool, const OsMacBatch *, void *, void (*)(void *, const char *), OsOwnedStr *);
+OsStatus os_mac_narration_apply(const OsMacBatch *, OsDocument *, OsOwnedStr *);
 OsStatus os_mac_presenter(const char *, const char *, OsOwnedStr *);
 double os_mac_programme_time(const OsDocument *, double);

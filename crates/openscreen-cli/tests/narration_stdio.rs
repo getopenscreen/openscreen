@@ -690,10 +690,40 @@ fn legacy_project_duration_is_resolved_for_cli_and_mcp_without_rewriting_the_inp
     );
     #[cfg(feature = "compositor-bridge")]
     {
+        let list = f.rpc(
+            true,
+            true,
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
+        )?;
+        let export = list["tools"]
+            .as_array()
+            .context("missing tools")?
+            .iter()
+            .find(|tool| tool["name"] == "exportVideo")
+            .context("missing exportVideo")?;
+        for side in ["width", "height"] {
+            let schema = &export["inputSchema"]["properties"][side];
+            assert_eq!(schema["minimum"], 180);
+            assert_eq!(schema["maximum"], 8192);
+        }
+        let invalid = f.root.join("invalid.mp4");
+        for (width, height) in [(179, 320), (320, 179), (8193, 320), (320, 8193)] {
+            let error = f.call_as(
+                true,
+                "exportVideo",
+                json!({"outputPath":invalid,"width":width,"height":height}),
+                true,
+            )?;
+            assert!(
+                error.to_string().contains("Invalid export dimensions"),
+                "{error}"
+            );
+            assert!(!invalid.exists());
+        }
         let report = f.call(
             "exportVideo",
             json!({
-                "outputPath":f.root.join("mcp.mp4"),"width":320,"height":240,"fps":25
+                "outputPath":f.root.join("mcp.mp4"),"width":320,"height":180,"fps":25
             }),
         )?;
         assert_eq!(report["frames"], 50);
@@ -702,7 +732,7 @@ fn legacy_project_duration_is_resolved_for_cli_and_mcp_without_rewriting_the_inp
             .arg(&output)
             .arg("--out")
             .arg(f.root.join("cli.mp4"))
-            .args(["--width", "320", "--height", "240", "--fps", "25"])
+            .args(["--width", "180", "--height", "320", "--fps", "25"])
             .output()?;
         ensure!(
             export.status.success(),
@@ -713,8 +743,12 @@ fn legacy_project_duration_is_resolved_for_cli_and_mcp_without_rewriting_the_inp
             serde_json::from_slice::<Value>(&export.stdout)?["frames"],
             50
         );
-        for name in ["mcp.mp4", "cli.mp4"] {
-            check_screen_content(&exe, &f.root.join(name), 50, 0)?;
+        for (name, size) in [("mcp.mp4", (320, 180)), ("cli.mp4", (180, 320))] {
+            let path = f.root.join(name);
+            let video = openscreen_app::media_probe::probe_media_metadata(&path)
+                .context("missing export metadata")?;
+            assert_eq!((video.width, video.height), size, "{name}");
+            check_screen_content(&exe, &path, 50, 0)?;
         }
     }
     assert_eq!(f.doc()?, saved);

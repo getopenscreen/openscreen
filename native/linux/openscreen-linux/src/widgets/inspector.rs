@@ -219,6 +219,7 @@ struct LayoutControls {
     anchor_buttons: Vec<(&'static str, gtk4::ToggleButton)>,
     size_scale: gtk4::Scale,
     crop_box: gtk4::DrawingArea,
+    no_webcam_text: Rc<RefCell<String>>,
 }
 
 struct AudioControls {
@@ -500,6 +501,9 @@ impl FloatingInspectorWidget {
         self.layout_controls
             .preset_name_lbl
             .set_text(&camera_preset_label(catalog, &preset));
+        *self.layout_controls.no_webcam_text.borrow_mut() =
+            catalog.t_or("settings.layout.noWebcam", "No webcam");
+        self.layout_controls.crop_box.queue_draw();
         let cur_sel = self.active_selection.borrow().clone();
         if cur_sel.is_some() {
             self.show_selection(cur_sel.as_ref());
@@ -2912,6 +2916,7 @@ fn build_effects_page(
     let mut color_buttons = Vec::new();
     let col_btns_rc: Rc<RefCell<Vec<(String, gtk4::Button)>>> = Rc::new(RefCell::new(Vec::new()));
     let custom_col_entry = gtk4::Entry::new();
+    custom_col_entry.set_width_chars(8);
     custom_col_entry.set_placeholder_text(Some("#0f172a"));
     if active_wp.starts_with('#') {
         custom_col_entry.set_text(&active_wp);
@@ -2952,7 +2957,7 @@ fn build_effects_page(
                 true
             });
         });
-        col_grid.attach(&btn, (idx % 8) as i32, (idx / 8) as i32, 1, 1);
+        col_grid.attach(&btn, (idx % 4) as i32, (idx / 4) as i32, 1, 1);
         col_btns_rc.borrow_mut().push((hex.to_string(), btn.clone()));
         color_buttons.push((hex.to_string(), btn));
     }
@@ -3790,9 +3795,13 @@ fn build_layout_page(
 
     let crop_box = gtk4::DrawingArea::new();
     crop_box.set_content_height(116);
+    let no_webcam_text = Rc::new(RefCell::new(
+        cat.t_or("settings.layout.noWebcam", "No webcam"),
+    ));
     {
         let cam_ref = Rc::clone(&latest_webcam);
         let doc_ref = Rc::clone(&session.doc);
+        let no_webcam_ref = Rc::clone(&no_webcam_text);
         crop_box.set_draw_func(move |_area, cr, w, h| {
             let wf = w as f64;
             let hf = h as f64;
@@ -3855,8 +3864,13 @@ fn build_layout_page(
             } else {
                 cr.set_source_rgba(0.55, 0.60, 0.68, 0.85);
                 cr.set_font_size(11.5);
-                cr.move_to(12.0, hf * 0.5 + 4.0);
-                let _ = cr.show_text("No webcam track in clip");
+                let txt = no_webcam_ref.borrow();
+                let tx = cr
+                    .text_extents(&txt)
+                    .map(|ext| ((wf - ext.width()) * 0.5).max(8.0))
+                    .unwrap_or(12.0);
+                cr.move_to(tx, hf * 0.5 + 4.0);
+                let _ = cr.show_text(&txt);
                 cr.set_source_rgba(0.35, 0.40, 0.48, 0.45);
                 cr.set_line_width(1.0);
                 cr.rectangle(1.0, 1.0, wf - 2.0, hf - 2.0);
@@ -3895,6 +3909,7 @@ fn build_layout_page(
             anchor_buttons,
             size_scale,
             crop_box,
+            no_webcam_text,
         },
     )
 }

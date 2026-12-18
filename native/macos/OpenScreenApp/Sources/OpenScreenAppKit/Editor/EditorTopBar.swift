@@ -237,15 +237,21 @@ public struct EditorTopBar: View {
                                 .font(.system(size: 13, weight: .semibold))
                                 .lineLimit(1)
                         }
-                        .foregroundStyle(p.accentOn)
+                        .foregroundStyle(controller.isEmptyProject ? p.muted : p.accentOn)
                         .padding(.horizontal, 14)
                         .frame(minWidth: 93, minHeight: 32, maxHeight: 32)
                         .contentShape(Rectangle())
-                        .background(p.brand, in: RoundedRectangle(cornerRadius: 9))
+                        .background(
+                            controller.isEmptyProject ? p.surface2 : p.brand,
+                            in: RoundedRectangle(cornerRadius: 9)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 9)
+                                .stroke(controller.isEmptyProject ? p.border : Color.clear, lineWidth: 1)
+                        )
                     }
                     .buttonStyle(.plain)
                     .disabled(controller.isEmptyProject)
-                    .opacity(controller.isEmptyProject ? 0.42 : 1.0)
                 }
             }
             .padding(.leading, 76)

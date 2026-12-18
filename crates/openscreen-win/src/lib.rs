@@ -6445,24 +6445,31 @@ mod tests {
         state.settings_api_key_status = "Not set".into();
         state.chat_history.clear();
 
-        let lay = compute_editor_layout(&state, 1024.0, 768.0);
-        let ob = compute_chat_onboarding_layout(lay.chat_messages_rect, state.chat_scroll_y);
-        let composer_top = (lay.chat_messages_rect.y + lay.chat_messages_rect.height)
-            .min(lay.chat_input_rect.y - 4.0);
-        assert!(
-            ob.btn_rect.y + ob.btn_rect.height <= composer_top + 0.5,
-            "Onboarding CTA ({}..{}) must sit above composer top ({composer_top})",
-            ob.btn_rect.y,
-            ob.btn_rect.y + ob.btn_rect.height
-        );
-        assert!(
-            ob.btn_rect.y + ob.btn_rect.height <= lay.chat_input_rect.y,
-            "Onboarding CTA must never collide with chat_input_rect"
-        );
-        assert!(
-            ob.title_rect.y >= lay.chat_messages_rect.y - 0.5,
-            "Onboarding title must stay inside chat feed rect"
-        );
+        for (w, h) in [(1024.0_f32, 768.0_f32), (1024.0_f32, 720.0_f32)] {
+            let lay = compute_editor_layout(&state, w, h);
+            let ob = compute_chat_onboarding_layout(lay.chat_messages_rect, state.chat_scroll_y);
+            let feed_bottom = lay.chat_messages_rect.y + lay.chat_messages_rect.height;
+            let composer_top = feed_bottom.min(lay.chat_input_rect.y - 4.0);
+            assert!(
+                ob.btn_rect.y + ob.btn_rect.height <= composer_top + 0.5,
+                "At {w}x{h} onboarding CTA ({}..{}) must sit above composer top ({composer_top})",
+                ob.btn_rect.y,
+                ob.btn_rect.y + ob.btn_rect.height
+            );
+            assert!(
+                ob.btn_rect.y + ob.btn_rect.height <= feed_bottom + 0.5,
+                "At {w}x{h} onboarding CTA bottom ({}) must fit above initial scroll fold ({feed_bottom})",
+                ob.btn_rect.y + ob.btn_rect.height
+            );
+            assert!(
+                ob.btn_rect.y + ob.btn_rect.height <= lay.chat_input_rect.y,
+                "At {w}x{h} onboarding CTA must never collide with chat_input_rect"
+            );
+            assert!(
+                ob.title_rect.y >= lay.chat_messages_rect.y - 0.5,
+                "At {w}x{h} onboarding title must stay inside chat feed rect"
+            );
+        }
     }
 
     #[test]

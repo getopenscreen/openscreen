@@ -770,10 +770,10 @@ pub fn build_edit_clip_dialog(
     let locked_ratio: Rc<Cell<Option<f64>>> = Rc::new(Cell::new(None));
     let syncing = Rc::new(Cell::new(false));
 
-    let root = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+    let root = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
     root.add_css_class("openscreen-modal-card");
-    root.set_margin_top(18);
-    root.set_margin_bottom(18);
+    root.set_margin_top(14);
+    root.set_margin_bottom(14);
     root.set_margin_start(22);
     root.set_margin_end(22);
     attach_escape_to_close(&root, &dialog);
@@ -843,7 +843,7 @@ pub fn build_edit_clip_dialog(
 
     // Video preview canvas with white L-shaped crop handles + dim exterior mask + live drag
     let crop_canvas = gtk4::DrawingArea::new();
-    crop_canvas.set_content_height(286);
+    crop_canvas.set_content_height(if clip_list.len() > 1 { 224 } else { 252 });
     crop_canvas.set_hexpand(true);
     let viewport_rect = move |wf: f64, hf: f64, (sw, sh): (f64, f64)| {
         let aspect = (sw / sh.max(1.0)).max(0.1);

@@ -17509,7 +17509,12 @@ pub fn compute_chat_onboarding_layout(feed_rect: RectF, scroll_y: f32) -> ChatOn
     let ob_x = feed_rect.x + ((feed_rect.width - ob_w) * 0.5).max(0.0);
     let compact = feed_rect.height < 260.0;
     let (title_h, gap1, sub_h, gap2, card_h, bullet_pad_top, bullet_row_h, gap3, btn_h) =
-        if feed_rect.height < 192.0 {
+        if feed_rect.height < 176.0 {
+            (
+                16.0_f32, 2.0_f32, 24.0_f32, 4.0_f32, 56.0_f32, 3.0_f32, 16.5_f32, 6.0_f32,
+                28.0_f32,
+            )
+        } else if feed_rect.height < 192.0 {
             (
                 18.0_f32, 3.0_f32, 28.0_f32, 5.0_f32, 66.0_f32, 5.0_f32, 19.0_f32, 8.0_f32,
                 30.0_f32,

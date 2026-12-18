@@ -496,15 +496,16 @@ public struct SettingsView: View {
                             vm.editingProviderId = nil
                         }
                     } label: {
-                        HStack(spacing: 6) {
-                            LucideIconView(icon.lucide, size: 13.5, strokeWidth: 2.0, fallback: icon.fallback)
+                        HStack(spacing: 5) {
+                            LucideIconView(icon.lucide, size: 13.0, strokeWidth: 2.0, fallback: icon.fallback)
                             Text(tabTitle(tab))
-                                .font(.system(size: 12.5, weight: active ? .semibold : .medium))
+                                .font(.system(size: 12.0, weight: active ? .semibold : .medium))
                                 .lineLimit(1)
+                                .minimumScaleFactor(0.85)
                         }
                         .foregroundStyle(active ? p.fgEmphasis : p.muted)
                         .frame(maxWidth: .infinity, minHeight: 34)
-                        .padding(.horizontal, 8)
+                        .padding(.horizontal, 6)
                         .background(active ? p.surfaceHi : Color.clear, in: RoundedRectangle(cornerRadius: 9))
                         .overlay(
                             RoundedRectangle(cornerRadius: 9)
@@ -554,7 +555,7 @@ public struct SettingsView: View {
                 .background(p.surface1)
             }
         }
-        .frame(width: 720, height: 640)
+        .frame(width: 760, height: 640)
         .background(p.surface)
         .onAppear {
             mcpPortDraft = String(services.settings.mcpSettings.port)

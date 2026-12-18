@@ -681,18 +681,18 @@ pub fn clip_camera<'a>(asset: &'a AxcutAsset, clip: &'a AxcutClip) -> Option<cra
     track?.camera_at(clip.source_start_sec)
 }
 
+fn recording_muted(doc: &AxcutDocument) -> bool {
+    doc.legacy_editor.as_ref()
+        .and_then(|m| m.get("recordingMuted").or_else(|| m.get("muteRecording")))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
 /// Build the native multiclip stream (`buildNativeClipList` in `src/native/sceneDescription.ts`).
 pub fn build_native_clip_list(doc: &AxcutDocument) -> Vec<SceneClip> {
     let assets: HashMap<&str, &AxcutAsset> =
         doc.assets.iter().map(|a| (a.id.as_str(), a)).collect();
-    let recording_muted = doc
-        .legacy_editor
-        .as_ref()
-        .and_then(Value::as_object)
-        .and_then(|m| m.get("recordingMuted"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let has_audio = !recording_muted;
+    let has_audio = !recording_muted(doc);
 
     resolve_visible_clips(doc)
         .into_iter()
@@ -1328,22 +1328,17 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
         out
     };
 
-    let mute_recording = legacy
-        .and_then(|m| m.get("recordingMuted").or_else(|| m.get("muteRecording")))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let mute_recording = recording_muted(doc);
     let voice_enhance = legacy
         .and_then(|m| m.get("voiceEnhance"))
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let output_gain_db = if mute_recording {
-        -96.0
-    } else {
-        legacy
-            .and_then(|m| m.get("audioGainDb").or_else(|| m.get("outputGainDb")))
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0) as f32
-    };
+    // The clips already omit the recording when muted. Applying that switch
+    // to the master gain would also silence narration, music and clicks.
+    let output_gain_db = legacy
+        .and_then(|m| m.get("audioGainDb").or_else(|| m.get("outputGainDb")))
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0) as f32;
 
     let assets_by_id: HashMap<&str, &AxcutAsset> = doc
         .assets
@@ -2730,6 +2725,20 @@ mod tests {
             reason: "narration".into(),
         });
         doc
+    }
+
+    #[test]
+    fn muting_the_recording_preserves_added_audio_and_output_gain() {
+        let mut doc = narration_fixture();
+        for key in ["recordingMuted", "muteRecording"] {
+            doc.legacy_editor = Some(serde_json::json!({(key): true, "audioGainDb": -3.0}));
+            let scene = build_scene_description(
+                &doc, SceneOutput { width: 640, height: 360, fps: Some(30.) },
+            );
+            assert_eq!(scene.audio.gain_db, -3.);
+            assert!(!scene.clips.is_empty() && scene.clips.iter().all(|c| !c.has_audio));
+            assert!(!scene.audio_tracks.is_empty());
+        }
     }
 
     #[test]

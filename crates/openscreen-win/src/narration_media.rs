@@ -679,6 +679,31 @@ mod tests {
     }
 
     #[test]
+    fn silent_video_needs_a_voice_reference_only_when_cloning_is_required() {
+        let s = &mut Fixture::new().0;
+        s.doc.timeline.trim_ranges.clear();
+        let demo = &mut s.doc.assets[0];
+        demo.audio = None;
+        demo.camera_track = None;
+        demo.video = Some(openscreen_core::document::AxcutAssetVideo {
+            width: 640,
+            height: 360,
+            fps: 24.,
+            codec: "h264".into(),
+        });
+        let request = speech(&s.doc.timeline.clips[0].id, 1., 2.);
+        s.fal_voice_model = "minimax-2.8-hd".into();
+        s.tts_voice = settings::AUTO_CLONE_VOICE_ID.into();
+        let error = make_plan(s, vec![request.clone()]).err().expect("silent source");
+        assert_eq!(error.downcast_ref::<Setup>(), Some(&Setup::Voice));
+        assert!(Setup::Voice.hint(true, true).contains("fal.ai"));
+        s.fal_voice_model = "elevenlabs-v4-turbo".into();
+        let preset = make_plan(s, vec![request]).unwrap();
+        assert!(!preset.needs_clone());
+        assert_eq!(preset.pending_voice_count(), 1);
+    }
+
+    #[test]
     fn voice_lipsync_routes_missing_requirements_and_keeps_free_voice_cache() {
         use crate::narration::Action;
         use crate::ui_model::{ActiveDialog, InspectorControlAction, SettingsTab};

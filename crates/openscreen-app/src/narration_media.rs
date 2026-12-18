@@ -729,6 +729,19 @@ fn build_plan(
         by_clip.is_empty(),
         "La timeline a changé. Vérifie la sélection."
     );
+    // A nonempty MP4 is not evidence of speech. Once the source has been
+    // probed, rule out a video-only clip before showing a paid clone. An old
+    // project without stream metadata still goes through the WAV check in
+    // prepare_speaker. Cached renders and explicit voices need no clip audio.
+    if result.needs_clone() && !result.speaker.from_profile {
+        let source = first.context(Setup::Voice)?;
+        ensure!(
+            source.video.is_none()
+                || source.audio.is_some()
+                || source.effective_audio_source_path() != source.original_path,
+            Setup::Voice
+        );
+    }
     if result.needs_key() {
         let provider = &state.audio.tts_provider;
         ensure!(
@@ -763,10 +776,16 @@ impl Setup {
             (Self::Video, false, false) => {
                 "Not enough camera footage. Record a 10s reference for lip-sync."
             }
-            (Self::Voice, true, _) => {
+            (Self::Voice, true, true) => {
+                "Ajoutez une clé fal.ai et enregistrez une voix ou choisissez une voix prédéfinie."
+            }
+            (Self::Voice, false, true) => {
+                "Add a fal.ai key and record a voice sample or select a preset voice."
+            }
+            (Self::Voice, true, false) => {
                 "Ajoutez une voix ou choisissez un modèle avec voix prédéfinie."
             }
-            (Self::Voice, false, _) => "Add a voice sample or select a model with a preset voice.",
+            (Self::Voice, false, false) => "Add a voice sample or select a model with a preset voice.",
             (Self::Key, true, _) => {
                 "Ajoutez votre clé API fal.ai pour générer les médias manquants."
             }

@@ -106,9 +106,13 @@ impl OpenScreenAppWindow {
         let doc = Rc::new(RefCell::new(initial_doc.unwrap_or_else(|| {
             create_empty_document(next_unique_id("proj"), "Untitled Project", now_iso8601())
         })));
+        openscreen_app::media_probe::resolve_legacy_duration(&mut doc.borrow_mut());
         let theme_mode = ThemeMode::Dark;
         let tokens = Rc::new(RefCell::new(apply_adwaita_theme(theme_mode)));
-        let catalog = Rc::new(RefCell::new(LocaleCatalog::load_default("en")));
+        let locale = gtk4::glib::language_names().first()
+            .map(|code| code.split('.').next().unwrap_or("en").replace('_', "-"))
+            .unwrap_or_else(|| "en".into());
+        let catalog = Rc::new(RefCell::new(LocaleCatalog::load_default(&locale)));
         apply_gtk_locale_direction(&catalog.borrow());
 
         let css_provider = gtk4::CssProvider::new();
@@ -303,6 +307,7 @@ impl OpenScreenAppWindow {
                     t.refresh(cur_sec, playing);
                 }
                 if let Some(s) = stg_slot.borrow().as_ref() {
+                    s.refresh_captions(&doc_snap);
                     s.overlay_canvas.queue_draw();
                 }
                 if !*scrub_ref.borrow() {
@@ -1044,12 +1049,7 @@ impl OpenScreenAppWindow {
                         .and_then(|v| v.as_str())
                         .unwrap_or("")
                         .to_string(),
-                    captions_enabled: d
-                        .legacy_editor
-                        .as_ref()
-                        .and_then(|v| v.get("captionsEnabled"))
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(false),
+                    captions_enabled: openscreen_core::captions::read_caption_settings(&d).enabled,
                 }
             })
         };
@@ -1091,10 +1091,14 @@ impl OpenScreenAppWindow {
                     let ch_slot = Rc::clone(&chat_slot);
                     let dirty_ref = Rc::clone(&dirty_flag);
                     let tl_slot = Rc::clone(&timeline_slot);
+                    let insp_slot = Rc::clone(&inspector_slot);
                     Rc::new(move |code| {
                         let next = LocaleCatalog::load_default(&code);
                         *rtl_ref.borrow_mut() = next.rtl;
                         *cat_ref.borrow_mut() = next.clone();
+                        if let Some(i) = insp_slot.borrow().as_ref() {
+                            i.transcript_pane.apply_locale();
+                        }
                         if let Some(h) = hdr_slot.borrow().as_ref() {
                             h.apply_locale(&next, *dirty_ref.borrow());
                         }
@@ -1140,7 +1144,8 @@ impl OpenScreenAppWindow {
                             if let Ok(file) = res {
                                 if let Some(path) = file.path() {
                                     if let Ok(raw) = std::fs::read_to_string(&path) {
-                                        if let Ok(parsed) = parse_document_file(&raw) {
+                                        if let Ok(mut parsed) = parse_document_file(&raw) {
+                                            openscreen_app::media_probe::resolve_legacy_duration(&mut parsed);
                                             *d_ref.borrow_mut() = parsed;
                                             ch_cb();
                                         }
@@ -1164,7 +1169,8 @@ impl OpenScreenAppWindow {
                             Rc::new(move |path| {
                                 if path.extension().and_then(|e| e.to_str()) == Some("openscreen") {
                                     if let Ok(raw) = std::fs::read_to_string(&path) {
-                                        if let Ok(parsed) = parse_document_file(&raw) {
+                                        if let Ok(mut parsed) = parse_document_file(&raw) {
+                                            openscreen_app::media_probe::resolve_legacy_duration(&mut parsed);
                                             *d_ref.borrow_mut() = parsed;
                                             ch_cb();
                                             return;
@@ -1326,6 +1332,7 @@ impl OpenScreenAppWindow {
             let doc_ref = Rc::clone(&doc);
             let stg_ref = Rc::clone(&stage);
             let tl_ref = Rc::clone(&timeline);
+            let insp_ref = Rc::clone(&inspector);
             let sec_ref = Rc::clone(&timeline_sec);
             let scrub_ref = Rc::clone(&scrubbing);
             let scrub_ts = Rc::clone(&last_scrub_input);
@@ -1359,6 +1366,7 @@ impl OpenScreenAppWindow {
                 if playing || is_scrubbing {
                     vid_ref.request_timeline_time(&doc_ref.borrow(), cur_sec, is_scrubbing);
                     stg_ref.set_timeline_sec(cur_sec);
+                    insp_ref.transcript_pane.follow_playback(cur_sec);
                     tl_ref.refresh_playhead_fast(cur_sec);
                 }
 

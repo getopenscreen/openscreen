@@ -37,14 +37,15 @@ pub(super) fn definitions() -> [McpToolDefinition; 4] {
         },
         McpToolDefinition{
             name:"editNarration",
-            description:"Edit a closed project locally after createCheckpoint. Insert creates a freeze-frame clip. Overtype uses existing time. Erase keeps footage, cut shortens playback. Set voice and camera independently or fill missing media. Restore one layer by occurrence and source time. This never calls a provider.",
+            description:"Edit a closed project locally after createCheckpoint. Insert creates a freeze-frame clip. Overtype uses existing time. Preview a write with preview=true and use extendIfNeeded for a freeze frame only when the text needs more time. Erase keeps footage, cut shortens playback. Set voice and camera independently or fill missing media. Restore one layer by occurrence and source time. This never calls a provider.",
             input_schema:json!({
                 "type":"object","additionalProperties":false,
                 "properties":{
                     "projectId":project,
+                    "preview":{"type":"boolean","default":false,"description":"Simulate a write without rendering or saving. Returns the original revision, projected text, shortageSec and extendedBySec."},
                     "expectedRevision":{"type":"string","description":"Optional revision from the previous getNarration or editNarration. Reject stale character offsets."},
                     "edit":{"type":"object","oneOf":[
-                        {"properties":{"op":{"const":"write"},"target":target,"mode":{"enum":["insert","overtype"]},"text":{"type":"string","minLength":1}},"required":["op","target","mode","text"],"additionalProperties":false},
+                        {"properties":{"op":{"const":"write"},"target":target,"mode":{"enum":["insert","overtype"]},"text":{"type":"string","minLength":1},"extendIfNeeded":{"type":"boolean","default":false}},"required":["op","target","mode","text"],"additionalProperties":false},
                         {"properties":{"op":{"const":"take"},"mode":{"enum":["insert","overtype"]},"atSec":{"type":"number","minimum":0},"durationSec":{"type":"number","exclusiveMinimum":0},"text":{"type":"string"},"voicePath":{"type":"string","description":"Optional absolute path to the recorded WAV. Omit for text only. Keep the referenced file."}},"required":["op","atSec","mode","durationSec","text"],"additionalProperties":false},
                         {"properties":{"op":{"enum":["erase","cut"]},"target":target},"required":["op","target"],"additionalProperties":false},
                         {"properties":{"op":{"const":"setMedia"},"target":target,"voice":{"type":"boolean"},"camera":{"type":"boolean"}},"required":["op","target"],"anyOf":[{"required":["voice"]},{"required":["camera"]}],"additionalProperties":false},
@@ -117,25 +118,56 @@ fn apply(ctx: &McpCoreContext, doc: &mut AxcutDocument, edit: NarrationEdit) -> 
     Ok(with_revision(view))
 }
 
+fn checked_revision(doc: &AxcutDocument, args: &Value) -> Result<String> {
+    let current = revision(&narration::inspect(doc)?);
+    if let Some(expected) = args.get("expectedRevision") {
+        ensure!(
+            expected.as_str() == Some(current.as_str()),
+            "Transcript changed. Call getNarration for the current offsets."
+        );
+    }
+    Ok(current)
+}
+
 pub(super) fn call(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCallToolResult> {
     let id = require_str(args, "projectId")?;
     match name {
-        "getNarration" => McpCallToolResult::ok_json(&with_revision(narration::inspect(
-            &ctx.read_project(id)?,
-        )?)),
+        "getNarration" => {
+            McpCallToolResult::ok_json(&with_revision(narration::inspect(&ctx.read_project(id)?)?))
+        }
         "reviewNarration" => {
             McpCallToolResult::ok_json(&host(ctx)?.review_narration(&ctx.read_project(id)?)?)
         }
-        "editNarration" => apply_project_mutation(ctx, name, id, true, |doc| {
-            if let Some(expected) = args.get("expectedRevision") {
-                ensure!(
-                    expected.as_str() == Some(revision(&narration::inspect(doc)?).as_str()),
-                    "Transcript changed. Call getNarration for the current offsets."
-                );
-            }
+        "editNarration" => {
+            let preview = args
+                .get("preview")
+                .map(|v| v.as_bool().context("preview must be a boolean"))
+                .transpose()?
+                .unwrap_or(false);
             let edit = serde_json::from_value(args.get("edit").context("Missing edit")?.clone())?;
-            apply(ctx, doc, edit)
-        }),
+            if preview {
+                ensure!(
+                    matches!(edit, NarrationEdit::Write { .. }),
+                    "Only write supports preview"
+                );
+                let mut scratch = ctx.read_project(id)?;
+                let current = checked_revision(&scratch, args)?;
+                let view = narration::edit(&mut scratch, edit)?;
+                // Newly allocated hold IDs belong to the simulation only.
+                // Keep the original revision for a subsequent guarded write.
+                return McpCallToolResult::ok_json(&json!({
+                    "preview": true, "revision": current, "text": view["text"],
+                    "shortageSec": view["shortageSec"], "extendedBySec": view["extendedBySec"],
+                    "rawDurationSec": openscreen_core::audio_live::raw_timeline_duration_sec(&scratch)
+                }));
+            }
+            apply_project_mutation(ctx, name, id, true, |doc| {
+                if args.get("expectedRevision").is_some() {
+                    checked_revision(doc, args)?;
+                }
+                apply(ctx, doc, edit)
+            })
+        }
         "generateNarration" => apply_project_mutation(ctx, name, id, true, |doc| {
             let paid = args
                 .get("allowPaid")
@@ -175,6 +207,7 @@ pub(super) fn schedule_voice(
                 target: NarrationTarget { start, end },
                 mode: NarrationMode::Overtype,
                 text,
+                extend_if_needed: false,
             },
         )?;
         let caret = written["caret"]

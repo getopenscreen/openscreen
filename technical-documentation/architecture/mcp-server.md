@@ -25,6 +25,14 @@ avatar references and the local media cache. It uses `FAL_KEY` or `FAL_API_KEY` 
 launching environment for approved provider calls. The running desktop can use its vault.
 Keep credentials out of tool arguments and logs.
 
+For an old single-recording project in version 2 JSON, run
+`openscreen-cli migrate recording.json --out /path/to/projects/recording.openscreen`.
+Use a separate output file. With the original recording available, FFmpeg resolves its
+duration and the editor anchors the existing regions to that clip. A stored, previously
+migrated project with a single zero-length clip is probed on load as well. A read or
+an export keeps the saved project unchanged. A successful edit persists the resolved
+metadata. Relink missing footage before attempting to export it.
+
 ### Edit one occurrence
 
 1. Call `listProjects`, choose the saved project ID, close it in the editor and call
@@ -46,7 +54,7 @@ Keep credentials out of tool arguments and logs.
 
 | `edit.op` | Other fields | Effect |
 |---|---|---|
-| `write` | `target`, `text`, `mode` | `insert` splits footage as needed and renders an immutable freeze-frame MP4 locally. `overtype` uses existing time. Check `shortageSec` before generating. |
+| `write` | `target`, `text`, `mode`, optional `extendIfNeeded` | `insert` splits footage as needed and renders an immutable freeze-frame MP4 locally. `overtype` uses existing time. Check `shortageSec` before generating. |
 | `take` | `atSec`, `durationSec`, `text`, `mode`, optional `voicePath` | Imports a timed transcript at the raw timeline position in seconds. Use `insert` or `overtype`. Supply an absolute local WAV path to keep the take. Its duration must match within 1 ms. Keep that file alongside the project. Omit the path to retain only the supplied text. |
 | `erase` | `target` | Removes narration while retaining screen time. |
 | `cut` | `target` | Trims the underlying footage and collapses the interval. |
@@ -70,6 +78,40 @@ speech at the beginning of a project with footage. Replace the ID and revision w
   }
 }
 ```
+
+### Preview and extend an overtype
+
+An editor can keep the current typing session open while you choose **Extend**.
+A headless write finishes in one request. To decide before saving, send
+`editNarration` with `preview: true`, the current `expectedRevision` and your proposed
+`write`. A preview needs no checkpoint. It returns the original `revision`, projected
+`text`, `rawDurationSec`, `shortageSec` and `extendedBySec`. It creates no MP4 and saves
+no edits. Only `write` supports this preview.
+
+If the speech needs more time, keep the same target, text and revision. Set
+`extendIfNeeded: true` **inside** the edit to allow the editor to use **Extend**.
+You can preview this version too. After taking a checkpoint, omit `preview` or set it
+to false to apply the write and any necessary hold together.
+
+```json
+{
+  "projectId": "demo",
+  "expectedRevision": "current revision",
+  "preview": true,
+  "edit": {
+    "op": "write",
+    "mode": "overtype",
+    "target": { "start": 10, "end": 10 },
+    "text": "Let me show how to export the project.",
+    "extendIfNeeded": true
+  }
+}
+```
+
+With the default `false`, the overtype keeps its available time. `shortageSec` is the
+estimated shortfall for the current typing run. After an extension, `extendedBySec`
+reports the extra screen time. Insertions already create their own holds. A selection
+spanning several clips keeps its existing windows. To extend one window, edit it separately.
 
 ### Review, render and export
 

@@ -8,16 +8,15 @@ use std::time::Duration;
 
 use gtk4::{gdk, glib, prelude::*};
 use openscreen_app::narration_clips::pending_hold;
+use openscreen_core::captions::{read_caption_settings, write_caption_settings};
+use openscreen_core::narration::VoiceRestore;
 use openscreen_core::{
     commands::CommandHistory,
     document::AxcutDocument,
     narration::{source, Action, Editor, Mode, Session, Sheet, EPS},
 };
 
-use crate::{
-    audio::LiveAudioWorker, i18n::LocaleCatalog, secrets_linux::LinuxSecretServiceStore,
-    ui_state::set_legacy_editor_field,
-};
+use crate::{audio::LiveAudioWorker, i18n::LocaleCatalog, secrets_linux::LinuxSecretServiceStore};
 
 mod media;
 mod recording;
@@ -45,6 +44,11 @@ struct Pane {
     view: gtk4::TextView,
     gutter: gtk4::DrawingArea,
     markers: RefCell<Vec<Marker>>,
+    title: gtk4::Label,
+    preferences: gtk4::Button,
+    cut: gtk4::Button,
+    fill_voice: gtk4::Button,
+    fill_cam: gtk4::Button,
     menu: gtk4::Box,
     insert: gtk4::ToggleButton,
     overtype: gtk4::ToggleButton,
@@ -59,6 +63,8 @@ struct Pane {
     mic: gtk4::Button,
     transcribe: gtk4::Button,
     edit_controls: gtk4::Box,
+    backspace_held: Cell<bool>,
+    mic_held: Cell<bool>,
     programmatic: Cell<bool>,
     placement_queued: Cell<bool>,
     own_change: Cell<bool>,
@@ -75,11 +81,11 @@ struct Marker {
     label: &'static str,
 }
 
-fn button(label: &str, tip: &str) -> gtk4::Button {
+fn button(label: &str) -> gtk4::Button {
     let b = gtk4::Button::with_label(label);
     b.add_css_class("flat");
     b.add_css_class("compact");
-    b.set_tooltip_text(Some(tip));
+
     b.set_focus_on_click(false);
     b
 }
@@ -104,33 +110,20 @@ impl TranscriptPaneWidget {
         audio: Rc<LiveAudioWorker>,
         open_preferences: Rc<dyn Fn()>,
     ) -> Self {
-        let fr = catalog.borrow().locale.starts_with("fr");
         let root = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
         root.set_vexpand(true);
         let header = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
-        let title = gtk4::Label::new(Some(if fr { "Transcription" } else { "Transcript" }));
+        let title = gtk4::Label::new(None);
         title.set_xalign(0.0);
         title.set_hexpand(true);
         title.add_css_class("heading");
         header.append(&title);
-        let captions = new_toggle(if fr { "Sous-titres" } else { "Captions" });
+        let captions = new_toggle("");
         header.append(&captions);
-        let transcribe = button(
-            if fr { "Transcrire" } else { "Transcribe" },
-            if fr {
-                "Transcrire le clip au curseur"
-            } else {
-                "Transcribe clip at caret"
-            },
-        );
+        let transcribe = button("");
         header.append(&transcribe);
         let preferences = gtk4::Button::from_icon_name("emblem-system-symbolic");
         preferences.add_css_class("flat");
-        preferences.set_tooltip_text(Some(if fr {
-            "Voix et synchronisation labiale"
-        } else {
-            "Voice & Lip-Sync"
-        }));
         let on_settings = Rc::clone(&open_preferences);
         preferences.connect_clicked(move |_| on_settings());
         header.append(&preferences);
@@ -150,11 +143,6 @@ impl TranscriptPaneWidget {
             .cursor_visible(true)
             .accepts_tab(false)
             .build();
-        view.set_tooltip_text(Some(if fr {
-            "Retour arrière efface la voix · Ctrl+Retour arrière coupe la vidéo"
-        } else {
-            "Backspace erases speech · Ctrl+Backspace cuts video"
-        }));
         let buf = view.buffer();
         buf.set_enable_undo(false);
         for (name, color) in [
@@ -187,41 +175,13 @@ impl TranscriptPaneWidget {
         menu.set_valign(gtk4::Align::Start);
         menu.set_halign(gtk4::Align::Start);
         menu.set_visible(false);
-        let insert = new_toggle(if fr { "Insertion" } else { "Insert" });
-        let overtype = new_toggle(if fr { "Refrappe" } else { "Overtype" });
+        let insert = new_toggle("");
+        let overtype = new_toggle("");
         overtype.set_group(Some(&insert));
-        let voice = button(
-            if fr { "Voix" } else { "Voice" },
-            if fr {
-                "Refaire la voix"
-            } else {
-                "Regenerate voice"
-            },
-        );
-        let camera = button(
-            "◉",
-            if fr {
-                "Refaire la caméra"
-            } else {
-                "Regenerate camera"
-            },
-        );
-        let erase = button(
-            "⌫",
-            if fr {
-                "Effacer la voix · Retour arrière"
-            } else {
-                "Erase speech · Backspace"
-            },
-        );
-        let cut = button(
-            "✂",
-            if fr {
-                "Couper la vidéo · Ctrl+Retour arrière"
-            } else {
-                "Cut video · Ctrl+Backspace"
-            },
-        );
+        let voice = button("");
+        let camera = button("◉");
+        let erase = button("⌫");
+        let cut = button("✂");
         menu.append(&insert);
         menu.append(&overtype);
         menu.append(&voice);
@@ -244,50 +204,15 @@ impl TranscriptPaneWidget {
         let footer = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
         let edit_controls = gtk4::Box::new(gtk4::Orientation::Horizontal, 2);
         edit_controls.set_hexpand(true);
-        let fill_voice = button(
-            if fr { "+ Voix" } else { "+ Voice" },
-            if fr {
-                "Compléter la voix manquante"
-            } else {
-                "Fill missing voice"
-            },
-        );
-        let fill_cam = button(
-            if fr { "+ Caméra" } else { "+ Camera" },
-            if fr {
-                "Compléter la caméra manquante"
-            } else {
-                "Fill missing camera"
-            },
-        );
-        let extend = button(
-            if fr { "Prolonger" } else { "Extend" },
-            if fr {
-                "Prolonger la vidéo sur une image fixe"
-            } else {
-                "Extend the video with a still frame"
-            },
-        );
+        let fill_voice = button("");
+        let fill_cam = button("");
+        let extend = button("");
         edit_controls.append(&fill_voice);
         edit_controls.append(&fill_cam);
         edit_controls.append(&extend);
-        let mic = button(
-            "",
-            if fr {
-                "Enregistrer la voix · Ctrl+M"
-            } else {
-                "Record voice · Ctrl+M"
-            },
-        );
+        let mic = button("");
         mic.set_icon_name("audio-input-microphone-symbolic");
-        let generate = button(
-            if fr { "Générer" } else { "Generate" },
-            if fr {
-                "Vérifier les médias à générer"
-            } else {
-                "Review media to generate"
-            },
-        );
+        let generate = button("");
         generate.remove_css_class("flat");
         generate.add_css_class("openscreen-export-btn");
         footer.append(&edit_controls);
@@ -307,6 +232,11 @@ impl TranscriptPaneWidget {
             sheet: RefCell::new(Rc::new(Sheet::default())),
             cursor: RefCell::default(),
             view,
+            title,
+            preferences,
+            fill_voice,
+            fill_cam,
+            cut,
             menu,
             gutter,
             markers: RefCell::default(),
@@ -323,6 +253,8 @@ impl TranscriptPaneWidget {
             mic,
             transcribe,
             edit_controls,
+            backspace_held: Cell::new(false),
+            mic_held: Cell::new(false),
             programmatic: Cell::new(false),
             placement_queued: Cell::new(false),
             own_change: Cell::new(false),
@@ -333,11 +265,11 @@ impl TranscriptPaneWidget {
         for (b, action) in [
             (&pane.voice, Action::Retake),
             (&pane.camera, Action::RetakeCamera),
-            (&fill_voice, Action::CompleteVoice),
-            (&fill_cam, Action::CompleteCamera),
+            (&pane.fill_voice, Action::CompleteVoice),
+            (&pane.fill_cam, Action::CompleteCamera),
             (&pane.extend, Action::Extend),
             (&pane.erase, Action::Erase),
-            (&cut, Action::Cut),
+            (&pane.cut, Action::Cut),
         ] {
             let weak = Rc::downgrade(&pane);
             b.connect_clicked(move |_| {
@@ -367,11 +299,9 @@ impl TranscriptPaneWidget {
                 }
                 let mut d = p.doc.borrow_mut();
                 p.history.borrow_mut().push_snapshot("Captions", d.clone());
-                set_legacy_editor_field(
-                    &mut d,
-                    "captionsEnabled",
-                    serde_json::json!(b.is_active()),
-                );
+                let mut captions = read_caption_settings(&d);
+                captions.enabled = b.is_active();
+                write_caption_settings(&mut d, &captions);
                 drop(d);
                 (p.changed)();
             }
@@ -415,8 +345,109 @@ impl TranscriptPaneWidget {
             }
         });
         pane.refresh(false);
-        Self { root, ui: pane }
+        let widget = Self { root, ui: pane };
+        widget.apply_locale();
+        widget
     }
+
+    pub(super) fn apply_locale(&self) {
+        let p = &self.ui;
+        let fr = p.fr();
+        let choose =
+            |french: &'static str, english: &'static str| if fr { french } else { english };
+        p.title.set_text(choose("Transcription", "Transcript"));
+        p.captions.set_label(choose("Sous-titres", "Captions"));
+        p.transcribe.set_label(choose("Transcrire", "Transcribe"));
+        p.insert.set_label(choose("Insertion", "Insert"));
+        p.overtype.set_label(choose("Refrappe", "Overtype"));
+        p.fill_voice.set_label(choose("+ Voix", "+ Voice"));
+        p.fill_cam.set_label(choose("+ Caméra", "+ Camera"));
+        p.extend.set_label(choose("Prolonger", "Extend"));
+        p.generate.set_label(if p.cursor.borrow().generating() {
+            choose("Annuler", "Cancel")
+        } else {
+            choose("Générer", "Generate")
+        });
+        for (button, french, english) in [
+            (
+                &p.transcribe,
+                "Transcrire le clip au curseur",
+                "Transcribe clip at caret",
+            ),
+            (
+                &p.preferences,
+                "Voix et synchronisation labiale",
+                "Voice & Lip-Sync",
+            ),
+            (&p.voice, "Refaire la voix", "Regenerate voice"),
+            (&p.camera, "Refaire la caméra", "Regenerate camera"),
+            (
+                &p.erase,
+                "Effacer la voix · Retour arrière",
+                "Erase speech · Backspace",
+            ),
+            (
+                &p.cut,
+                "Couper la vidéo · Ctrl+Retour arrière",
+                "Cut video · Ctrl+Backspace",
+            ),
+            (
+                &p.fill_voice,
+                "Compléter la voix manquante",
+                "Fill missing voice",
+            ),
+            (
+                &p.fill_cam,
+                "Compléter la caméra manquante",
+                "Fill missing camera",
+            ),
+            (
+                &p.extend,
+                "Prolonger la vidéo sur une image fixe",
+                "Extend the video with a still frame",
+            ),
+            (
+                &p.mic,
+                "Enregistrer la voix · Ctrl+M",
+                "Record voice · Ctrl+M",
+            ),
+            (
+                &p.generate,
+                "Vérifier les médias à générer",
+                "Review media to generate",
+            ),
+        ] {
+            button.set_tooltip_text(Some(choose(french, english)));
+        }
+        p.view.set_tooltip_text(Some(choose(
+            "Retour arrière efface la voix · Ctrl+Retour arrière coupe la vidéo",
+            "Backspace erases speech · Ctrl+Backspace cuts video",
+        )));
+        p.gutter.queue_draw();
+        p.show_menu();
+    }
+    pub(super) fn bind_captions(&self, switch: &gtk4::Switch) {
+        self.ui
+            .captions
+            .bind_property("active", switch, "active")
+            .bidirectional()
+            .sync_create()
+            .build();
+    }
+
+    pub(super) fn follow_playback(&self, sec: f64) {
+        let p = &self.ui;
+        if !p.view.is_mapped() || !p.cursor.borrow().selection().is_empty() {
+            return;
+        }
+        let offset = p.snapshot().at_time(sec);
+        let (_, y, h) = p.position(offset);
+        if y < 0 || y + h > p.view.height() {
+            let mut iter = p.view.buffer().iter_at_offset(offset as i32);
+            p.view.scroll_to_iter(&mut iter, 0.1, true, 0., 0.4);
+        }
+    }
+
     pub fn refresh(&self) {
         if !self.ui.own_change.get() {
             self.ui.refresh(false);
@@ -439,13 +470,7 @@ impl Pane {
     fn refresh(self: &Rc<Self>, local: bool) {
         self.programmatic.set(true);
         let d = self.doc.borrow();
-        self.captions.set_active(
-            d.legacy_editor
-                .as_ref()
-                .and_then(|v| v.get("captionsEnabled"))
-                .and_then(serde_json::Value::as_bool)
-                .unwrap_or_default(),
-        );
+        self.captions.set_active(read_caption_settings(&d).enabled);
         let s = Rc::new(Sheet::new(&d));
         drop(d);
         let b = self.view.buffer();
@@ -521,11 +546,10 @@ impl Pane {
                     label,
                 });
             };
-        let mut row = 0;
+        let speeds = openscreen_core::audio_live::doc_speed_spans(&doc);
         for (idx, p) in s.pieces.iter().enumerate() {
             let (_, y, h) = self.position(p.range.start);
             if y != last_y {
-                row = idx;
                 last_y = y;
                 cr.set_source_rgb(0.59, 0.63, 0.70);
                 cr.move_to(52., (y + h - 2) as f64);
@@ -534,12 +558,39 @@ impl Pane {
                     clip = Some(p.clip);
                 }
                 cr.move_to(69., (y + h - 2) as f64);
-                let elapsed = p.time.start
-                    - s.cuts
-                        .iter()
-                        .map(|r| (p.time.start.min(r.end) - r.start).max(0.))
-                        .sum::<f64>();
+                let elapsed = openscreen_core::timeline::project_raw_timeline_sec_to_playback(
+                    &doc.timeline.clips,
+                    &doc.timeline.trim_ranges,
+                    p.time.start,
+                    &speeds,
+                );
                 let _ = cr.show_text(&format!("{elapsed:.1}s"));
+                let row = || {
+                    s.pieces[idx..]
+                        .iter()
+                        .take_while(|q| q.clip == p.clip && self.position(q.range.start).1 == y)
+                };
+                if let Some(restore) = VoiceRestore::for_words(row()) {
+                    let c = &doc.timeline.clips[p.clip];
+                    let end = row().last().unwrap_or(p);
+                    add_marker(
+                        p.range.start,
+                        10.,
+                        Action::RestoreRow {
+                            clip_id: c.id.clone(),
+                            span: source(c, p.time.start)..source(c, end.time.end),
+                        },
+                        match (restore, self.fr()) {
+                            (VoiceRestore::Original, true) => {
+                                "Rétablir le texte et la voix d’origine"
+                            }
+                            (VoiceRestore::Original, false) => "Restore original text and voice",
+                            (VoiceRestore::RemoveGenerated, true) => "Retirer la voix générée",
+                            (VoiceRestore::RemoveGenerated, false) => "Remove generated voice",
+                        },
+                        (0.78, 0.62, 1.),
+                    );
+                }
             }
             if p.gap() {
                 cr.set_source_rgb(0.40, 0.45, 0.52);
@@ -547,29 +598,6 @@ impl Pane {
                     cr.arc(x as f64, (y + h / 2) as f64, 0.8, 0., std::f64::consts::TAU);
                     let _ = cr.fill();
                 }
-            }
-            if p.edited || p.erased.is_some() || p.generated {
-                let c = &doc.timeline.clips[p.clip];
-                let end = s.pieces[idx + 1..]
-                    .iter()
-                    .take_while(|q| q.clip == p.clip && self.position(q.range.start).1 == y)
-                    .last()
-                    .unwrap_or(p);
-                let span = source(c, s.pieces[row].time.start)..source(c, end.time.end);
-                add_marker(
-                    p.range.start,
-                    10.,
-                    Action::RestoreRow {
-                        clip_id: c.id.clone(),
-                        span: span.clone(),
-                    },
-                    if self.fr() {
-                        "Rétablir la voix"
-                    } else {
-                        "Restore voice"
-                    },
-                    (0.78, 0.62, 1.),
-                );
             }
         }
         for c in &doc.timeline.clips {
@@ -858,6 +886,16 @@ impl Pane {
         key.set_propagation_phase(gtk4::PropagationPhase::Capture);
         key.set_im_context(Some(&im));
         let weak = Rc::downgrade(self);
+        key.connect_key_released(move |_, k, _, _| {
+            if let Some(p) = weak.upgrade() {
+                match k {
+                    gdk::Key::BackSpace => p.backspace_held.set(false),
+                    gdk::Key::m | gdk::Key::M => p.mic_held.set(false),
+                    _ => {}
+                }
+            }
+        });
+        let weak = Rc::downgrade(self);
         key.connect_key_pressed(move |_, k, _, mods| {
             use gdk::Key;
             use glib::Propagation::{Proceed, Stop};
@@ -867,9 +905,13 @@ impl Pane {
             let ctrl = mods.contains(gdk::ModifierType::CONTROL_MASK);
             match k {
                 Key::BackSpace | Key::Delete | Key::KP_Delete => p.edit(|tx, s| {
-                    let cut = ctrl
-                        || (k == Key::BackSpace
-                            && s.backspace_on_silence(tx.narration.selection()));
+                    let repeated = k == Key::BackSpace && p.backspace_held.replace(true);
+                    let silence =
+                        k == Key::BackSpace && s.backspace_on_silence(tx.narration.selection());
+                    if repeated && !ctrl && silence {
+                        return Ok(());
+                    }
+                    let cut = ctrl || silence;
                     tx.narration_erase(k == Key::BackSpace, cut)
                 }),
                 Key::Insert if !ctrl => {
@@ -898,7 +940,15 @@ impl Pane {
                         p.edit(|tx, _| tx.narration_erase(true, false));
                     }
                 }
-                Key::m | Key::M if ctrl => recording::toggle(&p),
+                Key::m | Key::M if ctrl => {
+                    if !p.mic_held.replace(true) {
+                        recording::toggle(&p);
+                    }
+                }
+                Key::space if ctrl && !p.locked() => {
+                    let (at, playing) = p.audio.read_heard_state();
+                    p.audio.set_playing(!playing, at);
+                }
                 Key::Escape if p.locked() => recording::cancel(&p),
                 Key::Escape => p.menu.set_visible(false),
                 _ => return Proceed,

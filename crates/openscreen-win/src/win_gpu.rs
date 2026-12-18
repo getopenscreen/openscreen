@@ -8486,7 +8486,7 @@ impl ZeroCopyGpuPipeline {
                 if busy {
                     if state.locale.starts_with("fr") { "Génération…" } else { "Generating…" }
                 } else {
-                    state.tr("media.regenerateTranscript", "Transcribe")
+                    state.tr_bi("media.regenerateTranscript", "Transcribe", "Transcrire")
                 },
                 RectF {
                     x: reg_r.x + 28.0,

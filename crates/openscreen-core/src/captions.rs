@@ -919,6 +919,19 @@ mod tests {
         let srt = format_subtitle_file(&doc, None, SubtitleFormat::Srt);
         assert_eq!(srt.matches("Hello").count(), 1);
         assert!(srt.contains("00:00:09,150 -->"), "{srt}");
+        let hello_occurrences = |project: &AxcutDocument| {
+            derive_caption_cues(project, &CaptionSettings::default())
+                .into_iter()
+                .filter(|cue| cue.text.contains("Hello"))
+                .map(|cue| cue.clip_index)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(hello_occurrences(&doc), [Some(1)]);
+        doc.timeline.trim_ranges[0].clip_id = Some("c2".into());
+        assert_eq!(hello_occurrences(&doc), [Some(0)]);
+        let vtt = format_subtitle_file(&doc, None, SubtitleFormat::Vtt);
+        assert_eq!(vtt.matches("Hello").count(), 1);
+        assert!(vtt.contains("00:00:00.500 -->"), "{vtt}");
         doc.timeline.trim_ranges[0].clip_id = None;
         doc.timeline.trim_ranges[0].end_sec = 10.;
         assert!(derive_caption_cues(&doc, &CaptionSettings::default()).is_empty());

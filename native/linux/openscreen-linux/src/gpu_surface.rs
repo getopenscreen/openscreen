@@ -308,6 +308,8 @@ pub struct InteractivePreviewStage {
     pub latest_webcam: Rc<RefCell<Option<DecodedFrame>>>,
     pub cursor_samples: Rc<RefCell<Arc<Vec<CursorPreviewSample>>>>,
     last_uploaded_seq: RefCell<u64>,
+    captions: gtk4::Label,
+    cues: RefCell<Vec<openscreen_core::captions::CaptionCue>>,
 }
 
 impl InteractivePreviewStage {
@@ -771,7 +773,16 @@ impl InteractivePreviewStage {
         }
         overlay_canvas.add_controller(drag);
 
-        Self {
+        let captions = gtk4::Label::new(None);
+        captions.set_can_target(false);
+        captions.set_wrap(true);
+        captions.set_justify(gtk4::Justification::Center);
+        captions.set_halign(gtk4::Align::Center);
+        captions.set_visible(false);
+        root.add_overlay(&captions);
+        let stage = Self {
+            captions,
+            cues: RefCell::default(),
             root,
             stack,
             dmabuf_picture,
@@ -784,7 +795,67 @@ impl InteractivePreviewStage {
             latest_webcam,
             cursor_samples,
             last_uploaded_seq: RefCell::new(0),
+        };
+        stage.refresh_captions(&stage.doc.borrow());
+        stage
+    }
+
+    /// The compositor consumes clip-local cues. Project each cue back to
+    /// its own occurrence for the editor clock, including repeated assets.
+    pub fn refresh_captions(&self, doc: &AxcutDocument) {
+        use openscreen_core::captions::{derive_caption_cues, read_caption_settings};
+        let settings = read_caption_settings(doc);
+        self.captions.set_visible(false);
+        self.captions.set_text("");
+        self.cues.borrow_mut().clear();
+        if !settings.enabled {
+            return;
         }
+        let clips = openscreen_core::scene::resolve_visible_clips(doc);
+        let mut cues = derive_caption_cues(doc, &settings);
+        for cue in &mut cues {
+            if let Some(clip) = cue.clip_index.and_then(|index| clips.get(index)) {
+                let raw = openscreen_core::timeline::segment_raw_span_sec(clip, &doc.timeline.clips);
+                let offset = raw.start_sec - clip.source_start_sec;
+                cue.start_sec += offset;
+                cue.end_sec += offset;
+            }
+        }
+        self.cues.replace(cues);
+        self.show_caption(self.model.borrow().timeline_sec);
+    }
+
+    fn show_caption(&self, sec: f64) {
+        use openscreen_core::captions::{active_caption_cue_at, read_caption_settings};
+        let cues = self.cues.borrow();
+        let Some(cue) = active_caption_cue_at(&cues, sec) else {
+            self.captions.set_visible(false);
+            return;
+        };
+        let settings = read_caption_settings(&self.doc.borrow());
+        let h = self.root.height().max(120) as f32;
+        let inset = (h * settings.inset_y / 100.).round() as i32;
+        let top = settings.anchor_v == "top";
+        self.captions.set_margin_top(if top {inset} else {0});
+        self.captions.set_margin_bottom(if top {0} else {inset});
+        self.captions.set_valign(if top {gtk4::Align::Start} else {gtk4::Align::End});
+        let font = (settings.font_size * h / 1080.).clamp(10., 64.);
+        let background = if settings.background_enabled {
+            format!(" background=\"{}\" background_alpha=\"{}%\"",
+                glib::markup_escape_text(&settings.background_color),
+                (settings.background_opacity * 100.).round() as i32)
+        } else { String::new() };
+        let markup = format!(
+            "<span font_family=\"{}\" size=\"{}\" weight=\"{}\" foreground=\"{}\"{}>{}</span>",
+            glib::markup_escape_text(&settings.font_family), (font * 768.) as i32,
+            if settings.font_weight == "bold" { "bold" } else { "normal" },
+            glib::markup_escape_text(&settings.color), background,
+            glib::markup_escape_text(&cue.text),
+        );
+        if self.captions.label() != markup {
+            self.captions.set_markup(&markup);
+        }
+        self.captions.set_visible(true);
     }
 
     /// Update the stage with the latest asynchronously decoded video frame, webcam frame, and cursor
@@ -852,6 +923,7 @@ impl InteractivePreviewStage {
 
     pub fn set_timeline_sec(&self, sec: f64) {
         self.model.borrow_mut().timeline_sec = sec;
+        self.show_caption(sec);
         self.overlay_canvas.queue_draw();
     }
 

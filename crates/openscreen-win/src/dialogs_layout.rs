@@ -61,7 +61,8 @@ fn format_export_dims(state: &EditorPilotState, quality: &str) -> String {
         Some(&state.aspect_ratio),
     );
     if openscreen_core::export::would_upscale_export(w, h, &state.doc) {
-        format!("{w} × {h} · Upscale")
+        let hint = if state.locale.starts_with("fr") { "Agrandissement" } else { "Upscale" };
+        format!("{w} × {h} · {hint}")
     } else {
         format!("{w} × {h}")
     }
@@ -2252,7 +2253,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
             let mut y = panel.y + 92.0;
 
             // Exact v2.5.0 16:9 Clip Preview Frame (`636×356` at y=144..500)
-            let avail_preview_h = (panel_h - 468.0).clamp(160.0, 356.0);
+            let avail_preview_h = (panel_h - 468.0).clamp(72.0, 356.0);
             let raw_vw = state.edit_clip_video_w.max(1) as f32;
             let raw_vh = state.edit_clip_video_h.max(1) as f32;
             let eff_aspect =
@@ -2280,14 +2281,20 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
             };
 
             // Interactive Visual Trim Track at exact Legacy y=602..638 (36px height; stats drawn left-aligned above)
-            let trim_y = (panel.y + 550.0).max(preview_rect.y + preview_rect.height + 90.0);
+            // Reserve the ratio, crop and footer rows from the bottom. A fixed
+            // y left the fields underneath Apply on a 1024 × 768 desktop.
+            let trim_y = panel.y + panel.height - 274.0;
             // Align Play/Pause button cleanly on the top stat header row (`trim_y - 62 .. trim_y - 36`),
             // giving 16px vertical clearance above the `0:00.0 .. <dur>` mono labels at `trim_y - 20` (`DEF-R14-2`).
             ctrls.push(PanelControl {
                 id: "dlg.clip.play".into(),
                 rect: RectF { x: ix + iw - 84.0, y: trim_y - 62.0, width: 84.0, height: 26.0 },
                 kind: PanelControlKind::PillButton,
-                label: if state.edit_clip_playing { "Pause" } else { "Play" }.into(),
+                label: if state.edit_clip_playing {
+                    state.tr("editor.transport.pause", "Pause")
+                } else {
+                    state.tr("editor.transport.play", "Play")
+                }.into(),
                 value_label: String::new(),
                 active: state.edit_clip_playing,
                 slider_frac: 0.0,
@@ -2301,7 +2308,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
             // Exact v2.5.0 single horizontal row (`y=673..704`):
             // inline `Ratio` label + 7 pills (`Free`..`21:9`) + inline `Rotation` label + `0°`/`180°`
             let ratios: &[(&str, Option<f32>)] = &[
-                ("Free", None),
+                (state.tr("settings.crop.free", "Free"), None),
                 ("16:9", Some(16.0 / 9.0)),
                 ("9:16", Some(9.0 / 16.0)),
                 ("1:1", Some(1.0)),
@@ -2401,10 +2408,10 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
             let px_h = (state.edit_clip_crop_h * raw_vh).round().max(1.0) as i32;
             let nw = (iw - 30.0) / 4.0;
             let crop_fields = [
-                ("dlg.clip.x", "X (px)", EditClipCropField::X, &state.edit_clip_crop_x_draft, px_x),
-                ("dlg.clip.y", "Y (px)", EditClipCropField::Y, &state.edit_clip_crop_y_draft, px_y),
-                ("dlg.clip.w", "Width (px)", EditClipCropField::W, &state.edit_clip_crop_w_draft, px_w),
-                ("dlg.clip.h", "Height (px)", EditClipCropField::H, &state.edit_clip_crop_h_draft, px_h),
+                ("dlg.clip.x", state.tr("settings.crop.x", "X (px)"), EditClipCropField::X, &state.edit_clip_crop_x_draft, px_x),
+                ("dlg.clip.y", state.tr("settings.crop.y", "Y (px)"), EditClipCropField::Y, &state.edit_clip_crop_y_draft, px_y),
+                ("dlg.clip.w", state.tr("settings.crop.width", "Width (px)"), EditClipCropField::W, &state.edit_clip_crop_w_draft, px_w),
+                ("dlg.clip.h", state.tr("settings.crop.height", "Height (px)"), EditClipCropField::H, &state.edit_clip_crop_h_draft, px_h),
             ];
             for (ni, (cid, lbl, field, draft, live_px)) in crop_fields.iter().enumerate() {
                 let target = InputFocusTarget::EditClipCropField(*field);
@@ -2433,9 +2440,9 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
             let is_dirty = state.edit_clip_is_dirty();
             ctrls.push(PanelControl {
                 id: "dlg.clip.reset".into(),
-                rect: RectF { x: ix, y: fy, width: 68.0, height: 32.0 },
+                rect: RectF { x: ix, y: fy, width: 118.0, height: 32.0 },
                 kind: PanelControlKind::PillButton,
-                label: state.tr("common.actions.reset", "Reset").into(),
+                label: state.tr("editor.editClipDialog.reset", "Reset").into(),
                 value_label: String::new(),
                 active: false,
                 slider_frac: 0.0,

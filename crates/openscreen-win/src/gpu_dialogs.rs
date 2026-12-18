@@ -392,19 +392,20 @@ impl ZeroCopyGpuPipeline {
                     }
                     _ => 0.0,
                 };
+                let fr = state.locale.starts_with("fr");
                 let phase_lbl = if state.export_cancel_pending {
-                    "Cancelling export…"
+                    if fr { "Annulation de l’export…" } else { "Cancelling export…" }
                 } else {
                     match state.export_phase {
-                        ExportPhase::Configuring => "Getting ready…",
+                        ExportPhase::Configuring => state.tr("editor.exportDialog.starting", "Getting ready…"),
                         ExportPhase::Rendering => {
                             if is_gif {
-                                "Rendering GIF…"
+                                state.tr("editor.exportDialog.renderingGif", "Rendering GIF…")
                             } else {
-                                "Rendering video…"
+                                state.tr("editor.exportDialog.renderingFrames", "Rendering video…")
                             }
                         }
-                        ExportPhase::Writing => "Finalizing file…",
+                        ExportPhase::Writing => state.tr("editor.exportDialog.writingFile", "Finalizing file…"),
                         _ => "",
                     }
                 };
@@ -450,28 +451,32 @@ impl ZeroCopyGpuPipeline {
 
                 // Detail + ETA row
                 let detail = if state.export_phase == ExportPhase::Configuring {
-                    "Preparing timeline and encoder…".to_string()
+                    state.tr("editor.exportDialog.preparingEncoder", "Preparing timeline and encoder…").to_string()
                 } else if state.export_phase == ExportPhase::Writing {
-                    format!(
-                        "Frame {total} of {total} · Elapsed {}",
-                        openscreen_core::export::format_elapsed_short(state.export_elapsed_sec)
-                    )
+                    let elapsed = openscreen_core::export::format_elapsed_short(state.export_elapsed_sec);
+                    if fr {
+                        format!("{total} images · Durée du rendu {elapsed}")
+                    } else {
+                        format!("Frame {total} of {total} · Elapsed {elapsed}")
+                    }
                 } else if cur > 0 && state.export_elapsed_sec >= 0.4 {
                     let fps_rate = (cur as f64) / state.export_elapsed_sec.max(0.05);
                     let rem_frames = total.saturating_sub(cur) as f64;
                     let eta_s = if fps_rate > 0.01 { rem_frames / fps_rate } else { 0.0 };
-                    let eta_str = if eta_s < 1.5 {
-                        "almost done".to_string()
-                    } else if eta_s < 60.0 {
-                        format!("about {}s left", eta_s.round() as u64)
+                    if eta_s < 1.5 {
+                        if fr {
+                            format!("{cur} / {total} images · Presque terminé")
+                        } else {
+                            format!("Frame {cur} of {total} · Almost done")
+                        }
                     } else {
-                        let mins = (eta_s / 60.0).floor() as u64;
-                        let secs = (eta_s as u64) % 60;
-                        format!("about {mins}m {secs}s left")
-                    };
-                    format!("Frame {cur} of {total} · {eta_str}")
+                        state.tr("editor.exportDialog.framesEta", "Frame {{current}} of {{total}} · about {{eta}}s left")
+                            .replace("{{current}}", &cur.to_string())
+                            .replace("{{total}}", &total.to_string())
+                            .replace("{{eta}}", &format!("{eta_s:.0}"))
+                    }
                 } else {
-                    format!("Frame {cur} of {total} · Getting ready…")
+                    format!("{cur} / {total} · {}", state.tr("editor.exportDialog.starting", "Getting ready…"))
                 };
                 self.draw_text(
                     &detail,
@@ -704,15 +709,16 @@ impl ZeroCopyGpuPipeline {
             let final_dur = (end - start).max(0.0);
 
             let stat_y = tr.y - 64.0;
+            let col = (tr.width - 96.).max(216.) / 3.;
             for (offset_x, col_w, val_str, lbl_str) in [
-                (0.0_f32, 96.0_f32, format_timecode(orig), "Original duration"),
+                (0.0_f32, col - 6., format_timecode(orig), state.tr("editor.editClipDialog.originalDuration", "Original duration")),
                 (
-                    102.0_f32,
-                    104.0_f32,
+                    col,
+                    col - 6.,
                     format!("{}–{}", format_timecode(start), format_timecode(end)),
-                    "Trim range",
+                    state.tr("editor.editClipDialog.trimRange", "Trim range"),
                 ),
-                (212.0_f32, 96.0_f32, format_timecode(final_dur), "Final duration"),
+                (2. * col, col - 6., format_timecode(final_dur), state.tr("editor.editClipDialog.duration", "Final duration")),
             ] {
                 let cx = tr.x + offset_x;
                 self.draw_text(

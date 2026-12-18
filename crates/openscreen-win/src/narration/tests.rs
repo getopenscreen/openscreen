@@ -2236,6 +2236,7 @@ fn headless_unicode_insert_and_camera_choice_match_native_editing() {
             target,
             mode: NarrationMode::Insert,
             text: text.into(),
+            extend_if_needed: false,
         },
     )
     .unwrap();

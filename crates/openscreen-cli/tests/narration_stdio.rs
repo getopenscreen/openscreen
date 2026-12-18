@@ -395,6 +395,99 @@ fn ffmpeg(exe: &Path, args: &[&str], path: &Path) -> Result<()> {
 }
 
 #[test]
+fn preview_then_extend_overtype_after_a_pause_in_one_transaction() -> Result<()> {
+    let Some(exe) = settings_store::find_ffmpeg_binary() else {
+        eprintln!("FFmpeg missing, skipping headless extension integration");
+        return Ok(());
+    };
+    let f = Fixture::new()?;
+    ffmpeg(
+        &exe,
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=320x240:rate=25:duration=4",
+            "-c:v",
+            "mpeg4",
+        ],
+        &f.root.join("screen.mp4"),
+    )?;
+    let mut doc = f.doc()?;
+    let id = doc.timeline.clips[0].id.clone();
+    let next = openscreen_core::narration_clips::duplicate_clip(&mut doc, &id)?;
+    let saved = f.store.save_project(doc)?;
+    let view = f.call("getNarration", json!({}))?;
+    let gap = view["pieces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["silence"] == true && p["startSec"] == 2.)
+        .context("2s pause missing")?;
+    let mut args = json!({
+        "preview": true, "expectedRevision":view["revision"],
+        "edit":{"op":"write","mode":"overtype","target":{"start":gap["start"],"end":gap["start"]},
+                "text":"One two three four five six seven eight"}
+    });
+    let draft = f.call_as(false, "editNarration", args.clone(), false)?;
+    assert_eq!(draft["revision"], view["revision"]);
+    assert_eq!(draft["rawDurationSec"], 8.);
+    let missing = draft["shortageSec"].as_f64().context("missing shortage")?;
+    ensure!((missing - 1.2).abs() < 0.001, "{draft}");
+    args["edit"]["extendIfNeeded"] = json!(true);
+    let stretched = f.call_as(false, "editNarration", args.clone(), false)?;
+    assert_eq!(stretched["revision"], view["revision"]);
+    assert_eq!(stretched["shortageSec"], 0.);
+    assert!((stretched["extendedBySec"].as_f64().unwrap() - missing).abs() < 0.001);
+    assert_eq!(f.doc()?, saved);
+    // A real write still needs a checkpoint and must use the same source revision.
+    f.checkpoint()?;
+    args["preview"] = json!(false);
+    let applied = f.call("editNarration", args.clone())?;
+    assert_eq!(applied["text"], stretched["text"]);
+    assert_eq!(applied["shortageSec"], 0.);
+    assert_eq!(applied["extendedBySec"], stretched["extendedBySec"]);
+    let after = f.doc()?;
+    assert_eq!(after.timeline.clips.len(), 3);
+    let [first, hold, copy] = after.timeline.clips.as_slice() else {
+        unreachable!()
+    };
+    assert_eq!(first.timeline_end_sec, 4.);
+    assert_eq!(hold.timeline_start_sec, 4.);
+    assert!(hold.inserted_speech.is_some());
+    let file = &after
+        .assets
+        .iter()
+        .find(|a| a.id == hold.asset_id)
+        .unwrap()
+        .original_path;
+    ensure!(fs::metadata(file)?.len() > 44, "missing freeze frame");
+    assert_eq!(copy.id, next);
+    assert!((copy.timeline_start_sec - 4. - missing).abs() < 0.001);
+    let text: Vec<_> = after
+        .timeline
+        .clips
+        .iter()
+        .flat_map(|clip| {
+            after
+                .transcripts
+                .iter()
+                .filter(move |t| t.asset_id == clip.asset_id)
+                .flat_map(|tr| tr.words.iter().map(|w| w.text.as_str()))
+        })
+        .collect();
+    assert_eq!(text.join(" "), args["edit"]["text"].as_str().unwrap());
+    assert_eq!(applied["pieces"][0]["silence"], true);
+    assert_eq!(applied["pieces"][1]["silence"], true);
+    let conflicts = f.call_as(true, "editNarration", args, true)?;
+    assert!(conflicts.to_string().contains("changed"));
+    assert_eq!(f.doc()?, after);
+    f.call("restoreCheckpoint", json!({}))?;
+    assert_eq!(f.doc()?.timeline, saved.timeline);
+    Ok(())
+}
+
+#[test]
 fn legacy_project_duration_is_resolved_for_cli_and_mcp_without_rewriting_the_input() -> Result<()> {
     let Some(exe) = settings_store::find_ffmpeg_binary() else {
         eprintln!("FFmpeg missing, skipping legacy media integration");

@@ -126,7 +126,7 @@ impl FloatingInspectorWidget {
         );
 
         // Facet 6: Captions
-        let captions_page = build_captions_page(catalog, Rc::clone(&doc), Rc::clone(&on_doc_changed));
+        let captions_page = build_captions_page(&transcript_pane, Rc::clone(&doc), Rc::clone(&on_doc_changed));
         stack.add_named(&wrap_scroll(&captions_page), Some(InspectorFacet::Captions.id()));
 
         // Dynamic Selection Pane (Zoom / Edit Clip / Annotation controls)
@@ -1535,7 +1535,7 @@ fn build_cursor_page(
 }
 
 fn build_captions_page(
-    _catalog: &LocaleCatalog,
+    transcript: &TranscriptPaneWidget,
     doc: Rc<RefCell<AxcutDocument>>,
     on_doc_changed: Rc<dyn Fn()>,
 ) -> gtk4::Box {
@@ -1549,18 +1549,7 @@ fn build_captions_page(
     enable_lbl.set_hexpand(true);
     enable_lbl.set_xalign(0.0);
     let enable_sw = gtk4::Switch::new();
-    {
-        let d_ref = Rc::clone(&doc);
-        let ch = Rc::clone(&on_doc_changed);
-        enable_sw.connect_active_notify(move |sw| {
-            set_legacy_editor_field(
-                &mut d_ref.borrow_mut(),
-                "captionsEnabled",
-                serde_json::json!(sw.is_active()),
-            );
-            ch();
-        });
-    }
+    transcript.bind_captions(&enable_sw);
     enable_row.append(&enable_lbl);
     enable_row.append(&enable_sw);
     page.append(&enable_row);
@@ -1610,11 +1599,9 @@ fn build_captions_page(
         let ch = Rc::clone(&on_doc_changed);
         b.connect_toggled(move |btn| {
             if btn.is_active() {
-                set_legacy_editor_field(
-                    &mut d_ref.borrow_mut(),
-                    "captionStyle",
-                    serde_json::json!(val),
-                );
+                let mut settings = openscreen_core::captions::read_caption_settings(&d_ref.borrow());
+                openscreen_core::captions::apply_named_caption_style(&mut settings, val);
+                openscreen_core::captions::write_caption_settings(&mut d_ref.borrow_mut(), &settings);
                 ch();
             }
         });

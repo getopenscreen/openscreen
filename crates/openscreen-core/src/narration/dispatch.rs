@@ -49,6 +49,7 @@ pub fn edit(doc: &mut AxcutDocument, command: NarrationEdit) -> Result<Value> {
     let mut candidate = doc.clone();
     let mut editor = Editor::default();
     let mut s = Session::new(&mut candidate, &mut editor, "en");
+    let mut extended_by = 0.;
     match command {
         Take {
             at_sec,
@@ -65,7 +66,12 @@ pub fn edit(doc: &mut AxcutDocument, command: NarrationEdit) -> Result<Value> {
                 voice_path.as_deref(),
             )?;
         }
-        Write { target, mode, text } => {
+        Write {
+            target,
+            mode,
+            text,
+            extend_if_needed,
+        } => {
             ensure!(!text.is_empty(), "Use erase or cut for deletion");
             select(&mut s, &sheet, target)?;
             s.narration.mode = match mode {
@@ -73,6 +79,14 @@ pub fn edit(doc: &mut AxcutDocument, command: NarrationEdit) -> Result<Value> {
                 NarrationMode::Overtype => Mode::Overtype,
             };
             s.narration_type(&text)?;
+            // A stateless client cannot return to this typing run later.
+            // Reuse the editor action while the current segment is known.
+            if extend_if_needed && s.narration_shortage() > EPS {
+                let current = Sheet::new(s.doc);
+                let before = crate::audio_live::raw_timeline_duration_sec(s.doc);
+                s.apply(&current, Action::Extend)?;
+                extended_by = crate::audio_live::raw_timeline_duration_sec(s.doc) - before;
+            }
         }
         Erase { target } | Cut { target } => {
             select(&mut s, &sheet, target)?;
@@ -163,6 +177,7 @@ pub fn edit(doc: &mut AxcutDocument, command: NarrationEdit) -> Result<Value> {
     let mut result = inspect(&candidate)?;
     result["caret"] = json!(caret);
     result["shortageSec"] = json!(missing);
+    result["extendedBySec"] = json!(extended_by);
     *doc = candidate;
     Ok(result)
 }

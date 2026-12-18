@@ -42,6 +42,9 @@ pub enum NarrationEdit {
         target: NarrationTarget,
         mode: NarrationMode,
         text: String,
+        /// Allow a single overtype run to use Extend in the same transaction.
+        #[serde(default)]
+        extend_if_needed: bool,
     },
     Take {
         at_sec: f64,

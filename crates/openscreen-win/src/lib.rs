@@ -1749,6 +1749,16 @@ mod tests {
         assert!((ec_lay.edit_clip_preview_rect.expect("pv").y - 144.0).abs() <= 1.0);
         assert!((ec_lay.edit_clip_trim_track_rect.expect("tr").y - 602.0).abs() <= 1.0);
         assert!((ec_lay.edit_clip_trim_track_rect.expect("tr").height - 36.0).abs() <= 0.5);
+        for h in [576., 640., 720., 768., 898.] {
+            let lay = compute_editor_layout(&state, 1024., h);
+            let field = |id: &str| lay.dialog_controls.iter().find(|c| c.id == id).unwrap().rect;
+            let pv = lay.edit_clip_preview_rect.unwrap();
+            let track = lay.edit_clip_trim_track_rect.unwrap();
+            assert!(pv.y + pv.height < field("dlg.clip.play").y);
+            assert!(track.y + track.height < field("dlg.clip.ratio.0").y);
+            assert!(field("dlg.clip.w").y + 30. < field("dlg.clip.apply").y);
+            assert!(field("dlg.clip.apply").y + 32. <= h);
+        }
         state.apply_panel_action(InspectorControlAction::EditClipSetRotation(180));
         assert!(state.edit_clip_is_dirty());
         let ec_dirty = compute_editor_layout(&state, 1438.0, 898.0);

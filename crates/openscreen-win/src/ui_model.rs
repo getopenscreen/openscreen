@@ -10900,10 +10900,11 @@ impl EditorPilotState {
             };
             self.selected_id = Some(new_id);
         } else if let Some((item, span)) = pill_ops::copy(&self.doc, &sel_id) {
-            let at = if matches!(item, CopiedRegion::Annotation(_)) {
-                span.start + 0.5
-            } else {
-                span.end + 0.5
+            // Preserve the established half-second offset for visual overlays.
+            // A second speed/trim interval must start beyond the first one.
+            let at = match &item {
+                CopiedRegion::Zoom(_) | CopiedRegion::Annotation(_) => span.start + 0.5,
+                _ => span.end + 0.5,
             };
             let Some(id) = pill_ops::paste(&mut self.doc, item, at) else { return false; };
             self.selected_id = Some(id);

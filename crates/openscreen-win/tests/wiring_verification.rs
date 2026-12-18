@@ -256,6 +256,12 @@ fn new_project_resets_document_and_duplicate_region_shifts_selection() {
         .find(|z| z.id == new_sel)
         .expect("duplicated zoom");
     assert!((dup.start_ms - (orig_start + 500.0)).abs() < 1e-6);
+    let clip = &state.doc.timeline.clips[0];
+    assert_eq!(dup.clip_id.as_deref(), Some(clip.id.as_str()));
+    assert!((dup.source_start_sec.unwrap() - (clip.source_start_sec +
+        dup.start_ms / 1000.0 - clip.timeline_start_sec)).abs() < 1e-6);
+    assert!((dup.end_ms - state.doc.zoom_ranges[0].end_ms - 500.0).abs() < 1e-6);
+
 
     state.reset_to_new_project();
     assert!(state.doc.timeline.clips.is_empty());

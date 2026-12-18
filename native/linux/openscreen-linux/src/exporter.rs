@@ -41,7 +41,7 @@ pub fn execute_native_export(doc:&AxcutDocument,settings:&ExportDialogState,canc
         width:config.width,height:config.height,fps:settings.fps.max(1),
         quality_tier:quality_tier(settings.quality),
         gif_loop:true,
-        mute_recording:doc.legacy_editor.as_ref().and_then(|v|v.get("recordingMuted")).and_then(serde_json::Value::as_bool).unwrap_or_default(),
+        mute_recording:config.mute_recording,
         out_path:&config.output_path,
     };
     Ok(export_project_native_cancellable(req,cancel,new_export_control(),progress)?.cancelled)

@@ -325,6 +325,7 @@ impl OpenScreenAppWindow {
                 if !*scrub_ref.borrow() {
                     perf_ref.record_a11y_sync(false);
                     if let Some(i) = insp_slot.borrow().as_ref() {
+                        i.sync_recording_mute(&doc_snap);
                         i.transcript_pane.refresh();
                     }
                     media_rebuild();

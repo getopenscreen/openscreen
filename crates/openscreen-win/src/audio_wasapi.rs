@@ -2128,6 +2128,35 @@ mod tests {
     }
 
     #[test]
+    fn muted_recording_stays_silent_around_a_legacy_take_in_one_block() {
+        let mut doc = create_empty_document("mix", "Earlier take", "2026-12-17T00:00:00Z");
+        doc.legacy_editor = Some(serde_json::json!({"recordingMuted":true}));
+        doc.timeline.clips = serde_json::from_value(serde_json::json!([{
+            "id":"a","assetId":"screen","sourceStartSec":0,"sourceEndSec":1,
+            "timelineStartSec":0,"timelineEndSec":1,"wordRefs":[],"origin":"user","reason":"screen"
+        }])).unwrap();
+        doc.timeline.speed_ranges.push(openscreen_core::document::AxcutRange {
+            start_sec: 0., end_sec: 1., reason: "2.00×".into(),
+        });
+        doc.audio_tracks = serde_json::from_value(serde_json::json!([{
+            "id":"old","assetId":"voice","kind":"voiceover","startMs":250,"endMs":500,
+            "offsetMs":125,"durationSec":0.5
+        }])).unwrap();
+        let mut mixer = SharedAudioMixerState::new(doc, 8_000);
+        let mono = |v| Arc::new(DecodedAssetPcm::from_mono(v, 8_000));
+        mixer.asset_pcm.insert("screen".into(), mono(vec![0.9; 8_000]));
+        mixer.asset_pcm.insert("voice".into(), mono([0.9, 0.2, 0.3, 0.9].map(|s| vec![s; 1_000]).concat()));
+        // Exercise the document flag without requiring the frontend to set a second flag.
+        mixer.clock.playing = true;
+        let mut block = vec![0.0; 4_000 * 2];
+        mixer.render_block(&mut block);
+        for (i, expected) in [0., 0.2, 0.3, 0.].into_iter().enumerate() {
+            let chunk = &block[i * 2_000..(i + 1) * 2_000];
+            assert!(chunk.iter().all(|v| (v - expected).abs() < 1e-5), "chunk {i} got {}", chunk[0]);
+        }
+    }
+
+    #[test]
     fn narration_pcm_skips_cut_audio_and_resumes_after_an_erasure_in_one_block() {
         use crate::narration_media::{bind_take, silence};
         use openscreen_core::document::AxcutTrimRange;

@@ -35,6 +35,7 @@ pub struct FloatingInspectorWidget {
     pub selection_label: gtk4::Label,
     pub selection_body: gtk4::Box,
     pub transcript_pane: TranscriptPaneWidget,
+    recording_mute: gtk4::Switch,
     pub facet_buttons: Vec<(InspectorFacet, gtk4::ToggleButton)>,
     pub active_facet: Rc<RefCell<InspectorFacet>>,
     doc: Rc<RefCell<AxcutDocument>>,
@@ -96,7 +97,7 @@ impl FloatingInspectorWidget {
         stack.add_named(&layout_scroll, Some(InspectorFacet::Layout.id()));
 
         // Facet 3: Audio
-        let audio_page = build_audio_page(
+        let (audio_page, recording_mute) = build_audio_page(
             catalog,
             Rc::clone(&doc),
             Rc::clone(&settings),
@@ -219,6 +220,7 @@ impl FloatingInspectorWidget {
             selection_label,
             selection_body,
             transcript_pane,
+            recording_mute,
             facet_buttons,
             active_facet,
             locale: Rc::clone(&locale),
@@ -231,6 +233,10 @@ impl FloatingInspectorWidget {
         let adj = self.effects_scroll.vadjustment();
         let max_v = (adj.upper() - adj.page_size()).max(0.0);
         adj.set_value(max_v * fraction.clamp(0.0, 1.0));
+    }
+
+    pub fn sync_recording_mute(&self, doc: &AxcutDocument) {
+        self.recording_mute.set_active(is_recording_muted(doc));
     }
 
     pub fn scroll_layout_to(&self, fraction: f64) {
@@ -1175,7 +1181,7 @@ fn build_audio_page(
     settings: Rc<RefCell<PersistedNativeSettings>>,
     on_doc_changed: Rc<dyn Fn()>,
     on_toggle_mute: Rc<dyn Fn()>,
-) -> gtk4::Box {
+) -> (gtk4::Box, gtk4::Switch) {
     let page = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
     page.append(&make_facet_header(VectorIcon::AudioLines, "Audio"));
     page.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
@@ -1204,8 +1210,12 @@ fn build_audio_page(
     mute_sw.set_active(is_recording_muted(&doc.borrow()));
     {
         let cb = Rc::clone(&on_toggle_mute);
-        mute_sw.connect_state_set(move |_sw, _| {
-            cb();
+        mute_sw.connect_state_set(move |_sw, requested| {
+            // Undo, redo and project switches also update the widget.
+            let current = is_recording_muted(&doc.borrow());
+            if requested != current {
+                cb();
+            }
             gtk4::glib::Propagation::Proceed
         });
     }
@@ -1241,7 +1251,7 @@ fn build_audio_page(
     page.append(&enh_row);
 
 
-    page
+    (page, mute_sw)
 }
 
 fn build_cursor_page(

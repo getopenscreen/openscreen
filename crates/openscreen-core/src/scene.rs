@@ -681,7 +681,8 @@ pub fn clip_camera<'a>(asset: &'a AxcutAsset, clip: &'a AxcutClip) -> Option<cra
     track?.camera_at(clip.source_start_sec)
 }
 
-fn recording_muted(doc: &AxcutDocument) -> bool {
+/// Shared project flag for the recording itself. Added audio stays audible.
+pub fn recording_muted(doc: &AxcutDocument) -> bool {
     doc.legacy_editor.as_ref()
         .and_then(|m| m.get("recordingMuted").or_else(|| m.get("muteRecording")))
         .and_then(Value::as_bool)

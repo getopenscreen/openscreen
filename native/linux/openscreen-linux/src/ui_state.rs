@@ -906,30 +906,34 @@ impl ExportDialogState {
     }
 }
 
+// Older GTK builds stored the inspector switch as a whole-timeline range.
+// Passage-level mutes belong to the timeline and must survive the switch.
+fn legacy_recording_mute(range: &openscreen_core::document::AxcutRange, duration: f64) -> bool {
+    range.reason == "Mute recording"
+        && range.start_sec.abs() < 1e-3
+        && (range.end_sec - duration).abs() < 1e-3
+}
+
 pub fn is_recording_muted(doc: &AxcutDocument) -> bool {
-    let flag = doc
-        .legacy_editor
-        .as_ref()
-        .and_then(|v| v.get("recordingMuted"))
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    flag || !doc.timeline.mute_ranges.is_empty()
+    let duration = timeline_span_duration_sec(doc).max(1.0);
+    openscreen_core::scene::recording_muted(doc)
+        || doc.timeline.mute_ranges.iter().any(|r| legacy_recording_mute(r, duration))
 }
 
 pub fn toggle_mute_recording_with_history(
     history: &mut CommandHistory,
     doc: &mut AxcutDocument,
 ) -> Result<bool> {
-    let dur = timeline_span_duration_sec(doc).max(1.0);
-    history.apply(
-        doc,
-        DocumentCommand::ToggleMuteRecording {
-            start_sec: 0.0,
-            end_sec: dur,
-            reason: Some("Mute recording".to_string()),
-        },
-    )?;
-    Ok(is_recording_muted(doc))
+    let muted = !is_recording_muted(doc);
+    let duration = timeline_span_duration_sec(doc).max(1.0);
+    let before = doc.clone();
+    let editor = doc.legacy_editor.get_or_insert_with(|| serde_json::json!({}))
+        .as_object_mut().ok_or_else(|| anyhow::anyhow!("Invalid editor settings"))?;
+    editor.remove("muteRecording");
+    editor.insert("recordingMuted".into(), muted.into());
+    doc.timeline.mute_ranges.retain(|r| !legacy_recording_mute(r, duration));
+    history.push_snapshot(if muted { "Mute recording" } else { "Unmute recording" }, before);
+    Ok(muted)
 }
 
 pub fn split_clip_with_history(
@@ -1389,6 +1393,54 @@ mod tests {
             .unwrap();
         assert_eq!(res.answer, "Done!");
         assert_eq!(state.chat_messages.len(), 2);
+    }
+
+    #[test]
+    fn recording_mute_follows_the_document_without_erasing_local_ranges() {
+        let mut doc = sample_doc();
+        let clean = doc.clone();
+        let mut history = CommandHistory::default();
+        let muted_at = |d: &AxcutDocument, t| resolve_audio_mix(d, t, false).primary_muted;
+        let local = openscreen_core::document::AxcutRange {
+            start_sec: 1.0,
+            end_sec: 2.0,
+            reason: "Passage".into(),
+        };
+        doc.timeline.mute_ranges.push(local.clone());
+        assert!(!is_recording_muted(&doc));
+        assert!(muted_at(&doc, 1.5));
+        assert!(!muted_at(&doc, 3.0));
+
+        for key in ["recordingMuted", "muteRecording"] {
+            doc.legacy_editor = Some(serde_json::json!({ (key): true }));
+            assert!(is_recording_muted(&doc));
+            assert!(muted_at(&doc, 3.0));
+            assert!(!toggle_mute_recording_with_history(&mut history, &mut doc).unwrap());
+            assert!(!muted_at(&doc, 3.0));
+            assert!(muted_at(&doc, 1.5));
+            assert!(toggle_mute_recording_with_history(&mut history, &mut doc).unwrap());
+            let saved = serde_json::to_string(&doc).unwrap();
+            let reopened: AxcutDocument = serde_json::from_str(&saved).unwrap();
+            assert_eq!(reopened.timeline.mute_ranges, vec![local.clone()]);
+            assert!(muted_at(&reopened, 3.0));
+            assert!(!muted_at(&clean, 3.0));
+            history.undo(&mut doc).unwrap();
+            assert!(!muted_at(&doc, 3.0));
+            history.redo(&mut doc).unwrap();
+            assert!(muted_at(&doc, 3.0));
+        }
+
+        // Earlier GTK builds recorded a whole-ruler mute as a range.
+        doc.legacy_editor = None;
+        doc.timeline.mute_ranges.push(openscreen_core::document::AxcutRange {
+            start_sec: 0.0,
+            end_sec: 12.0,
+            reason: "Mute recording".into(),
+        });
+        assert!(is_recording_muted(&doc));
+        assert!(!toggle_mute_recording_with_history(&mut history, &mut doc).unwrap());
+        assert_eq!(doc.timeline.mute_ranges, vec![local]);
+        assert!(!muted_at(&doc, 3.0));
     }
 
     #[test]

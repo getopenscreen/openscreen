@@ -513,6 +513,14 @@ pub fn next_playback_boundary_dt_sec(
             consider(window.raw.end_sec);
         }
     }
+    // Independent takes play at 1x. Their stop can fall inside a block
+    // even when the picture is still within one unbroken speed region.
+    for piece in voiceover_pieces(doc, &kept, &speeds) {
+        let end = piece.start_sec + (piece.source.end_sec - piece.source.start_sec);
+        for at in [piece.start_sec, end] {
+            consider(crate::timeline::playback_to_raw_in_spans(&kept, at, &speeds));
+        }
+    }
     let out_dt = output_duration_of_raw_span(raw_sec, next_edge, &speeds);
     if out_dt > 1e-9 {
         Some(out_dt / user_rate.max(0.1))
@@ -778,7 +786,8 @@ pub fn resolve_audio_mix(
         .iter()
         .any(|m| timeline_sec >= m.start_sec && timeline_sec < m.end_sec);
 
-    let mut primary_muted = mute_recording || in_mute_range || !in_kept || pos.is_none();
+    let mut primary_muted = mute_recording || crate::scene::recording_muted(doc)
+        || in_mute_range || !in_kept || pos.is_none();
 
     // Independent tracks (voiceover / music) are placed in output programme time and play at
     // their natural 1.0× speed (never sped up by video speed regions, matching v2.5.0 `VirtualPreview`).

@@ -33,6 +33,7 @@ Build from `crates` so Cargo loads its local configuration. In a separate PowerS
 
 ```powershell
 Set-Location crates
+cargo fetch --locked --target x86_64-pc-windows-msvc
 $env:CARGO_ENCODED_RUSTFLAGS = @(
     '-C', 'target-feature=+crt-static',
     "--remap-path-prefix=$env:USERPROFILE=build",
@@ -50,7 +51,7 @@ node scripts/package-windows-preview.mjs --output $out --license-cache "$env:TEM
 ```
 
 - The default runtime directory is `electron/native/bin/win32-x64`. If Whisper, its ggml DLLs and ONNX Runtime are already staged together elsewhere, pass `--runtime <directory>`. Confirm their provenance against the helper sources and ONNX pin. The capture helpers always come from the normal Windows build output. FFmpeg comes from the shared SDK.
-- The [packager](../../scripts/package-windows-preview.mjs) reads locked Cargo metadata offline. On the first run it fetches [pinned licence texts](../../scripts/windows-preview/licenses.mjs), verifies SHA-256 and caches them for offline reuse. Check path warnings and the [third-party notices](../../scripts/windows-preview/NOTICES.md) before distribution.
+- The [packager](../../scripts/package-windows-preview.mjs) reads locked Cargo metadata offline. Run the fetch above even if both executables have already built. The licence inventory resolves the full Windows workspace, which includes crates outside those two builds. On the first run it fetches [pinned licence texts](../../scripts/windows-preview/licenses.mjs), verifies SHA-256 and caches them for offline reuse. Check path warnings and the [third-party notices](../../scripts/windows-preview/NOTICES.md) before distribution.
 - The ZIP has a fixed order and timestamps. Identical inputs and tool versions should give the same checksum. The script re-extracts it, checks every hash, x64 imports and redistributables, exercises FFmpeg and the Whisper loader, and starts the editor offscreen in French and Arabic under a temporary profile. It never uploads anything. For rehearsal only, `--test-exe <file>` accepts an old binary and produces a `.TEST-ONLY.zip` with no tag.
 - Test the final extracted build on a clean Windows desktop, including capture, microphone, transcription, transcript edits, save/reopen and export. Record coverage and skips in the [manual checklist](../testing/manual-e2e-checklist.md). A packaging check alone does not test devices or model inference.
 

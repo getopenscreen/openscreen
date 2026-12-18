@@ -118,6 +118,12 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash scripts/stage-whisper-stt.sh win32-x64
 
+      # Packaging reads locked metadata for the whole workspace offline.
+      # Building the two executables alone omits crates such as napi-derive.
+      - name: Fetch locked Windows dependencies for the licence inventory
+        working-directory: crates
+        run: cargo fetch --locked --target x86_64-pc-windows-msvc
+
       - name: Build native editor and headless tools
         shell: pwsh
         working-directory: crates

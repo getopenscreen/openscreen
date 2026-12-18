@@ -351,10 +351,13 @@ fn s05_s06_timeline_regions_edit_clip_crop_and_undo_redo() {
     assert!(set_clip_crop_region(
         &mut doc,
         "clip_1",
-        267.0 / 1920.0,
-        150.0 / 1080.0,
-        1653.0 / 1920.0,
-        930.0 / 1080.0
+        openscreen_core::document::AxcutClipCropRegion {
+            x: 267.0 / 1920.0,
+            y: 150.0 / 1080.0,
+            width: 1653.0 / 1920.0,
+            height: 930.0 / 1080.0,
+        },
+        false,
     ));
     let crop = doc.timeline.clips[0].crop_region.expect("crop applied");
     assert!((crop.x - 267.0 / 1920.0).abs() < 1e-4);

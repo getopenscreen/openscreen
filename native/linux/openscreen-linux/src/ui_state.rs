@@ -20,7 +20,7 @@ use openscreen_core::audio_live::{
 };
 use openscreen_core::commands::{CommandHistory, CommandOutcome, DocumentCommand};
 use openscreen_core::document::{
-    AnnotationType, AxcutDocument, AxcutWord, LayoutPreset, WordSource,
+    AnnotationType, AxcutClip, AxcutClipCropRegion, AxcutDocument, AxcutWord, LayoutPreset, WordSource,
 };
 use openscreen_core::export::ExportFormat;
 use openscreen_core::scene::{build_scene_description, SceneDescription, SceneOutput};
@@ -596,29 +596,33 @@ pub fn set_legacy_editor_field(doc: &mut AxcutDocument, key: &str, value: serde_
     }
 }
 
-/// Update clip crop rectangle (normalized `0.0..=1.0`) for Edit Clip parity.
+pub(crate) const FULL_FRAME: AxcutClipCropRegion =
+    AxcutClipCropRegion { x: 0.0, y: 0.0, width: 1.0, height: 1.0 };
+
+/// Clip edits and handles are relative to the picture the user sees.
+pub(crate) fn display_crop(clip: &AxcutClip) -> AxcutClipCropRegion {
+    clip.crop_region.unwrap_or(FULL_FRAME).rotated(clip.rotation.unwrap_or_default())
+}
+
+/// The crop and rotation are applied atomically to the selected occurrence.
 pub fn set_clip_crop_region(
     doc: &mut AxcutDocument,
     clip_id: &str,
-    x: f64,
-    y: f64,
-    width: f64,
-    height: f64,
+    display: AxcutClipCropRegion,
+    turned: bool,
 ) -> bool {
-    if let Some(clip) = doc.timeline.clips.iter_mut().find(|c| c.id == clip_id) {
-        let nx = x.clamp(0.0, 0.9);
-        let ny = y.clamp(0.0, 0.9);
-        let nw = width.clamp(0.1, 1.0 - nx);
-        let nh = height.clamp(0.1, 1.0 - ny);
-        clip.crop_region = Some(openscreen_core::document::AxcutClipCropRegion {
-            x: nx,
-            y: ny,
-            width: nw,
-            height: nh,
-        });
-        return true;
+    let Some(clip) = doc.timeline.clips.iter_mut().find(|c| c.id == clip_id) else {
+        return false;
+    };
+    let AxcutClipCropRegion { x, y, width, height } = display;
+    if ![x, y, width, height].iter().all(|n| n.is_finite()) || width <= 0.0 || height <= 0.0 {
+        return false;
     }
-    false
+    // A half turn is its own inverse. A full frame needs no crop in the document.
+    clip.rotation = turned.then_some(180);
+    let source = display.rotated(clip.rotation.unwrap_or_default());
+    clip.crop_region = (source != FULL_FRAME).then_some(source);
+    true
 }
 
 pub fn toggle_word_cut_with_history(
@@ -1249,6 +1253,45 @@ mod tests {
             ],
         });
         doc
+    }
+
+    #[test]
+    fn turned_clip_crop_moves_in_display_space_only_on_the_selected_copy() {
+        let mut doc = sample_doc();
+        let mut upright = doc.timeline.clips[0].clone();
+        upright.crop_region = Some(AxcutClipCropRegion {
+            x: 0.1, y: 0.2, width: 0.5, height: 0.3,
+        });
+        let mut turned = upright.clone();
+        turned.id = "turned".into();
+        turned.rotation = Some(180);
+        doc.timeline.clips = vec![turned, upright.clone()];
+
+        let shown = display_crop(&doc.timeline.clips[0]);
+        assert!((shown.x - 0.4).abs() < 1e-9);
+        assert!((shown.y - 0.5).abs() < 1e-9);
+        assert_eq!(display_crop(&upright), upright.crop_region.unwrap());
+
+        // The 2.5 editor moves a turned crop one step right and down.
+        let moved = AxcutClipCropRegion { x: 0.41, y: 0.51, ..shown };
+        assert!(set_clip_crop_region(&mut doc, "turned", moved, true));
+        let stored = doc.timeline.clips[0].crop_region.unwrap();
+        assert!((stored.x - 0.09).abs() < 1e-9, "{stored:?}");
+        assert!((stored.y - 0.19).abs() < 1e-9);
+        assert_eq!(doc.timeline.clips[1], upright);
+        let reopened = display_crop(&doc.timeline.clips[0]);
+        assert!((reopened.x - 0.41).abs() < 1e-9);
+        assert!((reopened.y - 0.51).abs() < 1e-9);
+        assert_eq!((reopened.width, reopened.height), (0.5, 0.3));
+
+        // Toggling the orientation keeps the same pixels of the same source.
+        let upright_view = reopened.rotated(180);
+        assert!(set_clip_crop_region(&mut doc, "turned", upright_view, false));
+        assert_eq!(doc.timeline.clips[0].rotation, None);
+        assert_eq!(doc.timeline.clips[0].crop_region.unwrap(), stored);
+        assert!(set_clip_crop_region(&mut doc, "turned", FULL_FRAME, true));
+        assert_eq!(doc.timeline.clips[0].rotation, Some(180));
+        assert_eq!(doc.timeline.clips[0].crop_region, None);
     }
 
     #[test]

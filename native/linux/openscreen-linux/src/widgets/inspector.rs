@@ -13,15 +13,15 @@ use std::rc::Rc;
 use gtk4::prelude::*;
 use openscreen_app::lucide_data::VectorIcon;
 use openscreen_app::settings_store::{onnx_segmentation_ready, PersistedNativeSettings, CURSOR_THEME_IDS};
-use openscreen_core::document::AxcutDocument;
+use openscreen_core::document::{AxcutClipCropRegion, AxcutDocument};
 
 use crate::widgets::timeline::{Tool, ToolCallback};
 use crate::gpu_surface::resolve_wallpaper_path;
 use crate::i18n::LocaleCatalog;
 use crate::icons::lucide_image;
 use crate::ui_state::{
-    is_recording_muted, set_clip_crop_region, set_legacy_editor_field, InspectorFacet,
-    TimelineSelection,
+    display_crop, is_recording_muted, set_clip_crop_region, set_legacy_editor_field, InspectorFacet,
+    TimelineSelection, FULL_FRAME,
 };
 use crate::widgets::transcript::TranscriptPaneWidget;
 
@@ -38,13 +38,14 @@ pub struct FloatingInspectorWidget {
     pub facet_buttons: Vec<(InspectorFacet, gtk4::ToggleButton)>,
     pub active_facet: Rc<RefCell<InspectorFacet>>,
     doc: Rc<RefCell<AxcutDocument>>,
+    locale: Rc<RefCell<LocaleCatalog>>,
     on_doc_changed: Rc<dyn Fn()>,
 }
 
 impl FloatingInspectorWidget {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
-        catalog: &LocaleCatalog,
+        locale: Rc<RefCell<LocaleCatalog>>,
         doc: Rc<RefCell<AxcutDocument>>,
         settings: Rc<RefCell<PersistedNativeSettings>>,
         on_tool: ToolCallback,
@@ -54,6 +55,7 @@ impl FloatingInspectorWidget {
         on_doc_changed: Rc<dyn Fn()>,
         on_toggle_mute: Rc<dyn Fn()>,
     ) -> Self {
+        let catalog = &locale.borrow();
         // Exact v2.5.0 geometry: 316px card + 10px gap + 52px rail, anchored top-right (margin_top=19, margin_end=20)
         let root = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
         root.set_margin_top(19);
@@ -219,6 +221,7 @@ impl FloatingInspectorWidget {
             transcript_pane,
             facet_buttons,
             active_facet,
+            locale: Rc::clone(&locale),
             doc,
             on_doc_changed,
         }
@@ -244,10 +247,10 @@ impl FloatingInspectorWidget {
             self.stack.set_visible_child_name(InspectorFacet::Transcript.id());
             return;
         }
+        self.selection_label.set_tooltip_text(None);
         if let Some(sel) = selection {
             match sel {
                 TimelineSelection::Clip(clip_id) => {
-                    self.selection_label.set_text("Edit clip");
                     self.populate_edit_clip_controls(clip_id);
                 }
                 TimelineSelection::Zoom(zoom_id) => {
@@ -277,83 +280,106 @@ impl FloatingInspectorWidget {
     }
 
     fn populate_edit_clip_controls(&self, clip_id: &str) {
-        let current_crop = self
-            .doc
-            .borrow()
-            .timeline
-            .clips
-            .iter()
-            .find(|c| c.id == clip_id)
-            .and_then(|c| c.crop_region)
-            .unwrap_or(openscreen_core::document::AxcutClipCropRegion {
-                x: 0.0,
-                y: 0.0,
-                width: 1.0,
-                height: 1.0,
+        let (crop, turned) = {
+            let doc = self.doc.borrow();
+            let Some(clip) = doc.timeline.clips.iter().find(|c| c.id == clip_id) else {
+                return;
+            };
+            (display_crop(clip), clip.rotation == Some(180))
+        };
+        let fr = self.locale.borrow().locale.starts_with("fr");
+        self.selection_label.set_text(if fr { "Modifier le clip" } else { "Edit clip" });
+        self.selection_label.set_tooltip_text(Some(clip_id));
+
+        let turn_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        let label = gtk4::Label::new(Some("Rotation"));
+        label.set_hexpand(true);
+        label.set_xalign(0.0);
+        let upright = gtk4::ToggleButton::with_label("0°");
+        let half_turn = gtk4::ToggleButton::with_label("180°");
+        half_turn.set_group(Some(&upright));
+        half_turn.set_tooltip_text(Some(if fr {
+            "Retourner l’image en conservant la zone recadrée"
+        } else {
+            "Turn the picture upside down and keep the same crop"
+        }));
+        upright.set_active(!turned);
+        half_turn.set_active(turned);
+        turn_row.append(&label);
+        turn_row.append(&upright);
+        turn_row.append(&half_turn);
+        self.selection_body.append(&turn_row);
+
+        let grid = gtk4::Grid::builder()
+            .column_homogeneous(true)
+            .column_spacing(14)
+            .row_spacing(6)
+            .build();
+        let labels = if fr {
+            ["Gauche", "Haut", "Largeur", "Hauteur"]
+        } else {
+            ["Left", "Top", "Width", "Height"]
+        };
+        let fields = [crop.x, crop.y, crop.width, crop.height];
+        let scales: [gtk4::Scale; 4] = std::array::from_fn(|i| {
+            let value = fields[i];
+            let (row, scale) = make_labeled_scale_unit(
+                labels[i], if i < 2 { 0.0 } else { 1.0 }, if i < 2 { 99.0 } else { 100.0 },
+                value * 100.0, "%",
+            );
+            row.set_hexpand(true);
+            grid.attach(&row, (i % 2) as i32, (i / 2) as i32, 1, 1);
+            scale
+        });
+        // A left/top inset on a full frame shortens the visible area. Keep
+        // width and height in bounds before rotating or committing the draft.
+        for (start, size) in [(0, 2), (1, 3)] {
+            let extent = scales[size].clone();
+            extent.set_range(1.0, 100.0 - scales[start].value());
+            scales[start].connect_value_changed(move |offset| {
+                extent.set_range(1.0, 100.0 - offset.value());
             });
+        }
+        self.selection_body.append(&grid);
 
-        let lbl = gtk4::Label::new(Some(&format!("Clip ID: {clip_id}")));
-        lbl.add_css_class("caption");
-        lbl.add_css_class("openscreen-muted");
-        lbl.set_xalign(0.0);
-        self.selection_body.append(&lbl);
+        let read = {
+            let scales = scales.clone();
+            move || {
+                let [x, y, width, height] = scales.each_ref().map(|s| s.value() / 100.0);
+                AxcutClipCropRegion { x, y, width, height }
+            }
+        };
+        let write = move |r: AxcutClipCropRegion| {
+            for (s, n) in scales.iter().zip([r.x, r.y, r.width, r.height]) {
+                s.set_value(n * 100.0);
+            }
+        };
+        let on_rotate = read.clone();
+        let refresh = write.clone();
+        half_turn.connect_toggled(move |_| refresh(on_rotate().rotated(180)));
 
-        let crop_x = make_labeled_scale("Crop Left (%)", 0.0, 45.0, current_crop.x * 100.0);
-        let crop_y = make_labeled_scale("Crop Top (%)", 0.0, 45.0, current_crop.y * 100.0);
-        let crop_w = make_labeled_scale("Crop Width (%)", 20.0, 100.0, current_crop.width * 100.0);
-        let crop_h = make_labeled_scale("Crop Height (%)", 20.0, 100.0, current_crop.height * 100.0);
-
-        self.selection_body.append(&crop_x.0);
-        self.selection_body.append(&crop_y.0);
-        self.selection_body.append(&crop_w.0);
-        self.selection_body.append(&crop_h.0);
-
-        let apply_crop_btn = gtk4::Button::with_label("Apply Crop");
-        apply_crop_btn.add_css_class("suggested-action");
-        {
-            let doc_ref = Rc::clone(&self.doc);
+        let apply = gtk4::Button::with_label(if fr { "Appliquer" } else { "Apply crop" });
+        apply.add_css_class("suggested-action");
+        let reset = gtk4::Button::with_label(if fr { "Réinitialiser" } else { "Reset crop" });
+        let save = {
+            let doc = Rc::clone(&self.doc);
             let cid = clip_id.to_string();
             let changed = Rc::clone(&self.on_doc_changed);
-            let sx = crop_x.1.clone();
-            let sy = crop_y.1.clone();
-            let sw = crop_w.1.clone();
-            let sh = crop_h.1.clone();
-            apply_crop_btn.connect_clicked(move |_| {
-                if set_clip_crop_region(
-                    &mut doc_ref.borrow_mut(),
-                    &cid,
-                    sx.value() / 100.0,
-                    sy.value() / 100.0,
-                    sw.value() / 100.0,
-                    sh.value() / 100.0,
-                ) {
+            move |region: AxcutClipCropRegion| {
+                let turned = half_turn.is_active();
+                let applied = set_clip_crop_region(&mut doc.borrow_mut(), &cid, region, turned);
+                if applied {
+                    write(region.rotated(0));
                     changed();
                 }
-            });
-        }
-
-        let reset_crop_btn = gtk4::Button::with_label("Reset Crop");
-        {
-            let doc_ref = Rc::clone(&self.doc);
-            let cid = clip_id.to_string();
-            let changed = Rc::clone(&self.on_doc_changed);
-            reset_crop_btn.connect_clicked(move |_| {
-                if let Some(c) = doc_ref
-                    .borrow_mut()
-                    .timeline
-                    .clips
-                    .iter_mut()
-                    .find(|c| c.id == cid)
-                {
-                    c.crop_region = None;
-                }
-                changed();
-            });
-        }
-
+            }
+        };
+        let reset_crop = save.clone();
+        reset.connect_clicked(move |_| reset_crop(FULL_FRAME));
+        apply.connect_clicked(move |_| save(read()));
         let btn_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-        btn_row.append(&apply_crop_btn);
-        btn_row.append(&reset_crop_btn);
+        btn_row.append(&apply);
+        btn_row.append(&reset);
         self.selection_body.append(&btn_row);
     }
 

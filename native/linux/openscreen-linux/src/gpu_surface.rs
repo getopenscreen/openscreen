@@ -14,7 +14,7 @@ use anyhow::{bail, Result};
 use gtk4::gdk;
 use gtk4::glib;
 use gtk4::prelude::*;
-use openscreen_core::document::AxcutDocument;
+use openscreen_core::document::{AxcutClipCropRegion, AxcutDocument};
 use openscreen_core::ffi_abi::{OsGpuBackend, OsGpuSurfaceDesc};
 use openscreen_core::surface::{
     compute_preview_viewport, hit_test_overlays, project_overlays_at_time,
@@ -22,8 +22,51 @@ use openscreen_core::surface::{
 };
 
 use crate::theme::{RgbaColorGtkExt, ThemeTokens};
-use crate::ui_state::{move_annotation_pct, move_zoom_focus};
+use crate::ui_state::{display_crop, move_annotation_pct, move_zoom_focus, FULL_FRAME};
 use crate::video_player::{sample_cursor_at, CursorPreviewSample, DecodedFrame};
+
+/// The decoder fits every source into a padded preview texture. Unpad it before
+/// applying the clip's display-space crop so portrait and wide clips agree.
+pub(crate) fn paint_clip_frame(
+    cr: &gtk4::cairo::Context,
+    frame: &DecodedFrame,
+    viewport: (f64, f64, f64, f64),
+    source_aspect: f64,
+    crop: AxcutClipCropRegion,
+    turned: bool,
+) {
+    let (x, y, w, h) = viewport;
+    let (tw, th) = (frame.width as f64, frame.height as f64);
+    let src_w = tw.min(th * source_aspect);
+    let src_h = th.min(tw / source_aspect);
+    if src_w <= 0.0 || src_h <= 0.0 || crop.width <= 0.0 || crop.height <= 0.0 {
+        return;
+    }
+    let Ok(surf) = gtk4::cairo::ImageSurface::create_for_data(
+        (*frame.bgra).clone(),
+        gtk4::cairo::Format::ARgb32,
+        frame.width as i32,
+        frame.height as i32,
+        (frame.width * 4) as i32,
+    ) else {
+        return;
+    };
+    let _ = cr.save();
+    cr.rectangle(x, y, w, h);
+    cr.clip();
+    cr.translate(x, y);
+    cr.scale(w / crop.width, h / crop.height);
+    cr.translate(-crop.x, -crop.y);
+    if turned {
+        cr.translate(1.0, 1.0);
+        cr.scale(-1.0, -1.0);
+    }
+    cr.scale(1.0 / src_w, 1.0 / src_h);
+    cr.translate((src_w - tw) * 0.5, (src_h - th) * 0.5);
+    let _ = cr.set_source_surface(&surf, 0.0, 0.0);
+    let _ = cr.paint();
+    let _ = cr.restore();
+}
 
 /// Common DRM fourcc constants (`drm_fourcc.h`).
 pub const DRM_FORMAT_ARGB8888: u32 = u32::from_le_bytes(*b"AR24");
@@ -413,9 +456,25 @@ impl InteractivePreviewStage {
                     .as_ref()
                     .map(|f| (f.width.max(1) as f64) / (f.height.max(1) as f64))
                     .unwrap_or(16.0 / 9.0);
+                // Use the occurrence at the raw playhead, even when two clips
+                // reference the same decoded frame with different crops.
+                let clip = doc_borrow.timeline.clips.iter().rev()
+                    .find(|c| c.timeline_start_sec <= m.timeline_sec);
+                let crop = clip.map(display_crop).unwrap_or(FULL_FRAME);
+                let turned = clip.is_some_and(|c| c.rotation == Some(180));
+                let source_aspect = clip
+                    .and_then(|c| doc_borrow.assets.iter().find(|a| a.id == c.asset_id))
+                    .and_then(|a| a.video.as_ref())
+                    .filter(|v| v.width > 0 && v.height > 0)
+                    .map(|v| v.width as f64 / v.height as f64)
+                    .unwrap_or(video_aspect);
                 let pad_ratio = (pad_pct / 100.0) * 0.193;
                 // canvas_w / canvas_h = (1 - 2*pad_ratio) * video_aspect + 2*pad_ratio
-                let canvas_aspect = (1.0 - 2.0 * pad_ratio).max(0.2) * video_aspect + 2.0 * pad_ratio;
+                let canvas_aspect = if doc_borrow.timeline.clips.iter().any(|c| c.crop_region.is_some()) {
+                    m.scene_w as f64 / m.scene_h.max(1.0) as f64
+                } else {
+                    (1.0 - 2.0 * pad_ratio).max(0.2) * video_aspect + 2.0 * pad_ratio
+                };
                 let max_w = (width as f64 - 28.0).max(64.0);
                 let max_h = (height as f64 - 31.0).max(64.0);
                 let (vw, vh) = if max_w / max_h > canvas_aspect {
@@ -486,10 +545,13 @@ impl InteractivePreviewStage {
 
                 // Video frame inside equal-padded rounded frame
                 let pad_px = (vh * pad_ratio).round();
-                let fx = vx + pad_px;
-                let fy = vy + pad_px;
-                let fw = (vw - 2.0 * pad_px).max(16.0);
-                let fh = (vh - 2.0 * pad_px).max(16.0);
+                let available_w = (vw - 2.0 * pad_px).max(16.0);
+                let available_h = (vh - 2.0 * pad_px).max(16.0);
+                let aspect = source_aspect * crop.width / crop.height;
+                let fw = available_w.min(available_h * aspect);
+                let fh = available_h.min(available_w / aspect);
+                let fx = vx + (vw - fw) * 0.5;
+                let fy = vy + (vh - fh) * 0.5;
                 let rad = (border_rad_src * (fh / 1080.0) * 1.15).clamp(0.0, 24.0);
 
                 // Layered soft drop shadow under video frame
@@ -532,27 +594,12 @@ impl InteractivePreviewStage {
                 rounded_rect(cr, fx, fy, fw, fh, rad);
                 cr.clip();
                 if let Some(frame) = frame_ref.borrow().as_ref() {
-                    let fw_i = frame.width as i32;
-                    let fh_i = frame.height as i32;
-                    let stride = fw_i * 4;
-                    let bytes_copy = (*frame.bgra).clone();
-                    if let Ok(surf) = gtk4::cairo::ImageSurface::create_for_data(
-                        bytes_copy,
-                        gtk4::cairo::Format::ARgb32,
-                        fw_i,
-                        fh_i,
-                        stride,
-                    ) {
-                        let pivot_x = fx + zcx * fw;
-                        let pivot_y = fy + zcy * fh;
-                        cr.translate(pivot_x, pivot_y);
-                        cr.scale(zoom_scale, zoom_scale);
-                        cr.translate(-pivot_x, -pivot_y);
-                        cr.translate(fx, fy);
-                        cr.scale(fw / (fw_i.max(1) as f64), fh / (fh_i.max(1) as f64));
-                        let _ = cr.set_source_surface(&surf, 0.0, 0.0);
-                        let _ = cr.paint();
-                    }
+                    let pivot_x = fx + zcx * fw;
+                    let pivot_y = fy + zcy * fh;
+                    cr.translate(pivot_x, pivot_y);
+                    cr.scale(zoom_scale, zoom_scale);
+                    cr.translate(-pivot_x, -pivot_y);
+                    paint_clip_frame(cr, frame, (fx, fy, fw, fh), source_aspect, crop, turned);
                 } else {
                     let (sr, sg, sb, sa) = tok.surface_1.to_cairo_tuple();
                     cr.set_source_rgba(sr, sg, sb, sa);
@@ -575,8 +622,9 @@ impl InteractivePreviewStage {
                         sample_cursor_at(&cur_ref.borrow(), m.timeline_sec)
                     {
                         if visible {
-                            let px = fx + cx * fw;
-                            let py = fy + cy * fh;
+                            let (cx, cy) = if turned { (1.0 - cx, 1.0 - cy) } else { (cx, cy) };
+                            let px = fx + (cx - crop.x) / crop.width * fw;
+                            let py = fy + (cy - crop.y) / crop.height * fh;
                             let s = (cursor_size / 1.8).clamp(0.6, 1.8);
                             if clicked {
                                 cr.set_source_rgba(0.06, 0.72, 0.50, 0.35);
@@ -796,13 +844,25 @@ impl InteractivePreviewStage {
             cursor_samples,
             last_uploaded_seq: RefCell::new(0),
         };
-        stage.refresh_captions(&stage.doc.borrow());
+        stage.refresh_document(&stage.doc.borrow());
         stage
+    }
+
+    pub fn refresh_document(&self, doc: &AxcutDocument) {
+        // A clip crop can change the export canvas. Compute it once per edit,
+        // keeping a single canvas across occurrences with different framing.
+        let (w, h) = crate::exporter::dimensions_for(doc, crate::ui_state::UiExportQuality::Source);
+        {
+            let mut model = self.model.borrow_mut();
+            model.scene_w = w as f32;
+            model.scene_h = h as f32;
+        }
+        self.refresh_captions(doc);
     }
 
     /// The compositor consumes clip-local cues. Project each cue back to
     /// its own occurrence for the editor clock, including repeated assets.
-    pub fn refresh_captions(&self, doc: &AxcutDocument) {
+    fn refresh_captions(&self, doc: &AxcutDocument) {
         use openscreen_core::captions::{derive_caption_cues, read_caption_settings};
         let settings = read_caption_settings(doc);
         self.captions.set_visible(false);

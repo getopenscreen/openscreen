@@ -8,7 +8,7 @@
 //! - **Recordings Manager & Diagnostics ZIP** dialog backed by `openscreen_app::recordings_store`.
 //! - **Export Dialog** (`20_dialog_export.png`).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -33,7 +33,7 @@ use openscreen_app::settings_store::{
     STT_LANGUAGE_CODES, TTS_PROVIDER_SPECS,
 };
 use openscreen_app::shortcuts_store::{KeyCode, ShortcutActionId, ShortcutBinding, ShortcutMap};
-use openscreen_core::document::AxcutDocument;
+use openscreen_core::document::{AxcutClipCropRegion, AxcutDocument};
 use openscreen_core::secrets::{
     detect_legacy_electron_files, llm_secret_account, SafeStorageHandoffPayload, SecretStore,
     SecretString,
@@ -44,7 +44,8 @@ use crate::exporter::{execute_native_export, ExportFormat};
 use crate::i18n::LocaleCatalog;
 use crate::icons::lucide_image;
 use crate::secrets_linux::{LinuxPreferencesBundle, LinuxSecretServiceStore};
-use crate::ui_state::{set_clip_crop_region, ExportDialogState, UiExportQuality};
+use crate::ui_state::{display_crop, set_clip_crop_region, ExportDialogState, UiExportQuality, FULL_FRAME};
+use crate::gpu_surface::paint_clip_frame;
 use crate::video_player::DecodedFrame;
 
 /// Keep out-of-order frame callbacks from moving the bar backwards.
@@ -406,33 +407,32 @@ pub fn build_edit_clip_dialog(
     dialog.set_content_width(718);
     dialog.set_content_height(784);
 
-    let (asset_label, orig_dur, clip_start, clip_end, cur_crop) = {
+    let (asset_label, orig_dur, clip_start, clip_end, cur_crop, was_turned, dimensions) = {
         let d = doc.borrow();
         let clip = d.timeline.clips.iter().find(|c| c.id == clip_id);
-        let asset_lbl = clip
-            .and_then(|c| d.assets.iter().find(|a| a.id == c.asset_id))
-            .map(|a| a.label.clone())
-            .unwrap_or_else(|| "screen.mp4".to_string());
-        let orig = clip
-            .and_then(|c| d.assets.iter().find(|a| a.id == c.asset_id))
-            .and_then(|a| a.duration_sec)
-            .unwrap_or(12.0);
-        let s = clip.map(|c| c.source_start_sec).unwrap_or(0.0);
-        let e = clip.and_then(|c| c.source_end_sec).unwrap_or(6.0);
-        let cr = clip
-            .and_then(|c| c.crop_region)
-            .unwrap_or(openscreen_core::document::AxcutClipCropRegion {
-                x: 0.0,
-                y: 0.0,
-                width: 1.0,
-                height: 1.0,
-            });
-        (asset_lbl, orig, s, e, cr)
+        let asset = clip.and_then(|c| d.assets.iter().find(|a| a.id == c.asset_id));
+        let dimensions = asset
+            .and_then(|a| a.video.as_ref())
+            .filter(|v| v.width > 0 && v.height > 0)
+            .map(|v| (v.width as f64, v.height as f64))
+            .unwrap_or((1920.0, 1080.0));
+        (
+            asset.map(|a| a.label.clone()).unwrap_or_else(|| "screen.mp4".to_string()),
+            asset.and_then(|a| a.duration_sec).unwrap_or(12.0),
+            clip.map(|c| c.source_start_sec).unwrap_or(0.0),
+            clip.and_then(|c| c.source_end_sec).unwrap_or(6.0),
+            clip.map(display_crop).unwrap_or(FULL_FRAME),
+            clip.is_some_and(|c| c.rotation == Some(180)),
+            dimensions,
+        )
     };
-
+    let (source_w, source_h) = dimensions;
+    let turned = Rc::new(Cell::new(was_turned));
     let (init_cx, init_cy, init_cw, init_ch, init_ts, init_te) = crop_override
         .unwrap_or((cur_crop.x, cur_crop.y, cur_crop.width, cur_crop.height, clip_start, clip_end));
-    let crop_state = Rc::new(RefCell::new((init_cx, init_cy, init_cw, init_ch)));
+    let crop_state = Rc::new(Cell::new(AxcutClipCropRegion {
+        x: init_cx, y: init_cy, width: init_cw, height: init_ch,
+    }));
     let trim_state = Rc::new(RefCell::new((init_ts, init_te)));
 
     let root = gtk4::Box::new(gtk4::Orientation::Vertical, 14);
@@ -481,10 +481,11 @@ pub fn build_edit_clip_dialog(
     {
         let frame_rc = Rc::new(preview_frame);
         let cs_ref = Rc::clone(&crop_state);
+        let rotation = Rc::clone(&turned);
         crop_canvas.set_draw_func(move |_area, cr, w, h| {
             let wf = w as f64;
             let hf = h as f64;
-            let aspect = 16.0 / 9.0;
+            let aspect = source_w / source_h;
             let (vw, vh) = if wf / hf > aspect {
                 (hf * aspect, hf)
             } else {
@@ -494,30 +495,14 @@ pub fn build_edit_clip_dialog(
             let vy = (hf - vh) * 0.5;
 
             if let Some(frame) = frame_rc.as_ref() {
-                let fw_i = frame.width as i32;
-                let fh_i = frame.height as i32;
-                let bytes = (*frame.bgra).clone();
-                if let Ok(surf) = gtk4::cairo::ImageSurface::create_for_data(
-                    bytes,
-                    gtk4::cairo::Format::ARgb32,
-                    fw_i,
-                    fh_i,
-                    fw_i * 4,
-                ) {
-                    let _ = cr.save();
-                    cr.translate(vx, vy);
-                    cr.scale(vw / fw_i.max(1) as f64, vh / fh_i.max(1) as f64);
-                    let _ = cr.set_source_surface(&surf, 0.0, 0.0);
-                    let _ = cr.paint();
-                    let _ = cr.restore();
-                }
+                paint_clip_frame(cr, frame, (vx, vy, vw, vh), aspect, FULL_FRAME, rotation.get());
             } else {
                 cr.set_source_rgb(0.08, 0.10, 0.14);
                 cr.rectangle(vx, vy, vw, vh);
                 let _ = cr.fill();
             }
 
-            let (cx, cy, cw, ch) = *cs_ref.borrow();
+            let AxcutClipCropRegion { x: cx, y: cy, width: cw, height: ch } = cs_ref.get();
             let rx = vx + cx * vw;
             let ry = vy + cy * vh;
             let rw = cw * vw;
@@ -661,15 +646,16 @@ pub fn build_edit_clip_dialog(
     rr_row.append(&rot_lbl);
     let rot0 = gtk4::ToggleButton::with_label("0°");
     rot0.add_css_class("openscreen-seg-btn");
-    rot0.set_active(true);
+    rot0.set_active(!was_turned);
     let rot180 = gtk4::ToggleButton::with_label("180°");
     rot180.add_css_class("openscreen-seg-btn");
     rot180.set_group(Some(&rot0));
+    rot180.set_active(was_turned);
     rr_row.append(&rot0);
     rr_row.append(&rot180);
     root.append(&rr_row);
 
-    // X / Y / Width / Height numeric inputs (1920×1080 space)
+    // X / Y / Width / Height numeric inputs in display pixels
     let xy_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
     let make_num = |lbl: &str, val: i32| {
         let b = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
@@ -682,10 +668,10 @@ pub fn build_edit_clip_dialog(
         b.append(&e);
         (b, e)
     };
-    let (bx, ex) = make_num("X (px)", (init_cx * 1920.0).round() as i32);
-    let (by, ey) = make_num("Y (px)", (init_cy * 1080.0).round() as i32);
-    let (bw, ew) = make_num("Width (px)", (init_cw * 1920.0).round() as i32);
-    let (bh, eh) = make_num("Height (px)", (init_ch * 1080.0).round() as i32);
+    let (bx, ex) = make_num("X (px)", (init_cx * source_w).round() as i32);
+    let (by, ey) = make_num("Y (px)", (init_cy * source_h).round() as i32);
+    let (bw, ew) = make_num("Width (px)", (init_cw * source_w).round() as i32);
+    let (bh, eh) = make_num("Height (px)", (init_ch * source_h).round() as i32);
     xy_row.append(&bx);
     xy_row.append(&by);
     xy_row.append(&bw);
@@ -713,36 +699,64 @@ pub fn build_edit_clip_dialog(
             d_ref.close();
         });
     }
-    {
-        let cs_ref = Rc::clone(&crop_state);
-        let canvas_ref = crop_canvas.clone();
-        let ex_r = ex.clone();
-        let ey_r = ey.clone();
-        let ew_r = ew.clone();
-        let eh_r = eh.clone();
-        reset_b.connect_clicked(move |_| {
-            *cs_ref.borrow_mut() = (0.0, 0.0, 1.0, 1.0);
-            ex_r.set_text("0");
-            ey_r.set_text("0");
-            ew_r.set_text("1920");
-            eh_r.set_text("1080");
-            canvas_ref.queue_draw();
+    let fields = [ex, ey, ew, eh];
+    for (i, entry) in fields.iter().enumerate() {
+        let state = Rc::clone(&crop_state);
+        let canvas = crop_canvas.clone();
+        let size = if i % 2 == 0 { source_w } else { source_h };
+        entry.connect_changed(move |field| {
+            let Ok(px) = field.text().parse::<f64>() else { return };
+            let mut r = state.get();
+            let value = (px / size).clamp(0.0, 1.0);
+            match i {
+                0 => r.x = value,
+                1 => r.y = value,
+                2 => r.width = value,
+                _ => r.height = value,
+            }
+            state.set(r);
+            canvas.queue_draw();
         });
     }
+    let show_crop = {
+        let state = Rc::clone(&crop_state);
+        move |r: AxcutClipCropRegion| {
+            let pixels = [r.x * source_w, r.y * source_h, r.width * source_w, r.height * source_h];
+            for (field, px) in fields.iter().zip(pixels) {
+                field.set_text(&format!("{px:.0}"));
+            }
+            // Keep the exact normalized rectangle after updating rounded pixel labels.
+            state.set(r);
+            crop_canvas.queue_draw();
+        }
+    };
     {
-        let doc_ref = Rc::clone(&doc);
-        let cid = clip_id;
-        let ch = on_doc_changed;
+        let state = Rc::clone(&crop_state);
+        let turned = Rc::clone(&turned);
+        let show = show_crop.clone();
+        rot180.connect_toggled(move |b| {
+            turned.set(b.is_active());
+            show(state.get().rotated(180));
+        });
+    }
+    reset_b.connect_clicked(move |_| {
+        if was_turned {
+            rot180.set_active(true);
+        } else {
+            rot0.set_active(true);
+        }
+        show_crop(cur_crop);
+    });
+    {
         let d_ref = dialog.clone();
         apply_b.connect_clicked(move |_| {
-            let x = ex.text().parse::<f64>().unwrap_or(0.0) / 1920.0;
-            let y = ey.text().parse::<f64>().unwrap_or(0.0) / 1080.0;
-            let w = ew.text().parse::<f64>().unwrap_or(1920.0) / 1920.0;
-            let h = eh.text().parse::<f64>().unwrap_or(1080.0) / 1080.0;
-            if set_clip_crop_region(&mut doc_ref.borrow_mut(), &cid, x, y, w, h) {
-                ch();
+            let changed = set_clip_crop_region(
+                &mut doc.borrow_mut(), &clip_id, crop_state.get(), turned.get(),
+            );
+            if changed {
+                on_doc_changed();
+                d_ref.close();
             }
-            d_ref.close();
         });
     }
 

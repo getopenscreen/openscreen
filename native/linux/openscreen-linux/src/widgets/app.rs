@@ -319,7 +319,7 @@ impl OpenScreenAppWindow {
                     t.refresh(cur_sec, playing);
                 }
                 if let Some(s) = stg_slot.borrow().as_ref() {
-                    s.refresh_captions(&doc_snap);
+                    s.refresh_document(&doc_snap);
                     s.overlay_canvas.queue_draw();
                 }
                 if !*scrub_ref.borrow() {
@@ -559,7 +559,7 @@ impl OpenScreenAppWindow {
         let on_tool = tool_callback(&window, Rc::clone(&on_timeline_edit));
 
         let inspector = Rc::new(FloatingInspectorWidget::new(
-            &catalog.borrow(),
+            Rc::clone(&catalog),
             Rc::clone(&doc),
             Rc::clone(&settings),
             Rc::clone(&on_tool),

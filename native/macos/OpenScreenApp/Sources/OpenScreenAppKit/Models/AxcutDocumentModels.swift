@@ -619,6 +619,8 @@ public struct EditorCompositionSettings: Equatable, Sendable {
     public var webcamShape: WebcamShape = .rounded
     public var webcamAnchor: String = "BottomRight"
     public var webcamBackgroundMode: String = "None"
+    public var webcamBlurIntensity: Double = 0.5
+    public var webcamWallpaper: String = "#10b981"
     public var webcamShadow: String = "Medium"
     public var webcamMirror: Bool = true
     public var webcamReactiveZoom: Bool = true

@@ -126,42 +126,142 @@ public enum NativeUpdateChecker {
 }
 
 public enum OnnxSegmentationProbe {
+    private static let modelRelativePaths: [String] = [
+        "mediapipe/selfie_segmentation/selfie_segmentation_landscape.onnx",
+        "public/mediapipe/selfie_segmentation/selfie_segmentation_landscape.onnx",
+        "models/selfie_segmentation_landscape.onnx",
+        "models/selfie_segmenter.onnx",
+        "models/selfie_segmentation.onnx",
+        "models/selfie_multiclass_256x256.onnx",
+        "selfie_segmentation_landscape.onnx",
+        "selfie_segmenter.onnx",
+        "selfie_segmentation.onnx",
+        "selfie_multiclass_256x256.onnx",
+    ]
+
+    private static var platformBinDirName: String {
+        #if arch(arm64)
+        return "darwin-arm64"
+        #else
+        return "darwin-x64"
+        #endif
+    }
+
+    private static func isRegularFile(_ url: URL, fileManager fm: FileManager = .default) -> Bool {
+        var isDir: ObjCBool = false
+        return fm.fileExists(atPath: url.path, isDirectory: &isDir) && !isDir.boolValue
+    }
+
+    private static func ancestorDirectories(from bundle: Bundle) -> [URL] {
+        var seeds: [URL] = []
+        if let exeDir = bundle.executableURL?.deletingLastPathComponent() {
+            seeds.append(exeDir)
+        }
+        seeds.append(bundle.bundleURL)
+        var seen: Set<String> = []
+        var ancestors: [URL] = []
+        for seed in seeds {
+            var walk = seed.standardizedFileURL
+            for _ in 0..<8 {
+                if seen.insert(walk.path).inserted {
+                    ancestors.append(walk)
+                }
+                let parent = walk.deletingLastPathComponent()
+                if parent.path == walk.path { break }
+                walk = parent
+            }
+        }
+        return ancestors
+    }
+
+    /// Resolves `libonnxruntime.dylib` from `ORT_DYLIB_PATH`, `Contents/Frameworks/`,
+    /// `Contents/MacOS/`, `Contents/Resources/`, or a dev checkout's `electron/native/bin/`.
+    public static func resolveRuntimeDylibPath(
+        bundle: Bundle = .main,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> String? {
+        let fm = FileManager.default
+        if let explicit = environment["ORT_DYLIB_PATH"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !explicit.isEmpty {
+            let url = URL(fileURLWithPath: explicit)
+            if isRegularFile(url, fileManager: fm) {
+                return url.path
+            }
+        }
+        var candidates: [URL] = []
+        if let frameworks = bundle.privateFrameworksURL {
+            candidates.append(frameworks.appendingPathComponent("libonnxruntime.dylib"))
+        }
+        candidates.append(bundle.bundleURL.appendingPathComponent("Contents/Frameworks/libonnxruntime.dylib"))
+        candidates.append(bundle.bundleURL.appendingPathComponent("Contents/MacOS/libonnxruntime.dylib"))
+        candidates.append(bundle.bundleURL.appendingPathComponent("Contents/Resources/libonnxruntime.dylib"))
+        if let exeDir = bundle.executableURL?.deletingLastPathComponent() {
+            candidates.append(exeDir.appendingPathComponent("libonnxruntime.dylib"))
+            candidates.append(exeDir.appendingPathComponent("../Frameworks/libonnxruntime.dylib").standardizedFileURL)
+            candidates.append(exeDir.appendingPathComponent("../Resources/libonnxruntime.dylib").standardizedFileURL)
+        }
+        for anc in ancestorDirectories(from: bundle) {
+            candidates.append(
+                anc.appendingPathComponent("electron/native/bin/\(platformBinDirName)/libonnxruntime.dylib")
+            )
+        }
+        for candidate in candidates where isRegularFile(candidate, fileManager: fm) {
+            return candidate.path
+        }
+        return nil
+    }
+
+    /// Resolves the bundled MediaPipe selfie segmentation `.onnx` model from `Bundle.main.resourceURL`
+    /// (`mediapipe/selfie_segmentation/selfie_segmentation_landscape.onnx`), `configDir`, or dev `public/`.
+    public static func resolveModelPath(
+        configDir: URL? = nil,
+        bundle: Bundle = .main,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> String? {
+        let fm = FileManager.default
+        if let explicit = environment["OPENSCREEN_SELFIE_MODEL_PATH"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !explicit.isEmpty {
+            let url = URL(fileURLWithPath: explicit)
+            if isRegularFile(url, fileManager: fm) {
+                return url.path
+            }
+        }
+        var roots: [URL] = []
+        if let res = bundle.resourceURL {
+            roots.append(res)
+        }
+        roots.append(bundle.bundleURL.appendingPathComponent("Contents/Resources", isDirectory: true))
+        if let configDir {
+            roots.append(configDir)
+        }
+        for root in roots {
+            for rel in modelRelativePaths {
+                let candidate = root.appendingPathComponent(rel)
+                if isRegularFile(candidate, fileManager: fm) {
+                    return candidate.path
+                }
+            }
+        }
+        for anc in ancestorDirectories(from: bundle) {
+            let devModel = anc.appendingPathComponent(
+                "public/mediapipe/selfie_segmentation/selfie_segmentation_landscape.onnx"
+            )
+            if isRegularFile(devModel, fileManager: fm) {
+                return devModel.path
+            }
+        }
+        return nil
+    }
+
     /// Checks whether BOTH the macOS ONNX Runtime dylib (`libonnxruntime.dylib` or `ORT_DYLIB_PATH`)
     /// AND a selfie segmentation `.onnx` model exist in expected runtime/bundle directories.
-    public static func isAvailable(configDir: URL? = nil, bundle: Bundle = .main, environment: [String: String] = ProcessInfo.processInfo.environment) -> Bool {
-        let fm = FileManager.default
-        let hasRuntime: Bool = {
-            if let explicit = environment["ORT_DYLIB_PATH"], !explicit.isEmpty, fm.fileExists(atPath: explicit) {
-                return true
-            }
-            var candidates: [URL] = []
-            if let exeDir = bundle.executableURL?.deletingLastPathComponent() {
-                candidates.append(exeDir.appendingPathComponent("libonnxruntime.dylib"))
-                candidates.append(exeDir.appendingPathComponent("../Frameworks/libonnxruntime.dylib").standardizedFileURL)
-                candidates.append(exeDir.appendingPathComponent("../Resources/libonnxruntime.dylib").standardizedFileURL)
-            }
-            if let frameworks = bundle.privateFrameworksURL {
-                candidates.append(frameworks.appendingPathComponent("libonnxruntime.dylib"))
-            }
-            return candidates.contains { fm.fileExists(atPath: $0.path) }
-        }()
-        guard hasRuntime else { return false }
-
-        let modelNames = ["selfie_segmenter.onnx", "selfie_segmentation.onnx", "selfie_multiclass_256x256.onnx"]
-        var modelDirs: [URL] = []
-        if let res = bundle.resourceURL {
-            modelDirs.append(res.appendingPathComponent("models", isDirectory: true))
-            modelDirs.append(res)
-        }
-        if let configDir {
-            modelDirs.append(configDir.appendingPathComponent("models", isDirectory: true))
-        }
-        for dir in modelDirs {
-            for name in modelNames where fm.fileExists(atPath: dir.appendingPathComponent(name).path) {
-                return true
-            }
-        }
-        return false
+    public static func isAvailable(
+        configDir: URL? = nil,
+        bundle: Bundle = .main,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        resolveRuntimeDylibPath(bundle: bundle, environment: environment) != nil
+            && resolveModelPath(configDir: configDir, bundle: bundle, environment: environment) != nil
     }
 }
 

@@ -707,6 +707,8 @@ struct AsyncAiJobState {
     pending_llm_models: Option<Vec<String>>,
     pending_update_url: Option<String>,
     pending_update_version: Option<String>,
+    pending_update_staged_path: Option<PathBuf>,
+    pending_update_sha256: Option<String>,
     pending_inserted_speech: Option<InsertedSpeechJobResult>,
     pending_inserted_speech_error: Option<String>,
     pending_elevenlabs_voices: Option<Result<Vec<crate::settings_store::TtsVoiceOption>, String>>,
@@ -1211,11 +1213,13 @@ fn show_tray_context_menu(ctx: &mut EditorWindowCtx) {
         } else {
             let _ = AppendMenuW(menu, MF_STRING, 201, w!("Open"));
             let _ = AppendMenuW(menu, MF_STRING, 202, w!("Open Studio"));
-            if let Some(ref ver) = ctx.state.available_update_version {
-                let lbl: Vec<u16> = format!("Update to v{ver}\0").encode_utf16().collect();
-                let _ = AppendMenuW(menu, MF_STRING, 206, PCWSTR(lbl.as_ptr()));
+            if !ctx.state.install_channel.platform_owns_updates() {
+                if let Some(ref ver) = ctx.state.available_update_version {
+                    let lbl: Vec<u16> = format!("Update to v{ver}\0").encode_utf16().collect();
+                    let _ = AppendMenuW(menu, MF_STRING, 206, PCWSTR(lbl.as_ptr()));
+                }
+                let _ = AppendMenuW(menu, MF_STRING, 207, w!("Check for Updates"));
             }
-            let _ = AppendMenuW(menu, MF_STRING, 207, w!("Check for Updates"));
             let _ = AppendMenuW(menu, MF_STRING, 203, w!("About OpenScreen"));
             let _ = AppendMenuW(menu, MF_STRING, 204, w!("Save Diagnostics"));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -1264,9 +1268,7 @@ fn show_tray_context_menu(ctx: &mut EditorWindowCtx) {
                 PostQuitMessage(0);
             }
             206 => {
-                if let Some(ref url) = ctx.state.available_update_url {
-                    let _ = open_url_in_browser(ctx.editor_hwnd, url);
-                }
+                trigger_windows_update_install(ctx.editor_hwnd, ctx);
             }
             207 => {
                 spawn_update_check(ctx);
@@ -1527,26 +1529,36 @@ fn guard_or_run_destructive_action(
 }
 
 fn spawn_update_check(ctx: &mut EditorWindowCtx) {
+    if !ctx.state.install_channel.offers_update_check(ctx.capture.is_some()) {
+        return;
+    }
     let ai_arc = Arc::clone(&ctx.ai_job);
+    let channel = ctx.state.install_channel;
     ctx.state.status_banner = Some("Checking for updates...".into());
     std::thread::spawn(move || {
         let current = crate::settings_store::APP_VERSION;
-        let res = crate::settings_store::check_latest_github_release(current, None);
+        let cache = openscreen_app::updater::default_updater_cache_dir();
+        let res = openscreen_app::updater::check_and_prepare_update(current, channel, &cache, None);
         if let Ok(mut j) = ai_arc.lock() {
             match res {
-                Ok(info) if info.update_available => {
-                    j.pending_update_url = Some(info.release_url);
-                    j.pending_update_version = Some(info.latest_version.clone());
-                    j.pending_status = Some(format!(
-                        "Update available: v{} (current v{})",
-                        info.latest_version, info.current_version
-                    ));
+                Ok(Some(prepared)) => {
+                    j.pending_update_url = Some(prepared.release_url);
+                    j.pending_update_version = Some(prepared.version.clone());
+                    j.pending_update_staged_path = prepared.staged_path.clone();
+                    j.pending_update_sha256 = prepared.expected_sha256.clone();
+                    j.pending_status = Some(match prepared.state {
+                        openscreen_app::updater::UpdateBadgeState::Ready => format!(
+                            "Update ready: v{} (current v{}) — click Update to restart",
+                            prepared.version, prepared.current_version
+                        ),
+                        openscreen_app::updater::UpdateBadgeState::Available => format!(
+                            "Update available: v{} (current v{})",
+                            prepared.version, prepared.current_version
+                        ),
+                    });
                 }
-                Ok(info) => {
-                    j.pending_status = Some(format!(
-                        "You are up to date (v{})",
-                        info.current_version
-                    ));
+                Ok(None) => {
+                    j.pending_status = Some(format!("You are up to date (v{current})"));
                 }
                 Err(err) => {
                     j.pending_status = Some(format!("Update check failed: {err:#}"));
@@ -1554,6 +1566,137 @@ fn spawn_update_check(ctx: &mut EditorWindowCtx) {
             }
         }
     });
+}
+
+fn start_background_update_thread(
+    ai_arc: Arc<Mutex<AsyncAiJobState>>,
+    channel: openscreen_app::updater::InstallChannel,
+) {
+    if !openscreen_app::updater::should_start_background_updates(channel) {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("openscreen-bg-updater".into())
+        .spawn(move || {
+            let first_ms = openscreen_app::updater::configured_first_check_delay_ms();
+            std::thread::sleep(std::time::Duration::from_millis(first_ms));
+            loop {
+                let current = crate::settings_store::APP_VERSION;
+                let cache = openscreen_app::updater::default_updater_cache_dir();
+                match openscreen_app::updater::check_and_prepare_update(
+                    current, channel, &cache, None,
+                ) {
+                    Ok(Some(prepared)) => {
+                        if let Ok(mut j) = ai_arc.lock() {
+                            j.pending_update_url = Some(prepared.release_url);
+                            j.pending_update_version = Some(prepared.version);
+                            j.pending_update_staged_path = prepared.staged_path;
+                            j.pending_update_sha256 = prepared.expected_sha256;
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(err) => {
+                        eprintln!("[updates] background check failed: {err:#}");
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(
+                    openscreen_app::updater::BACKGROUND_UPDATE_INTERVAL_MS,
+                ));
+            }
+        });
+}
+
+/// Click-only installer handoff matching v2.5.0: NEVER called on app quit.
+fn trigger_windows_update_install(hwnd: HWND, ctx: &mut EditorWindowCtx) {
+    let readiness = openscreen_app::updater::InstallReadiness {
+        recording: ctx.capture.is_some() || ctx.rec_countdown_pending.is_some(),
+        editor_has_unsaved_changes: ctx.state.dirty,
+        in_applications_folder: true,
+        is_windows: true,
+        is_macos: false,
+    };
+    if let Some(reason) = openscreen_app::updater::blocked_from_installing(readiness) {
+        ctx.state.status_banner = Some(match reason {
+            "recording" => "Stop recording before installing the update.".into(),
+            "unsaved-changes" => "Save your project before installing the update.".into(),
+            _ => "Cannot install update right now.".into(),
+        });
+        ctx.needs_render = true;
+        return;
+    }
+
+    if ctx.state.install_channel == openscreen_app::updater::InstallChannel::Nsis {
+        if let (Some(staged), Some(sha256)) = (
+            ctx.state.available_update_staged_path.clone(),
+            ctx.state.available_update_sha256.clone(),
+        ) {
+            let ver = ctx
+                .state
+                .available_update_version
+                .as_deref()
+                .unwrap_or("latest");
+            let skip_confirm =
+                std::env::var("OPENSCREEN_UPDATE_SKIP_CONFIRM").as_deref() == Ok("1");
+            let confirmed = if skip_confirm {
+                true
+            } else {
+                use windows::Win32::UI::WindowsAndMessaging::{
+                    MessageBoxW, IDOK, MB_ICONINFORMATION, MB_OKCANCEL,
+                };
+                let title: Vec<u16> = "Update OpenScreen\0".encode_utf16().collect();
+                let body: Vec<u16> = format!(
+                    "Restart OpenScreen to install v{ver}?\n\nYour recordings and projects are preserved.\0"
+                )
+                .encode_utf16()
+                .collect();
+                unsafe {
+                    MessageBoxW(
+                        hwnd,
+                        PCWSTR(body.as_ptr()),
+                        PCWSTR(title.as_ptr()),
+                        MB_OKCANCEL | MB_ICONINFORMATION,
+                    ) == IDOK
+                }
+            };
+            if !confirmed {
+                ctx.state.status_banner = Some("Update postponed.".into());
+                ctx.needs_render = true;
+                return;
+            }
+            match openscreen_app::updater::launch_windows_nsis_update(&staged, &sha256) {
+                Ok(true) => {
+                    persist_editor_window_bounds(ctx.editor_hwnd, &ctx.state.settings_dir);
+                    unsafe {
+                        PostQuitMessage(0);
+                    }
+                    return;
+                }
+                Ok(false) => {
+                    ctx.state.status_banner = Some("Update cancelled.".into());
+                    ctx.needs_render = true;
+                    return;
+                }
+                Err(err) => {
+                    eprintln!("[updates] self-update handoff failed: {err:#}");
+                    ctx.state.status_banner = Some(format!(
+                        "Self-update failed ({err}); opening release page..."
+                    ));
+                }
+            }
+        }
+    }
+
+    let url = ctx
+        .state
+        .available_update_url
+        .as_deref()
+        .unwrap_or(openscreen_app::updater::DEFAULT_RELEASE_PAGE_URL);
+    if open_url_in_browser(hwnd, url) {
+        ctx.state.status_banner = Some("Opened release download page".into());
+    } else {
+        ctx.state.status_banner = Some("Failed to open update URL".into());
+    }
+    ctx.needs_render = true;
 }
 
 fn persist_editor_settings(state: &EditorPilotState) {
@@ -2042,6 +2185,7 @@ impl Win32PilotSession {
                 }
             }
             paint_hud_window(hud_hwnd, &ctx.gpu, &ctx.hud_presenter, &ctx.hud, None);
+            start_background_update_thread(Arc::clone(&ctx.ai_job), ctx.state.install_channel);
             let _ = RegisterHotKey(editor_hwnd, HOTKEY_TOGGLE_ID, MOD_CONTROL | MOD_SHIFT, 0x4F);
             register_tray_icon(editor_hwnd, ctx.tray_icon_idle, "OpenScreen");
             // Round 15.5: Pre-fetch live ElevenLabs voices off-thread when configured so the user's
@@ -2348,6 +2492,12 @@ impl Win32PilotSession {
                 self.ctx.state.available_update_url = Some(url);
                 self.ctx.layout_dirty = true;
                 self.ctx.needs_render = true;
+            }
+            if let Some(staged) = ai.pending_update_staged_path.take() {
+                self.ctx.state.available_update_staged_path = Some(staged);
+            }
+            if let Some(sha) = ai.pending_update_sha256.take() {
+                self.ctx.state.available_update_sha256 = Some(sha);
             }
             if let Some(ver) = ai.pending_update_version.take() {
                 self.ctx.state.available_update_version = Some(ver.clone());
@@ -7990,16 +8140,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     ctx.state.app_menu_open = false;
                 }
                 AppMenuAction::UpdateAvailable => {
-                    let url = ctx
-                        .state
-                        .available_update_url
-                        .as_deref()
-                        .unwrap_or("https://github.com/getopenscreen/openscreen/releases/latest");
-                    if open_url_in_browser(hwnd, url) {
-                        ctx.state.status_banner = Some("Opened release download page".into());
-                    } else {
-                        ctx.state.status_banner = Some("Failed to open update URL".into());
-                    }
+                    trigger_windows_update_install(hwnd, ctx);
                 }
                 AppMenuAction::CheckForUpdates => {
                     spawn_update_check(ctx);
@@ -8147,16 +8288,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
         }
         UiControlHit::LayoutBoundaryHandle { .. } => {}
         UiControlHit::UpdateAvailableClick => {
-            let url = ctx
-                .state
-                .available_update_url
-                .as_deref()
-                .unwrap_or("https://github.com/getopenscreen/openscreen/releases/latest");
-            if open_url_in_browser(hwnd, url) {
-                ctx.state.status_banner = Some("Opened release download page".into());
-            } else {
-                ctx.state.status_banner = Some("Failed to open update URL".into());
-            }
+            trigger_windows_update_install(hwnd, ctx);
         }
         UiControlHit::ChatModelPill => {
             let vault = open_native_vault();
@@ -12757,12 +12889,7 @@ fn execute_hud_action(hwnd: HWND, ctx: &mut EditorWindowCtx, act: HudHitAction) 
             cancel_wgc_recording(hwnd, ctx);
         }
         HudHitAction::UpdateAvailable => {
-            let url = ctx
-                .state
-                .available_update_url
-                .as_deref()
-                .unwrap_or("https://github.com/getopenscreen/openscreen/releases/latest");
-            let _ = open_url_in_browser(ctx.editor_hwnd, url);
+            trigger_windows_update_install(ctx.editor_hwnd, ctx);
         }
         HudHitAction::OpenStudio => unsafe {
             ctx.hud.open_popover = HudPopoverKind::None;
@@ -13386,6 +13513,8 @@ fn open_project_file_path(ctx: &mut EditorWindowCtx, path: PathBuf) {
             fresh.recent_project_paths = ctx.state.recent_project_paths.clone();
             fresh.available_update_url = ctx.state.available_update_url.clone();
             fresh.available_update_version = ctx.state.available_update_version.clone();
+            fresh.available_update_staged_path = ctx.state.available_update_staged_path.clone();
+            fresh.available_update_sha256 = ctx.state.available_update_sha256.clone();
             fresh.gpu_backend_label = ctx.state.gpu_backend_label.clone();
             fresh.onnx_ready = ctx.state.onnx_ready;
             record_recent_project(&mut fresh, &path);

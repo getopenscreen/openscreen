@@ -8,6 +8,7 @@ on:
       - "scripts/build-windows-wgc-helper.mjs"
       - "scripts/fetch-ffmpeg.mjs"
       - "scripts/package-windows-preview*"
+      - "scripts/package-windows-nsis.mjs"
       - "scripts/windows-preview/**"
       - "src/i18n/locales/**"
       - ".github/workflows/native-windows.yml"
@@ -22,6 +23,7 @@ on:
       - "scripts/build-windows-wgc-helper.mjs"
       - "scripts/fetch-ffmpeg.mjs"
       - "scripts/package-windows-preview*"
+      - "scripts/package-windows-nsis.mjs"
       - "scripts/windows-preview/**"
       - "src/i18n/locales/**"
       - ".github/workflows/native-windows.yml"
@@ -140,7 +142,11 @@ jobs:
         shell: pwsh
         run: node scripts/package-windows-preview.mjs --output release/native-windows
 
-      - name: Upload the verified native archive
+      - name: Build native Windows NSIS installer
+        shell: pwsh
+        run: node scripts/package-windows-nsis.mjs --output release/native-windows
+
+      - name: Upload the verified native archives and installer
         uses: actions/upload-artifact@v7
         with:
           name: OpenScreen-Windows-x64
@@ -148,4 +154,5 @@ jobs:
           compression-level: 0
           path: |
             release/native-windows/*.zip
+            release/native-windows/*.exe
             release/native-windows/*.sha256

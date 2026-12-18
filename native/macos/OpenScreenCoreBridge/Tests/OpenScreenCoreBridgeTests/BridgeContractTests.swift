@@ -448,4 +448,43 @@ final class BridgeContractTests: XCTestCase {
         XCTAssertFalse(zooms.isEmpty)
         XCTAssertEqual(zooms.first?.clipId, "c1")
     }
+
+    func testNativeWebcamSegmenterBridgeAndMetalMaskContract() throws {
+        XCTAssertEqual(NativeWebcamSegmenter.maskWidth, 256)
+        XCTAssertEqual(NativeWebcamSegmenter.maskHeight, 144)
+        XCTAssertEqual(NativeWebcamSegmenter.maskByteCount, 256 * 144)
+
+        XCTAssertThrowsError(try NativeWebcamSegmenter(modelPath: "/nonexistent/selfie_segmentation_landscape.onnx"))
+
+        #if os(macOS)
+        let view = MetalZeroCopyHostView(frame: NSRect(x: 0, y: 0, width: 640, height: 360))
+        if let device = view.device {
+            XCTAssertNotNil(MetalZeroCopyPipelines(device: device))
+        }
+        var params = MetalSceneRenderParams()
+        params.webcamRectNorm = SIMD4<Float>(0.7, 0.7, 0.25, 0.25)
+        params.webcamBgMode = 2
+        params.webcamBlurIntensity = 0.65
+        view.updateWebcamMask([UInt8](repeating: 200, count: NativeWebcamSegmenter.maskByteCount), width: 256, height: 144)
+        view.submitZeroCopyScene(screenBuffer: nil, webcamBuffer: nil, params: params)
+        view.clearWebcamMask()
+
+        // Exercise real ONNX inference when the staged runtime + bundled model are present on host.
+        if let segmenter = try? NativeWebcamSegmenter() {
+            var pb: CVPixelBuffer?
+            let attrs = [kCVPixelBufferMetalCompatibilityKey as String: true] as CFDictionary
+            CVPixelBufferCreate(kCFAllocatorDefault, 320, 180, kCVPixelFormatType_32BGRA, attrs, &pb)
+            if let pb {
+                CVPixelBufferLockBaseAddress(pb, [])
+                if let base = CVPixelBufferGetBaseAddress(pb) {
+                    memset(base, 128, CVPixelBufferGetBytesPerRow(pb) * 180)
+                }
+                CVPixelBufferUnlockBaseAddress(pb, [])
+                var mask: [UInt8] = []
+                try segmenter.segment(pixelBuffer: pb, into: &mask)
+                XCTAssertEqual(mask.count, NativeWebcamSegmenter.maskByteCount)
+            }
+        }
+        #endif
+    }
 }

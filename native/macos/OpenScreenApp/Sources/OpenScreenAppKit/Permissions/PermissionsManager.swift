@@ -17,6 +17,7 @@ public enum PermissionKind: String, CaseIterable, Identifiable, Sendable {
 
 public enum PermissionStatus: String, Equatable, Sendable {
     case granted
+    case requested
     case denied
     case notDetermined
     case restricted
@@ -73,7 +74,12 @@ public struct PermissionsSnapshot: Equatable, Sendable {
 public final class PermissionsManager: ObservableObject {
     public static let shared = PermissionsManager()
 
+    private static let requestedKeyPrefix = "openscreen.permissions.requested."
+
     @Published public private(set) var snapshot: PermissionsSnapshot
+    @Published public private(set) var isPolling: Bool = false
+    private var pollTimer: Timer?
+    private var freshScreenGranted: Bool?
 
     public init() {
         self.snapshot = Self.readCurrentSnapshot()
@@ -87,22 +93,103 @@ public final class PermissionsManager: ObservableObject {
         return ver.majorVersion > 15 || (ver.majorVersion == 15 && ver.minorVersion >= 2)
     }
 
-    public static func readCurrentSnapshot() -> PermissionsSnapshot {
-        let screenGranted = CGPreflightScreenCaptureAccess()
-        let screenStatus: PermissionStatus = screenGranted ? .granted : .notDetermined
-        let axStatus: PermissionStatus = AXIsProcessTrusted() ? .granted : .notDetermined
-        let micStatus = mapAVAuth(AVCaptureDevice.authorizationStatus(for: .audio))
-        let camStatus = mapAVAuth(AVCaptureDevice.authorizationStatus(for: .video))
-        let usesSystemPicker = usesSystemPickerByDefault()
+    public static func hasRequested(_ kind: PermissionKind, defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: requestedKeyPrefix + kind.rawValue)
+    }
+
+    public static func markRequested(_ kind: PermissionKind, defaults: UserDefaults = .standard) {
+        defaults.set(true, forKey: requestedKeyPrefix + kind.rawValue)
+    }
+
+    /// Computes a full macOS permission snapshot matching v2.5.0 `macPermissions.ts`:
+    /// - `screen` honors a fresh subprocess probe so a grant made while running is visible immediately.
+    /// - `accessibility` transitions from `.notDetermined` to `.denied` once requested so clicks open System Settings.
+    /// - `systemAudio` on macOS 15.2+ uses `.requested` once asked (Apple exposes no public read API for
+    ///   "System Audio Recording Only", though granting full Screen Recording also satisfies it).
+    public static func evaluateSnapshot(
+        appScreenGranted: Bool,
+        freshScreenGranted: Bool?,
+        accessibilityTrusted: Bool,
+        microphoneStatus: PermissionStatus,
+        cameraStatus: PermissionStatus,
+        usesSystemPicker: Bool,
+        requestedScreen: Bool,
+        requestedAccessibility: Bool,
+        requestedSystemAudio: Bool,
+        macOSMajorVersion: Int = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
+    ) -> PermissionsSnapshot {
+        let effectiveScreenGranted = freshScreenGranted ?? appScreenGranted
+        let screenStatus: PermissionStatus = effectiveScreenGranted
+            ? .granted
+            : (requestedScreen ? .denied : .notDetermined)
+        let screenRequiresRelaunch = effectiveScreenGranted && !appScreenGranted && !usesSystemPicker
+        let axStatus: PermissionStatus = accessibilityTrusted
+            ? .granted
+            : (requestedAccessibility ? .denied : .notDetermined)
+        let sysAudioStatus: PermissionStatus
+        if !usesSystemPicker {
+            sysAudioStatus = screenStatus
+        } else if effectiveScreenGranted {
+            sysAudioStatus = .granted
+        } else if requestedSystemAudio {
+            sysAudioStatus = .requested
+        } else {
+            sysAudioStatus = .notDetermined
+        }
 
         return PermissionsSnapshot(
             screen: screenStatus,
-            systemAudio: screenGranted ? .granted : .notDetermined,
+            systemAudio: sysAudioStatus,
             accessibility: axStatus,
-            microphone: micStatus,
-            camera: camStatus,
-            screenRequired: !usesSystemPicker
+            microphone: microphoneStatus,
+            camera: cameraStatus,
+            screenRequired: !usesSystemPicker,
+            screenRequiresRelaunch: screenRequiresRelaunch,
+            macOSMajorVersion: macOSMajorVersion
         )
+    }
+
+    public static func readCurrentSnapshot(
+        freshScreenGranted: Bool? = nil,
+        defaults: UserDefaults = .standard
+    ) -> PermissionsSnapshot {
+        let appScreenGranted = CGPreflightScreenCaptureAccess()
+        return evaluateSnapshot(
+            appScreenGranted: appScreenGranted,
+            freshScreenGranted: freshScreenGranted,
+            accessibilityTrusted: AXIsProcessTrusted(),
+            microphoneStatus: mapAVAuth(AVCaptureDevice.authorizationStatus(for: .audio)),
+            cameraStatus: mapAVAuth(AVCaptureDevice.authorizationStatus(for: .video)),
+            usesSystemPicker: usesSystemPickerByDefault(),
+            requestedScreen: hasRequested(.screen, defaults: defaults),
+            requestedAccessibility: hasRequested(.accessibility, defaults: defaults),
+            requestedSystemAudio: hasRequested(.systemAudio, defaults: defaults)
+        )
+    }
+
+    /// Spawns a fresh instance of our own executable with `--probe-screen-access` so
+    /// `CGPreflightScreenCaptureAccess()` is not masked by this process's startup cache.
+    private static func probeFreshScreenAccessAsync() async -> Bool? {
+        guard let exeURL = Bundle.main.executableURL,
+              exeURL.path.hasSuffix(".app/Contents/MacOS/OpenScreenApp") else {
+            return nil
+        }
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                let proc = Process()
+                proc.executableURL = exeURL
+                proc.arguments = ["--probe-screen-access"]
+                proc.standardOutput = Pipe()
+                proc.standardError = Pipe()
+                do {
+                    try proc.run()
+                    proc.waitUntilExit()
+                    continuation.resume(returning: proc.terminationStatus == 0)
+                } catch {
+                    continuation.resume(returning: nil)
+                }
+            }
+        }
     }
 
     private static func mapAVAuth(_ status: AVAuthorizationStatus) -> PermissionStatus {
@@ -115,23 +202,73 @@ public final class PermissionsManager: ObservableObject {
         }
     }
 
+    public func startPolling() {
+        guard pollTimer == nil else { return }
+        isPolling = true
+        refreshWithFreshProbe()
+        pollTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.refreshWithFreshProbe()
+            }
+        }
+    }
+
+    public func stopPolling() {
+        pollTimer?.invalidate()
+        pollTimer = nil
+        isPolling = false
+    }
+
     public func refresh() {
-        snapshot = Self.readCurrentSnapshot()
+        snapshot = Self.readCurrentSnapshot(freshScreenGranted: freshScreenGranted)
+    }
+
+    public func refreshWithFreshProbe() {
+        refresh()
+        if !CGPreflightScreenCaptureAccess() {
+            Task { @MainActor [weak self] in
+                let probed = await Self.probeFreshScreenAccessAsync()
+                guard let self else { return }
+                self.freshScreenGranted = probed
+                self.snapshot = Self.readCurrentSnapshot(freshScreenGranted: probed)
+            }
+        } else {
+            freshScreenGranted = true
+        }
     }
 
     public func request(_ kind: PermissionKind) async {
+        let current = snapshot.status(for: kind)
+        if current == .granted || current == .restricted {
+            return
+        }
+        if current == .denied || current == .requested {
+            openSystemSettings(for: kind)
+            return
+        }
         switch kind {
-        case .screen, .systemAudio:
+        case .screen:
+            Self.markRequested(.screen)
             _ = CGRequestScreenCaptureAccess()
+            openSystemSettings(for: .screen)
+        case .systemAudio:
+            Self.markRequested(.systemAudio)
+            if snapshot.screenRequired {
+                _ = CGRequestScreenCaptureAccess()
+            }
+            openSystemSettings(for: .systemAudio)
         case .accessibility:
+            Self.markRequested(.accessibility)
             let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-            _ = AXIsProcessTrustedWithOptions(opts)
+            if !AXIsProcessTrustedWithOptions(opts) {
+                openSystemSettings(for: .accessibility)
+            }
         case .microphone:
             _ = await AVCaptureDevice.requestAccess(for: .audio)
         case .camera:
             _ = await AVCaptureDevice.requestAccess(for: .video)
         }
-        refresh()
+        refreshWithFreshProbe()
     }
 
     public func openSystemSettings(for kind: PermissionKind) {
@@ -152,8 +289,6 @@ public final class PermissionsManager: ObservableObject {
 public struct PermissionsView: View {
     @ObservedObject var manager: PermissionsManager
     @ObservedObject var i18n: LocalizationManager
-
-    private let timer = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
 
     @MainActor
     public init(manager: PermissionsManager = .shared, i18n: LocalizationManager = .shared) {
@@ -209,13 +344,29 @@ public struct PermissionsView: View {
                         Label("Granted", systemImage: "checkmark.circle.fill")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.green)
-                    } else {
-                        Button(status == .denied ? "Open Settings" : "Grant Access") {
-                            if status == .denied {
+                    } else if status == .requested {
+                        HStack(spacing: 8) {
+                            Label("Requested", systemImage: "checkmark.circle")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.teal)
+                            Button("Open Settings") {
                                 manager.openSystemSettings(for: row.kind)
-                            } else {
-                                Task { await manager.request(row.kind) }
                             }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                    } else if status == .denied {
+                        Button("Open Settings") {
+                            manager.openSystemSettings(for: row.kind)
+                        }
+                        .buttonStyle(.bordered)
+                    } else if status == .restricted {
+                        Text("Restricted")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Button("Grant Access") {
+                            Task { await manager.request(row.kind) }
                         }
                         .buttonStyle(.borderedProminent)
                     }
@@ -224,11 +375,20 @@ public struct PermissionsView: View {
                 .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
             }
 
-            if manager.snapshot.macOSMajorVersion >= 15 {
+            if manager.snapshot.screenRequiresRelaunch {
+                HStack(spacing: 8) {
+                    Image(systemName: "arrow.clockwise.circle.fill")
+                        .foregroundStyle(.green)
+                    Text("Screen Recording is granted. Quit and reopen OpenScreen for macOS to apply the new permission.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.top, 4)
+            } else if manager.snapshot.macOSMajorVersion >= 15 {
                 HStack(spacing: 8) {
                     Image(systemName: "info.circle")
                         .foregroundStyle(.orange)
-                    Text("macOS 15+: If macOS asks to bypass the private window picker, click Allow to keep direct capture active.")
+                    Text("macOS 15+: System Audio uses macOS's 'System Audio Recording Only' list (macOS does not expose a live read-back API). Once enabled in System Settings, audio records normally.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -236,20 +396,24 @@ public struct PermissionsView: View {
             }
         }
         .padding(24)
-        .frame(width: 560)
-        .onReceive(timer) { _ in
-            manager.refresh()
+        .frame(width: 580)
+        .onAppear {
+            manager.startPolling()
+        }
+        .onDisappear {
+            manager.stopPolling()
         }
     }
 }
 
 @MainActor
-public final class PermissionsWindowController {
+public final class PermissionsWindowController: NSObject, NSWindowDelegate {
     public static let shared = PermissionsWindowController()
     private var window: NSWindow?
 
     public func show() {
         if let existing = window {
+            PermissionsManager.shared.startPolling()
             existing.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
@@ -259,9 +423,15 @@ public final class PermissionsWindowController {
         win.title = "OpenScreen Permissions"
         win.styleMask = [.titled, .closable]
         win.isReleasedWhenClosed = false
+        win.delegate = self
         win.center()
+        PermissionsManager.shared.startPolling()
         win.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         self.window = win
+    }
+
+    public func windowWillClose(_ notification: Notification) {
+        PermissionsManager.shared.stopPolling()
     }
 }

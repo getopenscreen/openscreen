@@ -23,9 +23,11 @@ use openscreen_app::settings_store::{
 };
 
 use crate::capture::{
-    discover_pipewire_helper, enumerate_linux_microphones, AudioCaptureConfig, CursorCaptureMode,
-    FinishedRecording, LiveMicLevelMeter, MicCaptureConfig, NativeLinuxRecordingRequest,
-    PipeWireCaptureProcess, PipeWireHelperEvent, SystemAudioConfig, VideoCaptureConfig, X11Source,
+    discover_pipewire_helper, enumerate_linux_microphones, is_portal_cancelled_error,
+    resolve_effective_recordings_dir, unmute_linux_microphone, AudioCaptureConfig,
+    AudioInputDevice, CursorCaptureMode, FinishedRecording, LiveMicLevelMeter, MicCaptureConfig,
+    NativeLinuxRecordingRequest, PipeWireCaptureProcess, PipeWireHelperEvent, SystemAudioConfig,
+    VideoCaptureConfig, X11Source,
 };
 use crate::desktop::{detect_session_kind, DesktopSessionKind, HudWaylandPolicy, HudWindowCommand};
 use crate::i18n::{
@@ -33,7 +35,8 @@ use crate::i18n::{
     SUPPORTED_LOCALES,
 };
 use crate::icons::lucide_image;
-use crate::webcam::{enumerate_v4l2_devices, LiveCameraPreviewStream};
+use crate::webcam::{enumerate_v4l2_devices, LiveCameraPreviewStream, WebcamDevice};
+use crate::widgets::app::RecordOptions;
 
 /// Callback fired when a real recording finishes and is ready to open or append (T-001).
 pub type OnRecordingFinished = Rc<dyn Fn(FinishedRecording, bool)>;
@@ -59,6 +62,8 @@ struct HudRuntimeState {
     countdown_enabled: bool,
     auto_zoom: bool,
     add_to_current_project: bool,
+    recordings_dir: Option<PathBuf>,
+    locale: String,
     capture: Option<PipeWireCaptureProcess>,
     countdown_active: bool,
     countdown_remaining: u8,
@@ -74,6 +79,8 @@ pub struct HudWindowWidget {
     pub source_btn: gtk4::Button,
     pub sys_audio_btn: gtk4::ToggleButton,
     pub auto_zoom_switch: gtk4::Switch,
+    pub countdown_switch: gtk4::Switch,
+    pub rec_dir_label: gtk4::Label,
     pub mic_btn: gtk4::ToggleButton,
     pub camera_toggle_btn: gtk4::ToggleButton,
     pub cam_eye_btn: gtk4::ToggleButton,
@@ -95,6 +102,12 @@ pub struct HudWindowWidget {
     pub countdown_label: gtk4::Label,
     pub notes_win: gtk4::Window,
     pub status_notice: gtk4::Label,
+    mic_dropdown: gtk4::DropDown,
+    cam_dropdown: gtk4::DropDown,
+    real_mics: Vec<AudioInputDevice>,
+    real_cams: Vec<WebcamDevice>,
+    config_dir: PathBuf,
+    begin_recording: Rc<dyn Fn()>,
     runtime: Rc<RefCell<HudRuntimeState>>,
 }
 
@@ -127,7 +140,13 @@ impl HudWindowWidget {
         opts: HudOptions,
     ) -> Self {
         let persisted = load_persisted_settings(&opts.config_dir);
-        let initial_countdown = persisted.rec_countdown_sec >= 3;
+        let initial_countdown =
+            persisted.rec_countdown_sec >= 3 || persisted.recording_prefs.countdown_sec >= 3;
+        let initial_rec_dir = persisted
+            .recordings_dir
+            .clone()
+            .or_else(|| persisted.recording_prefs.recordings_dir.clone())
+            .map(PathBuf::from);
         let real_mics = enumerate_linux_microphones();
         let real_cams = enumerate_v4l2_devices();
 
@@ -142,6 +161,8 @@ impl HudWindowWidget {
             countdown_enabled: initial_countdown,
             auto_zoom: true,
             add_to_current_project: opts.add_to_current_project,
+            recordings_dir: initial_rec_dir.clone(),
+            locale: catalog.locale.clone(),
             capture: None,
             countdown_active: false,
             countdown_remaining: 0,
@@ -339,6 +360,7 @@ impl HudWindowWidget {
         pop_box.append(&pop_hdr);
 
         // Microphone section
+        let is_fr_init = catalog.locale.starts_with("fr");
         let mic_hdr = gtk4::Label::new(Some(&catalog.t_or("editor.rec.microphone", "Microphone")));
         mic_hdr.add_css_class("heading");
         mic_hdr.set_xalign(0.0);
@@ -347,21 +369,60 @@ impl HudWindowWidget {
         let mic_labels: Vec<String> = if real_mics.is_empty() {
             vec![catalog.t_or("launch.deviceSettings.noMicrophones", "No microphone found")]
         } else {
-            real_mics.iter().map(|m| m.display_name.clone()).collect()
+            real_mics.iter().map(|m| m.ui_label(is_fr_init)).collect()
         };
         let mic_str_refs: Vec<&str> = mic_labels.iter().map(String::as_str).collect();
         let mic_dd = gtk4::DropDown::from_strings(&mic_str_refs);
         mic_dd.set_sensitive(!real_mics.is_empty());
+
+        // OS-level mute warning + quick Unmute button when the selected mic is muted in PipeWire/PulseAudio
+        let hud_mic_muted_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        let hud_mic_muted_lbl = gtk4::Label::new(Some(if is_fr_init {
+            "Coupé dans le système"
+        } else {
+            "Muted in system audio"
+        }));
+        hud_mic_muted_lbl.add_css_class("openscreen-badge-warn");
+        hud_mic_muted_lbl.set_hexpand(true);
+        hud_mic_muted_lbl.set_xalign(0.0);
+        let hud_mic_unmute_btn = gtk4::Button::with_label(if is_fr_init {
+            "Réactiver"
+        } else {
+            "Unmute"
+        });
+        hud_mic_unmute_btn.add_css_class("openscreen-rec-picker-btn");
+        hud_mic_muted_row.append(&hud_mic_muted_lbl);
+        hud_mic_muted_row.append(&hud_mic_unmute_btn);
+        hud_mic_muted_row.set_visible(real_mics.first().is_some_and(|m| m.muted));
+        {
+            let rt_ref = Rc::clone(&runtime);
+            let muted_row_ref = hud_mic_muted_row.clone();
+            hud_mic_unmute_btn.connect_clicked(move |_| {
+                let target = rt_ref.borrow().selected_mic.clone();
+                if let Some(node) = target {
+                    if unmute_linux_microphone(&node) {
+                        muted_row_ref.set_visible(false);
+                    }
+                }
+            });
+        }
         {
             let rt_ref = Rc::clone(&runtime);
             let mics_owned = real_mics.clone();
+            let muted_row_ref = hud_mic_muted_row.clone();
             mic_dd.connect_selected_notify(move |dd| {
                 if let Some(m) = mics_owned.get(dd.selected() as usize) {
-                    rt_ref.borrow_mut().selected_mic = Some(m.node_name.clone());
+                    muted_row_ref.set_visible(m.muted);
+                    let mut st = rt_ref.borrow_mut();
+                    st.selected_mic = Some(m.node_name.clone());
+                    if st.mic_meter.is_some() {
+                        st.mic_meter = Some(LiveMicLevelMeter::start(Some(m.node_name.clone())));
+                    }
                 }
             });
         }
         pop_box.append(&mic_dd);
+        pop_box.append(&hud_mic_muted_row);
 
         // Live 12-segment green Mic VU meter
         let vu_bar = gtk4::ProgressBar::new();
@@ -396,7 +457,11 @@ impl HudWindowWidget {
             let cams_owned = real_cams.clone();
             cam_dd.connect_selected_notify(move |dd| {
                 if let Some(c) = cams_owned.get(dd.selected() as usize) {
-                    rt_ref.borrow_mut().selected_camera = Some(c.path.clone());
+                    let mut st = rt_ref.borrow_mut();
+                    st.selected_camera = Some(c.path.clone());
+                    if st.cam_stream.is_some() {
+                        st.cam_stream = Some(LiveCameraPreviewStream::start(c.path.clone(), 320, 180));
+                    }
                 }
             });
         }
@@ -428,7 +493,9 @@ impl HudWindowWidget {
                 let on = sw.is_active();
                 rt_ref.borrow_mut().countdown_enabled = on;
                 let mut s = load_persisted_settings(&cfg_dir);
-                s.rec_countdown_sec = if on { 3 } else { 0 };
+                let sec = if on { 3 } else { 0 };
+                s.rec_countdown_sec = sec;
+                s.recording_prefs.countdown_sec = sec;
                 let _ = save_persisted_settings(&cfg_dir, &s);
             });
         }
@@ -453,9 +520,12 @@ impl HudWindowWidget {
         az_row.append(&az_switch);
         pop_box.append(&az_row);
 
+        let initial_effective_rec_dir = initial_rec_dir
+            .clone()
+            .unwrap_or_else(|| default_recordings_dir(&opts.config_dir));
         let rec_dir_lbl = gtk4::Label::new(Some(&format!(
             "Recordings: {}",
-            default_recordings_dir(&opts.config_dir).display()
+            initial_effective_rec_dir.display()
         )));
         rec_dir_lbl.add_css_class("caption");
         rec_dir_lbl.add_css_class("openscreen-muted");
@@ -677,8 +747,10 @@ impl HudWindowWidget {
             let pop_ref = lang_popover.clone();
             let lbl_ref = lang_code_lbl.clone();
             let loc_cb = Rc::clone(&opts.on_locale_changed);
+            let rt_lang = Rc::clone(&runtime);
             item.connect_clicked(move |_| {
                 lbl_ref.set_text(locale_short_code(code));
+                rt_lang.borrow_mut().locale = code.to_string();
                 let next_cat = LocaleCatalog::load_default(code);
                 apply_gtk_locale_direction(&next_cat);
                 loc_cb(code.to_string());
@@ -788,7 +860,92 @@ impl HudWindowWidget {
         bar_box.append(&cancel_btn);
         bar_box.append(&studio_btn);
         bar_box.append(&notes_btn);
+        // Blue self-update pill right before Language when idle (`manual-e2e-checklist.md:987-988`)
+        let hud_install_channel = openscreen_app::updater::probe_install_channel();
+        let hud_update_btn = gtk4::Button::new();
+        hud_update_btn.add_css_class("openscreen-update-btn");
+        hud_update_btn.set_valign(gtk4::Align::Center);
+        hud_update_btn.set_visible(false);
+        let hud_prepared_update: Rc<RefCell<Option<openscreen_app::updater::PreparedUpdate>>> =
+            Rc::new(RefCell::new(None));
+        {
+            let slot_ref = Rc::clone(&hud_prepared_update);
+            let rt_ref = Rc::clone(&runtime);
+            let btn_weak = hud_update_btn.downgrade();
+            hud_update_btn.connect_clicked(move |_| {
+                if let (Some(prepared), Some(widget)) =
+                    (slot_ref.borrow().clone(), btn_weak.upgrade())
+                {
+                    let cat = LocaleCatalog::load_default(&rt_ref.borrow().locale);
+                    super::header_bar::trigger_linux_update_install(
+                        &widget,
+                        &cat,
+                        hud_install_channel,
+                        &prepared,
+                    );
+                }
+            });
+        }
+        if openscreen_app::updater::should_start_background_updates(hud_install_channel) {
+            let (tx, rx) = std::sync::mpsc::channel::<openscreen_app::updater::PreparedUpdate>();
+            std::thread::Builder::new()
+                .name("openscreen-hud-bg-updater".into())
+                .spawn(move || {
+                    let first_ms = openscreen_app::updater::configured_first_check_delay_ms();
+                    std::thread::sleep(std::time::Duration::from_millis(first_ms));
+                    loop {
+                        let cache = openscreen_app::updater::default_updater_cache_dir();
+                        match openscreen_app::updater::check_and_prepare_update(
+                            env!("CARGO_PKG_VERSION"),
+                            hud_install_channel,
+                            &cache,
+                            None,
+                        ) {
+                            Ok(Some(prepared)) => {
+                                if tx.send(prepared).is_err() {
+                                    break;
+                                }
+                            }
+                            Ok(None) => {}
+                            Err(err) => {
+                                eprintln!("[updates] HUD background check failed: {err:#}");
+                            }
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(
+                            openscreen_app::updater::BACKGROUND_UPDATE_INTERVAL_MS,
+                        ));
+                    }
+                })
+                .ok();
+            let btn_weak = hud_update_btn.downgrade();
+            let slot_ref = Rc::clone(&hud_prepared_update);
+            let rt_ref = Rc::clone(&runtime);
+            glib::timeout_add_local(Duration::from_millis(500), move || {
+                let Some(btn) = btn_weak.upgrade() else {
+                    return glib::ControlFlow::Break;
+                };
+                while let Ok(prepared) = rx.try_recv() {
+                    let label = format!("v{}", prepared.version);
+                    let inner = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+                    inner.append(&lucide_image(
+                        VectorIcon::Download,
+                        13,
+                        "#ffffff",
+                        "software-update-available-symbolic",
+                    ));
+                    inner.append(&gtk4::Label::new(Some(&label)));
+                    btn.set_child(Some(&inner));
+                    btn.set_tooltip_text(Some(&format!("Update to v{}", prepared.version)));
+                    let is_recording = rt_ref.borrow().active_capture.is_some();
+                    btn.set_visible(!is_recording);
+                    *slot_ref.borrow_mut() = Some(prepared);
+                }
+                glib::ControlFlow::Continue
+            });
+        }
+
         bar_box.append(&div4);
+        bar_box.append(&hud_update_btn);
         bar_box.append(&lang_btn);
         bar_box.append(&div5);
         bar_box.append(&hide_btn);
@@ -1029,6 +1186,8 @@ impl HudWindowWidget {
             let restart_ref = restart_btn.clone();
             let cancel_ref = cancel_btn.clone();
             let studio_ref = studio_btn.clone();
+            let upd_btn_ref = hud_update_btn.clone();
+            let upd_slot_ref = Rc::clone(&hud_prepared_update);
             let locked = pre_take_widgets.clone();
             Rc::new(move |recording: bool, paused: bool| {
                 for w in &locked {
@@ -1039,6 +1198,7 @@ impl HudWindowWidget {
                 restart_ref.set_visible(recording);
                 cancel_ref.set_visible(recording);
                 studio_ref.set_visible(!recording);
+                upd_btn_ref.set_visible(!recording && upd_slot_ref.borrow().is_some());
                 rec_lbl_ref.set_visible(recording);
 
                 rec_btn_ref.remove_css_class("openscreen-record-btn");
@@ -1086,7 +1246,17 @@ impl HudWindowWidget {
                 if rt_ref.borrow().capture.is_some() {
                     return;
                 }
-                let rec_dir = default_recordings_dir(&cfg_dir);
+                let rec_dir = {
+                    let st = rt_ref.borrow();
+                    st.recordings_dir.clone().unwrap_or_else(|| {
+                        let persisted = load_persisted_settings(&cfg_dir);
+                        let custom = persisted
+                            .recordings_dir
+                            .as_deref()
+                            .or(persisted.recording_prefs.recordings_dir.as_deref());
+                        resolve_effective_recordings_dir(&cfg_dir, custom)
+                    })
+                };
                 let _ = std::fs::create_dir_all(&rec_dir);
                 let stamp = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
@@ -1096,10 +1266,16 @@ impl HudWindowWidget {
 
                 let (sys_aud, mic_on, mic_dev, editable, use_cd) = {
                     let st = rt_ref.borrow();
+                    let resolved_mic = st
+                        .selected_mic
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
+                        .map(ToOwned::to_owned);
                     (
                         st.system_audio,
                         st.mic_enabled,
-                        st.selected_mic.clone(),
+                        resolved_mic,
                         st.editable_cursor,
                         st.countdown_enabled,
                     )
@@ -1107,7 +1283,11 @@ impl HudWindowWidget {
 
                 let source = if x11 {
                     let Some(monitor) = hud.upgrade().and_then(|w| {
-                        w.surface().and_then(|s| s.display().monitor_at_surface(&s))
+                        w.surface()
+                            .and_then(|s| s.display().monitor_at_surface(&s))
+                            .or_else(|| {
+                                w.display().monitors().item(0).and_downcast::<gdk::Monitor>()
+                            })
                     }) else {
                         notice_ref.set_text("No X11 monitor found");
                         notice_ref.set_visible(true);
@@ -1192,15 +1372,17 @@ impl HudWindowWidget {
                 let cd_ticks = Rc::new(RefCell::new(0u32));
 
                 glib::timeout_add_local(Duration::from_millis(100), move || {
-                    let mut st = rt_poll.borrow_mut();
+                    let mut st_guard = rt_poll.borrow_mut();
+                    let st = &mut *st_guard;
                     let mut source_ready = false;
-                    let mut err_msg: Option<String> = None;
-                    if let Some(cap) = st.capture.as_ref() {
+                    let mut err_event: Option<(Option<String>, String)> = None;
+                    let mut child_exited_early = false;
+                    if let Some(cap) = st.capture.as_mut() {
                         for ev in cap.poll_events() {
                             match ev {
                                 PipeWireHelperEvent::SourceSelected { .. } => source_ready = true,
-                                PipeWireHelperEvent::Error { message, .. } => {
-                                    err_msg = Some(message);
+                                PipeWireHelperEvent::Error { code, message } => {
+                                    err_event = Some((code, message));
                                 }
                                 _ => {}
                             }
@@ -1208,16 +1390,82 @@ impl HudWindowWidget {
                         if cap.is_source_selected() {
                             source_ready = true;
                         }
+                        if err_event.is_none()
+                            && st.countdown_active
+                            && !source_ready
+                            && cap.has_exited()
+                        {
+                            child_exited_early = true;
+                        }
                     }
-                    if let Some(msg) = err_msg {
-                        notice_poll.set_text(&format!("Recording error: {msg}"));
-                        notice_poll.set_visible(true);
+                    if let Some((code, msg)) = err_event {
+                        let cancelled = is_portal_cancelled_error(code.as_deref(), &msg);
+                        let is_fr = st.locale.starts_with("fr");
                         st.countdown_active = false;
                         st.capture = None;
                         cd_w.set_visible(false);
                         pol_poll.borrow_mut().recording = false;
                         vis_poll(false, false);
                         t_cb(false);
+                        if cancelled {
+                            let cancel_txt = if is_fr {
+                                "Sélection de l'écran annulée"
+                            } else {
+                                "Screen selection cancelled"
+                            };
+                            notice_poll.set_text(cancel_txt);
+                            notice_poll.set_visible(true);
+                            let n_hide = notice_poll.clone();
+                            let expected = cancel_txt.to_string();
+                            glib::timeout_add_local_once(
+                                Duration::from_millis(2600),
+                                move || {
+                                    if n_hide.text() == expected {
+                                        n_hide.set_visible(false);
+                                    }
+                                },
+                            );
+                        } else {
+                            notice_poll.set_text(&format!("Recording error: {msg}"));
+                            notice_poll.set_visible(true);
+                        }
+                        return glib::ControlFlow::Break;
+                    }
+                    if child_exited_early {
+                        let last_err = st.capture.as_ref().and_then(|c| c.last_error());
+                        let cancelled = last_err
+                            .as_deref()
+                            .map(|m| is_portal_cancelled_error(None, m))
+                            .unwrap_or(true);
+                        let is_fr = st.locale.starts_with("fr");
+                        st.countdown_active = false;
+                        st.capture = None;
+                        cd_w.set_visible(false);
+                        pol_poll.borrow_mut().recording = false;
+                        vis_poll(false, false);
+                        t_cb(false);
+                        if cancelled {
+                            let cancel_txt = if is_fr {
+                                "Sélection de l'écran annulée"
+                            } else {
+                                "Screen selection cancelled"
+                            };
+                            notice_poll.set_text(cancel_txt);
+                            notice_poll.set_visible(true);
+                            let n_hide = notice_poll.clone();
+                            let expected = cancel_txt.to_string();
+                            glib::timeout_add_local_once(
+                                Duration::from_millis(2600),
+                                move || {
+                                    if n_hide.text() == expected {
+                                        n_hide.set_visible(false);
+                                    }
+                                },
+                            );
+                        } else if let Some(msg) = last_err {
+                            notice_poll.set_text(&format!("Recording error: {msg}"));
+                            notice_poll.set_visible(true);
+                        }
                         return glib::ControlFlow::Break;
                     }
 
@@ -1373,7 +1621,18 @@ impl HudWindowWidget {
             let st_cb = Rc::clone(&opts.on_open_studio);
             let win_ref = window.clone();
             let cam_w = floating_camera_win.clone();
+            let cd_w = countdown_win.clone();
+            let pol_ref = Rc::clone(&policy);
+            let rt_ref = Rc::clone(&runtime);
             studio_btn.connect_clicked(move |_| {
+                if !pol_ref.borrow().recording {
+                    let mut st = rt_ref.borrow_mut();
+                    st.countdown_active = false;
+                    if let Some(mut cap) = st.capture.take() {
+                        cap.cancel_and_cleanup();
+                    }
+                }
+                cd_w.set_visible(false);
                 win_ref.set_visible(false);
                 cam_w.set_visible(false);
                 st_cb();
@@ -1431,6 +1690,8 @@ impl HudWindowWidget {
             source_btn,
             sys_audio_btn,
             auto_zoom_switch: az_switch,
+            countdown_switch,
+            rec_dir_label: rec_dir_lbl,
             mic_btn,
             camera_toggle_btn,
             cam_eye_btn,
@@ -1452,12 +1713,123 @@ impl HudWindowWidget {
             countdown_label,
             notes_win,
             status_notice,
+            mic_dropdown: mic_dd,
+            cam_dropdown: cam_dd,
+            real_mics,
+            real_cams,
+            config_dir: opts.config_dir,
+            begin_recording: begin_recording_session,
             runtime,
         }
     }
 
     pub fn set_add_to_current_project(&self, append: bool) {
         self.runtime.borrow_mut().add_to_current_project = append;
+    }
+
+    pub fn add_to_current_project(&self) -> bool {
+        self.runtime.borrow().add_to_current_project
+    }
+
+    pub fn countdown_enabled(&self) -> bool {
+        self.runtime.borrow().countdown_enabled
+    }
+
+    pub fn selected_mic(&self) -> Option<String> {
+        self.runtime.borrow().selected_mic.clone()
+    }
+
+    pub fn selected_camera(&self) -> Option<PathBuf> {
+        self.runtime.borrow().selected_camera.clone()
+    }
+
+    pub fn recordings_dir(&self) -> Option<PathBuf> {
+        self.runtime.borrow().recordings_dir.clone()
+    }
+
+    /// Apply every option chosen in the editor's Record tab onto the floating HUD before launch.
+    pub fn apply_record_options(&self, options: &RecordOptions) {
+        self.status_notice.set_visible(false);
+        let cam_changed = {
+            let mut st = self.runtime.borrow_mut();
+            st.add_to_current_project = options.append;
+            if let Some(ref mic_node) = options.selected_mic {
+                st.selected_mic = Some(mic_node.clone());
+            }
+            let cam_changed = if let Some(ref cam_path) = options.selected_camera {
+                let changed = st.selected_camera.as_ref() != Some(cam_path);
+                st.selected_camera = Some(cam_path.clone());
+                if changed {
+                    st.cam_stream = None;
+                }
+                changed
+            } else {
+                false
+            };
+            st.recordings_dir = options.recordings_dir.clone();
+            cam_changed
+        };
+
+        if let Some(ref mic_node) = options.selected_mic {
+            if let Some(idx) = self.real_mics.iter().position(|m| &m.node_name == mic_node) {
+                self.mic_dropdown.set_selected(idx as u32);
+            }
+        }
+        if let Some(ref cam_path) = options.selected_camera {
+            if let Some(idx) = self.real_cams.iter().position(|c| &c.path == cam_path) {
+                self.cam_dropdown.set_selected(idx as u32);
+            }
+        }
+
+        let effective_dir = options
+            .recordings_dir
+            .clone()
+            .unwrap_or_else(|| default_recordings_dir(&self.config_dir));
+        self.rec_dir_label
+            .set_text(&format!("Recordings: {}", effective_dir.display()));
+
+        self.sys_audio_btn.set_active(options.system_audio);
+        self.mic_btn.set_active(options.microphone);
+        self.camera_toggle_btn.set_active(options.camera);
+        if options.camera && cam_changed && self.camera_toggle_btn.is_active() {
+            let mut st = self.runtime.borrow_mut();
+            if st.cam_stream.is_none() {
+                if let Some(dev) = st.selected_camera.clone() {
+                    st.cam_stream = Some(LiveCameraPreviewStream::start(dev, 320, 180));
+                }
+            }
+        }
+        self.cursor_btn.set_active(options.editable_cursor);
+        self.auto_zoom_switch.set_active(options.auto_zoom);
+        self.countdown_switch.set_active(options.countdown_sec >= 3);
+    }
+
+    /// Immediately trigger recording capture (opening the XDG `ScreenCast` portal on Wayland,
+    /// or capturing the display on X11) if the HUD is currently idle.
+    pub fn start_recording_now(&self) -> bool {
+        if self.policy.borrow().recording || self.runtime.borrow().capture.is_some() {
+            return false;
+        }
+        (self.begin_recording)();
+        true
+    }
+
+    /// Hand off from the editor's Record tab to the floating HUD.
+    /// When `options.auto_start` is `true`, schedules capture immediately on the next GTK main-loop
+    /// idle turn so the HUD maps cleanly and opens the `ScreenCast` portal without a second click.
+    pub fn launch_from_record_options(&self, options: &RecordOptions) {
+        self.apply_record_options(options);
+        self.restore_wayland_safe();
+        if options.auto_start {
+            let start_fn = Rc::clone(&self.begin_recording);
+            let pol_ref = Rc::clone(&self.policy);
+            let rt_ref = Rc::clone(&self.runtime);
+            glib::idle_add_local_once(move || {
+                if !pol_ref.borrow().recording && rt_ref.borrow().capture.is_none() {
+                    start_fn();
+                }
+            });
+        }
     }
 
     pub fn is_vertical(&self) -> bool {

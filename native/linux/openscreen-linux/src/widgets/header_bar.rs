@@ -338,23 +338,26 @@ impl HeaderBarWidget {
         wm_menu.append(&loc_row);
         wm_menu.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
 
-        add_menu_item(
-            &wm_menu,
-            &wordmark_popover,
-            VectorIcon::RefreshCw,
-            "common.actions.checkForUpdates",
-            "Check for Updates",
-            None,
-            {
-                let anchor = wordmark_btn.downgrade();
-                let cat_ref = Rc::clone(&current_catalog);
-                Rc::new(move || {
-                    if let Some(widget) = anchor.upgrade() {
-                        present_update_check_dialog(&widget, &cat_ref.borrow());
-                    }
-                })
-            },
-        );
+        let install_channel = openscreen_app::updater::probe_install_channel();
+        if !install_channel.platform_owns_updates() {
+            add_menu_item(
+                &wm_menu,
+                &wordmark_popover,
+                VectorIcon::RefreshCw,
+                "common.actions.checkForUpdates",
+                "Check for Updates",
+                None,
+                {
+                    let anchor = wordmark_btn.downgrade();
+                    let cat_ref = Rc::clone(&current_catalog);
+                    Rc::new(move || {
+                        if let Some(widget) = anchor.upgrade() {
+                            present_update_check_dialog(&widget, &cat_ref.borrow(), install_channel);
+                        }
+                    })
+                },
+            );
+        }
         add_menu_item(
             &wm_menu,
             &wordmark_popover,
@@ -559,6 +562,91 @@ impl HeaderBarWidget {
             export_btn.connect_clicked(move |_| cb());
         }
         bar.pack_end(&export_btn);
+
+        // Blue self-update pill right before Export (`manual-e2e-checklist.md:987`);
+        // hidden until background check finds a newer version and never shown on Flatpak/Snap/Nix.
+        let update_btn = gtk4::Button::new();
+        update_btn.add_css_class("openscreen-update-btn");
+        update_btn.set_valign(gtk4::Align::Center);
+        update_btn.set_margin_end(8);
+        update_btn.set_visible(false);
+        let prepared_update_slot: Rc<RefCell<Option<openscreen_app::updater::PreparedUpdate>>> =
+            Rc::new(RefCell::new(None));
+        {
+            let slot_ref = Rc::clone(&prepared_update_slot);
+            let cat_ref = Rc::clone(&current_catalog);
+            let btn_weak = update_btn.downgrade();
+            update_btn.connect_clicked(move |_| {
+                if let (Some(prepared), Some(widget)) =
+                    (slot_ref.borrow().clone(), btn_weak.upgrade())
+                {
+                    trigger_linux_update_install(&widget, &cat_ref.borrow(), install_channel, &prepared);
+                }
+            });
+        }
+        bar.pack_end(&update_btn);
+
+        if openscreen_app::updater::should_start_background_updates(install_channel) {
+            let (tx, rx) = std::sync::mpsc::channel::<openscreen_app::updater::PreparedUpdate>();
+            std::thread::Builder::new()
+                .name("openscreen-linux-bg-updater".into())
+                .spawn(move || {
+                    let first_ms = openscreen_app::updater::configured_first_check_delay_ms();
+                    std::thread::sleep(std::time::Duration::from_millis(first_ms));
+                    loop {
+                        let cache = openscreen_app::updater::default_updater_cache_dir();
+                        match openscreen_app::updater::check_and_prepare_update(
+                            env!("CARGO_PKG_VERSION"),
+                            install_channel,
+                            &cache,
+                            None,
+                        ) {
+                            Ok(Some(prepared)) => {
+                                if tx.send(prepared).is_err() {
+                                    break;
+                                }
+                            }
+                            Ok(None) => {}
+                            Err(err) => {
+                                eprintln!("[updates] background check failed: {err:#}");
+                            }
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(
+                            openscreen_app::updater::BACKGROUND_UPDATE_INTERVAL_MS,
+                        ));
+                    }
+                })
+                .ok();
+            let btn_weak = update_btn.downgrade();
+            let slot_ref = Rc::clone(&prepared_update_slot);
+            let cat_ref = Rc::clone(&current_catalog);
+            gtk4::glib::timeout_add_local(std::time::Duration::from_millis(500), move || {
+                let Some(btn) = btn_weak.upgrade() else {
+                    return gtk4::glib::ControlFlow::Break;
+                };
+                while let Ok(prepared) = rx.try_recv() {
+                    let is_fr = cat_ref.borrow().locale.starts_with("fr");
+                    let label = if is_fr {
+                        format!("Maj v{}", prepared.version)
+                    } else {
+                        format!("Update v{}", prepared.version)
+                    };
+                    let inner = gtk4::Box::new(gtk4::Orientation::Horizontal, 5);
+                    inner.append(&lucide_image(
+                        VectorIcon::Download,
+                        14,
+                        "#ffffff",
+                        "software-update-available-symbolic",
+                    ));
+                    inner.append(&gtk4::Label::new(Some(&label)));
+                    btn.set_child(Some(&inner));
+                    btn.set_tooltip_text(Some(&format!("Update to v{}", prepared.version)));
+                    btn.set_visible(true);
+                    *slot_ref.borrow_mut() = Some(prepared);
+                }
+                gtk4::glib::ControlFlow::Continue
+            });
+        }
 
         // Style Presets Popover (localized!)
         let preset_store = Rc::new(RefCell::new(StylePresetStore::new(&config_dir)));
@@ -946,7 +1034,128 @@ fn open_external_url(url: &str) {
         .spawn();
 }
 
-fn present_update_check_dialog(anchor: &impl IsA<gtk4::Widget>, catalog: &LocaleCatalog) {
+pub(crate) fn trigger_linux_update_install(
+    anchor: &impl IsA<gtk4::Widget>,
+    catalog: &LocaleCatalog,
+    channel: openscreen_app::updater::InstallChannel,
+    prepared: &openscreen_app::updater::PreparedUpdate,
+) {
+    let is_fr = catalog.locale.starts_with("fr");
+    let (Some(staged), Some(sha256)) = (
+        prepared.staged_path.clone(),
+        prepared.expected_sha256.clone(),
+    ) else {
+        open_external_url(&prepared.release_url);
+        return;
+    };
+    if channel != openscreen_app::updater::InstallChannel::AppImage
+        || prepared.state != openscreen_app::updater::UpdateBadgeState::Ready
+    {
+        open_external_url(&prepared.release_url);
+        return;
+    }
+
+    let release_url = prepared.release_url.clone();
+    let version = prepared.version.clone();
+
+    let apply_now = move |widget: &gtk4::Widget| {
+        match openscreen_app::updater::apply_linux_appimage_update(&staged, &sha256, None, true) {
+            Ok(_) => {
+                if let Some(win) = widget
+                    .root()
+                    .and_then(|r| r.downcast::<gtk4::Window>().ok())
+                {
+                    if let Some(app) = win.application() {
+                        app.quit();
+                        return;
+                    }
+                    win.close();
+                }
+            }
+            Err(err) => {
+                eprintln!("[updates] Linux AppImage self-update failed: {err:#}");
+                open_external_url(&release_url);
+            }
+        }
+    };
+
+    if std::env::var("OPENSCREEN_UPDATE_SKIP_CONFIRM").as_deref() == Ok("1") {
+        apply_now(anchor.upcast_ref());
+        return;
+    }
+
+    let dialog = adw::Dialog::new();
+    dialog.set_title(if is_fr {
+        "Mettre à jour OpenScreen"
+    } else {
+        "Update OpenScreen"
+    });
+    dialog.set_content_width(380);
+
+    let card = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+    card.add_css_class("openscreen-modal-card");
+    card.set_margin_top(22);
+    card.set_margin_bottom(20);
+    card.set_margin_start(22);
+    card.set_margin_end(22);
+
+    let title = gtk4::Label::new(Some(&if is_fr {
+        format!("Installer OpenScreen v{version} ?")
+    } else {
+        format!("Install OpenScreen v{version}?")
+    }));
+    title.add_css_class("title-3");
+    title.set_halign(gtk4::Align::Start);
+    card.append(&title);
+
+    let body = gtk4::Label::new(Some(if is_fr {
+        "La mise à jour est téléchargée et vérifiée (SHA-256). OpenScreen va redémarrer ; vos projets et enregistrements sont conservés."
+    } else {
+        "The update is downloaded and SHA-256 verified. OpenScreen will restart; your projects and recordings are preserved."
+    }));
+    body.add_css_class("openscreen-muted");
+    body.set_xalign(0.0);
+    body.set_wrap(true);
+    card.append(&body);
+
+    let actions = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    actions.set_halign(gtk4::Align::End);
+    let later_btn = gtk4::Button::with_label(if is_fr { "Plus tard" } else { "Later" });
+    later_btn.add_css_class("openscreen-seg-btn");
+    {
+        let d_ref = dialog.clone();
+        later_btn.connect_clicked(move |_| d_ref.close());
+    }
+    let install_btn = gtk4::Button::with_label(if is_fr {
+        "Redémarrer et installer"
+    } else {
+        "Restart & Install"
+    });
+    install_btn.add_css_class("openscreen-update-btn");
+    {
+        let d_ref = dialog.clone();
+        let anchor_widget: &gtk4::Widget = anchor.upcast_ref();
+        let anchor_w = anchor_widget.downgrade();
+        install_btn.connect_clicked(move |_| {
+            d_ref.close();
+            if let Some(w) = anchor_w.upgrade() {
+                apply_now(&w);
+            }
+        });
+    }
+    actions.append(&later_btn);
+    actions.append(&install_btn);
+    card.append(&actions);
+
+    dialog.set_child(Some(&card));
+    dialog.present(Some(anchor));
+}
+
+fn present_update_check_dialog(
+    anchor: &impl IsA<gtk4::Widget>,
+    catalog: &LocaleCatalog,
+    install_channel: openscreen_app::updater::InstallChannel,
+) {
     let dialog = adw::Dialog::new();
     dialog.set_title(&catalog.t_or("common.actions.checkForUpdates", "Check for Updates"));
     dialog.set_content_width(380);
@@ -1003,8 +1212,11 @@ fn present_update_check_dialog(anchor: &impl IsA<gtk4::Widget>, catalog: &Locale
 
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let res = openscreen_app::settings_store::check_latest_github_release(
+        let cache = openscreen_app::updater::default_updater_cache_dir();
+        let res = openscreen_app::updater::check_and_prepare_update(
             env!("CARGO_PKG_VERSION"),
+            install_channel,
+            &cache,
             None,
         );
         let _ = tx.send(res);
@@ -1012,29 +1224,62 @@ fn present_update_check_dialog(anchor: &impl IsA<gtk4::Widget>, catalog: &Locale
 
     let status_weak = status_lbl.downgrade();
     let link_box_weak = link_box.downgrade();
+    let dlg_weak = dialog.downgrade();
+    let anchor_widget: &gtk4::Widget = anchor.upcast_ref();
+    let anchor_weak = anchor_widget.downgrade();
+    let cat_clone = catalog.clone();
     gtk4::glib::timeout_add_local(std::time::Duration::from_millis(50), move || {
         match rx.try_recv() {
             Ok(res) => {
                 if let (Some(lbl), Some(lbox)) = (status_weak.upgrade(), link_box_weak.upgrade()) {
                     match res {
-                        Ok(info) if info.update_available => {
+                        Ok(Some(prepared)) => {
+                            let is_ready = install_channel
+                                == openscreen_app::updater::InstallChannel::AppImage
+                                && prepared.state
+                                    == openscreen_app::updater::UpdateBadgeState::Ready
+                                && prepared.staged_path.is_some();
                             lbl.set_text(&format!(
                                 "Update available: v{} (current v{})",
-                                info.latest_version, info.current_version
+                                prepared.version, prepared.current_version
                             ));
-                            let open_btn = gtk4::Button::with_label("Open Release Page");
-                            open_btn.add_css_class("openscreen-cta-btn");
-                            let url = info.release_url;
-                            open_btn.connect_clicked(move |_| {
-                                open_external_url(&url);
+                            let btn_label = if is_ready {
+                                "Install & Restart"
+                            } else {
+                                "Open Release Page"
+                            };
+                            let action_btn = gtk4::Button::with_label(btn_label);
+                            action_btn.add_css_class(if is_ready {
+                                "openscreen-update-btn"
+                            } else {
+                                "openscreen-cta-btn"
                             });
-                            lbox.append(&open_btn);
+                            let prepared_c = prepared.clone();
+                            let cat_c = cat_clone.clone();
+                            let a_w = anchor_weak.clone();
+                            let d_w = dlg_weak.clone();
+                            action_btn.connect_clicked(move |_| {
+                                if let Some(d) = d_w.upgrade() {
+                                    d.close();
+                                }
+                                if let Some(w) = a_w.upgrade() {
+                                    trigger_linux_update_install(
+                                        &w,
+                                        &cat_c,
+                                        install_channel,
+                                        &prepared_c,
+                                    );
+                                } else {
+                                    open_external_url(&prepared_c.release_url);
+                                }
+                            });
+                            lbox.append(&action_btn);
                             lbox.set_visible(true);
                         }
-                        Ok(info) => {
+                        Ok(None) => {
                             lbl.set_text(&format!(
                                 "You are up to date (v{}).",
-                                info.current_version
+                                env!("CARGO_PKG_VERSION")
                             ));
                         }
                         Err(e) => {

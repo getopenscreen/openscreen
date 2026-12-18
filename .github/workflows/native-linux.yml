@@ -109,10 +109,18 @@ jobs:
           bash scripts/stage-whisper-stt.sh linux-x64
           node scripts/fetch-onnxruntime.mjs
 
-      - name: Native Linux packaging & metadata smoke check
+      - name: Fetch appimagetool for AppImage packaging
+        run: |
+          curl -fsSL "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage" \
+            -o "${RUNNER_TEMP}/appimagetool"
+          chmod +x "${RUNNER_TEMP}/appimagetool"
+
+      - name: Native Linux packaging (.tar.gz, .deb, .AppImage) & metadata smoke check
+        env:
+          APPIMAGETOOL: ${{ runner.temp }}/appimagetool
         run: bash native/linux/scripts/package-linux-native.sh
 
-      - name: Upload native Linux archive and checksum
+      - name: Upload native Linux archives, deb, and AppImage
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: openscreen-linux-native-${{ github.sha }}
@@ -120,3 +128,7 @@ jobs:
           path: |
             native/linux/dist/*.tar.gz
             native/linux/dist/*.tar.gz.sha256
+            native/linux/dist/*.deb
+            native/linux/dist/*.deb.sha256
+            native/linux/dist/*.AppImage
+            native/linux/dist/*.AppImage.sha256

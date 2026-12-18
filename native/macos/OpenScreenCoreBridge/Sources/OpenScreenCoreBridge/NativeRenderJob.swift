@@ -1,5 +1,6 @@
 import COpenScreenApp
 import COpenScreenCore
+import CoreVideo
 import Foundation
 
 /// Rendering owns a snapshot of the document. The only cross-thread mutation is
@@ -134,5 +135,97 @@ public struct NativePresenter: Decodable, Sendable {
         }
         let json = consumeOwnedString(owned)
         return try JSONDecoder().decode(NativePresenter.self, from: Data(json.utf8))
+    }
+}
+
+/// Thread-safe, stateful wrapper around Rust `openscreen_compositor::segmentation::Segmenter`
+/// (`os_mac_segmenter_*`), sharing the exact ONNX selfie-segmentation engine with export.
+public final class NativeWebcamSegmenter: @unchecked Sendable {
+    public static var maskWidth: Int { Int(os_mac_segmenter_mask_width()) }
+    public static var maskHeight: Int { Int(os_mac_segmenter_mask_height()) }
+    public static var maskByteCount: Int { maskWidth * maskHeight }
+
+    private let handle: OpaquePointer
+
+    public init(modelPath: String? = nil, runtimePath: String? = nil) throws {
+        var ptr: OpaquePointer?
+        func invoke(_ modelPtr: UnsafePointer<CChar>?, _ runtimePtr: UnsafePointer<CChar>?) throws {
+            try checkStatus(os_mac_segmenter_create(modelPtr, runtimePtr, &ptr))
+        }
+        switch (modelPath, runtimePath) {
+        case let (model?, runtime?):
+            try model.withCString { mp in
+                try runtime.withCString { rp in
+                    try invoke(mp, rp)
+                }
+            }
+        case let (model?, nil):
+            try model.withCString { mp in try invoke(mp, nil) }
+        case let (nil, runtime?):
+            try runtime.withCString { rp in try invoke(nil, rp) }
+        case (nil, nil):
+            try invoke(nil, nil)
+        }
+        guard let valid = ptr else {
+            throw OpenScreenCoreError.status(code: Internal, message: "null OsMacSegmenter pointer")
+        }
+        self.handle = valid
+    }
+
+    deinit {
+        os_mac_segmenter_destroy(handle)
+    }
+
+    /// Segments a raw BGRA8 webcam frame buffer into a `256x144` R8 alpha mask
+    /// (`0` = background, `255` = subject), reusing `maskOut` to avoid allocations.
+    public func segmentBGRA(
+        bytes: UnsafePointer<UInt8>,
+        width: Int,
+        height: Int,
+        bytesPerRow: Int,
+        into maskOut: inout [UInt8]
+    ) throws {
+        let needed = Self.maskByteCount
+        if maskOut.count != needed {
+            maskOut = [UInt8](repeating: 0, count: needed)
+        }
+        try maskOut.withUnsafeMutableBufferPointer { buf in
+            guard let base = buf.baseAddress else {
+                throw OpenScreenCoreError.status(code: InvalidArgument, message: "Empty mask buffer")
+            }
+            try checkStatus(
+                os_mac_segmenter_segment_bgra(
+                    handle,
+                    bytes,
+                    UInt32(max(0, width)),
+                    UInt32(max(0, height)),
+                    bytesPerRow,
+                    base,
+                    buf.count
+                )
+            )
+        }
+    }
+
+    /// Segments a `kCVPixelFormatType_32BGRA` `CVPixelBuffer` directly into `maskOut`.
+    public func segment(pixelBuffer: CVPixelBuffer, into maskOut: inout [UInt8]) throws {
+        guard CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_32BGRA else {
+            throw OpenScreenCoreError.status(
+                code: InvalidArgument,
+                message: "Expected kCVPixelFormatType_32BGRA pixel buffer for segmentation"
+            )
+        }
+        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(pixelBuffer)?.assumingMemoryBound(to: UInt8.self) else {
+            throw OpenScreenCoreError.status(code: InvalidArgument, message: "Missing CVPixelBuffer base address")
+        }
+        try segmentBGRA(
+            bytes: base,
+            width: CVPixelBufferGetWidth(pixelBuffer),
+            height: CVPixelBufferGetHeight(pixelBuffer),
+            bytesPerRow: CVPixelBufferGetBytesPerRow(pixelBuffer),
+            into: &maskOut
+        )
     }
 }

@@ -152,6 +152,8 @@ public struct EditorShellView: View {
     @State private var showCaptionsSubpane: Bool
     @State private var recAutoZoom: Bool = true
     @State private var recHideDesktopIcons: Bool = false
+    @State private var recAppendToCurrentProject: Bool = false
+    @State private var recCountdownSec: Int = 0
     @State private var showRecSourcePicker: Bool = false
     @State private var shellSize = CGSize(width: 1438, height: 898)
     @State private var transcriptWidth: CGFloat = 434
@@ -728,18 +730,23 @@ public struct EditorShellView: View {
                         .overlay(Capsule().stroke(Color.white.opacity(0.12), lineWidth: 1))
                         .padding(16)
 
-                        // Center camera placeholder / live preview
-                        VStack(spacing: 8) {
-                            LucideIconView("monitor-smartphone", size: 24, strokeWidth: 1.8, fallback: "display")
-                                .foregroundStyle(Color.white.opacity(0.75))
-                            Text(sourceTitle)
-                                .font(.system(size: 13.5, weight: .medium))
-                                .foregroundStyle(Color.white.opacity(0.82))
-                            Text(i18n.string("rec.cameraPreview"))
-                                .font(.system(size: 12.5))
-                                .foregroundStyle(Color.white.opacity(0.50))
+                        // Center camera live preview when camera is enabled, else clean source placeholder
+                        if capture.captureWebcam && webcam.isRunning {
+                            CameraPreviewLayerView(session: webcam.captureSession, mirrored: true)
+                                .clipShape(RoundedRectangle(cornerRadius: 16))
+                        } else {
+                            VStack(spacing: 8) {
+                                LucideIconView("monitor-smartphone", size: 24, strokeWidth: 1.8, fallback: "display")
+                                    .foregroundStyle(Color.white.opacity(0.75))
+                                Text(sourceTitle)
+                                    .font(.system(size: 13.5, weight: .medium))
+                                    .foregroundStyle(Color.white.opacity(0.82))
+                                Text(i18n.string("rec.cameraPreview"))
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(Color.white.opacity(0.50))
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                     .aspectRatio(16.0 / 9.0, contentMode: .fit)
                     .frame(maxWidth: 720)
@@ -747,95 +754,185 @@ public struct EditorShellView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                // Right 360px 8-row Settings Card (`.recPanel`)
-                VStack(spacing: 0) {
-                    recPickerRow(
-                        icon: "monitor-smartphone",
-                        fallback: "display",
-                        title: i18n.string("rec.source"),
-                        value: sourceTitle,
-                        palette: p
-                    ) {
-                        SourceSelectorWindowController.shared.show(capture: capture, i18n: i18n) { _ in }
-                    }
-                    Divider().overlay(p.borderSoft)
+                // Right 360px Settings Card (`.recPanel`) — aligned with Windows, Linux, and v2.5.0 RecStage
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(spacing: 0) {
+                        recPickerRow(
+                            icon: "monitor-smartphone",
+                            fallback: "display",
+                            title: i18n.string("rec.source"),
+                            value: sourceTitle,
+                            palette: p
+                        ) {
+                            SourceSelectorWindowController.shared.show(capture: capture, i18n: i18n) { _ in }
+                        }
+                        Divider().overlay(p.borderSoft)
 
-                    recToggleRow(
-                        icon: capture.captureSystemAudio ? "volume-2" : "volume-x",
-                        fallback: "speaker.slash",
-                        title: i18n.string("rec.systemAudio"),
-                        isOn: $capture.captureSystemAudio,
-                        palette: p
-                    )
-                    Divider().overlay(p.borderSoft)
+                        recToggleRow(
+                            icon: capture.captureSystemAudio ? "volume-2" : "volume-x",
+                            fallback: "speaker.slash",
+                            title: i18n.string("rec.systemAudio"),
+                            isOn: $capture.captureSystemAudio,
+                            palette: p
+                        )
+                        Divider().overlay(p.borderSoft)
 
-                    recToggleRow(
-                        icon: capture.captureMicrophone ? "mic" : "mic-off",
-                        fallback: "mic.slash",
-                        title: i18n.string("rec.microphone"),
-                        isOn: $capture.captureMicrophone,
-                        palette: p
-                    )
-                    Divider().overlay(p.borderSoft)
+                        recToggleRow(
+                            icon: capture.captureMicrophone ? "mic" : "mic-off",
+                            fallback: "mic.slash",
+                            title: i18n.string("rec.microphone"),
+                            isOn: $capture.captureMicrophone,
+                            palette: p
+                        )
+                        if capture.captureMicrophone {
+                            VStack(alignment: .leading, spacing: 6) {
+                                if !webcam.microphones.isEmpty {
+                                    Picker("", selection: $webcam.selectedMicrophoneId) {
+                                        ForEach(webcam.microphones) { mic in
+                                            Text(mic.name).tag(Optional(mic.id))
+                                        }
+                                    }
+                                    .labelsHidden()
+                                    .pickerStyle(.menu)
+                                }
+                                HStack(spacing: 4) {
+                                    Text(i18n.string("hud.inputLevel"))
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(p.muted)
+                                    Spacer()
+                                    HStack(spacing: 3) {
+                                        ForEach(0..<12, id: \.self) { idx in
+                                            let threshold = Float(idx + 1) / 12.0
+                                            let lit = webcam.micInputLevel >= threshold * 0.85
+                                            RoundedRectangle(cornerRadius: 2)
+                                                .fill(lit ? (idx >= 10 ? p.warn : p.brand) : p.fg.opacity(0.10))
+                                                .frame(width: 10, height: 6)
+                                        }
+                                    }
+                                }
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.bottom, 10)
+                        }
+                        Divider().overlay(p.borderSoft)
 
-                    recToggleRow(
-                        icon: capture.captureWebcam ? "camera" : "camera-off",
-                        fallback: "video.slash",
-                        title: i18n.string("rec.camera"),
-                        isOn: $capture.captureWebcam,
-                        palette: p
-                    )
-                    Divider().overlay(p.borderSoft)
+                        recToggleRow(
+                            icon: capture.captureWebcam ? "camera" : "camera-off",
+                            fallback: "video.slash",
+                            title: i18n.string("rec.camera"),
+                            isOn: $capture.captureWebcam,
+                            palette: p
+                        )
+                        if capture.captureWebcam && !webcam.cameras.isEmpty {
+                            Picker("", selection: $webcam.selectedCameraId) {
+                                ForEach(webcam.cameras) { cam in
+                                    Text(cam.name).tag(Optional(cam.id))
+                                }
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.menu)
+                            .padding(.horizontal, 16)
+                            .padding(.bottom, 10)
+                        }
+                        Divider().overlay(p.borderSoft)
 
-                    recToggleRow(
-                        icon: "mouse-pointer-2",
-                        fallback: "cursorarrow",
-                        title: i18n.string("rec.cursor"),
-                        isOn: $capture.captureEditableCursor,
-                        palette: p
-                    )
-                    Divider().overlay(p.borderSoft)
+                        recToggleRow(
+                            icon: "mouse-pointer-2",
+                            fallback: "cursorarrow",
+                            title: i18n.string("rec.cursor"),
+                            isOn: $capture.captureEditableCursor,
+                            palette: p
+                        )
+                        Divider().overlay(p.borderSoft)
 
-                    recToggleRow(
-                        icon: "zoom-in",
-                        fallback: "plus.magnifyingglass",
-                        title: i18n.string("rec.autoZoom"),
-                        isOn: $recAutoZoom,
-                        palette: p
-                    )
-                    Divider().overlay(p.borderSoft)
+                        recToggleRow(
+                            icon: "zoom-in",
+                            fallback: "plus.magnifyingglass",
+                            title: i18n.string("rec.autoZoom"),
+                            isOn: $recAutoZoom,
+                            palette: p
+                        )
+                        Divider().overlay(p.borderSoft)
 
-                    recToggleRow(
-                        icon: "layout-grid",
-                        fallback: "square.grid.2x2",
-                        title: i18n.string("rec.hideDesktop"),
-                        isOn: $recHideDesktopIcons,
-                        palette: p
-                    )
-                    Divider().overlay(p.borderSoft)
+                        recToggleRow(
+                            icon: "layout-grid",
+                            fallback: "square.grid.2x2",
+                            title: i18n.string("rec.hideDesktop"),
+                            isOn: $recHideDesktopIcons,
+                            palette: p
+                        )
+                        Divider().overlay(p.borderSoft)
 
-                    recPickerRow(
-                        icon: "folder-open",
-                        fallback: "folder",
-                        title: i18n.string("rec.folder"),
-                        value: services.recordingsDirectory.lastPathComponent,
-                        palette: p
-                    ) {
-                        let panel = NSOpenPanel()
-                        panel.canChooseDirectories = true
-                        panel.canChooseFiles = false
-                        if panel.runModal() == .OK, let dir = panel.url {
-                            services.settings.recordingsDir = dir.path
+                        recPickerRow(
+                            icon: "clock",
+                            fallback: "timer",
+                            title: i18n.currentLocale.hasPrefix("fr") ? "Compte à rebours" : "Countdown",
+                            value: recCountdownSec > 0 ? "\(recCountdownSec)s" : i18n.string("rec.off"),
+                            palette: p
+                        ) {
+                            recCountdownSec = recCountdownSec == 0 ? 3 : 0
+                            services.settings.recCountdownSec = UInt8(recCountdownSec)
                             services.saveSettings()
                         }
-                    }
+                        Divider().overlay(p.borderSoft)
 
-                    Spacer(minLength: 0)
+                        recPickerRow(
+                            icon: "folder-open",
+                            fallback: "folder",
+                            title: i18n.string("rec.folder"),
+                            value: services.recordingsDirectory.lastPathComponent,
+                            palette: p
+                        ) {
+                            let panel = NSOpenPanel()
+                            panel.canChooseDirectories = true
+                            panel.canChooseFiles = false
+                            if panel.runModal() == .OK, let dir = panel.url {
+                                services.settings.recordingsDir = dir.path
+                                services.saveSettings()
+                            }
+                        }
+                        Divider().overlay(p.borderSoft)
+
+                        recToggleRow(
+                            icon: "plus",
+                            fallback: "plus.circle",
+                            title: i18n.currentLocale.hasPrefix("fr") ? "Ajouter au projet actuel" : "Add to current project",
+                            isOn: $recAppendToCurrentProject,
+                            palette: p
+                        )
+                    }
                 }
                 .frame(width: 360)
                 .frame(maxHeight: 700)
                 .background(p.surface1, in: RoundedRectangle(cornerRadius: 16))
                 .overlay(RoundedRectangle(cornerRadius: 16).stroke(p.border, lineWidth: 1))
+                .onAppear {
+                    recCountdownSec = Int(services.settings.recCountdownSec)
+                    recAppendToCurrentProject = !controller.document.timeline.clips.isEmpty
+                    webcam.refreshDevices()
+                    if capture.captureMicrophone { webcam.startMicLevelMetering() }
+                    if capture.captureWebcam { webcam.startPreview() }
+                }
+                .onDisappear {
+                    webcam.stopMicLevelMetering()
+                    if !capture.isRecording { webcam.stopPreview() }
+                }
+                .onChange(of: capture.captureMicrophone) { enabled in
+                    if enabled {
+                        webcam.refreshDevices()
+                        webcam.startMicLevelMetering()
+                    } else {
+                        webcam.stopMicLevelMetering()
+                    }
+                }
+                .onChange(of: capture.captureWebcam) { enabled in
+                    if enabled {
+                        webcam.refreshDevices()
+                        webcam.startPreview()
+                    } else {
+                        webcam.stopPreview()
+                    }
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -856,7 +953,7 @@ public struct EditorShellView: View {
                     .buttonStyle(.plain)
 
                     Button {
-                        onHandoffToHudRecord?(false)
+                        onHandoffToHudRecord?(recAppendToCurrentProject)
                     } label: {
                         HStack(spacing: 9) {
                             Circle()

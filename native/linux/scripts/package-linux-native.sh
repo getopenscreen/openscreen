@@ -107,4 +107,94 @@ mkdir -p "$OUT_DIR"
   sha256sum "$TARBALL" > "$TARBALL.sha256"
   sha256sum -c "$TARBALL.sha256"
 )
-echo "[package-linux-native] Staged bundle and archive at $OUT_DIR/$TARBALL"
+
+# Build native Debian package (.deb) with exact GTK4/Libadwaita/Vulkan/PipeWire dependencies.
+if command -v dpkg-deb >/dev/null 2>&1; then
+  DEB_ARCH="$(dpkg --print-architecture 2>/dev/null || echo amd64)"
+  DEB_VERSION="${VERSION//-/\~}"
+  DEB_NAME="OpenScreen-Linux-${VERSION}-${DEB_ARCH}.deb"
+  DEB_ROOT="$OUT_DIR/deb-staging"
+  rm -rf "$DEB_ROOT"
+  mkdir -p \
+    "$DEB_ROOT/DEBIAN" \
+    "$DEB_ROOT/opt/OpenScreen" \
+    "$DEB_ROOT/usr/bin" \
+    "$DEB_ROOT/usr/share/applications" \
+    "$DEB_ROOT/usr/share/metainfo" \
+    "$DEB_ROOT/usr/share/icons/hicolor/scalable/apps"
+
+  cp -a "$STAGE_DIR/usr" "$DEB_ROOT/opt/OpenScreen/"
+  printf 'deb\n' > "$DEB_ROOT/opt/OpenScreen/usr/share/openscreen/package-type"
+  ln -sf /opt/OpenScreen/usr/bin/openscreen-linux "$DEB_ROOT/usr/bin/openscreen"
+  ln -sf /opt/OpenScreen/usr/bin/openscreen-cli "$DEB_ROOT/usr/bin/openscreen-cli"
+  ln -sf /opt/OpenScreen/usr/bin/openscreen-mcp "$DEB_ROOT/usr/bin/openscreen-mcp"
+  sed 's|^Exec=openscreen-linux|Exec=/usr/bin/openscreen|' \
+    "$PACKAGING_DIR/com.getopenscreen.OpenScreen.desktop" \
+    > "$DEB_ROOT/usr/share/applications/com.getopenscreen.OpenScreen.desktop"
+  install -m 0644 "$PACKAGING_DIR/com.getopenscreen.OpenScreen.metainfo.xml" \
+    "$DEB_ROOT/usr/share/metainfo/com.getopenscreen.OpenScreen.metainfo.xml"
+  install -m 0644 "$PACKAGING_DIR/com.getopenscreen.OpenScreen.svg" \
+    "$DEB_ROOT/usr/share/icons/hicolor/scalable/apps/com.getopenscreen.OpenScreen.svg"
+
+  INSTALLED_KB="$(du -sk "$DEB_ROOT/opt" | awk '{print $1}')"
+  cat > "$DEB_ROOT/DEBIAN/control" <<CONTROL
+Package: openscreen
+Version: ${DEB_VERSION}
+Section: video
+Priority: optional
+Architecture: ${DEB_ARCH}
+Installed-Size: ${INSTALLED_KB}
+Maintainer: Etienne Lescot <etiennelescot@gmail.com>
+Homepage: https://github.com/getopenscreen/openscreen
+Depends: libgtk-4-1, libadwaita-1-0, libvulkan1, mesa-vulkan-drivers, libgomp1, libpulse0, libasound2t64 | libasound2, xdg-desktop-portal, xdg-utils, libsecret-1-0
+Description: Free open-source screen recorder and native video editor
+ OpenScreen records screens, windows, webcams, audio, and editable cursor
+ telemetry, and edits/exports hardware-accelerated videos natively.
+CONTROL
+  chmod 0644 "$DEB_ROOT/DEBIAN/control"
+  dpkg-deb --build --root-owner-group "$DEB_ROOT" "$OUT_DIR/$DEB_NAME"
+  dpkg-deb --info "$OUT_DIR/$DEB_NAME" >/dev/null
+  rm -rf "$DEB_ROOT"
+  (
+    cd "$OUT_DIR"
+    sha256sum "$DEB_NAME" > "$DEB_NAME.sha256"
+    sha256sum -c "$DEB_NAME.sha256"
+  )
+  echo "[package-linux-native] Built Debian package at $OUT_DIR/$DEB_NAME"
+fi
+
+# Build native AppImage (self-updating via atomic $APPIMAGE swap) when appimagetool is available.
+APPIMAGETOOL_BIN="${APPIMAGETOOL:-$(command -v appimagetool || true)}"
+if [[ -n "$APPIMAGETOOL_BIN" && -x "$APPIMAGETOOL_BIN" ]]; then
+  APPIMAGE_ARCH="$(uname -m)"
+  APPIMAGE_NAME="OpenScreen-Linux-${VERSION}-${APPIMAGE_ARCH}.AppImage"
+  APPDIR="$OUT_DIR/OpenScreen.AppDir"
+  rm -rf "$APPDIR"
+  mkdir -p "$APPDIR"
+  cp -a "$STAGE_DIR/usr" "$APPDIR/"
+  install -m 0644 "$PACKAGING_DIR/com.getopenscreen.OpenScreen.desktop" \
+    "$APPDIR/com.getopenscreen.OpenScreen.desktop"
+  install -m 0644 "$PACKAGING_DIR/com.getopenscreen.OpenScreen.svg" \
+    "$APPDIR/com.getopenscreen.OpenScreen.svg"
+  ln -sf com.getopenscreen.OpenScreen.svg "$APPDIR/.DirIcon"
+  cat > "$APPDIR/AppRun" <<'APPRUN'
+#!/usr/bin/env bash
+set -euo pipefail
+HERE="$(dirname "$(readlink -f "$0")")"
+export PATH="$HERE/usr/bin:$PATH"
+export XDG_DATA_DIRS="$HERE/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+exec "$HERE/usr/bin/openscreen-linux" "$@"
+APPRUN
+  chmod 0755 "$APPDIR/AppRun"
+  ARCH="$APPIMAGE_ARCH" APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGETOOL_BIN" --no-appstream "$APPDIR" "$OUT_DIR/$APPIMAGE_NAME"
+  chmod 0755 "$OUT_DIR/$APPIMAGE_NAME"
+  rm -rf "$APPDIR"
+  (
+    cd "$OUT_DIR"
+    sha256sum "$APPIMAGE_NAME" > "$APPIMAGE_NAME.sha256"
+    sha256sum -c "$APPIMAGE_NAME.sha256"
+  )
+  echo "[package-linux-native] Built AppImage at $OUT_DIR/$APPIMAGE_NAME"
+fi
+
+echo "[package-linux-native] Staged bundle and archives at $OUT_DIR/$TARBALL"

@@ -67,12 +67,16 @@ impl JsonRpcResponse {
 
 pub struct McpServer {
     pub ctx: McpCoreContext,
+    /// Optional release availability notice prepended to `initialize.instructions`
+    /// (loaded from cached `mcp-update-check.json` without blocking handshake).
+    pub update_notice: Option<String>,
 }
 
 impl McpServer {
     pub fn new(store: ProjectStore, mcp_edits_enabled: bool) -> Self {
         Self {
             ctx: McpCoreContext::new(store, mcp_edits_enabled),
+            update_notice: None,
         }
     }
 
@@ -98,21 +102,30 @@ impl McpServer {
     fn dispatch(&self, req: JsonRpcRequest) -> JsonRpcResponse {
         let id = req.id.clone();
         match req.method.as_str() {
-            "initialize" => JsonRpcResponse::ok(
-                id,
-                json!({
-                    "protocolVersion": MCP_PROTOCOL_VERSION,
-                    "capabilities": {
-                        "tools": { "listChanged": false },
-                        "resources": { "listChanged": false }
-                    },
-                    "serverInfo": {
-                        "name": "openscreen-mcp",
-                        "version": env!("CARGO_PKG_VERSION"),
-                    },
-                    "instructions": "OpenScreen native MCP. Closed project edits require createCheckpoint first and edits enabled. For Transcript V3 call getNarration, editNarration, reviewNarration, then generateNarration. Only request paid generation with explicit user approval of the reviewed work. Legacy direct speech and photo-avatar tools can charge immediately without a review. Use the V3 workflow for transcript and lip-sync requests."
-                }),
-            ),
+            "initialize" => {
+                const BASE_INSTRUCTIONS: &str = "OpenScreen native MCP. Closed project edits require createCheckpoint first and edits enabled. For Transcript V3 call getNarration, editNarration, reviewNarration, then generateNarration. Only request paid generation with explicit user approval of the reviewed work. Legacy direct speech and photo-avatar tools can charge immediately without a review. Use the V3 workflow for transcript and lip-sync requests.";
+                let instructions = match self.update_notice.as_deref() {
+                    Some(notice) if !notice.trim().is_empty() => {
+                        format!("{notice}\n\n{BASE_INSTRUCTIONS}")
+                    }
+                    _ => BASE_INSTRUCTIONS.to_string(),
+                };
+                JsonRpcResponse::ok(
+                    id,
+                    json!({
+                        "protocolVersion": MCP_PROTOCOL_VERSION,
+                        "capabilities": {
+                            "tools": { "listChanged": false },
+                            "resources": { "listChanged": false }
+                        },
+                        "serverInfo": {
+                            "name": "openscreen-mcp",
+                            "version": env!("CARGO_PKG_VERSION"),
+                        },
+                        "instructions": instructions,
+                    }),
+                )
+            }
             "notifications/initialized" | "ping" => JsonRpcResponse::ok(id, json!({})),
             "tools/list" => {
                 let mut tools = list_tool_definitions();
@@ -469,6 +482,28 @@ mod tests {
         });
         http.accept_one().unwrap();
         assert!(h4.join().unwrap().starts_with("HTTP/1.1 403 Forbidden"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn initialize_prepends_update_notice_when_set() {
+        let dir = temp_projects_dir("upd-notice");
+        let mut server = McpServer::new(ProjectStore::new(&dir), false);
+        let init_req = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }).to_string();
+
+        let base_resp: Value = serde_json::from_str(&server.handle_json_str(&init_req).unwrap()).unwrap();
+        let base_instr = base_resp["result"]["instructions"].as_str().unwrap();
+        assert!(base_instr.starts_with("OpenScreen native MCP."));
+
+        server.update_notice = Some(
+            "OpenScreen 9.9.9 is available; this is 3.0.0-rc.1. Tell the user once, when it fits, that the OpenScreen app shows an update button for it once they open it. Never update OpenScreen yourself.".into()
+        );
+        let with_notice: Value = serde_json::from_str(&server.handle_json_str(&init_req).unwrap()).unwrap();
+        let notice_instr = with_notice["result"]["instructions"].as_str().unwrap();
+        assert!(notice_instr.starts_with("OpenScreen 9.9.9 is available"));
+        assert!(notice_instr.contains("Never update OpenScreen yourself."));
+        assert!(notice_instr.contains("OpenScreen native MCP."));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

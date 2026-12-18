@@ -472,6 +472,7 @@ public struct FloatingHUDView: View {
     @ObservedObject var webcam: WebcamCaptureManager
     @ObservedObject var i18n: LocalizationManager
     @ObservedObject var services: AppServicesStore
+    @ObservedObject var updater: NativeUpdateController = .shared
 
     @State private var hoveredTooltip: String?
 
@@ -836,6 +837,37 @@ public struct FloatingHUDView: View {
             }
 
             hudDivider
+
+            // Blue Update pill just before Language when idle (`manual-e2e-checklist.md:987-988`)
+            if let prepared = updater.preparedUpdate, !capture.isRecording, !capture.isSaving {
+                Button {
+                    hud.dismissActivePopover()
+                    Task { @MainActor in
+                        await updater.installPreparedUpdate(i18n: i18n)
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        LucideIconView("download", size: 14, strokeWidth: 2.2, fallback: "arrow.down.circle.fill")
+                            .foregroundStyle(.white)
+                        if !hud.isVertical {
+                            Text("v\(prepared.version)")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                        }
+                    }
+                    .padding(.horizontal, hud.isVertical ? 0 : 9)
+                    .frame(minWidth: 34, minHeight: 34)
+                    .background(
+                        Color(red: 0x25 / 255.0, green: 0x63 / 255.0, blue: 0xeb / 255.0),
+                        in: RoundedRectangle(cornerRadius: 10)
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover(perform: trackTooltip("Update to v\(prepared.version)"))
+                .help("Update to v\(prepared.version)")
+            }
 
             // Language menu button
             Button {

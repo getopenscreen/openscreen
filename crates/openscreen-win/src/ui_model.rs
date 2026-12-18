@@ -3731,6 +3731,12 @@ pub struct EditorPilotState {
     pub media_transcript_lang: String,
     /// Latest release download URL populated by real HTTPS `CheckForUpdates` (`D-7`).
     pub available_update_url: Option<String>,
+    /// Verified local installer staged by the native V3 self-updater (never auto-installed on quit).
+    pub available_update_staged_path: Option<PathBuf>,
+    /// Expected SHA-256 hex digest of `available_update_staged_path` for final TOCTOU check.
+    pub available_update_sha256: Option<String>,
+    /// Installation channel (`nsis`, `portable`, `store`, `dev`, etc.).
+    pub install_channel: openscreen_app::updater::InstallChannel,
     // Wave 0 — STT Lifecycle (`STT-1..STT-8`)
     pub stt_phase: SttPhase,
     pub stt_progress_pct: f32,
@@ -4385,6 +4391,9 @@ impl EditorPilotState {
             reasoning_effort: "medium".into(),
             media_transcript_lang: "auto".into(),
             available_update_url: None,
+            available_update_staged_path: None,
+            available_update_sha256: None,
+            install_channel: openscreen_app::updater::probe_install_channel(),
             stt_phase: SttPhase::Idle,
             stt_progress_pct: 0.0,
             stt_progress_label: String::new(),
@@ -11816,7 +11825,9 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
             )
         };
 
-    let topbar_update_btn = if state.available_update_url.is_some() {
+    let topbar_update_btn = if state.available_update_url.is_some()
+        && state.install_channel.offers_update_check(false)
+    {
         let uw = if w < 1200.0 { 32.0 } else { 134.0 };
         if rtl {
             RectF { x: undo_btn.x + undo_btn.width + 10.0, y: top_btn_y, width: uw, height: 32.0 }
@@ -13309,19 +13320,21 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
                 ));
             }
         }
-        if let Some(ref ver) = state.available_update_version {
+        if !state.install_channel.platform_owns_updates() {
+            if let Some(ref ver) = state.available_update_version {
+                entries.push((
+                    AppMenuAction::UpdateAvailable,
+                    format!("Update to v{ver}"),
+                    false,
+                ));
+            }
             entries.push((
-                AppMenuAction::UpdateAvailable,
-                format!("Update to v{ver}"),
+                AppMenuAction::CheckForUpdates,
+                state.tr("common.actions.checkForUpdates", "Check for Updates").to_string(),
                 false,
             ));
         }
         entries.extend([
-            (
-                AppMenuAction::CheckForUpdates,
-                state.tr("common.actions.checkForUpdates", "Check for Updates").to_string(),
-                false,
-            ),
             (
                 AppMenuAction::ShowAbout,
                 format!(

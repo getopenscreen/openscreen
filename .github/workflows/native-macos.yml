@@ -114,9 +114,10 @@ jobs:
           cd "${RUNNER_TEMP}/macos-native-dist"
           VERSION="$(OpenScreen.app/Contents/MacOS/OpenScreenApp --version)"
           echo "MAC_VERSION=$VERSION" >> "$GITHUB_ENV"
-          shasum -a 256 OpenScreen-macOS-native.dmg > OpenScreen-macOS-native.dmg.sha256
+          shasum -a 256 -c OpenScreen-macOS-native.dmg.sha256
+          shasum -a 256 -c OpenScreen-macOS-*-"${VERSION}".zip.sha256
 
-      - name: Upload the tested native macOS image
+      - name: Upload the tested native macOS image and update archive
         uses: actions/upload-artifact@v7
         with:
           name: OpenScreen-${{ env.MAC_VERSION }}-macOS-${{ runner.arch }}
@@ -125,3 +126,5 @@ jobs:
           path: |
             ${{ runner.temp }}/macos-native-dist/OpenScreen-macOS-native.dmg
             ${{ runner.temp }}/macos-native-dist/OpenScreen-macOS-native.dmg.sha256
+            ${{ runner.temp }}/macos-native-dist/OpenScreen-macOS-*.zip
+            ${{ runner.temp }}/macos-native-dist/OpenScreen-macOS-*.zip.sha256

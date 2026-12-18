@@ -296,13 +296,7 @@ fn main() -> glib::ExitCode {
                     root_ref.clone(),
                     Rc::new(move |options| {
                         if let Some(hud) = h_slot_for_rec.borrow().as_ref() {
-                            hud.set_add_to_current_project(options.append);
-                            hud.sys_audio_btn.set_active(options.system_audio);
-                            hud.mic_btn.set_active(options.microphone);
-                            hud.camera_toggle_btn.set_active(options.camera);
-                            hud.cursor_btn.set_active(options.editable_cursor);
-                            hud.auto_zoom_switch.set_active(options.auto_zoom);
-                            hud.restore_wayland_safe();
+                            hud.launch_from_record_options(&options);
                         }
                     }),
                 );
@@ -320,9 +314,16 @@ fn main() -> glib::ExitCode {
                 add_to_current_project: false,
                 on_open_studio: {
                     let open_fn = Rc::clone(&open_studio);
+                    let ed_slot_studio = Rc::clone(&editor_slot);
                     let init = initial_doc.clone();
                     let init_path = launch.project_path.clone();
-                    Rc::new(move || open_fn(init.clone(), init_path.clone()))
+                    Rc::new(move || {
+                        if ed_slot_studio.borrow().is_some() {
+                            open_fn(None, None);
+                        } else {
+                            open_fn(init.clone(), init_path.clone());
+                        }
+                    })
                 },
                 on_toggle_record: {
                     let ts = Arc::clone(&tray_state);

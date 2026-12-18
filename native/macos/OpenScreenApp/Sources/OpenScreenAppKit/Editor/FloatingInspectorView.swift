@@ -20,6 +20,7 @@ public struct FloatingInspectorView: View {
 
     @State private var showClipPickerMenu = false
     @State private var webcamCropThumb: NSImage?
+    @State private var camBgCustomTab: BackgroundKind = .color
 
     public init(
         controller: AppDocumentController,
@@ -844,7 +845,7 @@ public struct FloatingInspectorView: View {
 
             // Camera background (`Original`/`Cutout`/`Blur`/`Custom`): ONLY shown when ONNX Runtime + model are present (P1-12)
             if services.onnxSegmentationAvailable {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 8) {
                     Text(i18n.string("inspector.cameraBackground")).font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
                     HStack(spacing: 6) {
                         camBgTile(i18n.string("inspector.camBgOriginal"), tag: "None", icon: "square-dashed", fallback: "square.dashed", palette: p)
@@ -852,6 +853,27 @@ public struct FloatingInspectorView: View {
                         camBgTile(i18n.string("inspector.camBgBlur"), tag: "Blur", icon: "sun", fallback: "aqi.medium", palette: p)
                         camBgTile(i18n.string("inspector.camBgCustom"), tag: "Custom", icon: "image", fallback: "photo", palette: p)
                     }
+
+                    if controller.composition.webcamBackgroundMode == "Blur" {
+                        sliderRow(
+                            i18n.string("inspector.blurIntensity"),
+                            value: $controller.composition.webcamBlurIntensity,
+                            range: 0...1,
+                            suffix: "%",
+                            scale: 100,
+                            resetValue: 0.5,
+                            undoComposition: true,
+                            palette: p
+                        )
+                    } else if controller.composition.webcamBackgroundMode == "Custom" {
+                        camCustomBgPicker(palette: p)
+                    }
+                }
+                .onAppear {
+                    syncCamBgCustomTab(from: controller.composition.webcamWallpaper)
+                }
+                .onChange(of: controller.composition.webcamWallpaper) { newValue in
+                    syncCamBgCustomTab(from: newValue)
                 }
             }
 
@@ -929,6 +951,135 @@ public struct FloatingInspectorView: View {
             .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
         }
+        .buttonStyle(.plain)
+    }
+
+    private func syncCamBgCustomTab(from value: String) {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("linear-gradient(") {
+            camBgCustomTab = .gradient
+        } else if trimmed.hasPrefix("#") || trimmed.isEmpty {
+            camBgCustomTab = .solid
+        } else {
+            camBgCustomTab = .image
+        }
+    }
+
+    private func camCustomBgPicker(palette p: ResolvedThemePalette) -> some View {
+        let camGradients: [(css: String, name: String, c1: Color, c2: Color)] = [
+            ("linear-gradient(135deg, #10b981 0%, #0f766e 100%)", "Emerald", Color(hex: "#10b981"), Color(hex: "#0f766e")),
+            ("linear-gradient(135deg, #0f172a 0%, #1e3a8a 100%)", "Cobalt", Color(hex: "#0f172a"), Color(hex: "#1e3a8a")),
+            ("linear-gradient(135deg, #3b0764 0%, #0a0d12 100%)", "Ultraviolet", Color(hex: "#3b0764"), Color(hex: "#0a0d12")),
+            ("linear-gradient(135deg, #0a0d12 0%, #192030 100%)", "Obsidian", Color(hex: "#0a0d12"), Color(hex: "#192030")),
+        ]
+        let camColors: [String] = [
+            "#10b981", "#0f172a", "#18181b", "#1e1b4b",
+            "#064e3b", "#7c2d12", "#881337", "#ffffff",
+        ]
+        let current = controller.composition.webcamWallpaper
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 2) {
+                camBgTabButton(i18n.string("inspector.bgImage"), kind: .image, palette: p)
+                camBgTabButton(i18n.string("inspector.bgGradient"), kind: .gradient, palette: p)
+                camBgTabButton(i18n.string("inspector.bgColor"), kind: .solid, palette: p)
+            }
+            .padding(3)
+            .background(p.fg.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
+
+            if camBgCustomTab == .image {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: 6), spacing: 5) {
+                    Button {
+                        let panel = NSOpenPanel()
+                        panel.allowedContentTypes = [.png, .jpeg, .image]
+                        panel.allowsMultipleSelection = false
+                        if panel.runModal() == .OK, let url = panel.url {
+                            controller.mutateComposition { $0.webcamWallpaper = url.path }
+                        }
+                    } label: {
+                        ZStack {
+                            Color.clear.aspectRatio(1, contentMode: .fit)
+                            LucideIconView("image-plus", size: 13, strokeWidth: 1.9, fallback: "photo.badge.plus")
+                                .foregroundStyle(p.muted)
+                        }
+                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(p.borderHi, style: StrokeStyle(lineWidth: 1, dash: [3])))
+                    }
+                    .buttonStyle(.plain)
+                    .help(i18n.string("inspector.chooseImage"))
+
+                    ForEach(Array(wallpaperNames.prefix(11).enumerated()), id: \.offset) { idx, wp in
+                        let val = "/wallpapers/\(wp)"
+                        let active = current == val
+                        Button {
+                            controller.mutateComposition { $0.webcamWallpaper = val }
+                        } label: {
+                            Group {
+                                if let nsImg = WallpaperAssetLoader.shared.image(for: val, thumbnail: true) {
+                                    Image(nsImage: nsImg)
+                                        .resizable()
+                                        .scaledToFill()
+                                } else {
+                                    LinearGradient(
+                                        colors: [gradientLabels[idx % 4].2, gradientLabels[idx % 4].3],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                }
+                            }
+                            .frame(minWidth: 0, maxWidth: .infinity)
+                            .aspectRatio(1, contentMode: .fit)
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6)
+                                    .stroke(active ? p.brand : Color.white.opacity(0.06), lineWidth: active ? 2 : 0.5)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            } else if camBgCustomTab == .gradient {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: 4), spacing: 5) {
+                    ForEach(camGradients, id: \.css) { item in
+                        let active = current == item.css
+                        Button {
+                            controller.mutateComposition { $0.webcamWallpaper = item.css }
+                        } label: {
+                            RoundedRectangle(cornerRadius: 8)
+                                .fill(LinearGradient(colors: [item.c1, item.c2], startPoint: .topLeading, endPoint: .bottomTrailing))
+                                .frame(height: 28)
+                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: active ? 2 : 1))
+                        }
+                        .buttonStyle(.plain)
+                        .help(item.name)
+                    }
+                }
+            } else {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: 8), spacing: 5) {
+                    ForEach(camColors, id: \.self) { hex in
+                        let active = current.lowercased() == hex.lowercased()
+                        Button {
+                            controller.mutateComposition { $0.webcamWallpaper = hex }
+                        } label: {
+                            RoundedRectangle(cornerRadius: 6)
+                                .fill(Color(hex: hex))
+                                .aspectRatio(1, contentMode: .fit)
+                                .overlay(RoundedRectangle(cornerRadius: 6).stroke(active ? p.brand : p.border, lineWidth: active ? 2 : 1))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+    }
+
+    private func camBgTabButton(_ label: String, kind: BackgroundKind, palette p: ResolvedThemePalette) -> some View {
+        let active = camBgCustomTab == kind
+        return Button(label) {
+            camBgCustomTab = kind
+        }
+        .font(.system(size: 11.5, weight: active ? .semibold : .medium))
+        .foregroundStyle(active ? p.fgEmphasis : p.muted)
+        .frame(maxWidth: .infinity, minHeight: 24)
+        .background(active ? p.surface1 : Color.clear, in: RoundedRectangle(cornerRadius: 7))
         .buttonStyle(.plain)
     }
 

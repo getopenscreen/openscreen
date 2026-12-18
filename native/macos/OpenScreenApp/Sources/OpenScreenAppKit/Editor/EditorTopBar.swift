@@ -13,6 +13,7 @@ public struct EditorTopBar: View {
     @ObservedObject var controller: AppDocumentController
     @ObservedObject var i18n: LocalizationManager
     @ObservedObject var services: AppServicesStore
+    @ObservedObject var updater: NativeUpdateController = .shared
     @Binding var openMenu: TopBarMenuKind
     public var onOpenExport: () -> Void
     public var onOpenSettings: () -> Void
@@ -225,6 +226,34 @@ public struct EditorTopBar: View {
                     }
                     .buttonStyle(.plain)
 
+                    // Blue self-update pill just before Export when an update is available/ready (`manual-e2e-checklist.md:987`)
+                    if let prepared = updater.preparedUpdate, !NativeScreenCaptureManager.shared.isRecording {
+                        Button {
+                            openMenu = .none
+                            Task { @MainActor in
+                                await updater.installPreparedUpdate(i18n: i18n)
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                LucideIconView("download", size: 14, strokeWidth: 2.2, fallback: "arrow.down.circle.fill")
+                                Text(i18n.currentLocale.hasPrefix("fr")
+                                    ? "Maj v\(prepared.version)"
+                                    : "Update v\(prepared.version)")
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 11)
+                            .frame(height: 32)
+                            .contentShape(Rectangle())
+                            .background(Color(red: 0x25 / 255.0, green: 0x63 / 255.0, blue: 0xeb / 255.0), in: RoundedRectangle(cornerRadius: 9))
+                        }
+                        .buttonStyle(.plain)
+                        .help(i18n.currentLocale.hasPrefix("fr")
+                            ? "Installer OpenScreen v\(prepared.version)"
+                            : "Install OpenScreen v\(prepared.version)")
+                    }
+
                     // Sole solid mint CTA: Export (disabled when project has no clips)
                     Button {
                         guard !controller.isEmptyProject else { return }
@@ -364,7 +393,7 @@ public struct WordmarkAppMenuView: View {
         case 7:
             showLangList.toggle()
         case 8:
-            NativeUpdateChecker.checkAndPresent(i18n: i18n)
+            NativeUpdateController.shared.checkManuallyAndPresent(i18n: i18n)
             onClose()
         case 9:
             NSApp.orderFrontStandardAboutPanel(options: [.applicationVersion: AppVersion.current])

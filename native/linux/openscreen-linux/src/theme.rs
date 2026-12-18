@@ -123,6 +123,21 @@ window.openscreen-root {{
 .openscreen-header button.openscreen-export-btn:hover {{
     background-color: {brand_lo};
 }}
+.openscreen-update-btn {{
+    background-color: #2563eb;
+    background-image: none;
+    box-shadow: none;
+    color: #ffffff;
+    border: none;
+    border-radius: 9px;
+    font-weight: 600;
+    font-size: 12.5px;
+    padding: 4px 11px;
+    min-height: 32px;
+}}
+.openscreen-update-btn:hover {{
+    background-color: #1d4ed8;
+}}
 .openscreen-header button.openscreen-export-btn:disabled,
 .openscreen-export-btn:disabled {{
     opacity: 0.42;
@@ -289,32 +304,114 @@ headerbar .openscreen-mode-pill button.toggle:checked,
     background-color: {surface_1};
     border-color: {brand};
 }}
-.openscreen-rec-badge {{
-    background-color: {surface_2};
-    border: 1px solid {border};
-    border-radius: 9999px;
-    padding: 4px 12px;
-    font-size: 12px;
+.openscreen-rec-preview {{
+    background: linear-gradient(135deg, #1a1c22 0%, #0e0f14 100%);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 16px;
+    color: #f5f7fa;
+    box-shadow: 0 24px 56px rgba(0, 0, 0, 0.55), 0 8px 20px rgba(0, 0, 0, 0.35);
+}}
+.openscreen-rec-preview-title {{
+    color: rgba(255, 255, 255, 0.88);
+    font-size: 13.5px;
     font-weight: 600;
-    color: {fg_emph};
+}}
+.openscreen-rec-preview-hint {{
+    color: rgba(255, 255, 255, 0.56);
+    font-size: 12.5px;
+    font-weight: 400;
+}}
+.openscreen-rec-panel {{
+    background-color: {surface_1};
+    border: 1px solid {border};
+    border-radius: 16px;
+    color: {fg};
+}}
+.openscreen-rec-badge {{
+    background-color: rgba(8, 10, 13, 0.68);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 9999px;
+    padding: 5px 12px;
+    font-size: 12px;
+    font-weight: 500;
+    color: #f5f7fa;
 }}
 .openscreen-rec-toggle {{
     background-color: {surface_2};
     background-image: none;
     box-shadow: none;
     border: 1px solid {border};
-    border-radius: 8px;
+    border-radius: 9px;
     color: {muted};
     font-size: 12px;
     font-weight: 600;
     padding: 4px 12px;
-    min-width: 44px;
-    min-height: 28px;
+    min-width: 48px;
+    min-height: 30px;
+}}
+.openscreen-rec-toggle:hover {{
+    border-color: {border_hi};
+    color: {fg_emph};
 }}
 .openscreen-rec-toggle:checked {{
     background-color: {accent_soft};
     border: 1px solid {accent_border};
     color: {brand};
+}}
+.openscreen-rec-picker-btn {{
+    background-color: {surface_2};
+    background-image: none;
+    box-shadow: none;
+    border: 1px solid {border};
+    border-radius: 9px;
+    color: {fg};
+    font-size: 12.5px;
+    font-weight: 500;
+    padding: 4px 10px;
+    min-height: 30px;
+}}
+.openscreen-rec-picker-btn:hover {{
+    border-color: {border_hi};
+    background-color: {surface_3};
+}}
+.openscreen-rec-cancel-btn {{
+    background-color: {surface_1};
+    background-image: none;
+    box-shadow: none;
+    border: 1px solid {border};
+    border-radius: 12px;
+    color: {fg_2};
+    font-size: 13.5px;
+    font-weight: 500;
+    padding: 0 18px;
+    min-height: 44px;
+}}
+.openscreen-rec-cancel-btn:hover {{
+    background-color: {surface_2};
+    border-color: {border_hi};
+    color: {fg_emph};
+}}
+.openscreen-rec-start-btn {{
+    background-color: {brand};
+    background-image: none;
+    box-shadow: 0 6px 20px rgba(16, 185, 129, 0.24);
+    color: {accent_on};
+    border: none;
+    border-radius: 13px;
+    font-weight: 700;
+    font-size: 14px;
+    padding: 0 22px;
+    min-width: 176px;
+    min-height: 48px;
+}}
+.openscreen-rec-start-btn:hover {{
+    background-color: {brand_lo};
+}}
+.openscreen-rec-start-dot {{
+    background-color: #ffffff;
+    border-radius: 9999px;
+    min-width: 9px;
+    min-height: 9px;
 }}
 .openscreen-media-thumb {{
     background: linear-gradient(135deg, #fb7185 0%, #fb923c 100%);
@@ -418,6 +515,21 @@ switch:checked {{
 }}
 .openscreen-export-btn:hover {{
     background-color: {brand_lo};
+}}
+.openscreen-update-btn {{
+    background-color: #2563eb;
+    background-image: none;
+    box-shadow: none;
+    color: #ffffff;
+    border: none;
+    border-radius: 9px;
+    font-weight: 600;
+    font-size: 12.5px;
+    padding: 4px 11px;
+    min-height: 32px;
+}}
+.openscreen-update-btn:hover {{
+    background-color: #1d4ed8;
 }}
 .openscreen-badge-accent {{
     background-color: {accent_soft};
@@ -692,6 +804,8 @@ mod tests {
         let css = dark.to_gtk_css();
         assert!(css.contains(".openscreen-hud-bar"));
         assert!(css.contains(".openscreen-countdown-pill"));
+        assert!(css.contains(".openscreen-rec-preview"));
+        assert!(css.contains(".openscreen-rec-start-btn"));
         assert!(css.contains("#10b981"));
     }
 }

@@ -379,6 +379,422 @@ public final class ZeroCopyPreviewPlayer: ObservableObject, @unchecked Sendable 
     }
 }
 
+/// Camera background segmentation modes matching `crates/openscreen-core/src/scene.rs`.
+public enum WebcamBackgroundEffectMode: UInt32, Equatable, Sendable {
+    case original = 0
+    case cutout = 1
+    case blur = 2
+    case custom = 3
+
+    public init(modeString: String) {
+        switch modeString.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "transparent", "cutout":
+            self = .cutout
+        case "blur":
+            self = .blur
+        case "custom":
+            self = .custom
+        default:
+            self = .original
+        }
+    }
+}
+
+/// Parsed custom camera background spec matching `parse_background_value` in `crates/openscreen-core/src/scene.rs`.
+public enum WebcamCustomBackgroundSpec: Equatable, Sendable {
+    case solid(hex: String)
+    case gradient(angleDeg: Double, startHex: String, endHex: String)
+    case image(value: String)
+
+    public static func parse(_ raw: String) -> WebcamCustomBackgroundSpec {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            return .solid(hex: "#10b981")
+        }
+        if trimmed.hasPrefix("#") {
+            return .solid(hex: trimmed)
+        }
+        if trimmed.lowercased().hasPrefix("linear-gradient("), trimmed.hasSuffix(")") {
+            let startIdx = trimmed.index(trimmed.startIndex, offsetBy: "linear-gradient(".count)
+            let endIdx = trimmed.index(before: trimmed.endIndex)
+            let inner = String(trimmed[startIdx..<endIdx])
+            let parts = inner.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            var angleDeg = 135.0
+            var stops: [String] = []
+            for (idx, part) in parts.enumerated() where !part.isEmpty {
+                if idx == 0 && !part.hasPrefix("#") && part.lowercased().hasSuffix("deg") {
+                    let numStr = String(part.dropLast(3)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if let parsed = Double(numStr), parsed.isFinite {
+                        angleDeg = parsed.truncatingRemainder(dividingBy: 360.0)
+                        if angleDeg < 0 { angleDeg += 360.0 }
+                    }
+                    continue
+                }
+                if let token = part.split(whereSeparator: { $0.isWhitespace }).first, token.hasPrefix("#") {
+                    stops.append(String(token))
+                }
+            }
+            let first = stops.first ?? "#10b981"
+            let last = stops.count >= 2 ? stops.last! : first
+            return .gradient(angleDeg: angleDeg, startHex: first, endHex: last)
+        }
+        return .image(value: trimmed)
+    }
+
+    public var gradientDirection: SIMD2<Float> {
+        switch self {
+        case let .gradient(angleDeg, _, _):
+            let rad = Float(angleDeg * .pi / 180.0)
+            return SIMD2<Float>(sin(rad), -cos(rad))
+        case .solid, .image:
+            return SIMD2<Float>(0.70710677, 0.70710677)
+        }
+    }
+
+    public var resolvedImagePath: String? {
+        guard case let .image(value) = self else { return nil }
+        let fm = FileManager.default
+        if !value.hasPrefix("/wallpapers/"), fm.fileExists(atPath: value) {
+            return value
+        }
+        if let resolved = try? OpenScreenAppServices.resolveBundledAssetPath(value),
+           !resolved.isEmpty,
+           fm.fileExists(atPath: resolved) {
+            return resolved
+        }
+        let filename = URL(fileURLWithPath: value).lastPathComponent
+        if !filename.isEmpty,
+           let res = Bundle.main.resourceURL {
+            let bundled = res.appendingPathComponent("wallpapers", isDirectory: true).appendingPathComponent(filename)
+            if fm.fileExists(atPath: bundled.path) {
+                return bundled.path
+            }
+        }
+        return nil
+    }
+}
+
+/// Non-blocking, latest-wins background ONNX webcam segmentation worker for macOS live preview.
+/// - Zero ONNX work when camera background mode is `Original` (`None`) or ONNX is unavailable.
+/// - Rate-limited to 30 Hz during playback (matching `crates/compositor/src/segmentation.rs`),
+///   with immediate latest-wins coalescing while scrubbing or paused.
+/// - Feeds 256x144 R8 masks to `MetalZeroCopyHostView` for live Metal playback/scrubbing AND
+///   pre-masked cutout `NSImage`s for the paused SwiftUI stage.
+public final class WebcamSegmentationController: ObservableObject, @unchecked Sendable {
+    private struct FrameKey: Equatable {
+        let path: String
+        let bucket: Int
+        let bufferID: ObjectIdentifier
+    }
+
+    private struct PendingJob {
+        let generation: UInt64
+        let key: FrameKey
+        let pixelBuffer: CVPixelBuffer
+        let producePausedImage: Bool
+        let configDir: URL?
+    }
+
+    private let lock = NSLock()
+    private let workerQueue = DispatchQueue(label: "com.getopenscreen.webcam.segmentation", qos: .userInitiated)
+    private let minPlaybackIntervalSec: CFTimeInterval = 1.0 / 30.0
+
+    private var segmenter: NativeWebcamSegmenter?
+    private var loadFailed: Bool = false
+    private var maskScratch: [UInt8] = []
+    private var workerRunning: Bool = false
+    private var generation: UInt64 = 0
+    private var pendingJob: PendingJob?
+    private var lastSubmitHostTime: CFTimeInterval = 0
+    private var lastMaskKey: FrameKey?
+    private var lastMaskBytes: [UInt8] = []
+    private var lastMaskSize: (width: Int, height: Int) = (0, 0)
+    private var lastPausedCutoutKey: FrameKey?
+    private var isActive: Bool = false
+
+    private var pausedCutoutEntry: (path: String, image: NSImage)?
+    @Published public private(set) var pausedCutoutRevision: UInt64 = 0
+
+    /// Invoked off the main thread whenever a fresh 256x144 R8 mask is produced.
+    public var onMaskReady: (([UInt8], Int, Int) -> Void)?
+
+    public init() {}
+
+    public func pausedCutoutImage(for path: String?) -> NSImage? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let path, let entry = pausedCutoutEntry, entry.path == path else { return nil }
+        return entry.image
+    }
+
+    public func submit(
+        pixelBuffer: CVPixelBuffer,
+        cameraPath: String,
+        sourceSec: Double,
+        playing: Bool,
+        producePausedImage: Bool,
+        configDir: URL?
+    ) {
+        let bucket = Int((max(0, sourceSec) * 30.0).rounded())
+        let key = FrameKey(path: cameraPath, bucket: bucket, bufferID: ObjectIdentifier(pixelBuffer))
+        let now = CACurrentMediaTime()
+
+        lock.lock()
+        if loadFailed {
+            lock.unlock()
+            return
+        }
+        isActive = true
+        if lastMaskKey == key && (!producePausedImage || lastPausedCutoutKey == key) {
+            lock.unlock()
+            return
+        }
+        if playing && lastMaskKey != nil && (now - lastSubmitHostTime) < minPlaybackIntervalSec {
+            lock.unlock()
+            return
+        }
+        lastSubmitHostTime = now
+        let gen = generation
+        pendingJob = PendingJob(
+            generation: gen,
+            key: key,
+            pixelBuffer: pixelBuffer,
+            producePausedImage: producePausedImage,
+            configDir: configDir
+        )
+        if workerRunning {
+            lock.unlock()
+            return
+        }
+        workerRunning = true
+        lock.unlock()
+
+        workerQueue.async { [weak self] in
+            self?.drainQueue()
+        }
+    }
+
+    public func clearIfNeeded() {
+        lock.lock()
+        let needsClear = isActive || pausedCutoutEntry != nil || lastMaskKey != nil || pendingJob != nil
+        guard needsClear else {
+            lock.unlock()
+            return
+        }
+        isActive = false
+        generation &+= 1
+        pendingJob = nil
+        lastMaskKey = nil
+        lastPausedCutoutKey = nil
+        pausedCutoutEntry = nil
+        lock.unlock()
+
+        DispatchQueue.main.async { [weak self] in
+            self?.pausedCutoutRevision &+= 1
+        }
+    }
+
+    private func drainQueue() {
+        while true {
+            lock.lock()
+            guard let job = pendingJob else {
+                workerRunning = false
+                lock.unlock()
+                return
+            }
+            pendingJob = nil
+            let currentGen = generation
+            let cachedMaskHit = (lastMaskKey == job.key && !lastMaskBytes.isEmpty)
+            let cachedMask = cachedMaskHit ? lastMaskBytes : []
+            let cachedSize = lastMaskSize
+            let maskCb = onMaskReady
+            lock.unlock()
+
+            if job.generation != currentGen {
+                continue
+            }
+
+            let maskBytes: [UInt8]
+            let maskW: Int
+            let maskH: Int
+            if cachedMaskHit {
+                maskBytes = cachedMask
+                maskW = cachedSize.width
+                maskH = cachedSize.height
+            } else {
+                guard let seg = ensureSegmenter(configDir: job.configDir) else {
+                    lock.lock()
+                    workerRunning = false
+                    pendingJob = nil
+                    lock.unlock()
+                    return
+                }
+                do {
+                    try seg.segment(pixelBuffer: job.pixelBuffer, into: &maskScratch)
+                    maskBytes = maskScratch
+                    maskW = NativeWebcamSegmenter.maskWidth
+                    maskH = NativeWebcamSegmenter.maskHeight
+                } catch {
+                    continue
+                }
+
+                lock.lock()
+                let stillCurrent = (generation == job.generation)
+                if stillCurrent {
+                    lastMaskKey = job.key
+                    lastMaskBytes = maskBytes
+                    lastMaskSize = (maskW, maskH)
+                }
+                lock.unlock()
+
+                if !stillCurrent {
+                    continue
+                }
+                maskCb?(maskBytes, maskW, maskH)
+            }
+
+            if job.producePausedImage,
+               let cutout = Self.applyMask(
+                   to: job.pixelBuffer,
+                   mask: maskBytes,
+                   maskWidth: maskW,
+                   maskHeight: maskH
+               ) {
+                lock.lock()
+                let stillCurrent = (generation == job.generation)
+                if stillCurrent {
+                    lastPausedCutoutKey = job.key
+                    pausedCutoutEntry = (path: job.key.path, image: cutout)
+                }
+                lock.unlock()
+
+                if stillCurrent {
+                    DispatchQueue.main.async { [weak self] in
+                        self?.pausedCutoutRevision &+= 1
+                    }
+                }
+            }
+        }
+    }
+
+    private func ensureSegmenter(configDir: URL?) -> NativeWebcamSegmenter? {
+        if let existing = segmenter {
+            return existing
+        }
+        let modelPath = OnnxSegmentationProbe.resolveModelPath(configDir: configDir)
+        let runtimePath = OnnxSegmentationProbe.resolveRuntimeDylibPath()
+        do {
+            let created = try NativeWebcamSegmenter(modelPath: modelPath, runtimePath: runtimePath)
+            segmenter = created
+            return created
+        } catch {
+            lock.lock()
+            loadFailed = true
+            lock.unlock()
+            return nil
+        }
+    }
+
+    /// Creates an 8-bit grayscale `CGImage` mask (`0` = transparent background, `255` = opaque subject).
+    public static func makeMaskCGImage(mask: [UInt8], width: Int, height: Int) -> CGImage? {
+        guard width > 0, height > 0, mask.count >= width * height else { return nil }
+        let data = Data(mask.prefix(width * height))
+        guard let provider = CGDataProvider(data: data as CFData) else { return nil }
+        return CGImage(
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bitsPerPixel: 8,
+            bytesPerRow: width,
+            space: CGColorSpaceCreateDeviceGray(),
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: true,
+            intent: .defaultIntent
+        )
+    }
+
+    /// Applies an R8 ONNX alpha mask (`0` = background, `255` = subject) to a `CGImage`,
+    /// returning a transparent-background cutout `NSImage` for paused SwiftUI composition.
+    public static func applyMask(
+        to cgImage: CGImage,
+        mask: [UInt8],
+        maskWidth: Int,
+        maskHeight: Int
+    ) -> NSImage? {
+        let width = cgImage.width
+        let height = cgImage.height
+        guard width > 0, height > 0,
+              let maskCG = makeMaskCGImage(mask: mask, width: maskWidth, height: maskHeight) else {
+            return nil
+        }
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+        guard let ctx = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo
+        ) else {
+            return nil
+        }
+        let rect = CGRect(x: 0, y: 0, width: width, height: height)
+        ctx.clear(rect)
+        ctx.interpolationQuality = .high
+        ctx.clip(to: rect, mask: maskCG)
+        ctx.draw(cgImage, in: rect)
+        guard let outCG = ctx.makeImage() else { return nil }
+        return NSImage(cgImage: outCG, size: NSSize(width: width, height: height))
+    }
+
+    /// Applies an R8 ONNX alpha mask to a `kCVPixelFormatType_32BGRA` `CVPixelBuffer`.
+    public static func applyMask(
+        to pixelBuffer: CVPixelBuffer,
+        mask: [UInt8],
+        maskWidth: Int,
+        maskHeight: Int
+    ) -> NSImage? {
+        guard CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_32BGRA else {
+            return nil
+        }
+        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+        let width = CVPixelBufferGetWidth(pixelBuffer)
+        let height = CVPixelBufferGetHeight(pixelBuffer)
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
+        guard width > 0, height > 0, bytesPerRow >= width * 4,
+              let base = CVPixelBufferGetBaseAddress(pixelBuffer) else {
+            CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly)
+            return nil
+        }
+        let pixelData = Data(bytes: base, count: bytesPerRow * height)
+        CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly)
+
+        guard let provider = CGDataProvider(data: pixelData as CFData),
+              let camCG = CGImage(
+                  width: width,
+                  height: height,
+                  bitsPerComponent: 8,
+                  bitsPerPixel: 32,
+                  bytesPerRow: bytesPerRow,
+                  space: CGColorSpaceCreateDeviceRGB(),
+                  bitmapInfo: CGBitmapInfo(
+                      rawValue: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.noneSkipFirst.rawValue
+                  ),
+                  provider: provider,
+                  decode: nil,
+                  shouldInterpolate: true,
+                  intent: .defaultIntent
+              ) else {
+            return nil
+        }
+        return applyMask(to: camCG, mask: mask, maskWidth: maskWidth, maskHeight: maskHeight)
+    }
+}
+
 /// A single frame calculation for the paused image, the Metal transport and
 /// hit testing. Camera coordinates are relative to the background canvas.
 struct PreviewStageLayout {
@@ -580,7 +996,11 @@ public enum MetalSceneParamsBuilder {
         return params
     }
 
-    public static func build(from controller: AppDocumentController, stageSize: CGSize = CGSize(width: 1280, height: 720)) -> MetalSceneRenderParams {
+    public static func build(
+        from controller: AppDocumentController,
+        stageSize: CGSize = CGSize(width: 1280, height: 720),
+        onnxAvailable: Bool = false
+    ) -> MetalSceneRenderParams {
         var params = screen(from: controller)
         let comp = controller.composition
 
@@ -627,6 +1047,30 @@ public enum MetalSceneParamsBuilder {
             }
         }()
         params.webcamMirror = comp.webcamMirror
+        let camBgMode = onnxAvailable ? WebcamBackgroundEffectMode(modeString: comp.webcamBackgroundMode) : .original
+        params.webcamBgMode = camBgMode.rawValue
+        params.webcamBlurIntensity = Float(max(0.0, min(1.0, comp.webcamBlurIntensity)))
+        if camBgMode == .custom {
+            let spec = WebcamCustomBackgroundSpec.parse(comp.webcamWallpaper)
+            switch spec {
+            case let .solid(hex):
+                let c = rgbaFloat(hex: hex)
+                params.webcamBgColorTop = c
+                params.webcamBgColorBottom = c
+                params.webcamBgImagePath = nil
+            case let .gradient(_, startHex, endHex):
+                params.webcamBgColorTop = rgbaFloat(hex: startHex)
+                params.webcamBgColorBottom = rgbaFloat(hex: endHex)
+                params.webcamBgGradientDir = spec.gradientDirection
+                params.webcamBgImagePath = nil
+            case .image:
+                params.webcamBgColorTop = SIMD4<Float>(0.06, 0.09, 0.16, 1.0)
+                params.webcamBgColorBottom = SIMD4<Float>(0.06, 0.09, 0.16, 1.0)
+                params.webcamBgImagePath = spec.resolvedImagePath
+            }
+        } else {
+            params.webcamBgImagePath = nil
+        }
 
         params.annotations = controller.activeAnnotations(at: controller.timelineSec).map { ann in
             let kind: UInt32
@@ -704,25 +1148,39 @@ public struct MetalZeroCopyCanvasRepresentable: NSViewRepresentable {
     @ObservedObject var previewPlayer: ZeroCopyPreviewPlayer
     @ObservedObject var cameraPlayer: ZeroCopyPreviewPlayer
     @ObservedObject var webcam: WebcamCaptureManager
+    @ObservedObject var webcamSegmenter: WebcamSegmentationController
+    @ObservedObject var services: AppServicesStore
     @Binding var viewportRect: OsViewportRect
 
+    @MainActor
     public init(
         controller: AppDocumentController,
         previewPlayer: ZeroCopyPreviewPlayer,
         cameraPlayer: ZeroCopyPreviewPlayer,
         webcam: WebcamCaptureManager,
+        webcamSegmenter: WebcamSegmentationController = WebcamSegmentationController(),
+        services: AppServicesStore = .shared,
         viewportRect: Binding<OsViewportRect>
     ) {
         self.controller = controller
         self.previewPlayer = previewPlayer
         self.cameraPlayer = cameraPlayer
         self.webcam = webcam
+        self.webcamSegmenter = webcamSegmenter
+        self.services = services
         self._viewportRect = viewportRect
     }
 
     public func makeNSView(context: Context) -> MetalZeroCopyHostView {
         let host = MetalZeroCopyHostView(frame: .zero)
         previewPlayer.perfTelemetry = controller.perfTelemetry
+        webcamSegmenter.onMaskReady = { [weak host] mask, width, height in
+            guard let host else { return }
+            host.updateWebcamMask(mask, width: width, height: height)
+            DispatchQueue.main.async { [weak host] in
+                host?.renderCurrentFrame()
+            }
+        }
         host.stageViewport = { size in
             PreviewStageLayout(
                 size: size,
@@ -759,6 +1217,7 @@ public struct MetalZeroCopyCanvasRepresentable: NSViewRepresentable {
                 guard let clip = controller.previewClip else {
                     previewPlayer.loadIfNeeded(path: nil)
                     cameraPlayer.loadIfNeeded(path: nil)
+                    webcamSegmenter.clearIfNeeded()
                     host.clearSceneBuffers()
                     return
                 }
@@ -779,7 +1238,28 @@ public struct MetalZeroCopyCanvasRepresentable: NSViewRepresentable {
                 cameraPlayer.syncPlaybackTransport(playing: playing, sourceSec: camSec, rate: effectiveRate)
                 let webcamBuffer = clip.camera == nil ? nil : cameraPlayer.copyPixelBuffer(
                     atSourceSec: camSec, playing: playing, scrubbing: controller.isScrubbing)
-                let params = MetalSceneParamsBuilder.build(from: controller, stageSize: host.bounds.size)
+                let onnxAvailable = services.onnxSegmentationAvailable
+                let params = MetalSceneParamsBuilder.build(
+                    from: controller,
+                    stageSize: host.bounds.size,
+                    onnxAvailable: onnxAvailable
+                )
+                if params.webcamBgMode != 0,
+                   params.webcamRectNorm.z > 0.001,
+                   let camPath = clip.camera,
+                   let webcamBuffer {
+                    webcamSegmenter.submit(
+                        pixelBuffer: webcamBuffer,
+                        cameraPath: camPath,
+                        sourceSec: camSec,
+                        playing: playing,
+                        producePausedImage: !playing && !controller.isScrubbing,
+                        configDir: services.configDir
+                    )
+                } else {
+                    webcamSegmenter.clearIfNeeded()
+                    host.clearWebcamMask()
+                }
                 host.submitZeroCopyScene(screenBuffer: screenBuffer, webcamBuffer: webcamBuffer, params: params)
 
                 // 3. Record frame timing into `OPENSCREEN_PERF_LOG` (`os_perf_record_ui_frame`)
@@ -828,6 +1308,7 @@ public struct MetalPreviewContainerView: View {
 
     @StateObject private var previewPlayer = ZeroCopyPreviewPlayer()
     @StateObject private var cameraPlayer = ZeroCopyPreviewPlayer()
+    @StateObject private var webcamSegmenter = WebcamSegmentationController()
     @State private var viewportRect = OsViewportRect(x: 0, y: 0, width: 640, height: 360, scale: 1)
 
     @MainActor
@@ -870,6 +1351,8 @@ public struct MetalPreviewContainerView: View {
                         previewPlayer: previewPlayer,
                         cameraPlayer: cameraPlayer,
                         webcam: webcam,
+                        webcamSegmenter: webcamSegmenter,
+                        services: services,
                         viewportRect: $viewportRect
                     )
                     .frame(width: geo.size.width, height: geo.size.height)
@@ -920,6 +1403,12 @@ public struct MetalPreviewContainerView: View {
                 if controller.isEmptyProject {
                     previewPlayer.loadIfNeeded(path: nil)
                     cameraPlayer.loadIfNeeded(path: nil)
+                    webcamSegmenter.clearIfNeeded()
+                }
+            }
+            .onChange(of: controller.composition.webcamBackgroundMode) { newMode in
+                if WebcamBackgroundEffectMode(modeString: newMode) == .original {
+                    webcamSegmenter.clearIfNeeded()
                 }
             }
         }
@@ -1052,11 +1541,19 @@ public struct MetalPreviewContainerView: View {
                     .offset(x: layout.screenOrigin.x, y: layout.screenOrigin.y)
                 }
 
-                // 5. Webcam layer supporting PiP, Dual Frame, Vertical Stack, and Fullscreen Camera Only
+                // 5. Webcam layer supporting PiP, Dual Frame, Vertical Stack, Fullscreen Camera Only,
+                //    and live ONNX background segmentation (Cutout / Blur / Custom) matching Rust export
                 if layout.cameraVisible, hasCamera,
                    let camImg = cameraPlayer.pausedImage(path: controller.previewClip?.camera) {
+                    let camBgMode = services.onnxSegmentationAvailable
+                        ? WebcamBackgroundEffectMode(modeString: comp.webcamBackgroundMode)
+                        : .original
+                    let cutoutImg = (camBgMode != .original)
+                        ? webcamSegmenter.pausedCutoutImage(for: controller.previewClip?.camera)
+                        : nil
+                    let isCutoutActive = (camBgMode == .cutout && cutoutImg != nil)
                     let camShadow: Double = {
-                        if comp.layoutPreset == .cameraOnly { return 0 }
+                        if comp.layoutPreset == .cameraOnly || isCutoutActive { return 0 }
                         switch comp.webcamShadow {
                         case "None": return 0
                         case "Light": return 0.25
@@ -1064,15 +1561,63 @@ public struct MetalPreviewContainerView: View {
                         default: return 0.45
                         }
                     }()
-                    Image(nsImage: camImg)
-                        .resizable()
-                        .scaledToFill()
-                        .scaleEffect(x: comp.webcamMirror ? -1 : 1, y: 1)
-                        .frame(width: layout.camera.width, height: layout.camera.height)
-                        .clipped()
-                        .clipShape(RoundedRectangle(cornerRadius: layout.cameraCornerRadius))
-                        .shadow(color: .black.opacity(camShadow), radius: camShadow > 0 ? 8 : 0, y: camShadow > 0 ? 4 : 0)
-                        .offset(x: layout.camera.minX, y: layout.camera.minY)
+                    let camW = layout.camera.width
+                    let camH = layout.camera.height
+                    Group {
+                        if let cutoutImg, camBgMode == .cutout {
+                            Image(nsImage: cutoutImg)
+                                .resizable()
+                                .scaledToFill()
+                                .scaleEffect(x: comp.webcamMirror ? -1 : 1, y: 1)
+                                .frame(width: camW, height: camH)
+                                .clipped()
+                        } else if let cutoutImg, camBgMode == .blur {
+                            ZStack {
+                                Image(nsImage: camImg)
+                                    .resizable()
+                                    .scaledToFill()
+                                    .scaleEffect(x: comp.webcamMirror ? -1 : 1, y: 1)
+                                    .frame(width: camW, height: camH)
+                                    .clipped()
+                                    .blur(
+                                        radius: CGFloat(max(0.0, min(1.0, comp.webcamBlurIntensity)) * 18.0 + 2.0),
+                                        opaque: true
+                                    )
+                                Image(nsImage: cutoutImg)
+                                    .resizable()
+                                    .scaledToFill()
+                                    .scaleEffect(x: comp.webcamMirror ? -1 : 1, y: 1)
+                                    .frame(width: camW, height: camH)
+                                    .clipped()
+                            }
+                        } else if let cutoutImg, camBgMode == .custom {
+                            ZStack {
+                                webcamCustomBackgroundView(
+                                    spec: WebcamCustomBackgroundSpec.parse(comp.webcamWallpaper)
+                                )
+                                .frame(width: camW, height: camH)
+                                .clipped()
+                                Image(nsImage: cutoutImg)
+                                    .resizable()
+                                    .scaledToFill()
+                                    .scaleEffect(x: comp.webcamMirror ? -1 : 1, y: 1)
+                                    .frame(width: camW, height: camH)
+                                    .clipped()
+                            }
+                        } else {
+                            Image(nsImage: camImg)
+                                .resizable()
+                                .scaledToFill()
+                                .scaleEffect(x: comp.webcamMirror ? -1 : 1, y: 1)
+                                .frame(width: camW, height: camH)
+                                .clipped()
+                        }
+                    }
+                    .frame(width: camW, height: camH)
+                    .clipped()
+                    .clipShape(RoundedRectangle(cornerRadius: layout.cameraCornerRadius))
+                    .shadow(color: .black.opacity(camShadow), radius: camShadow > 0 ? 8 : 0, y: camShadow > 0 ? 4 : 0)
+                    .offset(x: layout.camera.minX, y: layout.camera.minY)
                 }
             }
             .frame(width: canvasW, height: canvasH)
@@ -1080,6 +1625,31 @@ public struct MetalPreviewContainerView: View {
             .shadow(color: Color.black.opacity(0.42), radius: 22, y: 10)
         }
         .frame(width: size.width, height: size.height)
+    }
+
+    @ViewBuilder
+    private func webcamCustomBackgroundView(spec: WebcamCustomBackgroundSpec) -> some View {
+        switch spec {
+        case let .solid(hex):
+            Color(hex: hex)
+        case let .gradient(angleDeg, startHex, endHex):
+            let rad = angleDeg * .pi / 180.0
+            let dx = sin(rad) * 0.5
+            let dy = -cos(rad) * 0.5
+            LinearGradient(
+                colors: [Color(hex: startHex), Color(hex: endHex)],
+                startPoint: UnitPoint(x: 0.5 - dx, y: 0.5 - dy),
+                endPoint: UnitPoint(x: 0.5 + dx, y: 0.5 + dy)
+            )
+        case let .image(value):
+            if let img = WallpaperAssetLoader.shared.image(for: value, thumbnail: false) {
+                Image(nsImage: img)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                Color(hex: "#0f172a")
+            }
+        }
     }
 
     private var emptyStageCTAView: some View {

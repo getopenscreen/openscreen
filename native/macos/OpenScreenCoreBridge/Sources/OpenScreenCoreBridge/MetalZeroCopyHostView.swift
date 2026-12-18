@@ -73,6 +73,22 @@ public final class SharedMetalContext {
         tex.replace(region: MTLRegionMake2D(0, 0, 2, 2), mipmapLevel: 0, withBytes: pixel, bytesPerRow: 8)
         return tex
     }
+
+    /// Creates a minimal 2x2 fallback R8 mask texture (255 = fully opaque foreground).
+    public func makeSolidMaskTexture(value: UInt8 = 255) -> MTLTexture? {
+        guard let device else { return nil }
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .r8Unorm,
+            width: 2,
+            height: 2,
+            mipmapped: false
+        )
+        desc.usage = [.shaderRead]
+        guard let tex = device.makeTexture(descriptor: desc) else { return nil }
+        let bytes: [UInt8] = [value, value, value, value]
+        tex.replace(region: MTLRegionMake2D(0, 0, 2, 2), mipmapLevel: 0, withBytes: bytes, bytesPerRow: 2)
+        return tex
+    }
 }
 
 public struct MetalAnnotationVector: Equatable, Sendable {
@@ -146,6 +162,12 @@ public struct MetalSceneRenderParams: Equatable, Sendable {
     public var webcamRectNorm: SIMD4<Float> = .zero // x, y, w, h relative to viewport; w=0 hidden
     public var webcamShape: UInt32 = 1 // 0=circle, 1=rounded, 2=square, 3=block-rounded (no ring), 4=fullscreen (no ring)
     public var webcamMirror: Bool = true
+    public var webcamBgMode: UInt32 = 0 // 0=original, 1=cutout, 2=blur, 3=custom
+    public var webcamBlurIntensity: Float = 0.5
+    public var webcamBgColorTop: SIMD4<Float> = SIMD4<Float>(0.06, 0.72, 0.51, 1.0)
+    public var webcamBgColorBottom: SIMD4<Float> = SIMD4<Float>(0.06, 0.72, 0.51, 1.0)
+    public var webcamBgGradientDir: SIMD2<Float> = SIMD2<Float>(0.70710677, 0.70710677)
+    public var webcamBgImagePath: String? = nil
     public var hideScreenLayer: Bool = false
     public var cursorNorm: SIMD2<Float> = SIMD2<Float>(-1, -1) // <0 hides cursor
     public var cursorScale: Float = 3.6
@@ -187,6 +209,43 @@ public final class MetalZeroCopyPipelines {
         uint bgMotionKind;
         uint webcamShape;
         uint webcamMirror;
+    };
+
+    struct WebcamEffectUniforms {
+        float4 customBgColorTop;
+        float4 customBgColorBottom;
+        float2 customBgGradDir;
+        float blurIntensity;
+        uint bgMode;
+        uint hasMask;
+        uint hasCustomImage;
+        uint _pad0;
+        uint _pad1;
+    };
+
+    // 21-tap golden-angle Vogel disk matching `crates/compositor/src/shaders.metal` (`blur_webcam_bg`).
+    constant float3 OS_VOGEL_TAPS[21] = {
+        float3( 0.154303,  0.000000, 0.942213),
+        float3(-0.197070,  0.180532, 0.836464),
+        float3( 0.030165, -0.343712, 0.742584),
+        float3( 0.248394,  0.323986, 0.659241),
+        float3(-0.455834, -0.080631, 0.585251),
+        float3( 0.431806, -0.274679, 0.519566),
+        float3(-0.144431,  0.537274, 0.461253),
+        float3(-0.275445, -0.530352, 0.409484),
+        float3( 0.597605,  0.218244, 0.363526),
+        float3(-0.621708,  0.256632, 0.322726),
+        float3( 0.299704, -0.640451, 0.286505),
+        float3( 0.221474,  0.706094, 0.254349),
+        float3(-0.667525, -0.386844, 0.225802),
+        float3( 0.783083, -0.172159, 0.200460),
+        float3(-0.477903,  0.679768, 0.177961),
+        float3(-0.110407, -0.852001, 0.157988),
+        float3( 0.677789,  0.571241, 0.140256),
+        float3(-0.912091,  0.037718, 0.124514),
+        float3( 0.665301, -0.662063, 0.110540),
+        float3(-0.044511,  0.962596, 0.098133),
+        float3(-0.633036, -0.758588, 0.087119)
     };
 
     struct AnnotationUniform {
@@ -289,7 +348,10 @@ public final class MetalZeroCopyPipelines {
 
     fragment float4 os_webcam_fragment(QuadOut in [[stage_in]],
                                        constant SceneUniforms &u [[buffer(0)]],
+                                       constant WebcamEffectUniforms &fx [[buffer(1)]],
                                        texture2d<float> tex [[texture(0)]],
+                                       texture2d<float> maskTex [[texture(1)]],
+                                       texture2d<float> customBgTex [[texture(2)]],
                                        sampler samp [[sampler(0)]]) {
         float2 source = max(float2(1.0), float2(tex.get_width(), tex.get_height()));
         float2 pipOrigin = (u.viewportNorm.xy + u.webcamNorm.xy * u.viewportNorm.zw) * u.canvasSize;
@@ -308,11 +370,60 @@ public final class MetalZeroCopyPipelines {
                      : (u.webcamShape == 3u ? clamp(minDim * 0.06, 8.0, 24.0)
                      : 0.0));
         float d = sdRoundedBox(localPx - pipSize * 0.5, pipSize * 0.5, radius);
-        float mask = 1.0 - smoothstep(-1.0, 1.0, d);
+        float shapeMask = 1.0 - smoothstep(-1.0, 1.0, d);
         float showRing = (u.webcamShape <= 2u) ? 1.0 : 0.0;
         float ring = showRing * smoothstep(-2.5, -1.0, d) * (1.0 - smoothstep(-1.0, 0.5, d));
+
+        if (fx.bgMode != 0u && fx.hasMask != 0u) {
+            float person = clamp(maskTex.sample(samp, uv).r, 0.0, 1.0);
+            if (fx.bgMode == 1u) {
+                return float4(col.rgb, shapeMask * person);
+            } else if (fx.bgMode == 2u) {
+                float max_r_px = max(fx.blurIntensity, 0.0) * 22.0 + 1.5;
+                float2 step = (max_r_px / max(pipSize, float2(1.0))) * scaleUV;
+                float noise = fract(52.9829189 * fract(0.06711056 * localPx.x + 0.00583715 * localPx.y));
+                float angle = noise * 6.2831853;
+                float s = sin(angle);
+                float c = cos(angle);
+                float3 blurSum = float3(0.0);
+                float weightSum = 0.0;
+                for (int k = 0; k < 21; k++) {
+                    float2 p = OS_VOGEL_TAPS[k].xy;
+                    float w = OS_VOGEL_TAPS[k].z;
+                    float2 rot = float2(p.x * c - p.y * s, p.x * s + p.y * c);
+                    float2 suv = clamp(uv + rot * step, float2(0.0), float2(1.0));
+                    blurSum += tex.sample(samp, suv).rgb * w;
+                    weightSum += w;
+                }
+                float3 blurred = blurSum / max(weightSum, 1e-4);
+                float3 blended = mix(blurred, col.rgb, person);
+                float3 rgb = mix(blended, float3(1.0), ring * 0.35);
+                return float4(rgb, shapeMask);
+            } else if (fx.bgMode == 3u) {
+                float2 gp = clamp(localPx / pipSize, float2(0.0), float2(1.0));
+                float3 customBg;
+                if (fx.hasCustomImage != 0u) {
+                    float2 bgSrc = max(float2(1.0), float2(customBgTex.get_width(), customBgTex.get_height()));
+                    float bgAspect = bgSrc.x / bgSrc.y;
+                    float2 bgScale = bgAspect > dstAspect
+                        ? float2(dstAspect / bgAspect, 1.0)
+                        : float2(1.0, bgAspect / dstAspect);
+                    float2 bgUV = clamp((gp - 0.5) * bgScale + 0.5, float2(0.0), float2(1.0));
+                    customBg = customBgTex.sample(samp, bgUV).rgb;
+                } else {
+                    float2 dir = fx.customBgGradDir;
+                    float denom = max(abs(dir.x) + abs(dir.y), 1e-4);
+                    float t = clamp(0.5 + dot(gp - 0.5, dir) / denom, 0.0, 1.0);
+                    customBg = mix(fx.customBgColorTop.rgb, fx.customBgColorBottom.rgb, t);
+                }
+                float3 blended = mix(customBg, col.rgb, person);
+                float3 rgb = mix(blended, float3(1.0), ring * 0.35);
+                return float4(rgb, shapeMask);
+            }
+        }
+
         float3 rgb = mix(col.rgb, float3(1.0), ring * 0.35);
-        return float4(rgb, mask);
+        return float4(rgb, shapeMask);
     }
 
     vertex QuadOut os_annotation_vertex(uint vid [[vertex_id]], constant AnnotationUniform &a [[buffer(0)]]) {
@@ -490,7 +601,13 @@ public final class MetalZeroCopyHostView: NSView {
     private var currentWebcamBuffer: CVPixelBuffer?
     private var currentParams = MetalSceneRenderParams()
     private var fallbackTexture: MTLTexture?
+    private var fallbackMaskTexture: MTLTexture?
+    private var webcamMaskTexture: MTLTexture?
+    private var pendingWebcamMask: (bytes: [UInt8], width: Int, height: Int, version: UInt64)?
+    private var uploadedWebcamMaskVersion: UInt64 = 0
+    private var hasUploadedWebcamMask: Bool = false
     private var cursorTextureCache: [String: MTLTexture] = [:]
+    private var customBgTextureCache: [String: MTLTexture] = [:]
     private var startTimestamp = CACurrentMediaTime()
     private let bufferLock = NSLock()
     private let inFlightSemaphore = DispatchSemaphore(value: 3)
@@ -536,6 +653,7 @@ public final class MetalZeroCopyHostView: NSView {
         guard let device else { return }
         self.pipelines = MetalZeroCopyPipelines(device: device)
         self.fallbackTexture = sharedContext.makeSolidTexture()
+        self.fallbackMaskTexture = sharedContext.makeSolidMaskTexture()
     }
 
     public override func makeBackingLayer() -> CALayer {
@@ -582,6 +700,26 @@ public final class MetalZeroCopyHostView: NSView {
         currentScreenBuffer = nil
         currentWebcamBuffer = nil
         currentParams = MetalSceneRenderParams()
+        pendingWebcamMask = nil
+        hasUploadedWebcamMask = false
+        bufferLock.unlock()
+    }
+
+    /// Thread-safe upload queue for the latest ONNX R8 webcam segmentation mask (`256x144`).
+    /// Uploaded lazily to `MTLTexture` on the Metal render pass without blocking the caller.
+    public func updateWebcamMask(_ maskBytes: [UInt8], width: Int, height: Int) {
+        guard width > 0, height > 0, maskBytes.count >= width * height else { return }
+        bufferLock.lock()
+        let nextVersion = (pendingWebcamMask?.version ?? uploadedWebcamMaskVersion) &+ 1
+        pendingWebcamMask = (maskBytes, width, height, nextVersion == 0 ? 1 : nextVersion)
+        bufferLock.unlock()
+    }
+
+    /// Clears any active webcam segmentation mask so the shader renders raw webcam video.
+    public func clearWebcamMask() {
+        bufferLock.lock()
+        pendingWebcamMask = nil
+        hasUploadedWebcamMask = false
         bufferLock.unlock()
     }
 
@@ -669,7 +807,21 @@ public final class MetalZeroCopyHostView: NSView {
         let screenBuffer = currentScreenBuffer
         let webcamBuffer = currentWebcamBuffer
         let params = currentParams
+        let maskUpload = pendingWebcamMask
+        var maskReady = hasUploadedWebcamMask
         bufferLock.unlock()
+
+        if let maskUpload, maskUpload.version != uploadedWebcamMaskVersion {
+            if uploadWebcamMaskTexture(maskUpload.bytes, width: maskUpload.width, height: maskUpload.height) {
+                uploadedWebcamMaskVersion = maskUpload.version
+                maskReady = true
+                bufferLock.lock()
+                if pendingWebcamMask?.version == maskUpload.version {
+                    hasUploadedWebcamMask = true
+                }
+                bufferLock.unlock()
+            }
+        }
 
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = drawable.texture
@@ -748,13 +900,43 @@ public final class MetalZeroCopyHostView: NSView {
             enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         }
 
-        // 3. Webcam PiP pass (zero-copy CVPixelBuffer when active)
+        // 3. Webcam PiP pass (zero-copy CVPixelBuffer + optional ONNX R8 segmentation mask)
         if params.webcamRectNorm.z > 0.001,
            let webcamTex = webcamBuffer.flatMap({ sharedContext.makeZeroCopyTexture(from: $0) }) {
+            struct WebcamEffectUniforms {
+                var customBgColorTop: SIMD4<Float>
+                var customBgColorBottom: SIMD4<Float>
+                var customBgGradDir: SIMD2<Float>
+                var blurIntensity: Float
+                var bgMode: UInt32
+                var hasMask: UInt32
+                var hasCustomImage: UInt32
+                var _pad0: UInt32
+                var _pad1: UInt32
+            }
+
+            let activeMaskTex = (params.webcamBgMode != 0 && maskReady) ? webcamMaskTexture : nil
+            let customBgTex: MTLTexture? = (params.webcamBgMode == 3 && activeMaskTex != nil)
+                ? params.webcamBgImagePath.flatMap { loadCustomBgTexture(path: $0) }
+                : nil
+            var fxUniform = WebcamEffectUniforms(
+                customBgColorTop: params.webcamBgColorTop,
+                customBgColorBottom: params.webcamBgColorBottom,
+                customBgGradDir: params.webcamBgGradientDir,
+                blurIntensity: params.webcamBlurIntensity,
+                bgMode: params.webcamBgMode,
+                hasMask: activeMaskTex != nil ? 1 : 0,
+                hasCustomImage: customBgTex != nil ? 1 : 0,
+                _pad0: 0,
+                _pad1: 0
+            )
             enc.setRenderPipelineState(pipelines.webcamPipeline)
             enc.setVertexBytes(&uniforms, length: MemoryLayout<SceneUniforms>.stride, index: 0)
             enc.setFragmentBytes(&uniforms, length: MemoryLayout<SceneUniforms>.stride, index: 0)
+            enc.setFragmentBytes(&fxUniform, length: MemoryLayout<WebcamEffectUniforms>.stride, index: 1)
             enc.setFragmentTexture(webcamTex, index: 0)
+            enc.setFragmentTexture(activeMaskTex ?? fallbackMaskTexture, index: 1)
+            enc.setFragmentTexture(customBgTex ?? fallbackTexture, index: 2)
             enc.setFragmentSamplerState(pipelines.samplerState, index: 0)
             enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         }
@@ -827,10 +1009,54 @@ public final class MetalZeroCopyHostView: NSView {
         cmd.commit()
     }
 
+    private func uploadWebcamMaskTexture(_ bytes: [UInt8], width: Int, height: Int) -> Bool {
+        guard let device, width > 0, height > 0, bytes.count >= width * height else { return false }
+        if webcamMaskTexture == nil || webcamMaskTexture?.width != width || webcamMaskTexture?.height != height {
+            let desc = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: .r8Unorm,
+                width: width,
+                height: height,
+                mipmapped: false
+            )
+            desc.usage = [.shaderRead]
+            webcamMaskTexture = device.makeTexture(descriptor: desc)
+        }
+        guard let tex = webcamMaskTexture else { return false }
+        bytes.withUnsafeBytes { raw in
+            if let base = raw.baseAddress {
+                tex.replace(
+                    region: MTLRegionMake2D(0, 0, width, height),
+                    mipmapLevel: 0,
+                    withBytes: base,
+                    bytesPerRow: width
+                )
+            }
+        }
+        return true
+    }
+
+    private func loadCustomBgTexture(path: String) -> MTLTexture? {
+        if let cached = customBgTextureCache[path] {
+            return cached
+        }
+        guard let tex = loadBgraImageTexture(path: path) else { return nil }
+        if customBgTextureCache.count >= 8 {
+            customBgTextureCache.removeAll()
+        }
+        customBgTextureCache[path] = tex
+        return tex
+    }
+
     private func loadCursorSpriteTexture(path: String) -> MTLTexture? {
         if let cached = cursorTextureCache[path] {
             return cached
         }
+        guard let tex = loadBgraImageTexture(path: path) else { return nil }
+        cursorTextureCache[path] = tex
+        return tex
+    }
+
+    private func loadBgraImageTexture(path: String) -> MTLTexture? {
         guard let device,
               let nsImg = NSImage(contentsOfFile: path),
               let cgImage = nsImg.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
@@ -875,7 +1101,6 @@ public final class MetalZeroCopyHostView: NSView {
                 )
             }
         }
-        cursorTextureCache[path] = tex
         return tex
     }
 

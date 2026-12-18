@@ -257,8 +257,9 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
         }
 
         let checkUpdatesAction: () -> Void = {
-            NativeUpdateChecker.checkAndPresent(i18n: .shared)
+            NativeUpdateController.shared.checkManuallyAndPresent(i18n: .shared)
         }
+        NativeUpdateController.shared.startBackgroundScheduler()
 
         // Install native macOS application menu bar (`OpenScreen`, `File`, `Edit`, `Window`)
         let mainMenu = AppMainMenuController.shared
@@ -506,6 +507,9 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
 if CommandLine.arguments.dropFirst().first == "--version" {
     print(AppVersion.current)
     exit(EXIT_SUCCESS)
+}
+if CommandLine.arguments.dropFirst().first == "--probe-screen-access" {
+    exit(CGPreflightScreenCaptureAccess() ? 0 : 1)
 }
 
 let app = NSApplication.shared

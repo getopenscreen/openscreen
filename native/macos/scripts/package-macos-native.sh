@@ -6,6 +6,8 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
 OUT_DIR="${REPO_ROOT}/release/macos-native"
 SKIP_RUST=0
 VERSION=3.0.0-rc.1
+SIGN_IDENTITY="${MAC_CSC_NAME:-}"
+DO_NOTARIZE=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -19,6 +21,14 @@ while [[ $# -gt 0 ]]; do
       ;;
     --skip-rust)
       SKIP_RUST=1
+      shift
+      ;;
+    --sign-identity)
+      SIGN_IDENTITY="${2:?--sign-identity requires a signing identity}"
+      shift 2
+      ;;
+    --notarize)
+      DO_NOTARIZE=1
       shift
       ;;
     *)
@@ -141,8 +151,12 @@ cat > "${CONTENTS_DIR}/Info.plist" <<PLIST
   <string>13.0</string>
   <key>NSHighResolutionCapable</key>
   <true/>
+  <key>NSAudioCaptureUsageDescription</key>
+  <string>OpenScreen needs audio capture permission to record system audio.</string>
   <key>NSCameraUsageDescription</key>
   <string>OpenScreen captures your camera for picture-in-picture recordings.</string>
+  <key>NSCameraUseContinuityCameraDeviceType</key>
+  <true/>
   <key>NSMicrophoneUsageDescription</key>
   <string>OpenScreen records your microphone for narration and voiceovers.</string>
   <key>NSScreenCaptureUsageDescription</key>
@@ -157,18 +171,56 @@ if otool -L "${MACOS_DIR}/OpenScreenApp" | grep -qE "openscreen_(win|core|app)";
   exit 1
 fi
 
-echo "==> Ad-hoc signing OpenScreen.app"
-codesign --force --deep --sign - "${APP_BUNDLE}"
-codesign --verify --deep --strict "${APP_BUNDLE}"
+ENTITLEMENTS="${REPO_ROOT}/macos.entitlements"
+ZIP_PATH="${OUT_DIR}/OpenScreen-macOS-${ARCH}-${VERSION}.zip"
+DMG_STAGE="${OUT_DIR}/dmg-staging"
+DMG_PATH="${OUT_DIR}/OpenScreen-macOS-native.dmg"
+
+if [[ -n "${SIGN_IDENTITY}" ]]; then
+  echo "==> Developer ID signing OpenScreen.app (inside-out, hardened runtime)"
+  # Sign nested dylibs/so first, then helper executables, then the outer .app bundle.
+  if [[ -d "${CONTENTS_DIR}/Frameworks" ]]; then
+    find "${CONTENTS_DIR}/Frameworks" -type f \( -name "*.dylib" -o -name "*.so" \) -print0 | while IFS= read -r -d '' lib; do
+      codesign --force --options runtime --timestamp --sign "${SIGN_IDENTITY}" "${lib}"
+    done
+  fi
+  find "${MACOS_DIR}" -type f -perm +111 ! -name "OpenScreenApp" -print0 | while IFS= read -r -d '' helper; do
+    codesign --force --options runtime --timestamp --entitlements "${ENTITLEMENTS}" --sign "${SIGN_IDENTITY}" "${helper}"
+  done
+  codesign --force --options runtime --timestamp --entitlements "${ENTITLEMENTS}" --sign "${SIGN_IDENTITY}" "${APP_BUNDLE}"
+  codesign --verify --deep --strict --verbose=2 "${APP_BUNDLE}"
+else
+  echo "==> Ad-hoc signing OpenScreen.app"
+  codesign --force --deep --sign - "${APP_BUNDLE}"
+  codesign --verify --deep --strict "${APP_BUNDLE}"
+fi
+
 plutil -lint "${CONTENTS_DIR}/Info.plist"
 if [[ "$("${MACOS_DIR}/OpenScreenApp" --version)" != "$VERSION" ]]; then
   echo "Error: packaged app did not report $VERSION" >&2
   exit 1
 fi
 
-DMG_STAGE="${OUT_DIR}/dmg-staging"
-DMG_PATH="${OUT_DIR}/OpenScreen-macOS-native.dmg"
-rm -rf "${DMG_STAGE}" "${DMG_PATH}"
+rm -f "${ZIP_PATH}" "${ZIP_PATH}.sha256"
+echo "==> Creating self-updater archive at ${ZIP_PATH}"
+ditto -c -k --sequesterRsrc --keepParent "${APP_BUNDLE}" "${ZIP_PATH}"
+
+if [[ "${DO_NOTARIZE}" -eq 1 && -n "${SIGN_IDENTITY}" ]]; then
+  echo "==> Notarizing OpenScreen.app via notarytool"
+  xcrun notarytool submit "${ZIP_PATH}" \
+    --apple-id "${APPLE_ID:?APPLE_ID required for notarization}" \
+    --team-id "${APPLE_TEAM_ID:?APPLE_TEAM_ID required for notarization}" \
+    --password "${APPLE_APP_SPECIFIC_PASSWORD:?APPLE_APP_SPECIFIC_PASSWORD required for notarization}" \
+    --wait
+  echo "==> Stapling notarization ticket to OpenScreen.app"
+  xcrun stapler staple "${APP_BUNDLE}"
+  xcrun stapler validate "${APP_BUNDLE}"
+  # Re-create the update ZIP from the stapled .app so self-updated installs include the ticket.
+  rm -f "${ZIP_PATH}"
+  ditto -c -k --sequesterRsrc --keepParent "${APP_BUNDLE}" "${ZIP_PATH}"
+fi
+
+rm -rf "${DMG_STAGE}" "${DMG_PATH}" "${DMG_PATH}.sha256"
 mkdir -p "${DMG_STAGE}"
 cp -R "${APP_BUNDLE}" "${DMG_STAGE}/"
 ln -s /Applications "${DMG_STAGE}/Applications"
@@ -177,5 +229,29 @@ echo "==> Creating DMG at ${DMG_PATH}"
 hdiutil create -volname "OpenScreen" -srcfolder "${DMG_STAGE}" -ov -format UDZO "${DMG_PATH}" >/dev/null
 rm -rf "${DMG_STAGE}"
 
+if [[ -n "${SIGN_IDENTITY}" ]]; then
+  echo "==> Signing DMG with Developer ID"
+  codesign --force --timestamp --sign "${SIGN_IDENTITY}" "${DMG_PATH}"
+fi
+
+if [[ "${DO_NOTARIZE}" -eq 1 && -n "${SIGN_IDENTITY}" ]]; then
+  echo "==> Notarizing and stapling DMG"
+  xcrun notarytool submit "${DMG_PATH}" \
+    --apple-id "${APPLE_ID}" \
+    --team-id "${APPLE_TEAM_ID}" \
+    --password "${APPLE_APP_SPECIFIC_PASSWORD}" \
+    --wait
+  xcrun stapler staple "${DMG_PATH}"
+  xcrun stapler validate "${DMG_PATH}"
+  spctl -a -vv -t exec "${APP_BUNDLE}"
+  spctl -a -vv -t install "${DMG_PATH}"
+fi
+
+(
+  cd "${OUT_DIR}"
+  shasum -a 256 "$(basename "${DMG_PATH}")" > "$(basename "${DMG_PATH}").sha256"
+  shasum -a 256 "$(basename "${ZIP_PATH}")" > "$(basename "${ZIP_PATH}").sha256"
+)
+
 echo "==> Packaged successfully:"
-ls -lh "${APP_BUNDLE}/Contents/MacOS/OpenScreenApp" "${DMG_PATH}"
+ls -lh "${APP_BUNDLE}/Contents/MacOS/OpenScreenApp" "${DMG_PATH}" "${ZIP_PATH}"

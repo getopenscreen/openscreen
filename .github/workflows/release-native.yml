@@ -1,0 +1,276 @@
+name: Release Native V3 (Signed & Notarized)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version without leading v (e.g. 3.0.0-rc.2 or 3.0.0)"
+        required: true
+        type: string
+      notarize_macos:
+        description: "Developer ID sign & notarize macOS .app, update .zip, and .dmg"
+        required: false
+        default: true
+        type: boolean
+      tag_name:
+        description: "GitHub release tag used in latest-v3.json URLs (defaults to v<version>)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  build-windows:
+    name: Windows x64 (NSIS + Portable ZIP)
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - run: npm ci --ignore-scripts
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates
+      - run: npm run fetch:ffmpeg
+      - run: npm run build:native:win
+      - run: npm run fetch:onnxruntime
+      - shell: pwsh
+        run: |
+          npm run stage:vcomp -- --arch=x64
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./scripts/windows-preview/stage-vulkan-loader.ps1
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/stage-whisper-stt.sh win32-x64
+      - working-directory: crates
+        run: cargo fetch --locked --target x86_64-pc-windows-msvc
+      - name: Build native Windows release binaries
+        shell: pwsh
+        working-directory: crates
+        run: |
+          $env:CARGO_ENCODED_RUSTFLAGS = @(
+            '-C', 'target-feature=+crt-static',
+            "--remap-path-prefix=$env:USERPROFILE=build",
+            "--remap-path-prefix=$env:GITHUB_WORKSPACE=openscreen",
+            '-C', 'link-arg=/PDBALTPATH:%_PDB%'
+          ) -join [char]31
+          cargo build --locked --release -p openscreen-win -p openscreen-cli --features openscreen-win/compositor-bridge,openscreen-cli/compositor-bridge
+      - name: Package portable ZIP and NSIS installer
+        shell: pwsh
+        run: |
+          node scripts/package-windows-preview.mjs --output release/v3-win
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node scripts/package-windows-nsis.mjs --output release/v3-win --version "${{ inputs.version }}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: v3-release-windows-x64
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            release/v3-win/*.zip
+            release/v3-win/*.exe
+            release/v3-win/*.sha256
+
+  build-macos:
+    name: macOS Apple Silicon (Developer ID Signed + Notarized DMG & ZIP)
+    runs-on: macos-latest
+    environment: release
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - name: Install Rust toolchain
+        run: |
+          if ! command -v cargo >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            crates/target
+          key: cargo-macos-release-${{ runner.arch }}-${{ hashFiles('crates/Cargo.lock', 'crates/**/Cargo.toml') }}
+          restore-keys: cargo-macos-release-${{ runner.arch }}-
+      - uses: actions/cache@v6
+        with:
+          path: crates/thirdparty/ffmpeg-n8.1.2-macos64-lgpl-shared
+          key: ffmpeg-macos-${{ runner.arch }}-${{ hashFiles('scripts/fetch-ffmpeg-macos.mjs') }}
+      - run: node scripts/fetch-ffmpeg-macos.mjs
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/stage-whisper-stt.sh darwin-${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}
+      - run: node scripts/fetch-onnxruntime.mjs
+      - name: Resolve macOS signing secrets
+        id: signing
+        env:
+          MAC_CERTIFICATE_P12: ${{ secrets.MAC_CERTIFICATE_P12 }}
+          MAC_CERTIFICATE_PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
+          MAC_CSC_NAME: ${{ secrets.MAC_CSC_NAME }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: |
+          if [[ "${{ inputs.notarize_macos }}" == "true" && -n "$MAC_CERTIFICATE_P12" && -n "$MAC_CERTIFICATE_PASSWORD" && -n "$MAC_CSC_NAME" && -n "$APPLE_ID" && -n "$APPLE_TEAM_ID" && -n "$APPLE_APP_SPECIFIC_PASSWORD" ]]; then
+            case "$MAC_CSC_NAME" in
+              "Developer ID Application:"*|"Developer ID Installer:"*|"Apple Development:"*|"Apple Distribution:"*)
+                echo "::error::MAC_CSC_NAME must not carry a certificate-type prefix."
+                exit 1
+                ;;
+            esac
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Import Developer ID certificate into temporary keychain
+        if: steps.signing.outputs.enabled == 'true'
+        env:
+          MAC_CERTIFICATE_P12: ${{ secrets.MAC_CERTIFICATE_P12 }}
+          MAC_CERTIFICATE_PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
+        run: |
+          KEYCHAIN_PATH="$RUNNER_TEMP/build.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -base64 32)"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          echo "$MAC_CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" \
+            -k "$KEYCHAIN_PATH" \
+            -P "$MAC_CERTIFICATE_PASSWORD" \
+            -T /usr/bin/codesign \
+            -T /usr/bin/security
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH" $(security list-keychains -d user | tr -d '"')
+          security find-identity -v -p codesigning "$KEYCHAIN_PATH"
+          rm -f "$RUNNER_TEMP/certificate.p12"
+      - name: Build Rust static library & CLI tools
+        run: |
+          cd crates
+          cargo build --locked --release -p openscreen-cli --features compositor-bridge
+          cargo rustc --locked --release -p openscreen-win --lib --features compositor-bridge --crate-type staticlib
+      - name: Package, Developer ID sign, and notarize macOS app
+        env:
+          MAC_CSC_NAME: ${{ steps.signing.outputs.enabled == 'true' && secrets.MAC_CSC_NAME || '' }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: |
+          chmod +x native/macos/scripts/package-macos-native.sh
+          EXTRA_ARGS=()
+          if [[ "${{ steps.signing.outputs.enabled }}" == "true" ]]; then
+            EXTRA_ARGS+=(--sign-identity "$MAC_CSC_NAME" --notarize)
+          fi
+          bash native/macos/scripts/package-macos-native.sh \
+            --skip-rust \
+            --version "${{ inputs.version }}" \
+            --out-dir "${RUNNER_TEMP}/v3-mac" \
+            "${EXTRA_ARGS[@]}"
+      - name: Delete temporary signing keychain
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/build.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/certificate.p12"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: v3-release-macos-${{ runner.arch }}
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            ${{ runner.temp }}/v3-mac/OpenScreen-macOS-native.dmg
+            ${{ runner.temp }}/v3-mac/OpenScreen-macOS-native.dmg.sha256
+            ${{ runner.temp }}/v3-mac/OpenScreen-macOS-*.zip
+            ${{ runner.temp }}/v3-mac/OpenScreen-macOS-*.zip.sha256
+
+  build-linux:
+    name: Linux x86_64 (AppImage + DEB + tar.gz)
+    runs-on: ubuntu-24.04
+    env:
+      FFMPEG_DIR: ${{ github.workspace }}/crates/thirdparty/ffmpeg-linux64-lgpl-shared
+      LD_LIBRARY_PATH: ${{ github.workspace }}/crates/thirdparty/ffmpeg-linux64-lgpl-shared/lib
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-4-dev libadwaita-1-dev \
+            libavformat-dev libavcodec-dev libavutil-dev libavfilter-dev libswscale-dev libswresample-dev \
+            libclang-dev patchelf ffmpeg libvulkan1 libgomp1 libpulse0 libasound2t64 \
+            pkg-config desktop-file-utils appstream
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/linux/openscreen-linux/target
+          key: native-linux-release-${{ hashFiles('native/linux/openscreen-linux/Cargo.lock', 'electron/native/pipewire-capture/Cargo.lock') }}
+          restore-keys: native-linux-release-
+      - run: node scripts/fetch-ffmpeg.mjs --sdk-only
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash scripts/stage-whisper-stt.sh linux-x64
+          node scripts/fetch-onnxruntime.mjs
+      - name: Fetch appimagetool
+        run: |
+          curl -fsSL "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage" \
+            -o "${RUNNER_TEMP}/appimagetool"
+          chmod +x "${RUNNER_TEMP}/appimagetool"
+      - env:
+          APPIMAGETOOL: ${{ runner.temp }}/appimagetool
+        run: bash native/linux/scripts/package-linux-native.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: v3-release-linux-x64
+          if-no-files-found: error
+          path: |
+            native/linux/dist/*.tar.gz
+            native/linux/dist/*.tar.gz.sha256
+            native/linux/dist/*.deb
+            native/linux/dist/*.deb.sha256
+            native/linux/dist/*.AppImage
+            native/linux/dist/*.AppImage.sha256
+
+  assemble-update-manifest:
+    name: Generate Unified V3 Update Manifest (latest-v3.json)
+    needs: [build-windows, build-macos, build-linux]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - uses: actions/download-artifact@v5
+        with:
+          path: release-bundle
+          merge-multiple: true
+      - name: Generate latest-v3.json
+        run: |
+          TAG="${{ inputs.tag_name }}"
+          if [[ -z "$TAG" ]]; then
+            TAG="v${{ inputs.version }}"
+          fi
+          node scripts/generate-v3-update-manifest.mjs \
+            --dir release-bundle \
+            --version "${{ inputs.version }}" \
+            --tag-name "$TAG" \
+            --base-url "https://github.com/${{ github.repository }}/releases/download/${TAG}" \
+            --release-url "https://github.com/${{ github.repository }}/releases/tag/${TAG}" \
+            --out release-bundle/latest-v3.json
+          cat release-bundle/latest-v3.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: v3-release-manifest-${{ inputs.version }}
+          if-no-files-found: error
+          path: release-bundle/latest-v3.json

@@ -634,6 +634,11 @@ impl PipeWireCaptureProcess {
         self.shared.lock().expect("err mutex").last_error.clone()
     }
 
+    /// Non-blocking check for whether the helper subprocess has already terminated.
+    pub fn has_exited(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(Some(_)))
+    }
+
     pub fn cancel_and_cleanup(&mut self) {
         self.stdin.take();
         let _ = self.child.kill();
@@ -754,6 +759,27 @@ pub fn cursor_sidecar_path_for(screen_path: &Path) -> PathBuf {
     let mut os = screen_path.as_os_str().to_os_string();
     os.push(".cursor.json");
     PathBuf::from(os)
+}
+
+/// Returns `true` when a helper `Error` event represents user cancellation of the
+/// XDG `ScreenCast` portal dialog rather than an unexpected capture failure.
+pub fn is_portal_cancelled_error(code: Option<&str>, message: &str) -> bool {
+    if matches!(code, Some("portal-cancelled" | "cancelled" | "user-cancelled")) {
+        return true;
+    }
+    message.to_ascii_lowercase().contains("cancel")
+}
+
+/// Resolve the recordings output folder from an optional persisted/override directory,
+/// falling back to `default_recordings_dir(config_dir)`.
+pub fn resolve_effective_recordings_dir(
+    config_dir: &Path,
+    override_dir: Option<&str>,
+) -> PathBuf {
+    if let Some(custom) = override_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        return PathBuf::from(custom);
+    }
+    openscreen_app::recordings_store::default_recordings_dir(config_dir)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -908,18 +934,238 @@ pub fn create_and_save_project_from_recording(
     Ok((saved, path))
 }
 
-/// Real OS microphone device enumerated via PipeWire/PulseAudio (`pactl`).
+/// Real OS microphone device enumerated via PipeWire/PulseAudio (`LC_ALL=C pactl`).
 /// Never returns synthetic/fake device names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AudioInputDevice {
     pub node_name: String,
     pub display_name: String,
+    pub is_default: bool,
+    pub muted: bool,
 }
 
-/// Enumerate real active Linux audio input (microphone) devices via `pactl`.
-/// Excludes `.monitor` loopback sinks. Returns an empty `Vec` if no microphones exist.
+impl AudioInputDevice {
+    /// Human-readable dropdown label annotating OS default and muted state.
+    pub fn ui_label(&self, is_fr: bool) -> String {
+        let mut label = self.display_name.clone();
+        if self.is_default {
+            let tag = if is_fr { "Par défaut" } else { "Default" };
+            label.push_str(&format!(" ({tag})"));
+        }
+        if self.muted {
+            let tag = if is_fr { "Muet" } else { "Muted" };
+            label.push_str(&format!(" · {tag}"));
+        }
+        label
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PortAvailability {
+    Available,
+    NotAvailable,
+    Unknown,
+}
+
+fn parse_port_availability(port_rest: &str) -> PortAvailability {
+    let Some(open) = port_rest.rfind('(') else {
+        return PortAvailability::Unknown;
+    };
+    let Some(close) = port_rest.rfind(')') else {
+        return PortAvailability::Unknown;
+    };
+    if close <= open {
+        return PortAvailability::Unknown;
+    }
+    let meta = &port_rest[open + 1..close];
+    for part in meta.split(',') {
+        let tok = part.trim();
+        if tok.eq_ignore_ascii_case("not available") {
+            return PortAvailability::NotAvailable;
+        }
+        if tok.eq_ignore_ascii_case("availability unknown") {
+            return PortAvailability::Unknown;
+        }
+        if tok.eq_ignore_ascii_case("available") {
+            return PortAvailability::Available;
+        }
+    }
+    PortAvailability::Unknown
+}
+
+/// Parse `LC_ALL=C pactl list sources` output into clean usable microphones:
+/// - Skips `.monitor` loopback sources and `Monitor of Sink` entries.
+/// - Skips unplugged jacks whose active port (or all listed ports) is `not available`,
+///   while keeping `available`, `availability unknown`, and virtual/filter sources without ports.
+/// - Marks `is_default` against `default_source` (`pactl get-default-source`) and sorts it first.
+/// - Captures OS `Mute: yes` state so the UI can warn / offer unmute instead of a silent meter.
+pub fn parse_pactl_sources(text: &str, default_source: Option<&str>) -> Vec<AudioInputDevice> {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Section {
+        Top,
+        Properties(usize),
+        Ports(usize),
+        Other(usize),
+    }
+
+    let default_trimmed = default_source.map(str::trim).filter(|s| !s.is_empty());
+    let mut devices = Vec::new();
+    let mut cur_name: Option<String> = None;
+    let mut cur_desc: Option<String> = None;
+    let mut cur_muted = false;
+    let mut cur_is_monitor = false;
+    let mut cur_ports: Vec<(String, PortAvailability)> = Vec::new();
+    let mut cur_active_port: Option<String> = None;
+    let mut section = Section::Top;
+
+    let flush = |name: &mut Option<String>,
+                 desc: &mut Option<String>,
+                 muted: &mut bool,
+                 is_monitor: &mut bool,
+                 ports: &mut Vec<(String, PortAvailability)>,
+                 active_port: &mut Option<String>,
+                 out_vec: &mut Vec<AudioInputDevice>| {
+        let taken_name = name.take();
+        let taken_desc = desc.take();
+        let taken_muted = std::mem::take(muted);
+        let taken_monitor = std::mem::take(is_monitor);
+        let taken_ports = std::mem::take(ports);
+        let taken_active = active_port.take();
+
+        let Some(n) = taken_name else {
+            return;
+        };
+        if n.is_empty() || n.ends_with(".monitor") || taken_monitor {
+            return;
+        }
+        let port_unavailable = if let Some(ap) = taken_active.as_deref() {
+            taken_ports
+                .iter()
+                .find(|(id, _)| id == ap)
+                .is_some_and(|(_, avail)| *avail == PortAvailability::NotAvailable)
+        } else {
+            !taken_ports.is_empty()
+                && taken_ports
+                    .iter()
+                    .all(|(_, avail)| *avail == PortAvailability::NotAvailable)
+        };
+        if port_unavailable {
+            return;
+        }
+        let display_name = taken_desc
+            .filter(|d| !d.is_empty())
+            .unwrap_or_else(|| n.clone());
+        let is_default = default_trimmed.is_some_and(|def| def == n);
+        out_vec.push(AudioInputDevice {
+            node_name: n,
+            display_name,
+            is_default,
+            muted: taken_muted,
+        });
+    };
+
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let indent = line
+            .bytes()
+            .take_while(|&b| b == b'\t' || b == b' ')
+            .count();
+
+        if indent == 0 && trimmed.starts_with("Source #") {
+            flush(
+                &mut cur_name,
+                &mut cur_desc,
+                &mut cur_muted,
+                &mut cur_is_monitor,
+                &mut cur_ports,
+                &mut cur_active_port,
+                &mut devices,
+            );
+            section = Section::Top;
+            continue;
+        }
+
+        // Exit nested sections (`Properties:`, `Ports:`, `Formats:`) as soon as indent returns.
+        match section {
+            Section::Properties(base) | Section::Ports(base) | Section::Other(base)
+                if indent <= base =>
+            {
+                section = Section::Top;
+            }
+            _ => {}
+        }
+
+        match section {
+            Section::Top => {
+                if trimmed == "Properties:" {
+                    section = Section::Properties(indent);
+                } else if trimmed == "Ports:" {
+                    section = Section::Ports(indent);
+                } else if trimmed == "Formats:" {
+                    section = Section::Other(indent);
+                } else if let Some(rest) = trimmed.strip_prefix("Name:") {
+                    cur_name = Some(rest.trim().to_string());
+                } else if let Some(rest) = trimmed.strip_prefix("Description:") {
+                    cur_desc = Some(rest.trim().to_string());
+                } else if let Some(rest) = trimmed.strip_prefix("Mute:") {
+                    cur_muted = rest.trim().eq_ignore_ascii_case("yes");
+                } else if let Some(rest) = trimmed.strip_prefix("Monitor of Sink:") {
+                    let v = rest.trim();
+                    if !v.is_empty() && !v.eq_ignore_ascii_case("n/a") {
+                        cur_is_monitor = true;
+                    }
+                } else if let Some(rest) = trimmed.strip_prefix("Active Port:") {
+                    let v = rest.trim();
+                    if !v.is_empty() && !v.eq_ignore_ascii_case("none") {
+                        cur_active_port = Some(v.to_string());
+                    }
+                }
+            }
+            Section::Ports(_) => {
+                if let Some((port_id, rest)) = trimmed.split_once(':') {
+                    let id = port_id.trim();
+                    if !id.is_empty() {
+                        cur_ports.push((id.to_string(), parse_port_availability(rest)));
+                    }
+                }
+            }
+            Section::Properties(_) | Section::Other(_) => {}
+        }
+    }
+
+    flush(
+        &mut cur_name,
+        &mut cur_desc,
+        &mut cur_muted,
+        &mut cur_is_monitor,
+        &mut cur_ports,
+        &mut cur_active_port,
+        &mut devices,
+    );
+
+    // Place OS default microphone first while preserving pactl order for remaining inputs.
+    devices.sort_by(|a, b| b.is_default.cmp(&a.is_default));
+    devices
+}
+
+/// Enumerate real usable Linux audio input (microphone) devices via `LC_ALL=C pactl`.
+/// Excludes `.monitor` loopback sinks and unplugged (`not available`) jacks, and sorts the
+/// OS default source first. Returns an empty `Vec` if no microphones exist.
 pub fn enumerate_linux_microphones() -> Vec<AudioInputDevice> {
+    let default_source = Command::new("pactl")
+        .env("LC_ALL", "C")
+        .args(["get-default-source"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty());
+
     let Ok(out) = Command::new("pactl")
+        .env("LC_ALL", "C")
         .args(["list", "sources"])
         .output()
     else {
@@ -929,36 +1175,20 @@ pub fn enumerate_linux_microphones() -> Vec<AudioInputDevice> {
         return Vec::new();
     }
     let text = String::from_utf8_lossy(&out.stdout);
-    let mut devices = Vec::new();
-    let mut cur_name: Option<String> = None;
-    let mut cur_desc: Option<String> = None;
+    parse_pactl_sources(&text, default_source.as_deref())
+}
 
-    let flush = |name: &mut Option<String>, desc: &mut Option<String>, out_vec: &mut Vec<AudioInputDevice>| {
-        if let Some(n) = name.take() {
-            if !n.ends_with(".monitor") {
-                let d = desc.take().unwrap_or_else(|| n.clone());
-                out_vec.push(AudioInputDevice {
-                    node_name: n,
-                    display_name: d,
-                });
-            } else {
-                desc.take();
-            }
-        }
-    };
-
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with("Source #") {
-            flush(&mut cur_name, &mut cur_desc, &mut devices);
-        } else if let Some(rest) = trimmed.strip_prefix("Name:") {
-            cur_name = Some(rest.trim().to_string());
-        } else if let Some(rest) = trimmed.strip_prefix("Description:") {
-            cur_desc = Some(rest.trim().to_string());
-        }
+/// Unmute a PipeWire/PulseAudio microphone source via `LC_ALL=C pactl set-source-mute <node> 0`.
+pub fn unmute_linux_microphone(node_name: &str) -> bool {
+    let target = node_name.trim();
+    if target.is_empty() {
+        return false;
     }
-    flush(&mut cur_name, &mut cur_desc, &mut devices);
-    devices
+    Command::new("pactl")
+        .env("LC_ALL", "C")
+        .args(["set-source-mute", target, "0"])
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 /// Live PipeWire / PulseAudio microphone RMS VU meter (`0.0..=1.0`) running on a background thread.
@@ -980,17 +1210,21 @@ impl LiveMicLevelMeter {
         let pid_slot = Arc::clone(&child_pid);
 
         let worker = std::thread::spawn(move || {
+            let resolved_dev = device_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"));
             let mut cmd = if Command::new("parec").arg("--version").output().is_ok() {
                 let mut c = Command::new("parec");
                 c.args(["--rate=16000", "--channels=1", "--format=float32le", "--latency-msec=40"]);
-                if let Some(dev) = device_name.as_deref().filter(|s| !s.is_empty()) {
+                if let Some(dev) = resolved_dev {
                     c.args(["--device", dev]);
                 }
                 c
             } else {
                 let mut c = Command::new("pw-record");
                 c.args(["--rate", "16000", "--channels", "1", "--format", "f32", "-"]);
-                if let Some(dev) = device_name.as_deref().filter(|s| !s.is_empty()) {
+                if let Some(dev) = resolved_dev {
                     c.args(["--target", dev]);
                 }
                 c
@@ -1255,5 +1489,112 @@ mod tests {
         assert!(!doc.zoom_ranges.is_empty());
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn portal_cancel_detection_and_recordings_dir_resolution() {
+        assert!(is_portal_cancelled_error(
+            Some("portal-cancelled"),
+            "The screen capture request was cancelled."
+        ));
+        assert!(is_portal_cancelled_error(None, "Request cancelled by user"));
+        assert!(!is_portal_cancelled_error(
+            Some("portal-failed"),
+            "no ScreenCast portal is available"
+        ));
+
+        let cfg = PathBuf::from("/tmp/os-cfg");
+        let custom = resolve_effective_recordings_dir(&cfg, Some(" /tmp/my-captures "));
+        assert_eq!(custom, PathBuf::from("/tmp/my-captures"));
+
+        let fallback = resolve_effective_recordings_dir(&cfg, Some("   "));
+        assert_eq!(
+            fallback,
+            openscreen_app::recordings_store::default_recordings_dir(&cfg)
+        );
+        assert_eq!(
+            resolve_effective_recordings_dir(&cfg, None),
+            openscreen_app::recordings_store::default_recordings_dir(&cfg)
+        );
+    }
+
+    #[test]
+    fn parse_pactl_sources_filters_monitors_and_unplugged_ports_sorts_default_and_detects_mute() {
+        let sample = "\
+Source #46
+\tState: IDLE
+\tName: alsa_output.pci-0000_03_00.6.HiFi__Speaker__sink.monitor
+\tDescription: Monitor of Speaker
+\tMute: no
+\tMonitor of Sink: alsa_output.pci-0000_03_00.6.HiFi__Speaker__sink
+\tProperties:
+\t\tdevice.class = \"monitor\"
+\tFormats:
+\t\tpcm
+
+Source #47
+\tState: SUSPENDED
+\tName: alsa_input.pci-0000_03_00.6.HiFi__hw_Generic_1__source
+\tDescription: Headphones Stereo Microphone
+\tMute: no
+\tMonitor of Sink: n/a
+\tProperties:
+\t\tName: should_be_ignored_inside_properties
+\tPorts:
+\t\t[In] Mic2: Headphones Stereo Microphone (type: Headset, priority: 200, availability group: Headphone Mic, not available)
+\tActive Port: [In] Mic2
+\tFormats:
+\t\tpcm
+
+Source #48
+\tState: SUSPENDED
+\tName: alsa_input.pci-0000_03_00.6.HiFi__hw_acp6x__source
+\tDescription: Digital Microphone
+\tMute: no
+\tMonitor of Sink: n/a
+\tPorts:
+\t\t[In] Mic1: Digital Microphone (type: Mic, priority: 100, availability unknown)
+\tActive Port: [In] Mic1
+\tFormats:
+\t\tpcm
+
+Source #52
+\tState: IDLE
+\tName: mic_dcfix
+\tDescription: Micro interne (corrige)
+\tMute: yes
+\tMonitor of Sink: n/a
+\tProperties:
+\t\tnode.virtual = \"true\"
+\tFormats:
+\t\tpcm
+";
+
+        let parsed = parse_pactl_sources(sample, Some("mic_dcfix"));
+        assert_eq!(parsed.len(), 2);
+
+        // OS default source is sorted FIRST and flags OS-level mute accurately.
+        assert_eq!(parsed[0].node_name, "mic_dcfix");
+        assert_eq!(parsed[0].display_name, "Micro interne (corrige)");
+        assert!(parsed[0].is_default);
+        assert!(parsed[0].muted);
+        assert_eq!(
+            parsed[0].ui_label(false),
+            "Micro interne (corrige) (Default) · Muted"
+        );
+        assert_eq!(
+            parsed[0].ui_label(true),
+            "Micro interne (corrige) (Par défaut) · Muet"
+        );
+
+        // Availability-unknown real DMIC is kept; unplugged Headphones jack & .monitor are filtered out.
+        assert_eq!(
+            parsed[1].node_name,
+            "alsa_input.pci-0000_03_00.6.HiFi__hw_acp6x__source"
+        );
+        assert_eq!(parsed[1].display_name, "Digital Microphone");
+        assert!(!parsed[1].is_default);
+        assert!(!parsed[1].muted);
+        assert_eq!(parsed[1].ui_label(false), "Digital Microphone");
     }
 }

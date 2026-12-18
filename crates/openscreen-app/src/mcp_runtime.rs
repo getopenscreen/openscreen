@@ -252,16 +252,39 @@ pub fn export_snapshot(
 /// planner, cache and renderer. A command-line process has no desktop vault
 /// handle, so provider keys must be supplied by the launching environment.
 pub fn headless_server(store: ProjectStore, allow_edits: bool) -> McpServer {
+    let config_dir = settings_store::default_app_config_dir();
+    let channel = crate::updater::probe_install_channel();
+    let cached = crate::updater::read_mcp_update_cache(&config_dir);
+    let notice = crate::updater::format_mcp_update_notice(
+        settings_store::APP_VERSION,
+        channel,
+        cached.as_ref(),
+    );
+
+    // Non-blocking background refresh (6 h TTL) so `initialize` never waits on the network.
+    if !channel.platform_owns_updates() && channel != crate::updater::InstallChannel::Dev {
+        let refresh_dir = config_dir.clone();
+        let _ = std::thread::Builder::new()
+            .name("openscreen-mcp-update-check".into())
+            .spawn(move || {
+                let _ = crate::updater::refresh_mcp_update_cache_if_stale(
+                    &refresh_dir,
+                    settings_store::APP_VERSION,
+                    channel,
+                    None,
+                    crate::updater::now_epoch_ms(),
+                );
+            });
+    }
+
     let mut server = McpServer::new(store, allow_edits);
+    server.update_notice = notice;
     server.ctx.media_probe = Some(crate::media_probe::prepare_document);
     #[cfg(feature = "compositor-bridge")]
     {
         server.ctx.exporter = Some(export_snapshot);
     }
-    server.ctx.speech_backend = Some(narration_backend(
-        settings_store::default_app_config_dir(),
-        None,
-    ));
+    server.ctx.speech_backend = Some(narration_backend(config_dir, None));
     server
 }
 

@@ -8,6 +8,7 @@ public final class MenuBarStatusController: NSObject {
 
     private var statusItem: NSStatusItem?
     private var localeCancellable: AnyCancellable?
+    private var updateCancellable: AnyCancellable?
     private var lastIsRecording: Bool = false
     private var lastSourceTitle: String?
 
@@ -16,6 +17,7 @@ public final class MenuBarStatusController: NSObject {
     public var onOpenPermissions: (() -> Void)?
     public var onOpenSettings: (() -> Void)?
     public var onSaveDiagnostics: (() -> Void)?
+    public var onInstallUpdate: (() -> Void)?
     public var onCheckForUpdates: (() -> Void)?
     public var onAbout: (() -> Void)?
     public var onQuit: (() -> Void)?
@@ -29,6 +31,12 @@ public final class MenuBarStatusController: NSObject {
         self.statusItem = item
         updateState(isRecording: false, sourceTitle: nil)
         localeCancellable = LocalizationManager.shared.$currentLocale
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.updateState(isRecording: self.lastIsRecording, sourceTitle: self.lastSourceTitle)
+            }
+        updateCancellable = NativeUpdateController.shared.$preparedUpdate
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
                 guard let self else { return }
@@ -93,6 +101,15 @@ public final class MenuBarStatusController: NSObject {
 
         menu.addItem(.separator())
 
+        if let prepared = NativeUpdateController.shared.preparedUpdate {
+            let title = i18n.currentLocale.hasPrefix("fr")
+                ? "Mettre à jour vers v\(prepared.version)"
+                : "Update to v\(prepared.version)"
+            let updateItem = NSMenuItem(title: title, action: #selector(handleInstallUpdate), keyEquivalent: "")
+            updateItem.target = self
+            menu.addItem(updateItem)
+        }
+
         let updatesItem = NSMenuItem(title: i18n.string("menu.checkUpdates"), action: #selector(handleCheckForUpdates), keyEquivalent: "")
         updatesItem.target = self
         menu.addItem(updatesItem)
@@ -132,6 +149,16 @@ public final class MenuBarStatusController: NSObject {
 
     @objc private func handleDiagnostics() {
         onSaveDiagnostics?()
+    }
+
+    @objc private func handleInstallUpdate() {
+        if let onInstallUpdate {
+            onInstallUpdate()
+        } else {
+            Task { @MainActor in
+                await NativeUpdateController.shared.installPreparedUpdate()
+            }
+        }
     }
 
     @objc private func handleCheckForUpdates() {

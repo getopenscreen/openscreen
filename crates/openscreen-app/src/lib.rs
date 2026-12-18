@@ -36,3 +36,4 @@ pub mod shortcuts_store;
 pub mod style_types;
 pub mod theme;
 pub mod transcript_ops;
+pub mod updater;

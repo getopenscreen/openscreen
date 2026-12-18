@@ -655,6 +655,8 @@ public final class AppDocumentController: ObservableObject {
             }
         }()
         legacy["webcamBackgroundMode"] = .string(camBgNorm)
+        legacy["webcamBlurIntensity"] = .double(max(0.0, min(1.0, comp.webcamBlurIntensity)))
+        legacy["webcamWallpaper"] = .string(comp.webcamWallpaper)
         let camShadowVal: Double = {
             switch comp.webcamShadow {
             case "None": return 0.0
@@ -763,6 +765,13 @@ public final class AppDocumentController: ObservableObject {
             case "custom": next.webcamBackgroundMode = "Custom"
             default: next.webcamBackgroundMode = "None"
             }
+        }
+        if let wb = num("webcamBlurIntensity") {
+            next.webcamBlurIntensity = max(0.0, min(1.0, wb))
+        }
+        if case let .string(ww) = legacy["webcamWallpaper"],
+           !ww.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            next.webcamWallpaper = ww
         }
         if let ws = num("webcamShadowIntensity") {
             next.webcamShadow = ws <= 0.05 ? "None" : (ws <= 0.4 ? "Light" : (ws >= 0.75 ? "Strong" : "Medium"))

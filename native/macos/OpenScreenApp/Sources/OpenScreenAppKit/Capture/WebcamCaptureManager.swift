@@ -2,6 +2,7 @@ import AVFAudio
 import AVFoundation
 import CoreMedia
 import Foundation
+import QuartzCore
 import SwiftUI
 
 public struct CaptureDeviceDescriptor: Identifiable, Equatable, Sendable {
@@ -81,16 +82,35 @@ public final class WebcamCaptureManager: NSObject, ObservableObject {
 
     public var onVideoSampleBuffer: ((CVPixelBuffer, CMTime) -> Void)?
 
+    private var deviceNotificationTokens: [NSObjectProtocol] = []
+
     public override init() {
         super.init()
         refreshDevices()
+        installDeviceNotifications()
+    }
+
+    private func installDeviceNotifications() {
+        let nc = NotificationCenter.default
+        let names: [Notification.Name] = [
+            .AVCaptureDeviceWasConnected,
+            .AVCaptureDeviceWasDisconnected,
+        ]
+        for name in names {
+            let token = nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.refreshDevices()
+                }
+            }
+            deviceNotificationTokens.append(token)
+        }
     }
 
     public func refreshDevices() {
         let videoTypes: [AVCaptureDevice.DeviceType]
         let audioTypes: [AVCaptureDevice.DeviceType]
         if #available(macOS 14.0, *) {
-            videoTypes = [.builtInWideAngleCamera, .external]
+            videoTypes = [.builtInWideAngleCamera, .external, .continuityCamera]
             audioTypes = [.microphone, .external]
         } else {
             videoTypes = [.builtInWideAngleCamera, .externalUnknown]
@@ -105,6 +125,9 @@ public final class WebcamCaptureManager: NSObject, ObservableObject {
         let defaultCam = AVCaptureDevice.default(for: .video)?.uniqueID
         cameras = camDiscovery.devices.map {
             CaptureDeviceDescriptor(id: $0.uniqueID, name: $0.localizedName, isDefault: $0.uniqueID == defaultCam)
+        }
+        if let current = selectedCameraId, !cameras.contains(where: { $0.id == current }) {
+            selectedCameraId = nil
         }
         if selectedCameraId == nil {
             selectedCameraId = defaultCam ?? cameras.first?.id
@@ -160,22 +183,51 @@ public final class WebcamCaptureManager: NSObject, ObservableObject {
 
     private nonisolated func configureSessionLocked(camID: String?, preset: AVCaptureSession.Preset) {
         captureSession.beginConfiguration()
-        if captureSession.canSetSessionPreset(preset) {
-            captureSession.sessionPreset = preset
-        } else if captureSession.canSetSessionPreset(.hd1920x1080) {
-            captureSession.sessionPreset = .hd1920x1080
-        } else {
-            captureSession.sessionPreset = .hd1280x720
-        }
 
+        // Remove previous inputs and reset to a broadly compatible baseline BEFORE
+        // attaching the new device. Setting `.hd4K3840x2160` before `addInput` causes
+        // `canAddInput` to return `false` for 1080p/720p cameras and CMIO virtual
+        // cameras such as OBS Virtual Camera, silently leaving the session with zero inputs.
         for input in captureSession.inputs {
             captureSession.removeInput(input)
         }
+        if captureSession.canSetSessionPreset(.high) {
+            captureSession.sessionPreset = .high
+        }
 
-        if let device = (camID.flatMap { AVCaptureDevice(uniqueID: $0) }) ?? AVCaptureDevice.default(for: .video),
+        let resolvedDevice: AVCaptureDevice? = {
+            if let camID, let explicit = AVCaptureDevice(uniqueID: camID) {
+                return explicit
+            }
+            if let def = AVCaptureDevice.default(for: .video) {
+                return def
+            }
+            let types: [AVCaptureDevice.DeviceType]
+            if #available(macOS 14.0, *) {
+                types = [.builtInWideAngleCamera, .external, .continuityCamera]
+            } else {
+                types = [.builtInWideAngleCamera, .externalUnknown]
+            }
+            return AVCaptureDevice.DiscoverySession(
+                deviceTypes: types,
+                mediaType: .video,
+                position: .unspecified
+            ).devices.first
+        }()
+
+        if let device = resolvedDevice,
            let input = try? AVCaptureDeviceInput(device: device),
            captureSession.canAddInput(input) {
             captureSession.addInput(input)
+        }
+
+        // Now negotiate the highest preset supported by the attached camera.
+        let candidates: [AVCaptureSession.Preset] = [preset, .hd1920x1080, .hd1280x720, .high]
+        for candidate in candidates {
+            if captureSession.canSetSessionPreset(candidate) {
+                captureSession.sessionPreset = candidate
+                break
+            }
         }
 
         if videoOutput == nil {
@@ -404,6 +456,43 @@ private final class WebcamFileWriter: @unchecked Sendable {
     }
 }
 
+private final class CameraPreviewHostView: NSView {
+    let previewLayer: AVCaptureVideoPreviewLayer
+    var mirrored: Bool = true {
+        didSet { applyMirroring() }
+    }
+
+    init(session: AVCaptureSession, mirrored: Bool) {
+        self.previewLayer = AVCaptureVideoPreviewLayer(session: session)
+        self.mirrored = mirrored
+        super.init(frame: .zero)
+        wantsLayer = true
+        previewLayer.videoGravity = .resizeAspectFill
+        layer = previewLayer
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        previewLayer.frame = bounds
+        CATransaction.commit()
+        applyMirroring()
+    }
+
+    func applyMirroring() {
+        if let connection = previewLayer.connection, connection.isVideoMirroringSupported {
+            connection.automaticallyAdjustsVideoMirroring = false
+            connection.isVideoMirrored = mirrored
+        }
+    }
+}
+
 public struct CameraPreviewLayerView: NSViewRepresentable {
     public let session: AVCaptureSession
     public let mirrored: Bool
@@ -414,21 +503,16 @@ public struct CameraPreviewLayerView: NSViewRepresentable {
     }
 
     public func makeNSView(context: Context) -> NSView {
-        let view = NSView(frame: .zero)
-        view.wantsLayer = true
-        let previewLayer = AVCaptureVideoPreviewLayer(session: session)
-        previewLayer.videoGravity = .resizeAspectFill
-        previewLayer.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
-        view.layer = previewLayer
-        return view
+        CameraPreviewHostView(session: session, mirrored: mirrored)
     }
 
     public func updateNSView(_ nsView: NSView, context: Context) {
-        guard let layer = nsView.layer as? AVCaptureVideoPreviewLayer else { return }
-        layer.frame = nsView.bounds
-        if let connection = layer.connection, connection.isVideoMirroringSupported {
-            connection.automaticallyAdjustsVideoMirroring = false
-            connection.isVideoMirrored = mirrored
+        guard let host = nsView as? CameraPreviewHostView else { return }
+        if host.previewLayer.session !== session {
+            host.previewLayer.session = session
         }
+        host.mirrored = mirrored
+        host.needsLayout = true
+        host.applyMirroring()
     }
 }

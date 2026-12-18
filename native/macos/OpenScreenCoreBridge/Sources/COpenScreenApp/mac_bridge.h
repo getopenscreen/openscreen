@@ -21,3 +21,10 @@ OsStatus os_mac_narration_media(OsDocument *, const char *, const char *, bool, 
 OsStatus os_mac_narration_apply(const OsMacBatch *, OsDocument *, OsOwnedStr *);
 OsStatus os_mac_presenter(const char *, const char *, OsOwnedStr *);
 double os_mac_programme_time(const OsDocument *, double);
+
+typedef struct OsMacSegmenter OsMacSegmenter;
+uint32_t os_mac_segmenter_mask_width(void);
+uint32_t os_mac_segmenter_mask_height(void);
+OsStatus os_mac_segmenter_create(const char *, const char *, OsMacSegmenter **);
+void os_mac_segmenter_destroy(OsMacSegmenter *);
+OsStatus os_mac_segmenter_segment_bgra(const OsMacSegmenter *, const uint8_t *, uint32_t, uint32_t, size_t, uint8_t *, size_t);

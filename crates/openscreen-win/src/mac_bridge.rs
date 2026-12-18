@@ -761,6 +761,284 @@ pub unsafe extern "C" fn os_mac_narration_apply(
     })())
 }
 
+/// Mask dimensions matching `openscreen_compositor::segmentation::MODEL_WIDTH/HEIGHT`.
+pub const SEGMENTATION_MASK_WIDTH: u32 = 256;
+pub const SEGMENTATION_MASK_HEIGHT: u32 = 144;
+
+/// Bilinearly downsample an interleaved BGRA8 frame (`width` x `height`, `bytes_per_row` stride)
+/// into a `256x144` interleaved RGB8 buffer matching `openscreen_compositor::segmentation::Segmenter`.
+#[cfg(any(feature = "compositor-bridge", test))]
+pub(crate) fn bgra_to_model_rgb(
+    bgra: &[u8],
+    width: u32,
+    height: u32,
+    bytes_per_row: usize,
+    dst_rgb: &mut [u8],
+) -> Result<()> {
+    let dst_w = SEGMENTATION_MASK_WIDTH as usize;
+    let dst_h = SEGMENTATION_MASK_HEIGHT as usize;
+    let src_w = width as usize;
+    let src_h = height as usize;
+    ensure!(src_w > 0 && src_h > 0, "Invalid webcam frame dimensions");
+    let min_row = src_w
+        .checked_mul(4)
+        .context("Webcam frame row stride overflow")?;
+    ensure!(bytes_per_row >= min_row, "Webcam bytes_per_row too small");
+    let required_bytes = src_h
+        .checked_sub(1)
+        .and_then(|rows| rows.checked_mul(bytes_per_row))
+        .and_then(|prefix| prefix.checked_add(min_row))
+        .context("Webcam BGRA buffer size overflow")?;
+    ensure!(bgra.len() >= required_bytes, "Webcam BGRA buffer truncated");
+    ensure!(
+        dst_rgb.len() == dst_w * dst_h * 3,
+        "Destination RGB scratch size mismatch"
+    );
+
+    let mut x0s = [0usize; SEGMENTATION_MASK_WIDTH as usize];
+    let mut x1s = [0usize; SEGMENTATION_MASK_WIDTH as usize];
+    let mut wxs = [0u32; SEGMENTATION_MASK_WIDTH as usize];
+    let max_x = (src_w - 1) as f32;
+    for dx in 0..dst_w {
+        let sx = (((dx as f32 + 0.5) * src_w as f32 / dst_w as f32) - 0.5).clamp(0.0, max_x);
+        let x0 = sx.floor() as usize;
+        let x1 = (x0 + 1).min(src_w - 1);
+        let wx = ((sx - x0 as f32) * 256.0).round() as u32;
+        x0s[dx] = x0 * 4;
+        x1s[dx] = x1 * 4;
+        wxs[dx] = wx;
+    }
+
+    let max_y = (src_h - 1) as f32;
+    for dy in 0..dst_h {
+        let sy = (((dy as f32 + 0.5) * src_h as f32 / dst_h as f32) - 0.5).clamp(0.0, max_y);
+        let y0 = sy.floor() as usize;
+        let y1 = (y0 + 1).min(src_h - 1);
+        let wy = ((sy - y0 as f32) * 256.0).round() as u32;
+        let inv_wy = 256 - wy;
+        let row0 = &bgra[y0 * bytes_per_row..y0 * bytes_per_row + min_row];
+        let row1 = &bgra[y1 * bytes_per_row..y1 * bytes_per_row + min_row];
+        let dst_row = &mut dst_rgb[dy * dst_w * 3..(dy + 1) * dst_w * 3];
+
+        for dx in 0..dst_w {
+            let o0 = x0s[dx];
+            let o1 = x1s[dx];
+            let wx = wxs[dx];
+            let inv_wx = 256 - wx;
+
+            let w00 = inv_wx * inv_wy;
+            let w10 = wx * inv_wy;
+            let w01 = inv_wx * wy;
+            let w11 = wx * wy;
+
+            // BGRA8 memory order [B, G, R, A] -> model NHWC RGB8 [R, G, B].
+            let r = (row0[o0 + 2] as u32 * w00
+                + row0[o1 + 2] as u32 * w10
+                + row1[o0 + 2] as u32 * w01
+                + row1[o1 + 2] as u32 * w11
+                + 32_768)
+                >> 16;
+            let g = (row0[o0 + 1] as u32 * w00
+                + row0[o1 + 1] as u32 * w10
+                + row1[o0 + 1] as u32 * w01
+                + row1[o1 + 1] as u32 * w11
+                + 32_768)
+                >> 16;
+            let b = (row0[o0] as u32 * w00
+                + row0[o1] as u32 * w10
+                + row1[o0] as u32 * w01
+                + row1[o1] as u32 * w11
+                + 32_768)
+                >> 16;
+
+            let out_i = dx * 3;
+            dst_row[out_i] = r as u8;
+            dst_row[out_i + 1] = g as u8;
+            dst_row[out_i + 2] = b as u8;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "compositor-bridge")]
+struct MacSegmenterState {
+    segmenter: openscreen_compositor::segmentation::Segmenter,
+    rgb_scratch: Vec<u8>,
+}
+
+/// Thread-safe, stateful ONNX selfie segmenter backing macOS live preview
+/// with the exact same `openscreen_compositor::segmentation::Segmenter` used by export.
+pub struct MacSegmenter {
+    #[cfg(feature = "compositor-bridge")]
+    inner: std::sync::Mutex<MacSegmenterState>,
+    #[cfg(not(feature = "compositor-bridge"))]
+    _private: (),
+}
+
+#[no_mangle]
+pub extern "C" fn os_mac_segmenter_mask_width() -> u32 {
+    SEGMENTATION_MASK_WIDTH
+}
+
+#[no_mangle]
+pub extern "C" fn os_mac_segmenter_mask_height() -> u32 {
+    SEGMENTATION_MASK_HEIGHT
+}
+
+/// Create a cached ONNX selfie segmenter. Pass null for `model_path` or `runtime_path`
+/// to auto-resolve the bundled MediaPipe model and `libonnxruntime.dylib`.
+///
+/// # Safety
+/// Optional C strings must be valid NUL-terminated UTF-8 strings if non-null.
+/// `out` must point to writable storage for the returned pointer; destroy it with
+/// `os_mac_segmenter_destroy`.
+#[no_mangle]
+pub unsafe extern "C" fn os_mac_segmenter_create(
+    model_path: *const c_char,
+    runtime_path: *const c_char,
+    out: *mut *mut MacSegmenter,
+) -> OsStatus {
+    status((|| {
+        let out_slot = unsafe { out.as_mut() }.context("Missing segmenter output pointer")?;
+        *out_slot = std::ptr::null_mut();
+
+        #[cfg(feature = "compositor-bridge")]
+        {
+            use std::ffi::CStr;
+            use std::path::{Path, PathBuf};
+
+            const _: () = assert!(
+                SEGMENTATION_MASK_WIDTH == openscreen_compositor::segmentation::MODEL_WIDTH
+                    && SEGMENTATION_MASK_HEIGHT
+                        == openscreen_compositor::segmentation::MODEL_HEIGHT
+            );
+
+            let explicit_runtime = if runtime_path.is_null() {
+                None
+            } else {
+                let s = unsafe { CStr::from_ptr(runtime_path) }.to_str()?.trim();
+                (!s.is_empty()).then(|| PathBuf::from(s))
+            };
+            if let Some(ref rt) = explicit_runtime {
+                if rt.is_file()
+                    && std::env::var_os("ORT_DYLIB_PATH").is_none_or(|v| !Path::new(&v).is_file())
+                {
+                    std::env::set_var("ORT_DYLIB_PATH", rt);
+                }
+            }
+            let _ = openscreen_app::scene_assets::ensure_onnx_runtime_env();
+
+            let model = if model_path.is_null() {
+                openscreen_app::scene_assets::resolve_selfie_segmentation_model()
+                    .context("Selfie segmentation ONNX model not found")?
+            } else {
+                let s = unsafe { CStr::from_ptr(model_path) }.to_str()?.trim();
+                if s.is_empty() {
+                    openscreen_app::scene_assets::resolve_selfie_segmentation_model()
+                        .context("Selfie segmentation ONNX model not found")?
+                } else {
+                    PathBuf::from(s)
+                }
+            };
+
+            let segmenter = openscreen_compositor::segmentation::Segmenter::load(&model)?;
+            let rgb_scratch =
+                vec![0u8; (SEGMENTATION_MASK_WIDTH * SEGMENTATION_MASK_HEIGHT * 3) as usize];
+            *out_slot = Box::into_raw(Box::new(MacSegmenter {
+                inner: std::sync::Mutex::new(MacSegmenterState {
+                    segmenter,
+                    rgb_scratch,
+                }),
+            }));
+            Ok(())
+        }
+
+        #[cfg(not(feature = "compositor-bridge"))]
+        {
+            let _ = (model_path, runtime_path);
+            anyhow::bail!("ONNX segmentation requires the compositor-bridge feature")
+        }
+    })())
+}
+
+/// # Safety
+/// Pass a pointer returned by `os_mac_segmenter_create`, or null.
+#[no_mangle]
+pub unsafe extern "C" fn os_mac_segmenter_destroy(seg: *mut MacSegmenter) {
+    if !seg.is_null() {
+        drop(unsafe { Box::from_raw(seg) });
+    }
+}
+
+/// Run ONNX selfie segmentation on a BGRA8 webcam frame, writing the `256x144` R8 mask
+/// (`0` = background, `255` = subject) into `out_mask`.
+///
+/// # Safety
+/// `seg` must be a live handle from `os_mac_segmenter_create`.
+/// `bgra` must be readable for at least `(height - 1) * bytes_per_row + width * 4` bytes.
+/// `out_mask` must be writable for `out_mask_len` bytes (>= `256 * 144`).
+#[no_mangle]
+pub unsafe extern "C" fn os_mac_segmenter_segment_bgra(
+    seg: *const MacSegmenter,
+    bgra: *const u8,
+    width: u32,
+    height: u32,
+    bytes_per_row: usize,
+    out_mask: *mut u8,
+    out_mask_len: usize,
+) -> OsStatus {
+    status((|| {
+        let seg = unsafe { seg.as_ref() }.context("Missing segmenter handle")?;
+        ensure!(!bgra.is_null(), "Missing BGRA frame pointer");
+        ensure!(!out_mask.is_null(), "Missing output mask pointer");
+        let expected_mask = (SEGMENTATION_MASK_WIDTH * SEGMENTATION_MASK_HEIGHT) as usize;
+        ensure!(
+            out_mask_len >= expected_mask,
+            "Output mask buffer too small ({out_mask_len} < {expected_mask})"
+        );
+        ensure!(width > 0 && height > 0, "Invalid webcam frame dimensions");
+        let min_row = (width as usize)
+            .checked_mul(4)
+            .context("Webcam row stride overflow")?;
+        ensure!(bytes_per_row >= min_row, "Webcam bytes_per_row too small");
+        let buf_len = (height as usize)
+            .checked_sub(1)
+            .and_then(|rows| rows.checked_mul(bytes_per_row))
+            .and_then(|prefix| prefix.checked_add(min_row))
+            .context("Webcam BGRA buffer size overflow")?;
+
+        let bgra_slice = unsafe { std::slice::from_raw_parts(bgra, buf_len) };
+        let mask_out = unsafe { std::slice::from_raw_parts_mut(out_mask, expected_mask) };
+
+        #[cfg(feature = "compositor-bridge")]
+        {
+            let mut state = seg
+                .inner
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Segmenter mutex poisoned"))?;
+            let MacSegmenterState {
+                segmenter,
+                rgb_scratch,
+            } = &mut *state;
+            bgra_to_model_rgb(bgra_slice, width, height, bytes_per_row, rgb_scratch)?;
+            let mask = segmenter.run(rgb_scratch)?;
+            ensure!(
+                mask.len() == expected_mask,
+                "Unexpected mask length {}",
+                mask.len()
+            );
+            mask_out.copy_from_slice(mask);
+            Ok(())
+        }
+
+        #[cfg(not(feature = "compositor-bridge"))]
+        {
+            let _ = (seg, bgra_slice, mask_out);
+            anyhow::bail!("ONNX segmentation requires the compositor-bridge feature")
+        }
+    })())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -898,5 +1176,137 @@ mod tests {
             1
         );
         assert!(doc.timeline.clips.last().unwrap().timeline_end_sec > 20.);
+    }
+
+    #[test]
+    fn mac_segmenter_bgra_to_model_rgb_converts_and_downscales_with_stride() {
+        assert_eq!(os_mac_segmenter_mask_width(), 256);
+        assert_eq!(os_mac_segmenter_mask_height(), 144);
+
+        // 4x2 BGRA image with padded stride (32 bytes/row instead of 16):
+        // Left half pure red (BGRA = 0,0,255,255), right half pure blue (BGRA = 255,0,0,255).
+        let stride = 32usize;
+        let mut bgra = vec![0xAAu8; stride * 2];
+        for y in 0..2 {
+            let row = &mut bgra[y * stride..y * stride + 16];
+            for x in 0..4 {
+                let (b, g, r) = if x < 2 { (10u8, 20u8, 240u8) } else { (230u8, 40u8, 15u8) };
+                row[x * 4] = b;
+                row[x * 4 + 1] = g;
+                row[x * 4 + 2] = r;
+                row[x * 4 + 3] = 255;
+            }
+        }
+        let mut rgb = vec![0u8; (SEGMENTATION_MASK_WIDTH * SEGMENTATION_MASK_HEIGHT * 3) as usize];
+        bgra_to_model_rgb(&bgra, 4, 2, stride, &mut rgb).expect("downscale BGRA -> RGB");
+
+        // Left edge pixel should be near (R=240, G=20, B=10)
+        assert_eq!((rgb[0], rgb[1], rgb[2]), (240, 20, 10));
+        // Right edge pixel of first row should be near (R=15, G=40, B=230)
+        let right_i = (SEGMENTATION_MASK_WIDTH as usize - 1) * 3;
+        assert_eq!((rgb[right_i], rgb[right_i + 1], rgb[right_i + 2]), (15, 40, 230));
+
+        // Reject invalid dimensions / truncated buffer / undersized stride
+        assert!(bgra_to_model_rgb(&bgra, 0, 2, stride, &mut rgb).is_err());
+        assert!(bgra_to_model_rgb(&bgra, 4, 2, 8, &mut rgb).is_err());
+        assert!(bgra_to_model_rgb(&bgra[..16], 4, 2, stride, &mut rgb).is_err());
+    }
+
+    #[test]
+    fn mac_segmenter_c_abi_handles_invalid_inputs_and_missing_model_safely() {
+        unsafe {
+            // Destroying null is a safe no-op.
+            os_mac_segmenter_destroy(std::ptr::null_mut());
+
+            // Missing model path returns an error status rather than panicking.
+            let missing = std::ffi::CString::new("/definitely/missing/selfie.onnx").unwrap();
+            let mut handle: *mut MacSegmenter = std::ptr::null_mut();
+            let st = os_mac_segmenter_create(missing.as_ptr(), std::ptr::null(), &mut handle);
+            assert_ne!(st.code, OsStatusCode::Ok);
+            assert!(handle.is_null());
+            openscreen_core::ffi_abi::os_str_free(st.message);
+
+            // Segmenting with null handle returns an error status.
+            let mut mask = vec![0u8; (SEGMENTATION_MASK_WIDTH * SEGMENTATION_MASK_HEIGHT) as usize];
+            let pixel = [0u8; 4];
+            let st2 = os_mac_segmenter_segment_bgra(
+                std::ptr::null(),
+                pixel.as_ptr(),
+                1,
+                1,
+                4,
+                mask.as_mut_ptr(),
+                mask.len(),
+            );
+            assert_ne!(st2.code, OsStatusCode::Ok);
+            openscreen_core::ffi_abi::os_str_free(st2.message);
+        }
+    }
+
+    #[cfg(feature = "compositor-bridge")]
+    #[test]
+    fn mac_segmenter_runs_real_onnx_inference_when_runtime_available() {
+        let Some(rt) = openscreen_app::scene_assets::ensure_onnx_runtime_env() else {
+            eprintln!("skipping mac_segmenter ONNX test: runtime library not found");
+            return;
+        };
+        let Some(model) = openscreen_app::scene_assets::resolve_selfie_segmentation_model() else {
+            eprintln!("skipping mac_segmenter ONNX test: selfie model not found");
+            return;
+        };
+        let model_c = std::ffi::CString::new(model.to_string_lossy().as_ref()).unwrap();
+        let rt_c = std::ffi::CString::new(rt.to_string_lossy().as_ref()).unwrap();
+
+        unsafe {
+            let mut handle: *mut MacSegmenter = std::ptr::null_mut();
+            let st = os_mac_segmenter_create(model_c.as_ptr(), rt_c.as_ptr(), &mut handle);
+            assert_eq!(st.code, OsStatusCode::Ok, "os_mac_segmenter_create failed");
+            assert!(!handle.is_null());
+            openscreen_core::ffi_abi::os_str_free(st.message);
+
+            // 640x360 BGRA frame with 16-byte padded stride.
+            let (w, h) = (640u32, 360u32);
+            let stride = (w as usize) * 4 + 16;
+            let bgra = vec![128u8; stride * (h as usize)];
+            let mut mask = vec![
+                0x5Au8;
+                (SEGMENTATION_MASK_WIDTH * SEGMENTATION_MASK_HEIGHT) as usize
+            ];
+
+            // Undersized mask output is cleanly rejected.
+            let bad = os_mac_segmenter_segment_bgra(
+                handle,
+                bgra.as_ptr(),
+                w,
+                h,
+                stride,
+                mask.as_mut_ptr(),
+                16,
+            );
+            assert_ne!(bad.code, OsStatusCode::Ok);
+            openscreen_core::ffi_abi::os_str_free(bad.message);
+
+            // Full segmentation succeeds and overwrites mask with uniform-bg predictions.
+            let ok = os_mac_segmenter_segment_bgra(
+                handle,
+                bgra.as_ptr(),
+                w,
+                h,
+                stride,
+                mask.as_mut_ptr(),
+                mask.len(),
+            );
+            assert_eq!(ok.code, OsStatusCode::Ok, "os_mac_segmenter_segment_bgra failed");
+            openscreen_core::ffi_abi::os_str_free(ok.message);
+
+            let fg_pixels = mask.iter().filter(|&&v| v > 128).count();
+            assert!(
+                fg_pixels * 10 < mask.len(),
+                "expected mostly background for uniform gray frame, got {fg_pixels}/{}",
+                mask.len()
+            );
+
+            os_mac_segmenter_destroy(handle);
+        }
     }
 }

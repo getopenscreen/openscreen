@@ -15,6 +15,7 @@ import {
 	readSoftwareEncoderAdapters,
 	readStalledEncoderAdapter,
 	readStoppedPath,
+	readWasapiAudioLost,
 	readWebcamFormat,
 	readWebcamUnavailable,
 	rememberSoftwareEncoderAdapter,
@@ -75,6 +76,41 @@ beforeEach(() => {
 afterEach(() => {
 	vi.useRealTimers();
 	vi.restoreAllMocks();
+});
+
+describe("readWasapiAudioLost", () => {
+	it.each([
+		"microphone",
+		"system-audio",
+	])("keeps a finalized take after losing %s", async (source) => {
+		let output = "Recording started\n";
+		helper.stderr.on("data", (chunk: Buffer) => {
+			output += chunk.toString();
+		});
+		const stop = waitForNativeWindowsCaptureStop({
+			proc: asProc(helper),
+			targetPath: null,
+			readOutput: () => output,
+		});
+		helper.stderr.write('{"event":"warning","code":"wasapi-');
+		helper.stderr.write(
+			`audio-lost","source":"${source}","operation":"GetNextPacketSize","hr":"0x88890004"}\n`,
+		);
+		output += "Recording stopped. Output path: take.mp4\n";
+		helper.exit(0);
+
+		await expect(stop).resolves.toEqual({ ok: true, screenVideoPath: "take.mp4" });
+		expect(readWasapiAudioLost(output)).toBe(true);
+		expect(helper.killCalls).toBe(0);
+	});
+
+	it("ignores normal stop and other helper warnings", () => {
+		expect(
+			readWasapiAudioLost(
+				'{"event":"warning","code":"microphone-defaulted"}\nRecording stopped. Output path: take.mp4',
+			),
+		).toBe(false);
+	});
 });
 
 describe("readStoppedPath", () => {

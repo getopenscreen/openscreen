@@ -41,6 +41,7 @@ private:
     bool initialize(WasapiCaptureEndpoint endpoint, const std::wstring& deviceId, const std::wstring& deviceName);
     bool resolveMicrophoneByName(const std::wstring& deviceName);
     void captureLoop();
+    void reportCaptureLoss(const char* operation, HRESULT hr) const;
     bool resolveInputFormat(WAVEFORMATEX* mixFormat);
 
     Microsoft::WRL::ComPtr<IMMDeviceEnumerator> deviceEnumerator_;
@@ -49,6 +50,7 @@ private:
     Microsoft::WRL::ComPtr<IAudioCaptureClient> captureClient_;
     WAVEFORMATEX* mixFormat_ = nullptr;
     AudioInputFormat inputFormat_{};
+    WasapiCaptureEndpoint endpoint_ = WasapiCaptureEndpoint::SystemLoopback;
     std::wstring selectedDeviceName_;
     AudioCallback callback_;
     std::thread thread_;

@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cwctype>
 #include <iostream>
+#include <sstream>
 
 namespace {
 
@@ -171,6 +172,7 @@ bool WasapiLoopbackCapture::initializeMicrophone(const std::wstring& deviceId, c
 }
 
 bool WasapiLoopbackCapture::initialize(WasapiCaptureEndpoint endpoint, const std::wstring& deviceId, const std::wstring& deviceName) {
+    endpoint_ = endpoint;
     HRESULT hr = CoCreateInstance(
         __uuidof(MMDeviceEnumerator),
         nullptr,
@@ -377,6 +379,18 @@ const std::wstring& WasapiLoopbackCapture::selectedDeviceName() const {
     return selectedDeviceName_;
 }
 
+void WasapiLoopbackCapture::reportCaptureLoss(const char* operation, HRESULT hr) const {
+    if (stopRequested_) {
+        return;
+    }
+    const char* source = endpoint_ == WasapiCaptureEndpoint::Microphone ? "microphone" : "system-audio";
+    std::ostringstream line;
+    line << "{\"event\":\"warning\",\"code\":\"wasapi-audio-lost\",\"source\":\"" << source
+         << "\",\"operation\":\"" << operation << "\",\"hr\":\"0x" << std::hex
+         << static_cast<uint32_t>(hr) << "\"}\n";
+    std::cerr << line.str();
+}
+
 void WasapiLoopbackCapture::captureLoop() {
     auto emitSilenceFrames = [&](uint64_t frames, int64_t timestampHns) {
         constexpr uint64_t MaxSilenceChunkFrames = 4800;
@@ -398,9 +412,8 @@ void WasapiLoopbackCapture::captureLoop() {
         UINT32 packetFrames = 0;
         HRESULT hr = captureClient_->GetNextPacketSize(&packetFrames);
         if (FAILED(hr)) {
-            std::cerr << "ERROR: IAudioCaptureClient::GetNextPacketSize failed (hr=0x" << std::hex
-                      << hr << std::dec << ")" << std::endl;
-            break;
+            reportCaptureLoss("GetNextPacketSize", hr);
+            return;
         }
 
         while (packetFrames > 0 && !stopRequested_) {
@@ -411,6 +424,10 @@ void WasapiLoopbackCapture::captureLoop() {
             UINT64 qpcPosition = 0;
 
             hr = captureClient_->GetBuffer(&data, &framesAvailable, &flags, &devicePosition, &qpcPosition);
+            if (hr == AUDCLNT_E_DEVICE_INVALIDATED) {
+                reportCaptureLoss("GetBuffer", hr);
+                return;
+            }
             if (FAILED(hr)) {
                 std::cerr << "ERROR: IAudioCaptureClient::GetBuffer failed (hr=0x" << std::hex
                           << hr << std::dec << ")" << std::endl;
@@ -446,13 +463,20 @@ void WasapiLoopbackCapture::captureLoop() {
             writtenFrames_ += framesAvailable;
             lastDevicePositionEnd_ = devicePosition + framesAvailable;
             hasLastDevicePosition_ = true;
-            captureClient_->ReleaseBuffer(framesAvailable);
+            hr = captureClient_->ReleaseBuffer(framesAvailable);
+            if (hr == AUDCLNT_E_DEVICE_INVALIDATED) {
+                reportCaptureLoss("ReleaseBuffer", hr);
+                return;
+            }
 
             hr = captureClient_->GetNextPacketSize(&packetFrames);
+            if (hr == AUDCLNT_E_DEVICE_INVALIDATED) {
+                reportCaptureLoss("GetNextPacketSize", hr);
+                return;
+            }
             if (FAILED(hr)) {
                 std::cerr << "ERROR: IAudioCaptureClient::GetNextPacketSize failed (hr=0x"
                           << std::hex << hr << std::dec << ")" << std::endl;
-                packetFrames = 0;
                 break;
             }
         }

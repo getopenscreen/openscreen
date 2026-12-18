@@ -179,6 +179,11 @@ export function readMicrophoneDefaulted(output: string) {
 	return output.includes('"code":"microphone-defaulted"');
 }
 
+/** Capture stopped delivering audio while the helper kept saving the take. */
+export function readWasapiAudioLost(output: string) {
+	return output.includes('{"event":"warning","code":"wasapi-audio-lost",');
+}
+
 /**
  * Did the helper draw menus and popups into a window recording?
  *

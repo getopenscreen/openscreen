@@ -155,8 +155,7 @@ public struct ExportSheetView: View {
                     if coordinator.isExporting {
                         coordinator.cancel()
                     } else {
-                        onClose?()
-                        dismiss()
+                        closeEditorModal(onClose, fallback: dismiss)
                     }
                 } label: {
                     LucideIconView("close", size: 15, strokeWidth: 2.0, fallback: "xmark")
@@ -273,8 +272,7 @@ public struct ExportSheetView: View {
                     if coordinator.isExporting {
                         coordinator.cancel()
                     } else {
-                        onClose?()
-                        dismiss()
+                        closeEditorModal(onClose, fallback: dismiss)
                     }
                 }
                 .buttonStyle(.plain)

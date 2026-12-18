@@ -5,6 +5,17 @@ import OpenScreenCoreBridge
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// EditorShellView presents these controls as overlays. SwiftUI's dismiss
+/// targets their enclosing window there, so reserve it for standalone sheets.
+@MainActor
+func closeEditorModal(_ onClose: (() -> Void)?, fallback dismiss: DismissAction) {
+    if let onClose {
+        onClose()
+    } else {
+        dismiss()
+    }
+}
+
 // MARK: - Style Presets CRUD Popover (`04_presets_menu.png`, backed by `os_app_presets_*`)
 
 public struct StylePresetsPopoverView: View {
@@ -272,7 +283,7 @@ public struct ShortcutsModalView: View {
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(p.fgEmphasis)
                 Spacer()
-                Button { onClose?(); dismiss() } label: {
+                Button { closeEditorModal(onClose, fallback: dismiss) } label: {
                     LucideIconView("close", size: 15, strokeWidth: 2.0, fallback: "xmark")
                         .foregroundStyle(p.muted)
                         .frame(width: 28, height: 28)
@@ -359,8 +370,7 @@ public struct ShortcutsModalView: View {
 
                 Button("Cancel") {
                     stopCapturing()
-                    onClose?()
-                    dismiss()
+                    closeEditorModal(onClose, fallback: dismiss)
                 }
                 .buttonStyle(.plain)
                 .font(.system(size: 13, weight: .medium))
@@ -370,8 +380,7 @@ public struct ShortcutsModalView: View {
 
                 Button("Save") {
                     stopCapturing()
-                    onClose?()
-                    dismiss()
+                    closeEditorModal(onClose, fallback: dismiss)
                 }
                 .buttonStyle(.plain)
                 .font(.system(size: 13, weight: .semibold))
@@ -491,7 +500,7 @@ public struct ManageRecordingsModalView: View {
                         .lineLimit(1)
                 }
                 Spacer()
-                Button { onClose?(); dismiss() } label: {
+                Button { closeEditorModal(onClose, fallback: dismiss) } label: {
                     LucideIconView("close", size: 16, strokeWidth: 2.0, fallback: "xmark")
                         .foregroundStyle(p.muted)
                 }
@@ -572,7 +581,7 @@ public struct ManageRecordingsModalView: View {
                                     } else {
                                         controller.importVideoAsset(url: url)
                                     }
-                                    dismiss()
+                                    closeEditorModal(onClose, fallback: dismiss)
                                 }
                                 .buttonStyle(.bordered)
                                 .controlSize(.small)
@@ -655,7 +664,7 @@ public struct EditClipModalView: View {
                         .foregroundStyle(p.muted)
                 }
                 Spacer()
-                Button { onClose?(); dismiss() } label: {
+                Button { closeEditorModal(onClose, fallback: dismiss) } label: {
                     LucideIconView("close", size: 15, strokeWidth: 2.0, fallback: "xmark")
                         .foregroundStyle(p.muted)
                         .frame(width: 28, height: 28)
@@ -828,7 +837,7 @@ public struct EditClipModalView: View {
 
                 Spacer()
 
-                Button("Cancel") { onClose?(); dismiss() }
+                Button("Cancel") { closeEditorModal(onClose, fallback: dismiss) }
                     .buttonStyle(.plain)
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(p.fg2)
@@ -846,8 +855,7 @@ public struct EditClipModalView: View {
                         cropRegion: crop,
                         rotation: rotated180 ? 180 : nil
                     )
-                    onClose?()
-                    dismiss()
+                    closeEditorModal(onClose, fallback: dismiss)
                 } label: {
                     HStack(spacing: 6) {
                         LucideIconView("pencil", size: 13, strokeWidth: 2.0, fallback: "pencil")
@@ -954,11 +962,11 @@ public struct OpenProjectModalView: View {
                     panel.allowsMultipleSelection = false
                     if panel.runModal() == .OK, let url = panel.url {
                         _ = controller.loadProjectFile(url: url)
-                        dismiss()
+                        closeEditorModal(onClose, fallback: dismiss)
                     }
                 }
                 .buttonStyle(.bordered)
-                Button { onClose?(); dismiss() } label: {
+                Button { closeEditorModal(onClose, fallback: dismiss) } label: {
                     LucideIconView("close", size: 16, strokeWidth: 2.0, fallback: "xmark")
                         .foregroundStyle(p.muted)
                 }
@@ -980,7 +988,7 @@ public struct OpenProjectModalView: View {
                         ForEach(controller.projects) { proj in
                             Button {
                                 controller.loadProject(id: proj.id)
-                                dismiss()
+                                closeEditorModal(onClose, fallback: dismiss)
                             } label: {
                                 HStack {
                                     VStack(alignment: .leading, spacing: 2) {

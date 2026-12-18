@@ -238,7 +238,7 @@ public struct SettingsView: View {
                         .foregroundStyle(p.muted)
                 }
                 Spacer()
-                Button { onClose?(); dismiss() } label: {
+                Button { closeEditorModal(onClose, fallback: dismiss) } label: {
                     LucideIconView("close", size: 16, strokeWidth: 2.0, fallback: "xmark")
                         .foregroundStyle(p.muted)
                         .frame(width: 32, height: 32)

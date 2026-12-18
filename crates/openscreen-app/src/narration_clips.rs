@@ -1,7 +1,11 @@
 //! Native narration edits act on clip occurrences. A hold is an ordinary timeline
 //! clip from the first keystroke, even while its local still video is being built.
 
-use std::path::PathBuf;
+use std::{
+    fs,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+};
 
 use crate::settings_store::{
     build_freeze_frame_from_window, configure_hidden_command, find_ffmpeg_binary,
@@ -67,6 +71,40 @@ pub fn pending_hold(doc: &AxcutDocument, clip_id: &str) -> Option<HoldRender> {
     })
 }
 
+/// Inspect the directory itself before creating or resolving it. In particular,
+/// Windows can refuse to traverse a junction even to check whether it exists.
+fn prepare_cache(root: &Path) -> Result<()> {
+    let parent = root.parent().context("missing configuration directory")?;
+    let metadata = match fs::symlink_metadata(root) {
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            fs::create_dir_all(parent)?;
+            if let Err(err) = fs::create_dir(root) {
+                // A concurrent render may have created it. Check its type below.
+                if err.kind() != ErrorKind::AlreadyExists {
+                    return Err(err.into());
+                }
+            }
+            fs::symlink_metadata(root)?
+        }
+        result => result?,
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        ensure!(
+            metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
+            "cache is a reparse point"
+        );
+    }
+    ensure!(metadata.is_dir(), "cache is not a directory");
+    ensure!(
+        root.canonicalize()? == parent.canonicalize()?.join("narration-holds"),
+        "cache resolves outside the active profile"
+    );
+    Ok(())
+}
+
 impl HoldRender {
     // FFmpeg can return success with a valid MP4 container but no streams if
     // there was no frame to clone. Check one decoded frame before publishing.
@@ -109,6 +147,7 @@ impl HoldRender {
                     .is_some_and(is_hold_filename),
             "invalid narration output"
         );
+        prepare_cache(&root).context("invalid narration cache directory")?;
         if self.output.is_file() {
             return Ok(());
         }
@@ -116,16 +155,6 @@ impl HoldRender {
             self.source.is_file(),
             "missing source video {}",
             self.source.display()
-        );
-        // A linked cache directory must not redirect FFmpeg outside the
-        // active profile. Compare canonical paths to cover junctions too.
-        std::fs::create_dir_all(&root)?;
-        let config = root
-            .parent()
-            .context("missing narration configuration directory")?;
-        ensure!(
-            root.canonicalize()? == config.canonicalize()?.join("narration-holds"),
-            "invalid narration cache directory"
         );
         let stage = self
             .output
@@ -167,6 +196,22 @@ impl HoldRender {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cache_setup_preserves_a_blocking_file_and_reuses_a_real_directory() -> Result<()> {
+        let config = std::env::temp_dir().join(next_unique_id("hold-cache"));
+        let cache = config.join("narration-holds");
+        fs::create_dir(&config)?;
+        fs::write(&cache, b"preserve")?;
+        assert!(prepare_cache(&cache).is_err());
+        assert_eq!(fs::read(&cache)?, b"preserve");
+        fs::remove_file(&cache)?;
+        prepare_cache(&cache)?;
+        prepare_cache(&cache)?;
+        fs::remove_dir(&cache)?;
+        fs::remove_dir(&config)?;
+        Ok(())
+    }
 
     #[test]
     #[ignore = "requires FFmpeg with a local H.264 encoder"]

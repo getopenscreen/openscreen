@@ -1468,9 +1468,12 @@ fn linked_hold_cache_cannot_redirect_a_new_render_to_another_directory() -> Resu
     std::os::unix::fs::symlink(&foreign, &cache)?;
     #[cfg(windows)]
     {
+        use std::os::windows::fs::MetadataExt;
         // An NTFS junction is available without enabling Developer Mode.
-        // Pass both disposable paths as data, never as PowerShell code.
-        let result = Command::new("powershell.exe")
+        // A packaged test may run with a PATH limited to the application's DLLs.
+        let powershell = PathBuf::from(std::env::var_os("SystemRoot").context("SystemRoot")?)
+            .join("System32/WindowsPowerShell/v1.0/powershell.exe");
+        let result = Command::new(powershell)
             .args(["-NoProfile", "-NonInteractive", "-Command"])
             .arg("New-Item -ItemType Junction -Path $env:QA_HOLD_CACHE -Target $env:QA_HOLD_TARGET -ErrorAction Stop | Out-Null")
             .env("QA_HOLD_CACHE", &cache)
@@ -1481,8 +1484,19 @@ fn linked_hold_cache_cannot_redirect_a_new_render_to_another_directory() -> Resu
             "cannot create junction: {}",
             String::from_utf8_lossy(&result.stderr)
         );
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        let metadata = fs::symlink_metadata(&cache).context("read junction metadata")?;
+        assert_ne!(metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT, 0);
     }
-    assert_eq!(cache.canonicalize()?, foreign.canonicalize()?);
+    // Never resolve the cache through its junction. Windows can forbid
+    // traversing an untrusted mount before the server sees our RPC.
+    let target = fs::read_link(&cache).context("read test link target without following it")?;
+    #[cfg(windows)]
+    let target = {
+        let path = target.to_string_lossy();
+        PathBuf::from(path.strip_prefix(r"\\?\").unwrap_or(&path))
+    };
+    assert_eq!(target, foreign);
     f.checkpoint()?;
     let err = f.call_as(
         true,

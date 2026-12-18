@@ -4,15 +4,18 @@ import SwiftUI
 
 public struct SourceSelectorView: View {
     @ObservedObject var capture: NativeScreenCaptureManager
+    @ObservedObject var i18n: LocalizationManager
     @State private var activeTab: CaptureSourceDescriptor.Kind = .display
     public var onSelectAndClose: (CaptureSourceDescriptor?) -> Void
 
     @MainActor
     public init(
         capture: NativeScreenCaptureManager = .shared,
+        i18n: LocalizationManager = .shared,
         onSelectAndClose: @escaping (CaptureSourceDescriptor?) -> Void
     ) {
         self.capture = capture
+        self.i18n = i18n
         self.onSelectAndClose = onSelectAndClose
     }
 
@@ -31,11 +34,11 @@ public struct SourceSelectorView: View {
     public var body: some View {
         VStack(spacing: 14) {
             HStack {
-                Text("Select Capture Source")
+                Text(i18n.string("rec.picker.title"))
                     .font(.headline)
                 Spacer()
                 if PermissionsManager.usesSystemPickerByDefault() {
-                    Button("macOS System Picker…") {
+                    Button(i18n.string("rec.picker.useSystem")) {
                         capture.presentSystemContentPicker()
                         onSelectAndClose(capture.selectedSource)
                     }
@@ -47,12 +50,12 @@ public struct SourceSelectorView: View {
                     Image(systemName: "arrow.clockwise")
                 }
                 .buttonStyle(.borderless)
-                .help("Refresh shareable displays & windows")
+                .help(i18n.string("rec.picker.refreshHint"))
             }
 
-            Picker("Source Type", selection: $activeTab) {
-                Text("Screens (\(screenCount))").tag(CaptureSourceDescriptor.Kind.display)
-                Text("Windows (\(windowCount))").tag(CaptureSourceDescriptor.Kind.window)
+            Picker(i18n.string("rec.picker.type"), selection: $activeTab) {
+                Text("\(i18n.string("rec.picker.screens")) (\(screenCount))").tag(CaptureSourceDescriptor.Kind.display)
+                Text("\(i18n.string("rec.picker.windows")) (\(windowCount))").tag(CaptureSourceDescriptor.Kind.window)
             }
             .pickerStyle(.segmented)
 
@@ -66,15 +69,15 @@ public struct SourceSelectorView: View {
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
-                        Button("Review macOS Permissions…") {
+                        Button(i18n.string("rec.picker.permissions")) {
                             PermissionsWindowController.shared.show()
                         }
                     } else {
-                        Text("No shareable sources detected yet.")
+                        Text(i18n.string("rec.picker.empty"))
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
-                    Button("Refresh Sources") {
+                    Button(i18n.string("rec.picker.refresh")) {
                         Task { await capture.refreshShareableSources() }
                     }
                 }
@@ -129,11 +132,11 @@ public struct SourceSelectorView: View {
             }
 
             HStack {
-                Button("Cancel") {
+                Button(i18n.string("rec.cancel")) {
                     onSelectAndClose(nil)
                 }
                 Spacer()
-                Button("Share Selected") {
+                Button(i18n.string("rec.picker.share")) {
                     onSelectAndClose(capture.selectedSource)
                 }
                 .buttonStyle(.borderedProminent)
@@ -154,15 +157,19 @@ public final class SourceSelectorWindowController {
     public static let shared = SourceSelectorWindowController()
     private var window: NSWindow?
 
-    public func show(capture: NativeScreenCaptureManager = .shared, onSelected: @escaping (CaptureSourceDescriptor?) -> Void) {
-        let view = SourceSelectorView(capture: capture) { [weak self] chosen in
+    public func show(
+        capture: NativeScreenCaptureManager = .shared,
+        i18n: LocalizationManager = .shared,
+        onSelected: @escaping (CaptureSourceDescriptor?) -> Void
+    ) {
+        let view = SourceSelectorView(capture: capture, i18n: i18n) { [weak self] chosen in
             self?.window?.close()
             self?.window = nil
             onSelected(chosen)
         }
         let hosting = NSHostingController(rootView: view)
         let win = NSWindow(contentViewController: hosting)
-        win.title = "Choose Capture Source"
+        win.title = i18n.string("rec.picker.windowTitle")
         win.styleMask = [.titled, .closable]
         win.center()
         win.makeKeyAndOrderFront(nil)

@@ -252,8 +252,8 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
                     self?.selectedSource = CaptureSourceDescriptor(
                         id: "system-picker:\(UUID().uuidString.prefix(6))",
                         kind: .display,
-                        title: "System Selected Source",
-                        subtitle: "macOS Content Sharing Picker",
+                        title: LocalizationManager.shared.string("rec.picker.systemSource"),
+                        subtitle: LocalizationManager.shared.string("rec.picker.systemSharing"),
                         displayID: nil,
                         windowID: nil,
                         width: 1920,
@@ -277,6 +277,7 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
             lastContent = content
+            let i18n = LocalizationManager.shared
             var sources: [CaptureSourceDescriptor] = []
 
             for (idx, disp) in content.displays.enumerated() {
@@ -285,7 +286,9 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
                     CaptureSourceDescriptor(
                         id: "screen:\(disp.displayID)",
                         kind: .display,
-                        title: content.displays.count == 1 ? "Entire Screen" : "Display \(idx + 1)",
+                        title: content.displays.count == 1
+                            ? i18n.string("rec.picker.entireScreen")
+                            : "\(i18n.string("rec.picker.display")) \(idx + 1)",
                         subtitle: "\(disp.width) × \(disp.height)",
                         displayID: disp.displayID,
                         windowID: nil,
@@ -301,7 +304,7 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
             for win in content.windows {
                 guard !ownIDs.contains(win.windowID) else { continue }
                 let title = (win.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                let appName = win.owningApplication?.applicationName ?? "Window"
+                let appName = win.owningApplication?.applicationName ?? i18n.string("rec.picker.window")
                 guard !title.isEmpty, win.frame.width >= 100, win.frame.height >= 100 else { continue }
                 let thumb: NSImage? = windowCount < 12 ? await captureThumbnail(window: win) : nil
                 windowCount += 1

@@ -493,6 +493,7 @@ public struct EditorShellView: View {
 
     private var recStage: some View {
         let p = services.palette
+        let sourceTitle = capture.selectedSource?.title ?? i18n.string("rec.chooseSource")
         return VStack(spacing: 16) {
             HStack(alignment: .top, spacing: 24) {
                 // Left 16:9 Preview Card (`max-w=720`, centered vertically)
@@ -518,7 +519,7 @@ public struct EditorShellView: View {
                             Circle()
                                 .fill(p.danger)
                                 .frame(width: 7, height: 7)
-                            Text(capture.selectedSource?.title ?? "Choose what to record")
+                            Text(sourceTitle)
                                 .font(.system(size: 12, weight: .medium))
                                 .foregroundStyle(.white)
                         }
@@ -532,10 +533,10 @@ public struct EditorShellView: View {
                         VStack(spacing: 8) {
                             LucideIconView("monitor-smartphone", size: 24, strokeWidth: 1.8, fallback: "display")
                                 .foregroundStyle(Color.white.opacity(0.75))
-                            Text(capture.selectedSource?.title ?? "Choose what to record")
+                            Text(sourceTitle)
                                 .font(.system(size: 13.5, weight: .medium))
                                 .foregroundStyle(Color.white.opacity(0.82))
-                            Text("Turn on the camera for a live preview")
+                            Text(i18n.string("rec.cameraPreview"))
                                 .font(.system(size: 12.5))
                                 .foregroundStyle(Color.white.opacity(0.50))
                         }
@@ -552,18 +553,18 @@ public struct EditorShellView: View {
                     recPickerRow(
                         icon: "monitor-smartphone",
                         fallback: "display",
-                        title: "Source",
-                        value: capture.selectedSource?.title ?? "Choose what to record",
+                        title: i18n.string("rec.source"),
+                        value: sourceTitle,
                         palette: p
                     ) {
-                        SourceSelectorWindowController.shared.show(capture: capture) { _ in }
+                        SourceSelectorWindowController.shared.show(capture: capture, i18n: i18n) { _ in }
                     }
                     Divider().overlay(p.borderSoft)
 
                     recToggleRow(
                         icon: capture.captureSystemAudio ? "volume-2" : "volume-x",
                         fallback: "speaker.slash",
-                        title: "System audio",
+                        title: i18n.string("rec.systemAudio"),
                         isOn: $capture.captureSystemAudio,
                         palette: p
                     )
@@ -572,7 +573,7 @@ public struct EditorShellView: View {
                     recToggleRow(
                         icon: capture.captureMicrophone ? "mic" : "mic-off",
                         fallback: "mic.slash",
-                        title: "Microphone",
+                        title: i18n.string("rec.microphone"),
                         isOn: $capture.captureMicrophone,
                         palette: p
                     )
@@ -581,7 +582,7 @@ public struct EditorShellView: View {
                     recToggleRow(
                         icon: capture.captureWebcam ? "camera" : "camera-off",
                         fallback: "video.slash",
-                        title: "Camera",
+                        title: i18n.string("rec.camera"),
                         isOn: $capture.captureWebcam,
                         palette: p
                     )
@@ -590,7 +591,7 @@ public struct EditorShellView: View {
                     recToggleRow(
                         icon: "mouse-pointer-2",
                         fallback: "cursorarrow",
-                        title: "Editable cursor",
+                        title: i18n.string("rec.cursor"),
                         isOn: $capture.captureEditableCursor,
                         palette: p
                     )
@@ -599,7 +600,7 @@ public struct EditorShellView: View {
                     recToggleRow(
                         icon: "zoom-in",
                         fallback: "plus.magnifyingglass",
-                        title: "Auto-zoom after recording",
+                        title: i18n.string("rec.autoZoom"),
                         isOn: $recAutoZoom,
                         palette: p
                     )
@@ -608,7 +609,7 @@ public struct EditorShellView: View {
                     recToggleRow(
                         icon: "layout-grid",
                         fallback: "square.grid.2x2",
-                        title: "Hide desktop icons",
+                        title: i18n.string("rec.hideDesktop"),
                         isOn: $recHideDesktopIcons,
                         palette: p
                     )
@@ -617,8 +618,8 @@ public struct EditorShellView: View {
                     recPickerRow(
                         icon: "folder-open",
                         fallback: "folder",
-                        title: "Recordings folder",
-                        value: "recordings",
+                        title: i18n.string("rec.folder"),
+                        value: services.recordingsDirectory.lastPathComponent,
                         palette: p
                     ) {
                         let panel = NSOpenPanel()
@@ -712,6 +713,7 @@ public struct EditorShellView: View {
                 .background(p.surface2, in: RoundedRectangle(cornerRadius: 8))
             }
             .buttonStyle(.plain)
+            .help(value)
         }
         .padding(.horizontal, 16)
         .frame(height: 54)
@@ -734,7 +736,7 @@ public struct EditorShellView: View {
             Button {
                 isOn.wrappedValue.toggle()
             } label: {
-                Text(isOn.wrappedValue ? "On" : "Off")
+                Text(i18n.string(isOn.wrappedValue ? "rec.on" : "rec.off"))
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(isOn.wrappedValue ? p.brand : p.muted)
                     .frame(width: 44, height: 30)
@@ -745,6 +747,8 @@ public struct EditorShellView: View {
                     )
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(title)
+            .accessibilityValue(i18n.string(isOn.wrappedValue ? "rec.on" : "rec.off"))
         }
         .padding(.horizontal, 16)
         .frame(height: 54)

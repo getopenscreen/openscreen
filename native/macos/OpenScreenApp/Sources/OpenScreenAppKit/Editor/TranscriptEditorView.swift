@@ -381,14 +381,22 @@ public struct TranscriptEditorView: View {
                     ForEach(["Classic", "Bold", "Minimal", "Light"], id: \.self) { styleName in
                         let active = controller.previewPlan?.styleID == styleName.lowercased()
                         let labels = ["Classic": "Classique", "Bold": "Gras", "Light": "Clair"]
-                        Button(fr ? (labels[styleName] ?? styleName) : styleName) {
+                        Button {
                             controller.configureCaptions(enabled: true, style: styleName)
+                        } label: {
+                            Text(fr ? (labels[styleName] ?? styleName) : styleName)
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(active ? p.fgEmphasis : p.fg2)
+                                .frame(maxWidth: .infinity, minHeight: 34)
+                                .contentShape(Rectangle())
                         }
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(active ? p.fgEmphasis : p.fg2)
-                        .frame(maxWidth: .infinity, minHeight: 34)
                         .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8)
+                                .stroke(active ? p.brand : p.border, lineWidth: 1)
+                                .allowsHitTesting(false)
+                        )
+                        .accessibilityAddTraits(active ? .isSelected : [])
                         .buttonStyle(.plain)
                     }
                 }

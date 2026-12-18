@@ -512,6 +512,29 @@ final class OpenScreenAppTests: XCTestCase {
     }
 
     @MainActor
+    func testRecordingControlsFollowTheChosenLocale() {
+        let fr = LocalizationManager(locale: "fr")
+        let en = LocalizationManager(locale: "en")
+        XCTAssertEqual(fr.string("rec.source"), "Source")
+        XCTAssertEqual(fr.string("rec.chooseSource"), "Choisir une source")
+        XCTAssertEqual(en.string("rec.chooseSource"), "Choose what to record")
+        XCTAssertEqual(fr.string("rec.picker.share"), "Partager la sélection")
+        XCTAssertEqual(en.string("rec.picker.share"), "Share Selected")
+        for key in [
+            "rec.cameraPreview", "rec.systemAudio", "rec.microphone", "rec.camera",
+            "rec.cursor", "rec.autoZoom", "rec.hideDesktop", "rec.folder", "rec.on", "rec.off",
+            "rec.picker.windowTitle", "rec.picker.title", "rec.picker.useSystem",
+            "rec.picker.refreshHint", "rec.picker.type", "rec.picker.screens", "rec.picker.windows",
+            "rec.picker.permissions", "rec.picker.empty", "rec.picker.refresh",
+            "rec.picker.systemSource", "rec.picker.systemSharing", "rec.picker.entireScreen",
+            "rec.picker.display", "rec.picker.window",
+        ] {
+            XCTAssertNotEqual(en.string(key), key, key)
+            XCTAssertNotEqual(fr.string(key), en.string(key), key)
+        }
+    }
+
+    @MainActor
     func testLocalizationFallbackAndSwitching() {
         let i18n = LocalizationManager(locale: "fr")
         XCTAssertEqual(i18n.string("mode.edit"), "Édition")

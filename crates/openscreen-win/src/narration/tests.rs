@@ -452,6 +452,44 @@ fn selection_across_two_clips_behaves_the_same_typed_and_pasted() {
 }
 
 #[test]
+fn overtype_selection_preserves_the_whole_word_and_the_interior_caret() {
+    let mut st = state();
+    let welcome = word(&st, 0, "Welcome");
+    let time = Sheet::new(&st.doc).piece(welcome.start).unwrap().time.clone();
+    select(&mut st, welcome.start..welcome.start + 1);
+    st.narration_type("w").unwrap();
+    assert_eq!(word(&st, 0, "welcome"), welcome);
+    assert_eq!(st.narration.caret, welcome.start + 1);
+    assert_eq!(Sheet::new(&st.doc).piece(welcome.start).unwrap().time, time);
+    st.narration_type("é").unwrap();
+    assert_eq!(word(&st, 0, "wéelcome").len(), 8);
+    st.narration_erase(true, false).unwrap();
+    assert_eq!(st.narration.caret, welcome.start + 1);
+    st.narration_type("à").unwrap();
+    assert_eq!(word(&st, 0, "wàelcome").len(), 8);
+    let tr = &st.doc.transcripts[0];
+    assert!(tr.segments.iter().any(|s| s.text == "wàelcome"));
+    assert!(st.narration_requests().iter().all(|r| !r.voice));
+    roundtrip(&mut st);
+    restore_at(&mut st, 0, (time.start + time.end) / 2.0);
+    assert_eq!(word(&st, 0, "Welcome"), welcome);
+    assert!(!word(&st, 0, "to").is_empty());
+}
+
+#[test]
+fn overtype_selection_across_word_boundaries_retains_both_outer_fragments() {
+    let mut st = state();
+    let r = word(&st, 0, "Welcome").start + 3..word(&st, 0, "to").start + 1;
+    select(&mut st, r.clone());
+    st.narration_type("l hell").unwrap();
+    assert_eq!(word(&st, 0, "Well").len(), 4);
+    assert_eq!(word(&st, 0, "hello").len(), 5);
+    assert_eq!(st.narration.caret, r.start + 6);
+    roundtrip(&mut st);
+    assert!(!word(&st, 0, "OpenScreen").is_empty());
+}
+
+#[test]
 fn overtype_can_cross_a_space_within_speech_and_keeps_cue_order() {
     let mut st = state();
     let at = word(&st, 0, "to").start;

@@ -692,7 +692,15 @@ impl<G> Session<'_, G> {
                 text.push_str(value);
                 return self.replace_across_clips(span.clone(), &text, group);
             }
-            let text = format!("{}{value}", seg.text);
+            // The caret can sit before the retained suffix of a corrected word.
+            // Sheet offsets count characters, whereas insert_str takes a byte index.
+            let first = s.at_time(raw(&host, seg.start_sec));
+            let mut text = seg.text.clone();
+            let pos = text
+                .char_indices()
+                .nth(r.start.saturating_sub(first))
+                .map_or(text.len(), |(i, _)| i);
+            text.insert_str(pos, value);
             let current = seg.end_sec - seg.start_sec;
             let need = estimate(&text);
             let dt = if old.hold {
@@ -758,9 +766,32 @@ impl<G> Session<'_, G> {
             if at + duration > c.timeline_end_sec + EPS {
                 return self.replace_across_clips(at..at + duration, value, false);
             }
-            let start = source(c, at);
-            remember_span(&mut doc, c, start..start + duration)?;
-            let original = (!p.gap()).then(|| s.slice(r.clone()));
+            // Each transcript word gets a separator on screen and in captions.
+            // Rewrite touched words as a whole so surviving letters never become
+            // separate timed words around a replacement.
+            let mut span = r.clone();
+            if !r.is_empty() {
+                if p.range.contains(&r.start) {
+                    span.start = p.range.start;
+                }
+                if let Some(q) = s.piece(r.end) {
+                    if q.clip == p.clip && !q.gap() && q.range.start < r.end && q.range.contains(&r.end) {
+                        span.end = q.range.end;
+                    }
+                }
+            }
+            let prefix = s.slice(span.start..r.start);
+            let suffix = s.slice(r.end..span.end);
+            let text = format!("{prefix}{value}{suffix}");
+            let from = s.at(span.start);
+            let start = source(c, from);
+            let end = if span.is_empty() {
+                start + duration
+            } else {
+                source(c, s.at(span.end))
+            };
+            remember_span(&mut doc, c, start..end)?;
+            let original = (!p.gap()).then(|| s.slice(span.clone()));
             let kind = if p.gap() || p.synth {
                 WordSource::Synth
             } else {
@@ -769,8 +800,8 @@ impl<G> Session<'_, G> {
             let seg = write(
                 &mut doc,
                 &c.id,
-                start..start + duration,
-                value,
+                start..end,
+                &text,
                 kind,
                 original,
             )?;
@@ -779,11 +810,11 @@ impl<G> Session<'_, G> {
                 segment: seg,
                 hold: false,
                 multi: None,
-                room,
+                room: if r.is_empty() { room } else { end - start },
                 touched: Instant::now(),
             });
             let next = Sheet::new(&doc);
-            caret = next.at_time(at) + value.chars().count();
+            caret = next.at_time(from) + (r.start - span.start) + value.chars().count();
         } else {
             let tr = transcript(&mut doc, &c.id)?;
             let word = tr
@@ -1032,6 +1063,10 @@ impl<G> Session<'_, G> {
                 {
                     self.narration.mode = mode;
                     self.narration.typing = Some(run);
+                    if next.text.len() + r.len() == s.text.len() {
+                        // Deleting one letter inside a correction keeps its suffix to the right.
+                        return Ok(());
+                    }
                     let end = raw(&host, seg.end_sec);
                     if let Some(last) = next
                         .pieces

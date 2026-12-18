@@ -1105,3 +1105,19 @@ packaged ZIP.
   - **Speed + Trim + GIF + HTTP MCP (`e25d7b5b7`):** `h264_nvenc` `307.93 fps`, `210/210` packets (`0.0 ms` A/V delta, `0` `atempo` silence holes, `-15.9 LUFS` / `-12.6 dBFS`), 7 s colour-rich GIF (`0.741 s`, 105 frames, decode exit 0), HTTP MCP unauth `401` / auth `35` tools.
   - **Deep Parity (`b9b2fe305`, 5/5 `allPass: true`):** MCP-15 2× speed + trim SRT/WebVTT (`0.25–0.75 s`, `3.00–4.50 s`, `180/180` packets, embedded captions MAD `0.284/0.324` vs `0.003` gap); `16×` max speed (`68/68` packets, `0` silence holes); Glass Lens + Mouse Clicks with speed-region timing fix (`0.50 s: -29.81 dBFS`, old raw `1.1 s: -120.0 dBFS`, post-trim+speed `2.00 s: -29.71 dBFS`, `cursorShow:false: -120.0 dBFS`); imported audio bed (`-55.90 → -39.09 dBFS` fade-in, muted `-120.0 dBFS`); AI Camera Background ONNX Cutout (`60/60` frames, 0 errors).
 - **Still open (`Partial / Hold RC`):** NSIS installer + in-place updater architecture (`build.yml` still excludes `v3.0.0-rc.*`), interactive GUI physical camera take, and paid cloud generation (`allowPaid=false`).
+
+## Integration packages at 3770e8317 & c593bc0c1 (NSIS Installer, Self-Updater, MCP Notice, Live `fal.ai` TR3-26..28 & `ui-spec` SSOT)
+
+- **Controlled Live Paid `fal.ai` Test (`TR3-26..28`, `allowPaid=true`, `b9b2fe305` `openscreen-mcp.exe` + `openscreen-cli.exe`):** **PASS.** Synthetic 12 s SAPI speech fixture (zero personal media): unpaid `generateNarration` refused (`GATE_REFUSAL_OK`) -> `reviewNarration` (`reviewId: 5acb32ce6ab7552e`, `"Paid fal.ai · Voice × 1 · 1 clone (clip)"`) -> live `generateNarration(allowPaid: true)` completed in `16.6 s` (`voicePassages: 1`) -> `openscreen-cli export` (`h264_nvenc` D3D11 zero-copy): `13.4 s` (`402 frames @ 30 fps`) in `1.59 s` (`253.3 fps`), `12,741,518 B`, decode exit 0, `Integrated loudness: -16.0 LUFS`. Temp media deleted immediately.
+- **Native NSIS Installer, Self-Updater & MCP Update Notice ([Windows CI 50394296865](https://github.com/getopenscreen/openscreen/actions/runs/50394296865), `3770e8317`): 100% PASS:**
+
+| Artifact (`3770e8317`) | Size | SHA-256 |
+| --- | --- | --- |
+| `Openscreen.Setup.3.0.0-rc.1-x64.exe` | 80.62 MB | `f05dbbd16d9824f22f243bad8324dff55f229a75edcdcb8940a782198062606d` |
+| `OpenScreen-3-Windows-x64.zip` | 118.32 MB | `c5f40a7cf6be502788b998f211e19a5bf1473968778c107fe8ea2f5996e1246f` |
+
+  - Silent per-user NSIS install (`/S /CURRENTUSER /D=E:\os3-nsis-verify`, zero UAC prompt): installed `openscreen-win.exe`, `openscreen-cli.exe`, `openscreen-mcp.exe`, `Uninstall OpenScreen.exe`, and wrote canonical `HKCU\Software\5b412b41-8d8b-5faf-b557-de4fe681e5fc\InstallLocation`.
+  - Live `openscreen-win.exe` loopback `latest-v3.json` (`9.9.9`) self-updater: background-downloaded & SHA-256-verified `Openscreen.Setup.3.0.0-rc.1-x64.exe` into `%LOCALAPPDATA%\openscreen-updater\9.9.9\`, **did NOT launch installer on clean quit (`WIN_NO_INSTALL_ON_QUIT_OK`)**; silent uninstall cleanly removed binaries and `HKCU` key.
+  - Standalone `openscreen-mcp.exe` stdio `initialize`: prepended `"OpenScreen 9.9.9 is available; this is 3.0.0-rc.1..."` on `nsis` channel and suppressed it on `store` and `dev`.
+  - Deterministic `ui-spec` SSOT parity & EN/FR geometry test (`crates/openscreen-win/tests/ui_spec_parity.rs`): passed in `0.43 s` (`2 P0`, `9 P1` tracked in `known_ui_parity_gaps()`).
+- **Still open (`Partial / Hold RC`):** close remaining tracked `ui-spec` P0/P1 parity gaps (`notes.toolbar`, `notes.teleprompter_scroll`, GIF FPS alignment, topbar/HUD update placement) and interactive GUI click-to-upgrade NSIS take.

@@ -1433,3 +1433,20 @@ built the packaged tarball from `e25d7b5b7af320a96bd79e5c2b63e332538f99af`.
   - **Speed + Trim + GIF + HTTP MCP (`e25d7b5b7`):** `h264_vaapi` `200.26 fps`, `210/210` packets (`0.0 ms` A/V delta, `0` `atempo` silence holes, `-15.9 LUFS` / `-12.6 dBFS`), 7 s colour-rich GIF (`0.974 s`, 105 frames, decode exit 0), HTTP MCP unauth `401` / auth `35` tools.
   - **Deep Parity (`b9b2fe305`, 5/5 `allPass: true`):** MCP-15 2× speed + trim SRT/WebVTT (`0.25–0.75 s`, `3.00–4.50 s`, `180/180` packets, embedded captions MAD `0.285/0.332` vs `0.000` gap); `16×` max speed (`68/68` packets, `0` silence holes); Glass Lens + Mouse Clicks with speed-region timing fix (`0.50 s: -29.81 dBFS`, old raw `1.1 s: -120.0 dBFS`, post-trim+speed `2.00 s: -29.71 dBFS`, `cursorShow:false: -120.0 dBFS`); imported audio bed (`-55.90 → -39.09 dBFS` fade-in, muted `-120.0 dBFS`); AI Camera Background ONNX Cutout (`60/60` frames, `h264_vaapi`, 0 errors).
 - **Still open (`Partial / Hold RC`):** interactive Wayland GNOME portal consent on `tty2`, AppImage/deb/Nix packaging + in-place updater, and paid cloud generation (`allowPaid=false`).
+
+## Real Wayland Hardware Pass (`b9b2fe305`) & Native `.deb`/`.AppImage` Self-Updater (`c4a30b6e6`)
+
+- **Real Human Wayland Hardware Pass on Vivobook (`tty2`, GNOME `ScreenCast` portal + PipeWire + VAAPI, `b9b2fe305`): 2/2 PASS (all personal takes deleted immediately):**
+  - Full screen Wayland PipeWire + VAAPI: `1920×1080`, H.264 `yuv420p`, `59.26 fps`, `10.82 s`, `7.06 MB`, decode exit 0, `618` cursor samples.
+  - Window capture Wayland PipeWire + Audio: `1920×982`, H.264 `yuv420p`, `59.41 fps`, `8.47 s`, `839 KB`, AAC 48 kHz stereo, decode exit 0, `412` cursor samples.
+- **Native `.deb`, `.AppImage`, Self-Updater & Record/Mic UX Fixes ([Linux CI 50394072125](https://github.com/getopenscreen/openscreen/actions/runs/50394072125), `c4a30b6e6`): 100% PASS on Vivobook:**
+
+| Artifact (`c4a30b6e6`) | Size | SHA-256 |
+| --- | --- | --- |
+| `OpenScreen-Linux-3.0.0-rc.1-x86_64.AppImage` | 116.60 MB | `ca8b82c95dc7f7c8360a8408fa17d23ada6fa15dc1e36c83ebfdfaeb11b26035` |
+| `OpenScreen-Linux-3.0.0-rc.1-amd64.deb` | 112.77 MB | Verified via `.deb.sha256` (`dpkg-deb -I` / `-c` valid, `3.0.0~rc.1`, `package-type=deb`, ONNX + Whisper + CLI + MCP) |
+| `openscreen-linux-native-3.0.0-rc.1-x86_64.tar.gz` | 172.26 MB | Verified via `.tar.gz.sha256` |
+
+  - Live `.AppImage` (`APPIMAGE_EXTRACT_AND_RUN=1`) on Vivobook reported `OpenScreen 3.0.0-rc.1`, polled local loopback `latest-v3.json` (`9.9.9`), background-downloaded & SHA-256-verified `OpenScreen-Linux-9.9.9-x86_64.AppImage` into `$XDG_CACHE_HOME/openscreen-updater/9.9.9/`, and **did NOT modify or swap the AppImage on quit (`NO_INSTALL_ON_QUIT_CONFIRMED`)**.
+  - Unified Record tab (`record.rs`: 16:9 live camera preview, live 12-segment Mic VU equalizer, PipeWire `LC_ALL=C` default-first mic cleanup + OS-muted warning/Unmute button, immediate XDG `ScreenCast` portal `auto_start`, `Add to current project` toggle) + GTK4 Xvfb `--test-threads=1` suite passed.
+- **Still open (`Partial / Hold RC`):** close remaining tracked `ui-spec` Linux P0/P1 parity gaps (`22 P0` including SNI `dbusmenu` tray context menu, Notes toolbar, Media drawer, Timeline tools/zoom, ONNX inspector toggle, Click sound, Whisper model manager).

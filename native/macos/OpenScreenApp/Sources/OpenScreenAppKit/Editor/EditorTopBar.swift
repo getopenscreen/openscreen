@@ -364,9 +364,7 @@ public struct WordmarkAppMenuView: View {
         case 7:
             showLangList.toggle()
         case 8:
-            if let url = URL(string: "https://github.com/getopenscreen/openscreen/releases") {
-                NSWorkspace.shared.open(url)
-            }
+            NativeUpdateChecker.checkAndPresent(i18n: i18n)
             onClose()
         case 9:
             NSApp.orderFrontStandardAboutPanel(options: [.applicationVersion: AppVersion.current])

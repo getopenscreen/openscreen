@@ -370,4 +370,20 @@ final class Wave3ParityTests: XCTestCase {
         XCTAssertEqual(fr.string("timeline.pan"), "Défiler")
         XCTAssertEqual(fr.string("empty.recordScreen"), "Enregistrer l’écran")
     }
+
+    func testNativeUpdateCheckerSemverAndPayloadParsing() throws {
+        let newerData = Data(#"{"tag_name":"v3.0.0","html_url":"https://github.com/getopenscreen/openscreen/releases/tag/v3.0.0"}"#.utf8)
+        let newer = try NativeUpdateChecker.parseReleasePayload(currentVersion: "3.0.0-rc.1", data: newerData)
+        XCTAssertTrue(newer.updateAvailable)
+        XCTAssertEqual(newer.currentVersion, "3.0.0-rc.1")
+        XCTAssertEqual(newer.latestVersion, "3.0.0")
+        XCTAssertEqual(newer.releaseURL, "https://github.com/getopenscreen/openscreen/releases/tag/v3.0.0")
+
+        let sameData = Data(#"{"tag_name":"v3.0.0-rc.1"}"#.utf8)
+        let same = try NativeUpdateChecker.parseReleasePayload(currentVersion: "3.0.0-rc.1", data: sameData)
+        XCTAssertFalse(same.updateAvailable)
+
+        XCTAssertEqual(NativeUpdateChecker.compareSemver("3.0.0-rc.2", "3.0.0-rc.10"), .orderedAscending)
+        XCTAssertEqual(NativeUpdateChecker.compareSemver("3.0.0-rc.1", "2.5.0"), .orderedDescending)
+    }
 }

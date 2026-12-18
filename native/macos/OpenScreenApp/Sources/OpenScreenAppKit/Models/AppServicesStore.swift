@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import OpenScreenCoreBridge
 import Security
@@ -10,6 +11,117 @@ public enum AppVersion {
         metadata["OpenScreenVersion"] as? String
             ?? metadata["CFBundleShortVersionString"] as? String
             ?? "development"
+    }
+}
+
+public struct NativeUpdateCheckResult: Equatable, Sendable {
+    public let currentVersion: String
+    public let latestVersion: String
+    public let updateAvailable: Bool
+    public let releaseURL: String
+}
+
+public enum NativeUpdateChecker {
+    private static let defaultReleasePage = "https://github.com/getopenscreen/openscreen/releases/latest"
+    private static let defaultApiEndpoint = "https://api.github.com/repos/getopenscreen/openscreen/releases/latest"
+
+    public static func parseReleasePayload(currentVersion: String, data: Data) throws -> NativeUpdateCheckResult {
+        guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let rawTag = (obj["tag_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawTag.isEmpty else {
+            throw NSError(domain: "OpenScreenUpdate", code: 1, userInfo: [NSLocalizedDescriptionKey: "Release feed missing tag_name"])
+        }
+        let releaseURL = (obj["html_url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedURL = (releaseURL?.isEmpty == false) ? releaseURL! : defaultReleasePage
+        let cur = currentVersion.trimmingCharacters(in: CharacterSet(charactersIn: "vV "))
+        let latest = rawTag.trimmingCharacters(in: CharacterSet(charactersIn: "vV "))
+        return NativeUpdateCheckResult(
+            currentVersion: cur,
+            latestVersion: latest,
+            updateAvailable: compareSemver(cur, latest) == .orderedAscending,
+            releaseURL: resolvedURL
+        )
+    }
+
+    public static func compareSemver(_ a: String, _ b: String) -> ComparisonResult {
+        func split(_ s: String) -> ([Int], [String]) {
+            let clean = s.trimmingCharacters(in: CharacterSet(charactersIn: "vV "))
+                .split(separator: "+", maxSplits: 1).first.map(String.init) ?? ""
+            let parts = clean.split(separator: "-", maxSplits: 1)
+            let nums = parts[0].split(separator: ".").map { Int($0) ?? 0 }
+            let pre = parts.count > 1 ? parts[1].split(separator: ".").map(String.init) : []
+            return (nums, pre)
+        }
+        let (an, ap) = split(a)
+        let (bn, bp) = split(b)
+        for i in 0..<max(an.count, bn.count) {
+            let x = i < an.count ? an[i] : 0
+            let y = i < bn.count ? bn[i] : 0
+            if x != y { return x < y ? .orderedAscending : .orderedDescending }
+        }
+        if ap.isEmpty && bp.isEmpty { return .orderedSame }
+        if ap.isEmpty { return .orderedDescending }
+        if bp.isEmpty { return .orderedAscending }
+        for i in 0..<max(ap.count, bp.count) {
+            if i >= ap.count { return .orderedAscending }
+            if i >= bp.count { return .orderedDescending }
+            if let xi = Int(ap[i]), let yi = Int(bp[i]) {
+                if xi != yi { return xi < yi ? .orderedAscending : .orderedDescending }
+            } else if ap[i] != bp[i] {
+                return ap[i] < bp[i] ? .orderedAscending : .orderedDescending
+            }
+        }
+        return .orderedSame
+    }
+
+    @MainActor
+    public static func checkAndPresent(i18n: LocalizationManager = .shared) {
+        let envEndpoint = ProcessInfo.processInfo.environment["OPENSCREEN_UPDATE_URL"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let endpoint = (envEndpoint?.isEmpty == false) ? envEndpoint! : defaultApiEndpoint
+        guard let url = URL(string: endpoint) else { return }
+        var req = URLRequest(url: url, timeoutInterval: 10)
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        req.setValue("OpenScreen-Native/\(AppVersion.current)", forHTTPHeaderField: "User-Agent")
+        Task { @MainActor in
+            let alert = NSAlert()
+            alert.alertStyle = .informational
+            let isFr = i18n.currentLocale.hasPrefix("fr")
+            do {
+                let (data, resp) = try await URLSession.shared.data(for: req)
+                if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                    throw NSError(domain: "OpenScreenUpdate", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "HTTP \(http.statusCode)"])
+                }
+                let result = try parseReleasePayload(currentVersion: AppVersion.current, data: data)
+                if result.updateAvailable {
+                    alert.messageText = isFr
+                        ? "Mise à jour disponible : v\(result.latestVersion)"
+                        : "Update available: v\(result.latestVersion)"
+                    alert.informativeText = isFr
+                        ? "Vous utilisez actuellement la version v\(result.currentVersion)."
+                        : "You are currently running v\(result.currentVersion)."
+                    alert.addButton(withTitle: isFr ? "Télécharger" : "Open Release Page")
+                    alert.addButton(withTitle: isFr ? "Plus tard" : "Later")
+                    if alert.runModal() == .alertFirstButtonReturn, let dl = URL(string: result.releaseURL) {
+                        NSWorkspace.shared.open(dl)
+                    }
+                } else {
+                    alert.messageText = isFr ? "OpenScreen est à jour" : "You are up to date"
+                    alert.informativeText = isFr
+                        ? "Version actuelle : v\(result.currentVersion)."
+                        : "Current version: v\(result.currentVersion)."
+                    alert.addButton(withTitle: "OK")
+                    alert.runModal()
+                }
+            } catch {
+                alert.alertStyle = .warning
+                alert.messageText = isFr
+                    ? "Impossible de vérifier les mises à jour"
+                    : "Could not check for updates"
+                alert.informativeText = error.localizedDescription
+                alert.addButton(withTitle: "OK")
+                alert.runModal()
+            }
+        }
     }
 }
 

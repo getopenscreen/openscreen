@@ -345,7 +345,15 @@ impl HeaderBarWidget {
             "common.actions.checkForUpdates",
             "Check for Updates",
             None,
-            Rc::new(|| {}),
+            {
+                let anchor = wordmark_btn.downgrade();
+                let cat_ref = Rc::clone(&current_catalog);
+                Rc::new(move || {
+                    if let Some(widget) = anchor.upgrade() {
+                        present_update_check_dialog(&widget, &cat_ref.borrow());
+                    }
+                })
+            },
         );
         add_menu_item(
             &wm_menu,
@@ -380,7 +388,9 @@ impl HeaderBarWidget {
             "common.actions.starOnGithub",
             "Star on GitHub",
             None,
-            Rc::new(|| {}),
+            Rc::new(|| {
+                open_external_url("https://github.com/getopenscreen/openscreen");
+            }),
         );
 
         wordmark_popover.set_child(Some(&wm_menu));
@@ -922,6 +932,122 @@ fn present_about_dialog(anchor: &impl IsA<gtk4::Widget>, catalog: &LocaleCatalog
         });
     }
     card.add_controller(key_c);
+
+    dialog.set_child(Some(&card));
+    dialog.present(Some(anchor));
+}
+
+fn open_external_url(url: &str) {
+    let _ = std::process::Command::new("xdg-open")
+        .arg(url)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+}
+
+fn present_update_check_dialog(anchor: &impl IsA<gtk4::Widget>, catalog: &LocaleCatalog) {
+    let dialog = adw::Dialog::new();
+    dialog.set_title(&catalog.t_or("common.actions.checkForUpdates", "Check for Updates"));
+    dialog.set_content_width(380);
+
+    let card = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+    card.add_css_class("openscreen-modal-card");
+    card.set_margin_top(22);
+    card.set_margin_bottom(20);
+    card.set_margin_start(22);
+    card.set_margin_end(22);
+
+    let title = gtk4::Label::new(Some(
+        &catalog.t_or("common.actions.checkForUpdates", "Check for Updates"),
+    ));
+    title.add_css_class("title-3");
+    title.set_halign(gtk4::Align::Start);
+    card.append(&title);
+
+    let status_lbl = gtk4::Label::new(Some("Checking for updates..."));
+    status_lbl.add_css_class("openscreen-muted");
+    status_lbl.set_xalign(0.0);
+    status_lbl.set_wrap(true);
+    card.append(&status_lbl);
+
+    let link_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    link_box.set_visible(false);
+    card.append(&link_box);
+
+    let close_btn = gtk4::Button::with_label(&catalog.t_or("common.actions.close", "Close"));
+    close_btn.add_css_class("openscreen-seg-btn");
+    close_btn.set_halign(gtk4::Align::End);
+    {
+        let d_ref = dialog.clone();
+        close_btn.connect_clicked(move |_| {
+            d_ref.close();
+        });
+    }
+    card.append(&close_btn);
+
+    let key_c = gtk4::EventControllerKey::new();
+    {
+        let d_weak = dialog.downgrade();
+        key_c.connect_key_pressed(move |_, keyval, _, _| {
+            if keyval == gdk::Key::Escape {
+                if let Some(d) = d_weak.upgrade() {
+                    d.close();
+                }
+                return gtk4::glib::Propagation::Stop;
+            }
+            gtk4::glib::Propagation::Proceed
+        });
+    }
+    card.add_controller(key_c);
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let res = openscreen_app::settings_store::check_latest_github_release(
+            env!("CARGO_PKG_VERSION"),
+            None,
+        );
+        let _ = tx.send(res);
+    });
+
+    let status_weak = status_lbl.downgrade();
+    let link_box_weak = link_box.downgrade();
+    gtk4::glib::timeout_add_local(std::time::Duration::from_millis(50), move || {
+        match rx.try_recv() {
+            Ok(res) => {
+                if let (Some(lbl), Some(lbox)) = (status_weak.upgrade(), link_box_weak.upgrade()) {
+                    match res {
+                        Ok(info) if info.update_available => {
+                            lbl.set_text(&format!(
+                                "Update available: v{} (current v{})",
+                                info.latest_version, info.current_version
+                            ));
+                            let open_btn = gtk4::Button::with_label("Open Release Page");
+                            open_btn.add_css_class("openscreen-cta-btn");
+                            let url = info.release_url;
+                            open_btn.connect_clicked(move |_| {
+                                open_external_url(&url);
+                            });
+                            lbox.append(&open_btn);
+                            lbox.set_visible(true);
+                        }
+                        Ok(info) => {
+                            lbl.set_text(&format!(
+                                "You are up to date (v{}).",
+                                info.current_version
+                            ));
+                        }
+                        Err(e) => {
+                            lbl.set_text(&format!("Could not check for updates: {e}"));
+                        }
+                    }
+                }
+                gtk4::glib::ControlFlow::Break
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => gtk4::glib::ControlFlow::Continue,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => gtk4::glib::ControlFlow::Break,
+        }
+    });
 
     dialog.set_child(Some(&card));
     dialog.present(Some(anchor));

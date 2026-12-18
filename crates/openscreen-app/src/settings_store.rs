@@ -438,8 +438,25 @@ pub fn check_latest_github_release(
     }
     #[cfg(not(windows))]
     {
-        let _ = (current_version, endpoint);
-        anyhow::bail!("Native HTTPS update check not implemented on this target")
+        let ua = format!("OpenScreen-Native/{APP_VERSION}");
+        let output = std::process::Command::new("curl")
+            .args([
+                "-fsSL",
+                "--max-time",
+                "10",
+                "-H",
+                "Accept: application/vnd.github+json",
+                "-H",
+                &format!("User-Agent: {ua}"),
+                endpoint,
+            ])
+            .output()
+            .map_err(|e| anyhow::anyhow!("Failed to run curl for update check: {e}"))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            anyhow::bail!("Update check failed: {}", stderr.trim());
+        }
+        parse_github_release_payload(current_version, &output.stdout)
     }
 }
 
@@ -5809,6 +5826,42 @@ mod tests {
         assert_eq!(compare_semver("3.0.0+build.2", "v3.0.0"), Ordering::Equal);
         assert_eq!(compare_semver("3.0.0", "v3.0.0-rc.1"), Ordering::Greater);
         assert_eq!(compare_semver("3.0.0-rc.1", "v2.5.0"), Ordering::Greater);
+    }
+
+    #[test]
+    fn check_latest_github_release_fetches_from_local_loopback_feed() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback update feed");
+        let addr = listener.local_addr().unwrap();
+        let body = r#"{"tag_name":"v9.9.9","html_url":"http://127.0.0.1:8765/releases/tag/v9.9.9"}"#;
+        let handle = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut req_buf = [0u8; 1024];
+                let _ = stream.read(&mut req_buf);
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+
+        let url = format!("http://{addr}/latest");
+        let result = check_latest_github_release("3.0.0-rc.1", Some(&url))
+            .expect("loopback update check should succeed");
+        let _ = handle.join();
+
+        assert!(result.update_available);
+        assert_eq!(result.current_version, "3.0.0-rc.1");
+        assert_eq!(result.latest_version, "9.9.9");
+        assert_eq!(
+            result.release_url,
+            "http://127.0.0.1:8765/releases/tag/v9.9.9"
+        );
     }
 
     #[test]

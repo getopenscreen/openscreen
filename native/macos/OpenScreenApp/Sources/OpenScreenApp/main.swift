@@ -257,9 +257,7 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
         }
 
         let checkUpdatesAction: () -> Void = {
-            if let url = URL(string: "https://github.com/getopenscreen/openscreen/releases") {
-                NSWorkspace.shared.open(url)
-            }
+            NativeUpdateChecker.checkAndPresent(i18n: .shared)
         }
 
         // Install native macOS application menu bar (`OpenScreen`, `File`, `Edit`, `Window`)

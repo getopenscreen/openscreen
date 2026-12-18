@@ -11237,6 +11237,38 @@ fn is_transcribable_media_asset(a: &AxcutAsset) -> bool {
     ok_ext && std::path::Path::new(&a.original_path).is_file()
 }
 
+// Missing audio metadata is normal for older projects. Ask FFmpeg on the
+// worker before downloading models, and only reject a confirmed video-only file.
+fn video_without_audio(
+    asset: &AxcutAsset,
+    probe: impl FnOnce(&std::path::Path) -> Option<crate::capture::ProbedMediaInfo>,
+) -> bool {
+    asset.kind == AssetKind::Video
+        && asset.audio.is_none()
+        && probe(std::path::Path::new(&asset.original_path)).is_some_and(|media| !media.has_audio)
+}
+
+#[test]
+fn stt_checks_legacy_video_before_downloading_models() {
+    use crate::capture::parse_ffmpeg_probe_output;
+    let mut asset: AxcutAsset = serde_json::from_value(serde_json::json!({
+        "id": "test", "label": "Screen", "originalPath": "screen.mp4"
+    })).unwrap();
+    let video = "Duration: 00:00:12.65, start: 0.000000\nStream #0:0: Video: h264, 1024x768, 60 fps";
+    let recorded = format!("{video}\nStream #0:1: Audio: aac, 48000 Hz, stereo");
+    assert!(video_without_audio(&asset, |path| {
+        assert_eq!(path, std::path::Path::new("screen.mp4"));
+        parse_ffmpeg_probe_output(video)
+    }));
+    assert!(!video_without_audio(&asset, |_| parse_ffmpeg_probe_output(&recorded)));
+    assert!(!video_without_audio(&asset, |_| None));
+    asset.audio = parse_ffmpeg_probe_output(&recorded).unwrap().audio;
+    assert!(!video_without_audio(&asset, |_| panic!("already has audio")));
+    asset.audio = None;
+    asset.kind = AssetKind::Audio;
+    assert!(!video_without_audio(&asset, |_| panic!("audio-only file")));
+}
+
 fn enqueue_auto_transcribe_asset(ctx: &mut EditorWindowCtx, asset_id: String) {
     if !ctx.state.auto_transcribe_import {
         return;
@@ -11334,7 +11366,6 @@ fn spawn_stt_transcription(
 
     let source_media = PathBuf::from(&target_asset.original_path);
     let dur_hint_opt = target_asset.duration_sec;
-    let asset_id = target_asset.id;
     let config_dir = ctx.state.settings_dir.clone();
     let french = ctx.state.locale.starts_with("fr");
     let stt_lang = ctx.state.stt_language.clone();
@@ -11383,6 +11414,16 @@ fn spawn_stt_transcription(
                 }
             }
         };
+
+        if video_without_audio(&target_asset, crate::capture::probe_media_metadata) {
+            report_err(if french {
+                "Cette vidéo ne contient aucune piste audio.".into()
+            } else {
+                "This video has no audio track.".into()
+            });
+            return;
+        }
+        let asset_id = target_asset.id;
 
         // 1. Ensure Whisper + Silero VAD models exist (auto-download with live progress if missing).
         let stt_dl_cb = Arc::clone(&stt_arc);

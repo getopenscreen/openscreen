@@ -106,7 +106,7 @@
 		"@langchain/core": "^1.1.44",
 		"@langchain/mistralai": "^1.0.8",
 		"@langchain/openai": "^1.4.2",
-		"@modelcontextprotocol/sdk": "^1.31.0",
+		"@modelcontextprotocol/sdk": "^1.32.2",
 		"@radix-ui/react-accordion": "^1.2.12",
 		"@radix-ui/react-dialog": "^1.1.15",
 		"@radix-ui/react-dropdown-menu": "^2.1.16",
@@ -119,9 +119,9 @@
 		"@radix-ui/react-toggle": "^1.1.10",
 		"@radix-ui/react-toggle-group": "^1.1.11",
 		"@radix-ui/react-tooltip": "^1.2.8",
-		"@tiptap/extension-text-style": "^3.27.1",
-		"@tiptap/react": "^3.27.1",
-		"@tiptap/starter-kit": "^3.27.1",
+		"@tiptap/extension-text-style": "^3.35.2",
+		"@tiptap/react": "^3.35.2",
+		"@tiptap/starter-kit": "^3.35.2",
 		"@uiw/color-convert": "^2.10.1",
 		"@uiw/react-color-block": "^2.10.1",
 		"@uiw/react-color-colorful": "^2.9.2",
@@ -145,7 +145,7 @@
 		"tailwind-merge": "^3.5.0",
 		"tailwindcss-animate": "^1.0.7",
 		"web-demuxer": "^4.0.0",
-		"zod": "^4.1.12",
+		"zod": "^4.6.7",
 		"zustand": "^5.0.8"
 	},
 	"devDependencies": {
@@ -171,12 +171,12 @@
 		"lint-staged": "^16.4.0",
 		"postcss": "^8.5.25",
 		"tailwindcss": "^3.4.19",
-		"terser": "^5.46.1",
+		"terser": "^5.51.4",
 		"typescript": "^5.9.3",
-		"vite": "^7.3.6",
+		"vite": "^7.3.8",
 		"vite-plugin-electron": "^0.29.1",
 		"vite-plugin-electron-renderer": "^0.14.6",
-		"vitest": "^4.1.10"
+		"vitest": "^4.1.12"
 	},
 	"main": "dist-electron/main.js",
 	"lint-staged": {

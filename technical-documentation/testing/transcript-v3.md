@@ -54,6 +54,22 @@ speech. A silent audio track is a different case. Confirm the stream layout with
 2. With the local model available, transcribe the second. Its words must appear even
    though the project had no audio metadata. Check that the first project is untouched.
 
+### Verify the delivered build
+
+- [ ] Read the package version and hash before launch. Open the application menu
+  and About. Check the same full version including the RC suffix in the UI,
+  copied version info where available, diagnostics, CLI and MCP initialize
+  responses. Use the actual build revision to distinguish packages created with
+  the same version string. Verify that a stable 2.5 release is never offered as an
+  upgrade to a 3.0 RC. Check upgrade ordering with test metadata only.
+- [ ] Click the left and right padding of each inactive top bar tab in French
+  and English. Repeat at a narrow width, where icons can replace labels.
+  Check Undo, Redo, presets and Export right inside their edges as well.
+  Verify that the recording action and its explanation fit on screen.
+- [ ] With at least 16 clips, choose a media item and scroll the grid to the last
+  card and Import. Return to Edit and drag the padding and radius sliders in both
+  directions. Undo once per drag. Verify both numeric values and picture.
+
 ## Open, navigate and select
 
 - [ ] **TR3-01** Open **Edit → Transcript** with A–E on the timeline. Check one editable
@@ -169,6 +185,15 @@ speech. A silent audio track is a different case. Confirm the stream layout with
   appear in the document before the voice decision. Audition in the visible review dialog.
   Choose **Keep recording**. Play the take in place and verify there is no new draggable
   voice-over pill. Undo the whole take.
+  - Repeat with a kept multiword recording over silence and duplicate the clip.
+    Export a reference. Erase every word on the first occurrence, leaving
+    the duration intact, and check that only its audio and cues disappear.
+    Restore all markers for that occurrence in forward order. Repeat the test
+    in reverse order and with only the middle word erased. Reopen, export
+    and compare the actual decoded samples and cues with the reference.
+    Use [the fractional word boundaries](rc3-mcp.md#restoring-a-duplicated-take)
+    for the file-based reproduction. Check that the take rejoins where
+    continuous and preserves any separate mix change on a neighbouring part.
 - [ ] **TR3-19** **[Mic]** Choose Insert in the middle of A. Start recording with the same
   control and confirm a frozen frame. Stop and choose **Text only**. Check inserted text and
   the new hold, no attached microphone take, and the original audio resuming afterwards.
@@ -225,6 +250,19 @@ One pending passage should appear. Compare this with MCP-14.
 
 ## Generate, cancel and restore
 
+Run the following offline rehearsal even when a live account is unavailable.
+Keep the live boxes unchecked until those tests have actually run.
+
+- [ ] **Offline rehearsal for TR3-26–28.** Use a fresh profile without provider
+  credentials and the [synthetic 240-passage fixture](rc3-windows.md#offline-background-job-on-the-frozen-windows-zip).
+  Seed raw speech only. Confirm that review shows 240 cache hits and no paid work.
+  While the app fits speech to the edit, navigate to Media and back, seek, cancel,
+  check for zero applied tracks and compare cache timestamps on retry. Reorder one
+  clip before the retry completes. Check playback and export, then undo and redo only
+  the media application. In fresh profiles delete one clip during fitting and expect
+  228 applied passages on 19 clips. Switch projects during another run and check both
+  saved projects for late writes. Keep the two original files for comparison.
+
 - [ ] **TR3-26** **[Live]** Review a two-passage voice and camera job. Compare request counts,
   durations and paid work with the selection. Confirm once. Observe stage, passage counter,
   spinner and elapsed time through speech, lip-sync and assembly. While waiting, seek, play,
@@ -236,6 +274,13 @@ One pending passage should appear. Compare this with MCP-14.
   application and restored editing. Test a provider error with the test account or an
   interrupted connection. Check a useful error and retry. A late response must leave a
   cancelled project untouched. Check paid work again before retrying.
+  When the provider returns a cancellation URL, check that Cancel also sends
+  one cancellation request for that job. Compare the provider's final status
+  with the local project. An accepted stop request can still leave a running
+  model working. Never infer the bill from the editor status.
+  Before using an account run the local queue tests from `crates/` with
+  `cargo test --locked -p openscreen-app --lib fal_`. These use a loopback
+  server for the queued and in-progress states and for a late cancellation.
 - [ ] **TR3-28** **[Live]** In separate runs reorder an unchanged target, then delete or
   alter a target before completion. Check that a valid result follows its occurrence, that
   stale work cannot overwrite the changed clip or its duplicate, and that switching projects
@@ -276,6 +321,14 @@ One pending passage should appear. Compare this with MCP-14.
   image from the other clip or the first frame of the camera is a failure.
   Play to the end of the last clip, seek to the beginning and compare the picture
   with the expected source. Repeat with a typed insertion at the end.
+
+**Mac editor windows.** Keep a saved project open. Use the close icon and
+Cancel in Export before rendering and after a completed export. Open and
+close Settings, Open Project, Manage Recordings, Shortcuts and Edit Clip.
+Check the editor stays open and can still play. Try both choosing a project
+from the list and browsing to a disposable copy. In Edit Clip apply a
+recognizable crop and rotate by 180°. Compare the same frame during playback,
+while paused, after seeking and in the finished file.
 
 **Windows cursor timing.** Record a second short take. Click before recording starts,
 then click on a visible target during recording. Pause, move and click elsewhere,
@@ -374,6 +427,29 @@ in the command above.
 For MCP-03, MCP-05 and MCP-09 check the center of the test pattern on every decoded frame
 and verify motion after the insertion. File duration, a correct audio track and a visible
 camera can all survive a failed screen decode. A black or permanently frozen main clip fails.
+
+For the 110-frame MCP-03 pattern at 25 fps, exclude its ten-frame hold. Measure the
+absolute luma difference between consecutive decoded frames across all 100 moving frames.
+
+```sh
+ffmpeg -loglevel error -i mcp-insert-export.mp4 -vf "trim=start_frame=10,tblend=all_mode=difference,signalstats,metadata=mode=print:key=lavfi.signalstats.YAVG:file=-" -an -f null -
+```
+
+Expect 99 comparisons. Inspect any mean difference below 0.2 on the 0–255 scale
+and match the source frame number at the same time. This threshold only applies to
+this continuously moving fixture. A later frame can skip ahead and mask the error
+in a duration check. See the [decoded comparison](rc3-mcp.md#sdk-client-and-independent-decode-checks).
+
+### SDK client over loopback HTTP
+
+- [ ] Repeat the stdio agent flow with each executable using `--http 0`. Set
+  `OPENSCREEN_MCP_TOKEN` to a fresh temporary value and connect an SDK client to
+  the printed loopback address at `/mcp` with a bearer header. Do not retain tokens
+  in logs. Check tool discovery, a checkpoint, import, independent transcription of a
+  duplicate, preview and actual insert, both captions and video export. Reject a paid
+  plan with `allowPaid: false` and check the revision is unchanged. For the offline
+  batch, apply cached speech, export, restore the checkpoint and review again. Compare
+  timings, voice count, cache hits and file contents with the [reference run](rc3-mcp.md#sdk-over-loopback-http).
 
 ### Additional checks outside the automated cases
 

@@ -696,7 +696,7 @@ means that at least one substep is missing, even if an automated test for it pas
 | TR3-12–17 | Partial | Erase, retyping, restored words, repeated cuts, final pause, both clip ownership and gallery operations exercised. Both cut handles passed on H. Test sustained key repeat and every modifier on split and rejoined clips. |
 | TR3-18–21 | Partial, input blocked | Null input, timer, meter, quiet-input error and capture cancellation exercised. Actual dictation, review, retry, cancellation during recognition and listening to the recorded take require a working input. The MCP WAV check only exercises file ingestion. |
 | TR3-22–25 | Partial | Requests, independent layer choices, missing setup, camera-only reuse, local cached confirmation and error states exercised. No physical camera sample or comparison of all fallback sources. |
-| TR3-26–28 | Skipped | No live provider spend authorized. No real job during unrelated edits, remote cancellation or project switch. |
+| TR3-26–28 | Live skipped | No provider spend authorized. [Offline job](#offline-background-job-on-the-frozen-windows-zip) verified navigation, cancel, retry, reorder, undo, delete and project switch while fitting cached audio. Remote cancellation, errors, billing and lip-sync remain unverified. |
 | TR3-29–30 | Partial | Cache-only reuse, independent voice and camera restoration and silent holds exercised. Real facial motion, long loops, every model and cache transition remain open. |
 | TR3-31–32 | Partial | Reopening and decoded MP4 comparisons covered legacy and native projects. The full composite with dictated audio and newly rendered avatar, both caption states and all edit boundaries remains open. |
 
@@ -705,6 +705,253 @@ items include actual webcam and microphone hardware, system audio quality, multi
 displays, driver-specific hardware encoding, ARM64, clean-machine installation and
 updates, low disk refusal, destructive project management, all themes and accessibility
 combinations, the full annotation and effects matrix, GIF variations, chat providers
-and the external MCP client workflow. The VM runs a headless hypervisor display.
+and a live third-party agent session. A separate [SDK client](rc3-mcp.md#sdk-client-and-independent-decode-checks) exercised both packaged stdio servers. The VM runs a headless hypervisor display.
 A physical, visible cursor and live automatic zoom still need their own capture pass.
 No stable promotion or launch approval follows from these checks.
+
+## Offline background job on the frozen Windows ZIP
+
+The VM used the extracted W14 ZIP, build `79b926b6`, with no provider key.
+This exercises the actual speech fitting worker and desktop editor. It does
+not measure network latency, remote cancellation, provider failures or cost.
+
+Each run started from a fresh profile. The 200 s project had 20 independent
+occurrences of silent footage C, named `part-01` through `part-20`. Each
+occurrence had 12 requested words of 350 ms, starting at `0.1 + 0.8 × j`
+seconds for `j = 0…11`. Number the words `Sample000` through `Sample239`
+in the original order. Preload just the raw cache entry for each word
+with a 300 ms, mono, signed 16-bit WAV at 16 kHz, peak 5100 and frequency
+`330 + n` Hz for zero-based word index `n`. The QA profile used
+`elevenlabs-v4-turbo`, automatic language and no voice reference.
+Use the planner's raw path for each request and leave the fitted files absent.
+The synthetic project and test cache archive had SHA-256
+`b99d54eb61bdbb8acceab48c2ba36017c0888e79bc97975ac11b1eb4e8999dfd`.
+
+| Run | Desktop action | Result from the UI and saved files |
+|---|---|---|
+| Navigation | Confirm 240 cache hits. Open Media, return to Edit and seek during fitting. | The spinner, phase and passage count were visible at 91/240 after 9 s. The playhead reached 1:29. All 240 passages were applied. No extra timeline pills appeared. |
+| Cancel and resume | Cancel while fitting, save, record cache modification times, then retry. | A French cancellation notice explained that completed files stay cached. There were 124 fitted WAVs and zero applied tracks. Retry reused all 124 files with unchanged timestamps. |
+| Reorder | During retry, drag the first clip to fourth place. Save, undo once, save, redo once and save. | Order stayed 02, 03, 04, 01, 05…20 across all three saves. Applied counts were 240, 0 and 240. All starts matched the owning clip's new time plus the original source offset. |
+| Delete | Delete the second clip during fitting. Undo and redo the media application. | The editor reported that changed or deleted clips were skipped. The timeline stayed at 190 s and 19 clips. The 228 results attached only to the 19 surviving occurrences, 12 each. Undo left zero tracks. Redo restored 228 with no timing errors. |
+| Switch | While fitting, open a separate five-clip project, wait, open its Transcript and save. | Cache count stopped at 99. Both projects had zero applied tracks. The second project retained its words, camera, order and linked duplicates. Six saved timestamps differed by less than 10⁻¹⁵ s. All other JSON values matched. |
+
+The reordered project exported from the editor as 584 × 360 H.264 with AAC,
+4,800 frames at 24 fps, 200 s, SHA-256
+`25f3de5bc17303d3d8dfb0e40f7bb4c32e8129c3976d25f239940e0ef085f927`.
+Decoding audio to mono 16 kHz showed the expected peak in all 240 passages.
+A Hann window over 20…280 ms after each start, padded to a 16,000-point FFT,
+gave first tones of 342, 354, 366 and 330 Hz in the first four clips.
+The last word measured 569 Hz. The RMS over 420…700 ms after each start was
+zero in all 240 gaps. These windows measure routing and placement only.
+
+## Integration package at 0037f412
+
+The [Windows workflow](https://github.com/getopenscreen/openscreen/actions/runs/50223857616)
+completed successfully on `0037f41230a6a0b98ccff2431dd6de2d95f7f85e`.
+The Actions archive digest matched GitHub. Its inner ZIP was 123,872,493 bytes,
+SHA-256 `ce26cf3ecca084867928ec8802d9659c12936a54996d619a260f04c6ff264cfd`.
+The guest checked the transfer and extracted 244 files. The GUI executable had
+SHA-256 `a0b842f5cf4317dfcb5e75bd9e210c3369a9b567bf69840fdd303eac11059ead`.
+This build contains fixes made after the cut. The shared version string alone
+cannot identify the package.
+
+- Both the host (14.42 s) and the VM (49.67 s) passed all 14 stdio cases,
+  including local Whisper, real rendered exports and the blank draft. The
+  Windows host's MCP-03 motion sequence had no near-repeated frames.
+- In the French Transcript, Ctrl+Space twice played to 3.64 s and paused.
+  Both linked copies kept six references, with no pending requests. A trailing
+  space extended the project from 45.0 to 45.4 s without triggering a request.
+  Typing “Hello” in that hold raised the count to one at the same duration.
+- With B selected in Media at 1024 × 768, “Noms et termes” and the example
+  fit together. Scrolling all the way to P and the Import action kept B's
+  details in place. Dragging changed padding from 50% to 20% and radius from
+  12 to 41 px. Two undo actions restored 50% and 12 px. Record displayed
+  “Démarrer l’enregistrement” in full above a French explanation.
+- An independent decode of the GUI camera export confirmed 30 frames without
+  the test camera, 12 red, 60 green and 30 without it. Frame 41 at 1.367 s was
+  red. Frame 42 at 1.400 s was green, confirmed visually and by pixel sampling.
+  The MP4 had SHA-256
+  `433b954f003ea977431e3897bf809a29f64c0b6952efcd8d6b90032af762d7b3`.
+
+These targeted checks leave the hardware, live provider and wider desktop
+omissions in the [coverage table](#windows-coverage-and-remaining-work) open.
+
+### Caption-only correction with a linked duplicate
+
+In a fresh copy we enabled Bold captions and selected just the middle letter
+of “two” with Shift+Right. Typing “o” in Overtype yielded “One too three.”
+in A. The caret remained between the two vowels. D still said “One two three.”
+The saved word in A had `originalText: "two"`, with the same interval
+1.516667–2.533333 s as D. The project still had no mute ranges or added audio
+tracks. Turning Voice on then off took the pending counter from zero to one
+and back. We reopened the project and exported it from the GUI twice.
+
+We compared the captions at 1.8 s and 29.8 s by inspecting exported frames.
+A showed “too” and D showed “two” over the same source frame and camera.
+The two captions disappeared when disabled. Each MP4 lasted 45 s, with 1,350
+frames at 30 fps. A third export from the original project provided the control.
+
+| File | SHA-256 |
+|---|---|
+| Original MP4, captions off | `43c6e2f670e4a1df5e43df0400ff8ad86524414b3bba2c422c782d520b8166a8` |
+| Edited MP4, captions off | `43c6e2f670e4a1df5e43df0400ff8ad86524414b3bba2c422c782d520b8166a8` |
+| Edited MP4, captions on | `ca2a0533769b613cbb5668dd7f508cc59ef2f9bb7c32fe4439ab65cbef7c3fe8` |
+| Decoded float32 PCM, all three | `352de1189154f839cd2d47cd78e28737e8bc1c47b6b80da8739dc4b5baa22403` |
+
+### Caption placement at the picture edges
+
+The French inspector offered all six anchors. Some anchor names, distance
+labels and translation help remained in English. The horizontal slider was
+hidden for the centre anchor and appeared for both sides.
+
+Using the uncaptioned 584 × 360 export as a reference, we measured the plate
+in decoded pixels. At 1.8 s with both top-left margins zero, it began at
+(0, 0). For top-right placement, the UI displayed 10.0% and the saved value
+was 9.99191%, giving 58.35 px. At 1.8, 12.88, 14.45 and 29.8 s the rightmost
+column was x = 525, leaving 58 px even as the caption grew from 123 to
+299 px. The GUI exports had the following SHA-256 values.
+
+- Top left, zero margin `c6c869df9f687234c4befd56931d5ba7dc5f153543db45e532b2960e8ee4236c`.
+- Top right, 10% margin `1c8a1067d83f64d5911e17afc2bdd85fd1fac0f9f28078a2ca843d1f06b14e95`.
+
+### Version reporting after 0037f412
+
+The frozen ZIP displayed 2.5.0 in the menu and About despite its 3.0.0-rc.1
+file version. A separate failing source test exposed `0.1.0-round11` in
+the shared C interface. The old update comparison also treated 3.0.0-rc.1
+as equal to 3.0.0. The update feed and About link still used an earlier
+repository.
+
+On integration, `e29cd65edf7df32f81a4e61793cc7e9cc35b1395` reads the build
+version, uses the current repository and compares release precedence including
+RC numbers. In the VM the separate local executable, SHA-256
+`ff8bb5b9a7740224ef261d04d185612b33166a5fb94dfff2183ee0aed3663914`,
+showed 3.0.0-rc.1 in the expanded French menu and the About dialog. It
+also displayed “Enregistrer le projet sous…” in French. Six targeted tests
+passed after the fix. The standard six-crate host run passed 330 tests and
+Clippy passed with warnings denied. The update check used simulated release
+metadata for version ordering. No update was installed.
+
+## Integration package at 81a4c470
+
+The [Windows workflow](https://github.com/getopenscreen/openscreen/actions/runs/50227268224)
+built commit `81a4c470a966111b92315eba98c6982a2dc5f0c7`. This is a separate
+test build with the same version string as the frozen candidate. We verified
+artifact 17196588935, extracted 244 files and matched the package in the VM.
+
+| File | SHA-256 |
+| --- | --- |
+| Actions archive | `57ce8f471e02317dee64a0cc86b2c3419d97f0dd965835534382ba96932c576e` |
+| Windows ZIP, 123,873,607 bytes | `3eb95bc471d1a6aefa47d066eb3d972f66acef6e1b63d28f295f5430a6cfc931` |
+| Desktop executable | `eb8857694a4d09c3c90d194ea177cef0855b034c022d7d8e90a6374d35690c06` |
+| Test harness from 0037f412 | `53f23ac0a9b5dddfc5f144c2b83b7e0bcd9e1924446bdfefe7c91250aafc1c05` |
+
+- The PE product version, expanded menu, About, `openscreen-cli --version`,
+  MCP initialization and `openscreen-mcp --help` reported `3.0.0-rc.1`.
+  We saved diagnostics from the VM. The ZIP contained `settings-redacted.json`,
+  `project-summary.json` and `diagnostics.json`, with the same `appVersion`.
+  The standalone MCP executable does not accept a `--version` switch.
+- In the French Transcript we toggled playback with Ctrl+Space twice.
+  Both clips kept their shared asset and six word references apiece after
+  saving. At the end, a normal space added 0.4 s without requesting a voice.
+  Undo restored the previous timeline.
+- We reopened the [edited duplicate](#caption-only-correction-with-a-linked-duplicate)
+  and enabled captions. The resulting 1,350-frame MP4 matched the previous
+  captioned export byte for byte, including “too” on A and “two” on D.
+  The decoded audio matched the unedited project.
+- A fresh camera export from the GUI again contained 30 frames without the
+  camera, 12 red, 60 green and 30 without the camera. We inspected frames
+  around 1.4 s and sampled all 132 frames. The first green frame was number
+  42, counting from zero. The MP4 matched the 0037f412 result,
+  `433b954f003ea977431e3897bf809a29f64c0b6952efcd8d6b90032af762d7b3`.
+- The full packaged stdio suite, including local Whisper and the variable
+  frame rate case, passed **14/14** on the host in 15.17 s and **14/14**
+  in the VM in 57.05 s. Each MCP-03 export matched its 0037f412 control
+  on the same machine. All 99 consecutive pairs showed motion.
+
+| MCP-03 export | SHA-256 |
+|---|---|
+| Host | `47f3ae5ff73fef0474124715c20207276f66df11908ce7bf4d5eb3d8d2ee148f` |
+| VM | `740052b996ed9282c78622fce4b976f032eeea8adb2903ca55ff5d46ec0b51d4` |
+
+The [remaining Windows cases](#windows-coverage-and-remaining-work) still
+apply. This run used synthetic test clips and local assets.
+
+### Desktop reproduction of the audio offset
+
+On 81a4c470 the VM opened a copy of the [two-occurrence WAV test](rc3-mcp.md#restoring-a-duplicated-take)
+with captions off. We dragged across all three words on the first clip,
+pressed Backspace, saved and clicked the first remaining voice marker
+three times. In the saved project the first clip had three tracks, the
+second still had one. The first clip's offsets matched the MCP reproduction.
+The 20 s GUI exports had 600 frames, 584 × 360 at 30 fps. Both H.264
+streams had SHA-256 `95fe826f06d7307cf41cf4be7f2e4f24c7cf0468f4a65c3c5de2d21d48413fc1`.
+The original and restored PCM hashes matched the corresponding headless
+results, including the first clip's offset error.
+
+### 180° rotation and off-centre crop
+
+We used [the 2.5.0 rotation cases](https://github.com/getopenscreen/openscreen/blob/v2.5.0/src/components/ai-edition/EditClipModal.test.tsx#L362)
+and a 640 × 360 chart with an asymmetric counter. In the 81a4c470 ZIP we
+rotated one occurrence, selected 4:3 and dragged right. The frame moved
+to the right of the turned picture, but X still read 80 px. Applying the
+crop wrote 0.245205 to the source X coordinate. The editor and exported
+file both showed the opposite part of the picture.
+
+On a local build from `efe3a1f95ec881a73814a0d5b166e2f84b99d1b0`, we
+reopened that file in the VM. The overlay displayed the saved area at
+X = 3 px and Apply was disabled. Dragging to the right edge now showed
+X = 160 px and saved X = 0 in the unrotated source with width 0.75.
+Reopening showed the same 160 px. Switching to 0° showed 0 px. Reset
+and Cancel preserved the saved crop. Both playback and pause showed the
+same side. The decoded MP4 showed the full upside-down counter at 4.5 s
+and the upright, uncropped duplicate at 14.5 s. A new test failed on the
+old origin and passed with the other three Edit Clip tests after the fix.
+
+| File | SHA-256 |
+| --- | --- |
+| Local executable | `07ab762c8bb71f7cdb2ddcb4095ab29d88730de9022e7b90e5817013c3a257a5` |
+| 81a4c470 MP4 | `7ab27b2701d5f36f279654641f778864670efe339fc6b55c1cda970d8f7fc7f6` |
+| Corrected MP4 | `93edd5334aa03a7a652acf8667448233062073f9eab6e5d4824b666d3d2d9deb` |
+
+## Integration package at 1720b0e4
+
+On 18 December the [Windows workflow](https://github.com/getopenscreen/openscreen/actions/runs/50231532420)
+produced artifact 17198008241 at `1720b0e49e1d934641b247f211079aa7c87897f2`.
+The ZIP contains the audio restoration fix. It predates the separate
+[Windows crop change](#180-rotation-and-off-centre-crop). The Windows host
+and VM had identical archive and executable hashes, with 244 files each.
+
+| File | SHA-256 |
+| --- | --- |
+| Actions archive | `505a77336386667a8cdbd9d513a53e9460937264c34a7aefc58ca9a36a2183d4` |
+| Windows ZIP, 123,867,325 bytes | `41090827db7a9de5c1df95a7b10ef2bd6e8cffd36a304901afb03bf6d2408990` |
+| Editor | `48d468409bea4f35f7e151c30110bd89199bfb83cc248aecf3ecb239e33654e6` |
+| CLI | `756c954d6ec4e3c4391273ea064deac588dc52dde631b9229011343f2671f433` |
+| MCP | `4c8deda544f2f9808d97de8b93abfc35ab8a34bb572b38589e587d7924c45a9d` |
+| Stdio test harness | `02cd2d263d90446bdfa5a08f9d398327a8eccc0d1158a1187363a551ec983221` |
+
+Both stdio suites passed 14/14 with local Whisper and the VM's variable
+frame rate recording. The host took 13.38 s and the VM 44.69 s. The two
+MCP-03 exports matched their respective 81a4c470 baselines. On the host the
+[SDK take test](rc3-mcp.md#restoring-a-duplicated-take) matched the local
+corrected MP4 and PCM exactly. With the new audio test, the earlier local
+six-crate run passed 338 tests and the three opt-in render checks passed
+separately. The hardware camera test was excluded.
+
+In the Windows VM, I exported the original take from the editor, erased all
+three words on the first clip with Backspace, exported again, then clicked
+the three restore markers. After saving, closing and reopening the project,
+the two independent tracks started at 1,750 and 11,750 ms. Both had zero
+source offset. The erased ranges were gone. The third export was identical
+to the first, down to the last byte. Each MP4 lasted 20 s at 584 × 360 and
+30 fps. The 600 video frames were unchanged throughout. The restored audio
+matched the reference from the headless test, including the duplicate.
+
+| VM desktop output | SHA-256 |
+| --- | --- |
+| Original and restored MP4 | `34c237230127b71499badcf18354c33322238f86d90b3d8a480077027642895c` |
+| MP4 after erasure | `58e0780a8a1e9b299863af63213cc28cb644f5261944415edcbdf1bfbd65823a` |
+| H.264 stream in all three exports | `95fe826f06d7307cf41cf4be7f2e4f24c7cf0468f4a65c3c5de2d21d48413fc1` |
+| Original and restored 48 kHz mono float32 PCM | `6964f0f54d679858bf4f1490276727abab2266f068a5bdcdd16263de7cbd0347` |
+| PCM after erasure | `670fd0da5e35415109898cf7d1fd3fca3e229a2213b9eddc719241742b0ca757` |

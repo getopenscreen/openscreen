@@ -203,8 +203,12 @@ The [worker](../../crates/openscreen-app/src/narration_generate.rs) reports
 [progress](../../crates/openscreen-win/src/narration/progress.rs) through preparation, voice,
 lip-sync and assembly. The panel shows activity, elapsed time and passage progress. Transcript
 mutations are locked during a job. Navigation, playback and other editor work remain available.
-Use **Cancel** to stop. Leaving the panel does not cancel the job. A provider may already have
-accepted work when a local cancellation arrives.
+Use **Cancel** to stop. Leaving the panel keeps the job running.
+On the frozen rc.1 build cancellation stops local polling. The subsequent
+integration build also sends one stop request to the [fal queue](https://fal.ai/docs/documentation/model-apis/inference/queue)
+when it supplies a cancellation URL for the same job and origin.
+A model that has already started can still finish. Check the provider before
+authorizing a retry. The editor discards any late result for the cancelled job.
 
 `commit_render` checks the current project, occurrence and asset, source bounds and path,
 insertion metadata, camera track, words and takes before applying output. An unchanged target

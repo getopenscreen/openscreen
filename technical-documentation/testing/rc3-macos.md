@@ -3,7 +3,7 @@
 **Partial. Hold release clearance.** On 18 December 2026 the native app opened and edited
 local fixtures, ran offline transcription and exported MP4 files. The OS denied screen
 capture and microphone access. There was no physical camera test or authorized live
-provider run. This log separates each tested image from later fixes. See the [latest Mac checks](#fourteenth-release-check),
+provider run. This log separates each tested image from later fixes. See the [frozen Mac package](#fourteenth-release-check),
 [Transcript scenarios](#transcript-scenarios) and [remaining desktop work](#remaining-desktop-checklist).
 The [release checklist](manual-e2e-checklist.md) covers the cross-platform decision.
 
@@ -997,3 +997,207 @@ All 38 app tests passed, including
   `04a6a4e2b6ccb2207a2d5a08532e5759a88ad7376ab525e9a1e111a522354dd8`.
 - We verified the P14 disk image hash again on the Mac and the host after
   the development tests. The fixes above remain outside that image.
+
+## Integration package at 0037f412
+
+This check used the ARM64 image from [Actions run 50223857556](https://github.com/getopenscreen/openscreen/actions/runs/50223857556)
+on `codex/rc3-native-integration` at commit
+`0037f41230a6a0b98ccff2431dd6de2d95f7f85e`.
+It runs separately from the frozen rc.1 image. The artifact and run both
+identified this commit. We downloaded artifact `17194664471` with
+`gh run download`, checked its ZIP against the GitHub digest and verified the
+49,112,278-byte DMG against the supplied checksum on both machines. The Mac
+verified the disk image, mounted it read-only and compared the extracted app
+recursively with the mounted copy. Deep verification of the ad hoc signature
+passed. The evidence folder is `mac-integration-0037` on the test host.
+
+| Artifact | SHA-256 |
+|---|---|
+| Actions ZIP | `309c00f59021c3d0bccd86868932be46276fa2230e01b080157ffb81c02dd722` |
+| OpenScreen-macOS-native.dmg | `c4862ec1876a890c09fc12500a7e16cd76ab73ac1bfbef588a4cf19ae71c1223` |
+| OpenScreenApp | `59d0dfeeff8ec65f57e4fdab168837c5f83cf3b574b072b61f804e0ec12b8009` |
+| openscreen-cli | `72da53fbf00ecf1234e0056f66d29814e135a26280df64a9e44c0d5ef0878109` |
+| openscreen-mcp | `621bd212dd185f00df8b2ce429d86175895d121ca8c10064419d8a36499c40d3` |
+| mcp-insert-export.mp4 | `a16ce72162ea4577e1deeae798dda00a2e448621d4f7aa62142146f8fbaac168` |
+| mcp-whisper.srt | `a2fcbd0c980128f5070ad05492ef456d28ec642476f004f1b44339820fce494c` |
+
+- With `OPENSCREEN_MCP_BIN_DIR` pointing to the extracted app, all 14
+  `narration_stdio` tests passed in 18.58 s. MCP-14 kept a space and newline
+  anchored after saving and reopening. Bulk voice and camera actions kept
+  the queue empty. Replacing the whitespace with “Hello” requested voice.
+  Local Whisper returned 22 words and four subtitle cues. No paid calls ran.
+- After the 10-frame insertion, we compared all 100 moving frames of the
+  25 fps export with the test pattern. We measured the mean absolute luma
+  difference in a central 160 × 120 crop against the expected source frame
+  and up to two neighbours in each direction. All 100 matched the expected
+  frame most closely. In P14, 15 matched the previous frame instead. The
+  15 indices matched the rounding errors in `(n - 10) × (1 / 25) > n / 25 - 0.4`.
+  Nine near-repetitions in P14 fell below a 0.5 luma difference between
+  consecutive moving frames. None did in this build. The scripts and
+  per-frame data are in `ci0037-checks`.
+- M684–685, M691–693 and M711–712 verified the recording page and picker
+  in French and English. The app showed a French microphone permission error.
+  Screen and window capture remained denied after a refresh. macOS supplied
+  the denial text in the OS language. No permissions changed.
+- M687–688 showed “About OpenScreen 3.0.0-rc.1” and “Version 3.0.0-rc.1 (1)”.
+  The version matches the bundle. The app menu remained in English with
+  French selected.
+- M701–718 verified 12 caption style clicks on text and inside the edges
+  in French and English. All saved projects had the expected style. M703
+  used the exact position that failed in M663 and saved yellow Oswald 60.
+- **Open in this package.** M694–699 reproduced a separate problem on the
+  top bar. Clicking just inside either edge of the inactive Record tab left
+  Edit selected. Clicking the centre opened Record. The right edge of Edit
+  also failed until we clicked its label.
+
+## Local top bar retest after 0037f412
+
+We built the `0037f412` source locally with the toolbar and test changes
+later committed as `81a4c470a966111b92315eba98c6982a2dc5f0c7`. This build
+excluded the separate version change in `AppCoreModels.swift`. The local
+app executable had SHA-256
+`65b9de07bfb3131647586766bce8436d9ae38c7b83300eea8706949bb27fa642`.
+The original Actions and P14 images retained their recorded hashes.
+
+- The new `EditorTopBarTests.testModeTabsAcceptClicksInsideTheirPadding`
+  sent clicks to a test window 6 pt inside the tab edges. Before the fix,
+  the centre checks passed and all three edge checks failed. All 39 app
+  tests passed after the fix. The targeted test also passed three repeated
+  runs. The logs are in `mac-topbar-dev`.
+- On the desktop, M719–726 and M736–741 clicked both inside edges of each
+  of the three tabs in French and English. All 12 clicks selected the
+  intended view, including the positions that failed in M695, M696 and
+  M698.
+- M727–734 used the application menu, enabled the Bold caption preset,
+  clicked Undo and Redo near their edges, opened Presets, opened and closed
+  Export and toggled the chat panel. Undo disabled captions and Redo
+  restored Bold. We sent no chat message and started no export.
+
+## Integration package at 81a4c470
+
+The [native Mac job](https://github.com/getopenscreen/openscreen/actions/runs/50227268251)
+built `81a4c470a966111b92315eba98c6982a2dc5f0c7`. These integration results
+are separate from the P14 release candidate. We downloaded artifact
+`17196218544`, checked its ZIP digest against Actions and verified the DMG
+on both hosts. DMG SHA-256 was
+`47368af1feb7a0378b794e40c586d0aa7188d1e4210007249fa3721b59943a25`.
+The read-only image verified and the extracted arm64 app passed strict
+signature verification with an ad hoc signature. The original P14 image
+retained its recorded hash.
+
+- M744–745 showed `3.0.0-rc.1` in the app menu and `3.0.0-rc.1 (1)` in
+  About. The app executable, CLI, MCP server and CLI-hosted MCP reported
+  `3.0.0-rc.1`. The app's `os_app_version` symbol also returned that
+  literal. The menu entries remained in English in the French session.
+- The matching Rust harness ran against both extracted executables via
+  `OPENSCREEN_MCP_BIN_DIR`. All 14 stdio tests passed in 7.79 s, including
+  local Whisper. The insertion export had 110 frames at 25 fps, 4.4 s.
+- M746–761 clicked the left and right inner edges of each of the three
+  tabs in French and English. All 12 clicks selected the expected view.
+  M743 and M747 still showed denied microphone and screen capture access.
+  The source picker listed zero displays and windows. We left macOS
+  permissions unchanged and skipped live capture and paid generation.
+- M762–773 used copies of a 22-word local Whisper fixture with a deliberate
+  transcription error. We enabled Bold captions, exported the baseline,
+  selected the letter “a” in “screan” and typed “e” in Overtype mode.
+  The saved word “screen” kept its 0.70–1.08 s interval. The review
+  scheduled no voice or camera work. We exported again, turned captions
+  off and exported a third time. Both corrected SRT files were identical.
+  Local OCR at 1.30 s read “screan”, “screen” and no text respectively.
+  The later cue at 3.70 s matched on the first two exports and disappeared
+  on the third. All three H.264/AAC files had 282 frames at 1280 × 720,
+  30 fps, 9.40 s. Decoding the complete audio to 48 kHz stereo s16le gave
+  the same 1,806,336 bytes each time, SHA-256
+  `b80a39863304447112a6e453ff97f7da4108d0eaa49ece9a1041c2ab367cc9ee`.
+  The exports, SRT files, project copies, extracted frames, digests and
+  test log are in `mac-integration-81a4/ci81a4-checks`.
+- **Failure in this image.** Closing Export with the cross (M766, M769)
+  or Cancel (M772–775) closed the entire editor window. Cancel reproduced
+  this before rendering and after a completed export. Closing Open project
+  with the cross also closed the editor (M776–777). We reopened the saved
+  project copies to finish the comparison.
+
+## Local modal retest after 81a4c470
+
+The Mac build used the `81a4c470` source plus the Swift overlay fix and
+regression test later committed in `1720b0e4`. Its app SHA-256 was
+`b68465554b28efc9acc7301a02e426316a347cbf6a72a7ed5cc1c39f11bd82ac`.
+The original DMG above was unchanged.
+
+- The new test clicked the Export cross and Cancel inside a real SwiftUI
+  sheet. Before the fix both embedded cases dismissed the parent sheet.
+  The two standalone cases worked. After the fix all four cases passed
+  in the 40-test Swift suite and three additional runs.
+- M778–785 exercised both buttons before and after rendering. The same
+  editor window remained open. The 9.40 s MP4s with captions off and on
+  still produced the PCM digest above.
+- M786–800 closed Open project, loaded a synthetic workspace project,
+  closed Settings, loaded another copy via Browse, closed Manage
+  recordings, imported an MP4, opened a saved recording and used the
+  cross, Cancel and Save in Shortcuts without editing a shortcut.
+  M803–808 used the cross, Cancel and Apply in Edit clip. All actions
+  kept window 4517 and the editor still accepted input.
+- M808–813 exposed a separate preview discrepancy. Applying 180° saved
+  the rotation. The exported chart and Metal playback put the counter
+  on the left. Pausing moved it back to the right. The source and
+  exported frames at 4.5 s are in `mac-modals-dev`.
+
+## Integration package at 1720b0e4
+
+[Actions run 50231532373](https://github.com/getopenscreen/openscreen/actions/runs/50231532373)
+built `1720b0e49e1d934641b247f211079aa7c87897f2`. This was a targeted
+integration retest after rc.1. The ZIP for artifact `17198328995` matched
+its Actions digest. The 48,989,173-byte DMG matched its SHA-256 on both
+hosts, `c8fc5ee2e3e5eb53b9015c3ab9af465c1a599cf82a7b88cbb2622fdfd1ccd388`.
+The extracted arm64 app passed strict signature verification. The bundle
+and CLI reported `3.0.0-rc.1`.
+
+- M838–843 used Cancel and the cross before rendering and after two
+  completed exports. All four actions closed only the Export panel.
+  M844–852 closed Settings and Open project, loaded a project from
+  the list, cancelled Shortcuts, imported a synthetic MP4, opened a
+  saved recording and cancelled Edit clip. Window 4676 remained usable
+  through all six views.
+- The matching Rust harness used `OPENSCREEN_MCP_BIN_DIR` to run both
+  shipped executables. All 14 stdio tests passed in 17.37 s, including
+  local Whisper and the whitespace case. The headless export had
+  110 frames at 25 fps over 4.40 s.
+- **Preview failure.** M836–837 used four six-second occurrences of one
+  asymmetric chart. The right-hand crop disappeared on clips 2 and 3
+  in both pause and playback. The 180° rotation on clips 3 and 4 appeared
+  during playback and disappeared on pause. Both MP4 exports showed all
+  four intended views at 2, 8, 14 and 20 s.
+- M854–858 rechecked the French Transcript and capture picker. macOS
+  still denied microphone and screen capture. Refresh returned zero
+  displays and windows. We left permissions unchanged. Live recording
+  and paid generation remain untested. The Mac session was released.
+- Evidence is in `mac-integration-1720/ci1720-checks`, with the two
+  chart exports, frame comparison, MCP outputs, logs and screenshots.
+
+## Crop and rotation after 1720b0e4
+
+This local build used the preceding source with six Mac files verified
+byte for byte against `977b34d7275da793fb1ea4d7c28d86d32221c197`.
+The final local app executable SHA-256 was
+`86ca27a2056da86009365b4555665243036347de49285ef11488022c596d643d`.
+The shared export renderer and the CI image above were unchanged.
+
+- The Mac bridge passed four targeted Rust tests. All 44 Swift app tests
+  and 10 Swift bridge tests passed. The new cases check per-occurrence
+  projection, cursor mapping, zoom, undo, the turned crop from the
+  v2.5.0 EditClipModal test and preservation of source aspect ratio.
+- M820–835 on the first local build checked the four occurrences, a
+  half-width crop and a square crop next to a camera overlay. M859–865
+  repeated the four occurrences on the final build and checked uncropped
+  640 × 480 media. The paused image, Metal playback and export kept the
+  same framing and orientation.
+- M867–872 reopened the saved 360 × 360 crop. It displayed X = 229 at
+  180° and X = 51 at 0° on the 640-pixel source. Reset restored 180°
+  and disabled Apply. Dragging left to X = 156 and saving stored source
+  X = 124, as required by `640 - 360 - 156`. Duration stayed at 10 s.
+- Both CI exports and the final local export had 720 frames at 1280 × 720,
+  30 fps, 24 s. FFmpeg returned identical SHA-256 digests for the complete
+  decoded video and audio streams across all three files. The chart,
+  saved crops, stream digests, screenshots and test results are in
+  `mac-crop-dev/modal30-checks`. This local retest did not revisit
+  hardware capture or paid services.

@@ -2,7 +2,7 @@
 
 **18 December 2026.** The [13 offline tests](transcript-v3.md#headless-companion-checks)
 passed on the Windows VM, Windows host, Mac and Vivo. The runs below use separate
-builds. Only the first section covers the packaged release candidate. See the
+builds. The first section records the original suite on the frozen candidate. See the
 [desktop results](manual-e2e-checklist.md#native-300-release-candidates) for the
 remaining device and live provider checks.
 
@@ -72,8 +72,9 @@ Playback to the end of a multi-clip project stayed on the last clip. This resolv
 the stale-frame failure from `5c1f76f5`. The targeted checks overlap with the larger
 Windows suite.
 
-**Scope and outstanding checks.** No failures remained in the offline CLI or MCP
-checks for this build. All four installations ran all 13 cases. The additional 16×
+**Scope and outstanding checks.** All four installations passed the original 13
+offline CLI and MCP cases. The later [MCP-14 and frame checks](#sdk-client-and-independent-decode-checks)
+exposed two failures on the frozen build. The additional 16×
 exports ran on the Windows host, Mac and Vivo. The 13 cases used local Whisper,
 synthetic cached speech and camera media, and refusal checks without provider
 credentials. They did not exercise a live paid request, its cancellation, the
@@ -741,3 +742,189 @@ different video bitstreams and the same SRT timing differences as in the early t
 These checks did not capture a physical camera or microphone, exercise a paid provider
 or verify real-time UI interaction. See the [release checklist](manual-e2e-checklist.md)
 for those results. Keep the desktop and headless outcomes separate.
+
+## SDK client and independent decode checks
+
+On Windows, the repository's `@modelcontextprotocol/sdk` 1.31.0 client connected
+to each packaged stdio executable in rc.1 at `79b926b6`. Both advertised 35 tools.
+Each run created a separate disposable project, took a checkpoint, imported A with
+a camera and duplicated the occurrence. Local Whisper recognized six words on the
+second occurrence only. Previewing a seven-character insertion (“Début 🎤”) left
+the revision unchanged. Applying it extended the project by 0.8 s. The first caption
+ended at 0.8 s and the recording captions appeared only on the duplicate.
+
+Review used the supplied synthetic WAV and video with request scope. It reported one
+voice passage, 0.8 s of camera work and the missing provider key. No paid task ran.
+The current edit exported before generation. Visual inspection showed a held picture
+and the inserted caption at 0.25 s, the filmed camera after the hold, and a caption
+on the second occurrence at 14.5 s. Each run returned the same revision before and
+after export. Independent files from the two sessions matched byte for byte.
+
+| Output | SHA-256 |
+|---|---|
+| MP4, 640 × 360, 596 frames at 24 fps | `76901f785cfe05f910d7941599478241a74381a56a86f805b7c5d2fb8c0be2d0` |
+| SRT, three cues | `8b40d88c74235aa54ead15083ae5f5dc870d733b5defd9e6743ebc0d3787996e` |
+
+Running the newer MCP-14 against the frozen Windows ZIP exposed a failure.
+The response set `voiceRequested` on a space and line break. The paid worker
+already filtered empty strings. The additional test above passed on integration.
+
+The Windows MCP-03 MP4 exposed the same clock issue as [the short webcam](rc3-windows.md#windows-checks-after-the-cut).
+For the 25 fps synthetic motion pattern we decoded all 99 frame pairs after
+a ten-frame hold. On rc.1, the luma change dropped below 0.2 on a scale of
+255 at frames 11, 15, 18, 21, 24, 29, 35, 41 and 57. On integration the minimum
+change was 1.354 and all 99 pairs showed motion. This comparison applies only
+to the continuously changing test pattern.
+
+## SDK over loopback HTTP
+
+The Windows SDK client also exercised the streamable HTTP transport. Each process
+used an ephemeral port on 127.0.0.1, a new bearer token supplied by environment,
+an isolated profile, local speech recognition and no provider credentials.
+We tested `openscreen-cli mcp` and `openscreen-mcp` on both W14 and the
+[0037f412 package](rc3-windows.md#integration-package-at-0037f412).
+
+All four runs discovered 35 tools and completed the same import, duplicate,
+transcribe, preview, insert and export sequence as the stdio client. Submitting
+the reviewed work with `allowPaid: false` returned a tool error. The saved
+revision remained unchanged. The two HTTP binaries on each build returned
+byte-identical MP4s and SRTs. The W14 exports matched stdio above. The
+0037f412 MP4 had SHA-256
+`b79aa74a0f3e60518facb5e8e311c39d966980fe5741b098af011d00c92fcc83`.
+The subtitle hash matched across builds.
+
+### Local generation and rollback
+
+We also ran the [240-passage job](rc3-windows.md#offline-background-job-on-the-frozen-windows-zip)
+in its original order, with the W14 standalone server and the 0037f412 CLI
+server. A first test profile with only three audio setting fields failed
+preflight. The settings reader fell back to the default voice model.
+With a complete test profile copied from the application settings format,
+both servers reported 240 hits and zero billable requests.
+
+After `createCheckpoint`, `generateNarration` applied 240 passages.
+`getNarration` returned the original text, 240 generated voice markers and
+no new work on review. Both servers exported the same 200 s MP4 at 320 × 180,
+24 fps, 4,800 frames. All 240 frequencies were present in source order
+and the 240 measured gaps were silent. The decoded picture restarted the C
+counter at the first 10 s boundary and continued through the final occurrence.
+The MP4 SHA-256 was
+`30ca5cf8f0686d563cbe50e1fa7dc69b16c63f193947ec7ea20a8e3f363b734e`.
+
+`restoreCheckpoint` restored the initial text and request list with zero
+generated voices. A fresh review found all 240 files cached. This run exercised
+speech fitting and media application. It did not synthesize a real voice, move
+a face, capture physical devices or submit work to fal.ai.
+
+## Integration packages at 81a4c470
+
+The [build](https://github.com/getopenscreen/openscreen/tree/81a4c470a966111b92315eba98c6982a2dc5f0c7)
+includes the fix for [MCP-14](#additional-test-after-the-cut). All four runs used
+the executables extracted from Actions, with the local Whisper case enabled.
+
+| Machine | Stdio | Time | Package and desktop evidence |
+| --- | --- | --- | --- |
+| Windows x64 host | 14/14 | 15.17 s | [ZIP](rc3-windows.md#integration-package-at-81a4c470) |
+| Windows 11 LTSC VM | 14/14 | 57.05 s | [Same ZIP](rc3-windows.md#integration-package-at-81a4c470) |
+| Mac M1 | 14/14 | 7.79 s | [DMG](rc3-macos.md#integration-package-at-81a4c470) |
+| Vivo Linux | 14/14 | 13.21 s | [Archive](rc3-linux.md#integration-package-at-81a4c470) |
+
+The Windows standalone server also repeated the [cached job over HTTP](#local-generation-and-rollback).
+All 240 requests were cache hits. Applying the results produced the same
+4,800-frame MP4 with SHA-256
+`30ca5cf8f0686d563cbe50e1fa7dc69b16c63f193947ec7ea20a8e3f363b734e`.
+Restoring the checkpoint removed all 240 applied voices. A new review still
+found the cached audio. Fresh provider requests and physical input remain open.
+
+The Windows SDK client also repeated the [import and subtitle check](#sdk-over-loopback-http)
+with both executables over stdio and HTTP on 81a4c470. All four clients saw
+35 tools and exported the same MP4 as 0037f412. All four SRTs had SHA-256
+`8b40d88c74235aa54ead15083ae5f5dc870d733b5defd9e6743ebc0d3787996e`.
+The two HTTP runs verified refusal of the uncached generation and an
+unchanged revision.
+
+## Restoring a duplicated take
+
+This additional test uses [MCP-02](transcript-v3.md#run-the-headless-checks)
+and the [TR3-18 recording workflow](transcript-v3.md#record-inside-the-transcript).
+Use an isolated directory and the SDK with edits enabled. Keep the synthetic
+recording, project and camera samples local.
+
+1. Append a 10 s silent clip C. Recognize a test WAV with local Whisper.
+   Our take lasted 3.329251700680272 s and had the text “1, 2, 3.”.
+   Use `take` with `voicePath` and `overtype` at 1.75 s. Duplicate C,
+   enable Bold captions and export 512 × 288 H.264 at 25 fps, SRT and WebVTT.
+2. Select all three words in the first occurrence and use `erase`.
+   Confirm the total remains 20 s. Only the second occurrence should be
+   audible. The 1.750–5.079 s cue should disappear and the 11.750–15.079 s
+   cue should remain. Check the duplicate's clip ID.
+3. Re-read the sheet and restore each erased marker on C with its current
+   source start and clip ID. Repeat the exports. Compare the decoded audio
+   with the reference, even if the captions are identical.
+
+**Failure reproduced on the frozen Windows ZIP and 81a4c470.**
+Restoration produced three audio fragments for the first take, with offsets
+0, 1248 and 2496 ms, plus the untouched duplicate. The second and third
+words should have started 1248.469 and 2496.939 ms into the same WAV.
+The first 10 s had a maximum absolute sample error of 0.769 on the decoded
+mono float32 signal. The cues matched despite the error. A separate export
+after erasing the first passage on 81a4c470 contained 200 GIF frames at
+10 fps with no loop extension, as requested.
+
+**Local correction** `6db5284ec831a3a0ceb4a8d047cc9c476fda1f28` saves
+the original take before splitting and rejoins contiguous fragments on
+restoration. A core regression test failed before the change with four tracks
+instead of two. It now covers forward and reverse recovery, a middle word
+and an independent gain change. Both Windows exports contained 500 frames.
+The MP4s matched byte for byte and all 960,512 decoded mono float32 samples
+matched. The two SRTs and two WebVTT files also matched within their formats.
+
+| Windows output | SHA-256 |
+| --- | --- |
+| Local corrected MP4 before erasure and after restoration | `7ae3bf47639aa00ccd23c46dce3a8fb91802dc90e8f91ae78b4e01dcb5227a69` |
+| Reference and corrected PCM | `6964f0f54d679858bf4f1490276727abab2266f068a5bdcdd16263de7cbd0347` |
+| PCM restored by rc.1 and 81a4c470 | `173d8e460886cc52890a65900e32f24776511c1c330b16ba8ffdc03aeb801301` |
+
+## Integration packages at 1720b0e4
+
+The three [native builds](https://github.com/getopenscreen/openscreen/tree/1720b0e49e1d934641b247f211079aa7c87897f2)
+passed their packaging workflows. Each run below used the packaged commands
+with local speech recognition and no provider credentials. All 14 scenarios
+ran at each location, including the whitespace regression case added after
+the cut. The same cases on four machines give four independent runs.
+
+| Target | Stdio | Duration |
+| --- | --- | --- |
+| [Windows host](rc3-windows.md#integration-package-at-1720b0e4) | 14/14 | 13.38 s |
+| [Windows VM](rc3-windows.md#integration-package-at-1720b0e4) | 14/14 | 44.69 s |
+| [Linux Vivo](rc3-linux.md#integration-package-at-1720b0e4) | 14/14 | 22.81 s |
+| [Mac M1](rc3-macos.md#integration-package-at-1720b0e4) | 14/14 | 17.37 s |
+
+In addition, Windows and Linux repeated the duplicated-take test above.
+The Windows VM also restored the words from the editor and reopened the file.
+The exported audio matched the reference in each case. Linux repeated the test
+with reverse order and with only the middle word erased. This verifies recovery
+of an existing recording. It leaves paid voice creation, lip-sync synthesis and
+the provider's cancellation path open.
+
+## Cancel an accepted queue request
+
+The shared provider adapter in `92864fc7f6d8848b875a2be2ee2588a7119b234e`
+was exercised on the Windows host. A local HTTP server accepted a job
+for a model variant and returned a different app path for cancellation.
+The new regression test first timed out waiting for the stop request.
+It passed after the fix for three responses.
+
+| Simulated stage | HTTP response to the stop request | Local outcome |
+| --- | --- | --- |
+| Waiting in the queue | 200 | One PUT to the ticket's cancel URL, no download |
+| Processing | 202 | One PUT, no further polls or download |
+| Completed before the stop reached the server | 400 | One PUT, local cancellation preserved |
+
+A separate test rejected an unrelated origin, another request ID, a
+status URL and a missing URL. A normal job still reached the download
+stage. All 53 default application tests and the opt-in FFmpeg hold
+test passed. Clippy passed for all targets in the six native crates.
+This exercises the provider adapter used by the desktop worker. It
+does not add an MCP stop tool or establish that a live provider stopped
+a model. See [TR3-27](transcript-v3.md#generate-cancel-and-restore).

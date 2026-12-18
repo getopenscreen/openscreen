@@ -100,6 +100,12 @@ Microphone capture and camera setup remain desktop operations.
 | `duplicate` | `clipId` | Duplicates a clip occurrence with independent subsequent edits. |
 | `restore` | `clipId`, `sourceSec`, `layer` | Restores one of `voice`, `camera` or `cut` at a source position. A generated overlay can reveal silence or no camera. |
 
+To recover a long erased take, call `getNarration` after each voice restore.
+Look for pieces with `erased: true` in the intended clip and source interval.
+Pass the next piece’s `sourceStartSec` as `sourceSec`. One marker can cover
+part of a phrase. Stop when no erased piece remains in that interval.
+Intervals on another occurrence of the same recording are independent.
+
 For a caret, use equal start and end indices. For example, the following arguments insert
 speech at the beginning of a project with footage. Replace the ID and revision with live values.
 

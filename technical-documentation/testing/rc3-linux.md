@@ -3,7 +3,7 @@
 **Partial. No release clearance.** On 18 December 2026 the native Linux build ran on the
 Vivo, including capture, GTK editing, local speech recognition, real MP4 export and the
 headless MCP suite. The working builds below exposed regressions. A check on an earlier
-binary does not certify the final download. The [last Linux run](#release-branch-at-79b926b6)
+binary does not certify the final download. The [frozen Linux package](#release-branch-at-79b926b6)
 used `79b926b654b38b2d0efad0e6740ecafb003d6302`. The cumulative Transcript
 matrix contains eight passes, 21 partial checks and three skipped checks.
 
@@ -869,3 +869,265 @@ The measured bar in `progress-47.csv` includes widths of 0, 33, 113, 187,
 267 and 322 pixels. The 1080p60 output contained 180 frames. SHA-256
 `5a955adc8214c30941f5f7b166bd0fca3ff544c6e1f7a73b9d26f82376de63fe`
 matches the package's output. Only progress reporting changed in this check.
+
+## Integration package at 0037f412
+
+This post-tag check covers `codex/rc3-native-integration` at
+`0037f41230a6a0b98ccff2431dd6de2d95f7f85e` on 18 December 2026.
+The tagged rc.1 package and its results above remain unchanged.
+
+[Linux Actions run 50223857841](https://github.com/getopenscreen/openscreen/actions/runs/50223857841)
+produced artifact `17194653786`. I matched its head SHA to the commit,
+downloaded it with `gh run download` and verified the supplied checksum
+on the host and the Vivo. The 179,245,443-byte archive
+`openscreen-linux-native-3.0.0-rc.1-x86_64.tar.gz` has SHA-256
+`1da4f28f7dd79c93e86d9e70956ef7a81a603b6320ac6cfb8b771d577e3e7bcb`.
+The extracted executables report `3.0.0-rc.1`. I used a separate profile
+on the Vivo's isolated X11 desktop under Ubuntu 24.04.4 LTS.
+
+- **GTK progress passed.** The 16× speed region in a migrated 18-second
+  project produced a three-second 1080p60 MP4. Across 26 screenshots the
+  progress bar advanced from 0 to 322 pixels without reversing. Its distinct
+  widths were 0, 19, 71, 122, 174, 225, 277, 318 and 322 pixels.
+  Decoding yielded 60 blue, 30 red, 30 green and 60 yellow frames.
+  FFmpeg logged a sample format negotiation warning. Each second of the
+  decoded audio measured between −18.36 and −18.33 dBFS RMS. The MP4
+  matched the SHA-256 in the preceding progress check.
+- **TR3-03 playback passed.** In Transcript I dragged across “one two three”,
+  then pressed Ctrl+Space twice to play and pause in each of Overtype and
+  Insert. The playhead advanced and the selection remained visible. A
+  comparison of the saved documents before and after each pair of presses
+  found only `project.updatedAt` had changed.
+- **Fractional frame timing passed.** A one-second blue clip precedes a
+  25 fps clip with 10 red and 15 green frames. CLI and MCP exports at
+  320×180 and 30 fps each yielded 30 blue, 12 red and 18 green frames.
+  Both switched to green at zero-based frame 42 (1.4 seconds). The two
+  MP4s share SHA-256
+  `d23696c9267a5920528aecc7b88d00b3d975c7329650f6909bbb0629702a4a43`.
+- **MCP-14 passed over stdio.** I replayed the assertions from
+  `whitespace_keeps_its_anchor_without_scheduling_speech_or_camera` using
+  the packaged `openscreen-cli mcp` and `openscreen-mcp`, then reversed
+  writer and reader. A space and newline retained their word ID and range
+  `[0, 2)` across sessions. Filling both media types scheduled no requests
+  and review was empty. Replacing the whitespace with “Hello” requested
+  voice for that word. No generation call was made.
+
+The local `linux-integration-0037/evidence` folder contains the run and
+artifact metadata, progress measurements, screenshots, saved projects,
+stdio and frame probes, and their outputs. This targeted check did not
+rerun the complete Rust harness or release checklist.
+
+## Integration package at 81a4c470
+
+On 18 December 2026 I checked the Linux package from
+[Actions run 50227268239](https://github.com/getopenscreen/openscreen/actions/runs/50227268239)
+on the Vivo's isolated X11 desktop under Ubuntu 24.04.4 LTS. The run and
+artifact `17196733111` both identify `codex/rc3-native-integration` at
+`81a4c470a966111b92315eba98c6982a2dc5f0c7`. The 179,236,556-byte tarball
+matched its manifest on both machines. Its SHA-256 is
+`b135a3d31708a103946abc63d5804cb44eceefe40ce69bb0716652bde6802f60`.
+These results cover a post-tag integration build. The rc.1 record above
+is unchanged.
+
+| Version check | Observed result |
+| --- | --- |
+| OpenScreen menu and About dialog | Both showed `3.0.0-rc.1`. |
+| Save Diagnostics | The ZIP passed its CRC check. The `appVersion` field in `diagnostics.json` was `3.0.0-rc.1` on Linux x86_64. |
+| `openscreen-linux --version` and `openscreen-cli --version` | Both printed `3.0.0-rc.1` and exited with code 0. |
+| `openscreen-mcp --help` and MCP `initialize` | Help and both stdio entry points reported `3.0.0-rc.1`. |
+| `openscreen-mcp --version` | Unsupported flag. It printed `unknown flag` and exited with code 1. |
+
+**Transcript and captions passed.** In the five-clip project, A and D
+initially shared the same recording. I enabled captions, selected the
+whole first word on A, replaced “one” with “One” and saved. I closed the
+editor, reopened the saved project and scrubbed to A and D. The preview
+and decoded MP4 both displayed “One two three” at 1.2 s and “one two three”
+at 25.2 s. The first word retained its 1.0–1.4 s source timing on both
+occurrences. There were no mute ranges or added audio tracks. No voice
+or camera request was active in the MCP readback.
+
+All three GTK exports contained 1,140 frames at 480×270 and 30 fps over
+38 seconds. With captions off, both passages were clear of text and the
+corrected project exported byte-for-byte identically to the untouched
+fixture. The captioned export and both controls yielded identical decoded
+48 kHz mono PCM. The first word measured −15.808 dBFS RMS on A and D in
+all three exports, compared with −14.136 dBFS in the source.
+
+| Output | SHA-256 |
+| --- | --- |
+| Captioned MP4 | `79fb4d22e1af298161948899795af6a5126f2ce8f568e96c8f4ff585d83a7cbe` |
+| Both uncaptioned MP4s | `37587e6d80dcb07667b275d0f9e3a70043b4e203e1c8e3caa3c55fc591bf3170` |
+| Decoded mono PCM, signed 16-bit little-endian | `a488d4cd5658a48b178ddf1ad6fba8bfb85f08f9b1db37ff56172e46dd2eebf9` |
+
+The targeted MCP-14 whitespace assertions passed in both directions
+between the packaged stdio entry points. The local
+`linux-integration-81a4/evidence` folder contains version checks, screenshots,
+saved projects, probe scripts, decoded frame samples and all three MP4s.
+
+We rebuilt the Linux harness from the pinned crates tree
+`4816fc4d9e84b22af7b1f66081ca30804a4979db` with `--locked --offline`
+and `compositor-bridge`. The harness SHA-256 was
+`158ab60b92eb6aa24e00ef0cd9170c016facfea11e9aca805336bfd0397c77b8`.
+The full **14/14 stdio suite passed in 13.21 s** against the extracted
+CI binaries with display variables unset. Local Whisper returned 22 words
+and four cues for 9.408 s of audio. The 4.4 s test MP4 included all 110
+frames at 25 fps using the Radeon 610M through Vulkan DMA-BUF. No paid
+generation was requested.
+
+| File | SHA-256 |
+| --- | --- |
+| CLI | `ef57802fe4d067f199b9ffe01def9a5f11d65d5a043d9c5a10bbe6ea3d1661ab` |
+| MCP | `3b195c83d3eb2a4c1b79386698db67a4c38d08dd0ef7c4537d4a13f47ce4d6bf` |
+| MP4 | `d108d78c59233b8257d5a23aa1a7ac5cd3eded01f8d34468010163436e4ac313` |
+| SRT | `427b7b5c4ee05ca88703fdd3fa53ae6ac6a8bc928382e1241815a826651116e4` |
+
+## Integration package at 1720b0e4
+
+On 18 December 2026 the Vivo ran the Linux package from
+[Actions run 50231532545](https://github.com/getopenscreen/openscreen/actions/runs/50231532545), artifact `17197164150`
+for `1720b0e49e1d934641b247f211079aa7c87897f2`. We verified the Actions
+ZIP digest and checked the 179,245,521-byte tarball against its manifest
+both before and after transfer. This is a post-tag integration build.
+
+**All 14 stdio tests passed in 22.81 s**, with no skips or filters. We set
+`OPENSCREEN_MCP_BIN_DIR` to the extracted binaries and used the retained
+`81a4c470` harness. The test source was unchanged in Git, blob
+`ed29fa7c408ff09505c490daed50da36f06e7f61`. Local Whisper recognized
+22 words in the English fixture and produced four cues. The MP4 used hardware
+H.264 VAAPI and contained all 110 frames at 25 fps.
+
+### Recovering all three words of a recorded take
+
+The standalone MCP server imported a silent 10 s screen recording. We kept
+a 73,410-sample mono WAV at 22,050 Hz starting at 1.75 s, with the text
+“1, 2, 3.” We duplicated the clip, enabled bold captions and exported MP4,
+SRT and WebVTT before erasure, after erasing all three words on the first clip,
+and after restoring them. Each restore read the remaining markers again.
+The three source positions were 1.750000, 2.998469 and 4.246939 s.
+
+On `81a4c470` the restored text and subtitles matched but three audio fragments
+remained. The stereo PCM first differed at sample frame 142,339, about 2.965 s.
+On `1720b0e4` erasure silenced only the first passage. Restoration recovered
+one contiguous take per clip with the original start, duration and WAV offset.
+Each export retained 500 frames at 512 × 288 and 25 fps over 20 s.
+**The restored stereo PCM matched all 3,842,048 decoded bytes**, including
+AAC padding. The mono downmix, SRT and WebVTT also matched byte for byte.
+The complete MP4 files were identical before erasure and after restoration.
+Two additional `openscreen-cli mcp` checks covered restoring the three words
+in reverse order and restoring only the middle word. Both produced different PCM
+on the old package and byte-identical PCM and subtitles on the new one.
+
+| File | SHA-256 |
+| --- | --- |
+| Actions ZIP | `9f1d51c59c0e863b9d1d25f6f3f4b8c1f9377558cda33a663f8ec81315e7c4b4` |
+| Linux tarball | `2a1cc30dfc9810b041658875f69e4af2bfbb506c3e9f75b6ec7e37e485ba64fe` |
+| CLI | `fac46fb86f52266c2c29cc9ea8773fd7adf9b316dc61ab190433f92dbf4b863d` |
+| MCP | `67a209d3fa89652f83079ac896ca5fa9c3b2ca632df4aa2ec1ddf4b4e3787299` |
+| Stdio suite MP4 | `d108d78c59233b8257d5a23aa1a7ac5cd3eded01f8d34468010163436e4ac313` |
+| Stdio suite SRT | `427b7b5c4ee05ca88703fdd3fa53ae6ac6a8bc928382e1241815a826651116e4` |
+| Original and restored 20 s MP4 | `f3bfa00ceabda7a4050fef753987d2dc5079ff8384e84c1512fea851a58bdf0f` |
+| Restored 48 kHz stereo PCM, signed 16-bit little-endian | `5958a101e1ff770a1b3c18831b0a8029e3511ccc3f5363ccb8f0a4c7ffad80e1` |
+| Restored 48 kHz mono PCM, signed 16-bit little-endian | `01980b1d0520baa3f0b749219144ea77803efeb38a76ce9d4063daa423214bd2` |
+| Restored SRT | `4a328242a75f2198952f0bbda35a2c7640705cbcef2ddd2155be54dae49422a9` |
+
+The local `linux-integration-1720/evidence` folder contains the run log,
+fixtures, scripts, project snapshots and media. These were isolated SSH tests
+without display variables or provider credentials. GTK interaction, device
+capture and paid synthesis were outside this pass.
+
+## Crop and rotation after 1720b0e4
+
+Date 18 December 2026. Ubuntu 24.04.4 LTS x86_64 on the Vivo, isolated
+1280×720 X11 desktop. The desktop lease was released after the replay.
+The personal Wayland desktop and the rc.1 candidate were untouched.
+
+**Result.** The GTK editor in the 1720b0e4 integration archive displayed
+the wrong crop and applied an edit in the wrong direction. The compositor
+exported the correct area from an unmodified document. The updated Linux
+frontend passed the same interaction and export check on a local development
+build. A fresh CI package with the fix still requires independent verification.
+
+### Identity
+
+| Item | Identifier |
+| --- | --- |
+| [Linux Actions run 50231532545](https://github.com/getopenscreen/openscreen/actions/runs/50231532545) | `1720b0e49e1d934641b247f211079aa7c87897f2` |
+| CI archive SHA-256 verified before and after transfer | `2a1cc30dfc9810b041658875f69e4af2bfbb506c3e9f75b6ec7e37e485ba64fe` |
+| Packaged GTK executable SHA-256 | `08cbe01c4918f61caf48c0645a69d7411af05b7a5eed5990f5ccab8001c71c19` |
+| Local corrected GTK executable SHA-256 | `ae90e9296c5d4d2debb827ae5d71151277941d652b4d7550fe0f2b3193ab761c` |
+| CLI control MP4 SHA-256 | `4308f155b7de82363723740540315dd3add154b8fffd547b86b4c28f1bddb065` |
+| Corrected GTK export MP4 SHA-256 | `0222ee5945c58fcdc5c348325f9064f072e60e27727feef5a3f2cac975547d60` |
+
+The six Linux frontend and test files and the shared document module in
+the local build matched `4e7ed23c5e04c79c8f7e5a5e4eff9f680e5f8ae8`. That includes the
+`AxcutClipCropRegion::rotated` helper from
+the integration worktree. A later check matched the seven source hashes
+to their blobs in `4e7ed23c5e04c79c8f7e5a5e4eff9f680e5f8ae8`. See
+`crop-evidence/crop-sources.sha256`. Cargo
+targeted the GTK debug build with debug symbols disabled. The corrected
+executable used the archive's supporting binaries, resources and FFmpeg
+libraries. The original package stayed separate.
+
+### Reproduction and observations
+
+The reference is the rotation suite in
+`v2.5.0:src/components/ai-edition/EditClipModal.test.tsx` from line 362.
+Use source space for persistence and the displayed picture for editing.
+At 180° the displayed origin is (1 − x − width, 1 − y − height).
+
+1. Build a 640×360 asymmetric pattern. Source pixels 64–383 horizontally
+   and 72–179 vertically contain red and green above blue and yellow.
+   A white corner marker is outside the crop. Put two two-second copies
+   on the timeline with the same crop (10%, 20%, 50%, 30%). Turn the first
+   copy by 180°. Leave the second copy upright.
+2. Launch the packaged app with this project and click the first timeline
+   clip. The four controls showed **10/20/50/30**. The preview showed the
+   full upright picture including the corner marker. Advancing Left and Top
+   by one point followed by Apply and Ctrl+S saved **11/21** in source space.
+   The original CLI export at 640×360 showed the correct rotated crop,
+   so this failure was localized to the editor.
+3. Reopen the original fixture in the corrected GTK build. The English
+   inspector showed **40/50/50/30** and the turned picture. Advance both
+   origins by one percentage point and apply. The UI showed **41/51**
+   and the saved crop was **9/19/50/30** within 1e-10. Apply 0°, then
+   180°. All three saved documents retained the same source rectangle.
+4. Reopen the saved project in French. It showed **41/51/50/30** and
+   the 180° selection. Click the second clip. The unmodified copy still
+   showed **10/20/50/30** and 0°. The compact controls and both action
+   buttons fit in both languages. Transcript and Composition were reachable.
+5. Export from the GTK interface at source resolution and 30 fps. The
+   resulting 320×108 MP4 has 120 frames over four seconds. Four decoded
+   RGB samples per frame yielded yellow / blue / green / red on frames
+   0–59 and red / green / blue / yellow on frames 60–119 in reading order.
+   The CLI control passed the same 120-frame check. The resolutions are
+   different. The check compares quadrant colours and timing.
+
+### Regression tests and limits
+
+The focused test `turned_clip_crop_moves_in_display_space_only_on_the_selected_copy`
+first failed with source x=0.41 and y=0.51. It passed after the fix.
+The first full run lacked the repository wallpaper fixtures in the isolated
+checkout. After the same revision's `public/wallpapers` was restored,
+all 46 tests passed (36 library, 1 binary, 8 action replay and 1 integration).
+Clippy completed successfully for all GTK targets with warnings denied.
+The compositor dependency printed its existing warnings.
+
+From `native/linux/openscreen-linux` with the pinned FFmpeg SDK available, I ran the following commands.
+
+```sh
+cargo test --locked --lib turned_clip_crop
+xvfb-run -a dbus-run-session -- cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
+```
+
+The desktop pass covers the real inspector, save/reopen, the duplicate and
+the GTK export. The separate snapshot-only modal was updated and compiled.
+It was not driven interactively. The monitor used X11 with Cairo, without
+the personal desktop or a hardware-specific rendering test. This targeted
+check makes no claim about the full release checklist.
+
+The local `linux-integration-1720/crop-evidence` folder contains the fixture, archive manifest,
+15 desktop captures in `screens.zip`, the projects, test logs, both exports
+and the decoded measurements in `results.json`. The two Python probes use
+relative paths from the isolated QA directory. File hashes are collected
+in `crop-evidence.sha256`.

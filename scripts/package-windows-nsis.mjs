@@ -84,15 +84,10 @@ function main() {
 				throw new Error("Provide --stage-dir <dir> or --zip <archive.zip>");
 			}
 			tempExtract = fs.mkdtempSync(path.join(os.tmpdir(), "openscreen-nsis-stage-"));
-			execFileSync(
-				"powershell",
-				[
-					"-NoProfile",
-					"-Command",
-					`Expand-Archive -LiteralPath '${zipPath.replace(/'/g, "''")}' -DestinationPath '${tempExtract.replace(/'/g, "''")}' -Force`,
-				],
-				{ stdio: "inherit", windowsHide: true },
-			);
+			execFileSync("tar", ["-xf", zipPath, "-C", tempExtract], {
+				stdio: "inherit",
+				windowsHide: true,
+			});
 			stageDir = tempExtract;
 		}
 

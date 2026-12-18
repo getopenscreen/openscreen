@@ -67,7 +67,7 @@ pub fn assert_linux_ui_spec_parity(win: &OpenScreenAppWindow, hud: &HudWindowWid
     }
 
     // 2. Live Header Bar & Wordmark menu
-    assert!(win.header.export_btn.is_visible());
+    assert!(win.header.export_btn.is_sensitive());
     let _ = &win.header.undo_btn;
     let _ = &win.header.redo_btn;
     for id in [

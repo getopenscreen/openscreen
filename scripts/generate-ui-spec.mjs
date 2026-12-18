@@ -587,9 +587,10 @@ function main() {
 	const htmlText = renderHtml(spec, locales);
 
 	if (CHECK_ONLY) {
-		const curJson = fs.existsSync(JSON_OUT) ? fs.readFileSync(JSON_OUT, "utf8") : "";
-		const curHtml = fs.existsSync(HTML_OUT) ? fs.readFileSync(HTML_OUT, "utf8") : "";
-		if (curJson !== jsonText || curHtml !== htmlText) {
+		const norm = (s) => s.replace(/\r\n/g, "\n");
+		const curJson = fs.existsSync(JSON_OUT) ? norm(fs.readFileSync(JSON_OUT, "utf8")) : "";
+		const curHtml = fs.existsSync(HTML_OUT) ? norm(fs.readFileSync(HTML_OUT, "utf8")) : "";
+		if (curJson !== norm(jsonText) || curHtml !== norm(htmlText)) {
 			console.error(
 				"UI spec artifacts are out of date! Run: node scripts/generate-ui-spec.mjs",
 			);

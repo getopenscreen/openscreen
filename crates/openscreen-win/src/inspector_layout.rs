@@ -1051,6 +1051,7 @@ pub(crate) fn build_inspector_controls(
             });
             y += 40.0;
         } else if is_speed {
+            use openscreen_core::timeline::{MAX_PLAYBACK_SPEED, MIN_PLAYBACK_SPEED};
             let speeds = [0.5_f32, 1.0, 1.5, 2.0, 4.0];
             let selected = state.selected_speed();
             let columns = if iw >= 232.0 { 5 } else { 3 };
@@ -1076,7 +1077,7 @@ pub(crate) fn build_inspector_controls(
                 id: "sel.speed.input".into(),
                 rect: RectF { x: ix, y, width: iw, height: 32.0 },
                 kind: PanelControlKind::TextInput,
-                label: format!("{}–8×", state.speed_label(0.25)),
+                label: format!("{}–{MAX_PLAYBACK_SPEED}×", state.speed_label(MIN_PLAYBACK_SPEED)),
                 value_label: state.text_buffer_for(target).unwrap_or_default(),
                 active: state.focused_input == Some(target),
                 slider_frac: 0.0,

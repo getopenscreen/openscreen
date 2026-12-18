@@ -1290,7 +1290,7 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
                 if !start_ms.is_finite() || !end_ms.is_finite() || end_ms <= start_ms || !raw_speed.is_finite() || raw_speed <= 0.0 {
                     continue;
                 }
-                let speed = raw_speed.clamp(0.25, 8.0);
+                let speed = crate::timeline::clamp_playback_speed(raw_speed);
                 let sp_start = start_ms / 1000.0;
                 let sp_end = end_ms / 1000.0;
                 if visible.is_empty() {

@@ -4,15 +4,22 @@ import SwiftUI
 
 extension AxcutRangeModel {
     // Match the native renderer's accepted range in audio_live::parse_speed_multiplier.
-    static let playbackSpeedRange = 0.25...8.0
+    static let playbackSpeedRange = 0.25...16.0
+
+    // Match the V2.5 custom speed field's two-decimal precision.
+    static func checkedSpeed(_ value: Double) -> Double? {
+        guard playbackSpeedRange.contains(value) else { return nil }
+        return (value * 100).rounded() / 100
+    }
 
     static func parseCustomSpeed(_ input: String) -> Double? {
-        let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "xX×"))
-            .trimmingCharacters(in: .whitespaces)
+        var value = input.trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: ",", with: ".")
-        guard let speed = Double(value), playbackSpeedRange.contains(speed) else { return nil }
-        return speed
+        if let suffix = value.last, "xX×".contains(suffix) {
+            value.removeLast()
+            value = value.trimmingCharacters(in: .whitespaces)
+        }
+        return Double(value).flatMap(checkedSpeed)
     }
 
     var playbackSpeed: Double {
@@ -1365,7 +1372,7 @@ public final class AppDocumentController: ObservableObject {
     }
 
     public func addSpeedRange(at startSec: Double? = nil, durationSec: Double = 2.0, speed: Double = 1.5) {
-        guard AxcutRangeModel.playbackSpeedRange.contains(speed) else { return }
+        guard let speed = AxcutRangeModel.checkedSpeed(speed) else { return }
         let s = max(0, startSec ?? timelineSec)
         let e = s + max(0.5, durationSec)
         mutate { doc in
@@ -1378,7 +1385,7 @@ public final class AppDocumentController: ObservableObject {
 
     func setSpeed(at index: Int, speed: Double) {
         guard document.timeline.speedRanges.indices.contains(index),
-              AxcutRangeModel.playbackSpeedRange.contains(speed),
+              let speed = AxcutRangeModel.checkedSpeed(speed),
               document.timeline.speedRanges[index].playbackSpeed != speed else { return }
         mutate { $0.timeline.speedRanges[index].reason = AxcutRangeModel.speedLabel(speed) }
     }

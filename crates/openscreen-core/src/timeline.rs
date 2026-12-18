@@ -22,6 +22,15 @@ use crate::store::next_unique_id;
 /// ~1 frame @ 30fps margin before segment/clip EOF so decoders never seek past EOF.
 pub const NATIVE_EOF_MARGIN_SEC: f64 = 0.033;
 
+/// Same bounds as SETTING_BOUNDS.playbackSpeed in the 2.5 editor.
+/// Imported speed regions retain their source precision.
+pub const MIN_PLAYBACK_SPEED: f64 = 0.25;
+pub const MAX_PLAYBACK_SPEED: f64 = 16.0;
+
+pub fn clamp_playback_speed(speed: f64) -> f64 {
+    speed.clamp(MIN_PLAYBACK_SPEED, MAX_PLAYBACK_SPEED)
+}
+
 /// Default adjacency tolerance (1 ms) when coalescing touching ruler pills.
 pub const DEFAULT_COALESCE_EPSILON_SEC: f64 = 0.001;
 
@@ -669,7 +678,7 @@ pub fn output_duration_of_raw_span(from_sec: f64, to_sec: f64, speed_spans: &[Sp
         let speed = speed_spans
             .iter()
             .find(|r| mid >= r.start_sec && mid < r.end_sec && r.speed > 0.0)
-            .map(|r| r.speed.clamp(0.25, 8.0))
+            .map(|r| clamp_playback_speed(r.speed))
             .unwrap_or(1.0);
         out += (b - a) / speed;
     }
@@ -714,7 +723,7 @@ fn advance_within_raw_span(
         let speed = speed_spans
             .iter()
             .find(|r| mid >= r.start_sec && mid < r.end_sec && r.speed > 0.0)
-            .map(|r| r.speed.clamp(0.25, 8.0))
+            .map(|r| clamp_playback_speed(r.speed))
             .unwrap_or(1.0);
         let piece_out = (b - a) / speed;
         if rem <= piece_out + 1e-12 {

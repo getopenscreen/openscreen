@@ -1134,7 +1134,7 @@ private struct SpeedInspector: View {
                         draft = ""
                     }
             }
-            Text(french ? "De 0,25× à 8×" : "From 0.25× to 8×")
+            Text(french ? "De 0,25× à 16×" : "From 0.25× to 16×")
                 .font(.caption)
                 .foregroundStyle(!draft.isEmpty && AxcutRangeModel.parseCustomSpeed(draft) == nil
                     ? Color.orange : Color.secondary)

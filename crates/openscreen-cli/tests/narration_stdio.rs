@@ -204,6 +204,87 @@ impl Fixture {
 }
 
 #[test]
+fn read_only_rejects_chargeable_media_before_checking_the_avatar_or_provider() -> Result<()> {
+    let f = Fixture::new()?;
+    let original = serde_json::to_value(f.doc()?)?;
+    for standalone in [true, false] {
+        let list = f.rpc(
+            standalone,
+            false,
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
+        )?;
+        let tools = list["tools"].as_array().context("missing tools")?;
+        for (name, args) in [
+            ("ensureAvatarIdleLoop", json!({})),
+            (
+                "generateAvatarClip",
+                json!({"projectId":"p","script":"hello"}),
+            ),
+            (
+                "generateAvatarTimeline",
+                json!({"projectId":"p","segments":[{"startSec":0,"text":"hello"}]}),
+            ),
+            (
+                "insertTranscriptSpeech",
+                json!({"projectId":"p","text":"hello"}),
+            ),
+            (
+                "generateNarration",
+                json!({"projectId":"p","allowPaid":true,"reviewId":"no-approval"}),
+            ),
+            (
+                "reviewNarration",
+                json!({"projectId":"p","avatarReference":{"videoSamplePath":"never-read.mp4"}}),
+            ),
+            (
+                "generateTranscriptVoice",
+                json!({"projectId":"p","text":"hello"}),
+            ),
+            ("configureAvatar", json!({"clear":true})),
+            (
+                "switchClipCameraSource",
+                json!({"projectId":"p","source":"avatar"}),
+            ),
+        ] {
+            let result = f.rpc(
+                standalone,
+                false,
+                json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":name,"arguments":args}}),
+            )?;
+            assert_eq!(result["isError"], true, "{name}: {result}");
+            let refusal: Value = serde_json::from_str(
+                result["content"][0]["text"]
+                    .as_str()
+                    .context("no refusal")?,
+            )?;
+            assert_eq!(refusal["error"], "consent_required", "{name}: {result}");
+            let tool = tools
+                .iter()
+                .find(|t| t["name"] == name)
+                .context("missing tool")?;
+            if matches!(
+                name,
+                "ensureAvatarIdleLoop"
+                    | "generateAvatarClip"
+                    | "generateAvatarTimeline"
+                    | "insertTranscriptSpeech"
+            ) {
+                assert_eq!(tool["annotations"]["openWorldHint"], true);
+                let text = tool["description"].as_str().context("description")?;
+                assert!(
+                    text.contains("charge fal.ai immediately")
+                        && text.contains("explicit user approval")
+                        && text.contains("reviewNarration"),
+                    "{name}: {text}"
+                );
+            }
+        }
+        assert_eq!(serde_json::to_value(f.doc()?)?, original);
+    }
+    Ok(())
+}
+
+#[test]
 fn commands_roundtrip_through_both_stdio_entry_points() -> Result<()> {
     let f = Fixture::new()?;
     let list = f.rpc(
@@ -1704,7 +1785,7 @@ fn tr3_07_final_hold_has_the_last_real_picture_on_variable_rate_footage() -> Res
     const FRAME: usize = 32 * 24 * 3;
     let data = decode(file, false)?;
     assert_eq!(data.len(), FRAME * 12);
-    for rgb in data.chunks_exact(3) {
+    for rgb in data.as_chunks::<3>().0 {
         ensure!(
             rgb[1] > 180 && rgb[0] < 60 && rgb[2] < 60,
             "Expected the final green frame, got {rgb:?}"
@@ -1766,7 +1847,9 @@ fn tr3_07_final_hold_has_the_last_real_picture_on_variable_rate_footage() -> Res
     assert_eq!(expected.len(), FRAME);
     assert_eq!(real.len(), FRAME * 12);
     let max_error = real
-        .chunks_exact(FRAME)
+        .as_chunks::<FRAME>()
+        .0
+        .iter()
         .map(|frame| {
             frame
                 .iter()

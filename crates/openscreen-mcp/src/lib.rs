@@ -110,7 +110,7 @@ impl McpServer {
                         "name": "openscreen-mcp",
                         "version": env!("CARGO_PKG_VERSION"),
                     },
-                    "instructions": "OpenScreen native MCP. Closed project edits require createCheckpoint first and edits enabled. For Transcript V3 call getNarration, editNarration, reviewNarration, then generateNarration. Only request paid generation with explicit user approval of the reviewed work."
+                    "instructions": "OpenScreen native MCP. Closed project edits require createCheckpoint first and edits enabled. For Transcript V3 call getNarration, editNarration, reviewNarration, then generateNarration. Only request paid generation with explicit user approval of the reviewed work. Legacy direct speech and photo-avatar tools can charge immediately without a review. Use the V3 workflow for transcript and lip-sync requests."
                 }),
             ),
             "notifications/initialized" | "ping" => JsonRpcResponse::ok(id, json!({})),

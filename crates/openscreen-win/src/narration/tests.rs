@@ -509,6 +509,45 @@ fn recognition_is_bound_to_the_requested_occurrence_even_when_selection_moves() 
 }
 
 #[test]
+fn erasing_a_phrase_mutes_between_words_and_restores_exact_word_bounds() {
+    let mut st = state();
+    st.doc.transcripts[0].words[0].end_sec = 0.75;
+    let original = st.doc.transcripts[0].words.clone();
+    assert!((original[1].start_sec - 0.80).abs() < EPS);
+    let r = word(&st, 0, "Welcome").start..word(&st, 0, "to").end;
+    select(&mut st, r);
+    st.narration_erase(true, false).unwrap();
+    roundtrip(&mut st);
+    assert_eq!(st.doc.timeline.mute_ranges.len(), 1);
+    let mute = &st.doc.timeline.mute_ranges[0];
+    assert!((mute.start_sec - 0.30).abs() < EPS);
+    assert!((mute.end_sec - original[1].end_sec).abs() < EPS);
+    let id = st.doc.timeline.clips[0].id.clone();
+    st.narration_action(Action::RestoreRow { clip_id: id, span: 0.3..1.0 });
+    assert!(st.doc.timeline.mute_ranges.is_empty());
+    assert_eq!(st.doc.transcripts[0].words, original);
+}
+
+#[test]
+fn restore_after_typo_then_phrase_erase_removes_the_inter_word_mute() {
+    let mut st = state();
+    st.doc.transcripts[0].words[0].end_sec = 0.75;
+    let original = st.doc.transcripts[0].words.clone();
+    let at = word(&st, 0, "Welcome").start;
+    select(&mut st, at..at);
+    st.narration.switch(Mode::Overtype);
+    st.narration_type("WEL").unwrap();
+    let r = word(&st, 0, "WELcome").start..word(&st, 0, "to").end;
+    select(&mut st, r);
+    st.narration_erase(true, false).unwrap();
+    roundtrip(&mut st);
+    let id = st.doc.timeline.clips[0].id.clone();
+    st.narration_action(Action::RestoreRow { clip_id: id, span: 0.3..1.0 });
+    assert!(st.doc.timeline.mute_ranges.is_empty(), "{:?}", st.doc.timeline.mute_ranges);
+    assert_eq!(st.doc.transcripts[0].words, original);
+}
+
+#[test]
 fn deleting_a_hold_inside_a_word_rejoins_the_original_token() {
     let mut st = state();
     roundtrip(&mut st);
@@ -1467,6 +1506,7 @@ fn typed_insert_edits_are_undoable_but_never_become_a_source_recording() {
     draft.start_sec = tr.words[0].end_sec * 0.5;
     draft.text = "commebnt".into();
     st.doc.timeline.erased_narration.push(ErasedNarration {
+        audio_end_sec: None,
         clip_id: clip.id.clone(),
         group_id: "draft".into(),
         word: draft,
@@ -1512,6 +1552,7 @@ fn removing_rendered_voice_keeps_inserted_script_even_with_old_drafts() {
         .unwrap();
     tr.words[0].original_text = Some("Ancien brouillon".into());
     st.doc.timeline.erased_narration.push(ErasedNarration {
+        audio_end_sec: None,
         clip_id: clip.id.clone(),
         group_id: "draft".into(),
         word: tr.words[0].clone(),

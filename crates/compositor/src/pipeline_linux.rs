@@ -27,11 +27,7 @@ use std::ffi::CString;
 use std::path::Path;
 use std::ptr;
 
-use crate::audio::{
-    assemble_owned_pcm, build_audio_concat_plan, finish_audio, mix_click_hits,
-    mix_external_tracks,
-    AacEncoder, PlanarPcm,
-};
+use crate::audio::{assemble_export_audio, build_audio_concat_plan, AacEncoder, PlanarPcm};
 use crate::audio_jobs::{decode_and_stretch_clip_audio, ClipAudioJobs};
 use crate::config::Cfg;
 use crate::d3d::Gpu;
@@ -1062,18 +1058,6 @@ fn run_multi_inner(
     let mut clip_frame_counts: Vec<u64> = vec![0; clips.len()];
 
     let scene = comp.scene_snapshot();
-    let audio_settings = scene.as_ref().map(|scene| scene.audio).unwrap_or_default();
-    // Imported audio tracks (issue #350), cloned out of the borrowed scene so the
-    // mix step below owns them. Empty for a project with no imported audio.
-    let audio_tracks = scene
-        .as_ref()
-        .map(|scene| scene.audio_tracks.clone())
-        .unwrap_or_default();
-    // Click hits (the "mouse clicks" toggle), laid on the programme by the app.
-    let click_sound = scene
-        .as_ref()
-        .map(|scene| scene.click_sound.clone())
-        .unwrap_or_default();
     // Ring de staging a 2 : l'export ne veut que du debit, une frame de latence
     // ne se voit pas dans un fichier. Voir `Compositor::set_readback_depth` pour
     // la raison pour laquelle la preview, elle, reste a 1.
@@ -1275,13 +1259,7 @@ fn run_multi_inner(
         {
             let _p = crate::export_probe::scope(crate::export_probe::Stage::AudioFinish);
             mux.aac.encode(
-                &finish_audio(
-                    mix_click_hits(
-                        mix_external_tracks(assemble_owned_pcm(clip_pcm, &plan), &audio_tracks),
-                        &click_sound,
-                    ),
-                    audio_settings,
-                ),
+                &assemble_export_audio(clip_pcm, &plan, scene.as_ref()),
                 octx,
             )?;
         }

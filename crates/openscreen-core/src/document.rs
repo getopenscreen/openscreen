@@ -593,6 +593,10 @@ pub struct ErasedNarration {
     pub clip_id: String,
     pub group_id: String,
     pub word: AxcutWord,
+    /// End of the muted sound when a selection also covers the interval
+    /// before the next word. The original word timing stays unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_end_sec: Option<f64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub takes: Vec<AxcutAudioTrack>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

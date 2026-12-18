@@ -70,7 +70,9 @@ const DANGLING = [
 function walk(dir, root = dir) {
 	return readdirSync(dir).flatMap((name) => {
 		const path = join(dir, name);
-		return statSync(path).isDirectory() ? walk(path, root) : [relative(root, path).split(sep).join("/")];
+		return statSync(path).isDirectory()
+			? walk(path, root)
+			: [relative(root, path).split(sep).join("/")];
 	});
 }
 

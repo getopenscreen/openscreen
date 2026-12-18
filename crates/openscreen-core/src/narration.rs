@@ -666,3 +666,79 @@ impl<G> Editor<Option<G>> {
         (at, (end - at).max(0.), chosen)
     }
 }
+
+/// Maximum microphone duration in seconds for the target from [Editor::target].
+/// Insert holds the picture for at most five minutes. Overtype can cross
+/// contiguous clips in a selection, stopping at the first trim. Times refer
+/// to the editor's raw clock.
+pub fn recording_limit(timeline: &AxcutTimeline, at: f64, room: f64, insert: bool) -> f64 {
+    if !at.is_finite() || at < 0.0 || timeline.clips.is_empty() {
+        return 0.0;
+    }
+    if insert {
+        return 300.0;
+    }
+    if !room.is_finite() || room <= 0.0 {
+        return 0.0;
+    }
+    let mut end = at;
+    for span in crate::timeline::kept_raw_spans(&timeline.clips, &timeline.trim_ranges) {
+        if span.start_sec > end + EPS {
+            break;
+        }
+        end = end.max(span.end_sec);
+    }
+    (end - at).min(room)
+}
+
+#[cfg(test)]
+mod recording_tests {
+    use super::*;
+
+    #[test]
+    fn overtype_stops_at_selection_or_clip_local_trim() {
+        let first = AxcutClip {
+            id: "original".into(),
+            asset_id: "same".into(),
+            source_start_sec: 1.0,
+            source_end_sec: Some(5.0),
+            timeline_start_sec: 0.0,
+            timeline_end_sec: 4.0,
+            word_refs: vec![],
+            origin: RegionOrigin::User,
+            reason: String::new(),
+            crop_region: None,
+            rotation: None,
+            inserted_speech: None,
+        };
+        let copy = AxcutClip {
+            id: "copy".into(),
+            timeline_start_sec: 4.,
+            timeline_end_sec: 8.,
+            ..first.clone()
+        };
+        let timeline = AxcutTimeline {
+            clips: vec![first, copy],
+            trim_ranges: vec![AxcutTrimRange {
+                id: "trim".into(),
+                asset_id: "same".into(),
+                clip_id: Some("copy".into()),
+                start_sec: 2.,
+                end_sec: 3.,
+                reason: String::new(),
+                origin: RegionOrigin::User,
+            }],
+            ..Default::default()
+        };
+        assert_eq!(recording_limit(&timeline, 0., 8., false), 5.);
+        assert_eq!(recording_limit(&timeline, 4., 0.75, false), 0.75);
+        assert_eq!(recording_limit(&timeline, 5., 1., false), 0.);
+        assert_eq!(recording_limit(&timeline, 8., 0., false), 0.);
+        assert_eq!(recording_limit(&timeline, 8., 0., true), 300.);
+        assert_eq!(recording_limit(&timeline, 5.5, 2., false), 0.);
+        assert_eq!(recording_limit(&timeline, 6., 10., false), 2.);
+        assert_eq!(recording_limit(&timeline, f64::NAN, 1., true), 0.);
+        assert_eq!(recording_limit(&timeline, 1., f64::INFINITY, false), 0.);
+        assert_eq!(recording_limit(&AxcutTimeline::default(), 0., 1., true), 0.);
+    }
+}

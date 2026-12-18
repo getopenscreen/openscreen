@@ -171,6 +171,7 @@ import {
 	readSecondaryWindowsApplied,
 	readSoftwareEncoderAdapters,
 	readStalledEncoderAdapter,
+	readWasapiAudioLost,
 	readWebcamFormat,
 	readWebcamUnavailable,
 	rememberSoftwareEncoderAdapter,
@@ -3965,6 +3966,9 @@ export function registerIpcHandlers(
 				? { screenVideoPath, webcamVideoPath, createdAt: recordingId, cursorCaptureMode }
 				: { screenVideoPath, createdAt: recordingId, cursorCaptureMode };
 			setCurrentRecordingSessionState(session);
+			nativeRecordingWarning = readWasapiAudioLost(nativeWindowsCaptureOutput)
+				? { screenVideoPath, message: mainT("dialogs", "recording.audioLost") }
+				: null;
 			currentProjectPath = null;
 
 			const sessionManifestPath = path.join(

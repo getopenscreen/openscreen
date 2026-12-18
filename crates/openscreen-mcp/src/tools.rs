@@ -142,6 +142,16 @@ pub struct McpAvatarStatus {
     pub next_steps: Vec<String>,
 }
 
+/// A short-lived fallback for a single review or generation call. Unlike
+/// configureAvatar it has no profile, capture, or device configuration fields.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct McpAvatarReference {
+    pub video_sample_path: String,
+    pub voice_sample_path: Option<String>,
+    pub voice_transcript: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpConfigureAvatarRequest {
@@ -264,7 +274,7 @@ pub trait McpSpeechBackend: Send + Sync {
     fn render_narration_holds(&self, _doc: &AxcutDocument) -> Result<()> {
         bail!("The host has no local freeze-frame renderer")
     }
-    fn review_narration(&self, _doc: &AxcutDocument) -> Result<Value> {
+    fn review_narration(&self, _doc: &AxcutDocument, _reference: Option<&McpAvatarReference>) -> Result<Value> {
         bail!("The host has no narration planner")
     }
     fn generate_narration(
@@ -272,6 +282,7 @@ pub trait McpSpeechBackend: Send + Sync {
         _doc: &mut AxcutDocument,
         _allow_paid: bool,
         _review_id: Option<&str>,
+        _reference: Option<&McpAvatarReference>,
     ) -> Result<Value> {
         bail!("The host has no narration renderer")
     }
@@ -1591,6 +1602,7 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
                     let wid = next_unique_id("word_synth");
                     word_ids.push(wid.clone());
                     words.push(AxcutWord {
+                        fragment_of: None,
                         keep_voice: false,
                         camera_requested: None,
                         id: wid,

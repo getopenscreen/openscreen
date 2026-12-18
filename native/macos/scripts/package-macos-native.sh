@@ -79,9 +79,11 @@ chmod +x "${MACOS_DIR}/OpenScreenApp"
 cp "$REPO_ROOT/crates/target/release/openscreen-cli" "$REPO_ROOT/crates/target/release/openscreen-mcp" "$MACOS_DIR/"
 bash "$SCRIPT_DIR/stage-native-runtime.sh" "$CONTENTS_DIR" "$MAC_FFMPEG_DIR" "$STT_DIR"
 
-if [[ -d "${REPO_ROOT}/public/wallpapers" ]]; then
-  cp -R "${REPO_ROOT}/public/wallpapers" "${RESOURCES_DIR}/wallpapers"
-fi
+# The app and both CLI entry points resolve these shared render assets
+# relative to Contents/MacOS. Preserve font licence files in the package.
+for assets in wallpapers fonts cursors sounds; do
+  cp -R "${REPO_ROOT}/public/$assets" "${RESOURCES_DIR}/$assets"
+done
 
 if [[ -f "${REPO_ROOT}/icons/icons/mac/icon.icns" ]]; then
   cp "${REPO_ROOT}/icons/icons/mac/icon.icns" "${RESOURCES_DIR}/AppIcon.icns"

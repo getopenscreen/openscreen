@@ -8,7 +8,7 @@ in the picture. **Generate** reviews pending voice and camera work.
 For an agent, follow the [native MCP workflow](mcp-server.md#native-v3-transcript-and-media).
 [Run the desktop checks](../testing/transcript-v3.md) for a release. Use **2.5.0** as the
 reference for retained capture, editing, caption and export behaviour. This page describes the
-new Windows editor, including intentional changes to the earlier [transcript and captions
+native editors, including intentional changes to the earlier [transcript and captions
 workflow](transcription-and-captions.md).
 
 ## Platform scope
@@ -16,8 +16,8 @@ workflow](transcription-and-captions.md).
 | Native shell | Controls to look for |
 | --- | --- |
 | [Windows](../../crates/openscreen-win/src/narration.rs) | The continuous sheet is active in Edit with the Transcript inspector open on its text subtab and a nonempty timeline. Selecting an ordinary, inserted or duplicated clip keeps this view. The captions subtab and other inspectors have their own content. |
-| [macOS](../../native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/) | The SwiftUI editor has word controls, cut and restore actions and captions. Verify the available actions in the package before reporting continuous editing or generation. |
-| [Linux](../../native/linux/openscreen-linux/src/widgets/transcript.rs) | The GTK word view exposes selection, word edits, cut and restore, lane selection, filler and silence actions. Check the actual package for the continuous editor. |
+| [macOS](../../native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/) | The SwiftUI editor uses [NarrationCanvas](../../native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/NarrationCanvas.swift) and the [Rust bridge](../../crates/openscreen-win/src/mac_bridge.rs) for the sheet, cursor commands, restoration and review. Check screen, camera and microphone access on the packaged app. |
+| [Linux](../../native/linux/openscreen-linux/src/widgets/transcript.rs) | The GTK text view maps changes and selections onto the same sheet. Check the cursor mode, margin markers, recording and generation controls on both the X11 and Wayland sessions used for release testing. |
 
 A shared project format does not establish feature parity. Record missing native controls by
 platform. A project that opens correctly still needs playback, edit and export checks.
@@ -25,7 +25,7 @@ platform. A project that opens correctly still needs playback, edit and export c
 ## One project and three kinds of coordinates
 
 The [project document](../../crates/openscreen-core/src/document.rs) owns the edits.
-The [sheet](../../crates/openscreen-win/src/narration.rs) projects that state into text.
+The [sheet](../../crates/openscreen-core/src/narration.rs) projects that state into text.
 The caret, selection, menu, active typing run and job status belong to the editor. Saving
 preserves the edits independently of the current wrap width or open panel.
 
@@ -37,7 +37,7 @@ preserves the edits independently of the current wrap width or open panel.
 | `audio_tracks` | The take or generated speech attached to a passage, alongside independent imported audio. |
 | Asset `camera_track` | Filmed material and the camera replacement for the affected passage. |
 
-1. **Source time** identifies a recorded interval. [Transcript operations](../../crates/openscreen-app/src/transcript_ops.rs)
+1. **Source time** identifies a recorded interval. [Transcript operations](../../crates/openscreen-core/src/transcript_ops.rs)
    project a source word into each timeline occurrence whose source bounds cover it. The raw
    timeline coordinate is `clip.timeline_start_sec + (source_time - clip.source_start_sec)`.
 2. **Raw timeline time** identifies the interval before playback cuts and speed changes. Each
@@ -51,20 +51,34 @@ preserves the edits independently of the current wrap width or open panel.
    steps of up to a second. Tiny pauses within a phrase can stay implicit. Erasure markers
    preserve recoverable history even across a short gap.
 
-[Clip operations](../../crates/openscreen-app/src/narration_clips.rs) isolate a shared
+[Clip operations](../../crates/openscreen-core/src/narration_clips.rs) isolate a shared
 occurrence on mutation, preserving its physical media while separating editable metadata and
 identifiers. The same source may therefore appear twice with different words, cuts and generated
-layers. Inserts split and resequence occurrences. [Edit operations](../../crates/openscreen-win/src/narration/edits.rs)
+layers. Inserts split and resequence occurrences. [Edit operations](../../crates/openscreen-core/src/narration/edits.rs)
 write source-timed words back into the appropriate segments. [Timeline pills](../../crates/openscreen-core/src/timeline/pills.rs)
 group the visible trim portions across clips. Moving an occurrence moves its own portions.
 Reordering can separate or rejoin the visible groups.
+
+A cut or an insertion between letters can split one timed token. Its later fragments retain
+the original word ID in `fragmentOf`. Rebuilding a cue or an inserted clip's script keeps
+those letters together. Removing the trim or hold rejoins compatible fragments within the
+same occurrence. A separate edit or a remaining trim can still require distinct fragments.
+Older projects have no such marker. The loader leaves their word boundaries intact.
+
+Transcribing from the Windows Transcript panel attaches the result to the occurrence selected
+when recognition started. A worker cannot replace a different clip after a selection change.
+The Media library and automatic import still target the recording itself.
 
 ## Typing, recording and duration
 
 The footage sets the initial duration. A mode belongs to the **next input at the caret**,
 including microphone input. Placing the caret in speech suggests **Insert**. A selection or
 a dotted pause suggests **Overtype**. The floating menu overrides the suggestion. Changing
-mode alone leaves completed edits untouched.
+mode alone leaves completed edits untouched. At the end of a trailing pause, Ctrl+End
+selects the end of the project and suggests **Insert**. Clicking the pause itself still
+suggests **Overtype**. A final space distinguishes those two cursor offsets in the
+[headless projection](../../crates/openscreen-core/src/narration/dispatch.rs). Agents
+must keep the whitespace and use the returned character offsets on the current revision.
 
 | Intent | Action | Result |
 | --- | --- | --- |
@@ -168,7 +182,7 @@ Undo a kept take as a single edit. Local dictation does not submit a voice-gener
 
 ### Reuse and applying completed work
 
-The [planner](../../crates/openscreen-win/src/narration_media.rs) groups compatible adjacent
+The [planner](../../crates/openscreen-app/src/narration_media.rs) groups compatible adjacent
 requests and checks saved media under `tts_cache/narration` in the settings directory.
 Different stages have different inputs.
 
@@ -185,7 +199,7 @@ leaves these inputs intact. A duration change can reuse raw speech and still inv
 fitting and lip-sync. A camera-only change can preserve both speech stages. The review
 distinguishes cached work from requests requiring provider access.
 
-The [worker](../../crates/openscreen-win/src/win_shell/narration_generate.rs) reports
+The [worker](../../crates/openscreen-app/src/narration_generate.rs) reports
 [progress](../../crates/openscreen-win/src/narration/progress.rs) through preparation, voice,
 lip-sync and assembly. The panel shows activity, elapsed time and passage progress. Transcript
 mutations are locked during a job. Navigation, playback and other editor work remain available.

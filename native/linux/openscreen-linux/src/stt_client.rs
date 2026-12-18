@@ -51,6 +51,7 @@ pub fn transcribe_wav_to_axcut(
         let word_ids: Vec<String> = seg.words.iter().map(|w| w.id.clone()).collect();
         for w in seg.words {
             words.push(AxcutWord {
+                fragment_of: None,
                 id: w.id,
                 segment_id: seg.id.clone(),
                 start_sec: w.start_sec,

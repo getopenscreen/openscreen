@@ -364,6 +364,10 @@ pub enum WordSource {
 #[serde(rename_all = "camelCase")]
 pub struct AxcutWord {
     pub id: String,
+    /// ID of the original token when a trim or hold splits it. Boundaries
+    /// between these pieces never introduce a space in the saved script.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fragment_of: Option<String>,
     pub segment_id: String,
     pub start_sec: f64,
     pub end_sec: f64,
@@ -379,6 +383,23 @@ pub struct AxcutWord {
     /// An explicit "keep" also protects a deliberately silent word from bulk fill.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keep_voice: bool,
+}
+
+impl AxcutWord {
+    pub(crate) fn continues(&self, left: &Self) -> bool {
+        self.fragment_of.as_deref().is_some_and(|id| {
+            id == left.fragment_of.as_deref().unwrap_or(&left.id)
+                && self.segment_id == left.segment_id
+                && (self.start_sec - left.end_sec).abs() < 1e-6
+        })
+    }
+
+    pub(crate) fn append_text(&self, out: &mut String, previous: Option<&Self>) {
+        if previous.is_some_and(|left| !self.continues(left)) {
+            out.push(' ');
+        }
+        out.push_str(&self.text);
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

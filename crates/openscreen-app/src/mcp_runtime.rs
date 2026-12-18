@@ -22,7 +22,7 @@ use openscreen_core::secrets::{
 use openscreen_core::store::{next_unique_id, ProjectStore};
 use openscreen_mcp::http::McpHttpServer;
 use openscreen_mcp::tools::{
-    McpAvatarStatus, McpAvatarTimelineSegmentResolved, McpConfigureAvatarRequest,
+    McpAvatarReference, McpAvatarStatus, McpAvatarTimelineSegmentResolved, McpConfigureAvatarRequest,
     McpEnsureAvatarIdleLoopOutcome, McpEnsureAvatarIdleLoopRequest, McpGenerateAvatarClipOutcome,
     McpGenerateAvatarClipRequest, McpGenerateAvatarTimelineOutcome,
     McpGenerateAvatarTimelineRequest, McpInsertSpeechOutcome, McpInsertSpeechRequest,
@@ -289,7 +289,13 @@ impl AppMcpSpeechBackend {
     }
 
     pub fn review_narration_localized(&self, doc: &AxcutDocument, fr: bool) -> anyhow::Result<Value> {
-        let plan = match self.plan(doc) {
+        self.review_with_reference(doc, fr, None)
+    }
+
+    fn review_with_reference(
+        &self, doc: &AxcutDocument, fr: bool, reference: Option<&McpAvatarReference>
+    ) -> anyhow::Result<Value> {
+        let plan = match self.plan(doc, reference) {
             Ok(p) => p,
             Err(e) if e.is::<narration_media::Setup>() => {
                 let setup = e.downcast::<narration_media::Setup>()?;
@@ -302,6 +308,13 @@ impl AppMcpSpeechBackend {
         let mut review = plan.review_json();
         review["reviewId"] = json!(plan.review_id());
         review["summary"] = json!(narration_media::summary(fr, &plan));
+        if let Some(reference) = &plan.reference {
+            review["avatarReference"] = json!({
+                "scope":"request",
+                "videoUsed":plan.cameras.iter().any(|cam| reference.supplies_video(&cam.reference)),
+                "voiceSampleUsed":plan.speaker.from_profile && !plan.voices.is_empty()
+            });
+        }
         let configured = !plan.needs_key() || self.provider_configured("fal");
         let setup = narration_media::check_setup(&plan, configured).err();
         review["ready"] = json!(setup.is_none() && !plan.empty());
@@ -336,6 +349,10 @@ impl AppMcpSpeechBackend {
         let (id,plan) = self.render_narration_plan_with_progress(
             doc, allow_paid, review_id, cancel, report,
         )?;
+        Self::apply_plan(doc, id, plan)
+    }
+
+    fn apply_plan(doc: &mut AxcutDocument, id: String, plan: narration_media::Plan) -> anyhow::Result<Value> {
         *doc = narration_media::apply(doc.clone(), &plan)?;
         Ok(
             json!({"applied":true,"reviewId":id,"voicePassages":plan.voices.len(),"cameraClips":plan.cameras.len(),"skippedWithoutAudio":plan.missing_voice_count()}),
@@ -352,9 +369,22 @@ impl AppMcpSpeechBackend {
         cancel: &AtomicBool,
         report: impl Fn(narration_generate::Update),
     ) -> anyhow::Result<(String, narration_media::Plan)> {
+        self.render_with_reference(doc, allow_paid, review_id, None, cancel, report)
+    }
+
+    fn render_with_reference(
+        &self,
+        doc: &AxcutDocument,
+        allow_paid: bool,
+        review_id: Option<&str>,
+        reference: Option<&McpAvatarReference>,
+        cancel: &AtomicBool,
+        report: impl Fn(narration_generate::Update),
+    ) -> anyhow::Result<(String, narration_media::Plan)> {
         ensure!(!cancel.load(Ordering::Relaxed), "Generation cancelled");
         report(narration_generate::Update::Task(narration_generate::Task::Check, 0, 1));
-        let plan = self.plan(doc)?;
+        ensure!(reference.is_none() || review_id.is_some(), "Review the temporary avatar before generating");
+        let mut plan = self.plan(doc, reference)?;
         ensure!(!plan.empty(), "{}", narration_media::summary(false, &plan));
         let id = plan.review_id();
         if review_id.is_some() {
@@ -371,6 +401,8 @@ impl AppMcpSpeechBackend {
         };
         narration_media::check_setup(&plan, !plan.needs_key() || key.is_some())?;
         self.render_narration_holds(doc)?;
+        let _samples = plan.reference.as_ref()
+            .map(|r| r.stage(&mut plan.cameras, &mut plan.speaker)).transpose()?;
         let plan = narration_generate::run(
             &self.config_dir,
             plan,
@@ -382,9 +414,12 @@ impl AppMcpSpeechBackend {
         Ok((id, plan))
     }
 
-    fn plan(&self, doc: &AxcutDocument) -> anyhow::Result<narration_media::Plan> {
-        let profile = avatar_store::load_avatar_profile(&self.config_dir);
+    fn plan(&self, doc: &AxcutDocument, reference: Option<&McpAvatarReference>) -> anyhow::Result<narration_media::Plan> {
         let audio = settings_store::load_persisted_settings(&self.config_dir).tts_audio_config;
+        if let Some(reference) = reference {
+            return narration_media::plan_with_reference(doc, &self.config_dir, audio, reference);
+        }
+        let profile = avatar_store::load_avatar_profile(&self.config_dir);
         narration_media::plan(&narration_media::Inputs {
             doc,
             settings_dir: &self.config_dir,
@@ -396,38 +431,7 @@ impl AppMcpSpeechBackend {
     /// Keep a private local copy. Decode a real frame before replacing the
     /// saved video. A portrait alone cannot serve as a lip-sync reference.
     fn import_presenter_video(&self, source: &Path) -> anyhow::Result<()> {
-        ensure!(
-            source.is_file()
-                && source
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("mp4")),
-            "videoSamplePath must be a local MP4 recording"
-        );
-        let exe = settings_store::find_ffmpeg_binary()
-            .context("FFmpeg is required to validate a video reference")?;
-        let mut command = std::process::Command::new(exe);
-        settings_store::configure_hidden_command(&mut command);
-        let frame = command
-            .args(["-hide_banner", "-nostdin", "-loglevel", "error", "-i"])
-            .arg(source)
-            .args([
-                "-map",
-                "0:v:0",
-                "-frames:v",
-                "1",
-                "-vf",
-                "scale=2:2",
-                "-pix_fmt",
-                "rgb24",
-                "-f",
-                "rawvideo",
-                "pipe:1",
-            ])
-            .output()?;
-        ensure!(
-            frame.status.success() && frame.stdout.len() == 12,
-            "Invalid videoSamplePath: no decodable video frame"
-        );
+        narration_media::reference::check_video(source)?;
         let dir = avatar_store::avatar_dir(&self.config_dir);
         fs::create_dir_all(&dir)?;
         let dest = dir.join("video_sample.mp4");
@@ -504,8 +508,8 @@ impl McpSpeechBackend for AppMcpSpeechBackend {
         render_holds(doc)
     }
 
-    fn review_narration(&self, doc: &AxcutDocument) -> anyhow::Result<Value> {
-        Self::review_narration(self, doc)
+    fn review_narration(&self, doc: &AxcutDocument, reference: Option<&McpAvatarReference>) -> anyhow::Result<Value> {
+        self.review_with_reference(doc, false, reference)
     }
 
     fn generate_narration(
@@ -513,8 +517,12 @@ impl McpSpeechBackend for AppMcpSpeechBackend {
         doc: &mut AxcutDocument,
         allow_paid: bool,
         review_id: Option<&str>,
+        reference: Option<&McpAvatarReference>,
     ) -> anyhow::Result<Value> {
-        Self::generate_narration(self, doc, allow_paid, review_id)
+        let (id,plan) = self.render_with_reference(
+            doc, allow_paid, review_id, reference, &AtomicBool::new(false), |_| {},
+        )?;
+        Self::apply_plan(doc, id, plan)
     }
 
     fn provider_configured(&self, provider_id: &str) -> bool {

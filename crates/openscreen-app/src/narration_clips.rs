@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use crate::settings_store::{
-    build_freeze_frame_extension_clip, configure_hidden_command, find_ffmpeg_binary,
+    build_freeze_frame_from_window, configure_hidden_command, find_ffmpeg_binary,
 };
 use anyhow::{ensure, Context, Result};
 use openscreen_core::document::{AxcutAsset, AxcutDocument, InsertedSpeechMode};
@@ -50,10 +50,9 @@ pub fn pending_hold(doc: &AxcutDocument, clip_id: &str) -> Option<HoldRender> {
     } else {
         30.
     };
-    // At EOF there is no frame at duration itself. Select the last real one.
-    let at = parent.duration_sec.map_or(meta.split_source_sec, |end| {
-        meta.split_source_sec.min((end - 1. / fps).max(0.))
-    });
+    // Keep the true source timestamp. The renderer handles EOF using actual
+    // decoded frames rather than subtracting a frame at an estimated rate.
+    let at = meta.split_source_sec;
     Some(HoldRender {
         output,
         source: PathBuf::from(&parent.original_path),
@@ -132,25 +131,34 @@ impl HoldRender {
             .output
             .with_file_name(next_unique_id("render"))
             .with_extension("mp4");
-        let result = build_freeze_frame_extension_clip(
-            Some(&self.source),
-            // The common FFmpeg builder rounds to milliseconds. Rounding up
-            // the final frame timestamp would seek past it (29/30 -> .967).
-            (self.at * 1000.).floor() / 1000.,
-            None,
-            self.duration,
-            self.width,
-            self.height,
-            self.fps,
-            &stage,
-        )
-        .and_then(|()| {
-            Self::check_frame(&stage)?;
+        let result = (|| {
+            // A VFR pause or a longer audio stream may leave the entire
+            // initial seek window without video. Widen it only after FFmpeg
+            // returns an empty container. Keep strict frame verification.
+            let mut lookback = 0.25;
+            loop {
+                let from = (self.at - lookback).max(0.);
+                build_freeze_frame_from_window(
+                    Some(&self.source),
+                    from..=self.at,
+                    None,
+                    self.duration,
+                    self.width,
+                    self.height,
+                    self.fps,
+                    &stage,
+                )?;
+                match Self::check_frame(&stage) {
+                    Ok(()) => break,
+                    Err(error) if from == 0. => return Err(error),
+                    Err(_) => lookback *= 8.,
+                }
+            }
             if !self.output.is_file() {
                 std::fs::rename(&stage, &self.output)?;
             }
             Ok(())
-        });
+        })();
         let _ = std::fs::remove_file(stage);
         result
     }

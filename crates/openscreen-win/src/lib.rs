@@ -1079,9 +1079,9 @@ mod tests {
                 word_ids: vec!["w1".into(), "w2".into(), "w3".into()],
             }],
             words: vec![
-                AxcutWord { keep_voice: false, camera_requested: None, id: "w1".into(), segment_id: "s1".into(), start_sec: 0.4, end_sec: 0.9, text: "Welcome".into(), original_text: None, source: Some(WordSource::Asr) },
-                AxcutWord { keep_voice: false, camera_requested: None, id: "w2".into(), segment_id: "s1".into(), start_sec: 1.0, end_sec: 1.3, text: "to".into(), original_text: None, source: Some(WordSource::Asr) },
-                AxcutWord { keep_voice: false, camera_requested: None, id: "w3".into(), segment_id: "s1".into(), start_sec: 2.2, end_sec: 2.8, text: "OpenScreen".into(), original_text: None, source: Some(WordSource::Asr) },
+                AxcutWord { fragment_of: None, keep_voice: false, camera_requested: None, id: "w1".into(), segment_id: "s1".into(), start_sec: 0.4, end_sec: 0.9, text: "Welcome".into(), original_text: None, source: Some(WordSource::Asr) },
+                AxcutWord { fragment_of: None, keep_voice: false, camera_requested: None, id: "w2".into(), segment_id: "s1".into(), start_sec: 1.0, end_sec: 1.3, text: "to".into(), original_text: None, source: Some(WordSource::Asr) },
+                AxcutWord { fragment_of: None, keep_voice: false, camera_requested: None, id: "w3".into(), segment_id: "s1".into(), start_sec: 2.2, end_sec: 2.8, text: "OpenScreen".into(), original_text: None, source: Some(WordSource::Asr) },
             ],
         });
         let mut state = EditorPilotState::new(doc, ThemeMode::Dark, "en");
@@ -1138,6 +1138,7 @@ mod tests {
                 word_ids: vec!["w1".into()],
             }],
             words: vec![AxcutWord {
+                fragment_of: None,
                 keep_voice: false,
                 camera_requested: None,
                 id: "w1".into(),
@@ -1202,9 +1203,9 @@ mod tests {
                 word_ids: vec!["w1".into(), "w2".into(), "w3".into()],
             }],
             words: vec![
-                AxcutWord { keep_voice: false, camera_requested: None, id: "w1".into(), segment_id: "seg1".into(), start_sec: 0.5, end_sec: 1.0, text: "Welcome".into(), original_text: None, source: Some(WordSource::Asr) },
-                AxcutWord { keep_voice: false, camera_requested: None, id: "w2".into(), segment_id: "seg1".into(), start_sec: 1.4, end_sec: 1.8, text: "to".into(), original_text: None, source: Some(WordSource::Asr) },
-                AxcutWord { keep_voice: false, camera_requested: None, id: "w3".into(), segment_id: "seg1".into(), start_sec: 2.0, end_sec: 2.8, text: "OpenScreen".into(), original_text: None, source: Some(WordSource::Asr) },
+                AxcutWord { fragment_of: None, keep_voice: false, camera_requested: None, id: "w1".into(), segment_id: "seg1".into(), start_sec: 0.5, end_sec: 1.0, text: "Welcome".into(), original_text: None, source: Some(WordSource::Asr) },
+                AxcutWord { fragment_of: None, keep_voice: false, camera_requested: None, id: "w2".into(), segment_id: "seg1".into(), start_sec: 1.4, end_sec: 1.8, text: "to".into(), original_text: None, source: Some(WordSource::Asr) },
+                AxcutWord { fragment_of: None, keep_voice: false, camera_requested: None, id: "w3".into(), segment_id: "seg1".into(), start_sec: 2.0, end_sec: 2.8, text: "OpenScreen".into(), original_text: None, source: Some(WordSource::Asr) },
             ],
         });
         state.transcript_subtab = TranscriptSubtab::Transcript;
@@ -3218,6 +3219,7 @@ mod tests {
                 source_json_path: None,
                 segments: Vec::new(),
                 words: vec![AxcutWord {
+                    fragment_of: None,
                     keep_voice: false,
                     camera_requested: None,
                     id: "w_fr_1".into(),
@@ -3236,6 +3238,7 @@ mod tests {
                 source_json_path: None,
                 segments: Vec::new(),
                 words: vec![AxcutWord {
+                    fragment_of: None,
                     keep_voice: false,
                     camera_requested: None,
                     id: "w_en_1".into(),
@@ -4217,6 +4220,7 @@ mod tests {
             }],
             words: vec![
                 AxcutWord {
+                    fragment_of: None,
                     keep_voice: false,
                     camera_requested: None,
                     id: "w1".into(),
@@ -4228,6 +4232,7 @@ mod tests {
                     source: Some(WordSource::Asr),
                 },
                 AxcutWord {
+                    fragment_of: None,
                     keep_voice: false,
                     camera_requested: None,
                     id: "w2".into(),
@@ -4239,6 +4244,7 @@ mod tests {
                     source: Some(WordSource::Asr),
                 },
                 AxcutWord {
+                    fragment_of: None,
                     keep_voice: false,
                     camera_requested: None,
                     id: "w3".into(),
@@ -4250,6 +4256,7 @@ mod tests {
                     source: Some(WordSource::Asr),
                 },
                 AxcutWord {
+                    fragment_of: None,
                     keep_voice: false,
                     camera_requested: None,
                     id: "w4".into(),
@@ -4468,6 +4475,7 @@ mod tests {
             }],
             words: vec![
                 openscreen_core::document::AxcutWord {
+                    fragment_of: None,
                     keep_voice: false,
                     camera_requested: None,
                     id: "w1".into(),
@@ -4479,6 +4487,7 @@ mod tests {
                     source: Some(openscreen_core::document::WordSource::Asr),
                 },
                 openscreen_core::document::AxcutWord {
+                    fragment_of: None,
                     keep_voice: false,
                     camera_requested: None,
                     id: "w2".into(),
@@ -5075,6 +5084,7 @@ mod tests {
             }],
             words: vec![
                 openscreen_core::document::AxcutWord {
+                    fragment_of: None,
                     keep_voice: false,
                     camera_requested: None,
                     id: "w1".into(),
@@ -5086,6 +5096,7 @@ mod tests {
                     source: None,
                 },
                 openscreen_core::document::AxcutWord {
+                    fragment_of: None,
                     keep_voice: false,
                     camera_requested: None,
                     id: "w2".into(),
@@ -5097,6 +5108,7 @@ mod tests {
                     source: None,
                 },
                 openscreen_core::document::AxcutWord {
+                    fragment_of: None,
                     keep_voice: false,
                     camera_requested: None,
                     id: "w3".into(),
@@ -5108,6 +5120,7 @@ mod tests {
                     source: None,
                 },
                 openscreen_core::document::AxcutWord {
+                    fragment_of: None,
                     keep_voice: false,
                     camera_requested: None,
                     id: "w4".into(),

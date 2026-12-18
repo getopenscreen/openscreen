@@ -10,6 +10,7 @@ mod edits;
 mod dispatch;
 mod media;
 pub use dispatch::{edit, inspect};
+pub(crate) use edits::rejoin_word_fragments;
 pub use edits::{requests, requests_for_sheet, shortage, Session};
 pub use media::*;
 pub const EPS: f64 = 1e-6;

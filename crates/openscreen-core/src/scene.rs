@@ -2997,8 +2997,8 @@ mod tests {
                 word_ids: vec!["w1".into(), "w2".into()],
             }],
             words: vec![
-                AxcutWord { keep_voice: false, camera_requested: None, id: "w1".into(), segment_id: "s1".into(), start_sec: 0.5, end_sec: 0.9, text: "Caption".into(), original_text: None, source: None },
-                AxcutWord { keep_voice: false, camera_requested: None, id: "w2".into(), segment_id: "s1".into(), start_sec: 1.0, end_sec: 1.5, text: "text".into(), original_text: None, source: None },
+                AxcutWord { fragment_of: None, keep_voice: false, camera_requested: None, id: "w1".into(), segment_id: "s1".into(), start_sec: 0.5, end_sec: 0.9, text: "Caption".into(), original_text: None, source: None },
+                AxcutWord { fragment_of: None, keep_voice: false, camera_requested: None, id: "w2".into(), segment_id: "s1".into(), start_sec: 1.0, end_sec: 1.5, text: "text".into(), original_text: None, source: None },
             ],
         });
         doc.legacy_editor = Some(serde_json::json!({

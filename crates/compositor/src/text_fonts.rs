@@ -12,18 +12,33 @@
 //! de la machine : collection privée pour DirectWrite, descripteurs tirés des fichiers pour
 //! CoreText, faces homonymes du système retirées de la base `fontdb` pour cosmic-text.
 //!
-//! Sans la variable (POC, addon chargé hors de l'app), la liste est vide et le texte se dessine
-//! avec les polices du système, comme avant.
+//! Les exécutables natifs cherchent les mêmes fichiers dans leur paquet. Un chemin
+//! explicite garde la priorité, même si ce dossier est vide. En dernier recours,
+//! le moteur utilise les polices du système.
 
 use std::path::{Path, PathBuf};
 
 /// Posée par l'app : le dossier des polices embarquées.
 pub const FONTS_DIR_ENV: &str = "OPENSCREEN_FONTS_DIR";
 
-/// Les fichiers de police embarqués, ou aucun si l'app n'a pas indiqué leur dossier.
+/// Le GUI, la CLI et le serveur MCP partagent un dossier par plateforme.
+/// La résolution reste indépendante du dossier courant choisi par le client.
+fn bundled_font_dir(exe: &Path, platform: &str) -> Option<PathBuf> {
+    let bin = exe.parent()?;
+    match platform {
+        "windows" => Some(bin.join("public/fonts")),
+        "macos" => Some(bin.parent()?.join("Resources/fonts")),
+        "linux" => Some(bin.parent()?.join("share/openscreen/public/fonts")),
+        _ => None,
+    }
+}
+
+/// Cherche d'abord le répertoire explicite, puis celui du paquet natif.
 pub fn embedded_font_files() -> Vec<PathBuf> {
     std::env::var_os(FONTS_DIR_ENV)
-        .map(|dir| font_files_in(Path::new(&dir)))
+        .map(PathBuf::from)
+        .or_else(|| bundled_font_dir(&std::env::current_exe().ok()?, std::env::consts::OS))
+        .map(|dir| font_files_in(&dir))
         .unwrap_or_default()
 }
 
@@ -76,6 +91,33 @@ pub(crate) fn assert_distinct_blocks(blocks: &[(&str, f32, f32)]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_tools_resolve_fonts_relative_to_their_binaries() {
+        for (os, bin, expected) in [
+            (
+                "windows",
+                "OpenScreen/openscreen-cli.exe",
+                "OpenScreen/public/fonts",
+            ),
+            (
+                "macos",
+                "OpenScreen.app/Contents/MacOS/openscreen-mcp",
+                "OpenScreen.app/Contents/Resources/fonts",
+            ),
+            (
+                "linux",
+                "usr/bin/openscreen-linux",
+                "usr/share/openscreen/public/fonts",
+            ),
+        ] {
+            assert_eq!(
+                bundled_font_dir(Path::new(bin), os).as_deref(),
+                Some(Path::new(expected))
+            );
+        }
+        assert_eq!(bundled_font_dir(Path::new("other/app"), "unknown"), None);
+    }
 
     #[test]
     fn only_the_font_files_of_the_directory_are_registered() {

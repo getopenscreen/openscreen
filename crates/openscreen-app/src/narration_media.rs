@@ -16,6 +16,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub(crate) mod reference;
+
 const EPS: f64 = 0.000_001;
 
 pub struct Inputs<'a> {
@@ -188,6 +190,7 @@ pub struct Plan {
     pub voices: Vec<Voice>,
     pub cameras: Vec<Camera>,
     counts: Counts,
+    pub(crate) reference: Option<reference::Reference>,
 }
 
 pub fn asset<'a>(doc: &'a AxcutDocument, id: &str) -> Option<&'a AxcutAsset> {
@@ -456,7 +459,13 @@ impl Plan {
                     .map(|s| (&s.file, self.allows_camera(&s.file)))
             })
             .collect::<Vec<_>>();
-        key((voices, videos, self.review_json().to_string()))
+        let plan_id = key((voices, videos, self.review_json().to_string()));
+        match &self.reference {
+            Some(reference) => openscreen_core::stt::sha256_hex(
+                format!("{plan_id}:{}",reference.approval_key).as_bytes(),
+            ),
+            None => plan_id,
+        }
     }
 
     pub fn pending_camera_count(&self) -> usize {
@@ -602,8 +611,11 @@ impl Plan {
             } else {
                 file_key(&sound.path)
             };
+            let reference_key = self.reference.as_ref()
+                .filter(|reference| reference.supplies_video(&cam.reference))
+                .map_or_else(|| file_key(&cam.reference), |reference| reference.video_key.clone());
             let id = key((
-                file_key(&cam.reference),
+                reference_key,
                 ms(reference_sec),
                 cam.width,
                 cam.height,
@@ -657,6 +669,23 @@ impl Plan {
 }
 
 pub fn make_plan(state: &Inputs<'_>, requests: Vec<Request>) -> Result<Plan> {
+    build_plan(state, requests, None)
+}
+
+/// Scoped references never inherit the user's saved avatar, loop or clone IDs.
+pub fn plan_with_reference(
+    doc: &AxcutDocument, settings_dir: &Path, audio: settings::NativeTtsAudioConfig,
+    input: &openscreen_mcp::tools::McpAvatarReference,
+) -> Result<Plan> {
+    let reference = reference::Reference::read(input)?;
+    let profile = reference.profile.clone();
+    let state = Inputs { doc, settings_dir, avatar_profile: &profile, audio };
+    build_plan(&state, requests(doc), Some(reference))
+}
+
+fn build_plan(
+    state: &Inputs<'_>, requests: Vec<Request>, reference: Option<reference::Reference>
+) -> Result<Plan> {
     let doc = state.doc;
     let mut by_clip = BTreeMap::<String, Vec<Request>>::new();
     for r in requests {
@@ -672,9 +701,16 @@ pub fn make_plan(state: &Inputs<'_>, requests: Vec<Request>) -> Result<Plan> {
                 .is_some_and(|rs| rs.iter().any(|r| r.voice))
         })
         .and_then(|c| host(doc, c));
+    let mut speaker = Speaker::resolve(state, first);
+    if speaker.from_profile {
+        if let Some(voice_key) = reference.as_ref().and_then(|r| r.voice_key.as_deref()) {
+            speaker.key = key((&state.audio.fal_voice_model, voice_key));
+        }
+    }
     let mut result = Plan {
         dir: state.settings_dir.join("tts_cache").join(LANE),
-        speaker: Speaker::resolve(state, first),
+        reference,
+        speaker,
         voice_model: state.audio.fal_voice_model.clone(),
         video_model: settings::fal_normalize_lipsync_video_model(&state.audio.fal_video_model),
         resolution: settings::fal_normalize_video_resolution(&state.audio.fal_video_resolution),
@@ -841,7 +877,9 @@ pub fn summary(fr: bool, plan: &Plan) -> String {
             " · Original voice kept".to_owned()
         });
     }
-    if plan.needs_clone() {
+    if plan.needs_clone() && plan.speaker.from_profile && plan.reference.is_some() {
+        msg.push_str(if fr { " · 1 clonage (échantillon temporaire)" } else { " · 1 clone (temporary sample)" });
+    } else if plan.needs_clone() {
         msg.push_str(match (fr, plan.speaker.from_profile) {
             (true, true) => " · 1 clonage (profil)",
             (true, false) => " · 1 clonage (clip)",
@@ -967,7 +1005,7 @@ pub fn apply(mut doc: AxcutDocument, plan: &Plan) -> Result<AxcutDocument> {
             meta.animated_webcam_path = Some(path);
         }
     }
-    if plan.needs_clone() && !plan.speaker.from_profile && !plan.speaker.id.is_empty() {
+    if plan.needs_clone() && plan.reference.is_none() && !plan.speaker.from_profile && !plan.speaker.id.is_empty() {
         let editor = doc
             .legacy_editor
             .get_or_insert_with(|| serde_json::json!({}));

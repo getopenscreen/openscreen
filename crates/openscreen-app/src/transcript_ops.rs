@@ -367,6 +367,7 @@ fn insert_word_into_transcript(
     };
     let new_id = next_unique_id("word_synth");
     let word = AxcutWord {
+        fragment_of: None,
         keep_voice: false,
         camera_requested: None,
         id: new_id.clone(),
@@ -496,6 +497,7 @@ fn build_synth_transcript(
             let wid = next_unique_id("word_synth");
             word_ids.push(wid.clone());
             words.push(AxcutWord {
+                fragment_of: None,
                 keep_voice: false,
                 camera_requested: None,
                 id: wid,
@@ -1286,6 +1288,7 @@ pub fn build_multi_cue_transcript(
                 (cur + dur * frac).min(s1)
             };
             words.push(AxcutWord {
+                fragment_of: None,
                 keep_voice: false,
                 camera_requested: None,
                 id: wid.clone(),
@@ -1893,6 +1896,7 @@ mod tests {
             }],
             words: vec![
                 AxcutWord {
+                    fragment_of: None,
                     keep_voice: false,
                     camera_requested: None,
                     id: "w1".into(),
@@ -1904,6 +1908,7 @@ mod tests {
                     source: Some(WordSource::Asr),
                 },
                 AxcutWord {
+                    fragment_of: None,
                     keep_voice: false,
                     camera_requested: None,
                     id: "w2".into(),
@@ -1915,6 +1920,7 @@ mod tests {
                     source: Some(WordSource::Asr),
                 },
                 AxcutWord {
+                    fragment_of: None,
                     keep_voice: false,
                     camera_requested: None,
                     id: "w3".into(),
@@ -2412,6 +2418,7 @@ mod tests {
             }],
             words: vec![
                 AxcutWord {
+                    fragment_of: None,
                     keep_voice: false,
                     camera_requested: None,
                     id: "w1".into(),
@@ -2423,6 +2430,7 @@ mod tests {
                     source: Some(WordSource::Asr),
                 },
                 AxcutWord {
+                    fragment_of: None,
                     keep_voice: false,
                     camera_requested: None,
                     id: "w2".into(),
@@ -2434,6 +2442,7 @@ mod tests {
                     source: Some(WordSource::Asr),
                 },
                 AxcutWord {
+                    fragment_of: None,
                     keep_voice: false,
                     camera_requested: None,
                     id: "w3".into(),
@@ -2445,6 +2454,7 @@ mod tests {
                     source: Some(WordSource::Asr),
                 },
                 AxcutWord {
+                    fragment_of: None,
                     keep_voice: false,
                     camera_requested: None,
                     id: "w4".into(),
@@ -2456,6 +2466,7 @@ mod tests {
                     source: Some(WordSource::Asr),
                 },
                 AxcutWord {
+                    fragment_of: None,
                     keep_voice: false,
                     camera_requested: None,
                     id: "w5".into(),

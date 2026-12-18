@@ -76,7 +76,7 @@ impl FloatingInspectorWidget {
         let card_frame = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         card_frame.add_css_class("openscreen-panel");
         card_frame.set_width_request(316);
-        card_frame.set_hexpand(false);
+        card_frame.set_hexpand(true);
         card_frame.set_valign(gtk4::Align::Fill);
 
         let body_box = gtk4::Box::new(gtk4::Orientation::Vertical, 6);

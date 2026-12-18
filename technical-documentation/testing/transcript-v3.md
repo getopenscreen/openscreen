@@ -73,6 +73,9 @@ actions. Key names below follow the Windows UI.
   a short phrase. Check H on the timeline, a held frame at the insertion point, the original
   footage resuming there and later clips moving by H's duration. Continue typing. The same
   insertion grows. Repeat at project start, at a word boundary and at project end.
+  End on a silent clip. Click its last dotted interval to verify Overtype, then press
+  Ctrl+End. Verify Insert at the full project duration and type one word. The original
+  silence must survive in full before H. Repeat with the microphone when available.
 - [ ] **TR3-08** Click five seconds into C. Check **Overtype** and add two words. Verify their
   start against the clock and the remaining dots on each side. The picture advances and the
   duration stays fixed. Switch to **Insert** midway through this text before typing. Existing
@@ -117,7 +120,12 @@ actions. Key names below follow the Windows UI.
 - [ ] **TR3-17** Drag a trim across adjacent clips, then reorder one, duplicate it and trim
   only the duplicate. Use the moving preview to verify the drop target. Each affected
   source interval follows its occurrence. Check the visible groups and restoration after
-  separation and rejoining. Repeat with a voice change in D and a duplicate of H. Editing
+  separation and rejoining. Cut the two middle characters of “This” on H, save, reopen and
+  restore. Check the word list, segment text and inserted script all read “This”. Repeat
+  by inserting H between the letters of a word in A then deleting H via the timeline.
+  Transcribe one of two untranscribed occurrences from the Transcript panel. Save while
+  the other is selected and check only the target received word references.
+  Repeat with a voice change in D and a duplicate of H. Editing
   or restoring one copy leaves the other's words, cuts and audio unchanged.
 
 ## Record inside the transcript
@@ -216,11 +224,16 @@ over stdio and inspect saved projects and decoded media. They provide no Compute
 Use a scratch project directory. Keep a clean copy of all source recordings.
 
 From `crates/`, with the platform FFmpeg SDK and executable available, run the following command.
-Inspect the log for FFmpeg skips. Mark any skipped media case explicitly, even if Cargo exits successfully.
+Release and packaged-binary tests fail if FFmpeg is unavailable. A developer build without the
+compositor may skip media tests. Log such skips explicitly and exclude them from release results.
 
 ```sh
 cargo test --locked -p openscreen-cli --features compositor-bridge --test narration_stdio -- --nocapture --test-threads=1
 ```
+
+To test the shipped programs, set `OPENSCREEN_MCP_BIN_DIR` to the absolute folder
+containing both extracted executables. The harness stops if either is missing. Without
+this override it uses the two binaries built by Cargo.
 
 The local Whisper check is opt-in. Install the native `whisper-stt-server` and a compatible
 `ggml-*.bin` model first. Set `OPENSCREEN_MCP_WHISPER_MODEL` to its absolute path and
@@ -234,6 +247,13 @@ MP4, export metadata and Whisper SRT.
 cargo test --locked -p openscreen-cli --features compositor-bridge --test narration_stdio -- local_whisper --ignored --nocapture --test-threads=1
 ```
 
+To add the original Windows TR3-07 reproduction, set `OPENSCREEN_MCP_TR3_07` to the
+folder containing disposable copies of `StableCopy.openscreen` and
+`recording-1797553430408.mp4`. No personal recordings are distributed with these tests.
+When the variable is absent, MCP-12 covers the synthetic recording only. Run the entire
+suite including Whisper with `--include-ignored` in place of the test name and `--ignored`
+in the command above.
+
 | Case | Expected result |
 |---|---|
 | MCP-01 | Both binaries initialize with the native version. Unicode offsets, checkpoint and revision checks, cuts, restoration and edits on a duplicate survive reloading. |
@@ -245,7 +265,9 @@ cargo test --locked -p openscreen-cli --features compositor-bridge --test narrat
 | MCP-07 | Create a project, import two recordings including a separate webcam, reject a silent transcription, edit caption style and export SRT and WebVTT. Check both clip timestamps, disabled burn-in and refusal to overwrite files. |
 | MCP-08 | With the local model, transcribe the second occurrence of a recording, verify source isolation and export timed SRT. Decode a WAV, run `transcribeFile`, then attach it via `take` using the exact returned duration and text. |
 | MCP-09 | Open a project from a previous profile with a missing freeze frame and two linked occurrences. Confirm inspection creates no file. Export 140 frames, regenerate on edit, duplicate the hold and verify that the original profile is untouched. Malformed or unrelated paths cannot be used as output. Existing linked footage stays in place. |
-| MCP-10 | On Unix redirect the cache directory with a symlink. On Windows run the equivalent check with an NTFS junction in a disposable profile. A new insert must fail before rendering. The linked target remains empty and the timeline stays unchanged. |
+| MCP-10 | Redirect the cache directory in a disposable profile with a Unix symlink or an NTFS junction. The Windows test invokes Windows PowerShell locally to create the junction. A new insert must fail before rendering. The linked target remains empty and the timeline stays unchanged. |
+| MCP-11 | Use a temporary MP4 and WAV on a clip with sound and no webcam. Review camera only. Change one byte of each sample without changing its size or timestamp. Both stale approvals must fail. Restore the files, render from cache and remove only the camera. Review an automatic cloning model and verify it selects the supplied WAV. A cached voice must leave the saved profile and speaker ID unchanged. |
+| MCP-12 | Insert at the very end of a variable-rate recording with a trailing audio-only interval. The last real picture is green after a red sequence. Decode all 12 still frames and check that all are green. With the optional VM fixture, also compare all 12 frames against the last decoded source frame and check the full export duration after the existing cut. |
 
 For MCP-03, MCP-05 and MCP-09 check the center of the test pattern on every decoded frame
 and verify motion after the insertion. File duration, a correct audio track and a visible
@@ -289,6 +311,32 @@ on the second occurrence. The last cue ended at 17.770 s. The boundary between c
 three differed by 80 ms, at 14.630 s on Windows and macOS and 14.710 s on Linux. For local
 speech recognition compare the words, cue order and timestamps across devices. A checksum
 difference alone cannot distinguish a timing change from a missing word.
+
+#### Pinned source build `aaa66cfdc0228f4b0b1fdd1dc6d404eb7a3dd8a7`
+
+This build predates MCP-11 and MCP-12. The checks include full screen-content detection and local
+Whisper recognition. On Windows the junction check used a disposable profile and a
+separate stdio process. The Rust suite includes the analogous symlink check on Unix.
+
+| Platform | Result | `openscreen-mcp` SHA-256 | MP4 SHA-256 |
+|---|---|---|---|
+| Windows host | Nine stdio cases passed in 18.66 s. The separate junction check refused the redirected cache and left the foreign directory empty. | `6395da27492584fc38fd452dc5436230123aa45db34dd41bfda7299a903c1070` | `72018ff401b230859190b8e2ea81c9260d04a53d0fb66928a529430a42279dfb` |
+| Linux Vivo | All ten stdio cases passed in 42.21 s. | `b458648c25ef0a410f48e16fe63be0bb4017056454525ad48cd71f3c888a294b` | `6561af81e350d0bb1e99e61411f241307f0a2214cc3cc96d38d2e67efdda59aa` |
+| Apple M1, macOS 27.0.1 | All ten stdio cases passed. | `8d2d17752e361c72ccf859015332430360aa3a9e8514496b328728df3fe560e8` | `0dbdc5a348bc1bd42e3d3c42cdc0f7ad84719cfe1e4165a6f0c7921471abd14a` |
+
+#### Final-frame regression from TR3-07
+
+The Windows VM's 2.5.0 recording ended at 7.634367 s. The last decoded frame began at
+7.617700 s. The saved frame rate was zero, and conversion to 30 fps discarded the one
+available input frame before padding it. The resulting container had no video stream.
+The fix decodes a short interval leading up to the cursor, extends the last actual frame
+and applies output frame rate conversion after padding. The renderer widens the interval
+if no picture was available, then checks the rendered stream before publishing.
+
+On the Windows host, the disposable project exported 219 frames at 30 fps, or 7.300 s,
+including the original 0.745 s cut and the new 0.4 s hold. Over all 12 hold frames the
+largest mean absolute RGB error against the last real picture was 0.699 on a 0–255 scale
+at 32 × 24. The test read the original project again to verify it was unchanged.
 
 ## Record the outcome
 

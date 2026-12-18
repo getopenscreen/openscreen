@@ -933,29 +933,10 @@ impl InteractivePreviewStage {
     }
 }
 
-/// Resolve a bundled wallpaper asset (e.g. `"/wallpapers/wallpaper9.jpg"`) on Linux.
+/// Use the same portable asset roots as the native exporter and the CLI.
 pub fn resolve_wallpaper_path(spec: &str) -> Option<PathBuf> {
-    let trimmed = spec.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let direct = PathBuf::from(trimmed);
-    if direct.is_file() {
-        return Some(direct);
-    }
-    let rel = trimmed.trim_start_matches('/');
-    let mut candidates = Vec::new();
-    candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../public").join(rel));
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            candidates.push(dir.join("public").join(rel));
-            candidates.push(dir.join("../share/openscreen/public").join(rel));
-            candidates.push(dir.join("../../public").join(rel));
-        }
-    }
-    candidates.push(PathBuf::from("/usr/share/openscreen/public").join(rel));
-    candidates.push(PathBuf::from("public").join(rel));
-    candidates.into_iter().find(|p| p.is_file())
+    let path = PathBuf::from(openscreen_app::settings_store::resolve_bundled_asset_path(spec));
+    path.is_file().then_some(path)
 }
 
 fn load_wallpaper_surface(spec: &str) -> Option<gtk4::cairo::ImageSurface> {

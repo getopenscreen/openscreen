@@ -856,11 +856,11 @@ mod tests {
                 word_ids: vec!["w1".into(), "w2".into(), "w3".into(), "w4".into(), "w5".into()],
             }],
             words: vec![
-                AxcutWord { keep_voice: false, camera_requested: None, id: "w1".into(), segment_id: "seg1".into(), start_sec: 0.5, end_sec: 0.9, text: "Hello".into(), original_text: None, source: None },
-                AxcutWord { keep_voice: false, camera_requested: None, id: "w2".into(), segment_id: "seg1".into(), start_sec: 0.95, end_sec: 1.3, text: "world".into(), original_text: None, source: None },
-                AxcutWord { keep_voice: false, camera_requested: None, id: "w3".into(), segment_id: "seg1".into(), start_sec: 1.35, end_sec: 1.7, text: "from".into(), original_text: None, source: None },
-                AxcutWord { keep_voice: false, camera_requested: None, id: "w4".into(), segment_id: "seg1".into(), start_sec: 1.75, end_sec: 2.2, text: "native".into(), original_text: None, source: None },
-                AxcutWord { keep_voice: false, camera_requested: None, id: "w5".into(), segment_id: "seg1".into(), start_sec: 2.25, end_sec: 2.9, text: "captions".into(), original_text: None, source: None },
+                AxcutWord { fragment_of: None, keep_voice: false, camera_requested: None, id: "w1".into(), segment_id: "seg1".into(), start_sec: 0.5, end_sec: 0.9, text: "Hello".into(), original_text: None, source: None },
+                AxcutWord { fragment_of: None, keep_voice: false, camera_requested: None, id: "w2".into(), segment_id: "seg1".into(), start_sec: 0.95, end_sec: 1.3, text: "world".into(), original_text: None, source: None },
+                AxcutWord { fragment_of: None, keep_voice: false, camera_requested: None, id: "w3".into(), segment_id: "seg1".into(), start_sec: 1.35, end_sec: 1.7, text: "from".into(), original_text: None, source: None },
+                AxcutWord { fragment_of: None, keep_voice: false, camera_requested: None, id: "w4".into(), segment_id: "seg1".into(), start_sec: 1.75, end_sec: 2.2, text: "native".into(), original_text: None, source: None },
+                AxcutWord { fragment_of: None, keep_voice: false, camera_requested: None, id: "w5".into(), segment_id: "seg1".into(), start_sec: 2.25, end_sec: 2.9, text: "captions".into(), original_text: None, source: None },
             ],
         });
         doc

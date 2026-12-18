@@ -169,14 +169,33 @@ pub fn speed_pills(ranges: &[AxcutRange]) -> Vec<MergedSpan> {
 }
 
 pub fn remove_trim_pill(doc: &mut AxcutDocument, id: &str) -> bool {
-    let old_len = doc.timeline.trim_ranges.len();
-    doc.timeline.trim_ranges = drop_trim_pills_by_ids(
+    let removed = resolve_trim_pill_ids(
         &doc.timeline.trim_ranges,
         &doc.timeline.clips,
-        [id],
+        id,
         DEFAULT_COALESCE_EPSILON_SEC,
     );
-    old_len != doc.timeline.trim_ranges.len()
+    let mut next = doc.clone();
+    let mut affected = std::collections::BTreeSet::new();
+    next.timeline.trim_ranges.retain(|t| {
+        if !removed.contains(&t.id) {
+            return true;
+        }
+        if let Some(id) = &t.clip_id {
+            affected.insert(id.clone());
+        }
+        false
+    });
+    if next.timeline.trim_ranges.len() == doc.timeline.trim_ranges.len() {
+        return false;
+    }
+    for clip_id in affected {
+        if crate::narration::rejoin_word_fragments(&mut next, &clip_id).is_err() {
+            return false;
+        }
+    }
+    *doc = next;
+    true
 }
 
 pub fn remove_region_pill<T: EditableRegion>(regions: &mut Vec<T>, id: &str) -> bool {

@@ -602,7 +602,7 @@ struct SttJobState {
     progress_label: String,
     backend_label: String,
     models_disk_bytes: Option<u64>,
-    pending_transcript: Option<AxcutTranscript>,
+    pending_transcript: Option<(String, Option<String>, AxcutTranscript)>,
     pending_status: Option<String>,
     pending_stt_status: Option<String>,
     pending_settings_status: Option<String>,
@@ -2161,33 +2161,25 @@ impl Win32PilotSession {
                 self.ctx.state.status_banner = Some(msg);
                 self.ctx.needs_render = true;
             }
-            if let Some(mut tr) = stt.pending_transcript.take() {
-                let prev = self.ctx.state.doc.clone();
-                if let Some(existing) = self
-                    .ctx
-                    .state
-                    .doc
-                    .transcripts
-                    .iter()
-                    .find(|t| t.asset_id == tr.asset_id)
-                {
-                    openscreen_core::stt::merge_preserved_word_edits(
-                        existing,
-                        &mut tr,
-                    );
+            if let Some((project, clip_id, tr)) = stt.pending_transcript.take() {
+                let state = &mut self.ctx.state;
+                if state.doc.project.id == project {
+                    let mut next = state.doc.clone();
+                    match openscreen_app::local_stt::apply_recognition(&mut next, tr, clip_id.as_deref()) {
+                        Ok(()) => {
+                            let prev = std::mem::replace(&mut state.doc, next);
+                            state.history.push_snapshot("Whisper STT Transcript", prev);
+                            state.dirty = true;
+                            state.scene_dirty = true;
+                            self.ctx.layout_dirty = true;
+                            self.ctx.needs_render = true;
+                        }
+                        Err(err) => {
+                            state.status_banner = Some(err.to_string());
+                            stt.pending_error = Some(err.to_string());
+                        }
+                    }
                 }
-                self.ctx
-                    .state
-                    .doc
-                    .transcripts
-                    .retain(|t| t.asset_id != tr.asset_id);
-                self.ctx.state.doc.transcripts.push(tr.clone());
-                self.ctx.state.doc.transcript = Some(tr);
-                self.ctx.state.history.push_snapshot("Whisper STT Transcript", prev);
-                self.ctx.state.dirty = true;
-                self.ctx.state.scene_dirty = true;
-                self.ctx.layout_dirty = true;
-                self.ctx.needs_render = true;
             }
             if stt.finished {
                 stt.finished = false;
@@ -11351,17 +11343,19 @@ fn spawn_stt_transcription(
         return;
     }
 
-    let resolved_asset = target_asset_id
-        .and_then(|aid| ctx.state.doc.assets.iter().find(|a| a.id == aid))
-        .filter(|a| is_transcribable_media_asset(a))
-        .or_else(|| {
-            ctx.state
-                .active_clip_for_edit()
-                .and_then(|c| ctx.state.doc.assets.iter().find(|a| a.id == c.asset_id))
-                .filter(|a| is_transcribable_media_asset(a))
-        })
-        .or_else(|| ctx.state.doc.assets.iter().find(|a| is_transcribable_media_asset(a)))
-        .cloned();
+    let project = ctx.state.doc.project.id.clone();
+    let target_clip = if target_asset_id.is_none() && !is_auto && ctx.state.mode == EditorWorkspaceMode::Edit {
+        ctx.state.active_clip_for_edit()
+    } else {
+        None
+    };
+    let clip_id = target_clip.map(|c| c.id.clone());
+    let requested = target_asset_id.or_else(|| target_clip.map(|c| c.asset_id.as_str()));
+    let resolved_asset = ctx.state.doc.assets.iter().find(|a| {
+        requested.is_none_or(|id| id == a.id)
+            && target_clip.is_none_or(|c| c.inserted_speech.is_none())
+            && is_transcribable_media_asset(a)
+    }).cloned();
 
     let Some(target_asset) = resolved_asset else {
         if !is_auto {
@@ -11377,6 +11371,7 @@ fn spawn_stt_transcription(
     let dur_hint_opt = target_asset.duration_sec;
     let asset_id = target_asset.id;
     let config_dir = ctx.state.settings_dir.clone();
+    let french = ctx.state.locale.starts_with("fr");
     let stt_lang = ctx.state.stt_language.clone();
     let vocab = ctx.state.stt_vocabulary.trim().to_string();
     let preferred_model = crate::settings_store::WHISPER_MODEL_SPECS
@@ -11497,7 +11492,7 @@ fn spawn_stt_transcription(
             s.phase = SttPhase::Transcribing;
             s.backend_label = backend_lbl.clone();
             s.progress_pct = 10.0;
-            s.progress_label = "Transcribing…".into();
+            s.progress_label = if french { "Transcription…" } else { "Transcribing…" }.into();
         }
 
         // 4. Chunked 90s inference with live progress + glossary + language pinning + cancellation.
@@ -11528,9 +11523,9 @@ fn spawn_stt_transcription(
                 s.phase = SttPhase::Transcribing;
                 s.progress_pct = pct;
                 s.progress_label = if n_chunks > 1 {
-                    format!("Transcribing chunk {}/{n_chunks}…", ci + 1)
+                    format!("{} {}/{n_chunks}…", if french { "Transcription" } else { "Transcribing" }, ci + 1)
                 } else {
-                    "Transcribing…".into()
+                    if french { "Transcription…" } else { "Transcribing…" }.into()
                 };
             }
             let wav_bytes = encode_pcm16_wav_bytes(chunk_samples, 16_000);
@@ -11566,6 +11561,7 @@ fn spawn_stt_transcription(
                     let wid = format!("w_{ci}_{si}_{wi}");
                     word_ids.push(wid.clone());
                     all_words.push(openscreen_core::document::AxcutWord {
+                        fragment_of: None,
                         keep_voice: false,
                         camera_requested: None,
                         id: wid,
@@ -11596,14 +11592,14 @@ fn spawn_stt_transcription(
             s.finished = true;
             s.phase = SttPhase::Idle;
             s.progress_pct = 100.0;
-            s.pending_transcript = Some(AxcutTranscript {
+            s.pending_transcript = Some((project, clip_id, AxcutTranscript {
                 asset_id,
                 language: detected_lang.unwrap_or(stt_lang),
                 source_dsl_path: None,
                 source_json_path: None,
                 words: all_words,
                 segments: all_segments,
-            });
+            }));
             let msg = format!("Transcribed {count} words ({backend_lbl})");
             s.pending_stt_status = Some(msg.clone());
             s.pending_settings_status = Some(msg.clone());

@@ -104,6 +104,7 @@ fn end_to_end_linux_headless_contracts() {
         source_json_path: None,
         segments: Vec::new(),
         words: vec![AxcutWord {
+            fragment_of: None,
             id: "w1".into(),
             segment_id: "s1".into(),
             start_sec: 0.5,

@@ -112,6 +112,13 @@ pub struct PreviewMediaSource {
     pub fps: f64,
 }
 
+/// FFmpeg seeks to the first frame at or after -ss. At 30 fps the final
+/// frame of a 4 s file starts at 3.96666…, so 3.967 would yield no pixels.
+fn preview_seek_sec(source_sec: f64, duration_sec: f64, fps: f64) -> f64 {
+    let last = (duration_sec - fps.recip()).max(0.0);
+    (source_sec.clamp(0.0, last) * 1_000.0).floor() / 1_000.0
+}
+
 /// Resolve primary video path and optional webcam path for `doc` at `timeline_sec`.
 pub fn resolve_media_source_at(
     doc: &AxcutDocument,
@@ -154,7 +161,7 @@ pub fn resolve_media_source_at(
             duration_sec,
             fps,
         },
-        source_sec.clamp(0.0, (duration_sec - 0.01).max(0.0)),
+        preview_seek_sec(source_sec, duration_sec, fps),
     ))
 }
 
@@ -676,6 +683,15 @@ impl Drop for AsyncVideoDecodeWorker {
 mod tests {
     use super::*;
     use openscreen_core::document::parse_document_file;
+
+    #[test]
+    fn preview_seek_at_end_reaches_the_last_real_frame() {
+        assert_eq!(preview_seek_sec(3.967, 4.0, 30.0), 3.966);
+        assert_eq!(preview_seek_sec(0.367, 0.4, 30.0), 0.366);
+        assert_eq!(preview_seek_sec(1.0, 1.0, 24.0), 0.958);
+        assert_eq!(preview_seek_sec(0.4, 4.0, 30.0), 0.4);
+        assert_eq!(preview_seek_sec(0.01, 0.01, 15.0), 0.0);
+    }
 
     #[test]
     fn async_video_worker_decodes_real_fixture_and_caches_without_stalling() {

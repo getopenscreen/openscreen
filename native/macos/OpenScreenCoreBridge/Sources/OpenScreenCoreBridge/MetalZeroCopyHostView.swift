@@ -255,11 +255,13 @@ public final class MetalZeroCopyPipelines {
                                        constant SceneUniforms &u [[buffer(0)]],
                                        texture2d<float> tex [[texture(0)]],
                                        sampler samp [[sampler(0)]]) {
-        float4 col = tex.sample(samp, in.uv);
+        float2 source = float2(tex.get_width(), tex.get_height());
+        float2 uv = (in.uv - 0.5) * (min(source.x, source.y) / source) + 0.5;
+        float4 col = tex.sample(samp, uv);
         float2 pipOrigin = (u.viewportNorm.xy + u.webcamNorm.xy * u.viewportNorm.zw) * u.canvasSize;
         float2 pipSize = max(float2(1.0), u.webcamNorm.zw * u.viewportNorm.zw * u.canvasSize);
         float2 localPx = in.position.xy - pipOrigin;
-        float radius = (u.webcamShape == 0u) ? (min(pipSize.x, pipSize.y) * 0.5) : ((u.webcamShape == 1u) ? 14.0 : 4.0);
+        float radius = min(pipSize.x, pipSize.y) * (u.webcamShape == 0u ? 0.5 : (u.webcamShape == 1u ? 0.32 : 0.0));
         float d = sdRoundedBox(localPx - pipSize * 0.5, pipSize * 0.5, radius);
         float mask = 1.0 - smoothstep(-1.0, 1.0, d);
         float ring = smoothstep(-2.5, -1.0, d) * (1.0 - smoothstep(-1.0, 0.5, d));
@@ -398,6 +400,14 @@ public final class MetalZeroCopyHostView: NSView {
 
     public var onFrameTick: ((CFTimeInterval) -> Void)?
     public var onViewportChanged: ((OsViewportRect) -> Void)?
+    /// Supply the SwiftUI stage's fitted screen when it already draws the
+    /// wallpaper and shadow. Standalone Metal hosts still paint a backdrop.
+    public var stageViewport: ((CGSize) -> OsViewportRect)? {
+        didSet {
+            metalLayer.isOpaque = stageViewport == nil
+            needsLayout = true
+        }
+    }
 
     private var cvDisplayLink: CVDisplayLink?
     private var caDisplayLinkObj: AnyObject?
@@ -534,13 +544,13 @@ public final class MetalZeroCopyHostView: NSView {
             lastSurfaceDesc = nil
         }
 
-        if let vp = try? OpenScreenEngine.computeViewport(
+        if let vp = stageViewport?(bounds.size) ?? (try? OpenScreenEngine.computeViewport(
             containerWidth: logicalW,
             containerHeight: logicalH,
             sceneWidth: sceneWidth,
             sceneHeight: sceneHeight,
             paddingPx: paddingPx
-        ) {
+        )) {
             lastViewportRect = vp
             onViewportChanged?(vp)
         }
@@ -580,7 +590,7 @@ public final class MetalZeroCopyHostView: NSView {
         pass.colorAttachments[0].texture = drawable.texture
         pass.colorAttachments[0].loadAction = .clear
         pass.colorAttachments[0].storeAction = .store
-        pass.colorAttachments[0].clearColor = MTLClearColor(red: 0.04, green: 0.05, blue: 0.07, alpha: 1.0)
+        pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
 
         guard let cmd = queue.makeCommandBuffer(),
               let enc = cmd.makeRenderCommandEncoder(descriptor: pass) else {
@@ -637,12 +647,15 @@ public final class MetalZeroCopyHostView: NSView {
         )
 
         // 1. Background + Gradient + Motion + Drop Shadow pass
-        enc.setRenderPipelineState(pipelines.backgroundPipeline)
-        enc.setFragmentBytes(&uniforms, length: MemoryLayout<SceneUniforms>.stride, index: 0)
-        enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        if stageViewport == nil {
+            enc.setRenderPipelineState(pipelines.backgroundPipeline)
+            enc.setFragmentBytes(&uniforms, length: MemoryLayout<SceneUniforms>.stride, index: 0)
+            enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        }
 
         // 2. Screen Video Texture Zero-Copy pass (CVPixelBuffer -> CVMetalTextureCache -> MTLTexture)
-        let screenTex = screenBuffer.flatMap { sharedContext.makeZeroCopyTexture(from: $0) } ?? fallbackTexture
+        let screenTex = screenBuffer.flatMap { sharedContext.makeZeroCopyTexture(from: $0) }
+            ?? (stageViewport == nil ? fallbackTexture : nil)
         if let screenTex {
             enc.setRenderPipelineState(pipelines.screenPipeline)
             enc.setVertexBytes(&uniforms, length: MemoryLayout<SceneUniforms>.stride, index: 0)

@@ -288,7 +288,12 @@ pub fn sync_clip_words(clip: &mut AxcutClip, tr: &AxcutTranscript) {
     });
     clip.word_refs = words.clone().map(|w| w.id.clone()).collect();
     if let Some(meta) = &mut clip.inserted_speech {
-        meta.text = words.map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
+        meta.text.clear();
+        let mut previous = None;
+        for word in words {
+            word.append_text(&mut meta.text, previous);
+            previous = Some(word);
+        }
     }
 }
 

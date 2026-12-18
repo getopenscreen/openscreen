@@ -53,6 +53,8 @@ describe("portable OpenScreen 3 preview", () => {
 		expect(inputs.get("whisper-stt-server.exe")).toBe(
 			path.join("speech", "whisper-stt-server.exe"),
 		);
+		expect(inputs.get("vulkan-1.dll")).toBe(path.join("speech", "vulkan-1.dll"));
+		expect(inputs.get("VulkanRT-License.txt")).toBe(path.join("speech", "VulkanRT-License.txt"));
 		expect(names.filter((name) => name.startsWith("locales/"))).toHaveLength(18 * 7);
 		expect(names.filter((name) => name.endsWith(".ttf"))).toHaveLength(12);
 		expect(names.filter((name) => name.endsWith("-OFL.txt"))).toHaveLength(7);
@@ -74,6 +76,7 @@ describe("portable OpenScreen 3 preview", () => {
 		expect(names).toContain("public/sounds/click-up.wav");
 		for (const [name, source] of inputs) {
 			expect(name).not.toMatch(/(^\.|\\|:|\.\.|\.(?:pdb|bin|log|mp4|openscreen|node)$)/);
+			if (name === "VulkanRT-License.txt") continue;
 			if (name.includes("/") || !/\.(exe|dll)$/.test(name)) {
 				expect(fs.existsSync(source), name).toBe(true);
 			}

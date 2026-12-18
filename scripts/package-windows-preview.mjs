@@ -39,6 +39,8 @@ const SPEECH = [
 	"ggml-base.dll",
 	"ggml-cpu.dll",
 	"ggml-vulkan.dll",
+	"vulkan-1.dll",
+	"VulkanRT-License.txt",
 	"onnxruntime.dll",
 ];
 

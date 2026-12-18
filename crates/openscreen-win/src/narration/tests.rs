@@ -487,6 +487,69 @@ fn trailing_silence_keeps_its_start_and_a_distinct_end_for_typing_and_mic() {
 }
 
 #[test]
+fn recognition_is_bound_to_the_requested_occurrence_even_when_selection_moves() {
+    let mut st = state();
+    let mut tr = st.doc.transcripts.first().unwrap().clone();
+    let original = st.doc.timeline.clips[0].clone();
+    assert_eq!(tr.asset_id, original.asset_id);
+    let mut other = original.clone();
+    other.id = "copy".into();
+    other.word_refs.clear();
+    st.doc.timeline.clips.push(other);
+    tr.words[0].text = "Recognized".into();
+    openscreen_app::local_stt::apply_recognition(&mut st.doc, tr.clone(), Some("copy")).unwrap();
+    let copy = st.doc.timeline.clips.last().unwrap();
+    assert_ne!(copy.asset_id, original.asset_id);
+    assert!(!copy.word_refs.is_empty());
+    assert_eq!(st.doc.timeline.clips[0], original);
+    assert_eq!(st.doc.transcripts[0].words[0].text, "Welcome");
+    let after = st.doc.clone();
+    assert!(openscreen_app::local_stt::apply_recognition(&mut st.doc, tr, Some("copy")).is_err());
+    assert_eq!(st.doc, after);
+}
+
+#[test]
+fn deleting_a_hold_inside_a_word_rejoins_the_original_token() {
+    let mut st = state();
+    roundtrip(&mut st);
+    let r = word(&st, 0, "Welcome");
+    let original = st.doc.transcripts.clone();
+    select(&mut st, r.start + 2..r.start + 2);
+    st.narration_type("Pause").unwrap();
+    roundtrip(&mut st);
+    let clip_id = st.doc.timeline.clips[1].id.clone();
+    apply_command_raw(&mut st.doc, DocumentCommand::DeleteClip { clip_id }).unwrap();
+    roundtrip(&mut st);
+    assert_eq!(word(&st, 0, "Welcome"), r);
+    // The demo starts with timed words only. The first edit materializes its cue.
+    assert_eq!(st.doc.transcripts[0].words, original[0].words);
+    assert!(st.doc.transcripts[0].segments[0].text.starts_with("Welcome to "));
+}
+
+#[test]
+fn partial_word_cut_restores_the_original_token_and_inserted_script_after_reload() {
+    let mut st = state();
+    st.narration_accept_take(2.4, true, 5.05, "This is a new recording.", None)
+        .unwrap();
+    roundtrip(&mut st);
+    let r = word(&st, 1, "This");
+    let pristine = st.doc.clone();
+    select(&mut st, r.start + 1..r.end - 1);
+    st.narration_erase(true, true).unwrap();
+    roundtrip(&mut st);
+    let s = Sheet::new(&st.doc);
+    assert_eq!(s.cuts.len(), 1);
+    let c = &st.doc.timeline.clips[1];
+    let script = c.inserted_speech.as_ref().unwrap();
+    assert_eq!(script.text, "This is a new recording.");
+    st.narration_action(Action::RestoreCut { start: s.cuts[0].start });
+    roundtrip(&mut st);
+    assert_eq!(word(&st, 1, "This"), r);
+    assert_eq!(st.doc.transcripts, pristine.transcripts);
+    assert_eq!(st.doc.timeline.clips, pristine.timeline.clips);
+}
+
+#[test]
 fn pressing_insert_in_a_precise_silence_preserves_the_anchor() {
     let mut st = state();
     let s = Sheet::new(&st.doc);

@@ -40,6 +40,14 @@ struct NarrationSheet: Decodable, Equatable {
         pieces.last { $0.start <= index } ?? pieces.first
     }
 
+    func suggestsInsert(at selection: Range<Int>) -> Bool {
+        guard selection.isEmpty else { return false }
+        let offset = selection.lowerBound
+        // At the right edge of a trailing pause there is no footage left
+        // to overwrite. The last visible row still represents that pause.
+        return offset >= (pieces.last?.end ?? 0) || at(offset)?.silence != true
+    }
+
     func position(_ index: Int) -> Double {
         guard let piece = at(index) else { return 0 }
         let count = max(1, piece.end - piece.start)

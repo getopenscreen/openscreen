@@ -113,7 +113,7 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate {
     }
 
     private func updateMode() {
-        insertMode = selection.isEmpty && view?.at(selection.lowerBound)?.silence != true
+        insertMode = view?.suggestsInsert(at: selection) ?? selection.isEmpty
         insertionPointColor = insertMode ? .systemOrange : .systemTeal
     }
 

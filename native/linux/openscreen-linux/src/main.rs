@@ -292,9 +292,14 @@ fn main() -> glib::ExitCode {
                     &app_ref,
                     doc_to_use,
                     root_ref.clone(),
-                    Rc::new(move |append_to_current| {
+                    Rc::new(move |options| {
                         if let Some(hud) = h_slot_for_rec.borrow().as_ref() {
-                            hud.set_add_to_current_project(append_to_current);
+                            hud.set_add_to_current_project(options.append);
+                            hud.sys_audio_btn.set_active(options.system_audio);
+                            hud.mic_btn.set_active(options.microphone);
+                            hud.camera_toggle_btn.set_active(options.camera);
+                            hud.cursor_btn.set_active(options.editable_cursor);
+                            hud.auto_zoom_switch.set_active(options.auto_zoom);
                             hud.restore_wayland_safe();
                         }
                     }),
@@ -307,7 +312,7 @@ fn main() -> glib::ExitCode {
         // Construct floating HUD widget (always available for Record mode & default startup)
         let hud = Rc::new(HudWindowWidget::build(
             app,
-            &LocaleCatalog::load_default("en"),
+            &LocaleCatalog::from_system_language(),
             HudOptions {
                 config_dir,
                 add_to_current_project: false,

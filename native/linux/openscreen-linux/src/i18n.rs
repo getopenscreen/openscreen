@@ -164,6 +164,15 @@ impl LocaleCatalog {
         candidates.into_iter().find(|p| p.is_dir())
     }
 
+    pub fn from_system_language() -> Self {
+        let locale = gtk4::glib::language_names()
+            .first()
+            .and_then(|code| code.split('.').next())
+            .unwrap_or("en")
+            .replace('_', "-");
+        Self::load_default(&locale)
+    }
+
     pub fn load_default(locale: &str) -> Self {
         let dir = Self::discover_locales_dir();
         Self::load(locale, dir.as_deref())

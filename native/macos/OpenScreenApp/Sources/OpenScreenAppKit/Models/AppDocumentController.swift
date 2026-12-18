@@ -387,7 +387,7 @@ public final class AppDocumentController: ObservableObject {
             let json = try coreDocument.toJSON()
             guard let data = json.data(using: .utf8) else { return }
             document = try JSONDecoder().decode(AxcutDocumentModel.self, from: data)
-            refreshAudioMix()
+            syncTransportAfterEdit()
         } catch {
             lastError = error.localizedDescription
         }
@@ -446,7 +446,7 @@ public final class AppDocumentController: ObservableObject {
     public func loadProjectFile(url: URL) -> Bool {
         do {
             let raw = try String(contentsOf: url, encoding: .utf8)
-            let parsedCore = try OpenScreenDocument(json: raw)
+            let parsedCore = try OpenScreenDocument.parseProject(raw, title: url.deletingPathExtension().lastPathComponent)
             let normalizedJSON = try parsedCore.toJSON()
             guard let data = normalizedJSON.data(using: .utf8) else { return false }
             var decoded = try JSONDecoder().decode(AxcutDocumentModel.self, from: data)
@@ -693,6 +693,14 @@ public final class AppDocumentController: ObservableObject {
         }
     }
 
+    private func syncTransportAfterEdit() {
+        // Removing the final clip or undoing an insertion can move the
+        // project end behind the playhead. Seek the audio clock as well.
+        let end = totalDurationSec
+        if timelineSec > end { seek(to: end) }
+        else { refreshAudioMix() }
+    }
+
     public func mutate(_ transform: (inout AxcutDocumentModel) -> Void) {
         undoSources.append(.localSnapshot(document))
         redoSources.removeAll()
@@ -700,7 +708,7 @@ public final class AppDocumentController: ObservableObject {
         document.project.updatedAt = ISO8601DateFormatter().string(from: Date())
         dirty = true
         syncCoreDocumentFromModel()
-        refreshAudioMix()
+        syncTransportAfterEdit()
     }
 
     public func undo() {
@@ -718,7 +726,7 @@ public final class AppDocumentController: ObservableObject {
             document = previous
             dirty = true
             syncCoreDocumentFromModel()
-            refreshAudioMix()
+            syncTransportAfterEdit()
         }
     }
 
@@ -737,7 +745,7 @@ public final class AppDocumentController: ObservableObject {
             document = next
             dirty = true
             syncCoreDocumentFromModel()
-            refreshAudioMix()
+            syncTransportAfterEdit()
         }
     }
 

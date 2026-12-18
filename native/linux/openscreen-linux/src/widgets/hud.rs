@@ -73,6 +73,7 @@ pub struct HudWindowWidget {
     pub orient_btn: gtk4::Button,
     pub source_btn: gtk4::Button,
     pub sys_audio_btn: gtk4::ToggleButton,
+    pub auto_zoom_switch: gtk4::Switch,
     pub mic_btn: gtk4::ToggleButton,
     pub camera_toggle_btn: gtk4::ToggleButton,
     pub cam_eye_btn: gtk4::ToggleButton,
@@ -221,7 +222,7 @@ impl HudWindowWidget {
             "#f5f7fa",
             "video-display-symbolic",
         ));
-        let source_lbl = gtk4::Label::new(Some("Screen"));
+        let source_lbl = gtk4::Label::new(Some(&catalog.t_or("editor.rec.entireScreen", "Screen")));
         source_lbl.add_css_class("heading");
         source_inner.append(&source_lbl);
         source_btn.set_child(Some(&source_inner));
@@ -312,19 +313,19 @@ impl HudWindowWidget {
         pop_box.add_css_class("openscreen-popover-surface");
         pop_box.set_width_request(340);
 
-        let pop_title = gtk4::Label::new(Some("Device settings"));
+        let pop_title = gtk4::Label::new(Some(&catalog.t_or("launch.deviceSettings.title", "Device settings")));
         pop_title.add_css_class("title-4");
         pop_title.set_xalign(0.0);
         pop_box.append(&pop_title);
 
         // Microphone section
-        let mic_hdr = gtk4::Label::new(Some("Microphone"));
+        let mic_hdr = gtk4::Label::new(Some(&catalog.t_or("editor.rec.microphone", "Microphone")));
         mic_hdr.add_css_class("heading");
         mic_hdr.set_xalign(0.0);
         pop_box.append(&mic_hdr);
 
         let mic_labels: Vec<String> = if real_mics.is_empty() {
-            vec!["No microphone found".to_string()]
+            vec![catalog.t_or("launch.deviceSettings.noMicrophones", "No microphone found")]
         } else {
             real_mics.iter().map(|m| m.display_name.clone()).collect()
         };
@@ -346,7 +347,7 @@ impl HudWindowWidget {
         let vu_bar = gtk4::ProgressBar::new();
         vu_bar.add_css_class("openscreen-vu-bar");
         vu_bar.set_fraction(0.0);
-        let vu_hint = gtk4::Label::new(Some("Live microphone input level"));
+        let vu_hint = gtk4::Label::new(Some(&catalog.t_or("launch.deviceSettings.micHint", "Live microphone input level")));
         vu_hint.add_css_class("caption");
         vu_hint.add_css_class("openscreen-muted");
         vu_hint.set_xalign(0.0);
@@ -354,13 +355,13 @@ impl HudWindowWidget {
         pop_box.append(&vu_hint);
 
         // Camera section
-        let cam_hdr = gtk4::Label::new(Some("Camera"));
+        let cam_hdr = gtk4::Label::new(Some(&catalog.t_or("editor.rec.camera", "Camera")));
         cam_hdr.add_css_class("heading");
         cam_hdr.set_xalign(0.0);
         pop_box.append(&cam_hdr);
 
         let cam_labels: Vec<String> = if real_cams.is_empty() {
-            vec!["No camera found".to_string()]
+            vec![catalog.t_or("editor.rec.noCameraFound", "No camera found")]
         } else {
             real_cams
                 .iter()
@@ -395,7 +396,7 @@ impl HudWindowWidget {
 
         // 3s Countdown toggle + Auto-zoom toggle
         let countdown_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-        let countdown_lbl = gtk4::Label::new(Some("3s countdown before recording"));
+        let countdown_lbl = gtk4::Label::new(Some(&format!("{} · 3 s", catalog.t_or("editor.rec.countdown", "Countdown"))));
         countdown_lbl.set_hexpand(true);
         countdown_lbl.set_xalign(0.0);
         let countdown_switch = gtk4::Switch::new();
@@ -416,8 +417,9 @@ impl HudWindowWidget {
         pop_box.append(&countdown_row);
 
         let az_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-        let az_lbl = gtk4::Label::new(Some("Auto-zoom after recording"));
+        let az_lbl = gtk4::Label::new(Some(&catalog.t_or("editor.rec.autoZoom", "Auto-zoom after recording")));
         az_lbl.set_hexpand(true);
+        az_lbl.set_wrap(true);
         az_lbl.set_xalign(0.0);
         let az_switch = gtk4::Switch::new();
         az_switch.set_active(true);
@@ -1366,6 +1368,7 @@ impl HudWindowWidget {
             orient_btn,
             source_btn,
             sys_audio_btn,
+            auto_zoom_switch: az_switch,
             mic_btn,
             camera_toggle_btn,
             cam_eye_btn,

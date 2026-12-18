@@ -137,6 +137,7 @@ fn make_rich_doc() -> AxcutDocument {
         ],
         words: vec![
             AxcutWord {
+                fragment_of: None,
                 id: "w1".into(),
                 segment_id: "seg_1".into(),
                 text: "Welcome".into(),
@@ -148,6 +149,7 @@ fn make_rich_doc() -> AxcutDocument {
                 keep_voice: false,
             },
             AxcutWord {
+                fragment_of: None,
                 id: "w2".into(),
                 segment_id: "seg_2".into(),
                 text: "um".into(),
@@ -159,6 +161,7 @@ fn make_rich_doc() -> AxcutDocument {
                 keep_voice: false,
             },
             AxcutWord {
+                fragment_of: None,
                 id: "w3".into(),
                 segment_id: "seg_4".into(),
                 text: "OpenScreen".into(),

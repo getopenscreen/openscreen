@@ -260,7 +260,7 @@ fn prepare_speaker(
         cancel,
         remote,
     )?;
-    if speaker.from_profile {
+    if speaker.from_profile && plan.reference.is_none() {
         let mut profile = avatar_store::load_avatar_profile(config);
         let path = profile.voice_sample_path.as_deref().map(Path::new);
         ensure!(path == Some(source), "Le profil Avatar a changé.");

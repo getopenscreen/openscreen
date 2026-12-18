@@ -181,12 +181,53 @@ Writing a subtitle file requires edit permission. It does not change the saved p
 
 ### Review, render and export
 
-For lip-sync use available filmed camera footage or call `configureAvatar` with a consented
-local `videoSamplePath` (MP4). A guided recording is about ten seconds. `voiceSamplePath`
-and `voiceTranscript` are optional for a cloned voice. A still portrait alone is insufficient
-for video-to-video lip-sync. A headless server cannot prompt the user to record a camera or
-microphone take. `openStudio` requires the desktop. `getAvatarStatus` reports the saved
-reference. `reviewNarration` checks the actual project and its available camera footage.
+Lip-sync uses filmed project footage or a consented local video. A still portrait alone
+is insufficient. There are two ways to provide a video when a clip has no webcam.
+
+- **One request.** Send the same `avatarReference` to `reviewNarration` and
+  `generateNarration`. This is the preferred route for an agent handling a temporary
+  recording. It leaves the global avatar untouched.
+- **Global profile.** Use `configureAvatar` with `videoSamplePath` only when the user
+  wants to replace their saved reference across projects. Optional `voiceSamplePath`
+  and `voiceTranscript` configure the saved voice sample. `getAvatarStatus` reports this
+  saved profile. `openStudio` and live camera or microphone recording require the desktop.
+
+#### Use an existing reference for a single render
+
+Select a passage with sound, then send `editNarration` with `op: "setMedia"`,
+`voice: false`, `camera: true` and the selected target. A silent passage needs recorded
+or generated speech before lip-sync can use it. Review with the following arguments.
+
+```json
+{
+  "projectId": "demo",
+  "avatarReference": {
+    "videoSamplePath": "/path/to/consented-presenter.mp4",
+    "voiceSamplePath": "/path/to/consented-speaker.wav",
+    "voiceTranscript": "Welcome to OpenScreen."
+  }
+}
+```
+
+The MP4 is required and limited to 128 MiB. The optional WAV is limited to 16 MiB.
+Use absolute paths to local files of 1–60 seconds. A guided capture is about ten seconds.
+The optional `voiceTranscript` accompanies the WAV and accepts up to 4096 characters.
+A model that supports automatic speaker cloning uses the sample when a voice is requested
+and the selected speaker is automatic. An existing voice or an explicit preset stays in use.
+The current clip's usable filmed webcam still has priority. Inspect
+`avatarReference.videoUsed` and `avatarReference.voiceSampleUsed` on the review to see
+which supplied samples are selected.
+
+This option requires edit permission. Pass the identical object and the latest `reviewId`
+to `generateNarration`, including for cached media. Changing a file's contents, even at
+the same path, invalidates the review. The operation reads the approved bytes locally and
+uses private temporary files during rendering. It does not install an avatar, save the
+temporary speaker ID or retain the reference for another call. Rendered media can remain
+in the normal cache. For a paid render, obtain explicit consent before sending audio and
+video excerpts to the provider. The provider receives media bytes under generic filenames.
+Local paths stay on the host.
+
+#### Apply media and deliver the project
 
 | Tool | How to use it |
 |---|---|

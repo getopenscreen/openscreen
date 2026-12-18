@@ -266,6 +266,7 @@ mod tests {
             }],
             words: vec![
                 AxcutWord {
+                    fragment_of: None,
                     keep_voice: false,
                     camera_requested: None,
                     id: "w1".into(),
@@ -277,6 +278,7 @@ mod tests {
                     source: None,
                 },
                 AxcutWord {
+                    fragment_of: None,
                     keep_voice: false,
                     camera_requested: None,
                     id: "w2".into(),

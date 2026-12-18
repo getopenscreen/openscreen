@@ -106,7 +106,11 @@ jobs:
       # ggml-base and ggml-cpu import VCOMP140.dll. Stage it before the
       # loader smoke test, which deliberately strips the runner's PATH.
       - name: Stage Windows runtime for Whisper
-        run: npm run stage:vcomp -- --arch=x64
+        shell: pwsh
+        run: |
+          npm run stage:vcomp -- --arch=x64
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./scripts/windows-preview/stage-vulkan-loader.ps1
 
       - name: Stage Whisper matching this revision
         shell: bash

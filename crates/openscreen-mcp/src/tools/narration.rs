@@ -1,8 +1,8 @@
 //! Transcript V3 tools. The native document engine owns projection, edits and
 //! restoration. Rendering and credentials live in the host, never in the DSL.
 use super::{
-    apply_project_mutation, require_str, McpCallToolResult, McpCoreContext, McpSpeechBackend,
-    McpToolAnnotations, McpToolDefinition,
+    apply_project_mutation, consent_refusal, require_str, McpAvatarReference, McpCallToolResult,
+    McpCoreContext, McpSpeechBackend, McpToolAnnotations, McpToolDefinition,
 };
 use anyhow::{ensure, Context, Result};
 use openscreen_core::{
@@ -19,6 +19,15 @@ pub(super) fn definitions() -> [McpToolDefinition; 4] {
         "description":"Unicode scalar offsets in getNarration.text, [start,end). Equal offsets place a caret. Re-read offsets after each edit.",
         "properties":{"start":{"type":"integer","minimum":0},"end":{"type":"integer","minimum":0}},
         "required":["start","end"]
+    });
+    let reference = json!({
+        "type":"object","additionalProperties":false,
+        "description":"Optional consented local fallback for this call only. Repeat the identical reference at generation with the latest reviewId. Does not change the saved avatar or open a device.",
+        "properties":{
+            "videoSamplePath":{"type":"string","minLength":1,"description":"Absolute local MP4, 1–60 seconds, up to 128 MiB."},
+            "voiceSamplePath":{"type":"string","minLength":1,"description":"Optional absolute WAV, 1–60 seconds, up to 16 MiB, for automatic speaker cloning."},
+            "voiceTranscript":{"type":"string","maxLength":4096}
+        },"required":["videoSamplePath"]
     });
     let project = json!({"type":"string","minLength":1});
     let read = json!({
@@ -60,7 +69,9 @@ pub(super) fn definitions() -> [McpToolDefinition; 4] {
         McpToolDefinition{
             name:"reviewNarration",
             description:"Preview pending voice and video-to-video lip-sync, cache hits, costs requiring confirmation, skipped silent spans and setup issues. No rendering, network upload or provider charges.",
-            input_schema:read,annotations:read_only,
+            input_schema:json!({"type":"object","additionalProperties":false,
+                "properties":{"projectId":project,"avatarReference":reference},"required":["projectId"]
+            }),annotations:read_only,
         },
         McpToolDefinition{
             name:"generateNarration",
@@ -68,6 +79,7 @@ pub(super) fn definitions() -> [McpToolDefinition; 4] {
             input_schema:json!({
                 "type":"object","additionalProperties":false,"properties":{
                     "projectId":project,
+                    "avatarReference":reference,
                     "allowPaid":{"type":"boolean","default":false},
                     "reviewId":{"type":"string","description":"Confirmation bound to the reviewed media plan, required for provider calls."}
                 },"required":["projectId"]
@@ -131,13 +143,25 @@ fn checked_revision(doc: &AxcutDocument, args: &Value) -> Result<String> {
 
 pub(super) fn call(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCallToolResult> {
     let id = require_str(args, "projectId")?;
+    let reference: Option<McpAvatarReference> = if let Some(value) = args.get("avatarReference") {
+        ensure!(
+            matches!(name, "reviewNarration" | "generateNarration"),
+            "Use avatarReference only for review and generation"
+        );
+        if !ctx.edits_enabled() {
+            return consent_refusal(name);
+        }
+        Some(serde_json::from_value(value.clone())?)
+    } else {
+        None
+    };
     match name {
         "getNarration" => {
             McpCallToolResult::ok_json(&with_revision(narration::inspect(&ctx.read_project(id)?)?))
         }
-        "reviewNarration" => {
-            McpCallToolResult::ok_json(&host(ctx)?.review_narration(&ctx.read_project(id)?)?)
-        }
+        "reviewNarration" => McpCallToolResult::ok_json(
+            &host(ctx)?.review_narration(&ctx.read_project(id)?, reference.as_ref())?,
+        ),
         "editNarration" => {
             let preview = args
                 .get("preview")
@@ -173,7 +197,15 @@ pub(super) fn call(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<Mcp
                 .get("allowPaid")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            host(ctx)?.generate_narration(doc, paid, args.get("reviewId").and_then(Value::as_str))
+            let review = args
+                .get("reviewId")
+                .map(|_| require_str(args, "reviewId"))
+                .transpose()?;
+            ensure!(
+                reference.is_none() || review.is_some(),
+                "Review this avatarReference with reviewNarration before generating"
+            );
+            host(ctx)?.generate_narration(doc, paid, review, reference.as_ref())
         }),
         _ => unreachable!(),
     }

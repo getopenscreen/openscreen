@@ -258,6 +258,7 @@ public struct AxcutWordModel: Codable, Equatable, Identifiable, Sendable {
     public var source: WordSourceModel?
     public var cameraRequested: Bool?
     public var keepVoice: Bool?
+    public var fragmentOf: String?
 }
 
 public enum TranscriptSegmentKindModel: String, Codable, Sendable {

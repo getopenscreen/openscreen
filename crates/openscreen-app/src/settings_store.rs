@@ -3917,6 +3917,28 @@ pub fn build_freeze_frame_extension_clip(
     fps: f64,
     out_mp4_path: &Path,
 ) -> Result<()> {
+    build_freeze_frame_from_window(
+        host_video_path, (cut_source_sec - 0.25).max(0.)..=cut_source_sec,
+        audio_wav_path, duration_sec, width, height, fps, out_mp4_path,
+    )
+}
+
+/// Decode from the start of the window and hold the image at its end. At
+/// video EOF the last real picture can precede the requested PTS by more
+/// than one nominal frame, particularly in VFR and audio-tailed recordings.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_freeze_frame_from_window(
+    host_video_path: Option<&Path>,
+    window: std::ops::RangeInclusive<f64>,
+    audio_wav_path: Option<&Path>,
+    duration_sec: f64,
+    width: u32,
+    height: u32,
+    fps: f64,
+    out_mp4_path: &Path,
+) -> Result<()> {
+    let from = window.start().max(0.);
+    let offset = (*window.end() - from).max(0.);
     let ffmpeg = find_ffmpeg_binary()
         .ok_or_else(|| anyhow::anyhow!("bundled `ffmpeg` binary not found to build speech clip"))?;
     if let Some(parent) = out_mp4_path.parent() {
@@ -3935,7 +3957,7 @@ pub fn build_freeze_frame_extension_clip(
 
     let has_host = host_video_path.is_some_and(Path::is_file);
     if let Some(host) = host_video_path.filter(|p| p.is_file()) {
-        cmd.args(["-ss", &format!("{:.3}", cut_source_sec.max(0.0)), "-i"])
+        cmd.args(["-ss", &format!("{from:.6}"), "-i"])
             .arg(host);
     } else {
         cmd.args([
@@ -3950,8 +3972,13 @@ pub fn build_freeze_frame_extension_clip(
     }
 
     if has_host {
+        // Extend before selecting the cut so a trailing audio-only interval
+        // still yields the final picture. Extend the selected frame before
+        // fps too: fps can discard a single 16 ms input frame at 30 Hz.
+        let tail = offset + 1.;
+        let pad = dur + 1.;
         let vf = format!(
-            "[0:v]trim=start_frame=0:end_frame=1,setpts=PTS-STARTPTS,scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,fps={fps_str},tpad=stop_mode=clone:stop_duration={dur_str},format=yuv420p[v]"
+            "[0:v]tpad=stop_mode=clone:stop_duration={tail:.6},trim=start={offset:.6},trim=start_frame=0:end_frame=1,setpts=PTS-STARTPTS,scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,tpad=stop_mode=clone:stop_duration={pad:.6},fps={fps_str},format=yuv420p[v]"
         );
         cmd.args(["-filter_complex", &vf, "-map", "[v]"]);
     } else {
@@ -5359,6 +5386,9 @@ pub fn resolve_bundled_asset_path(raw: &str) -> String {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             roots.push(dir.join("../Resources"));
+            // Debian and AppDir install the same public tree beside usr/bin.
+            #[cfg(target_os = "linux")]
+            roots.push(dir.join("../share/openscreen"));
         }
         for anc in exe.ancestors() {
             roots.push(anc.to_path_buf());

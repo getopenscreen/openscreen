@@ -51,6 +51,7 @@ fn transcript<'a>(doc: &'a mut AxcutDocument, id: &str) -> Result<&'a mut AxcutT
                 let key = format!("{}_w{}", seg.id, i);
                 seg.word_ids.push(key.clone());
                 tr.words.push(AxcutWord {
+                    fragment_of: None,
                     keep_voice: false,
                     camera_requested: None,
                     id: key,
@@ -89,6 +90,7 @@ fn sync(doc: &mut AxcutDocument, id: &str) -> Result<()> {
     let mut seen = std::collections::HashSet::new();
     let mut previous = None;
     let mut segments = Vec::<AxcutTranscriptSegment>::new();
+    let mut prior_word = None;
     for w in &mut tr.words {
         if previous.as_ref() != Some(&w.segment_id) {
             previous = Some(w.segment_id.clone());
@@ -108,12 +110,13 @@ fn sync(doc: &mut AxcutDocument, id: &str) -> Result<()> {
         }
         let seg = segments.last_mut().unwrap();
         w.segment_id.clone_from(&seg.id);
-        if !seg.word_ids.is_empty() {
-            seg.text.push(' ');
+        if seg.word_ids.is_empty() {
+            prior_word = None;
         }
-        seg.text.push_str(&w.text);
+        w.append_text(&mut seg.text, prior_word);
         seg.end_sec = w.end_sec;
         seg.word_ids.push(w.id.clone());
+        prior_word = Some(&*w);
     }
     tr.segments = segments;
     let target = doc.timeline.clips.iter_mut().find(|v| v.id == id).unwrap();
@@ -234,7 +237,47 @@ fn remove_rendered_voice(
     }
 }
 
-fn split_at(tr: &mut AxcutTranscript, at: f64) {
+/// Removing a trim or an inserted hold restores the original token and ID.
+/// Keep distinct edits and any boundary still needed by another trim.
+pub(crate) fn rejoin_word_fragments(doc: &mut AxcutDocument, id: &str) -> Result<()> {
+    let c = clip(doc, id)?;
+    let Some(tr) = doc.transcripts.iter().find(|t| t.asset_id == c.asset_id) else {
+        return Ok(());
+    };
+    if !tr.words.iter().any(|w| w.fragment_of.is_some()) {
+        return Ok(());
+    }
+    let cuts: Vec<_> = doc.timeline.trim_ranges.iter()
+        .filter(|cut| trim_applies_to_clip(cut, &c))
+        .collect();
+    let mut words = Vec::<AxcutWord>::with_capacity(tr.words.len());
+    for w in &tr.words {
+        if let Some(left) = words.last_mut().filter(|left| {
+            w.continues(left)
+                && left.source == w.source
+                && left.original_text == w.original_text
+                && left.keep_voice == w.keep_voice
+                && left.camera_requested == w.camera_requested
+                && left.start_sec + EPS >= c.source_start_sec
+                && w.end_sec <= c.resolved_source_end_sec() + EPS
+                && !cuts.iter().any(|t| {
+                    t.start_sec < w.end_sec - EPS && t.end_sec > left.start_sec + EPS
+                })
+        }) {
+            left.text.push_str(&w.text);
+            left.end_sec = w.end_sec;
+        } else {
+            words.push(w.clone());
+        }
+    }
+    if words.len() != tr.words.len() {
+        transcript(doc, id)?.words = words;
+        sync(doc, id)?;
+    }
+    Ok(())
+}
+
+fn split_at(tr: &mut AxcutTranscript, at: f64, preserve_token: bool) {
     let Some(w) = tr
         .words
         .iter_mut()
@@ -254,6 +297,9 @@ fn split_at(tr: &mut AxcutTranscript, at: f64) {
     }
     let mut right = w.clone();
     right.text = w.text.split_off(w.text.char_indices().nth(part).unwrap().0);
+    if preserve_token {
+        right.fragment_of = Some(w.fragment_of.clone().unwrap_or_else(|| w.id.clone()));
+    }
     right.id = uid("word");
     right.start_sec = at;
     w.end_sec = at;
@@ -298,8 +344,8 @@ fn write(
             .any(|c| c.id == id && c.is_synth_speech())
     });
     let tr = transcript(doc, id)?;
-    split_at(tr, span.start);
-    split_at(tr, span.end);
+    split_at(tr, span.start, false);
+    split_at(tr, span.end, false);
     tr.words
         .retain(|w| w.end_sec <= span.start + EPS || w.start_sec >= span.end - EPS);
     let segment = uid("narration");
@@ -325,6 +371,7 @@ fn write(
             let end = start + value[byte..next].chars().count();
             let text = value[byte..if last { next } else { i }].to_owned();
             tr.words.push(AxcutWord {
+                fragment_of: None,
                 keep_voice: false,
                 camera_requested: None,
                 id: uid("word"),
@@ -348,7 +395,7 @@ fn insert(doc: &mut AxcutDocument, host: &AxcutClip, at: f64, seconds: f64) -> R
     let t = source(host, at);
     if t > host.source_start_sec + EPS && t < host.resolved_source_end_sec() - EPS {
         let tr = transcript(doc, &host.id)?;
-        split_at(tr, t);
+        split_at(tr, t, true);
         sync(doc, &host.id)?;
     }
     insert_hold(doc, &host.id, t, seconds)
@@ -921,7 +968,7 @@ impl<G> Session<'_, G> {
                         && q.time.start + EPS < raw(c, x)
                         && raw(c, x) < q.time.end - EPS
                 }) {
-                    split_at(transcript(&mut doc, &c.id)?, x);
+                    split_at(transcript(&mut doc, &c.id)?, x, true);
                     sync(&mut doc, &c.id)?;
                 }
             }

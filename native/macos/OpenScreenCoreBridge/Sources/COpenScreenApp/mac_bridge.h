@@ -1,6 +1,8 @@
 #pragma once
 #include "openscreen_core.h"
 
+OsStatus os_mac_migrate_v2(const char *, size_t, const char *, OsOwnedStr *);
+
 typedef struct OsMacCursor OsMacCursor;
 OsMacCursor *os_mac_cursor_create(void);
 void os_mac_cursor_destroy(OsMacCursor *);

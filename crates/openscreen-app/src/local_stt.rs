@@ -162,6 +162,43 @@ pub fn transcribe_file(
     Ok(json!({"text":text,"durationSec":duration,"detectedLanguage":detected,"segments":segments}))
 }
 
+/// Apply recognition to the occurrence captured when the worker started.
+/// The media library and automatic import can explicitly target the source.
+pub fn apply_recognition(
+    doc: &mut openscreen_core::document::AxcutDocument,
+    mut tr: openscreen_core::document::AxcutTranscript,
+    clip_id: Option<&str>,
+) -> Result<()> {
+    use openscreen_core::{narration_clips::isolate_clip, timeline::sync_clip_words};
+    ensure!(doc.assets.iter().any(|a| a.id == tr.asset_id), "Recording removed");
+    if let Some(id) = clip_id {
+        let clip = doc.timeline.clips.iter().find(|c| c.id == id).context("Clip removed")?;
+        ensure!(clip.asset_id == tr.asset_id && clip.inserted_speech.is_none(), "Clip changed");
+        ensure!(tr.words.iter().any(|w| {
+            let mid = (w.start_sec + w.end_sec) * 0.5;
+            clip.source_start_sec <= mid && mid < clip.resolved_source_end_sec()
+        }), "No timed speech in this clip");
+        tr.asset_id = isolate_clip(doc, id)?;
+    }
+    if let Some(old) = doc.transcripts.iter().find(|t| t.asset_id == tr.asset_id) {
+        openscreen_core::stt::merge_preserved_word_edits(old, &mut tr);
+    }
+    for clip in &mut doc.timeline.clips {
+        if clip.asset_id == tr.asset_id {
+            sync_clip_words(clip, &tr);
+        }
+    }
+    if doc.project.primary_asset_id.as_deref() == Some(&tr.asset_id) {
+        doc.transcript = Some(tr.clone());
+    }
+    if let Some(asset) = doc.assets.iter_mut().find(|a| a.id == tr.asset_id) {
+        asset.transcription_failure = None;
+    }
+    doc.transcripts.retain(|t| t.asset_id != tr.asset_id);
+    doc.transcripts.push(tr);
+    Ok(())
+}
+
 /// Import recognition into just one occurrence. Re-transcribing edited text
 /// would lose corrections and media requests, so it requires a fresh clip.
 pub fn transcribe_clip(
@@ -171,12 +208,8 @@ pub fn transcribe_clip(
     language: Option<&str>,
     prompt: Option<&str>,
 ) -> Result<Value> {
-    use openscreen_core::{
-        document::{
-            AxcutTranscript, AxcutTranscriptSegment, AxcutWord, TranscriptSegmentKind, WordSource,
-        },
-        narration_clips::isolate_clip,
-        timeline::sync_clip_words,
+    use openscreen_core::document::{
+        AxcutTranscript, AxcutTranscriptSegment, AxcutWord, TranscriptSegmentKind, WordSource,
     };
     let idx = doc
         .timeline
@@ -216,7 +249,7 @@ pub fn transcribe_clip(
         prompt,
         Some(duration),
     )?;
-    let asset_id = isolate_clip(doc, clip_id)?;
+    let asset_id = clip.asset_id.clone();
     let mut tr = AxcutTranscript {
         asset_id: asset_id.clone(),
         language: detected
@@ -234,6 +267,7 @@ pub fn transcribe_clip(
             let word_id = format!("{asset_id}_{}", word.id);
             word_ids.push(word_id.clone());
             tr.words.push(AxcutWord {
+                fragment_of: None,
                 id: word_id,
                 segment_id: id.clone(),
                 start_sec: word.start_sec,
@@ -254,18 +288,10 @@ pub fn transcribe_clip(
             word_ids,
         });
     }
-    let clip = &mut doc.timeline.clips[idx];
-    sync_clip_words(clip, &tr);
-    ensure!(!clip.word_refs.is_empty(), "No timed speech in this clip");
-    let summary = json!({"clipId":clip_id,"assetId":asset_id,"language":tr.language,"wordCount":clip.word_refs.len()});
-    if doc.project.primary_asset_id.as_deref() == Some(&asset_id) {
-        doc.transcript = Some(tr.clone());
-    }
-    doc.transcripts.push(tr);
-    if let Some(asset) = doc.assets.iter_mut().find(|a| a.id == asset_id) {
-        asset.transcription_failure = None;
-    }
-    Ok(summary)
+    let language = tr.language.clone();
+    apply_recognition(doc, tr, Some(clip_id))?;
+    let clip = &doc.timeline.clips[idx];
+    Ok(json!({"clipId":clip_id,"assetId":clip.asset_id,"language":language,"wordCount":clip.word_refs.len()}))
 }
 
 /// JSON response used by the macOS editor bridge.

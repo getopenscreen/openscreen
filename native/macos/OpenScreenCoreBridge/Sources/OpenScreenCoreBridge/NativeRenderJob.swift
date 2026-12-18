@@ -50,6 +50,24 @@ public final class NarrationCursor {
 }
 
 public extension OpenScreenDocument {
+    /// Current project documents keep strict validation. Only the original
+    /// v2 recording envelope goes through the dedicated import path.
+    static func parseProject(_ raw: String, title: String) throws -> OpenScreenDocument {
+        do {
+            return try OpenScreenDocument(json: raw)
+        } catch {
+            guard let header = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
+                  header["schemaVersion"] == nil, header["version"] as? Int == 2 else { throw error }
+            var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+            try raw.withCString { ptr in
+                try title.withCString { stem in
+                    try checkStatus(os_mac_migrate_v2(ptr, raw.utf8.count, stem, &owned))
+                }
+            }
+            return try OpenScreenDocument(json: consumeOwnedString(owned))
+        }
+    }
+
     func programmeTime(raw: Double) -> Double { os_mac_programme_time(handle, raw) }
 }
 

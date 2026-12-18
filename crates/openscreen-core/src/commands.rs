@@ -537,6 +537,7 @@ pub fn apply_command_raw(
                                 }
                             }
                         }
+                        crate::narration::rejoin_word_fragments(doc, &left_id)?;
                     }
                 }
             }
@@ -838,6 +839,7 @@ pub fn apply_command_raw(
                     .unwrap_or_else(|| "seg_1".to_string());
 
                 let word = AxcutWord {
+                    fragment_of: None,
                     keep_voice: false,
                     camera_requested: None,
                     id: new_word_id.clone(),
@@ -951,6 +953,7 @@ mod tests {
             }],
             words: vec![
                 AxcutWord {
+                    fragment_of: None,
                     keep_voice: false,
                     camera_requested: None,
                     id: "w1".into(),
@@ -962,6 +965,7 @@ mod tests {
                     source: None,
                 },
                 AxcutWord {
+                    fragment_of: None,
                     keep_voice: false,
                     camera_requested: None,
                     id: "w2".into(),

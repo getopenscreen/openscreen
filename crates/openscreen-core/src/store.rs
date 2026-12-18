@@ -1093,6 +1093,7 @@ mod tests {
                 word_ids: vec!["w_1".into()],
             }],
             words: vec![AxcutWord {
+                fragment_of: None,
                 keep_voice: false,
                 camera_requested: None,
                 id: "w_1".into(),

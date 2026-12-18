@@ -18,6 +18,20 @@ final class OpenScreenAppTests: XCTestCase {
         XCTAssertEqual(EditorPanelLayout.height(392, shellHeight: 898), 392)
     }
 
+    func testInsertOnlyAtTheFarEdgeOfTheFinalSilentInterval() {
+        let silence = NarrationSheet.Piece(
+            start: 0, end: 1, clipId: "A", startSec: 2, endSec: 3, sourceStartSec: 2,
+            silence: true, erased: false, edited: false, voiceRequested: false,
+            generatedVoice: false, cameraRequested: false, hasCamera: false
+        )
+        let sheet = NarrationSheet(text: " ", pieces: [silence], cuts: [], cameraPassages: nil,
+                                   shortageSec: nil, caret: nil, positionSec: nil)
+        XCTAssertFalse(sheet.suggestsInsert(at: 0..<0))
+        XCTAssertFalse(sheet.suggestsInsert(at: 0..<1))
+        XCTAssertTrue(sheet.suggestsInsert(at: 1..<1))
+        XCTAssertEqual(sheet.position(1), 3)
+    }
+
     func testNarrationOffsetsKeepSurrogatePairsAndAccents() {
         let map = NarrationIndices("é🟢e\u{301}")
         XCTAssertEqual(map.utf16(2), 3)
@@ -156,6 +170,59 @@ final class OpenScreenAppTests: XCTestCase {
         XCTAssertEqual(inserted["animatedWebcamPath"], .string("generated.mov"))
         XCTAssertEqual(saved.assets[0].cameraTrack?.recordedSourcePath, "original.mov")
         XCTAssertNotNil(saved.assets[0].cameraTrack?.narrationCamera)
+    }
+
+    @MainActor
+    func testImportOriginalV2EnvelopePreservesInputAndTitle() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + " été.openscreen")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let raw = #"{"version":2,"videoPath":"missing-source.mov","editor":{"trimRegions":[{"id":"t","startMs":300,"endMs":800}]}}"#
+        try Data(raw.utf8).write(to: url)
+        let controller = AppDocumentController(document: AppDocumentController.makeEmptyFallbackDocument(title: "Test"))
+        XCTAssertTrue(controller.loadProjectFile(url: url), controller.lastError ?? "")
+        XCTAssertEqual(controller.document.project.title, url.deletingPathExtension().lastPathComponent)
+        XCTAssertEqual(controller.document.assets.first?.originalPath, "missing-source.mov")
+        XCTAssertEqual(controller.document.timeline.trimRanges.first?.startSec, 0.3)
+        XCTAssertEqual(try Data(contentsOf: url), Data(raw.utf8))
+        try Data(#"{"version":2,"schemaVersion":9,"timeline":false}"#.utf8).write(to: url)
+        XCTAssertFalse(controller.loadProjectFile(url: url))
+    }
+
+    @MainActor
+    func testRemovingLastClipClampsThePlayheadOnDeleteAndRedo() {
+        var doc = AppDocumentController.makeSampleDemoDocument()
+        var duplicate = doc.timeline.clips[0]
+        duplicate.id = "copy"
+        duplicate.timelineStartSec += 24
+        duplicate.timelineEndSec += 24
+        doc.timeline.clips.append(duplicate)
+        let controller = AppDocumentController(document: doc)
+        controller.seek(to: 40)
+        controller.selection = .clip(id: duplicate.id)
+        controller.deleteSelectedElement()
+        XCTAssertEqual(controller.timelineSec, 24)
+        controller.undo()
+        controller.seek(to: 40)
+        XCTAssertEqual(controller.timelineSec, 40)
+        controller.redo()
+        XCTAssertEqual(controller.timelineSec, 24)
+    }
+
+    @MainActor
+    func testMetalAndPausedStageShareScreenBoundsAndSquareCamera() {
+        let controller = AppDocumentController(document: AppDocumentController.makeSampleDemoDocument())
+        for size in [CGSize(width: 900, height: 450), CGSize(width: 510, height: 450)] {
+            let frame = PreviewStageLayout(size: size, composition: controller.composition)
+            let live = frame.normalizedCamera
+            let viewport = frame.viewport
+            XCTAssertEqual(viewport.x + viewport.width * 0.5, Float(size.width * 0.5), accuracy: 0.01)
+            XCTAssertEqual(viewport.y + viewport.height * 0.5, Float(size.height * 0.5), accuracy: 0.01)
+            XCTAssertEqual(live.z * viewport.width, Float(frame.camera.width), accuracy: 0.01)
+            XCTAssertEqual(live.w * viewport.height, Float(frame.camera.width), accuracy: 0.01)
+            XCTAssertEqual(live.x * viewport.width + Float(frame.border), Float(frame.camera.minX), accuracy: 0.01)
+            XCTAssertEqual(live.y * viewport.height + Float(frame.border), Float(frame.camera.minY), accuracy: 0.01)
+        }
+        XCTAssertEqual(MetalSceneParamsBuilder.build(from: controller).cursorNorm.x, -1)
     }
 
     func testCandidateVersionUsesTheFullPackagedLabel() {

@@ -4,6 +4,12 @@ on:
   pull_request:
     paths:
       - "native/linux/**"
+      - "public/wallpapers/**"
+      - "public/cursors/**"
+      - "public/sounds/**"
+      - "public/fonts/**"
+      - "public/mediapipe/selfie_segmentation/**"
+      - "src/i18n/locales/**"
       - "crates/openscreen-core/**"
       - "crates/openscreen-app/**"
       - "crates/openscreen-win/**"
@@ -20,6 +26,12 @@ on:
     branches: [main, feat/ai-edition, feat/native-openscreen-core, "feat/**", "integration/**", codex/rc3-native-integration, release/v3.0.0]
     paths:
       - "native/linux/**"
+      - "public/wallpapers/**"
+      - "public/cursors/**"
+      - "public/sounds/**"
+      - "public/fonts/**"
+      - "public/mediapipe/selfie_segmentation/**"
+      - "src/i18n/locales/**"
       - "crates/openscreen-core/**"
       - "crates/openscreen-app/**"
       - "crates/openscreen-win/**"

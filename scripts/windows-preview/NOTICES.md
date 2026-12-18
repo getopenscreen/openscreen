@@ -17,6 +17,7 @@ The shared build contains `ffmpeg-shared.exe` (upstream `ffmpeg.exe`) and the av
 ## Speech and camera
 
 - `whisper-stt-server.exe`, `whisper.dll` and the ggml sidecars use [whisper.cpp and ggml](https://github.com/ggml-org/whisper.cpp/tree/v1.9.1), [cpp-httplib](https://github.com/yhirose/cpp-httplib/tree/v0.18.1) and [nlohmann/json](https://github.com/nlohmann/json/tree/v3.11.3), all under MIT. Speech recognition models download separately.
+- The [Vulkan loader](https://vulkan.lunarg.com/sdk/home#windows) 1.4.370.0 ships beside the speech server. See `VulkanRT-License.txt` for its notices and licence texts.
 - [ONNX Runtime 1.27.1](https://github.com/microsoft/onnxruntime/tree/df2ba1cf8108aa63627cf4cdf8f807880b938616) is a Microsoft CPU runtime under MIT. Its third-party software notices are included.
 - `selfie_segmentation_landscape.onnx` derives from [MediaPipe Selfie Segmentation](https://google.github.io/mediapipe/solutions/selfie_segmentation), copyright The MediaPipe Authors, Apache-2.0. OpenScreen converted the landscape TFLite weights to ONNX and rewrote the HardSwish and transposed convolution operators in `scripts/convert-selfie-segmentation-to-onnx.py`.
 - `vcomp140.dll`, `msvcp140*.dll` and `vcruntime140*.dll` are Microsoft Visual C++ OpenMP and CRT components supplied under the [Visual Studio redistribution terms](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files).

@@ -16,6 +16,46 @@ fn status(result: Result<()>) -> OsStatus {
     }
 }
 
+/// Migrate the original version-2 recording envelope with the same converter
+/// as the CLI. Resolve relative paths before probing the recording in Swift.
+///
+/// # Safety
+/// The JSON buffer must be valid for len bytes. The UTF-8 stem is a
+/// NUL-terminated string. On success free the owned result with os_str_free.
+#[no_mangle]
+pub unsafe extern "C" fn os_mac_migrate_v2(
+    ptr: *const c_char,
+    len: usize,
+    stem: *const c_char,
+    out: *mut OsOwnedStr,
+) -> OsStatus {
+    status((|| {
+        let out = unsafe { out.as_mut() }.context("Missing output")?;
+        ensure!(!ptr.is_null() && !stem.is_null(), "Missing project");
+        let raw =
+            std::str::from_utf8(unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), len) })?;
+        let title = unsafe { std::ffi::CStr::from_ptr(stem) }.to_str()?;
+        let id: String = title
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let doc = openscreen_core::document::migrate_v2_project_to_axcut_document(
+            raw,
+            &id,
+            title,
+            &openscreen_core::store::now_iso8601(),
+        )?;
+        *out = OsOwnedStr::from_string(serde_json::to_string(&doc)?);
+        Ok(())
+    })())
+}
+
 #[no_mangle]
 pub extern "C" fn os_mac_cursor_create() -> *mut Editor {
     Box::into_raw(Box::default())

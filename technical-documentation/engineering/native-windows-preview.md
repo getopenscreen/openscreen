@@ -24,6 +24,8 @@ Use a Windows x64 checkout of the exact native revision with PowerShell 7, Node,
 npm run fetch:ffmpeg
 npm run build:native:win
 npm run fetch:onnxruntime
+npm run stage:vcomp -- --arch=x64
+./scripts/windows-preview/stage-vulkan-loader.ps1
 bash scripts/stage-whisper-stt.sh win32-x64
 ```
 

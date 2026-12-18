@@ -379,10 +379,72 @@ public final class ZeroCopyPreviewPlayer: ObservableObject, @unchecked Sendable 
     }
 }
 
+/// A single frame calculation for the paused image, the Metal transport and
+/// hit testing. Camera coordinates are relative to the background canvas.
+struct PreviewStageLayout {
+    let canvas: CGSize
+    let screen: CGRect
+    let border: CGFloat
+    let camera: CGRect
+
+    init(size: CGSize, composition comp: EditorCompositionSettings) {
+        let videoAspect: CGFloat = {
+            switch comp.aspectRatio {
+            case "16:10": return 16.0 / 10.0
+            case "9:16": return 9.0 / 16.0
+            case "1:1": return 1.0
+            case "4:3": return 4.0 / 3.0
+            default: return 16.0 / 9.0
+            }
+        }()
+        // Even border ratio relative to video width (at padding=45, border ≈ 0.0626 * videoW -> 683x417 around 607x342)
+        let borderRatio = max(0.0, min(0.20, CGFloat(comp.padding) * 0.00139))
+        let canvasAspect = (1.0 + 2.0 * borderRatio) / ((1.0 / videoAspect) + 2.0 * borderRatio)
+        let availW = max(1, size.width)
+        let availH = max(1, size.height)
+        let canvasW = min(availW, availH * canvasAspect)
+        let canvasH = canvasW / canvasAspect
+        let videoW = canvasW / (1.0 + 2.0 * borderRatio)
+        let videoH = videoW / videoAspect
+        let borderPx = (canvasW - videoW) * 0.5
+        canvas = CGSize(width: canvasW, height: canvasH)
+        screen = CGRect(x: (availW - videoW) * 0.5, y: (availH - videoH) * 0.5, width: videoW, height: videoH)
+        border = borderPx
+        let pipDiam = min(min(canvasW, canvasH), max(1, min(canvasW, canvasH) * CGFloat(comp.webcamSize)))
+        let margin = min(10, max(0, (min(canvasW, canvasH) - pipDiam) * 0.5))
+        let pipX: CGFloat = {
+            switch comp.webcamAnchor {
+            case "TopLeft", "Left", "BottomLeft": return margin
+            case "Top", "Bottom": return (canvasW - pipDiam) * 0.5
+            default: return canvasW - pipDiam - margin
+            }
+        }()
+        let pipY: CGFloat = {
+            switch comp.webcamAnchor {
+            case "TopLeft", "Top", "TopRight": return margin
+            case "Left", "Right": return (canvasH - pipDiam) * 0.5
+            default: return canvasH - pipDiam - margin
+            }
+        }()
+        camera = CGRect(x: pipX, y: pipY, width: pipDiam, height: pipDiam)
+    }
+
+    var viewport: OsViewportRect {
+        OsViewportRect(x: Float(screen.minX), y: Float(screen.minY),
+                       width: Float(screen.width), height: Float(screen.height), scale: 1)
+    }
+
+    var normalizedCamera: SIMD4<Float> {
+        SIMD4(Float((camera.minX - border) / screen.width),
+              Float((camera.minY - border) / screen.height),
+              Float(camera.width / screen.width), Float(camera.height / screen.height))
+    }
+}
+
 /// Builds GPU `MetalSceneRenderParams` from `AppDocumentController` state without CPU readback.
 @MainActor
 public enum MetalSceneParamsBuilder {
-    public static func build(from controller: AppDocumentController) -> MetalSceneRenderParams {
+    public static func build(from controller: AppDocumentController, stageSize: CGSize = CGSize(width: 1280, height: 720)) -> MetalSceneRenderParams {
         var params = MetalSceneRenderParams()
         let comp = controller.composition
 
@@ -409,10 +471,7 @@ public enum MetalSceneParamsBuilder {
 
         params.rotate180 = controller.previewClip?.rotation == 180
         if controller.previewClip?.camera != nil && (comp.layoutPreset == .pictureInPicture || comp.layoutPreset == .cameraOnly) {
-            let s = Float(comp.webcamSize)
-            let cx = Float(comp.webcamNormalizedX)
-            let cy = Float(comp.webcamNormalizedY)
-            params.webcamRectNorm = SIMD4<Float>(cx - s * 0.5, cy - s * 0.5, s, s)
+            params.webcamRectNorm = PreviewStageLayout(size: stageSize, composition: comp).normalizedCamera
         } else {
             params.webcamRectNorm = .zero
         }
@@ -425,7 +484,7 @@ public enum MetalSceneParamsBuilder {
         }()
         params.webcamMirror = comp.webcamMirror
 
-        if comp.editableCursorEnabled {
+        if comp.editableCursorEnabled && controller.hasRecordedCursor {
             let sample = controller.cursorSample(at: controller.timelineSec)
             params.cursorNorm = SIMD2<Float>(Float(sample.x), Float(sample.y))
             params.cursorScale = Float(comp.cursorScale)
@@ -529,10 +588,15 @@ public struct MetalZeroCopyCanvasRepresentable: NSViewRepresentable {
     public func makeNSView(context: Context) -> MetalZeroCopyHostView {
         let host = MetalZeroCopyHostView(frame: .zero)
         previewPlayer.perfTelemetry = controller.perfTelemetry
-        host.paddingPx = Float(controller.composition.padding)
+        host.stageViewport = { size in
+            PreviewStageLayout(size: size, composition: controller.composition).viewport
+        }
         host.onViewportChanged = { rect in
             DispatchQueue.main.async {
-                self.viewportRect = rect
+                let current = self.viewportRect
+                if current.x != rect.x || current.y != rect.y || current.width != rect.width || current.height != rect.height {
+                    self.viewportRect = rect
+                }
             }
         }
         let presentFrame: () -> Void = { [weak host] in
@@ -551,7 +615,7 @@ public struct MetalZeroCopyCanvasRepresentable: NSViewRepresentable {
                 guard let clip = controller.previewClip else {
                     previewPlayer.loadIfNeeded(path: nil)
                     cameraPlayer.loadIfNeeded(path: nil)
-                    host.submitZeroCopyScene(screenBuffer: nil, webcamBuffer: nil, params: MetalSceneParamsBuilder.build(from: controller))
+                    host.submitZeroCopyScene(screenBuffer: nil, webcamBuffer: nil, params: MetalSceneParamsBuilder.build(from: controller, stageSize: host.bounds.size))
                     return
                 }
                 previewPlayer.loadIfNeeded(path: clip.path)
@@ -571,7 +635,7 @@ public struct MetalZeroCopyCanvasRepresentable: NSViewRepresentable {
                 cameraPlayer.syncPlaybackTransport(playing: playing, sourceSec: camSec, rate: effectiveRate)
                 let webcamBuffer = clip.camera == nil ? nil : cameraPlayer.copyPixelBuffer(
                     atSourceSec: camSec, playing: playing, scrubbing: controller.isScrubbing)
-                let params = MetalSceneParamsBuilder.build(from: controller)
+                let params = MetalSceneParamsBuilder.build(from: controller, stageSize: host.bounds.size)
                 host.submitZeroCopyScene(screenBuffer: screenBuffer, webcamBuffer: webcamBuffer, params: params)
 
                 // 3. Record frame timing into `OPENSCREEN_PERF_LOG` (`os_perf_record_ui_frame`)
@@ -604,13 +668,7 @@ public struct MetalZeroCopyCanvasRepresentable: NSViewRepresentable {
 
     public func updateNSView(_ nsView: MetalZeroCopyHostView, context: Context) {
         previewPlayer.perfTelemetry = controller.perfTelemetry
-        nsView.paddingPx = Float(controller.composition.padding)
-        let primaryVideo = controller.document.assets.first(where: { $0.kind == .video })?.video
-        if let primaryVideo, primaryVideo.width > 0, primaryVideo.height > 0 {
-            nsView.sceneWidth = Float(primaryVideo.width)
-            nsView.sceneHeight = Float(primaryVideo.height)
-        }
-
+        nsView.needsLayout = true
     }
 }
 
@@ -681,25 +739,12 @@ public struct MetalPreviewContainerView: View {
     /// bottom-right webcam PiP circle, editable arrow cursor, and selection zoom rectangle (`17_selection_zoom`).
     private func composedStaticStageView(in size: CGSize) -> some View {
         let comp = controller.composition
-        let videoAspect: CGFloat = {
-            switch comp.aspectRatio {
-            case "16:10": return 16.0 / 10.0
-            case "9:16": return 9.0 / 16.0
-            case "1:1": return 1.0
-            case "4:3": return 4.0 / 3.0
-            default: return 16.0 / 9.0
-            }
-        }()
-        // Even border ratio relative to video width (at padding=45, border ≈ 0.0626 * videoW -> 683x417 around 607x342)
-        let borderRatio = max(0.0, min(0.20, CGFloat(comp.padding) * 0.00139))
-        let canvasAspect = (1.0 + 2.0 * borderRatio) / ((1.0 / videoAspect) + 2.0 * borderRatio)
-        let availW = max(1, size.width)
-        let availH = max(1, size.height)
-        let canvasW = min(availW, availH * canvasAspect)
-        let canvasH = canvasW / canvasAspect
-        let videoW = canvasW / (1.0 + 2.0 * borderRatio)
-        let videoH = videoW / videoAspect
-        let borderPx = (canvasW - videoW) * 0.5
+        let layout = PreviewStageLayout(size: size, composition: comp)
+        let canvasW = layout.canvas.width
+        let canvasH = layout.canvas.height
+        let videoW = layout.screen.width
+        let videoH = layout.screen.height
+        let borderPx = layout.border
         let activeZoom = controller.activeZoom(at: controller.timelineSec)
         let zoomScale = CGFloat(activeZoom?.effectiveScale ?? 1.0)
         let radius = CGFloat(max(0, min(28, comp.cornerRadius)))
@@ -803,23 +848,8 @@ public struct MetalPreviewContainerView: View {
                 // 5. Webcam PiP overlay (`webcam.mp4` circular/rounded frame at bottom-right)
                 if comp.layoutPreset == .pictureInPicture || comp.layoutPreset == .cameraOnly,
                    let camImg = cameraPlayer.pausedImage(path: controller.previewClip?.camera) {
-                    let pipDiam = max(44, min(canvasW, canvasH) * CGFloat(comp.webcamSize) * 0.56)
-                    let pipCorner: CGFloat = comp.webcamShape == .square ? 6 : (comp.webcamShape == .rounded ? pipDiam * 0.5 : pipDiam * 0.5)
-                    let margin: CGFloat = 10
-                    let pipX: CGFloat = {
-                        switch comp.webcamAnchor {
-                        case "TopLeft", "Left", "BottomLeft": return margin
-                        case "Top", "Bottom": return (canvasW - pipDiam) * 0.5
-                        default: return canvasW - pipDiam - margin
-                        }
-                    }()
-                    let pipY: CGFloat = {
-                        switch comp.webcamAnchor {
-                        case "TopLeft", "Top", "TopRight": return margin
-                        case "Left", "Right": return (canvasH - pipDiam) * 0.5
-                        default: return canvasH - pipDiam - margin
-                        }
-                    }()
+                    let pipDiam = layout.camera.width
+                    let pipCorner = pipDiam * (comp.webcamShape == .circle ? 0.5 : comp.webcamShape == .rounded ? 0.32 : 0)
                     Image(nsImage: camImg)
                         .resizable()
                         .scaledToFill()
@@ -827,7 +857,7 @@ public struct MetalPreviewContainerView: View {
                         .frame(width: pipDiam, height: pipDiam)
                         .clipShape(RoundedRectangle(cornerRadius: pipCorner))
                         .shadow(color: .black.opacity(0.45), radius: 8, y: 4)
-                        .offset(x: pipX, y: pipY)
+                        .offset(x: layout.camera.minX, y: layout.camera.minY)
                 }
             }
             .frame(width: canvasW, height: canvasH)

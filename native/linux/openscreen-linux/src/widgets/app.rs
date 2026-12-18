@@ -56,7 +56,17 @@ use crate::widgets::inspector::FloatingInspectorWidget;
 use crate::widgets::timeline::{TimelineCallbacks, V4TimelineWidget};
 use crate::widgets::transcript::TranscriptPaneWidget;
 
-pub type OnLaunchHudFromEditor = Rc<dyn Fn(bool)>;
+#[derive(Debug, Clone, Copy)]
+pub struct RecordOptions {
+    pub append: bool,
+    pub system_audio: bool,
+    pub microphone: bool,
+    pub camera: bool,
+    pub editable_cursor: bool,
+    pub auto_zoom: bool,
+}
+
+pub type OnLaunchHudFromEditor = Rc<dyn Fn(RecordOptions)>;
 
 pub struct OpenScreenAppWindow {
     pub window: adw::ApplicationWindow,
@@ -109,10 +119,7 @@ impl OpenScreenAppWindow {
         openscreen_app::media_probe::prepare_document(&mut doc.borrow_mut());
         let theme_mode = ThemeMode::Dark;
         let tokens = Rc::new(RefCell::new(apply_adwaita_theme(theme_mode)));
-        let locale = gtk4::glib::language_names().first()
-            .map(|code| code.split('.').next().unwrap_or("en").replace('_', "-"))
-            .unwrap_or_else(|| "en".into());
-        let catalog = Rc::new(RefCell::new(LocaleCatalog::load_default(&locale)));
+        let catalog = Rc::new(RefCell::new(LocaleCatalog::from_system_language()));
         apply_gtk_locale_direction(&catalog.borrow());
 
         let css_provider = gtk4::CssProvider::new();
@@ -655,8 +662,15 @@ impl OpenScreenAppWindow {
         let main_hbox = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
         main_hbox.set_vexpand(true);
         main_hbox.append(&chat.root);
-        main_hbox.append(&stage.root);
-        main_hbox.append(&inspector.root);
+        let workspace = gtk4::Paned::new(gtk4::Orientation::Horizontal);
+        workspace.set_hexpand(true);
+        stage.root.set_width_request(240);
+        workspace.set_start_child(Some(&stage.root));
+        workspace.set_end_child(Some(&inspector.root));
+        workspace.set_shrink_start_child(false);
+        workspace.set_shrink_end_child(false);
+        workspace.set_resize_end_child(false);
+        main_hbox.append(&workspace);
         let split = gtk4::Paned::new(gtk4::Orientation::Vertical);
         split.set_start_child(Some(&main_hbox));
         split.set_end_child(Some(&timeline.root));
@@ -841,6 +855,14 @@ impl OpenScreenAppWindow {
         mode_stack.add_named(&media_outer, Some("media"));
 
         // Mode 3: Record workspace (08_mode_record.png) with full 8 rows + T-001 "Add to current project"
+        let rec_text = |key: &str, fallback: &str| {
+            catalog.borrow().t_or(&format!("editor.rec.{key}"), fallback)
+        };
+        let source_hint = if crate::desktop::detect_session_kind() == crate::desktop::DesktopSessionKind::X11 {
+            rec_text("entireScreen", "Entire screen")
+        } else {
+            rec_text("systemPicker", "The system will ask you what to share")
+        };
         let rec_root = gtk4::Box::new(gtk4::Orientation::Vertical, 14);
         rec_root.set_margin_top(22);
         rec_root.set_margin_bottom(22);
@@ -855,9 +877,8 @@ impl OpenScreenAppWindow {
         rec_preview_overlay.set_vexpand(true);
         let rec_preview_card = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
         rec_preview_card.add_css_class("openscreen-panel");
-        rec_preview_card.set_valign(gtk4::Align::Center);
-        rec_preview_card.set_halign(gtk4::Align::Center);
-        rec_preview_card.set_size_request(716, 404);
+        rec_preview_card.set_vexpand(true);
+        rec_preview_card.set_hexpand(true);
 
         let rec_center_box = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
         rec_center_box.set_valign(gtk4::Align::Center);
@@ -869,9 +890,12 @@ impl OpenScreenAppWindow {
             "#8b95a3",
             "video-display-symbolic",
         ));
-        let rec_hint_title = gtk4::Label::new(Some("Choose what to record"));
+        let rec_hint_title = gtk4::Label::new(Some(&source_hint));
         rec_hint_title.add_css_class("heading");
-        let rec_hint_sub = gtk4::Label::new(Some("Turn on the camera for a live preview"));
+        let rec_hint_sub = gtk4::Label::new(Some(&rec_text("startRecordingHint", "Open the recording bar to review devices.")));
+        rec_hint_sub.set_wrap(true);
+        rec_hint_sub.set_max_width_chars(40);
+        rec_hint_sub.set_justify(gtk4::Justification::Center);
         rec_hint_sub.add_css_class("caption");
         rec_hint_sub.add_css_class("openscreen-muted");
         rec_center_box.append(&rec_hint_title);
@@ -890,19 +914,20 @@ impl OpenScreenAppWindow {
             "#f87171",
             "media-record-symbolic",
         ));
-        rec_badge.append(&gtk4::Label::new(Some("Choose what to record")));
+        rec_badge.append(&gtk4::Label::new(Some(&source_hint)));
 
         let rec_card_overlay = gtk4::Overlay::new();
-        rec_card_overlay.set_halign(gtk4::Align::Center);
-        rec_card_overlay.set_valign(gtk4::Align::Center);
         rec_card_overlay.set_child(Some(&rec_preview_card));
         rec_card_overlay.add_overlay(&rec_badge);
-        rec_preview_overlay.set_child(Some(&rec_card_overlay));
+        let rec_aspect = gtk4::AspectFrame::new(0.5, 0.5, 16. / 9., false);
+        rec_aspect.set_child(Some(&rec_card_overlay));
+        rec_preview_overlay.set_child(Some(&rec_aspect));
 
         // Right 332px settings panel matching all 8 rows of 08_mode_record.png + T-001
         let rec_side = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         rec_side.add_css_class("openscreen-panel");
         rec_side.set_width_request(332);
+        rec_side.set_hexpand(false);
         rec_side.set_valign(gtk4::Align::Fill);
 
         let rec_side_inner = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
@@ -922,6 +947,8 @@ impl OpenScreenAppWindow {
             row.append(&lucide_image(icon, 16, "#8b95a3", "emblem-system-symbolic"));
             let lbl = gtk4::Label::new(Some(title));
             lbl.add_css_class("heading");
+            lbl.set_wrap(true);
+            lbl.set_max_width_chars(24);
             lbl.set_hexpand(true);
             lbl.set_xalign(0.0);
             row.append(&lbl);
@@ -930,35 +957,53 @@ impl OpenScreenAppWindow {
             parent.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
         }
 
-        let src_pill = gtk4::Button::with_label("Choose what to record ▾");
-        src_pill.add_css_class("openscreen-seg-btn");
-        add_rec_row(&rec_side_inner, VectorIcon::MonitorSmartphone, "Source", &src_pill);
+        let source = gtk4::Label::new(Some(&source_hint));
+        source.set_wrap(true);
+        source.set_width_chars(14);
+        source.set_max_width_chars(22);
+        add_rec_row(&rec_side_inner, VectorIcon::MonitorSmartphone, &rec_text("source", "Source"), &source);
 
         let make_on_off = |initial_on: bool| {
-            let b = gtk4::ToggleButton::with_label(if initial_on { "On" } else { "Off" });
+            let on = rec_text("on", "On");
+            let off = rec_text("off", "Off");
+            let b = gtk4::ToggleButton::with_label(if initial_on { &on } else { &off });
             b.add_css_class("openscreen-rec-toggle");
             b.set_active(initial_on);
             b.set_valign(gtk4::Align::Center);
-            b.connect_toggled(|btn| {
-                btn.set_label(if btn.is_active() { "On" } else { "Off" });
+            b.connect_toggled(move |btn| {
+                btn.set_label(if btn.is_active() { &on } else { &off });
             });
             b
         };
 
-        add_rec_row(&rec_side_inner, VectorIcon::VolumeX, "System audio", &make_on_off(false));
-        add_rec_row(&rec_side_inner, VectorIcon::MicOff, "Microphone", &make_on_off(false));
-        add_rec_row(&rec_side_inner, VectorIcon::CameraOff, "Camera", &make_on_off(false));
-        add_rec_row(&rec_side_inner, VectorIcon::MousePointer2, "Editable cursor", &make_on_off(true));
-        add_rec_row(&rec_side_inner, VectorIcon::ZoomIn, "Auto-zoom after recording", &make_on_off(true));
-        add_rec_row(&rec_side_inner, VectorIcon::LayoutGrid, "Hide desktop icons", &make_on_off(false));
+        let system_audio = make_on_off(false);
+        let microphone = make_on_off(false);
+        let camera = make_on_off(false);
+        let editable_cursor = make_on_off(true);
+        let auto_zoom = make_on_off(true);
+        if crate::webcam::enumerate_v4l2_devices().is_empty() {
+            camera.set_sensitive(false);
+            camera.set_tooltip_text(Some(&rec_text("noCameraFound", "No camera found")));
+        }
+        for (icon, key, label, toggle) in [
+            (VectorIcon::VolumeX, "systemAudio", "System audio", &system_audio),
+            (VectorIcon::MicOff, "microphone", "Microphone", &microphone),
+            (VectorIcon::CameraOff, "camera", "Camera", &camera),
+            (VectorIcon::MousePointer2, "editableCursor", "Editable cursor", &editable_cursor),
+            (VectorIcon::ZoomIn, "autoZoom", "Auto-zoom after recording", &auto_zoom),
+        ] {
+            add_rec_row(&rec_side_inner, icon, &rec_text(key, label), toggle);
+        }
 
         let folder_name = default_recordings_dir(&config_dir)
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| "recordings".to_string());
-        let folder_pill = gtk4::Button::with_label(&format!("{folder_name} ▾"));
-        folder_pill.add_css_class("openscreen-seg-btn");
-        add_rec_row(&rec_side_inner, VectorIcon::FolderOpen, "Recordings folder", &folder_pill);
+        let folder = gtk4::Label::new(Some(&folder_name));
+        folder.set_ellipsize(gtk4::pango::EllipsizeMode::Middle);
+        folder.set_max_width_chars(16);
+        folder.set_tooltip_text(Some(&default_recordings_dir(&config_dir).display().to_string()));
+        add_rec_row(&rec_side_inner, VectorIcon::FolderOpen, &rec_text("recordingsFolder", "Recordings folder"), &folder);
 
         let add_to_proj_sw = make_on_off(true);
         let add_to_proj_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
@@ -969,14 +1014,24 @@ impl OpenScreenAppWindow {
             "#8b95a3",
             "list-add-symbolic",
         ));
-        let add_to_proj_lbl = gtk4::Label::new(Some("Add to current project"));
+        let add_to_proj_lbl = gtk4::Label::new(Some(if catalog.borrow().locale.starts_with("fr") {
+            "Ajouter au projet actuel"
+        } else {
+            "Add to current project"
+        }));
+        add_to_proj_lbl.set_wrap(true);
         add_to_proj_lbl.add_css_class("heading");
         add_to_proj_lbl.set_hexpand(true);
         add_to_proj_lbl.set_xalign(0.0);
         add_to_proj_row.append(&add_to_proj_lbl);
         add_to_proj_row.append(&add_to_proj_sw);
         rec_side_inner.append(&add_to_proj_row);
-        rec_side.append(&rec_side_inner);
+        let options_scroll = gtk4::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk4::PolicyType::Never)
+            .vexpand(true)
+            .child(&rec_side_inner)
+            .build();
+        rec_side.append(&options_scroll);
 
         rec_hbox.append(&rec_preview_overlay);
         rec_hbox.append(&rec_side);
@@ -986,10 +1041,10 @@ impl OpenScreenAppWindow {
         rec_footer_wrap.set_halign(gtk4::Align::Center);
         let rec_footer = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
         rec_footer.set_halign(gtk4::Align::Center);
-        let rec_cancel_btn = gtk4::Button::with_label("Cancel");
+        let rec_cancel_btn = gtk4::Button::with_label(&rec_text("cancel", "Cancel"));
         rec_cancel_btn.add_css_class("openscreen-seg-btn");
         rec_cancel_btn.set_height_request(40);
-        let rec_start_btn = gtk4::Button::with_label("●  Start recording");
+        let rec_start_btn = gtk4::Button::with_label(&format!("●  {}", rec_text("startRecording", "Start recording")));
         rec_start_btn.add_css_class("openscreen-export-btn");
         rec_start_btn.set_height_request(40);
         {
@@ -1005,20 +1060,20 @@ impl OpenScreenAppWindow {
             let sw_ref = add_to_proj_sw.clone();
             let win_ref = window.clone();
             rec_start_btn.connect_clicked(move |_| {
-                let append = sw_ref.is_active();
                 win_ref.set_visible(false);
-                launch_cb(append);
+                launch_cb(RecordOptions {
+                    append: sw_ref.is_active(),
+                    system_audio: system_audio.is_active(),
+                    microphone: microphone.is_active(),
+                    camera: camera.is_active(),
+                    editable_cursor: editable_cursor.is_active(),
+                    auto_zoom: auto_zoom.is_active(),
+                });
             });
         }
         rec_footer.append(&rec_cancel_btn);
         rec_footer.append(&rec_start_btn);
-        let rec_foot_note = gtk4::Label::new(Some(
-            "Opens the recording bar and closes this editor window.",
-        ));
-        rec_foot_note.add_css_class("caption");
-        rec_foot_note.add_css_class("openscreen-muted");
         rec_footer_wrap.append(&rec_footer);
-        rec_footer_wrap.append(&rec_foot_note);
         rec_root.append(&rec_footer_wrap);
         mode_stack.add_named(&rec_root, Some("rec"));
         mode_stack.set_visible_child_name("edit");

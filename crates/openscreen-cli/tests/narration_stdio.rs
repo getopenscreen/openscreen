@@ -14,6 +14,20 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
 
+// The same harness can run on a clean desktop against an extracted
+// package. Never fall back to a build-tree binary when a path was given.
+fn executable(built: &str) -> Result<PathBuf> {
+    let path = Path::new(built);
+    let Some(dir) = std::env::var_os("OPENSCREEN_MCP_BIN_DIR") else {
+        return Ok(path.to_owned());
+    };
+    let dir = PathBuf::from(dir);
+    ensure!(dir.is_absolute(), "OPENSCREEN_MCP_BIN_DIR must be absolute");
+    let exe = dir.join(path.file_name().context("missing executable name")?);
+    ensure!(exe.is_file(), "missing packaged tool {}", exe.display());
+    Ok(exe)
+}
+
 struct Session {
     child: Child,
     out: BufReader<ChildStdout>,
@@ -112,9 +126,9 @@ impl Fixture {
             return session.send(request);
         }
         let mut cmd = if standalone {
-            Command::new(env!("CARGO_BIN_EXE_openscreen-mcp"))
+            Command::new(executable(env!("CARGO_BIN_EXE_openscreen-mcp"))?)
         } else {
-            let mut cli = Command::new(env!("CARGO_BIN_EXE_openscreen-cli"));
+            let mut cli = Command::new(executable(env!("CARGO_BIN_EXE_openscreen-cli"))?);
             cli.arg("mcp");
             cli
         };
@@ -392,6 +406,21 @@ fn recorded_take_can_keep_voice_or_only_the_supplied_text() -> Result<()> {
     Ok(())
 }
 
+// A developer running the library tests may have no FFmpeg SDK. A release
+// or packaged-binary run must fail instead of reporting untested media as OK.
+fn test_ffmpeg() -> Result<Option<PathBuf>> {
+    let exe = settings_store::find_ffmpeg_binary();
+    if exe.is_none() {
+        ensure!(
+            !cfg!(feature = "compositor-bridge")
+                && std::env::var_os("OPENSCREEN_MCP_BIN_DIR").is_none(),
+            "FFmpeg is required for release and packaged narration tests"
+        );
+        eprintln!("FFmpeg missing, skipping local media integration");
+    }
+    Ok(exe)
+}
+
 fn ffmpeg(exe: &Path, args: &[&str], path: &Path) -> Result<()> {
     let output = Command::new(exe)
         .args(["-hide_banner", "-loglevel", "error", "-nostdin"])
@@ -408,8 +437,7 @@ fn ffmpeg(exe: &Path, args: &[&str], path: &Path) -> Result<()> {
 
 #[test]
 fn preview_then_extend_overtype_after_a_pause_in_one_transaction() -> Result<()> {
-    let Some(exe) = settings_store::find_ffmpeg_binary() else {
-        eprintln!("FFmpeg missing, skipping headless extension integration");
+    let Some(exe) = test_ffmpeg()? else {
         return Ok(());
     };
     let f = Fixture::new()?;
@@ -501,8 +529,7 @@ fn preview_then_extend_overtype_after_a_pause_in_one_transaction() -> Result<()>
 
 #[test]
 fn legacy_project_duration_is_resolved_for_cli_and_mcp_without_rewriting_the_input() -> Result<()> {
-    let Some(exe) = settings_store::find_ffmpeg_binary() else {
-        eprintln!("FFmpeg missing, skipping legacy media integration");
+    let Some(exe) = test_ffmpeg()? else {
         return Ok(());
     };
     let f = Fixture::new()?;
@@ -537,9 +564,9 @@ fn legacy_project_duration_is_resolved_for_cli_and_mcp_without_rewriting_the_inp
     let input = f.root.join("legacy.json");
     let output = f.root.join("legacy.openscreen");
     fs::write(&input, &original)?;
-    let cli = env!("CARGO_BIN_EXE_openscreen-cli");
+    let cli = executable(env!("CARGO_BIN_EXE_openscreen-cli"))?;
     let migrate = |dest: &Path| {
-        Command::new(cli)
+        Command::new(&cli)
             .arg("migrate")
             .arg(&input)
             .arg("--out")
@@ -589,7 +616,7 @@ fn legacy_project_duration_is_resolved_for_cli_and_mcp_without_rewriting_the_inp
             }),
         )?;
         assert_eq!(report["frames"], 50);
-        let export = Command::new(cli)
+        let export = Command::new(&cli)
             .arg("export")
             .arg(&output)
             .arg("--out")
@@ -620,8 +647,7 @@ fn legacy_project_duration_is_resolved_for_cli_and_mcp_without_rewriting_the_inp
 
 #[test]
 fn headless_insertion_and_cached_voice_camera_render_real_media() -> Result<()> {
-    let Some(exe) = settings_store::find_ffmpeg_binary() else {
-        eprintln!("FFmpeg missing, skipping headless media integration");
+    let Some(exe) = test_ffmpeg()? else {
         return Ok(());
     };
     let f = Fixture::new()?;
@@ -942,8 +968,7 @@ fn check_export(f: &Fixture, exe: &Path) -> Result<()> {
 
 #[test]
 fn create_import_and_export_subtitles_without_overwriting_media() -> Result<()> {
-    let Some(exe) = settings_store::find_ffmpeg_binary() else {
-        eprintln!("FFmpeg missing, skipping headless import integration");
+    let Some(exe) = test_ffmpeg()? else {
         return Ok(());
     };
     let f = Fixture::new()?;
@@ -1221,8 +1246,7 @@ fn local_whisper_recognizes_one_duplicate_and_exports_timed_words() -> Result<()
 #[test]
 fn missing_internal_holds_move_to_the_current_profile_before_edit_or_export() -> Result<()> {
     use openscreen_core::narration_clips::{duplicate_clip, insert_hold};
-    let Some(exe) = settings_store::find_ffmpeg_binary() else {
-        eprintln!("FFmpeg missing, skipping relocated hold integration");
+    let Some(exe) = test_ffmpeg()? else {
         return Ok(());
     };
     let f = Fixture::new()?;
@@ -1351,15 +1375,33 @@ fn missing_internal_holds_move_to_the_current_profile_before_edit_or_export() ->
     Ok(())
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn linked_hold_cache_cannot_redirect_a_new_render_to_another_directory() -> Result<()> {
-    use std::os::unix::fs::symlink;
     let f = Fixture::new()?;
     fs::write(f.root.join("screen.mp4"), b"no decoder should be reached")?;
     let foreign = f.root.join("foreign");
     fs::create_dir(&foreign)?;
-    symlink(&foreign, f.config.join("narration-holds"))?;
+    let cache = f.config.join("narration-holds");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&foreign, &cache)?;
+    #[cfg(windows)]
+    {
+        // An NTFS junction is available without enabling Developer Mode.
+        // Pass both disposable paths as data, never as PowerShell code.
+        let result = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command"])
+            .arg("New-Item -ItemType Junction -Path $env:QA_HOLD_CACHE -Target $env:QA_HOLD_TARGET -ErrorAction Stop | Out-Null")
+            .env("QA_HOLD_CACHE", &cache)
+            .env("QA_HOLD_TARGET", &foreign)
+            .output()?;
+        ensure!(
+            result.status.success(),
+            "cannot create junction: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+    assert_eq!(cache.canonicalize()?, foreign.canonicalize()?);
     f.checkpoint()?;
     let err = f.call_as(
         true,
@@ -1374,5 +1416,372 @@ fn linked_hold_cache_cannot_redirect_a_new_render_to_another_directory() -> Resu
     );
     assert!(foreign.read_dir()?.next().is_none());
     assert_eq!(f.doc()?.timeline.clips.len(), 1);
+    #[cfg(windows)]
+    fs::remove_dir(&cache)?;
+    Ok(())
+}
+
+#[test]
+fn explicit_avatar_reference_is_ephemeral_and_bound_to_sample_content() -> Result<()> {
+    let Some(exe) = test_ffmpeg()? else {
+        return Ok(());
+    };
+    let f = Fixture::new()?;
+    f.checkpoint()?;
+    let screen = f.root.join("screen.mp4");
+    let microphone = f.root.join("recorded.wav");
+    let video = f.root.join("private-presenter.mp4");
+    let sample = f.root.join("private-sample.wav");
+    ffmpeg(
+        &exe,
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=320x240:rate=25:duration=4",
+            "-c:v",
+            "mpeg4",
+        ],
+        &screen,
+    )?;
+    ffmpeg(
+        &exe,
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=red:size=320x240:rate=25:duration=4",
+            "-c:v",
+            "mpeg4",
+        ],
+        &video,
+    )?;
+    // A one-byte MP4 free box lets us change content without affecting
+    // duration, decodability, filename, file size or modification time.
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&video)?
+        .write_all(b"\0\0\0\x09free\0")?;
+    ffmpeg(
+        &exe,
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=900:sample_rate=48000:duration=4",
+            "-c:a",
+            "pcm_s16le",
+        ],
+        &microphone,
+    )?;
+    ffmpeg(
+        &exe,
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=2",
+            "-c:a",
+            "pcm_s16le",
+        ],
+        &sample,
+    )?;
+    // The global profile intentionally lacks a webcam. The request must not
+    // make another project's camera ready or overwrite this user's settings.
+    let profile = avatar_store::AvatarProfile {
+        style_prompt: "global profile".into(),
+        ..Default::default()
+    };
+    avatar_store::save_avatar_profile(&f.config, &profile)?;
+    let global_path = avatar_store::avatar_profile_path(&f.config);
+    let global = fs::read(&global_path)?;
+    let take=f.edit(json!({"op":"take","atSec":0.0,"durationSec":4.0,"mode":"overtype","voicePath":microphone,"text":"Welcome"}))?;
+    let word = &take["pieces"][0];
+    f.edit(json!({"op":"setMedia","target":{"start":word["start"],"end":word["end"]},"voice":false,"camera":true}))?;
+    assert_eq!(f.call("reviewNarration", json!({}))?["ready"], false);
+    let reference =
+        json!({"videoSamplePath":video,"voiceSamplePath":sample,"voiceTranscript":"Example"});
+    let args = json!({"avatarReference":reference});
+    assert_eq!(
+        f.call_as(false, "reviewNarration", args.clone(), true)?["error"],
+        "consent_required"
+    );
+    for invalid in [
+        json!({"videoSamplePath":"relative.mp4"}),
+        json!({"videoSamplePath":video,"openStudio":true}),
+        json!({"videoSamplePath":video,"voiceSamplePath":screen}),
+        json!({"videoSamplePath":video,"voiceTranscript":"no WAV"}),
+    ] {
+        f.call_as(
+            true,
+            "reviewNarration",
+            json!({"avatarReference":invalid}),
+            true,
+        )?;
+    }
+    let view = f.call("reviewNarration", args.clone())?;
+    assert_eq!(view["avatarReference"]["videoUsed"], true, "{view}");
+    assert_eq!(view["avatarReference"]["voiceSampleUsed"], false);
+    assert_eq!(view["voiceRequests"], 0);
+    assert_eq!(view["cameraRequests"], 1);
+    assert!(!view.to_string().contains("private-"));
+    f.call_as(true, "generateNarration", args.clone(), true)?;
+    f.call_as(
+        true,
+        "generateNarration",
+        json!({"avatarReference":reference,"reviewId":view["reviewId"]}),
+        true,
+    )?;
+    let before = f.doc()?;
+    assert!(before
+        .assets
+        .iter()
+        .all(|asset| asset.camera_track.is_none()));
+    let settings = settings_store::load_persisted_settings(&f.config);
+    let plan = narration_media::plan_with_reference(
+        &before,
+        &f.config,
+        settings.tts_audio_config,
+        &serde_json::from_value(reference.clone())?,
+    )?;
+    assert_eq!(view["reviewId"], plan.review_id());
+    assert_eq!(plan.cameras[0].reference, video);
+    assert_eq!(plan.cameras[0].frames[0].sound.path, microphone);
+    fs::create_dir_all(&plan.dir)?;
+    ffmpeg(
+        &exe,
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=blue:rate=25:size=320x240:duration=4",
+            "-c:v",
+            "mpeg4",
+        ],
+        &plan.cameras[0].frames[0].file,
+    )?;
+    let free = f.call("reviewNarration", args.clone())?;
+    assert_eq!(free["ready"], true, "{free}");
+    assert_eq!(free["paid"], false);
+    assert_eq!(f.call("reviewNarration", json!({}))?["ready"], false);
+    let approved = json!({"avatarReference":reference,"reviewId":free["reviewId"]});
+    for path in [&sample, &video] {
+        let stamp = path.metadata()?.modified()?;
+        let original = fs::read(path)?;
+        let mut changed = original.clone();
+        *changed.last_mut().unwrap() ^= 1;
+        let replace = |bytes: &[u8]| -> Result<()> {
+            fs::write(path, bytes)?;
+            fs::OpenOptions::new()
+                .write(true)
+                .open(path)?
+                .set_modified(stamp)?;
+            Ok(())
+        };
+        replace(&changed)?;
+        let err = f.call_as(true, "generateNarration", approved.clone(), true)?;
+        ensure!(err.to_string().contains("changed"), "{err}");
+        replace(&original)?;
+        assert_eq!(before, f.doc()?);
+    }
+    let generated = f.call("generateNarration", approved)?;
+    assert_eq!(generated["cameraClips"], 1);
+    assert_eq!(generated["voicePassages"], 0);
+    let view = f.call("getNarration", json!({}))?;
+    assert_eq!(view["pieces"][0]["hasCamera"], true);
+    assert_eq!(view["pieces"][0]["hasVoice"], true);
+    assert_eq!(view["pieces"][0]["generatedVoice"], false);
+    let marker = &view["cameraPassages"][0];
+    let restored=f.edit(json!({"op":"restore","clipId":marker["clipId"],"sourceSec":marker["sourceSec"],"layer":"camera"}))?;
+    assert_eq!(restored["pieces"][0]["hasCamera"], false);
+    assert_eq!(restored["pieces"][0]["hasVoice"], true);
+    // A cloning-capable model with automatic speaker selection must plan
+    // against the supplied WAV rather than borrowing a global speaker.
+    let mut config = settings_store::load_persisted_settings(&f.config);
+    config.tts_audio_config.fal_voice_model = "minimax-2.8-hd".into();
+    config.tts_audio_config.tts_voice = settings_store::AUTO_CLONE_VOICE_ID.into();
+    settings_store::save_persisted_settings(&f.config, &config)?;
+    f.edit(json!({"op":"setMedia","target":{"start":word["start"],"end":word["end"]},"voice":true,"camera":false}))?;
+    let cloning = f.call("reviewNarration", args.clone())?;
+    assert_eq!(
+        cloning["avatarReference"]["voiceSampleUsed"], true,
+        "{cloning}"
+    );
+    assert_eq!(cloning["cloneRequired"], true);
+    let voice = narration_media::plan_with_reference(
+        &f.doc()?,
+        &f.config,
+        config.tts_audio_config,
+        &serde_json::from_value(reference.clone())?,
+    )?;
+    assert_eq!(voice.speaker.sample.as_ref(), Some(&sample));
+    assert_eq!(voice.speaker.sample_text, "Example");
+    assert_eq!(voice.review_id(), cloning["reviewId"]);
+    // Seed a synthetic cache hit. The actual provider is never contacted.
+    fs::copy(&microphone, &voice.voices[0].raw)?;
+    let free = f.call("reviewNarration", args)?;
+    assert_eq!(free["paid"], false);
+    let result = f.call(
+        "generateNarration",
+        json!({"avatarReference":reference,"reviewId":free["reviewId"]}),
+    )?;
+    assert_eq!(result["voicePassages"], 1);
+    assert_eq!(result["cameraClips"], 0);
+    let saved = f.doc()?;
+    assert!(saved
+        .legacy_editor
+        .as_ref()
+        .and_then(|v| v.get("narrationSpeaker"))
+        .is_none());
+    assert!(!serde_json::to_string(&f.doc()?)?.contains("private-"));
+    assert_eq!(fs::read(global_path)?, global);
+    assert_eq!(avatar_store::avatar_dir(&f.config).read_dir()?.count(), 1);
+    Ok(())
+}
+
+#[test]
+fn tr3_07_final_hold_has_the_last_real_picture_on_variable_rate_footage() -> Result<()> {
+    let Some(exe) = test_ffmpeg()? else {
+        return Ok(());
+    };
+    let f = Fixture::new()?;
+    let screen = f.root.join("screen.mp4");
+    // All but the last frame are red. The longer audio stream means a
+    // duration-minus-one-frame seek lands well beyond the video track.
+    ffmpeg(&exe,&["-f","lavfi","-i","color=c=red:size=320x240:rate=30:duration=2",
+        "-f","lavfi","-i","sine=frequency=600:duration=3.35",
+        "-vf","drawbox=x=0:y=0:w=320:h=240:c=lime:t=fill:enable='eq(n,59)',select='eq(n,59)+not(mod(n,3))'",
+        "-fps_mode","vfr","-c:v","mpeg4","-c:a","aac"],&screen)?;
+    let mut doc = f.doc()?;
+    doc.assets[0].duration_sec = Some(3.35);
+    doc.assets[0].video.as_mut().unwrap().fps = 0.;
+    let main = &mut doc.timeline.clips[0];
+    main.timeline_end_sec = 3.35;
+    main.source_end_sec = Some(3.35);
+    f.store.save_project(doc)?;
+    f.checkpoint()?;
+    let sheet = f.call("getNarration", json!({}))?;
+    let end = sheet["text"]
+        .as_str()
+        .context("project transcript")?
+        .chars()
+        .count();
+    f.edit(json!({"op":"write","mode":"insert","text":"Fin","target":{"start":end,"end":end}}))?;
+    let saved = f.doc()?;
+    let last = saved.timeline.clips.last().context("inserted clip")?;
+    let meta = last.inserted_speech.as_ref().context("hold metadata")?;
+    ensure!((meta.split_source_sec - 3.35).abs() < 0.001, "{meta:?}");
+    let file = Path::new(
+        &saved
+            .assets
+            .iter()
+            .find(|a| a.id == last.asset_id)
+            .context("hold asset")?
+            .original_path,
+    );
+    let decode = |path: &Path, reference: bool| -> Result<Vec<u8>> {
+        let mut command = Command::new(&exe);
+        command.args(["-hide_banner", "-loglevel", "error", "-nostdin"]);
+        if reference {
+            command.args(["-sseof", "-0.25"]);
+        }
+        command.arg("-i").arg(path).args(["-map", "0:v:0", "-an"]);
+        if reference {
+            command.args(["-vf", "reverse,scale=32:24", "-frames:v", "1"]);
+        } else {
+            command.args(["-vf", "scale=32:24"]);
+        }
+        let result = command
+            .args(["-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"])
+            .output()?;
+        ensure!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        Ok(result.stdout)
+    };
+    const FRAME: usize = 32 * 24 * 3;
+    let data = decode(file, false)?;
+    assert_eq!(data.len(), FRAME * 12);
+    for rgb in data.chunks_exact(3) {
+        ensure!(
+            rgb[1] > 180 && rgb[0] < 60 && rgb[2] < 60,
+            "Expected the final green frame, got {rgb:?}"
+        );
+    }
+    // Optional real 2.5.0 VM regression. Read a copy, relink the recording
+    // beside it, and keep both the original project and its footage untouched.
+    let Some(dir) = std::env::var_os("OPENSCREEN_MCP_TR3_07") else {
+        return Ok(());
+    };
+    let d = Fixture::new()?;
+    let dir = PathBuf::from(dir);
+    let path = dir.join("StableCopy.openscreen");
+    let original = fs::read(&path)?;
+    let mut vm: AxcutDocument = serde_json::from_slice(&original)?;
+    vm.project.id = "p".into();
+    let recording = dir.join("recording-1797553430408.mp4");
+    vm.assets[0].original_path = recording.to_string_lossy().into();
+    let end = vm.timeline.clips.last().context("VM final hold")?;
+    assert_eq!(end.inserted_speech.as_ref().unwrap().text, "Fin");
+    let last_id = end.id.clone();
+    d.store.save_project(vm)?;
+    d.checkpoint()?;
+    #[cfg(feature = "compositor-bridge")]
+    {
+        let output = d.root.join("vm-export.mp4");
+        let report = d.call(
+            "exportVideo",
+            json!({"outputPath":output,"width":640,"height":480,"fps":30}),
+        )?;
+        let duration = report["durationSec"].as_f64().context("duration")?;
+        ensure!((duration - 7.29).abs() < 0.05, "{report}");
+        let rendered = decode(&output, false)?;
+        ensure!(rendered.len() >= FRAME * 218, "Incomplete VM export");
+        eprintln!(
+            "VM export: {} frames, {duration:.3} seconds",
+            report["frames"]
+        );
+    }
+    d.edit(json!({"op":"duplicate","clipId":last_id}))?;
+    let saved = d.doc()?;
+    let asset = &saved
+        .timeline
+        .clips
+        .iter()
+        .find(|c| c.id == last_id)
+        .unwrap()
+        .asset_id;
+    let frozen = Path::new(
+        &saved
+            .assets
+            .iter()
+            .find(|a| a.id == *asset)
+            .unwrap()
+            .original_path,
+    );
+    let real = decode(frozen, false)?;
+    let expected = decode(&recording, true)?;
+    assert_eq!(expected.len(), FRAME);
+    assert_eq!(real.len(), FRAME * 12);
+    let max_error = real
+        .chunks_exact(FRAME)
+        .map(|frame| {
+            frame
+                .iter()
+                .zip(&expected)
+                .map(|(a, b)| a.abs_diff(*b) as usize)
+                .sum::<usize>()
+        })
+        .max()
+        .unwrap() as f64
+        / FRAME as f64;
+    ensure!(
+        max_error < 8.,
+        "VM freeze differs from the last source frame by {max_error:.2} / 255"
+    );
+    assert_eq!(fs::read(path)?, original);
+    eprintln!("TR3-07 real VM hold: 12 frames, maximum mean pixel error {max_error:.3} / 255");
     Ok(())
 }

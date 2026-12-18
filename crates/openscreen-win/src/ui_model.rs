@@ -11114,6 +11114,7 @@ pub fn create_demo_project_document() -> AxcutDocument {
             .iter()
             .enumerate()
             .map(|(i, (text, s, e))| AxcutWord {
+                fragment_of: None,
                 keep_voice: false,
                 camera_requested: None,
                 id: format!("w_{i}"),

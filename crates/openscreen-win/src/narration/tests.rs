@@ -2430,6 +2430,44 @@ fn repeated_back_cut_from_insert_never_consumes_the_silence_ahead() {
 }
 
 #[test]
+fn blank_hold_stays_editable_without_becoming_a_media_request() {
+    use openscreen_core::narration::inspect;
+    let mut st = state();
+    let at = Sheet::new(&st.doc).text.len();
+    select(&mut st, at..at);
+    st.narration_action(Action::Mode(Mode::Insert));
+    st.narration_type(" \n").unwrap();
+    let id = st.doc.timeline.clips.last().unwrap().id.clone();
+    let inspection = inspect(&st.doc).unwrap();
+    assert!(inspection["text"].as_str().unwrap().ends_with(" \n"));
+    assert!(st.narration_requests().iter().all(|r| r.clip_id != id));
+    for action in [Action::CompleteVoice, Action::CompleteCamera] {
+        st.narration_action(action);
+        let after = inspect(&st.doc).unwrap();
+        assert!(after["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["clipId"] != id));
+        let p = after["pieces"].as_array().unwrap().last().unwrap();
+        assert_eq!(p["clipId"], id);
+        assert_eq!(p["voiceRequested"], false);
+        assert_eq!(p["cameraRequested"], false);
+    }
+    let mut typing = state();
+    let end = Sheet::new(&typing.doc).text.len();
+    select(&mut typing, end..end);
+    typing.narration_action(Action::Mode(Mode::Insert));
+    typing.narration_type(" ").unwrap();
+    typing.narration_type("Hello").unwrap();
+    let active = &typing.doc.timeline.clips.last().unwrap().id;
+    let pending = typing.narration_requests();
+    assert!(pending
+        .iter()
+        .any(|r| &r.clip_id == active && r.voice && r.text.trim() == "Hello"));
+}
+
+#[test]
 fn headless_unicode_insert_and_camera_choice_match_native_editing() {
     use openscreen_core::narration::{edit, inspect};
     use openscreen_core::narration_dsl::{NarrationEdit, NarrationMode, NarrationTarget};

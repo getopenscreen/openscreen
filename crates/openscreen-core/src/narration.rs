@@ -148,6 +148,8 @@ pub struct Piece {
     pub range: Range<usize>,
     pub time: Range<f64>,
     pub word: Option<String>,
+    /// Whitespace-only drafts remain editable and timed, but have nothing to pronounce.
+    pub has_text: bool,
     /// Index in the current document only. Never put archived words in the editable text.
     pub erased: Option<usize>,
     pub edited: bool,
@@ -166,11 +168,11 @@ impl Piece {
     // "Keep" can mean keeping silence. A second, explicit action can include
     // those words again, but neither bulk action replaces an existing take.
     fn lacks_voice(&self) -> bool {
-        !self.gap() && !self.range.is_empty() && !self.synth && !self.has_voice
+        self.has_text && !self.synth && !self.has_voice
     }
 
     fn lacks_camera(&self) -> bool {
-        !self.gap() && !self.range.is_empty() && !self.has_camera && !self.camera
+        self.has_text && !self.has_camera && !self.camera
     }
 
     pub fn needs_voice(&self) -> bool {
@@ -278,6 +280,7 @@ fn fill_gap(
                 range: 0..0,
                 time: at..to,
                 word: None,
+                has_text: false,
                 erased,
                 edited: false,
                 synth: false,
@@ -401,6 +404,7 @@ impl Sheet {
                 });
                 let generated =
                     take.is_some_and(|j| crate::audio_live::is_generated_narration(takes[j].0));
+                let has_text = !w.text.trim().is_empty();
                 let synth = w.retake_requested
                     || (w.is_synth
                         && c.inserted_speech
@@ -438,6 +442,7 @@ impl Sheet {
                         range: 0..0,
                         time: a..b,
                         word: Some(w.word_id.clone()),
+                        has_text,
                         // A replacement may cover an old silence. Keep its
                         // recovery target visible even if no gap remains.
                         erased: erased
@@ -447,11 +452,11 @@ impl Sheet {
                         // Old holds can have a whole draft in each word's
                         // original_text. A mic snapshot above is authoritative.
                         edited: w.edited && !c.is_synth_speech(),
-                        synth,
+                        synth: has_text && synth,
                         has_voice,
                         keep_voice: w.keep_voice,
                         has_camera,
-                        camera,
+                        camera: has_text && camera,
                         camera_opt_out: w.camera_requested == Some(false),
                         take,
                         generated,
@@ -529,7 +534,7 @@ impl Sheet {
     /// The checkbox and the edit command target the same complete words.
     pub fn selected_words(&self, r: Range<usize>) -> impl Iterator<Item = &Piece> {
         self.pieces.iter().filter(move |p| {
-            !p.gap()
+            p.has_text
                 && if r.is_empty() {
                     p.range.contains(&r.start) || p.range.end == r.start
                 } else {
@@ -569,14 +574,14 @@ impl Sheet {
             return selection;
         }
         let mut start = self.index(selection.start);
-        if self.pieces[start].gap() {
+        if !self.pieces[start].has_text {
             return selection;
         }
         let mut end = start;
         let follows = |i: usize| {
             let (a, b) = (&self.pieces[i - 1], &self.pieces[i]);
-            !a.gap()
-                && !b.gap()
+            a.has_text
+                && b.has_text
                 && a.clip == b.clip
                 && a.take == b.take
                 && a.synth == b.synth

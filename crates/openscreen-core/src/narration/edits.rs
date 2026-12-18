@@ -792,7 +792,7 @@ impl<G> Session<'_, G> {
             };
             remember_span(&mut doc, c, start..end)?;
             let original = (!p.gap()).then(|| s.slice(span.clone()));
-            let kind = if p.gap() || p.synth {
+            let kind = if !p.has_text || p.synth {
                 WordSource::Synth
             } else {
                 WordSource::User
@@ -1344,7 +1344,7 @@ impl<G> Session<'_, G> {
             );
         let mut by_clip =
             std::collections::BTreeMap::<usize, std::collections::HashSet<&str>>::new();
-        for p in &sheet.pieces {
+        for p in sheet.pieces.iter().filter(|p| p.has_text) {
             let Some(word) = p.word.as_deref() else {
                 continue;
             };
@@ -1370,7 +1370,7 @@ impl<G> Session<'_, G> {
                         piece.skipped_camera()
                     }
                 });
-                let empty = sheet.pieces.iter().all(Piece::gap);
+                let empty = !sheet.pieces.iter().any(|p| p.has_text);
                 self.narration.media_status = match (fr, voice) {
                     (true, _) if empty => "Écris ou transcris un passage pour commencer.",
                     (false, _) if empty => "Write or transcribe a passage first.",
@@ -1454,7 +1454,7 @@ pub fn requests_for_sheet(doc: &AxcutDocument, s: &Sheet) -> Vec<Request> {
     let mut continuation = false;
     for p in &s.pieces {
         let c = &doc.timeline.clips[p.clip];
-        if p.gap() || p.range.is_empty() {
+        if !p.has_text {
             continuation = false;
             continue;
         }
@@ -1534,6 +1534,7 @@ mod tests {
                 range: 0..1,
                 time: 0.0..1.0,
                 word: Some("word".into()),
+                has_text: true,
                 erased: None,
                 edited: false,
                 synth: false,

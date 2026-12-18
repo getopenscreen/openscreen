@@ -388,6 +388,34 @@ fn commands_roundtrip_through_both_stdio_entry_points() -> Result<()> {
 }
 
 #[test]
+fn whitespace_keeps_its_anchor_without_scheduling_speech_or_camera() -> Result<()> {
+    let f = Fixture::new()?;
+    f.checkpoint()?;
+    let draft = f.edit(json!({
+        "op":"write", "mode":"overtype", "target":{"start":0,"end":0}, "text":" \n"
+    }))?;
+    let first = &draft["pieces"][0];
+    assert!(first["wordId"].is_string());
+    assert_eq!(first["start"], 0);
+    assert_eq!(first["end"], 2);
+    assert_eq!(first["voiceRequested"], false);
+    assert_eq!(first["cameraRequested"], false);
+    assert_eq!(draft["requests"], json!([]));
+    let filled = f.edit(json!({"op":"fill", "voice":true, "camera":true}))?;
+    assert_eq!(filled["requests"], json!([]));
+    let reopened = f.call("getNarration", json!({}))?;
+    assert_eq!(reopened["pieces"], draft["pieces"]);
+    assert_eq!(reopened["text"], draft["text"]);
+    assert_eq!(f.call("reviewNarration", json!({}))?["empty"], true);
+    let spoken = f.edit(json!({
+        "op":"write", "mode":"overtype", "target":{"start":0,"end":2}, "text":"Hello"
+    }))?;
+    assert_eq!(spoken["requests"][0]["voice"], true);
+    assert_eq!(spoken["requests"][0]["text"], "Hello");
+    Ok(())
+}
+
+#[test]
 fn camera_marker_restores_a_whole_passage_only_on_the_selected_duplicate() -> Result<()> {
     use openscreen_core::{camera::CameraPassage, document::AxcutCameraTrack};
     let f = Fixture::new()?;

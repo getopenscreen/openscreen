@@ -454,6 +454,26 @@ pub struct AxcutClipCropRegion {
     pub height: f64,
 }
 
+impl AxcutClipCropRegion {
+    /// The document stores a normalized rectangle in unrotated source space.
+    /// Rotate clockwise for the editor and undo that turn before saving.
+    pub fn rotated(self, degrees: u16) -> Self {
+        let w = self.width.clamp(0., 1.);
+        let h = self.height.clamp(0., 1.);
+        let x = self.x.clamp(0., 1. - w);
+        let y = self.y.clamp(0., 1. - h);
+        let right = (1. - w) - x;
+        let bottom = (1. - h) - y;
+        let (x, y, width, height) = match degrees % 360 {
+            90 => (bottom, x, h, w),
+            180 => (right, bottom, w, h),
+            270 => (y, right, h, w),
+            _ => (x, y, w, h),
+        };
+        Self { x, y, width, height }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum InsertedSpeechMode {

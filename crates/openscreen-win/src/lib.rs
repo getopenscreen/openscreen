@@ -885,6 +885,47 @@ mod tests {
     }
 
     #[test]
+    fn edit_clip_turned_crop_roundtrips_in_source_coordinates() {
+        use crate::ui_model::InspectorControlAction::*;
+        use openscreen_core::document::AxcutClipCropRegion;
+
+        let mut doc = pilot_sample_doc();
+        let crop = AxcutClipCropRegion { x: 0.1, y: 0.2, width: 0.5, height: 0.3 };
+        doc.timeline.clips[0].crop_region = Some(crop);
+        doc.timeline.clips[0].rotation = Some(180);
+        let mut state = EditorPilotState::new(doc, ThemeMode::Dark, "fr");
+        state.open_edit_clip(Some("clip_1"));
+        assert!((state.edit_clip_crop_x - 0.4).abs() < 1e-6);
+        assert!((state.edit_clip_crop_y - 0.5).abs() < 1e-6);
+        assert!(!state.edit_clip_is_dirty());
+        state.apply_panel_action(EditClipSetRotation(0));
+        assert!((state.edit_clip_crop_x - 0.1).abs() < 1e-6);
+        state.apply_panel_action(EditClipApply);
+        assert_eq!(state.doc.timeline.clips[0].crop_region, Some(crop));
+
+        state.open_edit_clip(Some("clip_1"));
+        state.apply_panel_action(EditClipSetRotation(180));
+        state.nudge_edit_clip_crop_px(1., 1.);
+        let dx = 1. / f64::from(state.edit_clip_video_w);
+        let dy = 1. / f64::from(state.edit_clip_video_h);
+        state.apply_panel_action(EditClipApply);
+        let saved = state.doc.timeline.clips[0].crop_region.unwrap();
+        assert!((saved.x - (0.1 - dx)).abs() < 1e-6);
+        assert!((saved.y - (0.2 - dy)).abs() < 1e-6);
+        state.open_edit_clip(Some("clip_1"));
+        assert!(!state.edit_clip_is_dirty());
+        state.nudge_edit_clip_crop_px(1., 0.);
+        assert!(state.edit_clip_is_dirty());
+        state.apply_panel_action(EditClipReset);
+        assert!(!state.edit_clip_is_dirty());
+        assert!((f64::from(state.edit_clip_crop_x) - (0.4 + dx)).abs() < 1e-6);
+        state.nudge_edit_clip_crop_px(10000., 10000.);
+        state.apply_panel_action(EditClipApply);
+        let edge = state.doc.timeline.clips[0].crop_region.unwrap();
+        assert!((0.0..1e-6).contains(&edge.x) && (0.0..1e-6).contains(&edge.y));
+    }
+
+    #[test]
     fn edit_clip_crop_handles_ratio_lock_and_trim_track_interactions() {
         use crate::ui_model::{
             apply_crop_drag, fit_crop_to_ratio, hit_test_crop_handles, hit_test_edit_clip_trim,

@@ -602,25 +602,17 @@ pub enum EditClipCropField {
 
 /// Rotate normalized crop rect `[x, y, w, h]` when clip rotation changes (`F6-2`).
 pub fn turn_crop_region(
-    mut x: f32,
-    mut y: f32,
-    mut w: f32,
-    mut h: f32,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
     from_deg: u16,
     to_deg: u16,
 ) -> [f32; 4] {
-    let steps = ((to_deg % 360) + 360 - (from_deg % 360)) % 360 / 90;
-    for _ in 0..steps {
-        let nx = (1.0 - (y + h)).clamp(0.0, 0.9);
-        let ny = x.clamp(0.0, 0.9);
-        let nw = h.clamp(0.05, 1.0 - nx);
-        let nh = w.clamp(0.05, 1.0 - ny);
-        x = nx;
-        y = ny;
-        w = nw;
-        h = nh;
-    }
-    [x, y, w, h]
+    let crop = AxcutClipCropRegion {
+        x: x.into(), y: y.into(), width: w.into(), height: h.into(),
+    }.rotated(to_deg % 360 + 360 - from_deg % 360);
+    [crop.x as f32, crop.y as f32, crop.width as f32, crop.height as f32]
 }
 
 pub use openscreen_app::style_types::{
@@ -6227,23 +6219,17 @@ impl EditorPilotState {
         let min_end = self.edit_clip_source_start_sec + 0.2;
         self.edit_clip_source_end_sec = end_src.clamp(min_end, asset_dur.max(min_end));
         self.edit_clip_orig_dur_sec = asset_dur;
-        if let Some(crop) = &clip.crop_region {
-            self.edit_clip_crop_x = (crop.x as f32).clamp(0.0, 0.9);
-            self.edit_clip_crop_y = (crop.y as f32).clamp(0.0, 0.9);
-            self.edit_clip_crop_w = (crop.width as f32).clamp(0.1, 1.0 - self.edit_clip_crop_x);
-            self.edit_clip_crop_h = (crop.height as f32).clamp(0.1, 1.0 - self.edit_clip_crop_y);
-        } else {
-            self.edit_clip_crop_x = 0.0;
-            self.edit_clip_crop_y = 0.0;
-            self.edit_clip_crop_w = 1.0;
-            self.edit_clip_crop_h = 1.0;
-        }
         self.edit_clip_rotation_deg = match clip.rotation.unwrap_or(0) % 360 {
             90 => 90,
             180 => 180,
             270 => 270,
             _ => 0,
         };
+        let crop = clip.crop_region.unwrap_or(Self::FULL_CROP).rotated(self.edit_clip_rotation_deg);
+        self.edit_clip_crop_x = crop.x as f32;
+        self.edit_clip_crop_y = crop.y as f32;
+        self.edit_clip_crop_w = crop.width as f32;
+        self.edit_clip_crop_h = crop.height as f32;
         let (vw, vh) = self
             .doc
             .assets
@@ -6269,6 +6255,31 @@ impl EditorPilotState {
         self.presets_menu_open = false;
     }
 
+    const FULL_CROP: AxcutClipCropRegion = AxcutClipCropRegion {
+        x: 0., y: 0., width: 1., height: 1.,
+    };
+
+    // The drag handles and pixel inputs address the picture as displayed.
+    // Keep an untouched source crop verbatim, including on rotation-only edits.
+    fn edit_clip_source_crop(&self, clip: &AxcutClip) -> Option<AxcutClipCropRegion> {
+        let crop = AxcutClipCropRegion {
+            x: self.edit_clip_crop_x.into(),
+            y: self.edit_clip_crop_y.into(),
+            width: self.edit_clip_crop_w.into(),
+            height: self.edit_clip_crop_h.into(),
+        }.rotated(360 - self.edit_clip_rotation_deg % 360);
+        let same = |other: AxcutClipCropRegion| {
+            (crop.x - other.x).abs() < 1e-6
+                && (crop.y - other.y).abs() < 1e-6
+                && (crop.width - other.width).abs() < 1e-6
+                && (crop.height - other.height).abs() < 1e-6
+        };
+        if same(clip.crop_region.unwrap_or(Self::FULL_CROP)) {
+            return clip.crop_region;
+        }
+        (!same(Self::FULL_CROP)).then_some(crop)
+    }
+
     pub fn edit_clip_is_dirty(&self) -> bool {
         let clip = self
             .editing_clip_id
@@ -6282,11 +6293,6 @@ impl EditorPilotState {
         let orig_end = clip
             .source_end_sec
             .unwrap_or(clip.source_start_sec + (clip.timeline_end_sec - clip.timeline_start_sec).max(0.5));
-        let (ox, oy, ow, oh) = clip
-            .crop_region
-            .as_ref()
-            .map(|c| (c.x as f32, c.y as f32, c.width as f32, c.height as f32))
-            .unwrap_or((0.0, 0.0, 1.0, 1.0));
         let orig_rot = match clip.rotation.unwrap_or(0) % 360 {
             90 => 90,
             180 => 180,
@@ -6295,10 +6301,7 @@ impl EditorPilotState {
         };
         (self.edit_clip_source_start_sec - orig_start).abs() > 0.02
             || (self.edit_clip_source_end_sec - orig_end).abs() > 0.02
-            || (self.edit_clip_crop_x - ox).abs() > 0.002
-            || (self.edit_clip_crop_y - oy).abs() > 0.002
-            || (self.edit_clip_crop_w - ow).abs() > 0.002
-            || (self.edit_clip_crop_h - oh).abs() > 0.002
+            || self.edit_clip_source_crop(clip) != clip.crop_region
             || self.edit_clip_rotation_deg != orig_rot
     }
 
@@ -9708,26 +9711,15 @@ impl EditorPilotState {
                 if let Some(clip_id) = self.editing_clip_id.clone() {
                     let prev_doc = self.doc.clone();
                     pills::prepare_clip_edit(&mut self.doc);
-                    if let Some(clip) = self.doc.timeline.clips.iter_mut().find(|c| c.id == clip_id) {
+                    if let Some(i) = self.doc.timeline.clips.iter().position(|c| c.id == clip_id) {
+                        let crop = self.edit_clip_source_crop(&self.doc.timeline.clips[i]);
+                        let clip = &mut self.doc.timeline.clips[i];
                         let start = self.edit_clip_source_start_sec.max(0.0);
                         let end = self.edit_clip_source_end_sec.max(start + 0.2);
                         clip.source_start_sec = start;
                         clip.source_end_sec = Some(end);
                         clip.timeline_end_sec = clip.timeline_start_sec + (end - start);
-                        let full_frame = self.edit_clip_crop_x <= 0.002
-                            && self.edit_clip_crop_y <= 0.002
-                            && self.edit_clip_crop_w >= 0.998
-                            && self.edit_clip_crop_h >= 0.998;
-                        clip.crop_region = if full_frame {
-                            None
-                        } else {
-                            Some(AxcutClipCropRegion {
-                                x: self.edit_clip_crop_x as f64,
-                                y: self.edit_clip_crop_y as f64,
-                                width: self.edit_clip_crop_w as f64,
-                                height: self.edit_clip_crop_h as f64,
-                            })
-                        };
+                        clip.crop_region = crop;
                         clip.rotation = (self.edit_clip_rotation_deg != 0)
                             .then_some(self.edit_clip_rotation_deg);
                     }

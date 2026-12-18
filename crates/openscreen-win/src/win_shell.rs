@@ -6141,6 +6141,7 @@ unsafe extern "system" fn editor_wnd_proc(
                             ctx.state.edit_clip_crop_y = next[1];
                             ctx.state.edit_clip_crop_w = next[2];
                             ctx.state.edit_clip_crop_h = next[3];
+                            ctx.state.sync_edit_clip_crop_px_drafts();
                         }
                         ActiveDrag::EditClipTrim { handle, track_rect } => {
                             let orig = ctx.state.edit_clip_orig_dur_sec.max(0.5);

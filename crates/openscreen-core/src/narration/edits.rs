@@ -1363,24 +1363,29 @@ impl<G> Session<'_, G> {
         let count = by_clip.len();
         if count == 0 {
             if !local {
-                self.narration.media_status =
-                    match (fr, voice, sheet.pieces.iter().any(|p| !p.gap())) {
-                        (true, _, false) => "Écris ou transcris un passage pour commencer.",
-                        (false, _, false) => "Write or transcribe a passage first.",
-                        (true, true, _) => {
-                            "Chaque passage a déjà une voix ou attend sa génération."
-                        }
-                        (true, false, _) => {
-                            "Chaque passage a déjà une caméra ou attend sa génération."
-                        }
-                        (false, true, _) => {
-                            "Every passage has a voice or is queued for generation."
-                        }
-                        (false, false, _) => {
-                            "Every passage has a camera or is queued for generation."
-                        }
+                let skipped = sheet.pieces.iter().any(|piece| {
+                    if voice {
+                        piece.skipped_voice()
+                    } else {
+                        piece.skipped_camera()
                     }
-                    .into();
+                });
+                let empty = sheet.pieces.iter().all(Piece::gap);
+                self.narration.media_status = match (fr, voice) {
+                    (true, _) if empty => "Écris ou transcris un passage pour commencer.",
+                    (false, _) if empty => "Write or transcribe a passage first.",
+                    (true, true) if skipped => "Voix inchangée. Les passages exclus restent muets.",
+                    (true, false) if skipped => {
+                        "Caméra inchangée. Les passages exclus restent sans caméra."
+                    }
+                    (false, true) if skipped => "Voice unchanged. Excluded passages stay silent.",
+                    (false, false) if skipped => "No camera added. Excluded passages were skipped.",
+                    (true, true) => "Chaque passage a déjà une voix ou attend sa génération.",
+                    (true, false) => "Chaque passage a déjà une caméra ou attend sa génération.",
+                    (false, true) => "Every passage has a voice or is queued for generation.",
+                    (false, false) => "Every passage has a camera or is queued for generation.",
+                }
+                .into();
             }
             return Ok(());
         }
@@ -1514,4 +1519,43 @@ pub fn shortage<G>(doc: &AxcutDocument, editor: &Editor<Option<G>>) -> f64 {
         .iter()
         .find(|s| s.id == run.segment)
         .map_or(0., |s| (estimate(&s.text) - run.room).max(0.))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repeat_fill_names_the_exclusions_without_editing_them() {
+        let sheet = Sheet {
+            text: vec!['a'],
+            pieces: vec![Piece {
+                clip: 0,
+                range: 0..1,
+                time: 0.0..1.0,
+                word: Some("word".into()),
+                erased: None,
+                edited: false,
+                synth: false,
+                take: None,
+                generated: false,
+                has_voice: false,
+                keep_voice: true,
+                has_camera: false,
+                camera: false,
+                camera_opt_out: true,
+            }],
+            ..Default::default()
+        };
+        let mut doc = crate::document::create_empty_document("qa", "QA", "2026-01-01T00:00:00Z");
+        let mut editor = Editor::default();
+        for (locale, term) in [("en", "Excluded"), ("fr", "exclus")] {
+            for action in [Action::CompleteVoice, Action::CompleteCamera] {
+                let mut session = Session::<()>::new(&mut doc, &mut editor, locale);
+                session.apply(&sheet, action).unwrap();
+                assert!(!session.changed);
+                assert!(session.narration.media_status.contains(term));
+            }
+        }
+    }
 }

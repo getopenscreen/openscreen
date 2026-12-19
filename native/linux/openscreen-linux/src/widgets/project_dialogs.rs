@@ -23,6 +23,9 @@ use openscreen_core::document::AxcutDocument;
 use crate::i18n::LocaleCatalog;
 use crate::icons::lucide_image;
 
+type VoidCallback = Rc<dyn Fn()>;
+type RebuildSlot = Rc<RefCell<Option<VoidCallback>>>;
+
 fn attach_escape_close(widget: &impl IsA<gtk4::Widget>, dialog: &adw::Dialog) {
     let key_ctrl = gtk4::EventControllerKey::new();
     let d_weak = dialog.downgrade();
@@ -493,7 +496,7 @@ pub fn build_open_project_dialog(
     let query_state: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
     let confirm_delete_path: Rc<RefCell<Option<PathBuf>>> = Rc::new(RefCell::new(None));
 
-    let rebuild_slot: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+    let rebuild_slot: RebuildSlot = Rc::new(RefCell::new(None));
     let rebuild: Rc<dyn Fn()> = {
         let lb = list_box.clone();
         let st_lbl = status_lbl.clone();

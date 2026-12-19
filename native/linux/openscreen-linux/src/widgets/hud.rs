@@ -1008,7 +1008,7 @@ impl HudWindowWidget {
                     let ins = buf_ref.iter_at_mark(&buf_ref.get_insert());
                     let line = ins.line();
                     let start = buf_ref.iter_at_line(line)?;
-                    let mut end = start.clone();
+                    let mut end = start;
                     if !end.ends_line() {
                         end.forward_to_line_end();
                     }
@@ -1041,13 +1041,13 @@ impl HudWindowWidget {
                     let Some(mut start) = buf_ref.iter_at_line(line) else {
                         continue;
                     };
-                    let mut line_end = start.clone();
+                    let mut line_end = start;
                     if !line_end.ends_line() {
                         line_end.forward_to_line_end();
                     }
                     let text = buf_ref.text(&start, &line_end, false);
                     if text.starts_with("• ") {
-                        let mut after = start.clone();
+                        let mut after = start;
                         after.forward_chars(2);
                         buf_ref.delete(&mut start, &mut after);
                     } else {
@@ -2665,7 +2665,7 @@ fn draw_mirrored_teleprompter(
         let Some(start) = buf.iter_at_line(line_idx) else {
             continue;
         };
-        let mut end = start.clone();
+        let mut end = start;
         if !end.ends_line() {
             end.forward_to_line_end();
         }

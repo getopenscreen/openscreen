@@ -72,7 +72,7 @@ fn reasoning_effort_for_index(idx: u32) -> (Option<&'static str>, Option<Reasoni
 enum ChatWorkerEvent {
     TextDelta(String),
     Step(String),
-    Done(Result<AgentRunResult>),
+    Done(Box<Result<AgentRunResult>>),
 }
 
 struct CancellableSseTransport {
@@ -1054,7 +1054,7 @@ impl ChatStripPanelWidget {
                 };
                 std::thread::spawn(move || {
                     let result = run_cancellable_agent_turn(turn_req, worker_cancel, worker_tx);
-                    let _ = tx.send(ChatWorkerEvent::Done(result));
+                    let _ = tx.send(ChatWorkerEvent::Done(Box::new(result)));
                 });
 
                 let ctx_poll = ctx.clone();
@@ -1082,85 +1082,87 @@ impl ChatStripPanelWidget {
                                 ctx_poll.status_label.set_visible(true);
                                 ctx_poll.status_label.set_text(&step_msg);
                             }
-                            Ok(ChatWorkerEvent::Done(Ok(res))) => {
-                                *cancel_poll_slot.borrow_mut() = None;
-                                if let Some(card) = card_poll_slot.borrow_mut().take() {
-                                    remove_stream_card(&ctx_poll.messages_box, &card);
-                                }
-                                if res.mutated {
-                                    ctx_poll
-                                        .undo_ai_stack
-                                        .borrow_mut()
-                                        .push((turn_start_idx, res.before));
-                                    *ctx_poll.doc.borrow_mut() = res.after;
-                                    (ctx_poll.on_doc_mutated)();
-                                    ctx_poll.undo_ai_btn.set_visible(true);
-                                }
-                                *ctx_poll.messages.borrow_mut() = res.final_history.clone();
-                                {
-                                    let mut s = ctx_poll.session_store.borrow_mut();
-                                    let sess = s.active_session_mut();
-                                    if sess.messages.is_empty() {
-                                        let preview = truncate_chars(&prompt_trimmed, 26);
-                                        if !preview.is_empty() {
-                                            sess.title = preview;
-                                        }
+                            Ok(ChatWorkerEvent::Done(boxed)) => match *boxed {
+                                Ok(res) => {
+                                    *cancel_poll_slot.borrow_mut() = None;
+                                    if let Some(card) = card_poll_slot.borrow_mut().take() {
+                                        remove_stream_card(&ctx_poll.messages_box, &card);
                                     }
-                                    sess.messages = res.final_history;
-                                    sess.updated_at = now_iso8601();
-                                    let _ = s.save(&ctx_poll.config_dir);
-                                }
-                                refresh_chat_view(&ctx_poll, &ctx_poll.catalog.borrow());
-                                ctx_poll.status_label.set_visible(true);
-                                ctx_poll.status_label.set_text(&format!(
-                                    "Completed ({} turn(s), {} tool call(s))",
-                                    res.turns,
-                                    res.wire_calls.len()
-                                ));
-                                stop_poll.set_visible(false);
-                                send_poll.set_visible(true);
-                                send_poll.set_sensitive(true);
-                                return gtk4::glib::ControlFlow::Break;
-                            }
-                            Ok(ChatWorkerEvent::Done(Err(err))) => {
-                                *cancel_poll_slot.borrow_mut() = None;
-                                if let Some(card) = card_poll_slot.borrow_mut().take() {
-                                    remove_stream_card(&ctx_poll.messages_box, &card);
-                                }
-                                if !cancel_poll.load(Ordering::SeqCst) {
-                                    let mut guard = ctx_poll.messages.borrow_mut();
-                                    guard.push(ChatMessage {
-                                        id: next_unique_id("msg"),
-                                        role: ChatRole::User,
-                                        content: prompt_trimmed.clone(),
-                                        created_at: now_iso8601(),
-                                        tool_calls: Vec::new(),
-                                        tool_call_id: None,
-                                    });
-                                    guard.push(ChatMessage {
-                                        id: next_unique_id("msg"),
-                                        role: ChatRole::Assistant,
-                                        content: format!("**AI connection note**: `{err}`"),
-                                        created_at: now_iso8601(),
-                                        tool_calls: Vec::new(),
-                                        tool_call_id: None,
-                                    });
-                                    let snapshot = guard.clone();
-                                    drop(guard);
+                                    if res.mutated {
+                                        ctx_poll
+                                            .undo_ai_stack
+                                            .borrow_mut()
+                                            .push((turn_start_idx, res.before));
+                                        *ctx_poll.doc.borrow_mut() = res.after;
+                                        (ctx_poll.on_doc_mutated)();
+                                        ctx_poll.undo_ai_btn.set_visible(true);
+                                    }
+                                    *ctx_poll.messages.borrow_mut() = res.final_history.clone();
                                     {
                                         let mut s = ctx_poll.session_store.borrow_mut();
-                                        s.active_session_mut().messages = snapshot;
+                                        let sess = s.active_session_mut();
+                                        if sess.messages.is_empty() {
+                                            let preview = truncate_chars(&prompt_trimmed, 26);
+                                            if !preview.is_empty() {
+                                                sess.title = preview;
+                                            }
+                                        }
+                                        sess.messages = res.final_history;
+                                        sess.updated_at = now_iso8601();
                                         let _ = s.save(&ctx_poll.config_dir);
                                     }
                                     refresh_chat_view(&ctx_poll, &ctx_poll.catalog.borrow());
                                     ctx_poll.status_label.set_visible(true);
-                                    ctx_poll.status_label.set_text(&format!("AI error: {err}"));
+                                    ctx_poll.status_label.set_text(&format!(
+                                        "Completed ({} turn(s), {} tool call(s))",
+                                        res.turns,
+                                        res.wire_calls.len()
+                                    ));
+                                    stop_poll.set_visible(false);
+                                    send_poll.set_visible(true);
+                                    send_poll.set_sensitive(true);
+                                    return gtk4::glib::ControlFlow::Break;
                                 }
-                                stop_poll.set_visible(false);
-                                send_poll.set_visible(true);
-                                send_poll.set_sensitive(true);
-                                return gtk4::glib::ControlFlow::Break;
-                            }
+                                Err(err) => {
+                                    *cancel_poll_slot.borrow_mut() = None;
+                                    if let Some(card) = card_poll_slot.borrow_mut().take() {
+                                        remove_stream_card(&ctx_poll.messages_box, &card);
+                                    }
+                                    if !cancel_poll.load(Ordering::SeqCst) {
+                                        let mut guard = ctx_poll.messages.borrow_mut();
+                                        guard.push(ChatMessage {
+                                            id: next_unique_id("msg"),
+                                            role: ChatRole::User,
+                                            content: prompt_trimmed.clone(),
+                                            created_at: now_iso8601(),
+                                            tool_calls: Vec::new(),
+                                            tool_call_id: None,
+                                        });
+                                        guard.push(ChatMessage {
+                                            id: next_unique_id("msg"),
+                                            role: ChatRole::Assistant,
+                                            content: format!("**AI connection note**: `{err}`"),
+                                            created_at: now_iso8601(),
+                                            tool_calls: Vec::new(),
+                                            tool_call_id: None,
+                                        });
+                                        let snapshot = guard.clone();
+                                        drop(guard);
+                                        {
+                                            let mut s = ctx_poll.session_store.borrow_mut();
+                                            s.active_session_mut().messages = snapshot;
+                                            let _ = s.save(&ctx_poll.config_dir);
+                                        }
+                                        refresh_chat_view(&ctx_poll, &ctx_poll.catalog.borrow());
+                                        ctx_poll.status_label.set_visible(true);
+                                        ctx_poll.status_label.set_text(&format!("AI error: {err}"));
+                                    }
+                                    stop_poll.set_visible(false);
+                                    send_poll.set_visible(true);
+                                    send_poll.set_sensitive(true);
+                                    return gtk4::glib::ControlFlow::Break;
+                                }
+                            },
                             Err(mpsc::TryRecvError::Empty) => {
                                 return gtk4::glib::ControlFlow::Continue;
                             }

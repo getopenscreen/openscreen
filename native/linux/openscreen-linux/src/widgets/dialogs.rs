@@ -74,6 +74,9 @@ use crate::ui_state::{
 };
 use crate::video_player::{AsyncVideoDecodeWorker, DecodedFrame};
 
+type VoidCallback = Rc<dyn Fn()>;
+type RebuildSlot = Rc<RefCell<Option<VoidCallback>>>;
+
 /// Keep out-of-order frame callbacks from moving the bar backwards.
 /// Only the worker's successful completion can report 100%.
 fn render_progress_pct(previous: u8, frames: u64, total: u64) -> u8 {
@@ -3461,7 +3464,7 @@ pub fn build_ai_settings_dialog(deps: AiSettingsDialogDeps, catalog: &LocaleCata
         dialog.connect_closed(move |_| c_flag.store(true, Ordering::Relaxed));
     }
 
-    let rebuild_whisper_slot: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+    let rebuild_whisper_slot: RebuildSlot = Rc::new(RefCell::new(None));
     let rebuild_whisper_models: Rc<dyn Fn()> = {
         let list_b = models_list_box.clone();
         let probe_l = stt_probe_lbl.clone();
@@ -4782,7 +4785,7 @@ pub fn build_recordings_manager_dialog(
         })
     };
 
-    let rebuild_slot: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+    let rebuild_slot: RebuildSlot = Rc::new(RefCell::new(None));
 
     // Shared Delete Confirmation helper (uses GTK4 `AlertDialog::choose`)
     let confirm_trash_bundles = {

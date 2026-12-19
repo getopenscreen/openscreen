@@ -24,6 +24,8 @@ use crate::icons::{brand_logo_image, lucide_image};
 use crate::theme::{apply_adwaita_theme, ThemeMode};
 use crate::ui_state::EditorMode;
 
+type PresetRebuildSlot = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
+
 pub struct HeaderBarCallbacks {
     pub on_mode_change: Rc<dyn Fn(EditorMode)>,
     pub on_theme_toggle: Rc<dyn Fn(ThemeMode)>,
@@ -750,7 +752,7 @@ impl HeaderBarWidget {
 
         let renaming_id: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
         let confirm_delete_id: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
-        let rebuild_slot: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+        let rebuild_slot: PresetRebuildSlot = Rc::new(RefCell::new(None));
 
         let rebuild_presets_list: Rc<dyn Fn()> = {
             let store_ref = Rc::clone(&preset_store);
@@ -1284,7 +1286,7 @@ impl HeaderBarWidget {
     }
 }
 
-fn trigger_preset_rebuild(slot: &Rc<RefCell<Option<Rc<dyn Fn()>>>>) {
+fn trigger_preset_rebuild(slot: &PresetRebuildSlot) {
     let cb = slot.borrow().clone();
     if let Some(f) = cb {
         f();

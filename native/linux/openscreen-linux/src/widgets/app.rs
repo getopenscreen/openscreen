@@ -105,6 +105,8 @@ impl Default for RecordOptions {
 }
 
 pub type OnLaunchHudFromEditor = Rc<dyn Fn(RecordOptions)>;
+type VoidCallback = Rc<dyn Fn()>;
+type UnsavedGuard = Rc<dyn Fn(VoidCallback)>;
 
 struct ReentrancyGuard(Rc<Cell<bool>>);
 impl Drop for ReentrancyGuard {
@@ -655,14 +657,14 @@ impl OpenScreenAppWindow {
             })
         };
 
-        let guard_unsaved: Rc<dyn Fn(Rc<dyn Fn()>)> = {
+        let guard_unsaved: UnsavedGuard = {
             let win_ref = window.clone();
             let dirty_ref = Rc::clone(&dirty_flag);
             let doc_ref = Rc::clone(&doc);
             let cat_ref = Rc::clone(&catalog);
             let ad_ref = Rc::clone(&active_dialog);
             let save_cb = Rc::clone(&do_save);
-            Rc::new(move |next: Rc<dyn Fn()>| {
+            Rc::new(move |next: VoidCallback| {
                 if !*dirty_ref.borrow() {
                     next();
                     return;

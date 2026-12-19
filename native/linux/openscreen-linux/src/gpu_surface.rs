@@ -629,6 +629,8 @@ impl InteractivePreviewStage {
                     y: vy as f32,
                     width: vw as f32,
                     height: vh as f32,
+                    scale: (vw as f32 / m.scene_w.max(1.0))
+                        .min(vh as f32 / m.scene_h.max(1.0)),
                 });
                 let overlays = m.overlays(&doc_borrow);
 

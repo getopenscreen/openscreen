@@ -365,14 +365,23 @@ fn assert_help_button_popover_contract(btn: &gtk4::MenuButton, context: &str) {
     );
 }
 
+/// Single-thread GTK4 + Libadwaita entry point (`libtest` spawns a new OS thread per `#[test]`,
+/// whereas GTK4 requires all widget creation and `gtk4::init()` to run on one thread).
 #[test]
-fn cursor_consistency_across_app_window_hud_and_dialogs() {
+fn gtk4_interactive_behaviors_under_xvfb() {
     let Some(app) = init_gtk_app() else {
         return;
     };
+    check_cursor_consistency_across_app_window_hud_and_dialogs(&app);
+    check_icon_buttons_carry_tooltips_and_help_buttons_open_real_popovers(&app);
+    check_transcript_floating_popup_stay_open_cursors_and_gutter_layout(&app);
+    check_hud_orientation_pivot_inspector_margin_and_edit_clip_720p_layout(&app);
+}
+
+fn check_cursor_consistency_across_app_window_hud_and_dialogs(app: &adw::Application) {
     let root = std::env::temp_dir().join(format!("os_gtk_cur_{}", next_unique_id("c")));
     let doc = make_two_clip_transcribed_doc();
-    let win = OpenScreenAppWindow::build(&app, Some(doc), root.clone());
+    let win = OpenScreenAppWindow::build(app, Some(doc), root.clone());
 
     // 1. HeaderBar clickable controls -> "pointer" when enabled, "default" when insensitive.
     for btn in [
@@ -480,7 +489,7 @@ fn cursor_consistency_across_app_window_hud_and_dialogs() {
 
     // 8. HUD clickable controls -> "pointer", camera bubble drag -> "grab", disabled -> "default".
     let hud = HudWindowWidget::new(
-        &app,
+        app,
         &LocaleCatalog::load_default("en"),
         Rc::new(|| {}),
         Rc::new(|_| {}),
@@ -525,17 +534,13 @@ fn cursor_consistency_across_app_window_hud_and_dialogs() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-#[test]
-fn icon_buttons_carry_tooltips_and_help_buttons_open_real_popovers() {
-    let Some(app) = init_gtk_app() else {
-        return;
-    };
+fn check_icon_buttons_carry_tooltips_and_help_buttons_open_real_popovers(app: &adw::Application) {
     let root = std::env::temp_dir().join(format!("os_gtk_tips_{}", next_unique_id("t")));
     let cfg = root.join("config");
     let catalog = LocaleCatalog::load_default("en");
     let doc = make_two_clip_transcribed_doc();
-    let win = OpenScreenAppWindow::build(&app, Some(doc), root.clone());
-    let hud = HudWindowWidget::new(&app, &catalog, Rc::new(|| {}), Rc::new(|_| {}));
+    let win = OpenScreenAppWindow::build(app, Some(doc), root.clone());
+    let hud = HudWindowWidget::new(app, &catalog, Rc::new(|| {}), Rc::new(|_| {}));
 
     // 1. Every icon-only button across Main Window & HUD has a non-empty tooltip.
     assert_all_icon_buttons_have_tooltips(&win.window, "OpenScreenAppWindow");
@@ -893,8 +898,7 @@ fn timeline_empty_scrub_pill_edit_and_clip_pencil_trash_dispatch() {
     );
 }
 
-#[test]
-fn transcript_floating_popup_stay_open_cursors_and_gutter_layout() {
+fn check_transcript_floating_popup_stay_open_cursors_and_gutter_layout(app: &adw::Application) {
     // 1. Left-gutter layout geometry: unclipped (>= 8px left margin), strictly ordered, zero overlap.
     const {
         assert!(GUTTER_VOICE_X - GUTTER_SLOT_RADIUS >= 8.0);
@@ -917,12 +921,9 @@ fn transcript_floating_popup_stay_open_cursors_and_gutter_layout() {
         "default"
     );
 
-    let Some(app) = init_gtk_app() else {
-        return;
-    };
     let root = std::env::temp_dir().join(format!("os_gtk_tr_{}", next_unique_id("tr")));
     let doc = make_two_clip_transcribed_doc();
-    let win = OpenScreenAppWindow::build(&app, Some(doc), root.clone());
+    let win = OpenScreenAppWindow::build(app, Some(doc), root.clone());
     let tp = &win.inspector.transcript_pane;
 
     // 3. Floating contextual toolbar container has "default" (NOT "text" I-Beam!),
@@ -1011,16 +1012,12 @@ fn transcript_floating_popup_stay_open_cursors_and_gutter_layout() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-#[test]
-fn hud_orientation_pivot_inspector_margin_and_edit_clip_720p_layout() {
-    let Some(app) = init_gtk_app() else {
-        return;
-    };
+fn check_hud_orientation_pivot_inspector_margin_and_edit_clip_720p_layout(app: &adw::Application) {
     let root = std::env::temp_dir().join(format!("os_gtk_lay_{}", next_unique_id("l")));
     let catalog = LocaleCatalog::load_default("en");
     let doc = make_two_clip_transcribed_doc();
-    let win = OpenScreenAppWindow::build(&app, Some(doc.clone()), root.clone());
-    let hud = HudWindowWidget::new(&app, &catalog, Rc::new(|| {}), Rc::new(|_| {}));
+    let win = OpenScreenAppWindow::build(app, Some(doc.clone()), root.clone());
+    let hud = HudWindowWidget::new(app, &catalog, Rc::new(|| {}), Rc::new(|_| {}));
 
     // 1. HUD H <-> V pivot updates bar orientation & compact vertical class cleanly both ways (LIN-10).
     assert!(!hud.is_vertical());

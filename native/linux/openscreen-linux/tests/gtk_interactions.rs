@@ -896,11 +896,13 @@ fn timeline_empty_scrub_pill_edit_and_clip_pencil_trash_dispatch() {
 #[test]
 fn transcript_floating_popup_stay_open_cursors_and_gutter_layout() {
     // 1. Left-gutter layout geometry: unclipped (>= 8px left margin), strictly ordered, zero overlap.
-    assert!(GUTTER_VOICE_X - GUTTER_SLOT_RADIUS >= 8.0);
-    assert!(GUTTER_CAMERA_X - GUTTER_VOICE_X > GUTTER_SLOT_RADIUS * 2.0);
-    assert!(GUTTER_CUT_X - GUTTER_CAMERA_X > GUTTER_SLOT_RADIUS * 2.0);
-    assert!(GUTTER_CLIP_X > GUTTER_CUT_X + GUTTER_SLOT_RADIUS + 4.0);
-    assert!(GUTTER_TIME_RIGHT_X > GUTTER_CLIP_X + 30.0);
+    const {
+        assert!(GUTTER_VOICE_X - GUTTER_SLOT_RADIUS >= 8.0);
+        assert!(GUTTER_CAMERA_X - GUTTER_VOICE_X > GUTTER_SLOT_RADIUS * 2.0);
+        assert!(GUTTER_CUT_X - GUTTER_CAMERA_X > GUTTER_SLOT_RADIUS * 2.0);
+        assert!(GUTTER_CLIP_X > GUTTER_CUT_X + GUTTER_SLOT_RADIUS + 4.0);
+        assert!(GUTTER_TIME_RIGHT_X > GUTTER_CLIP_X + 30.0);
+    }
     assert!(f64::from(GUTTER) >= GUTTER_TIME_RIGHT_X + 8.0);
 
     // 2. Transcript TextView hover cursor resolution.

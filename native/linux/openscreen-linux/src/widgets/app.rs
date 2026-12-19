@@ -2100,7 +2100,7 @@ impl OpenScreenAppWindow {
                     let layout = compute_responsive_editor_layout(
                         w,
                         h,
-                        ch_r.root.is_visible(),
+                        ch_r.root.get_visible(),
                         insp_r.is_transcript_wide_active(),
                         cur_split,
                     );
@@ -2294,7 +2294,7 @@ impl OpenScreenAppWindow {
         let layout = compute_responsive_editor_layout(
             width,
             height,
-            self.chat.root.is_visible(),
+            self.chat.root.get_visible(),
             self.inspector.is_transcript_wide_active(),
             None,
         );

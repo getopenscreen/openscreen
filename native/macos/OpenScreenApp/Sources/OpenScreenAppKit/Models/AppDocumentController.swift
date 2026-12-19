@@ -1578,8 +1578,15 @@ public final class AppDocumentController: ObservableObject {
             edges.append(max(0.0, clip.timelineEndSec))
         }
         for span in keptRawSpans {
-            edges.append(max(0.0, span.start))
-            edges.append(max(0.0, span.end))
+            let s = max(0.0, span.start)
+            let e = max(0.0, span.end)
+            // Rust `kept_span_containing_raw` uses `-1e-6` on start and `-1e-9`/`+1e-6` on end;
+            // isolate those collar thresholds so boundary evaluations can never poison adjacent segments.
+            edges.append(max(0.0, s - 1e-6))
+            edges.append(s)
+            edges.append(max(0.0, e - 1e-9))
+            edges.append(e)
+            edges.append(e + 1e-6)
         }
         for mute in document.timeline.muteRanges {
             edges.append(max(0.0, mute.startSec))
@@ -1591,10 +1598,22 @@ public final class AppDocumentController: ObservableObject {
         }
         if let legacy = document.legacyEditor,
            case let .array(regions) = legacy["speedRegions"] {
+            func msValue(_ obj: [String: AnyCodableValue], _ key: String) -> Double? {
+                if case let .double(v) = obj[key] { return v }
+                if case let .int(v) = obj[key] { return Double(v) }
+                return nil
+            }
+            func exactSecThreshold(forMs ms: Double) -> Double {
+                var sec = max(0.0, ms / 1000.0)
+                if sec * 1000.0 < ms {
+                    sec = sec.nextUp
+                }
+                return sec
+            }
             for item in regions {
                 if case let .object(obj) = item {
-                    if case let .double(s) = obj["startMs"] { edges.append(max(0.0, s / 1000.0)) }
-                    if case let .double(e) = obj["endMs"] { edges.append(max(0.0, e / 1000.0)) }
+                    if let s = msValue(obj, "startMs") { edges.append(exactSecThreshold(forMs: s)) }
+                    if let e = msValue(obj, "endMs") { edges.append(exactSecThreshold(forMs: e)) }
                 }
             }
         }
@@ -1626,7 +1645,7 @@ public final class AppDocumentController: ObservableObject {
         var deduped: [Double] = []
         deduped.reserveCapacity(edges.count)
         for v in edges where v.isFinite {
-            if let last = deduped.last, abs(v - last) < 1e-6 { continue }
+            if let last = deduped.last, v <= last { continue }
             deduped.append(v)
         }
         cachedAudioBoundaries = deduped
@@ -1637,23 +1656,26 @@ public final class AppDocumentController: ObservableObject {
     private func audioSegmentInterval(for t: Double) -> (start: Double, end: Double, inFade: Bool) {
         let (boundaries, fadeWindows) = audioMixTopology()
         let inFade = fadeWindows.contains { t >= $0.start - 1e-4 && t <= $0.end + 1e-4 }
-        // Binary search for the segment [loEdge, hiEdge) containing `t`
+        // Exact half-open binary search `[loEdge, hiEdge)` matching Rust `resolve_audio_mix`
+        // (`t >= start && t < end`) with zero epsilon skew so `t = edge - 1e-15` never gets
+        // bucketed into `[edge, nextEdge)`.
         var lo = 0
         var hi = boundaries.count
         while lo < hi {
             let mid = lo + (hi - lo) / 2
-            if boundaries[mid] <= t + 1e-9 {
+            if boundaries[mid] <= t {
                 lo = mid + 1
             } else {
                 hi = mid
             }
         }
-        let segStart = lo > 0 ? boundaries[lo - 1] : 0.0
+        var segStart = lo > 0 ? boundaries[lo - 1] : 0.0
         var segEnd = lo < boundaries.count ? boundaries[lo] : Double.greatestFiniteMagnitude
         // If standalone audio tracks coexist with trims/speed regions (programme-time placement),
-        // bound the cached segment to 0.15s so track entry/exit stays sample-accurate.
+        // bound the cached segment to ±0.15s so track entry/exit stays sample-accurate.
         if !document.audioTracks.isEmpty
             && (!document.timeline.trimRanges.isEmpty || !document.timeline.speedRanges.isEmpty) {
+            segStart = max(segStart, t - 0.15)
             segEnd = min(segEnd, t + 0.15)
         }
         return (segStart, segEnd, inFade)
@@ -1669,8 +1691,8 @@ public final class AppDocumentController: ObservableObject {
            cached.muteRecording == muteRecording,
            abs(cached.outputGain - outputGain) <= 1e-5,
            cached.playing == playing,
-           t >= cached.startSec - 1e-6,
-           t < cached.endSec - 1e-6 {
+           t >= cached.startSec,
+           t < cached.endSec {
             let fadeTickNeeded = cached.inFadeWindow && abs(t - cached.lastResolveTimelineSec) >= (1.0 / 15.0)
             if !fadeTickNeeded {
                 // Piecewise-constant interior of a clip/region: zero FFI, zero JSONDecoder, zero audio reschedule!

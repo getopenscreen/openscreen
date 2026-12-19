@@ -2015,7 +2015,7 @@ impl InteractivePreviewStage {
                 if let Some(m) = markup {
                     self.captions.set_markup(&m);
                 }
-                if !self.captions.is_visible() {
+                if !self.captions.get_visible() {
                     self.captions.set_visible(true);
                 }
             }

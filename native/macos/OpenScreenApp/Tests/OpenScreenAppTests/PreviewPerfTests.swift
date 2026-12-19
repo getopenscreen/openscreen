@@ -325,6 +325,30 @@ final class PreviewPerfTests: XCTestCase {
         XCTAssertEqual(controller.latestAudioPlan?.primaryMuted, true, "Crossing into mute range must update latestAudioPlan immediately")
         controller.playing = false
 
+        // 2b. Grazing `edge - 1e-12` must never bucket into `[edge, nextEdge)`, and exiting the mute range flips back cleanly.
+        controller.seek(to: 4.0 - 1e-12)
+        XCTAssertEqual(controller.latestAudioPlan?.primaryMuted, false)
+        controller.timelineSec = 4.0
+        controller.refreshAudioMix()
+        XCTAssertEqual(controller.latestAudioPlan?.primaryMuted, true, "Exact mute start boundary must re-resolve immediately after sub-epsilon graze")
+
+        controller.seek(to: 5.5)
+        XCTAssertEqual(controller.latestAudioPlan?.primaryMuted, true)
+        let ffiBeforeExit = controller.debugAudioMixFFIResolveCount
+        controller.playing = true
+        controller.playbackClock.isAudioActive = false
+        for _ in 0..<45 {
+            controller.advancePlayback(deltaSec: 1.0 / 60.0) // advances 0.75s -> 6.25s (past [4.0, 6.0])
+        }
+        XCTAssertGreaterThan(controller.debugAudioMixFFIResolveCount, ffiBeforeExit)
+        XCTAssertLessThanOrEqual(
+            controller.debugAudioMixFFIResolveCount - ffiBeforeExit,
+            2,
+            "45 ticks exiting 1 mute boundary must resolve FFI at most twice (state change + boundary)"
+        )
+        XCTAssertEqual(controller.latestAudioPlan?.primaryMuted, false, "Exiting mute range must restore unmuted audio plan immediately")
+        controller.playing = false
+
         // 3. 100 forward & backward scrub seeks -> 0 AppDocumentController invalidations & 0 os_clock_create reallocations!
         controllerEmissions = 0
         clockStoreEmissions = 0

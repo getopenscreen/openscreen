@@ -1415,7 +1415,7 @@ fn check_responsive_window_resize_and_dialogs_across_resolutions(app: &adw::Appl
             "HeaderBar compact class mismatch at {w}x{h}"
         );
         assert_eq!(
-            win.timeline.zoom_label.is_visible(),
+            win.timeline.zoom_label.get_visible(),
             !expect_compact,
             "Timeline zoom label compact toggle mismatch at {w}x{h}"
         );

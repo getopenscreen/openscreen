@@ -9,6 +9,7 @@ import XCTest
 final class InteractionBehaviorTests: XCTestCase {
     // MARK: - Helpers
 
+    @MainActor
     private struct NarrationHarness {
         let controller: AppDocumentController
         let editor: NarrationModel
@@ -26,13 +27,14 @@ final class InteractionBehaviorTests: XCTestCase {
     }
 
     private func makeNarrationHarness(
-        document: AxcutDocumentModel = AppDocumentController.makeSampleDemoDocument(),
+        document: AxcutDocumentModel? = nil,
         width: CGFloat = 460,
         height: CGFloat = 320,
         locale: String = "en"
     ) -> NarrationHarness {
         _ = NSApplication.shared
-        let controller = AppDocumentController(document: document)
+        let resolvedDocument = document ?? AppDocumentController.makeSampleDemoDocument()
+        let controller = AppDocumentController(document: resolvedDocument)
         let editor = controller.narration
         editor.reload(controller)
         let palette = ResolvedThemePalette.loadFromRust(darkMode: true)

@@ -1,6 +1,9 @@
 name: Release Native V3 (Signed & Notarized)
 
 on:
+  push:
+    branches:
+      - "codex/rc3-signed-*"
   workflow_dispatch:
     inputs:
       version:
@@ -25,6 +28,7 @@ permissions:
 jobs:
   build-windows:
     name: Windows x64 (NSIS + Portable ZIP)
+    if: github.event_name == 'workflow_dispatch' || !startsWith(github.ref_name, 'codex/rc3-signed-mac')
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v7
@@ -66,7 +70,7 @@ jobs:
         run: |
           node scripts/package-windows-preview.mjs --output release/v3-win
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          node scripts/package-windows-nsis.mjs --output release/v3-win --version "${{ inputs.version }}"
+          node scripts/package-windows-nsis.mjs --output release/v3-win --version "${{ inputs.version || '3.0.0-rc.1' }}"
       - uses: actions/upload-artifact@v7
         with:
           name: v3-release-windows-x64
@@ -99,7 +103,9 @@ jobs:
             ~/.cargo/git
             crates/target
           key: cargo-macos-release-${{ runner.arch }}-${{ hashFiles('crates/Cargo.lock', 'crates/**/Cargo.toml') }}
-          restore-keys: cargo-macos-release-${{ runner.arch }}-
+          restore-keys: |
+            cargo-macos-release-${{ runner.arch }}-
+            cargo-macos-editor-${{ runner.arch }}-
       - uses: actions/cache@v6
         with:
           path: crates/thirdparty/ffmpeg-n8.1.2-macos64-lgpl-shared
@@ -119,7 +125,7 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
         run: |
-          if [[ "${{ inputs.notarize_macos }}" == "true" && -n "$MAC_CERTIFICATE_P12" && -n "$MAC_CERTIFICATE_PASSWORD" && -n "$MAC_CSC_NAME" && -n "$APPLE_ID" && -n "$APPLE_TEAM_ID" && -n "$APPLE_APP_SPECIFIC_PASSWORD" ]]; then
+          if [[ "${{ github.event_name == 'push' || inputs.notarize_macos == true }}" == "true" && -n "$MAC_CERTIFICATE_P12" && -n "$MAC_CERTIFICATE_PASSWORD" && -n "$MAC_CSC_NAME" && -n "$APPLE_ID" && -n "$APPLE_TEAM_ID" && -n "$APPLE_APP_SPECIFIC_PASSWORD" ]]; then
             case "$MAC_CSC_NAME" in
               "Developer ID Application:"*|"Developer ID Installer:"*|"Apple Development:"*|"Apple Distribution:"*)
                 echo "::error::MAC_CSC_NAME must not carry a certificate-type prefix."
@@ -170,7 +176,7 @@ jobs:
           fi
           bash native/macos/scripts/package-macos-native.sh \
             --skip-rust \
-            --version "${{ inputs.version }}" \
+            --version "${{ inputs.version || '3.0.0-rc.1' }}" \
             --out-dir "${RUNNER_TEMP}/v3-mac" \
             "${EXTRA_ARGS[@]}"
       - name: Delete temporary signing keychain
@@ -191,6 +197,7 @@ jobs:
 
   build-linux:
     name: Linux x86_64 (AppImage + DEB + tar.gz)
+    if: github.event_name == 'workflow_dispatch' || !startsWith(github.ref_name, 'codex/rc3-signed-mac')
     runs-on: ubuntu-24.04
     env:
       FFMPEG_DIR: ${{ github.workspace }}/crates/thirdparty/ffmpeg-linux64-lgpl-shared
@@ -244,6 +251,7 @@ jobs:
 
   assemble-update-manifest:
     name: Generate Unified V3 Update Manifest (latest-v3.json)
+    if: github.event_name == 'workflow_dispatch' || !startsWith(github.ref_name, 'codex/rc3-signed-mac')
     needs: [build-windows, build-macos, build-linux]
     runs-on: ubuntu-24.04
     steps:
@@ -259,11 +267,11 @@ jobs:
         run: |
           TAG="${{ inputs.tag_name }}"
           if [[ -z "$TAG" ]]; then
-            TAG="v${{ inputs.version }}"
+            TAG="v${{ inputs.version || '3.0.0-rc.1' }}"
           fi
           node scripts/generate-v3-update-manifest.mjs \
             --dir release-bundle \
-            --version "${{ inputs.version }}" \
+            --version "${{ inputs.version || '3.0.0-rc.1' }}" \
             --tag-name "$TAG" \
             --base-url "https://github.com/${{ github.repository }}/releases/download/${TAG}" \
             --release-url "https://github.com/${{ github.repository }}/releases/tag/${TAG}" \
@@ -271,6 +279,6 @@ jobs:
           cat release-bundle/latest-v3.json
       - uses: actions/upload-artifact@v7
         with:
-          name: v3-release-manifest-${{ inputs.version }}
+          name: v3-release-manifest-${{ inputs.version || '3.0.0-rc.1' }}
           if-no-files-found: error
           path: release-bundle/latest-v3.json

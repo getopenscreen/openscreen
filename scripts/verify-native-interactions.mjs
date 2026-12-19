@@ -1,12 +1,13 @@
 #!/usr/bin/env node
-// Static interaction anti-regression linter for native macOS (SwiftUI/AppKit)
-// and Linux (GTK4/Rust) UI code. Zero external dependencies; Node 22+ ESM.
+// Static interaction anti-regression linter for native macOS (SwiftUI/AppKit),
+// Linux (GTK4/Rust), and Windows (Win32/Direct2D/Rust) UI code.
+// Zero external dependencies; Node 22+ ESM.
 //
 // Usage:
 //   node scripts/verify-native-interactions.mjs
 //   node scripts/verify-native-interactions.mjs --json
 //   node scripts/verify-native-interactions.mjs --strict
-//   node scripts/verify-native-interactions.mjs --platform=macos|linux|all
+//   node scripts/verify-native-interactions.mjs --platform=macos|linux|windows|all
 //   node scripts/verify-native-interactions.mjs --root=/path/to/repo
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -17,6 +18,7 @@ const DEFAULT_ROOT = resolve(import.meta.dirname, "..");
 
 const MACOS_REL_DIR = "native/macos/OpenScreenApp/Sources/OpenScreenAppKit";
 const LINUX_REL_DIR = "native/linux/openscreen-linux/src";
+const WINDOWS_REL_DIR = "crates/openscreen-win/src";
 
 const SWIFT_RAW_BUTTON_STYLE_ALLOWLIST = new Set([
 	`${MACOS_REL_DIR}/Theme/CursorStyle.swift`,
@@ -1232,11 +1234,34 @@ function markRustTestTokens(tokens, matchPair) {
 			tokens[i + 1].value === "[" &&
 			tokens[i + 2].type === "ident" &&
 			tokens[i + 2].value === "cfg" &&
-			tokens[i + 3].value === "(" &&
-			tokens[i + 4].type === "ident" &&
-			tokens[i + 4].value === "test" &&
-			tokens[i + 5].value === ")"
+			tokens[i + 3].value === "("
 		) {
+			const cfgClose = matchPair[i + 3];
+			if (cfgClose === -1) continue;
+			// Match `#[cfg(test)]` or `#[cfg(all(test, ...))]` (but NOT `#[cfg(any(..., test))]`)
+			let isTestOnlyCfg = false;
+			if (cfgClose === i + 5 && tokens[i + 4].type === "ident" && tokens[i + 4].value === "test") {
+				isTestOnlyCfg = true;
+			} else if (
+				tokens[i + 4].type === "ident" &&
+				tokens[i + 4].value === "all" &&
+				tokens[i + 5]?.value === "("
+			) {
+				const allClose = matchPair[i + 5];
+				if (allClose !== -1 && allClose < cfgClose) {
+					let depth = 0;
+					for (let k = i + 6; k < allClose; k++) {
+						if (tokens[k].value === "(") depth++;
+						else if (tokens[k].value === ")") depth--;
+						else if (depth === 0 && tokens[k].type === "ident" && tokens[k].value === "test") {
+							isTestOnlyCfg = true;
+							break;
+						}
+					}
+				}
+			}
+			if (!isTestOnlyCfg) continue;
+
 			const attrClose = matchPair[i + 1];
 			if (attrClose === -1) continue;
 			// Advance past additional attributes #[...] to the item `{ ... }`
@@ -1928,6 +1953,1406 @@ function checkRustFile(relPath, source, findings) {
 }
 
 // ---------------------------------------------------------------------------
+// Windows Win32 / Direct2D / Rust Rules (`crates/openscreen-win/src/`)
+// ---------------------------------------------------------------------------
+
+const WIN_REQUIRED_EDITOR_ICON_BUTTONS = [
+	"chat_toggle_btn",
+	"undo_btn",
+	"redo_btn",
+	"chat_summarize_btn",
+	"chat_settings_btn",
+	"chat_history_btn",
+	"chat_new_btn",
+	"chat_send_btn",
+	"rail_edit_clip_btn",
+	"inspector_settings_btn",
+	"inspector_help_btn",
+	"inspector_collapse_btn",
+	"inspector_header_action_btn",
+	"transport_play_btn",
+	"inspector_facet_btns",
+	"timeline_tools",
+];
+
+function indexRustFunctions(tokens, matchPair, inTest) {
+	const list = [];
+	const byName = new Map();
+	for (let i = 0; i + 2 < tokens.length; i++) {
+		if (inTest[i]) continue;
+		if (tokens[i].type !== "ident" || tokens[i].value !== "fn") continue;
+		if (tokens[i + 1].type !== "ident") continue;
+		const name = tokens[i + 1].value;
+		const line = tokens[i].line;
+		let p = i + 2;
+		// Skip optional generics `<...>`
+		if (tokens[p]?.value === "<") {
+			let gDepth = 1;
+			p++;
+			while (p < tokens.length && gDepth > 0) {
+				if (tokens[p].value === "<") gDepth++;
+				else if (tokens[p].value === ">") gDepth--;
+				p++;
+			}
+		}
+		if (tokens[p]?.value !== "(") continue;
+		const paramsOpen = p;
+		const paramsClose = matchPair[paramsOpen];
+		if (paramsClose === -1) continue;
+		let q = paramsClose + 1;
+		while (q < tokens.length && tokens[q].value !== "{" && tokens[q].value !== ";") {
+			if (tokens[q].value === "(" || tokens[q].value === "[") {
+				const cl = matchPair[q];
+				if (cl !== -1) {
+					q = cl + 1;
+					continue;
+				}
+			}
+			q++;
+		}
+		if (tokens[q]?.value !== "{") continue;
+		const bodyOpen = q;
+		const bodyClose = matchPair[bodyOpen];
+		if (bodyClose === -1) continue;
+		const fnInfo = { name, line, fnTok: i, paramsOpen, paramsClose, bodyOpen, bodyClose };
+		list.push(fnInfo);
+		if (!byName.has(name)) byName.set(name, []);
+		byName.get(name).push(fnInfo);
+	}
+	return { list, byName };
+}
+
+function indexRustEnums(tokens, matchPair, inTest) {
+	const byName = new Map();
+	for (let i = 0; i + 2 < tokens.length; i++) {
+		if (inTest[i]) continue;
+		if (tokens[i].type !== "ident" || tokens[i].value !== "enum") continue;
+		if (tokens[i + 1].type !== "ident") continue;
+		const name = tokens[i + 1].value;
+		let p = i + 2;
+		while (p < tokens.length && tokens[p].value !== "{" && tokens[p].value !== ";") p++;
+		if (tokens[p]?.value !== "{") continue;
+		const open = p;
+		const close = matchPair[open];
+		if (close === -1) continue;
+		const variants = [];
+		let k = open + 1;
+		while (k < close) {
+			// Skip outer attributes #[...]
+			if (tokens[k].value === "#" && tokens[k + 1]?.value === "[") {
+				const ac = matchPair[k + 1];
+				k = ac !== -1 ? ac + 1 : k + 1;
+				continue;
+			}
+			if (tokens[k].type === "ident") {
+				variants.push({ name: tokens[k].value, line: tokens[k].line });
+				k++;
+				// Skip payload `( ... )` / `{ ... }` / `= ...` until top-level `,`
+				let depth = 0;
+				while (k < close) {
+					const v = tokens[k].value;
+					if (v === "(" || v === "{" || v === "[") depth++;
+					else if (v === ")" || v === "}" || v === "]") depth--;
+					else if (depth === 0 && v === ",") {
+						k++;
+						break;
+					}
+					k++;
+				}
+				continue;
+			}
+			k++;
+		}
+		byName.set(name, { name, line: tokens[i].line, variants });
+	}
+	return byName;
+}
+
+function indexRustStructFieldLines(tokens, matchPair, inTest, structName) {
+	const fields = new Map();
+	for (let i = 0; i + 2 < tokens.length; i++) {
+		if (inTest[i]) continue;
+		if (
+			tokens[i].type === "ident" &&
+			tokens[i].value === "struct" &&
+			tokens[i + 1].type === "ident" &&
+			tokens[i + 1].value === structName
+		) {
+			let p = i + 2;
+			while (p < tokens.length && tokens[p].value !== "{" && tokens[p].value !== ";") p++;
+			if (tokens[p]?.value !== "{") continue;
+			const close = matchPair[p];
+			if (close === -1) continue;
+			let k = p + 1;
+			let depth = 0;
+			while (k < close) {
+				const tk = tokens[k];
+				if (tk.value === "(" || tk.value === "{" || tk.value === "[") {
+					depth++;
+					k++;
+					continue;
+				}
+				if (tk.value === ")" || tk.value === "}" || tk.value === "]") {
+					depth--;
+					k++;
+					continue;
+				}
+				if (depth === 0 && tk.type === "ident" && tokens[k + 1]?.value === ":") {
+					fields.set(tk.value, tk.line);
+				}
+				k++;
+			}
+			return fields;
+		}
+	}
+	return fields;
+}
+
+function parseRustStructLiteralFields(tokens, matchPair, openBrace, closeBrace) {
+	const fields = new Map();
+	let k = openBrace + 1;
+	while (k < closeBrace) {
+		if (tokens[k].type === "ident" && tokens[k + 1]?.value === ":") {
+			const fieldName = tokens[k].value;
+			const fieldLine = tokens[k].line;
+			const valStart = k + 2;
+			let p = valStart;
+			let depth = 0;
+			while (p < closeBrace) {
+				const v = tokens[p].value;
+				if (v === "(" || v === "{" || v === "[") depth++;
+				else if (v === ")" || v === "}" || v === "]") depth--;
+				else if (depth === 0 && v === ",") break;
+				p++;
+			}
+			fields.set(fieldName, { start: valStart, end: p, line: fieldLine });
+			k = p + 1;
+			continue;
+		}
+		k++;
+	}
+	return fields;
+}
+
+function sliceHasIdent(tokens, start, end, ident) {
+	for (let k = start; k < end; k++) {
+		if (tokens[k].type === "ident" && tokens[k].value === ident) return true;
+	}
+	return false;
+}
+
+function sliceHasString(tokens, start, end, text) {
+	for (let k = start; k < end; k++) {
+		if (tokens[k].type === "string" && tokens[k].value === text) return true;
+	}
+	return false;
+}
+
+function sliceHasStringPrefix(tokens, start, end, prefix) {
+	for (let k = start; k < end; k++) {
+		if (tokens[k].type === "string" && tokens[k].value.includes(prefix)) return true;
+	}
+	return false;
+}
+
+function extractActionVariantName(tokens, start, end) {
+	for (let k = start; k + 2 < end; k++) {
+		if (
+			tokens[k].type === "ident" &&
+			(tokens[k].value === "InspectorControlAction" || tokens[k].value === "Hit") &&
+			tokens[k + 1].value === "::" &&
+			tokens[k + 2].type === "ident"
+		) {
+			return tokens[k + 2].value;
+		}
+	}
+	return null;
+}
+
+function extractPanelControlIdHint(tokens, start, end) {
+	// Matches `"dlg.closeX".into()` or `format!("tr.restore.{block_num}.{}", ...)`
+	for (let k = start; k < end; k++) {
+		if (tokens[k].type === "string") {
+			const raw = tokens[k].value;
+			const bracePos = raw.indexOf("{");
+			return bracePos === -1 ? raw : raw.slice(0, bracePos);
+		}
+	}
+	return null;
+}
+
+function isSimpleStringLiteral(tokens, start, end, expected) {
+	// Matches `"×".into()` or `"×".to_string()` or `"×"`
+	let firstStr = null;
+	for (let k = start; k < end; k++) {
+		if (tokens[k].type === "string") {
+			if (firstStr !== null) return false;
+			firstStr = tokens[k].value;
+		} else if (
+			tokens[k].type === "ident" &&
+			tokens[k].value !== "into" &&
+			tokens[k].value !== "to_string" &&
+			tokens[k].value !== "to_owned" &&
+			tokens[k].value !== "String" &&
+			tokens[k].value !== "from"
+		) {
+			return false;
+		}
+	}
+	return firstStr === expected;
+}
+
+function findEnclosingRustFnFromIndex(fns, tokIdx) {
+	let best = null;
+	for (const fn of fns) {
+		if (tokIdx >= fn.bodyOpen && tokIdx <= fn.bodyClose) {
+			if (!best || fn.bodyOpen > best.bodyOpen) best = fn;
+		}
+	}
+	return best;
+}
+
+function findMatchArmsForIdent(tokens, matchPair, start, end, targetIdent) {
+	// Finds `<targetIdent> [if ...] => { ... }` or `<targetIdent> => <stmt>,` inside [start, end)
+	const arms = [];
+	for (let k = start; k < end; k++) {
+		if (tokens[k].type !== "ident" || tokens[k].value !== targetIdent) continue;
+		// Walk forward to `=>` at depth 0 (allowing `| ...` or `if ...` guards, stopping at `{`, `}`, `;`)
+		let p = k + 1;
+		let depth = 0;
+		let arrow = -1;
+		while (p < end) {
+			const v = tokens[p].value;
+			if (depth === 0 && v === "=>") {
+				arrow = p;
+				break;
+			}
+			if (depth === 0 && (v === ";" || v === "{" || v === "}")) break;
+			if (v === "(" || v === "{" || v === "[") depth++;
+			else if (v === ")" || v === "}" || v === "]") depth--;
+			p++;
+		}
+		if (arrow === -1) continue;
+		const bodyStart = arrow + 1;
+		if (bodyStart >= end) continue;
+		if (tokens[bodyStart].value === "{") {
+			const close = matchPair[bodyStart];
+			if (close !== -1 && close <= end) {
+				arms.push({ line: tokens[k].line, start: bodyStart, end: close });
+			}
+		} else {
+			let q = bodyStart;
+			let d = 0;
+			while (q < end) {
+				const v = tokens[q].value;
+				if (d === 0 && (v === "," || v === "}")) break;
+				if (v === "(" || v === "{" || v === "[") d++;
+				else if (v === ")" || v === "}" || v === "]") d--;
+				q++;
+			}
+			arms.push({ line: tokens[k].line, start: bodyStart, end: q });
+		}
+	}
+	return arms;
+}
+
+function extractRustFnParamNames(tokens, paramsOpen, paramsClose) {
+	const names = [];
+	let depth = 0;
+	for (let k = paramsOpen + 1; k + 1 < paramsClose; k++) {
+		const v = tokens[k].value;
+		if (v === "(" || v === "{" || v === "[" || v === "<") {
+			depth++;
+			continue;
+		}
+		if (v === ")" || v === "}" || v === "]" || v === ">") {
+			depth--;
+			continue;
+		}
+		if (depth === 0 && tokens[k].type === "ident" && tokens[k + 1]?.value === ":") {
+			names.push(tokens[k].value);
+		}
+	}
+	return names;
+}
+
+function collectLocalLetBindings(tokens, matchPair, start, end) {
+	const bindings = new Map();
+	for (let k = start; k + 3 < end; k++) {
+		if (tokens[k].type === "ident" && tokens[k].value === "let") {
+			let p = k + 1;
+			if (tokens[p]?.value === "mut") p++;
+			if (tokens[p]?.type !== "ident") continue;
+			const varName = tokens[p].value;
+			const line = tokens[p].line;
+			let eq = p + 1;
+			while (eq < end && tokens[eq].value !== "=" && tokens[eq].value !== ";") eq++;
+			if (tokens[eq]?.value !== "=") continue;
+			let semi = eq + 1;
+			let depth = 0;
+			while (semi < end) {
+				const v = tokens[semi].value;
+				if (depth === 0 && v === ";") break;
+				if (v === "(" || v === "{" || v === "[") depth++;
+				else if (v === ")" || v === "}" || v === "]") depth--;
+				semi++;
+			}
+			if (semi < end && tokens[semi].value === ";") {
+				bindings.set(varName, { start: eq + 1, end: semi, line });
+			}
+		}
+	}
+	return bindings;
+}
+
+function expandExprTokens(tokens, start, end, bindings, visited = new Set()) {
+	const out = [];
+	for (let k = start; k < end; k++) {
+		const tk = tokens[k];
+		if (
+			tk.type === "ident" &&
+			bindings.has(tk.value) &&
+			!visited.has(tk.value) &&
+			tokens[k - 1]?.value !== "." &&
+			tokens[k + 1]?.value !== ":"
+		) {
+			const nextVisited = new Set(visited);
+			nextVisited.add(tk.value);
+			const b = bindings.get(tk.value);
+			out.push(...expandExprTokens(tokens, b.start, b.end, bindings, nextVisited));
+		} else {
+			out.push(tk);
+		}
+	}
+	return out;
+}
+
+function exprClampsAgainstViewport(exprTokens, viewportVar) {
+	let hasViewport = false;
+	let hasClampOp = false;
+	for (let i = 0; i < exprTokens.length; i++) {
+		const tk = exprTokens[i];
+		if (
+			tk.type === "ident" &&
+			tk.value === viewportVar &&
+			exprTokens[i - 1]?.value !== "." &&
+			exprTokens[i + 1]?.value !== ":"
+		) {
+			hasViewport = true;
+		}
+		if (
+			tk.type === "ident" &&
+			(tk.value === "min" || tk.value === "clamp" || tk.value === "safe_clamp_size") &&
+			exprTokens[i + 1]?.value === "("
+		) {
+			hasClampOp = true;
+		}
+	}
+	return hasViewport && hasClampOp;
+}
+
+function findNumbersAbove(exprTokens, threshold) {
+	const found = [];
+	for (const tk of exprTokens) {
+		if (tk.type === "number") {
+			const n = Number.parseFloat(tk.value.replace(/_/g, ""));
+			if (Number.isFinite(n) && n > threshold) found.push(n);
+		}
+	}
+	return found;
+}
+
+function findExcessiveFloorInHeight(exprTokens, maxSafeFloor) {
+	// Detects `.max(N)` where `N > maxSafeFloor` (could overflow a compact 680px tall viewport)
+	for (let i = 0; i + 2 < exprTokens.length; i++) {
+		if (
+			exprTokens[i].type === "ident" &&
+			exprTokens[i].value === "max" &&
+			exprTokens[i + 1].value === "(" &&
+			exprTokens[i + 2].type === "number" &&
+			exprTokens[i + 3]?.value === ")"
+		) {
+			const n = Number.parseFloat(exprTokens[i + 2].value.replace(/_/g, ""));
+			if (Number.isFinite(n) && n > maxSafeFloor) return n;
+		}
+	}
+	return null;
+}
+
+function checkWindowsCrate(root, findings) {
+	const winDir = join(root, WINDOWS_REL_DIR);
+	const allFiles = walkFiles(winDir, ".rs").filter((full) => !toPosix(full).endsWith("/tests.rs"));
+	if (allFiles.length === 0) return 0;
+
+	const parsed = new Map(); // relPath -> parsed file data
+	for (const full of allFiles) {
+		const relPath = toPosix(relative(root, full));
+		const source = readFileSync(full, "utf8");
+		const lineIdx = buildLineIndex(source);
+		const { tokens, matchPair, parentOpen } = tokenizeRust(source);
+		const inTest = markRustTestTokens(tokens, matchPair);
+		const fns = indexRustFunctions(tokens, matchPair, inTest);
+		const enums = indexRustEnums(tokens, matchPair, inTest);
+		parsed.set(relPath, {
+			relPath,
+			source,
+			lineIdx,
+			tokens,
+			matchPair,
+			parentOpen,
+			inTest,
+			fns,
+			enums,
+		});
+	}
+
+	const report = (fileData, rule, line, message, severity = "error") => {
+		if (fileData.lineIdx.isIgnored(line, rule)) return;
+		findings.push({
+			rule,
+			platform: "windows",
+			severity,
+			file: fileData.relPath,
+			line,
+			message,
+		});
+	};
+
+	const uiModel = parsed.get(`${WINDOWS_REL_DIR}/ui_model.rs`);
+	const winShell = parsed.get(`${WINDOWS_REL_DIR}/win_shell.rs`);
+	const winGpu = parsed.get(`${WINDOWS_REL_DIR}/win_gpu.rs`);
+	const dialogsLayout = parsed.get(`${WINDOWS_REL_DIR}/dialogs_layout.rs`);
+	const narrationView = parsed.get(`${WINDOWS_REL_DIR}/narration_view.rs`);
+
+	// =========================================================================
+	// Windows Rule 1: win-cursor-consistency
+	// =========================================================================
+
+	// 1A. Centralized SetCursor: raw SetCursor(...) calls only allowed in cursor helpers or WM_SETCURSOR arms
+	for (const fd of parsed.values()) {
+		const { tokens, matchPair, inTest, fns } = fd;
+		const wmSetCursorRanges = findMatchArmsForIdent(
+			tokens,
+			matchPair,
+			0,
+			tokens.length,
+			"WM_SETCURSOR",
+		);
+		for (let i = 0; i + 1 < tokens.length; i++) {
+			if (inTest[i]) continue;
+			if (
+				tokens[i].type === "ident" &&
+				tokens[i].value === "SetCursor" &&
+				tokens[i + 1].value === "(" &&
+				tokens[i - 1]?.value !== "." &&
+				tokens[i - 1]?.value !== "fn"
+			) {
+				const encFn = findEnclosingRustFnFromIndex(fns.list, i);
+				const inCursorHelper = encFn && /cursor/i.test(encFn.name);
+				const inWmSetCursor = wmSetCursorRanges.some((r) => i >= r.start && i <= r.end);
+				if (!inCursorHelper && !inWmSetCursor) {
+					report(
+						fd,
+						"win-cursor-consistency",
+						tokens[i].line,
+						`Direct \`SetCursor(...)\` inside \`${encFn ? encFn.name : "<top-level>"}\` bypasses centralized \`apply_native_cursor\` / \`WM_SETCURSOR\` cursor management and risks stuck cursor leaks.`,
+					);
+				}
+			}
+		}
+	}
+
+	// 1B. NativeCursorKind <-> cursor_id_for & resolve_editor_cursor completeness + disabled Undo/Redo guard
+	if (uiModel && winShell) {
+		const cursorEnum = uiModel.enums.get("NativeCursorKind");
+		const cursorIdFor = winShell.fns.byName.get("cursor_id_for")?.[0];
+		if (cursorEnum && cursorIdFor) {
+			for (const v of cursorEnum.variants) {
+				if (!sliceHasIdent(winShell.tokens, cursorIdFor.bodyOpen, cursorIdFor.bodyClose, v.name)) {
+					report(
+						winShell,
+						"win-cursor-consistency",
+						cursorIdFor.line,
+						`\`cursor_id_for\` does not map \`NativeCursorKind::${v.name}\` to a Win32 \`IDC_*\` cursor resource.`,
+					);
+				}
+			}
+			for (const idc of ["IDC_ARROW", "IDC_HAND", "IDC_IBEAM", "IDC_SIZEWE", "IDC_SIZENS"]) {
+				if (!sliceHasIdent(winShell.tokens, cursorIdFor.bodyOpen, cursorIdFor.bodyClose, idc)) {
+					report(
+						winShell,
+						"win-cursor-consistency",
+						cursorIdFor.line,
+						`\`cursor_id_for\` is missing Win32 cursor mapping for \`${idc}\`.`,
+					);
+				}
+			}
+		}
+
+		const resolveCursor = uiModel.fns.byName.get("resolve_editor_cursor")?.[0];
+		if (resolveCursor) {
+			const { tokens } = uiModel;
+			const { bodyOpen, bodyClose, line } = resolveCursor;
+			for (const kind of ["Hand", "TextIbeam", "ResizeEw", "Arrow"]) {
+				if (!sliceHasIdent(tokens, bodyOpen, bodyClose, kind)) {
+					report(
+						uiModel,
+						"win-cursor-consistency",
+						line,
+						`\`resolve_editor_cursor\` does not return \`NativeCursorKind::${kind}\`.`,
+					);
+				}
+			}
+			const handlesVerticalResize =
+				sliceHasIdent(tokens, bodyOpen, bodyClose, "ResizeNs") ||
+				sliceHasIdent(tokens, bodyOpen, bodyClose, "cursor_for_crop_handle") ||
+				sliceHasIdent(tokens, bodyOpen, bodyClose, "divider_at");
+			if (!handlesVerticalResize) {
+				report(
+					uiModel,
+					"win-cursor-consistency",
+					line,
+					"`resolve_editor_cursor` does not map vertical resize handles (`ResizeNs` / `divider_at` / `cursor_for_crop_handle`).",
+				);
+			}
+			if (!sliceHasIdent(tokens, bodyOpen, bodyClose, "active_drag")) {
+				report(
+					uiModel,
+					"win-cursor-consistency",
+					line,
+					"`resolve_editor_cursor` does not check `state.active_drag` to keep drag cursors stable during active drags.",
+				);
+			}
+
+			// Disabled Undo/Redo buttons must resolve to Arrow rather than Hand
+			const hitTestFn = uiModel.fns.byName.get("hit_test_editor_ui")?.[0];
+			if (hitTestFn) {
+				const checkDisabledBtn = (btnField, guardMethod) => {
+					const resolveHasGuard = sliceHasIdent(tokens, bodyOpen, bodyClose, guardMethod);
+					if (resolveHasGuard) return;
+					let btnLine = -1;
+					let hitTestHasGuard = false;
+					for (let k = hitTestFn.bodyOpen; k + 2 < hitTestFn.bodyClose; k++) {
+						if (
+							tokens[k].type === "ident" &&
+							tokens[k].value === "layout" &&
+							tokens[k + 1].value === "." &&
+							tokens[k + 2].value === btnField
+						) {
+							if (btnLine === -1) btnLine = tokens[k].line;
+							// Check surrounding `if ... { ... }` up to 40 tokens back/forward
+							const lo = Math.max(hitTestFn.bodyOpen, k - 20);
+							const hi = Math.min(hitTestFn.bodyClose, k + 40);
+							if (sliceHasIdent(tokens, lo, hi, guardMethod)) {
+								hitTestHasGuard = true;
+								break;
+							}
+						}
+					}
+					if (btnLine !== -1 && !hitTestHasGuard) {
+						report(
+							uiModel,
+							"win-cursor-consistency",
+							btnLine,
+							`Disabled \`${btnField}\` is not guarded by \`${guardMethod}()\` in \`hit_test_editor_ui\` or \`resolve_editor_cursor\`, causing \`IDC_HAND\` on disabled buttons instead of \`IDC_ARROW\`.`,
+						);
+					}
+				};
+				checkDisabledBtn("undo_btn", "can_undo");
+				checkDisabledBtn("redo_btn", "can_redo");
+			}
+		}
+	}
+
+	// 1C. Every interactive Win32 *_wnd_proc must handle WM_SETCURSOR
+	for (const fd of parsed.values()) {
+		const { tokens, fns } = fd;
+		for (const fn of fns.list) {
+			if (!fn.name.endsWith("_wnd_proc")) continue;
+			const isInteractive =
+				sliceHasIdent(tokens, fn.bodyOpen, fn.bodyClose, "WM_LBUTTONDOWN") ||
+				sliceHasIdent(tokens, fn.bodyOpen, fn.bodyClose, "WM_COMMAND") ||
+				sliceHasIdent(tokens, fn.bodyOpen, fn.bodyClose, "WM_DRAWITEM");
+			if (!isInteractive) continue;
+			if (!sliceHasIdent(tokens, fn.bodyOpen, fn.bodyClose, "WM_SETCURSOR")) {
+				report(
+					fd,
+					"win-cursor-consistency",
+					fn.line,
+					`Interactive Win32 window procedure \`${fn.name}\` handles mouse/button messages without handling \`WM_SETCURSOR\`, leaving buttons stuck on the default arrow cursor.`,
+				);
+			}
+		}
+	}
+
+	// 1D. Drag-release cursor reset in win_shell.rs (finish_active_drag, WM_LBUTTONUP, WM_CAPTURECHANGED, WM_CANCELMODE)
+	if (winShell) {
+		const { tokens, matchPair, fns } = winShell;
+		const finishDrag = fns.byName.get("finish_active_drag")?.[0];
+		if (finishDrag) {
+			const clearsDrag =
+				sliceHasIdent(tokens, finishDrag.bodyOpen, finishDrag.bodyClose, "active_drag") &&
+				(sliceHasIdent(tokens, finishDrag.bodyOpen, finishDrag.bodyClose, "take") ||
+					sliceHasIdent(tokens, finishDrag.bodyOpen, finishDrag.bodyClose, "None"));
+			const refreshesCursor =
+				sliceHasIdent(tokens, finishDrag.bodyOpen, finishDrag.bodyClose, "resolve_editor_cursor") &&
+				sliceHasIdent(tokens, finishDrag.bodyOpen, finishDrag.bodyClose, "apply_native_cursor");
+			if (!clearsDrag || !refreshesCursor) {
+				report(
+					winShell,
+					"win-cursor-consistency",
+					finishDrag.line,
+					"`finish_active_drag` must clear `active_drag` and re-resolve/apply the cursor via `resolve_editor_cursor` + `apply_native_cursor` so drag cursors never leak after release.",
+				);
+			}
+		}
+
+		const editorProc = fns.byName.get("editor_wnd_proc")?.[0];
+		if (editorProc) {
+			for (const msg of ["WM_LBUTTONUP", "WM_CAPTURECHANGED", "WM_CANCELMODE"]) {
+				const arms = findMatchArmsForIdent(
+					tokens,
+					matchPair,
+					editorProc.bodyOpen,
+					editorProc.bodyClose,
+					msg,
+				);
+				for (const arm of arms) {
+					const callsFinish = sliceHasIdent(tokens, arm.start, arm.end, "finish_active_drag");
+					if (!callsFinish) {
+						report(
+							winShell,
+							"win-cursor-consistency",
+							arm.line,
+							`\`${msg}\` in \`editor_wnd_proc\` must call \`finish_active_drag\` to reset drag state and cursor cleanly.`,
+						);
+					}
+					// In WM_LBUTTONUP, verify any early-return branch releasing capture also re-resolves cursor
+					if (msg === "WM_LBUTTONUP") {
+						for (let k = arm.start; k < arm.end; k++) {
+							if (tokens[k].type === "ident" && tokens[k].value === "if") {
+								let b = k + 1;
+								while (b < arm.end && tokens[b].value !== "{") b++;
+								if (b >= arm.end || tokens[b].value !== "{") continue;
+								const bClose = matchPair[b];
+								if (bClose === -1 || bClose > arm.end) continue;
+								const releasesCapture = sliceHasIdent(tokens, b, bClose, "ReleaseCapture");
+								const returnsEarly = sliceHasIdent(tokens, b, bClose, "return");
+								if (releasesCapture && returnsEarly) {
+									const refreshes =
+										sliceHasIdent(tokens, b, bClose, "apply_native_cursor") ||
+										sliceHasIdent(tokens, b, bClose, "resolve_editor_cursor") ||
+										sliceHasIdent(tokens, b, bClose, "finish_active_drag") ||
+										(() => {
+											for (let m = b; m < bClose; m++) {
+												if (
+													tokens[m].type === "ident" &&
+													tokens[m + 1]?.value === "(" &&
+													/cursor/i.test(tokens[m].value)
+												) {
+													return true;
+												}
+											}
+											return false;
+										})();
+									if (!refreshes) {
+										report(
+											winShell,
+											"win-cursor-consistency",
+											tokens[k].line,
+											"`WM_LBUTTONUP` early-return branch releases drag capture (`ReleaseCapture()`) without re-resolving and applying the cursor (`resolve_editor_cursor` / `apply_native_cursor`).",
+										);
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// =========================================================================
+	// Windows Rule 2: win-icon-button-tooltip
+	// =========================================================================
+	if (uiModel) {
+		const { tokens, matchPair, inTest, fns, enums } = uiModel;
+		const resolveTip = fns.byName.get("resolve_editor_tooltip")?.[0];
+		const layoutFields = indexRustStructFieldLines(tokens, matchPair, inTest, "EditorLayout");
+
+		if (resolveTip) {
+			const tipStart = resolveTip.bodyOpen;
+			const tipEnd = resolveTip.bodyClose;
+
+			// 2A. Required EditorLayout icon-only buttons & TimelineToolKind / InspectorFacet enums
+			for (const field of WIN_REQUIRED_EDITOR_ICON_BUTTONS) {
+				if (!layoutFields.has(field)) continue;
+				if (!sliceHasIdent(tokens, tipStart, tipEnd, field)) {
+					report(
+						uiModel,
+						"win-icon-button-tooltip",
+						layoutFields.get(field),
+						`Icon-only \`EditorLayout.${field}\` button is missing hover tooltip wiring in \`resolve_editor_tooltip\`.`,
+					);
+				}
+			}
+
+			for (const enumName of ["TimelineToolKind", "InspectorFacet"]) {
+				const en = enums.get(enumName);
+				if (!en) continue;
+				for (const v of en.variants) {
+					if (!sliceHasIdent(tokens, tipStart, tipEnd, v.name)) {
+						report(
+							uiModel,
+							"win-icon-button-tooltip",
+							v.line,
+							`Icon button enum variant \`${enumName}::${v.name}\` is missing hover tooltip coverage in \`resolve_editor_tooltip\`.`,
+						);
+					}
+				}
+			}
+
+			// 2B. HUD icon-only buttons (`HudHitAction` vs `tooltip_text_for`)
+			const hudActions = enums.get("HudHitAction");
+			const hudTipFn = fns.byName.get("tooltip_text_for")?.[0];
+			if (hudActions && hudTipFn) {
+				for (const v of hudActions.variants) {
+					if (v.name === "DragBar") continue;
+					if (v.name === "PopoverItem") {
+						// HUD popovers contain icon-only Close (×) and Refresh (RefreshCw) buttons
+						const hasCloseOrRefreshTip =
+							(sliceHasIdent(tokens, hudTipFn.bodyOpen, hudTipFn.bodyClose, "Close") ||
+								sliceHasIdent(tokens, hudTipFn.bodyOpen, hudTipFn.bodyClose, "ClosePopover")) &&
+							sliceHasIdent(tokens, hudTipFn.bodyOpen, hudTipFn.bodyClose, "RefreshSources");
+						if (!hasCloseOrRefreshTip) {
+							const popArms = findMatchArmsForIdent(
+								tokens,
+								matchPair,
+								hudTipFn.bodyOpen,
+								hudTipFn.bodyClose,
+								"PopoverItem",
+							);
+							report(
+								uiModel,
+								"win-icon-button-tooltip",
+								popArms[0]?.line ?? hudTipFn.line,
+								"`HudPilotState::tooltip_text_for` ignores `HudHitAction::PopoverItem(_)` without providing tooltips for icon-only popover Close (`HudPopoverAction::Close`) and Refresh (`HudPopoverAction::RefreshSources`) buttons.",
+							);
+						}
+						continue;
+					}
+					if (!sliceHasIdent(tokens, hudTipFn.bodyOpen, hudTipFn.bodyClose, v.name)) {
+						report(
+							uiModel,
+							"win-icon-button-tooltip",
+							v.line,
+							`HUD icon button \`HudHitAction::${v.name}\` is missing tooltip text in \`HudPilotState::tooltip_text_for\`.`,
+						);
+					}
+				}
+			}
+
+			// 2C. Modal tooltip gating: `has_blocking_tooltip_overlay` must not block dialogs globally
+			//     (tooltips for modal icon buttons like `dlg.closeX` & `src.refresh` should work while
+			//     `resolve_editor_tooltip` isolates dialogs from leaking background editor tooltips).
+			const blockingFn = fns.byName.get("has_blocking_tooltip_overlay")?.[0];
+			if (blockingFn) {
+				if (sliceHasIdent(tokens, blockingFn.bodyOpen, blockingFn.bodyClose, "dialog")) {
+					report(
+						uiModel,
+						"win-icon-button-tooltip",
+						blockingFn.line,
+						"`has_blocking_tooltip_overlay` suppresses tooltips on open dialogs, blocking tooltips on modal icon-only buttons (`dlg.closeX`, `src.refresh`, `dlg.ch.del.*`); scope modal tooltips inside `resolve_editor_tooltip` (`if state.dialog != ActiveDialog::None { ... return None; }`) instead.",
+					);
+				}
+			}
+
+			// 2D. Icon-only `PanelControl` buttons across all Windows UI files:
+			//     - `ActionButton` with `ControlVisual::InlineActionBadge(...)` (renders ONLY icon in win_gpu.rs)
+			//     - Icon-only `"×"` buttons (`dlg.closeX`, `dlg.ch.del.*`, `media.detail.close`, `tr.inline.*`)
+			//     - `ControlVisual::ResetIconButton` & `ControlVisual::UploadPlus`
+			const hasResetTip = sliceHasIdent(tokens, tipStart, tipEnd, "ResetIconButton");
+			const hasUploadTip =
+				sliceHasIdent(tokens, tipStart, tipEnd, "UploadCustomWallpaper") ||
+				sliceHasIdent(tokens, tipStart, tipEnd, "UploadPlus");
+			const hasGenericInlineBadgeTip = sliceHasIdent(tokens, tipStart, tipEnd, "InlineActionBadge");
+			const handlesDialogControls = sliceHasIdent(tokens, tipStart, tipEnd, "dialog_controls");
+			const handlesMediaDetailControls = sliceHasIdent(
+				tokens,
+				tipStart,
+				tipEnd,
+				"media_detail_controls",
+			);
+
+			const loopCoversCloseGlyph = (collectionIdent) => {
+				for (let k = tipStart; k < tipEnd; k++) {
+					if (tokens[k].type === "ident" && tokens[k].value === collectionIdent) {
+						// Find the enclosing `{ ... }` of the loop iterating this collection
+						let b = k + 1;
+						while (b < tipEnd && tokens[b].value !== "{" && tokens[b].value !== ";") b++;
+						if (tokens[b]?.value === "{") {
+							const cl = matchPair[b];
+							if (cl !== -1 && cl <= tipEnd && sliceHasString(tokens, b, cl, "×")) {
+								return true;
+							}
+						}
+					}
+				}
+				return false;
+			};
+			const dialogLoopHasCloseGlyph = loopCoversCloseGlyph("dialog_controls");
+			const inspectorLoopHasCloseGlyph = loopCoversCloseGlyph("inspector_controls");
+			const mediaLoopHasCloseGlyph = loopCoversCloseGlyph("media_detail_controls");
+
+			const seenCloseIcons = new Set();
+			for (const fd of parsed.values()) {
+				const fTokens = fd.tokens;
+				const fMatch = fd.matchPair;
+				const fTest = fd.inTest;
+				const isDialogFile = fd.relPath.includes("dialogs_layout");
+				for (let i = 0; i + 1 < fTokens.length; i++) {
+					if (fTest[i]) continue;
+					if (
+						fTokens[i].type === "ident" &&
+						fTokens[i].value === "PanelControl" &&
+						fTokens[i + 1].value === "{"
+					) {
+						const close = fMatch[i + 1];
+						if (close === -1) continue;
+						const fields = parseRustStructLiteralFields(fTokens, fMatch, i + 1, close);
+						const kindF = fields.get("kind");
+						const visualF = fields.get("visual");
+						const actionF = fields.get("action");
+						const labelF = fields.get("label");
+						const idF = fields.get("id");
+						if (!actionF) continue;
+						const actVariant = extractActionVariantName(fTokens, actionF.start, actionF.end);
+						if (actVariant === "None") continue;
+						const idHint = idF ? extractPanelControlIdHint(fTokens, idF.start, idF.end) : null;
+
+						// (i) ActionButton + InlineActionBadge -> rendered strictly as icon-only!
+						const isIconOnlyActionBadge =
+							kindF &&
+							visualF &&
+							sliceHasIdent(fTokens, kindF.start, kindF.end, "ActionButton") &&
+							sliceHasIdent(fTokens, visualF.start, visualF.end, "InlineActionBadge");
+						if (isIconOnlyActionBadge) {
+							const coveredByAction =
+								actVariant && sliceHasIdent(tokens, tipStart, tipEnd, actVariant);
+							const coveredById = idHint && sliceHasStringPrefix(tokens, tipStart, tipEnd, idHint);
+							const covered =
+								coveredByAction ||
+								coveredById ||
+								(hasGenericInlineBadgeTip && (!isDialogFile || handlesDialogControls));
+							if (!covered) {
+								report(
+									fd,
+									"win-icon-button-tooltip",
+									fTokens[i].line,
+									`Icon-only \`PanelControl\` (\`${idHint ?? actVariant ?? "InlineActionBadge"}\`, action \`${actVariant ?? "?"}\`) has no tooltip mapping in \`resolve_editor_tooltip\`.`,
+								);
+							}
+						}
+
+						// (ii) ResetIconButton / UploadPlus
+						if (
+							visualF &&
+							sliceHasIdent(fTokens, visualF.start, visualF.end, "ResetIconButton") &&
+							!hasResetTip
+						) {
+							report(
+								fd,
+								"win-icon-button-tooltip",
+								fTokens[i].line,
+								"Icon-only `ControlVisual::ResetIconButton` is missing tooltip handling in `resolve_editor_tooltip`.",
+							);
+						}
+						if (
+							visualF &&
+							sliceHasIdent(fTokens, visualF.start, visualF.end, "UploadPlus") &&
+							!hasUploadTip
+						) {
+							report(
+								fd,
+								"win-icon-button-tooltip",
+								fTokens[i].line,
+								"Icon-only `ControlVisual::UploadPlus` is missing tooltip handling in `resolve_editor_tooltip`.",
+							);
+						}
+
+						// (iii) Icon-only `"×"` close/delete buttons (rendered as VectorIcon::Close in win_gpu.rs)
+						if (labelF && isSimpleStringLiteral(fTokens, labelF.start, labelF.end, "×")) {
+							const surface = isDialogFile
+								? "dialog"
+								: idHint?.startsWith("media.")
+									? "media"
+									: "editor";
+							const dedupKey = `${surface}:${idHint ?? actVariant ?? "x"}`;
+							if (seenCloseIcons.has(dedupKey)) continue;
+							seenCloseIcons.add(dedupKey);
+
+							const coveredById = idHint && sliceHasStringPrefix(tokens, tipStart, tipEnd, idHint);
+							const coveredByAction =
+								actVariant &&
+								actVariant !== "DialogCancel" &&
+								sliceHasIdent(tokens, tipStart, tipEnd, actVariant);
+							const covered =
+								surface === "media"
+									? handlesMediaDetailControls &&
+										(coveredById || coveredByAction || mediaLoopHasCloseGlyph)
+									: surface === "dialog"
+										? handlesDialogControls &&
+											(coveredById || coveredByAction || dialogLoopHasCloseGlyph)
+										: coveredById || coveredByAction || inspectorLoopHasCloseGlyph;
+
+							if (!covered) {
+								report(
+									fd,
+									"win-icon-button-tooltip",
+									fTokens[i].line,
+									`Icon-only \`×\` button (\`${idHint ?? dedupKey}\`) has no hover tooltip wired in \`resolve_editor_tooltip\`.`,
+								);
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// =========================================================================
+	// Windows Rule 3: win-help-popover
+	// =========================================================================
+
+	// 3A. No dead `?` / `VectorIcon::HelpCircle` PanelControls with `InspectorControlAction::None`
+	for (const fd of parsed.values()) {
+		const { tokens, matchPair, inTest } = fd;
+		for (let i = 0; i + 1 < tokens.length; i++) {
+			if (inTest[i]) continue;
+			if (
+				tokens[i].type === "ident" &&
+				tokens[i].value === "PanelControl" &&
+				tokens[i + 1].value === "{"
+			) {
+				const close = matchPair[i + 1];
+				if (close === -1) continue;
+				const fields = parseRustStructLiteralFields(tokens, matchPair, i + 1, close);
+				const visualF = fields.get("visual");
+				const labelF = fields.get("label");
+				const actionF = fields.get("action");
+				const isHelpIcon =
+					(visualF && sliceHasIdent(tokens, visualF.start, visualF.end, "HelpCircle")) ||
+					(labelF && isSimpleStringLiteral(tokens, labelF.start, labelF.end, "?"));
+				if (!isHelpIcon) continue;
+				const actVariant = actionF
+					? extractActionVariantName(tokens, actionF.start, actionF.end)
+					: null;
+				if (!actionF || actVariant === "None") {
+					report(
+						fd,
+						"win-help-popover",
+						tokens[i].line,
+						"Dead `?` / `VectorIcon::HelpCircle` control has `InspectorControlAction::None`; wire it to an interactive help popover action.",
+					);
+				}
+			}
+		}
+	}
+
+	// 3B. Inspector facets + Transcript `?` help button & popover end-to-end wiring
+	if (uiModel && winGpu && winShell) {
+		const hitTestFn = uiModel.fns.byName.get("hit_test_editor_ui")?.[0];
+		if (hitTestFn) {
+			const wiresHelpHit =
+				sliceHasIdent(
+					uiModel.tokens,
+					hitTestFn.bodyOpen,
+					hitTestFn.bodyClose,
+					"inspector_help_btn",
+				) &&
+				sliceHasIdent(
+					uiModel.tokens,
+					hitTestFn.bodyOpen,
+					hitTestFn.bodyClose,
+					"ToggleInspectorHelp",
+				);
+			if (!wiresHelpHit) {
+				report(
+					uiModel,
+					"win-help-popover",
+					hitTestFn.line,
+					"`hit_test_editor_ui` must wire `layout.inspector_help_btn` to `UiControlHit::ToggleInspectorHelp`.",
+				);
+			}
+		}
+
+		// Verify win_gpu.rs renders help popover text for EVERY InspectorFacet (including Transcript)
+		const facetEnum = uiModel.enums.get("InspectorFacet");
+		if (facetEnum) {
+			let helpRenderOpen = -1;
+			let helpRenderClose = -1;
+			for (let i = 0; i + 4 < winGpu.tokens.length; i++) {
+				if (winGpu.inTest[i]) continue;
+				if (
+					winGpu.tokens[i].type === "ident" &&
+					winGpu.tokens[i].value === "if" &&
+					winGpu.tokens[i + 1].value === "state" &&
+					winGpu.tokens[i + 2].value === "." &&
+					winGpu.tokens[i + 3].value === "help_popover_open" &&
+					winGpu.tokens[i + 4].value === "{"
+				) {
+					const cl = winGpu.matchPair[i + 4];
+					if (cl !== -1 && sliceHasIdent(winGpu.tokens, i + 4, cl, "inspector_help_popover_rect")) {
+						helpRenderOpen = i + 4;
+						helpRenderClose = cl;
+						break;
+					}
+				}
+			}
+			if (helpRenderOpen === -1) {
+				report(
+					winGpu,
+					"win-help-popover",
+					1,
+					"`win_gpu.rs` does not render the Inspector `help_popover_open` popover card.",
+				);
+			} else {
+				for (const v of facetEnum.variants) {
+					if (!sliceHasIdent(winGpu.tokens, helpRenderOpen, helpRenderClose, v.name)) {
+						report(
+							winGpu,
+							"win-help-popover",
+							winGpu.tokens[helpRenderOpen].line,
+							`Inspector help popover renderer in \`win_gpu.rs\` does not handle \`InspectorFacet::${v.name}\`.`,
+						);
+					}
+				}
+			}
+		}
+
+		// Verify ToggleInspectorHelp toggles help_popover_open in win_shell.rs
+		const helpArms = findMatchArmsForIdent(
+			winShell.tokens,
+			winShell.matchPair,
+			0,
+			winShell.tokens.length,
+			"ToggleInspectorHelp",
+		);
+		if (
+			helpArms.length === 0 ||
+			!helpArms.some((a) => sliceHasIdent(winShell.tokens, a.start, a.end, "help_popover_open"))
+		) {
+			report(
+				winShell,
+				"win-help-popover",
+				helpArms[0]?.line ?? 1,
+				"`UiControlHit::ToggleInspectorHelp` must toggle `help_popover_open` in `win_shell.rs`.",
+			);
+		}
+	}
+
+	// 3C. Settings -> Voice & Lip-Sync -> Sync Mode interactive `?` help button & popover
+	if (dialogsLayout) {
+		const { tokens, matchPair, inTest } = dialogsLayout;
+		// Locate `if is_sync_lipsync { ... }` block (or Sync Mode label `dlg.set.tts.syncLbl`)
+		let syncBlockStart = -1;
+		let syncBlockEnd = -1;
+		let syncLine = -1;
+		for (let i = 0; i + 2 < tokens.length; i++) {
+			if (inTest[i]) continue;
+			if (
+				tokens[i].type === "ident" &&
+				tokens[i].value === "if" &&
+				tokens[i + 1].type === "ident" &&
+				tokens[i + 1].value === "is_sync_lipsync" &&
+				tokens[i + 2].value === "{"
+			) {
+				const cl = matchPair[i + 2];
+				if (cl !== -1) {
+					syncBlockStart = i + 2;
+					syncBlockEnd = cl;
+					syncLine = tokens[i].line;
+					break;
+				}
+			}
+		}
+		if (syncBlockStart !== -1) {
+			let syncHelpAction = null;
+			for (let k = syncBlockStart; k + 1 < syncBlockEnd; k++) {
+				if (
+					tokens[k].type === "ident" &&
+					tokens[k].value === "PanelControl" &&
+					tokens[k + 1].value === "{"
+				) {
+					const cl = matchPair[k + 1];
+					if (cl === -1 || cl > syncBlockEnd) continue;
+					const fields = parseRustStructLiteralFields(tokens, matchPair, k + 1, cl);
+					const idF = fields.get("id");
+					const labelF = fields.get("label");
+					const visualF = fields.get("visual");
+					const actionF = fields.get("action");
+					const idHint = idF ? extractPanelControlIdHint(tokens, idF.start, idF.end) : "";
+					const isHelpBtn =
+						(visualF &&
+							(sliceHasIdent(tokens, visualF.start, visualF.end, "HelpCircle") ||
+								sliceHasIdent(tokens, visualF.start, visualF.end, "HelpPopover"))) ||
+						(labelF && isSimpleStringLiteral(tokens, labelF.start, labelF.end, "?")) ||
+						(idHint && /help/i.test(idHint));
+					if (!isHelpBtn) continue;
+					const actVariant = actionF
+						? extractActionVariantName(tokens, actionF.start, actionF.end)
+						: null;
+					if (actVariant && actVariant !== "None") {
+						syncHelpAction = actVariant;
+						break;
+					}
+				}
+			}
+			if (!syncHelpAction) {
+				report(
+					dialogsLayout,
+					"win-help-popover",
+					syncLine,
+					"Settings -> Voice & Lip-Sync -> Sync Mode is missing an interactive `?` help button wired to a help popover action (`dlg.set.tts.syncLbl` is passive only).",
+				);
+			} else if (uiModel && winShell) {
+				// Verify the Sync Mode help action is actually handled in ui_model.rs or win_shell.rs
+				const handledInUiModel = sliceHasIdent(
+					uiModel.tokens,
+					0,
+					uiModel.tokens.length,
+					syncHelpAction,
+				);
+				const handledInShell = sliceHasIdent(
+					winShell.tokens,
+					0,
+					winShell.tokens.length,
+					syncHelpAction,
+				);
+				if (!handledInUiModel && !handledInShell) {
+					report(
+						dialogsLayout,
+						"win-help-popover",
+						syncLine,
+						`Settings Sync Mode \`?\` help action \`${syncHelpAction}\` is not handled in \`ui_model.rs\` or \`win_shell.rs\`.`,
+					);
+				}
+			}
+		}
+	}
+
+	// =========================================================================
+	// Windows Rule 4: win-modal-responsive-bounds
+	// =========================================================================
+	if (dialogsLayout) {
+		const { tokens, matchPair, fns } = dialogsLayout;
+		const buildDialogFn = fns.byName.get("build_dialog_layout")?.[0];
+		if (buildDialogFn) {
+			const paramNames = extractRustFnParamNames(
+				tokens,
+				buildDialogFn.paramsOpen,
+				buildDialogFn.paramsClose,
+			);
+			// Signature: build_dialog_layout(state: &EditorPilotState, w: f32, h: f32)
+			const wParam = paramNames[1] ?? "w";
+			const hParam = paramNames[2] ?? "h";
+
+			// Find top-level `match state.dialog { ... }`
+			let matchOpen = -1;
+			let matchClose = -1;
+			for (let k = buildDialogFn.bodyOpen; k + 4 < buildDialogFn.bodyClose; k++) {
+				if (
+					tokens[k].type === "ident" &&
+					tokens[k].value === "match" &&
+					tokens[k + 1].value === "state" &&
+					tokens[k + 2].value === "." &&
+					tokens[k + 3].value === "dialog" &&
+					tokens[k + 4].value === "{"
+				) {
+					const cl = matchPair[k + 4];
+					if (cl !== -1) {
+						matchOpen = k + 4;
+						matchClose = cl;
+						break;
+					}
+				}
+			}
+
+			const checkModalPanelBounds = (fd, modalName, bodyStart, bodyEnd, vwParam, vhParam) => {
+				const mTok = fd.tokens;
+				const mMatch = fd.matchPair;
+				const bindings = collectLocalLetBindings(mTok, mMatch, bodyStart, bodyEnd);
+
+				let widthTokens = null;
+				let heightTokens = null;
+				let panelLine = mTok[bodyStart]?.line ?? 1;
+
+				for (let k = bodyStart; k + 3 < bodyEnd; k++) {
+					if (
+						mTok[k].type === "ident" &&
+						mTok[k].value === "let" &&
+						mTok[k + 1].type === "ident" &&
+						mTok[k + 1].value === "panel" &&
+						mTok[k + 2].value === "="
+					) {
+						panelLine = mTok[k + 1].line;
+						if (mTok[k + 3].value === "RectF" && mTok[k + 4]?.value === "{") {
+							const rClose = mMatch[k + 4];
+							if (rClose !== -1 && rClose <= bodyEnd) {
+								const fields = parseRustStructLiteralFields(mTok, mMatch, k + 4, rClose);
+								const wF = fields.get("width");
+								const hF = fields.get("height");
+								if (wF) widthTokens = expandExprTokens(mTok, wF.start, wF.end, bindings);
+								if (hF) heightTokens = expandExprTokens(mTok, hF.start, hF.end, bindings);
+							}
+						} else if (mTok[k + 3].value === "rect" && mTok[k + 4]?.value === "(") {
+							const pClose = mMatch[k + 4];
+							if (pClose !== -1 && pClose <= bodyEnd) {
+								// Parse positional args: rect(x, y, width, height)
+								const args = [];
+								let argStart = k + 5;
+								let depth = 0;
+								for (let q = k + 5; q <= pClose; q++) {
+									const v = mTok[q].value;
+									if (q === pClose || (depth === 0 && v === ",")) {
+										args.push([argStart, q]);
+										argStart = q + 1;
+									} else if (v === "(" || v === "{" || v === "[") depth++;
+									else if (v === ")" || v === "}" || v === "]") depth--;
+								}
+								if (args.length >= 4) {
+									widthTokens = expandExprTokens(mTok, args[2][0], args[2][1], bindings);
+									heightTokens = expandExprTokens(mTok, args[3][0], args[3][1], bindings);
+								}
+							}
+						} else if (mTok[k + 3].type === "ident" && mTok[k + 4]?.value === "(") {
+							// Delegated helper call: e.g. `let panel = clamped_modal_rect(w, h, 460.0, 320.0);`
+							const helperName = mTok[k + 3].value;
+							const helperFn = fd.fns.byName.get(helperName)?.[0];
+							if (helperFn) {
+								const hp = extractRustFnParamNames(mTok, helperFn.paramsOpen, helperFn.paramsClose);
+								if (hp.length >= 2) {
+									const helperClampsW = exprClampsAgainstViewport(
+										mTok.slice(helperFn.bodyOpen, helperFn.bodyClose),
+										hp[0],
+									);
+									const helperClampsH = exprClampsAgainstViewport(
+										mTok.slice(helperFn.bodyOpen, helperFn.bodyClose),
+										hp[1],
+									);
+									if (helperClampsW && helperClampsH) return;
+								}
+							}
+						}
+						break;
+					}
+				}
+
+				if (heightTokens) {
+					const hClamped = exprClampsAgainstViewport(heightTokens, vhParam);
+					const tallLiterals = findNumbersAbove(heightTokens, 700);
+					if (!hClamped && tallLiterals.length > 0) {
+						report(
+							fd,
+							"win-modal-responsive-bounds",
+							panelLine,
+							`Modal \`ActiveDialog::${modalName}\` uses unbounded fixed height (${tallLiterals.join(", ")}px > 700px) without clamping against viewport height \`${vhParam}\`.`,
+						);
+					} else if (!hClamped) {
+						report(
+							fd,
+							"win-modal-responsive-bounds",
+							panelLine,
+							`Modal \`ActiveDialog::${modalName}\` panel height is not clamped against viewport height \`${vhParam}\` (\`.min(...)\` / \`.clamp(...)\`), risking clipping on compact windows.`,
+						);
+					} else {
+						const badFloor = findExcessiveFloorInHeight(heightTokens, 640);
+						if (badFloor !== null) {
+							report(
+								fd,
+								"win-modal-responsive-bounds",
+								panelLine,
+								`Modal \`ActiveDialog::${modalName}\` height clamp floor (${badFloor}px) exceeds compact 680px viewport headroom.`,
+							);
+						}
+					}
+				}
+
+				if (widthTokens) {
+					const wClamped = exprClampsAgainstViewport(widthTokens, vwParam);
+					if (!wClamped) {
+						report(
+							fd,
+							"win-modal-responsive-bounds",
+							panelLine,
+							`Modal \`ActiveDialog::${modalName}\` panel width is not clamped against viewport width \`${vwParam}\` (\`.min(...)\` / \`.clamp(...)\`), risking horizontal clipping on narrow windows.`,
+						);
+					}
+				}
+			};
+
+			if (matchOpen !== -1) {
+				let k = matchOpen + 1;
+				while (k < matchClose) {
+					if (
+						tokens[k].type === "ident" &&
+						tokens[k].value === "ActiveDialog" &&
+						tokens[k + 1]?.value === "::" &&
+						tokens[k + 2]?.type === "ident" &&
+						tokens[k + 3]?.value === "=>"
+					) {
+						const modalName = tokens[k + 2].value;
+						const bodyStart = k + 4;
+						if (modalName === "None") {
+							k = bodyStart;
+							continue;
+						}
+						if (tokens[bodyStart]?.value === "{") {
+							const bodyEnd = matchPair[bodyStart];
+							if (bodyEnd !== -1 && bodyEnd <= matchClose) {
+								// Check if arm delegates directly to `narration_view::voice_dialog(state, w, h)`
+								if (narrationView && sliceHasIdent(tokens, bodyStart, bodyEnd, "voice_dialog")) {
+									const voiceFn = narrationView.fns.byName.get("voice_dialog")?.[0];
+									if (voiceFn) {
+										const vp = extractRustFnParamNames(
+											narrationView.tokens,
+											voiceFn.paramsOpen,
+											voiceFn.paramsClose,
+										);
+										checkModalPanelBounds(
+											narrationView,
+											modalName,
+											voiceFn.bodyOpen,
+											voiceFn.bodyClose,
+											vp[1] ?? "w",
+											vp[2] ?? "h",
+										);
+									}
+								} else {
+									checkModalPanelBounds(
+										dialogsLayout,
+										modalName,
+										bodyStart,
+										bodyEnd,
+										wParam,
+										hParam,
+									);
+								}
+								k = bodyEnd + 1;
+								continue;
+							}
+						}
+					}
+					k++;
+				}
+			}
+		}
+	}
+
+	return allFiles.length;
+}
+
+// ---------------------------------------------------------------------------
 // Runner & CLI
 // ---------------------------------------------------------------------------
 
@@ -1950,8 +3375,8 @@ function parseArgs(argv) {
 			process.exit(2);
 		}
 	}
-	if (!["all", "macos", "linux"].includes(opts.platform)) {
-		console.error(`Invalid --platform value: ${opts.platform} (expected all|macos|linux)`);
+	if (!["all", "macos", "linux", "windows"].includes(opts.platform)) {
+		console.error(`Invalid --platform value: ${opts.platform} (expected all|macos|linux|windows)`);
 		process.exit(2);
 	}
 	return opts;
@@ -1965,10 +3390,10 @@ function main() {
 				"Usage: node scripts/verify-native-interactions.mjs [options]",
 				"",
 				"Options:",
-				"  --json                   Emit machine-readable JSON report",
-				"  --strict                 Fail on warnings as well as errors",
-				"  --platform=all|macos|linux  Limit scan to one platform (default: all)",
-				"  --root=<path>            Override repository root directory",
+				"  --json                           Emit machine-readable JSON report",
+				"  --strict                         Fail on warnings as well as errors",
+				"  --platform=all|macos|linux|windows  Limit scan to one platform (default: all)",
+				"  --root=<path>                    Override repository root directory",
 			].join("\n"),
 		);
 		process.exit(0);
@@ -1994,6 +3419,10 @@ function main() {
 			const relPath = toPosix(relative(opts.root, full));
 			checkRustFile(relPath, readFileSync(full, "utf8"), findings);
 		}
+	}
+
+	if (opts.platform === "all" || opts.platform === "windows") {
+		filesScanned += checkWindowsCrate(opts.root, findings);
 	}
 
 	findings.sort(

@@ -10,6 +10,7 @@ on:
       - "scripts/package-windows-preview*"
       - "scripts/package-windows-nsis.mjs"
       - "scripts/generate-ui-spec.mjs"
+      - "scripts/verify-native-interactions.mjs"
       - "technical-documentation/ui-spec/**"
       - "scripts/windows-preview/**"
       - "src/i18n/locales/**"
@@ -27,6 +28,7 @@ on:
       - "scripts/package-windows-preview*"
       - "scripts/package-windows-nsis.mjs"
       - "scripts/generate-ui-spec.mjs"
+      - "scripts/verify-native-interactions.mjs"
       - "technical-documentation/ui-spec/**"
       - "scripts/windows-preview/**"
       - "src/i18n/locales/**"
@@ -52,6 +54,10 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
+
+      - name: Verify native interaction invariants (Windows)
+        shell: pwsh
+        run: node scripts/verify-native-interactions.mjs --platform=windows
 
       - name: Install packaging dependencies
         run: npm ci --ignore-scripts

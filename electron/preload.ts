@@ -315,8 +315,8 @@ contextBridge.exposeInMainWorld("electronAPI", {
 	resumeNativeLinuxRecording: () => {
 		return ipcRenderer.invoke("resume-native-linux-recording");
 	},
-	stopNativeLinuxRecording: (discard?: boolean) => {
-		return ipcRenderer.invoke("stop-native-linux-recording", discard);
+	stopNativeLinuxRecording: (discard?: boolean, expectedRecordingId?: number) => {
+		return ipcRenderer.invoke("stop-native-linux-recording", discard, expectedRecordingId);
 	},
 	attachNativeLinuxWebcamRecording: (payload: {
 		screenVideoPath: string;

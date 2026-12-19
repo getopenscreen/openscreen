@@ -281,7 +281,10 @@ interface Window {
 			success: boolean;
 			error?: string;
 		}>;
-		stopNativeLinuxRecording: (discard?: boolean) => Promise<{
+		stopNativeLinuxRecording: (
+			discard?: boolean,
+			expectedRecordingId?: number,
+		) => Promise<{
 			success: boolean;
 			path?: string;
 			session?: import("../src/lib/recordingSession").RecordingSession;

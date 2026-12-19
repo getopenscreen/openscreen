@@ -199,6 +199,29 @@ describe("countdown overlay unavailable", () => {
 	});
 });
 
+it("keeps a second Record press from superseding a pending Linux start", async () => {
+	stubElectronAPI("linux");
+	let finishStart!: (result: { success: boolean; recordingId: number }) => void;
+	api.startNativeLinuxRecording.mockReturnValueOnce(
+		new Promise((resolve) => {
+			finishStart = resolve;
+		}),
+	);
+	const view = await pressRecord();
+	expect(api.startNativeLinuxRecording).toHaveBeenCalledOnce();
+
+	await act(async () => {
+		view.result.current.toggleRecording();
+	});
+	await settle(3_500);
+	expect(api.showCountdownOverlay).toHaveBeenCalledOnce();
+	expect(api.cancelNativeLinuxPrepare).not.toHaveBeenCalled();
+
+	await act(async () => finishStart({ success: true, recordingId: 7 }));
+	expect(api.stopNativeLinuxRecording).not.toHaveBeenCalled();
+	expect(view.result.current.recording).toBe(true);
+});
+
 describe("a failed native start never leaves the webcam recording", () => {
 	it("stops and deletes the webcam recording when the Linux start fails", async () => {
 		stubElectronAPI("linux");
@@ -208,6 +231,7 @@ describe("a failed native start never leaves the webcam recording", () => {
 
 		expectEveryWebcamRecorderDiscarded();
 		expect(toast.error).toHaveBeenCalledWith("no PipeWire");
+		expect(api.setRecordingState).not.toHaveBeenCalledWith(false);
 		expect(view.result.current.recording).toBe(false);
 	});
 

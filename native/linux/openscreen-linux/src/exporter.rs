@@ -68,11 +68,19 @@ impl ExportSessionGuard {
 impl Drop for ExportSessionGuard {
     fn drop(&mut self) {
         if let Some(counter) = self.counter.take() {
-            let _ = counter.as_atomic().fetch_update(
-                Ordering::AcqRel,
-                Ordering::Acquire,
-                |count| Some(count.saturating_sub(1)),
-            );
+            let atomic = counter.as_atomic();
+            let mut current = atomic.load(Ordering::Acquire);
+            while current > 0 {
+                match atomic.compare_exchange_weak(
+                    current,
+                    current - 1,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                ) {
+                    Ok(_) => break,
+                    Err(actual) => current = actual,
+                }
+            }
         }
     }
 }

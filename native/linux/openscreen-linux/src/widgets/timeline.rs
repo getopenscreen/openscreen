@@ -183,18 +183,24 @@ impl TimelineModelCache {
             rtl,
             zoom_milli: (zoom * 1000.0).round() as i64,
         };
-        if self.key == Some(key) && self.model.is_some() {
-            self.hits += 1;
-            let model = self.model.as_mut().expect("cached timeline model");
-            model.timeline_sec = timeline_sec.clamp(0.0, model.duration_sec);
-            return (key, model);
+        if self.key != Some(key) {
+            self.model = None;
+            self.key = Some(key);
         }
-        self.misses += 1;
-        let mut built = V4TimelineModel::build(doc, timeline_sec, width, rtl, zoom);
-        fit_lanes(&mut built, height);
-        self.key = Some(key);
-        self.model = Some(built);
-        (key, self.model.as_ref().expect("built timeline model"))
+        let mut hit = true;
+        let model = self.model.get_or_insert_with(|| {
+            hit = false;
+            let mut built = V4TimelineModel::build(doc, timeline_sec, width, rtl, zoom);
+            fit_lanes(&mut built, height);
+            built
+        });
+        if hit {
+            self.hits += 1;
+            model.timeline_sec = timeline_sec.clamp(0.0, model.duration_sec);
+        } else {
+            self.misses += 1;
+        }
+        (key, model)
     }
 
     pub fn invalidate(&mut self) {

@@ -12,6 +12,7 @@ public struct FloatingInspectorView: View {
     @ObservedObject var i18n: LocalizationManager
     @ObservedObject var services: AppServicesStore
     public var panelWidth: CGFloat?
+    public var maxAvailableHeight: CGFloat?
     public var scrollToBottom: Bool
     @Binding var showCaptionsSubpane: Bool
     public var onEditClip: (String) -> Void
@@ -31,6 +32,7 @@ public struct FloatingInspectorView: View {
         i18n: LocalizationManager,
         services: AppServicesStore = .shared,
         panelWidth: CGFloat? = nil,
+        maxAvailableHeight: CGFloat? = nil,
         scrollToBottom: Bool = false,
         showCaptionsSubpane: Binding<Bool> = .constant(false),
         onEditClip: @escaping (String) -> Void = { _ in },
@@ -41,11 +43,18 @@ public struct FloatingInspectorView: View {
         self.i18n = i18n
         self.services = services
         self.panelWidth = panelWidth
+        self.maxAvailableHeight = maxAvailableHeight
         self.scrollToBottom = scrollToBottom
         self._showCaptionsSubpane = showCaptionsSubpane
         self.onEditClip = onEditClip
         self.onOpenAiSettings = onOpenAiSettings
         self.onOpenVoiceSettings = onOpenVoiceSettings
+    }
+
+    public static func formattedSelectionReadout(startSec: Double, endSec: Double) -> String {
+        let s = max(0.0, startSec)
+        let e = max(s, endSec)
+        return String(format: "%.2fs – %.2fs · %.2fs", s, e, max(0.0, e - s))
     }
 
     private let solidSwatches: [String] = [
@@ -102,6 +111,8 @@ public struct FloatingInspectorView: View {
 
     public var body: some View {
         let p = services.palette
+        let cardHeightBudget = maxAvailableHeight.map { max(160, $0 - 31) }
+        let compactRail = (cardHeightBudget ?? 409) < 276
         let railSnapshot = FloatingFacetRailSnapshot(
             inspectorOpen: controller.inspectorOpen,
             hasSelection: controller.selection != nil,
@@ -109,11 +120,13 @@ public struct FloatingInspectorView: View {
             showCursorFacet: controller.hasRecordedCursor || controller.composition.editableCursorEnabled,
             clips: controller.document.timeline.clips,
             showClipPickerMenu: showClipPickerMenu,
+            compactRail: compactRail,
             palette: p,
             locale: i18n.currentLocale
         )
         let cardKey = InspectorGlassCardKey(
             selection: controller.selection,
+            livePillPreview: controller.livePillPreview,
             selectedFacet: controller.selectedFacet,
             showCaptionsSubpane: showCaptionsSubpane,
             composition: controller.composition,
@@ -135,6 +148,7 @@ public struct FloatingInspectorView: View {
             legacyEditor: controller.document.legacyEditor,
             transcriptsEmpty: controller.document.transcripts.isEmpty,
             panelWidth: panelWidth,
+            maxAvailableHeight: maxAvailableHeight,
             scrollToBottom: scrollToBottom,
             palette: p,
             locale: i18n.currentLocale,
@@ -208,7 +222,20 @@ public struct FloatingInspectorView: View {
 
     @ViewBuilder
     private func inspectorCardInner(palette p: ResolvedThemePalette) -> some View {
-        VStack(spacing: 0) {
+        let cardHeightBudget = maxAvailableHeight.map { max(160, $0 - 31) }
+        let resolvedMaxHeight: CGFloat? = {
+            if showingNarration {
+                return cardHeightBudget ?? .infinity
+            }
+            if isCompactAutoHeightPane {
+                return cardHeightBudget
+            }
+            if let cardHeightBudget {
+                return min(409, cardHeightBudget)
+            }
+            return 409
+        }()
+        return VStack(spacing: 0) {
             if let selection = controller.selection, !showingNarration {
                 selectionHeader(selection, palette: p)
                 Rectangle().fill(p.borderSoft).frame(height: 1)
@@ -265,7 +292,7 @@ public struct FloatingInspectorView: View {
             }
         }
         .frame(width: panelWidth ?? (showingNarration ? 434 : p.inspectorW), alignment: .top)
-        .frame(maxHeight: showingNarration ? .infinity : (isCompactAutoHeightPane ? nil : 409), alignment: .top)
+        .frame(maxHeight: resolvedMaxHeight, alignment: .top)
     }
 
     private func loadWebcamCropThumbIfNeeded() {
@@ -891,21 +918,35 @@ public struct FloatingInspectorView: View {
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(p.fg2)
 
-            Toggle(i18n.string("inspector.mirrorWebcam"), isOn: Binding(
-                get: { controller.composition.webcamMirror },
-                set: { val in controller.mutateComposition { $0.webcamMirror = val } }
-            ))
-            .toggleStyle(.switch).controlSize(.small).tint(p.brand)
-            .font(.system(size: 12.5)).foregroundStyle(p.fg)
-            .osInteractiveCursor()
+            HStack {
+                Text(i18n.string("inspector.mirrorWebcam"))
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(p.fg)
+                Spacer()
+                Toggle("", isOn: Binding(
+                    get: { controller.composition.webcamMirror },
+                    set: { val in controller.mutateComposition { $0.webcamMirror = val } }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch).controlSize(.small).tint(p.brand)
+                .osInteractiveCursor()
+                .accessibilityLabel(i18n.string("inspector.mirrorWebcam"))
+            }
 
-            Toggle(i18n.string("inspector.shrinkOnZoom"), isOn: Binding(
-                get: { controller.composition.webcamReactiveZoom },
-                set: { val in controller.mutateComposition { $0.webcamReactiveZoom = val } }
-            ))
-            .toggleStyle(.switch).controlSize(.small).tint(p.brand)
-            .font(.system(size: 12.5)).foregroundStyle(p.fg)
-            .osInteractiveCursor()
+            HStack {
+                Text(i18n.string("inspector.shrinkOnZoom"))
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(p.fg)
+                Spacer()
+                Toggle("", isOn: Binding(
+                    get: { controller.composition.webcamReactiveZoom },
+                    set: { val in controller.mutateComposition { $0.webcamReactiveZoom = val } }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch).controlSize(.small).tint(p.brand)
+                .osInteractiveCursor()
+                .accessibilityLabel(i18n.string("inspector.shrinkOnZoom"))
+            }
 
             VStack(alignment: .leading, spacing: 6) {
                 Text(i18n.string("inspector.shadow")).font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
@@ -1743,6 +1784,41 @@ public struct FloatingInspectorView: View {
 
     // MARK: - Selection Inspector (`17_selection_zoom.png` + full Annotation, Speed, Trim)
 
+    private func liveSpanReadoutRow(
+        for selection: TimelineSelection,
+        fallbackStartSec: Double,
+        fallbackEndSec: Double,
+        palette p: ResolvedThemePalette
+    ) -> some View {
+        let span = controller.liveSpan(
+            for: selection,
+            fallbackStartSec: fallbackStartSec,
+            fallbackEndSec: fallbackEndSec
+        )
+        let isLive = controller.livePillPreview?.selection == selection
+        let dur = max(0.0, span.endSec - span.startSec)
+        return HStack(spacing: 6) {
+            Text(String(format: "%.2fs – %.2fs", max(0.0, span.startSec), max(span.startSec, span.endSec)))
+                .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                .foregroundStyle(isLive ? p.brand : p.fg2)
+            Spacer()
+            Text(String(format: "%.2fs", dur))
+                .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                .foregroundStyle(isLive ? p.accentOn : p.fgEmphasis)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(isLive ? p.brand : p.surface2, in: Capsule())
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(isLive ? p.accentSoft : p.surface2.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(isLive ? p.brand.opacity(0.55) : p.borderSoft, lineWidth: 1)
+        )
+        .accessibilityLabel(Self.formattedSelectionReadout(startSec: span.startSec, endSec: span.endSec))
+    }
+
     @ViewBuilder
     private func selectionInspectorBody(_ selection: TimelineSelection, palette p: ResolvedThemePalette) -> some View {
         switch selection {
@@ -1753,14 +1829,30 @@ public struct FloatingInspectorView: View {
 
         case let .annotation(id):
             if let idx = controller.document.annotations.firstIndex(where: { $0.id == id }) {
-                annotationInspectorBody(index: idx, palette: p)
+                let ann = controller.document.annotations[idx]
+                VStack(alignment: .leading, spacing: 12) {
+                    liveSpanReadoutRow(
+                        for: .annotation(id: id),
+                        fallbackStartSec: ann.startMs / 1000.0,
+                        fallbackEndSec: ann.endMs / 1000.0,
+                        palette: p
+                    )
+                    annotationInspectorBody(index: idx, palette: p)
+                }
             }
 
         case let .speed(index):
             if controller.document.timeline.speedRanges.indices.contains(index) {
+                let speedRange = controller.document.timeline.speedRanges[index]
                 VStack(alignment: .leading, spacing: 14) {
+                    liveSpanReadoutRow(
+                        for: .speed(index: index),
+                        fallbackStartSec: speedRange.startSec,
+                        fallbackEndSec: speedRange.endSec,
+                        palette: p
+                    )
                     SpeedInspector(
-                        speed: controller.document.timeline.speedRanges[index].playbackSpeed,
+                        speed: speedRange.playbackSpeed,
                         french: i18n.currentLocale.hasPrefix("fr")
                     ) { speed in
                         controller.setSpeed(at: index, speed: speed)
@@ -1805,9 +1897,12 @@ public struct FloatingInspectorView: View {
             if let projIdx = projected.firstIndex(where: { $0.id == id }) {
                 let trim = projected[projIdx]
                 VStack(alignment: .leading, spacing: 12) {
-                    Text(String(format: "%.2fs", max(0, trim.endSec - trim.startSec)))
-                        .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(p.fgEmphasis)
+                    liveSpanReadoutRow(
+                        for: .trim(id: id),
+                        fallbackStartSec: trim.startSec,
+                        fallbackEndSec: trim.endSec,
+                        palette: p
+                    )
                     Button {
                         controller.changeTrim(projIdx)
                         controller.selection = nil
@@ -1825,9 +1920,12 @@ public struct FloatingInspectorView: View {
                 }
             } else if let trim = controller.document.timeline.trimRanges.first(where: { $0.id == id }) {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text(String(format: "%.2fs", max(0, trim.endSec - trim.startSec)))
-                        .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(p.fgEmphasis)
+                    liveSpanReadoutRow(
+                        for: .trim(id: id),
+                        fallbackStartSec: trim.startSec,
+                        fallbackEndSec: trim.endSec,
+                        palette: p
+                    )
                     Button {
                         controller.deleteSelectedElement()
                     } label: {
@@ -1848,6 +1946,12 @@ public struct FloatingInspectorView: View {
             if let region = (controller.document.layoutRegions ?? []).first(where: { $0.id == id }) {
                 let isFrench = i18n.currentLocale.hasPrefix("fr")
                 VStack(alignment: .leading, spacing: 14) {
+                    liveSpanReadoutRow(
+                        for: .layoutRegion(id: id),
+                        fallbackStartSec: region.startMs / 1000.0,
+                        fallbackEndSec: region.endMs / 1000.0,
+                        palette: p
+                    )
                     HStack(spacing: 6) {
                         Text(i18n.string("inspector.preset"))
                             .font(.system(size: 12, weight: .semibold))
@@ -1898,6 +2002,13 @@ public struct FloatingInspectorView: View {
         let cursorHidden = zoom.hideCursor ?? false
 
         return VStack(alignment: .leading, spacing: 14) {
+            liveSpanReadoutRow(
+                for: .zoom(id: id),
+                fallbackStartSec: zoom.startMs / 1000.0,
+                fallbackEndSec: zoom.endMs / 1000.0,
+                palette: p
+            )
+
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text(i18n.string("inspector.zoomLevel"))
@@ -2115,6 +2226,13 @@ public struct FloatingInspectorView: View {
         let shownGain = abs(track.gainDb) < 0.05 ? 0.0 : track.gainDb
 
         return VStack(alignment: .leading, spacing: 14) {
+            liveSpanReadoutRow(
+                for: .audioTrack(id: id),
+                fallbackStartSec: track.startMs / 1000.0,
+                fallbackEndSec: track.endMs / 1000.0,
+                palette: p
+            )
+
             HStack(spacing: 8) {
                 Text(track.label)
                     .font(.system(size: 13, weight: .semibold))
@@ -2876,6 +2994,7 @@ public struct CropCornerBracketsOverlay: View {
 /// Non-`timelineSec` value snapshot isolating the floating Inspector glass card from 60Hz playback ticks.
 private struct InspectorGlassCardKey: Equatable, Sendable {
     let selection: TimelineSelection?
+    let livePillPreview: LiveTimelineSpanPreview?
     let selectedFacet: InspectorFacet
     let showCaptionsSubpane: Bool
     let composition: EditorCompositionSettings
@@ -2897,6 +3016,7 @@ private struct InspectorGlassCardKey: Equatable, Sendable {
     let legacyEditor: [String: AnyCodableValue]?
     let transcriptsEmpty: Bool
     let panelWidth: CGFloat?
+    let maxAvailableHeight: CGFloat?
     let scrollToBottom: Bool
     let palette: ResolvedThemePalette
     let locale: String
@@ -2956,6 +3076,7 @@ private struct FloatingFacetRailSnapshot: Equatable, Sendable {
     let showCursorFacet: Bool
     let clips: [AxcutClipModel]
     let showClipPickerMenu: Bool
+    let compactRail: Bool
     let palette: ResolvedThemePalette
     let locale: String
 }
@@ -2973,14 +3094,17 @@ private struct FloatingFacetRailView: View, Equatable {
 
     var body: some View {
         let p = snapshot.palette
-        VStack(spacing: 4) {
-            railButton(icon: "sliders-horizontal", fallback: "slider.horizontal.3", facet: .effects, help: i18n.string("facet.effects"), palette: p)
-            railButton(icon: "camera", fallback: "camera.viewfinder", facet: .layout, help: i18n.string("facet.layout"), palette: p)
-            railButton(icon: "audio-lines", fallback: "waveform", facet: .audio, help: i18n.string("facet.audio"), palette: p)
+        let buttonSide: CGFloat = snapshot.compactRail ? 34 : 40
+        let iconSize: CGFloat = snapshot.compactRail ? 15.5 : 17
+        let spacing: CGFloat = snapshot.compactRail ? 3 : 4
+        VStack(spacing: spacing) {
+            railButton(icon: "sliders-horizontal", fallback: "slider.horizontal.3", facet: .effects, help: i18n.string("facet.effects"), buttonSide: buttonSide, iconSize: iconSize, palette: p)
+            railButton(icon: "camera", fallback: "camera.viewfinder", facet: .layout, help: i18n.string("facet.layout"), buttonSide: buttonSide, iconSize: iconSize, palette: p)
+            railButton(icon: "audio-lines", fallback: "waveform", facet: .audio, help: i18n.string("facet.audio"), buttonSide: buttonSide, iconSize: iconSize, palette: p)
             if snapshot.showCursorFacet {
-                railButton(icon: "mouse-pointer-2", fallback: "cursorarrow", facet: .cursor, help: i18n.string("facet.cursor"), palette: p)
+                railButton(icon: "mouse-pointer-2", fallback: "cursorarrow", facet: .cursor, help: i18n.string("facet.cursor"), buttonSide: buttonSide, iconSize: iconSize, palette: p)
             }
-            railButton(icon: "file-text", fallback: "doc.text", facet: .transcript, help: i18n.string("facet.transcript"), palette: p)
+            railButton(icon: "file-text", fallback: "doc.text", facet: .transcript, help: i18n.string("facet.transcript"), buttonSide: buttonSide, iconSize: iconSize, palette: p)
 
             Button {
                 if snapshot.clips.count > 1 {
@@ -2989,9 +3113,9 @@ private struct FloatingFacetRailView: View, Equatable {
                     onEditClip(first.id)
                 }
             } label: {
-                LucideIconView("pencil", size: 17, strokeWidth: 2.0, fallback: "pencil")
+                LucideIconView("pencil", size: iconSize, strokeWidth: 2.0, fallback: "pencil")
                     .foregroundStyle(p.muted)
-                    .frame(width: 40, height: 40)
+                    .frame(width: buttonSide, height: buttonSide)
                     .background(Color.clear, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
             .buttonStyle(.osPlain)
@@ -3028,7 +3152,7 @@ private struct FloatingFacetRailView: View, Equatable {
                 .openScreenNativePopoverBackground(solidFill: p.surface1)
             }
         }
-        .padding(6)
+        .padding(snapshot.compactRail ? 5 : 6)
         .frame(width: p.railW)
         .openScreenGlassSurface(
             .popoverChrome,
@@ -3046,6 +3170,8 @@ private struct FloatingFacetRailView: View, Equatable {
         fallback: String,
         facet: InspectorFacet,
         help: String,
+        buttonSide: CGFloat,
+        iconSize: CGFloat,
         palette p: ResolvedThemePalette
     ) -> some View {
         let active = snapshot.inspectorOpen
@@ -3054,9 +3180,9 @@ private struct FloatingFacetRailView: View, Equatable {
         return Button {
             onSelectFacet(facet)
         } label: {
-            LucideIconView(icon, size: 17, strokeWidth: 2.0, fallback: fallback)
+            LucideIconView(icon, size: iconSize, strokeWidth: 2.0, fallback: fallback)
                 .foregroundStyle(active ? p.brand : p.muted)
-                .frame(width: 40, height: 40)
+                .frame(width: buttonSide, height: buttonSide)
                 .background(
                     active ? p.accentSoft : Color.clear,
                     in: RoundedRectangle(cornerRadius: 10, style: .continuous)

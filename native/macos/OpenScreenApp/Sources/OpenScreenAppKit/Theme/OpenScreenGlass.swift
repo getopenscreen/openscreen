@@ -209,6 +209,47 @@ public enum OpenScreenFloatingGlassHost {
         contentView.removeFromSuperview()
     }
 
+    /// Synchronizes an existing floating glass root view + embedded `NSHostingView` after
+    /// `panel.setFrame(...)` changes dimensions (e.g. Camera Eye, Recording controls, or Update
+    /// pill appearing/disappearing) so `NSGlassEffectView` / `NSVisualEffectView` never clips
+    /// its trailing rounded corner or caches stale backing-surface geometry.
+    public static func syncPanelRootView(
+        _ rootView: NSView?,
+        wrapping embeddedView: NSView,
+        size: CGSize,
+        cornerRadius: CGFloat
+    ) {
+        guard let rootView else { return }
+        let bounds = NSRect(origin: .zero, size: size)
+        if rootView.frame.size != size {
+            rootView.frame = bounds
+        }
+        if embeddedView.frame != bounds {
+            embeddedView.frame = bounds
+        }
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *), let glassView = rootView as? NSGlassEffectView {
+            glassView.cornerRadius = cornerRadius
+            glassView.layer?.cornerCurve = .continuous
+            if glassView.contentView !== embeddedView {
+                glassView.contentView = embeddedView
+            }
+        }
+        #endif
+        if let vfx = rootView as? ContinuousVisualEffectNSView {
+            vfx.targetCornerRadius = cornerRadius
+            vfx.applyContinuousCornerMaskIfNeeded()
+        }
+        for subview in rootView.subviews where subview !== embeddedView {
+            if subview.frame != bounds {
+                subview.frame = bounds
+            }
+        }
+        rootView.needsLayout = true
+        embeddedView.needsLayout = true
+        rootView.layoutSubtreeIfNeeded()
+    }
+
     /// Creates the tight panel's root `contentView` wrapping `embeddedView` (e.g. a transparent `NSHostingView`).
     public static func makePanelRootView(
         wrapping embeddedView: NSView,

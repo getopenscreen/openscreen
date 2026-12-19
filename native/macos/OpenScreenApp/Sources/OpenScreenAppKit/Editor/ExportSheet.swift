@@ -55,7 +55,18 @@ public enum NativeExportQuality: String, CaseIterable, Identifiable, Sendable {
 
 @MainActor
 public final class NativeExportCoordinator: ObservableObject {
-    @Published public var isExporting: Bool = false
+    public static var isAnyExportActive: Bool { activeExportCount > 0 }
+    private static var activeExportCount: Int = 0
+
+    @Published public var isExporting: Bool = false {
+        didSet {
+            if isExporting && !oldValue {
+                Self.activeExportCount += 1
+            } else if !isExporting && oldValue {
+                Self.activeExportCount = max(0, Self.activeExportCount - 1)
+            }
+        }
+    }
     @Published public var progress: Double = 0.0
     @Published public var statusText: String = ""
     @Published public var exportedURL: URL?
@@ -150,7 +161,7 @@ public struct ExportSheetView: View {
     @ObservedObject var controller: AppDocumentController
     @ObservedObject var i18n: LocalizationManager
     @ObservedObject var services: AppServicesStore
-    @StateObject private var coordinator = NativeExportCoordinator()
+    @StateObject private var coordinator: NativeExportCoordinator
 
     @State private var format: NativeExportFormat = .mp4
     @State private var quality: NativeExportQuality = .p1080
@@ -158,17 +169,23 @@ public struct ExportSheetView: View {
     @State private var fps: Int = 60
     @State private var gifLoop: Bool = true
     @Environment(\.dismiss) private var dismiss
+    public var hostSize: CGSize?
     public var onClose: (() -> Void)?
 
+    @MainActor
     public init(
         controller: AppDocumentController,
         i18n: LocalizationManager,
         services: AppServicesStore = .shared,
+        coordinator: NativeExportCoordinator? = nil,
+        hostSize: CGSize? = nil,
         onClose: (() -> Void)? = nil
     ) {
         self.controller = controller
         self.i18n = i18n
         self.services = services
+        self._coordinator = StateObject(wrappedValue: coordinator ?? NativeExportCoordinator())
+        self.hostSize = hostSize
         self.onClose = onClose
     }
 
@@ -183,8 +200,9 @@ public struct ExportSheetView: View {
 
     public var body: some View {
         let p = services.palette
+        let bounds = EditorResponsiveLayout.modalBounds(idealWidth: 960, idealHeight: nil, hostSize: hostSize)
         VStack(alignment: .leading, spacing: 20) {
-            // Header (`20_dialog_export.png`, top-aligned 960x389 card)
+            // Pinned Header (`20_dialog_export.png`, top-aligned 960x389 card)
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(i18n.string("export.heading"))
@@ -211,6 +229,86 @@ public struct ExportSheetView: View {
                 .help(i18n.string("export.cancel"))
             }
 
+            // Middle controls: adaptive vertical scroll ONLY if host window is shorter than content
+            if hostSize != nil {
+                ViewThatFits(in: .vertical) {
+                    exportMiddleBody(palette: p)
+                    ScrollView(.vertical) {
+                        exportMiddleBody(palette: p)
+                            .padding(.trailing, 4)
+                    }
+                }
+            } else {
+                exportMiddleBody(palette: p)
+            }
+
+            // Pinned Footer: right-aligned Cancel + solid mint Export MP4 / GIF
+            HStack(spacing: 10) {
+                Spacer()
+                Button(coordinator.isExporting ? i18n.string("export.cancelExport") : i18n.string("export.cancel")) {
+                    if coordinator.isExporting {
+                        coordinator.cancel()
+                    } else {
+                        closeEditorModal(onClose, fallback: dismiss)
+                    }
+                }
+                .buttonStyle(.osPlain)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(p.fg2)
+                .padding(.horizontal, 16)
+                .frame(height: 36)
+                .background(p.surface2, in: RoundedRectangle(cornerRadius: 9))
+
+                Button {
+                    chooseSavePathAndExport()
+                } label: {
+                    HStack(spacing: 7) {
+                        LucideIconView("download", size: 14, strokeWidth: 2.0, fallback: "square.and.arrow.up")
+                        Text(format == .mp4 ? i18n.string("export.exportMp4") : i18n.string("export.exportGif"))
+                    }
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(p.accentOn)
+                    .padding(.horizontal, 16)
+                    .frame(height: 36)
+                    .background(p.brand, in: RoundedRectangle(cornerRadius: 9))
+                }
+                .buttonStyle(.osPlain)
+                .disabled(coordinator.isExporting || controller.isEmptyProject)
+            }
+        }
+        .padding(24)
+        .frame(width: bounds.width)
+        .frame(maxHeight: bounds.maxHeight)
+        .background(p.surface)
+        .osDefaultCursor()
+        .background {
+            if !coordinator.isExporting {
+                Button("Dismiss export") {
+                    closeEditorModal(onClose, fallback: dismiss)
+                }
+                .buttonStyle(.osPlain)
+                .keyboardShortcut(.cancelAction)
+                .frame(width: 0, height: 0)
+                .opacity(0)
+                .accessibilityHidden(true)
+            }
+        }
+        .onExitCommand {
+            guard !coordinator.isExporting else { return }
+            closeEditorModal(onClose, fallback: dismiss)
+        }
+        .onChange(of: coordinator.exportedURL) { url in
+            guard url != nil else { return }
+            // Ensure focus is never stranded on a disabled Export button after completion,
+            // so pressing Escape reliably dismisses the Export dialog.
+            let hostWindow = NSApp.keyWindow ?? NSApp.mainWindow
+            hostWindow?.makeKeyAndOrderFront(nil)
+            hostWindow?.makeFirstResponder(nil)
+        }
+    }
+
+    private func exportMiddleBody(palette p: ResolvedThemePalette) -> some View {
+        VStack(alignment: .leading, spacing: 20) {
             // Format choice row (`MP4 | GIF`)
             HStack(spacing: 10) {
                 exportChoiceButton(
@@ -351,45 +449,7 @@ public struct ExportSheetView: View {
             } else if let err = coordinator.errorMessage {
                 Text(err).font(.caption).foregroundStyle(p.danger)
             }
-
-            // Footer right-aligned Cancel + solid mint Export MP4 / GIF
-            HStack(spacing: 10) {
-                Spacer()
-                Button(coordinator.isExporting ? i18n.string("export.cancelExport") : i18n.string("export.cancel")) {
-                    if coordinator.isExporting {
-                        coordinator.cancel()
-                    } else {
-                        closeEditorModal(onClose, fallback: dismiss)
-                    }
-                }
-                .buttonStyle(.osPlain)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(p.fg2)
-                .padding(.horizontal, 16)
-                .frame(height: 36)
-                .background(p.surface2, in: RoundedRectangle(cornerRadius: 9))
-
-                Button {
-                    chooseSavePathAndExport()
-                } label: {
-                    HStack(spacing: 7) {
-                        LucideIconView("download", size: 14, strokeWidth: 2.0, fallback: "square.and.arrow.up")
-                        Text(format == .mp4 ? i18n.string("export.exportMp4") : i18n.string("export.exportGif"))
-                    }
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(p.accentOn)
-                    .padding(.horizontal, 16)
-                    .frame(height: 36)
-                    .background(p.brand, in: RoundedRectangle(cornerRadius: 9))
-                }
-                .buttonStyle(.osPlain)
-                .disabled(coordinator.isExporting || controller.isEmptyProject)
-            }
         }
-        .padding(24)
-        .frame(width: 960)
-        .background(p.surface)
-        .osDefaultCursor()
     }
 
     private func exportChoiceButton(
@@ -430,11 +490,15 @@ public struct ExportSheetView: View {
     }
 
     private func chooseSavePathAndExport() {
+        let hostWindow = NSApp.keyWindow ?? NSApp.mainWindow
         let panel = NSSavePanel()
         panel.allowedContentTypes = [format == .mp4 ? .mpeg4Movie : .gif]
         let baseTitle = controller.document.project.title.replacingOccurrences(of: " ", with: "_")
         panel.nameFieldStringValue = "\(baseTitle).\(format == .mp4 ? "mp4" : "gif")"
-        if panel.runModal() == .OK, let url = panel.url {
+        let response = panel.runModal()
+        hostWindow?.makeKeyAndOrderFront(nil)
+        hostWindow?.makeFirstResponder(nil)
+        if response == .OK, let url = panel.url {
             coordinator.startExport(
                 controller: controller,
                 format: format,

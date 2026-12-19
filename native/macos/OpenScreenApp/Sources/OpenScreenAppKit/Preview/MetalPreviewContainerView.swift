@@ -1633,7 +1633,8 @@ public struct MetalPreviewContainerView: View {
     @StateObject private var webcamSegmenter = WebcamSegmentationController()
     @State private var viewportRect = OsViewportRect(x: 0, y: 0, width: 640, height: 360, scale: 1)
     @State private var reticleDragStart: (id: String, cx: Double, cy: Double)?
-    @State private var pipDragStart: (x: Double, y: Double)?
+    @State private var annotationDragStart: (id: String, x: Double, y: Double, w: Double, h: Double)?
+    @State private var annotationResizeStart: (id: String, x: Double, y: Double, w: Double, h: Double)?
 
     @MainActor
     public init(
@@ -1757,8 +1758,11 @@ public struct MetalPreviewContainerView: View {
                             .allowsHitTesting(false)
                     }
 
-                    // Interactive Overlay Handles aligned to screen rect
+                    // Interactive Overlay Handles aligned to screen rect (ALWAYS above live Metal canvas!)
                     ZStack(alignment: .topLeading) {
+                        if case .zoom = controller.selection, let zoom = selectedOrActiveZoom, layout.screenVisible {
+                            zoomFocusFramingOverlay(zoom, screenSize: layout.screen.size)
+                        }
                         ForEach(controller.activeAnnotations(at: controller.timelineSec)) { ann in
                             annotationOverlayView(ann, screenSize: layout.screen.size)
                         }
@@ -1803,10 +1807,6 @@ public struct MetalPreviewContainerView: View {
         let screen = MetalSceneParamsBuilder.screen(from: controller)
         let transform = PausedScreenTransform(uv: screen.screenUV, size: layout.screen.size)
         let radius = CGFloat(max(0, min(28, comp.cornerRadius)))
-        let isZoomSelected: Bool = {
-            if case .zoom = controller.selection { return true }
-            return false
-        }()
 
         return ZStack {
             Color.clear
@@ -1901,37 +1901,6 @@ public struct MetalPreviewContainerView: View {
                                     .frame(width: spriteH * 0.65, height: spriteH)
                                     .offset(x: anchorX, y: anchorY)
                             }
-                        }
-
-                        // 4. Zoom Focus Framing Box when Zoom pill is selected (`17_selection_zoom.png`)
-                        if isZoomSelected, let zoom = selectedOrActiveZoom {
-                            let scale = max(1.05, CGFloat(zoom.effectiveScale))
-                            let boxW = videoW / scale
-                            let boxH = videoH / scale
-                            let cx = CGFloat(zoom.focus.cx) * videoW
-                            let cy = CGFloat(zoom.focus.cy) * videoH
-                            RoundedRectangle(cornerRadius: 6)
-                                .fill(Color(hex: "#34B27B").opacity(0.20))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 6)
-                                        .stroke(Color(hex: "#34B27B").opacity(0.85), lineWidth: 1.5)
-                                )
-                                .frame(width: boxW, height: boxH)
-                                .contentShape(Rectangle())
-                                .osGrabCursor()
-                                .gesture(
-                                    DragGesture(coordinateSpace: .named("previewScreenStage"))
-                                        .onChanged { value in
-                                            let nx = min(1.0, max(0.0, Double(value.location.x / max(1, videoW))))
-                                            let ny = min(1.0, max(0.0, Double(value.location.y / max(1, videoH))))
-                                            controller.mutate { doc in
-                                                if let idx = doc.zoomRanges.firstIndex(where: { $0.id == zoom.id }) {
-                                                    doc.zoomRanges[idx].focus = ZoomFocusModel(cx: nx, cy: ny)
-                                                }
-                                            }
-                                        }
-                                )
-                                .position(x: cx, y: cy)
                         }
                     }
                     .coordinateSpace(name: "previewScreenStage")
@@ -2136,31 +2105,44 @@ public struct MetalPreviewContainerView: View {
         return controller.activeZoom(at: controller.timelineSec)
     }
 
-    private func zoomFocusReticle(_ zoom: AxcutZoomRegionModel) -> some View {
-        let w = max(1, CGFloat(viewportRect.width))
-        let h = max(1, CGFloat(viewportRect.height))
-        let px = CGFloat(zoom.focus.cx) * w
-        let py = CGFloat(zoom.focus.cy) * h
-        let isSelected = controller.selection == .zoom(id: zoom.id)
+    /// Interactive Zoom Focus Framing Box + Reticle rendered ABOVE the live Metal layer so it is
+    /// never occluded during playback/scrubbing, drags smoothly by delta without jumping, and
+    /// records a single clean undo checkpoint per drag.
+    private func zoomFocusFramingOverlay(_ zoom: AxcutZoomRegionModel, screenSize: CGSize) -> some View {
+        let videoW = max(1, screenSize.width)
+        let videoH = max(1, screenSize.height)
+        let scale = max(1.05, CGFloat(zoom.effectiveScale))
+        let boxW = max(44, videoW / scale)
+        let boxH = max(32, videoH / scale)
+        let cx = CGFloat(zoom.focus.cx) * videoW
+        let cy = CGFloat(zoom.focus.cy) * videoH
+        let isDragging = reticleDragStart?.id == zoom.id
 
         return ZStack {
+            RoundedRectangle(cornerRadius: 6)
+                .fill(Color(hex: "#34B27B").opacity(0.20))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .stroke(Color(hex: "#34B27B").opacity(0.90), lineWidth: 1.75)
+                )
             Circle()
-                .stroke(isSelected ? Color.blue : Color.blue.opacity(0.75), lineWidth: 2)
-                .background(Circle().fill(Color.blue.opacity(0.18)))
-                .frame(width: 44, height: 44)
+                .stroke(Color(hex: "#34B27B"), lineWidth: 1.5)
+                .background(Circle().fill(Color(hex: "#34B27B").opacity(0.22)))
+                .frame(width: 24, height: 24)
             Image(systemName: "plus")
-                .font(.caption.weight(.bold))
+                .font(.system(size: 10, weight: .bold))
                 .foregroundStyle(.white)
-            Text(String(format: "%.2fx", zoom.effectiveScale))
-                .font(.caption2.weight(.semibold))
-                .padding(.horizontal, 5)
+            Text(String(format: "%.2f×", zoom.effectiveScale))
+                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                .padding(.horizontal, 6)
                 .padding(.vertical, 2)
-                .background(Color.blue, in: Capsule())
-                .foregroundStyle(.white)
-                .offset(y: 30)
+                .background(Color(hex: "#34B27B"), in: Capsule())
+                .foregroundStyle(Color(hex: "#08090d"))
+                .offset(y: min(boxH * 0.5 - 12, 22))
         }
-        .contentShape(Circle())
-        .osGrabCursor()
+        .frame(width: boxW, height: boxH)
+        .contentShape(Rectangle())
+        .osGrabCursor(active: isDragging)
         .gesture(
             DragGesture(coordinateSpace: .global)
                 .onChanged { value in
@@ -2168,23 +2150,25 @@ public struct MetalPreviewContainerView: View {
                     if let existing = reticleDragStart, existing.id == zoom.id {
                         start = (existing.cx, existing.cy)
                     } else {
+                        controller.beginCompositionDragUndo()
                         reticleDragStart = (zoom.id, zoom.focus.cx, zoom.focus.cy)
                         start = (zoom.focus.cx, zoom.focus.cy)
                     }
-                    let nx = min(1.0, max(0.0, start.cx + Double(value.translation.width / w)))
-                    let ny = min(1.0, max(0.0, start.cy + Double(value.translation.height / h)))
-                    controller.mutate { doc in
-                        if let idx = doc.zoomRanges.firstIndex(where: { $0.id == zoom.id }) {
-                            doc.zoomRanges[idx].focus = ZoomFocusModel(cx: nx, cy: ny)
-                        }
+                    let nx = min(1.0, max(0.0, start.cx + Double(value.translation.width / videoW)))
+                    let ny = min(1.0, max(0.0, start.cy + Double(value.translation.height / videoH)))
+                    controller.updateZoomRegion(id: zoom.id, recordUndo: false) { region in
+                        region.focus = ZoomFocusModel(cx: nx, cy: ny)
                     }
                     controller.selection = .zoom(id: zoom.id)
                 }
                 .onEnded { _ in
-                    reticleDragStart = nil
+                    if reticleDragStart != nil {
+                        controller.commitCompositionDragUndo()
+                        reticleDragStart = nil
+                    }
                 }
         )
-        .position(x: px, y: py)
+        .position(x: cx, y: cy)
     }
 
     private func annotationOverlayView(_ ann: AxcutAnnotationRegionModel, screenSize: CGSize) -> some View {
@@ -2224,133 +2208,191 @@ public struct MetalPreviewContainerView: View {
             }
         }()
 
-        return Group {
-            switch ann.type {
-            case .text:
-                let baseFont = Font.system(
-                    size: max(11, CGFloat(ann.style.fontSize) * 0.55),
-                    weight: (ann.style.fontWeight ?? "bold") == "bold" ? .bold : .regular
-                )
-                Text(ann.textContent ?? ann.content)
-                    .font((ann.style.fontStyle ?? "normal") == "italic" ? baseFont.italic() : baseFont)
-                    .multilineTextAlignment(textAlign)
-                    .foregroundStyle(Color(hex: ann.style.color))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .frame(width: boxW, height: boxH)
-                    .background(plateFill, in: RoundedRectangle(cornerRadius: 8))
-            case .figure:
-                let stroke = max(2, CGFloat(ann.figureData?.strokeWidth ?? 4))
-                Image(systemName: "arrow.right")
-                    .font(.system(size: max(18, min(boxW, boxH) * 0.55), weight: stroke >= 6 ? .heavy : .bold))
-                    .foregroundStyle(Color(hex: ann.figureData?.color ?? "#10b981"))
-                    .rotationEffect(.degrees(arrowAngle))
-                    .frame(width: boxW, height: boxH)
-            case .blur:
-                let isOval = (ann.blurData?.shape ?? "rectangle").lowercased() == "oval"
-                let isMosaic = (ann.blurData?.type ?? "mosaic").lowercased() == "mosaic"
-                ZStack {
-                    if isMosaic {
-                        Canvas { ctx, sz in
-                            let step = max(6, CGFloat(ann.blurData?.blockSize ?? 14) * 0.7)
-                            var y: CGFloat = 0
-                            var row = 0
-                            while y < sz.height {
-                                var x: CGFloat = 0
-                                var col = 0
-                                while x < sz.width {
-                                    let shade = ((row + col) % 2 == 0) ? 0.24 : 0.36
-                                    ctx.fill(Path(CGRect(x: x, y: y, width: step, height: step)), with: .color(.white.opacity(shade)))
-                                    x += step
-                                    col += 1
-                                }
-                                y += step
-                                row += 1
-                            }
-                        }
-                        .background(Color.black.opacity(0.65))
-                    } else {
-                        Color.black.opacity(0.45)
-                            .background(.ultraThinMaterial)
-                    }
-                }
-                .frame(width: boxW, height: boxH)
-                .clipShape(isOval ? AnyShape(Ellipse()) : AnyShape(RoundedRectangle(cornerRadius: 8)))
-            case .image:
-                if let path = ann.imageContent, !path.isEmpty, let nsImg = NSImage(contentsOfFile: path) {
-                    Image(nsImage: nsImg)
-                        .resizable()
-                        .scaledToFit()
+        let isDragging = annotationDragStart?.id == ann.id
+        return ZStack(alignment: .topLeading) {
+            Group {
+                switch ann.type {
+                case .text:
+                    let baseFont = Font.system(
+                        size: max(11, CGFloat(ann.style.fontSize) * 0.55),
+                        weight: (ann.style.fontWeight ?? "bold") == "bold" ? .bold : .regular
+                    )
+                    Text(ann.textContent ?? ann.content)
+                        .font((ann.style.fontStyle ?? "normal") == "italic" ? baseFont.italic() : baseFont)
+                        .multilineTextAlignment(textAlign)
+                        .foregroundStyle(Color(hex: ann.style.color))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
                         .frame(width: boxW, height: boxH)
-                } else {
+                        .background(plateFill, in: RoundedRectangle(cornerRadius: 8))
+                case .figure:
+                    let stroke = max(2, CGFloat(ann.figureData?.strokeWidth ?? 4))
+                    Image(systemName: "arrow.right")
+                        .font(.system(size: max(18, min(boxW, boxH) * 0.55), weight: stroke >= 6 ? .heavy : .bold))
+                        .foregroundStyle(Color(hex: ann.figureData?.color ?? "#10b981"))
+                        .rotationEffect(.degrees(arrowAngle))
+                        .frame(width: boxW, height: boxH)
+                case .blur:
+                    let isOval = (ann.blurData?.shape ?? "rectangle").lowercased() == "oval"
+                    let isMosaic = (ann.blurData?.type ?? "mosaic").lowercased() == "mosaic"
                     ZStack {
-                        RoundedRectangle(cornerRadius: 8).fill(Color.black.opacity(0.45))
-                        Image(systemName: "photo")
-                            .foregroundStyle(.white)
+                        if isMosaic {
+                            Canvas { ctx, sz in
+                                let step = max(6, CGFloat(ann.blurData?.blockSize ?? 14) * 0.7)
+                                var y: CGFloat = 0
+                                var row = 0
+                                while y < sz.height {
+                                    var x: CGFloat = 0
+                                    var col = 0
+                                    while x < sz.width {
+                                        let shade = ((row + col) % 2 == 0) ? 0.24 : 0.36
+                                        ctx.fill(Path(CGRect(x: x, y: y, width: step, height: step)), with: .color(.white.opacity(shade)))
+                                        x += step
+                                        col += 1
+                                    }
+                                    y += step
+                                    row += 1
+                                }
+                            }
+                            .background(Color.black.opacity(0.65))
+                        } else {
+                            Color.black.opacity(0.45)
+                                .background(.ultraThinMaterial)
+                        }
                     }
                     .frame(width: boxW, height: boxH)
+                    .clipShape(isOval ? AnyShape(Ellipse()) : AnyShape(RoundedRectangle(cornerRadius: 8)))
+                case .image:
+                    if let path = ann.imageContent, !path.isEmpty, let nsImg = NSImage(contentsOfFile: path) {
+                        Image(nsImage: nsImg)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: boxW, height: boxH)
+                    } else {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 8).fill(Color.black.opacity(0.45))
+                            Image(systemName: "photo")
+                                .foregroundStyle(.white)
+                        }
+                        .frame(width: boxW, height: boxH)
+                    }
                 }
             }
-        }
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(isSelected ? Color.yellow : Color.clear, lineWidth: 2)
-        )
-        .contentShape(Rectangle())
-        .osGrabCursor()
-        .gesture(
-            DragGesture(minimumDistance: 0, coordinateSpace: .named("previewAnnotationsStage"))
-                .onChanged { value in
-                    controller.selection = .annotation(id: ann.id)
-                    guard abs(value.translation.width) > 2 || abs(value.translation.height) > 2 else {
-                        return
-                    }
-                    let nx = min(95.0, max(0.0, Double((value.location.x - boxW * 0.5) / w) * 100.0))
-                    let ny = min(95.0, max(0.0, Double((value.location.y - boxH * 0.5) / h) * 100.0))
-                    controller.mutate { doc in
-                        if let idx = doc.annotations.firstIndex(where: { $0.id == ann.id }) {
-                            doc.annotations[idx].position = Point2DModel(x: nx, y: ny)
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(isSelected ? Color.yellow : Color.clear, lineWidth: 2)
+            )
+            .contentShape(Rectangle())
+            .osGrabCursor(active: isDragging)
+            .gesture(
+                DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                    .onChanged { value in
+                        controller.selection = .annotation(id: ann.id)
+                        guard abs(value.translation.width) > 2 || abs(value.translation.height) > 2
+                            || annotationDragStart?.id == ann.id else {
+                            return
+                        }
+                        let start: (x: Double, y: Double, w: Double, h: Double)
+                        if let existing = annotationDragStart, existing.id == ann.id {
+                            start = (existing.x, existing.y, existing.w, existing.h)
+                        } else {
+                            controller.beginCompositionDragUndo()
+                            annotationDragStart = (ann.id, ann.position.x, ann.position.y, ann.size.width, ann.size.height)
+                            start = (ann.position.x, ann.position.y, ann.size.width, ann.size.height)
+                        }
+                        let maxX = max(0.0, 100.0 - start.w)
+                        let maxY = max(0.0, 100.0 - start.h)
+                        let nx = min(maxX, max(0.0, start.x + Double(value.translation.width / w) * 100.0))
+                        let ny = min(maxY, max(0.0, start.y + Double(value.translation.height / h) * 100.0))
+                        controller.updateAnnotationRegion(id: ann.id, recordUndo: false) { region in
+                            region.position = Point2DModel(x: nx, y: ny)
                         }
                     }
-                }
-        )
+                    .onEnded { _ in
+                        if annotationDragStart != nil {
+                            controller.commitCompositionDragUndo()
+                            annotationDragStart = nil
+                        }
+                    }
+            )
+
+            if isSelected {
+                annotationResizeHandle(ann, leftEdge: true, topEdge: true, screenWidth: w, screenHeight: h)
+                    .position(x: 0, y: 0)
+                annotationResizeHandle(ann, leftEdge: false, topEdge: true, screenWidth: w, screenHeight: h)
+                    .position(x: boxW, y: 0)
+                annotationResizeHandle(ann, leftEdge: true, topEdge: false, screenWidth: w, screenHeight: h)
+                    .position(x: 0, y: boxH)
+                annotationResizeHandle(ann, leftEdge: false, topEdge: false, screenWidth: w, screenHeight: h)
+                    .position(x: boxW, y: boxH)
+            }
+        }
+        .frame(width: boxW, height: boxH)
         .position(x: centerX, y: centerY)
     }
 
-    private var webcamPiPOverlay: some View {
-        let w = max(1, CGFloat(viewportRect.width))
-        let h = max(1, CGFloat(viewportRect.height))
-        let size = max(64, min(w, h) * CGFloat(controller.composition.webcamSize))
-        let px = CGFloat(controller.composition.webcamNormalizedX) * w
-        let py = CGFloat(controller.composition.webcamNormalizedY) * h
-
-        return Color.clear
-            .frame(width: size, height: size)
-            .contentShape(Rectangle())
-            .overlay(
-                RoundedRectangle(cornerRadius: controller.composition.webcamShape == .circle ? size * 0.5 : 14)
-                    .stroke(Color.white.opacity(0.22), lineWidth: 1)
-            )
-            .osGrabCursor()
-            .gesture(
-                DragGesture(coordinateSpace: .global)
-                    .onChanged { value in
-                        let start: (x: Double, y: Double)
-                        if let existing = pipDragStart {
-                            start = existing
-                        } else {
-                            let initial = (controller.composition.webcamNormalizedX, controller.composition.webcamNormalizedY)
-                            pipDragStart = initial
-                            start = initial
-                        }
-                        controller.composition.webcamNormalizedX = min(0.95, max(0.05, start.x + Double(value.translation.width / w)))
-                        controller.composition.webcamNormalizedY = min(0.95, max(0.05, start.y + Double(value.translation.height / h)))
+    private func annotationResizeHandle(
+        _ ann: AxcutAnnotationRegionModel,
+        leftEdge: Bool,
+        topEdge: Bool,
+        screenWidth w: CGFloat,
+        screenHeight h: CGFloat
+    ) -> some View {
+        ZStack {
+            Circle()
+                .fill(Color.white)
+                .frame(width: 10, height: 10)
+                .overlay(Circle().stroke(Color.yellow, lineWidth: 1.5))
+                .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
+        }
+        .frame(width: 22, height: 22)
+        .contentShape(Rectangle())
+        .osResizeCursor(horizontal: true)
+        .highPriorityGesture(
+            DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .onChanged { value in
+                    let start: (x: Double, y: Double, w: Double, h: Double)
+                    if let existing = annotationResizeStart, existing.id == ann.id {
+                        start = (existing.x, existing.y, existing.w, existing.h)
+                    } else {
+                        controller.beginCompositionDragUndo()
+                        annotationResizeStart = (ann.id, ann.position.x, ann.position.y, ann.size.width, ann.size.height)
+                        start = (ann.position.x, ann.position.y, ann.size.width, ann.size.height)
                     }
-                    .onEnded { _ in
-                        pipDragStart = nil
+                    let dxPct = Double(value.translation.width / max(1, w)) * 100.0
+                    let dyPct = Double(value.translation.height / max(1, h)) * 100.0
+                    let minW = 8.0
+                    let minH = 5.0
+                    var nextX = start.x
+                    var nextY = start.y
+                    var nextW = start.w
+                    var nextH = start.h
+                    if leftEdge {
+                        let right = start.x + start.w
+                        nextX = min(right - minW, max(0.0, start.x + dxPct))
+                        nextW = max(minW, right - nextX)
+                    } else {
+                        nextW = min(100.0 - start.x, max(minW, start.w + dxPct))
                     }
-            )
-            .position(x: px, y: py)
+                    if topEdge {
+                        let bottom = start.y + start.h
+                        nextY = min(bottom - minH, max(0.0, start.y + dyPct))
+                        nextH = max(minH, bottom - nextY)
+                    } else {
+                        nextH = min(100.0 - start.y, max(minH, start.h + dyPct))
+                    }
+                    controller.updateAnnotationRegion(id: ann.id, recordUndo: false) { region in
+                        region.position = Point2DModel(x: nextX, y: nextY)
+                        region.size = Size2DModel(width: nextW, height: nextH)
+                    }
+                }
+                .onEnded { _ in
+                    if annotationResizeStart != nil {
+                        controller.commitCompositionDragUndo()
+                        annotationResizeStart = nil
+                    }
+                }
+        )
     }
 }
 

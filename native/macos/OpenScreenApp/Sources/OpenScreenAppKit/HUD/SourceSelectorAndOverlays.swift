@@ -369,6 +369,7 @@ public final class FloatingCameraPreviewController: ObservableObject {
             )
             p.level = .floating
             p.allowsToolTipsWhenApplicationIsInactive = true
+            p.acceptsMouseMovedEvents = true
             p.isOpaque = false
             p.backgroundColor = .clear
             p.hasShadow = true
@@ -452,7 +453,7 @@ private final class CameraBubbleDragNSView: NSView {
         }
         let area = NSTrackingArea(
             rect: bounds,
-            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            options: [.mouseEnteredAndExited, .mouseMoved, .cursorUpdate, .activeAlways, .inVisibleRect],
             owner: self,
             userInfo: nil
         )
@@ -464,8 +465,17 @@ private final class CameraBubbleDragNSView: NSView {
         addCursorRect(bounds, cursor: dragStartMouse != nil ? .closedHand : .openHand)
     }
 
+    override func cursorUpdate(with event: NSEvent) {
+        (dragStartMouse != nil ? NSCursor.closedHand : NSCursor.openHand).set()
+    }
+
     override func mouseEntered(with event: NSEvent) {
         onHoverChange?(true)
+        (dragStartMouse != nil ? NSCursor.closedHand : NSCursor.openHand).set()
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        (dragStartMouse != nil ? NSCursor.closedHand : NSCursor.openHand).set()
     }
 
     override func mouseExited(with event: NSEvent) {
@@ -480,6 +490,7 @@ private final class CameraBubbleDragNSView: NSView {
                 return
             }
         }
+        NSCursor.arrow.set()
         onHoverChange?(false)
     }
 

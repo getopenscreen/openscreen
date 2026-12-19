@@ -724,20 +724,22 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate, NSViewToolTipOwne
 
     private func handleWindowMouseDown(_ event: NSEvent) {
         guard isToolbarVisible, let window = self.window, event.window === window else { return }
-        let windowPoint = event.locationInWindow
-        if isPointInToolbar(windowPoint) { return }
-        if let content = window.contentView {
-            let contentPoint = content.convert(windowPoint, from: nil)
-            guard content.bounds.contains(contentPoint) else { return }
-        }
+        _ = dismissToolbarIfOutsideWindowPoint(event.locationInWindow)
+    }
+
+    @discardableResult
+    func dismissToolbarIfOutsideWindowPoint(_ windowPoint: NSPoint) -> Bool {
+        guard isToolbarVisible else { return false }
+        if isPointInToolbar(windowPoint) { return false }
         let containerView: NSView = enclosingScrollView ?? self
         let containerPoint = containerView.convert(windowPoint, from: nil)
-        if containerView.bounds.contains(containerPoint) { return }
+        if containerView.bounds.contains(containerPoint) { return false }
         dismissToolbar()
         Task { @MainActor [weak self] in
             guard let self, self.window?.firstResponder === self else { return }
             self.window?.makeFirstResponder(nil)
         }
+        return true
     }
 
     private func showToolbar() {

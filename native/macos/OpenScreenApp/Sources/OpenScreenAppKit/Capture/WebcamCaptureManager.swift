@@ -1,5 +1,6 @@
 import AVFAudio
 import AVFoundation
+import CoreAudio
 import CoreMedia
 import Foundation
 import QuartzCore
@@ -57,7 +58,13 @@ public final class WebcamCaptureManager: NSObject, ObservableObject {
             }
         }
     }
-    @Published public var selectedMicrophoneId: String?
+    @Published public var selectedMicrophoneId: String? {
+        didSet {
+            if isMeteringMic && oldValue != selectedMicrophoneId {
+                restartMicLevelMetering()
+            }
+        }
+    }
     @Published public var qualityPreset: CameraQualityPreset = .p2160 {
         didSet {
             if isRunning && oldValue != qualityPreset {
@@ -76,8 +83,10 @@ public final class WebcamCaptureManager: NSObject, ObservableObject {
     private let sessionQueue = DispatchQueue(label: "com.getopenscreen.webcam.session")
     private let webcamWriter = WebcamFileWriter()
 
-    // Live CoreAudio / AVAudioEngine microphone VU meter
-    private var meterEngine: AVAudioEngine?
+    // Live AVCaptureSession microphone VU meter bound explicitly to `selectedMicrophoneId`
+    private nonisolated let micMeterSession = AVCaptureSession()
+    private nonisolated(unsafe) var micAudioOutput: AVCaptureAudioDataOutput?
+    private let micMeterQueue = DispatchQueue(label: "com.getopenscreen.webcam.micmeter")
     private var isMeteringMic: Bool = false
 
     public var onVideoSampleBuffer: ((CVPixelBuffer, CMTime) -> Void)?
@@ -288,58 +297,254 @@ public final class WebcamCaptureManager: NSObject, ObservableObject {
         webcamWriter.cancelAndDelete()
     }
 
-    // MARK: - Live CoreAudio / AVAudioEngine Mic VU Meter
+    // MARK: - Live AVCaptureSession Mic VU Meter (bound explicitly to `selectedMicrophoneId`)
+
+    /// Pure RMS/peak dBFS-to-`[0, 1]` meter mapping (`[-54, -4] dBFS`) shared by the live
+    /// HUD Device Settings and Record-tab 12-segment microphone equalizers.
+    public nonisolated static func normalizedMeterLevel(fromFloatSamples samples: [Float]) -> Float {
+        guard !samples.isEmpty else { return 0.0 }
+        var sumSq: Float = 0.0
+        var peak: Float = 0.0
+        for s in samples {
+            let a = abs(s)
+            if a > peak { peak = a }
+            sumSq += s * s
+        }
+        let rms = sqrt(sumSq / Float(samples.count))
+        let effective = max(rms, peak * 0.35)
+        let db = 20.0 * log10(max(effective, 1e-6))
+        return max(0.0, min(1.0, (db + 54.0) / 50.0))
+    }
+
+    nonisolated static func normalizedMeterLevel(from sampleBuffer: CMSampleBuffer) -> Float? {
+        guard let fmtDesc = CMSampleBufferGetFormatDescription(sampleBuffer),
+              let asbdPtr = CMAudioFormatDescriptionGetStreamBasicDescription(fmtDesc) else {
+            return nil
+        }
+        let asbd = asbdPtr.pointee
+        var neededSize = 0
+        var status = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+            sampleBuffer,
+            bufferListSizeNeededOut: &neededSize,
+            bufferListOut: nil,
+            bufferListSize: 0,
+            blockBufferAllocator: nil,
+            blockBufferMemoryAllocator: nil,
+            flags: 0,
+            blockBufferOut: nil
+        )
+        guard status == noErr, neededSize > 0 else { return nil }
+        let rawBufferList = UnsafeMutableRawPointer.allocate(
+            byteCount: neededSize,
+            alignment: MemoryLayout<AudioBufferList>.alignment
+        )
+        defer { rawBufferList.deallocate() }
+        let audioBufferListPtr = rawBufferList.bindMemory(to: AudioBufferList.self, capacity: 1)
+        var blockBuffer: CMBlockBuffer?
+        status = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+            sampleBuffer,
+            bufferListSizeNeededOut: nil,
+            bufferListOut: audioBufferListPtr,
+            bufferListSize: neededSize,
+            blockBufferAllocator: nil,
+            blockBufferMemoryAllocator: nil,
+            flags: kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment,
+            blockBufferOut: &blockBuffer
+        )
+        guard status == noErr else { return nil }
+
+        let buffers = UnsafeMutableAudioBufferListPointer(audioBufferListPtr)
+        let isFloat = (asbd.mFormatFlags & kAudioFormatFlagIsFloat) != 0
+        let bits = asbd.mBitsPerChannel
+
+        var sumSq: Double = 0.0
+        var peak: Double = 0.0
+        var sampleCount: Int = 0
+
+        for audioBuffer in buffers {
+            guard let data = audioBuffer.mData, audioBuffer.mDataByteSize > 0 else { continue }
+            let byteCount = Int(audioBuffer.mDataByteSize)
+            if isFloat && bits == 32 {
+                let count = byteCount / MemoryLayout<Float>.stride
+                let ptr = data.assumingMemoryBound(to: Float.self)
+                for i in 0..<count {
+                    let s = Double(ptr[i])
+                    if s.isFinite {
+                        let a = abs(s)
+                        if a > peak { peak = a }
+                        sumSq += s * s
+                        sampleCount += 1
+                    }
+                }
+            } else if !isFloat && bits == 16 {
+                let count = byteCount / MemoryLayout<Int16>.stride
+                let ptr = data.assumingMemoryBound(to: Int16.self)
+                for i in 0..<count {
+                    let s = Double(ptr[i]) / 32768.0
+                    let a = abs(s)
+                    if a > peak { peak = a }
+                    sumSq += s * s
+                    sampleCount += 1
+                }
+            } else if !isFloat && bits == 32 {
+                let count = byteCount / MemoryLayout<Int32>.stride
+                let ptr = data.assumingMemoryBound(to: Int32.self)
+                for i in 0..<count {
+                    let s = Double(ptr[i]) / 2_147_483_648.0
+                    let a = abs(s)
+                    if a > peak { peak = a }
+                    sumSq += s * s
+                    sampleCount += 1
+                }
+            }
+        }
+        guard sampleCount > 0 else { return nil }
+        let rms = sqrt(sumSq / Double(sampleCount))
+        let effective = max(rms, peak * 0.35)
+        let db = 20.0 * log10(max(effective, 1e-6))
+        return Float(max(0.0, min(1.0, (db + 54.0) / 50.0)))
+    }
 
     public func startMicLevelMetering() {
         guard !isMeteringMic else { return }
-        guard AVCaptureDevice.authorizationStatus(for: .audio) != .denied else { return }
-        let engine = AVAudioEngine()
-        let input = engine.inputNode
-        let format = input.outputFormat(forBus: 0)
-        guard format.channelCount > 0, format.sampleRate > 0 else { return }
-        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
-            guard let ch = buffer.floatChannelData?[0] else { return }
-            let count = Int(buffer.frameLength)
-            guard count > 0 else { return }
-            var sumSq: Float = 0
-            for i in 0..<count {
-                let s = ch[i]
-                sumSq += s * s
-            }
-            let rms = sqrt(sumSq / Float(count))
-            // Map RMS dBFS [-54, -4] -> [0.0, 1.0] for 12-segment VU bar
-            let db = 20.0 * log10(max(rms, 1e-6))
-            let normalized = max(0.0, min(1.0, (db + 54.0) / 50.0))
-            Task { @MainActor [weak self] in
-                self?.micInputLevel = normalized
-            }
-        }
-        do {
-            try engine.start()
-            meterEngine = engine
+        let auth = AVCaptureDevice.authorizationStatus(for: .audio)
+        switch auth {
+        case .denied, .restricted:
+            micInputLevel = 0.0
+            return
+        case .notDetermined:
             isMeteringMic = true
-        } catch {
-            input.removeTap(onBus: 0)
-            isMeteringMic = false
+            AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    guard granted, self.isMeteringMic else {
+                        self.isMeteringMic = false
+                        self.micInputLevel = 0.0
+                        return
+                    }
+                    self.launchMicMeterSession(micID: self.selectedMicrophoneId)
+                }
+            }
+            return
+        case .authorized:
+            isMeteringMic = true
+            launchMicMeterSession(micID: selectedMicrophoneId)
+        @unknown default:
+            return
         }
+    }
+
+    public func restartMicLevelMetering() {
+        guard isMeteringMic else { return }
+        micInputLevel = 0.0
+        launchMicMeterSession(micID: selectedMicrophoneId)
+    }
+
+    private func launchMicMeterSession(micID: String?) {
+        micMeterQueue.async { [weak self] in
+            guard let self else { return }
+            self.configureMicMeterSessionLocked(micID: micID)
+            if !self.micMeterSession.inputs.isEmpty {
+                if !self.micMeterSession.isRunning {
+                    self.micMeterSession.startRunning()
+                }
+            } else {
+                if self.micMeterSession.isRunning {
+                    self.micMeterSession.stopRunning()
+                }
+                Task { @MainActor [weak self] in
+                    self?.micInputLevel = 0.0
+                }
+            }
+        }
+    }
+
+    private nonisolated func configureMicMeterSessionLocked(micID: String?) {
+        micMeterSession.beginConfiguration()
+        for input in micMeterSession.inputs {
+            micMeterSession.removeInput(input)
+        }
+
+        let resolvedMic: AVCaptureDevice? = {
+            if let micID, let explicit = AVCaptureDevice(uniqueID: micID) {
+                return explicit
+            }
+            if let def = AVCaptureDevice.default(for: .audio) {
+                return def
+            }
+            let audioTypes: [AVCaptureDevice.DeviceType]
+            if #available(macOS 14.0, *) {
+                audioTypes = [.microphone, .external]
+            } else {
+                audioTypes = [.builtInMicrophone, .externalUnknown]
+            }
+            return AVCaptureDevice.DiscoverySession(
+                deviceTypes: audioTypes,
+                mediaType: .audio,
+                position: .unspecified
+            ).devices.first
+        }()
+
+        if let mic = resolvedMic,
+           let input = try? AVCaptureDeviceInput(device: mic),
+           micMeterSession.canAddInput(input) {
+            micMeterSession.addInput(input)
+        }
+
+        if micAudioOutput == nil {
+            let output = AVCaptureAudioDataOutput()
+            output.audioSettings = [
+                AVFormatIDKey: kAudioFormatLinearPCM,
+                AVLinearPCMBitDepthKey: 32,
+                AVLinearPCMIsFloatKey: true,
+                AVLinearPCMIsNonInterleaved: false,
+            ]
+            output.setSampleBufferDelegate(self, queue: micMeterQueue)
+            if micMeterSession.canAddOutput(output) {
+                micMeterSession.addOutput(output)
+                micAudioOutput = output
+            }
+        }
+        micMeterSession.commitConfiguration()
     }
 
     public func stopMicLevelMetering() {
         guard isMeteringMic else { return }
-        meterEngine?.inputNode.removeTap(onBus: 0)
-        meterEngine?.stop()
-        meterEngine = nil
         isMeteringMic = false
         micInputLevel = 0.0
+        micMeterQueue.async { [weak self] in
+            guard let self else { return }
+            if self.micMeterSession.isRunning {
+                self.micMeterSession.stopRunning()
+            }
+            self.micMeterSession.beginConfiguration()
+            for input in self.micMeterSession.inputs {
+                self.micMeterSession.removeInput(input)
+            }
+            self.micMeterSession.commitConfiguration()
+        }
     }
 }
 
-extension WebcamCaptureManager: AVCaptureVideoDataOutputSampleBufferDelegate {
+extension WebcamCaptureManager: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAudioDataOutputSampleBufferDelegate {
     public nonisolated func captureOutput(
         _ output: AVCaptureOutput,
         didOutput sampleBuffer: CMSampleBuffer,
         from connection: AVCaptureConnection
     ) {
+        if output === micAudioOutput {
+            if let level = Self.normalizedMeterLevel(from: sampleBuffer) {
+                Task { @MainActor [weak self] in
+                    guard let self, self.isMeteringMic else { return }
+                    if level >= self.micInputLevel {
+                        self.micInputLevel = level
+                    } else {
+                        self.micInputLevel = max(level, self.micInputLevel * 0.72 + level * 0.28)
+                    }
+                }
+            }
+            return
+        }
         webcamWriter.append(sampleBuffer: sampleBuffer)
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)

@@ -92,6 +92,140 @@ struct EditorPanelLayout {
     }
 }
 
+/// Pure responsive geometry solver for `EditorShellView`, guaranteeing minimum Preview
+/// viewport bounds (`>= 360×200pt`), preserved `12pt` bottom breathing margin between
+/// Inspector/Rail and Timeline, and non-clipping modals across `960×680`..`1920×1080`.
+public struct EditorResponsiveLayout: Equatable, Sendable {
+    public static let minWindowSize = CGSize(width: 960, height: 680)
+    public static let minPreviewWidth: CGFloat = 360
+    public static let minPreviewHeight: CGFloat = 200
+    public static let inspectorTopMargin: CGFloat = 19
+    public static let inspectorBottomMargin: CGFloat = 12
+    public static let topBarTotalHeight: CGFloat = 59
+    public static let timelineDividerHeight: CGFloat = 1
+    public static let minStageHeight: CGFloat = 308
+    public static let openRailReserve: CGFloat = 88
+    public static let closedRailReserve: CGFloat = 82
+
+    public struct SplitMetrics: Equatable, Sendable {
+        public let chatWidth: CGFloat
+        public let inspectorWidth: CGFloat
+        public let timelineHeight: CGFloat
+        public let stageHeight: CGFloat
+        public let previewWidth: CGFloat
+        public let previewHeight: CGFloat
+        public let inspectorMaxHeight: CGFloat
+    }
+
+    public struct ModalBounds: Equatable, Sendable {
+        public let width: CGFloat
+        public let height: CGFloat?
+        public let maxHeight: CGFloat?
+    }
+
+    public static func computeSplit(
+        shellSize: CGSize,
+        requestedInspectorWidth: CGFloat,
+        requestedTimelineHeight: CGFloat,
+        chatOpen: Bool,
+        inspectorOpen: Bool,
+        isTranscript: Bool
+    ) -> SplitMetrics {
+        let w = max(640, shellSize.width)
+        let h = max(480, shellSize.height)
+
+        let bodyHeight = max(360, h - topBarTotalHeight - timelineDividerHeight)
+        let maxTimeline = max(180, bodyHeight - minStageHeight)
+        let timelineH = min(max(180, requestedTimelineHeight), maxTimeline)
+        let stageH = max(minStageHeight, bodyHeight - timelineH)
+        let previewH = max(minPreviewHeight, stageH - 29)
+        let inspectorMaxH = max(160, stageH - inspectorTopMargin - inspectorBottomMargin)
+
+        let railReserve = inspectorOpen ? openRailReserve : closedRailReserve
+        let chatW: CGFloat
+        let inspectorW: CGFloat
+        let previewW: CGFloat
+
+        if !chatOpen {
+            chatW = 0
+            if !inspectorOpen {
+                inspectorW = 0
+                previewW = max(minPreviewWidth, w - railReserve)
+            } else {
+                let baseMin: CGFloat = isTranscript ? 374 : 310
+                let maxInsp = max(240, w - railReserve - minPreviewWidth)
+                let effMin = min(baseMin, maxInsp)
+                inspectorW = min(max(effMin, requestedInspectorWidth), maxInsp)
+                previewW = max(minPreviewWidth, w - railReserve - inspectorW)
+            }
+        } else {
+            let dividerW: CGFloat = 1
+            if !inspectorOpen {
+                let maxChat = max(240, w - railReserve - dividerW - minPreviewWidth)
+                chatW = min(392, maxChat)
+                inspectorW = 0
+                previewW = max(minPreviewWidth, w - chatW - dividerW - railReserve)
+            } else {
+                let sideBudget = max(480, w - railReserve - dividerW - minPreviewWidth)
+                let baseMin: CGFloat = isTranscript ? 374 : 310
+                if sideBudget >= 392 + baseMin {
+                    chatW = 392
+                    let maxInsp = sideBudget - chatW
+                    inspectorW = min(max(baseMin, requestedInspectorWidth), maxInsp)
+                } else {
+                    let chatShare: CGFloat = isTranscript ? 0.45 : 0.48
+                    chatW = min(392, max(240, floor(sideBudget * chatShare)))
+                    let maxInsp = max(240, sideBudget - chatW)
+                    let effMin = min(baseMin, maxInsp)
+                    inspectorW = min(max(effMin, requestedInspectorWidth), maxInsp)
+                }
+                previewW = max(minPreviewWidth, w - chatW - dividerW - railReserve - inspectorW)
+            }
+        }
+
+        return SplitMetrics(
+            chatWidth: chatW,
+            inspectorWidth: inspectorW,
+            timelineHeight: timelineH,
+            stageHeight: stageH,
+            previewWidth: previewW,
+            previewHeight: previewH,
+            inspectorMaxHeight: inspectorMaxH
+        )
+    }
+
+    public static func modalBounds(
+        idealWidth: CGFloat,
+        idealHeight: CGFloat?,
+        hostSize: CGSize?
+    ) -> ModalBounds {
+        guard let hostSize, hostSize.width > 1, hostSize.height > 1 else {
+            return ModalBounds(width: idealWidth, height: idealHeight, maxHeight: idealHeight)
+        }
+        let maxW = max(360, hostSize.width - 48)
+        let maxH = max(360, hostSize.height - 48)
+        let clampedW = min(idealWidth, maxW)
+        let clampedH = idealHeight.map { min($0, maxH) }
+        return ModalBounds(width: clampedW, height: clampedH, maxHeight: maxH)
+    }
+
+    public static func mediaDrawerWidth(shellWidth: CGFloat) -> CGFloat {
+        min(344, max(276, floor(shellWidth * 0.33)))
+    }
+
+    public static func mediaTimelineHeight(shellHeight: CGFloat) -> CGFloat {
+        min(188, max(150, floor(shellHeight * 0.24)))
+    }
+
+    public static func recordCardWidth(shellWidth: CGFloat) -> CGFloat {
+        min(360, max(308, floor(shellWidth * 0.35)))
+    }
+
+    public static func recordCardMaxHeight(shellHeight: CGFloat) -> CGFloat {
+        min(700, max(280, shellHeight - 190))
+    }
+}
+
 private struct EditorResizePointerModifier: ViewModifier {
     let horizontal: Bool
 
@@ -225,15 +359,25 @@ public struct EditorShellView: View {
     @State private var regularWidth: CGFloat?
     @State private var timelineHeight: CGFloat = 392
 
-    private var inspectorWidth: CGFloat {
+    private var splitMetrics: EditorResponsiveLayout.SplitMetrics {
         let transcript = controller.selectedFacet == .transcript
-        let width = transcript ? transcriptWidth : (regularWidth ?? services.palette.inspectorW)
-        return EditorPanelLayout.width(width, shellWidth: shellSize.width,
-                                       chatOpen: controller.chatOpen, transcript: transcript)
+        let requestedW = transcript ? transcriptWidth : (regularWidth ?? services.palette.inspectorW)
+        return EditorResponsiveLayout.computeSplit(
+            shellSize: shellSize,
+            requestedInspectorWidth: requestedW,
+            requestedTimelineHeight: timelineHeight,
+            chatOpen: controller.mode == .edit && controller.chatOpen,
+            inspectorOpen: controller.mode == .edit && controller.inspectorOpen,
+            isTranscript: transcript
+        )
+    }
+
+    private var inspectorWidth: CGFloat {
+        splitMetrics.inspectorWidth
     }
 
     private var fittedTimelineHeight: CGFloat {
-        EditorPanelLayout.height(timelineHeight, shellHeight: shellSize.height)
+        splitMetrics.timelineHeight
     }
 
     public var onHandoffToHudRecord: ((Bool) -> Void)?
@@ -299,6 +443,7 @@ public struct EditorShellView: View {
                             i18n: i18n,
                             viewModel: chatViewModel,
                             services: services,
+                            panelWidth: splitMetrics.chatWidth,
                             onOpenProviderSettings: {
                                 aiSettingsInitialTab = .chatAI
                                 activeModal = .aiSettings
@@ -327,6 +472,7 @@ public struct EditorShellView: View {
                                 i18n: i18n,
                                 services: services,
                                 panelWidth: inspectorWidth,
+                                maxAvailableHeight: splitMetrics.stageHeight,
                                 scrollToBottom: inspectorScrollBottom,
                                 showCaptionsSubpane: $showCaptionsSubpane,
                                 onEditClip: { clipId in activeModal = .editClip(clipId, dragged: false) },
@@ -376,7 +522,9 @@ public struct EditorShellView: View {
                         services: services,
                         onEditClip: { clipId in activeModal = .editClip(clipId, dragged: false) }
                     )
-                        .frame(height: controller.mode == .media ? 188 : fittedTimelineHeight)
+                        .frame(height: controller.mode == .media
+                            ? EditorResponsiveLayout.mediaTimelineHeight(shellHeight: shellSize.height)
+                            : fittedTimelineHeight)
                         .overlay {
                             if droppingVideo {
                                 RoundedRectangle(cornerRadius: 10)
@@ -438,10 +586,15 @@ public struct EditorShellView: View {
             // In-window Modal Overlay (`18`..`22`)
             if activeModal != .none {
                 let isTopAlignedExport = (activeModal == .export)
+                let topPad: CGFloat = isTopAlignedExport ? (shellSize.height < 740 ? 16 : 32) : 16
                 ZStack(alignment: isTopAlignedExport ? .top : .center) {
                     Color.black.opacity(0.58)
                         .ignoresSafeArea()
-                        .onTapGesture { activeModal = .none }
+                        .onTapGesture {
+                            if !(activeModal == .export && NativeExportCoordinator.isAnyExportActive) {
+                                activeModal = .none
+                            }
+                        }
 
                     modalSheetContent
                         .clipShape(RoundedRectangle(cornerRadius: 16))
@@ -450,7 +603,7 @@ public struct EditorShellView: View {
                                 .stroke(p.border, lineWidth: 1)
                         )
                         .shadow(color: .black.opacity(0.55), radius: 34, y: 14)
-                        .padding(.top, isTopAlignedExport ? 32 : 16)
+                        .padding(.top, topPad)
                         .padding(.bottom, 16)
                 }
             }
@@ -524,6 +677,9 @@ public struct EditorShellView: View {
                 case .passThrough:
                     return event
                 case .closeModal:
+                    if activeModal == .export && NativeExportCoordinator.isAnyExportActive {
+                        return nil
+                    }
                     activeModal = .none
                     return nil
                 case .closeMenu:
@@ -613,27 +769,35 @@ public struct EditorShellView: View {
     private var modalSheetContent: some View {
         switch activeModal {
         case .export:
-            ExportSheetView(controller: controller, i18n: i18n, services: services, onClose: { activeModal = .none })
+            ExportSheetView(
+                controller: controller,
+                i18n: i18n,
+                services: services,
+                hostSize: shellSize,
+                onClose: { activeModal = .none }
+            )
         case .aiSettings:
             SettingsView(
                 i18n: i18n,
                 services: services,
                 initialTab: aiSettingsInitialTab,
                 controller: controller,
+                hostSize: shellSize,
                 onOpenAvatarStudio: { activeModal = .avatarStudio },
                 onClose: { activeModal = .none }
             )
         case .shortcuts:
-            ShortcutsModalView(i18n: i18n, services: services, onClose: { activeModal = .none })
+            ShortcutsModalView(i18n: i18n, services: services, hostSize: shellSize, onClose: { activeModal = .none })
         case .manageRecordings:
-            ManageRecordingsModalView(controller: controller, i18n: i18n, services: services, onClose: { activeModal = .none })
+            ManageRecordingsModalView(controller: controller, i18n: i18n, services: services, hostSize: shellSize, onClose: { activeModal = .none })
         case .openProject:
-            OpenProjectModalView(controller: controller, i18n: i18n, services: services, onClose: { activeModal = .none })
+            OpenProjectModalView(controller: controller, i18n: i18n, services: services, hostSize: shellSize, onClose: { activeModal = .none })
         case .newProject:
             NewProjectModalView(
                 controller: controller,
                 i18n: i18n,
                 services: services,
+                hostSize: shellSize,
                 onImportMedia: openVideoPanel,
                 onStartRecording: { controller.mode = .rec },
                 onClose: { activeModal = .none }
@@ -643,6 +807,7 @@ public struct EditorShellView: View {
                 controller: controller,
                 i18n: i18n,
                 services: services,
+                hostSize: shellSize,
                 onClose: { activeModal = .none }
             )
         case let .editClip(clipId, dragged):
@@ -652,6 +817,7 @@ public struct EditorShellView: View {
                 services: services,
                 clipId: clipId,
                 initialDraggedDemo: dragged,
+                hostSize: shellSize,
                 onClose: { activeModal = .none }
             )
         case .none:
@@ -1232,7 +1398,7 @@ public struct EditorShellView: View {
                 .padding(14)
             }
         }
-        .frame(width: 344)
+        .frame(width: EditorResponsiveLayout.mediaDrawerWidth(shellWidth: shellSize.width))
         .frame(maxHeight: .infinity, alignment: .top)
         .background(p.surface1, in: RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(p.border, lineWidth: 1))
@@ -1310,6 +1476,7 @@ public struct EditorShellView: View {
                             LucideIconView("plus", size: 14, strokeWidth: 2.0, fallback: "plus")
                             Text(i18n.string("media.import"))
                                 .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                         }
                         .font(.system(size: 12.5, weight: .medium))
                         .foregroundStyle(p.fg2)
@@ -1319,6 +1486,7 @@ public struct EditorShellView: View {
                         .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border, lineWidth: 1))
                     }
                     .buttonStyle(.osPlain)
+                    .fixedSize(horizontal: true, vertical: false)
 
                     Button {
                         controller.mode = .rec
@@ -1329,6 +1497,7 @@ public struct EditorShellView: View {
                                 .frame(width: 7, height: 7)
                             Text(isFr ? "Nouvel enregistrement" : "New recording")
                                 .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                         }
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(p.accentOn)
@@ -1337,6 +1506,7 @@ public struct EditorShellView: View {
                         .background(p.brand, in: RoundedRectangle(cornerRadius: 10))
                     }
                     .buttonStyle(.osPlain)
+                    .fixedSize(horizontal: true, vertical: false)
                 }
 
                 if media.isEmpty {
@@ -1349,7 +1519,7 @@ public struct EditorShellView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ScrollView(.vertical) {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 220, maximum: 290), spacing: 14, alignment: .leading)], alignment: .leading, spacing: 14) {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 190, maximum: 290), spacing: 14, alignment: .leading)], alignment: .leading, spacing: 14) {
                             ForEach(media) { asset in
                                 let isSelected = selectedMediaAssetId == asset.id
                                 mediaCard(asset, selected: isSelected)
@@ -1394,8 +1564,10 @@ public struct EditorShellView: View {
     private var recStage: some View {
         let p = services.palette
         let sourceTitle = capture.selectedSource?.title ?? i18n.string("rec.chooseSource")
-        return VStack(spacing: 16) {
-            HStack(alignment: .top, spacing: 24) {
+        let compactHeight = shellSize.height < 740
+        let compactWidth = shellSize.width < 1080
+        return VStack(spacing: compactHeight ? 10 : 16) {
+            HStack(alignment: .top, spacing: compactWidth ? 16 : 24) {
                 // Left 16:9 Preview Card (`max-w=720`, centered vertically)
                 VStack {
                     Spacer(minLength: 0)
@@ -1673,8 +1845,8 @@ public struct EditorShellView: View {
                         )
                     }
                 }
-                .frame(width: 360)
-                .frame(maxHeight: 700)
+                .frame(width: EditorResponsiveLayout.recordCardWidth(shellWidth: shellSize.width))
+                .frame(maxHeight: EditorResponsiveLayout.recordCardMaxHeight(shellHeight: shellSize.height))
                 .background(p.surface1, in: RoundedRectangle(cornerRadius: 16))
                 .overlay(RoundedRectangle(cornerRadius: 16).stroke(p.border, lineWidth: 1))
                 .onAppear {
@@ -1747,8 +1919,8 @@ public struct EditorShellView: View {
                     .foregroundStyle(p.muted)
             }
         }
-        .padding(.horizontal, 28)
-        .padding(.vertical, 24)
+        .padding(.horizontal, compactWidth ? 18 : 28)
+        .padding(.vertical, compactHeight ? 12 : 24)
     }
 
     private func recPickerRow(
@@ -1799,23 +1971,16 @@ public struct EditorShellView: View {
             Text(title)
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(p.fg2)
+                .lineLimit(1)
             Spacer()
-            Button {
-                isOn.wrappedValue.toggle()
-            } label: {
-                Text(i18n.string(isOn.wrappedValue ? "rec.on" : "rec.off"))
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(isOn.wrappedValue ? p.brand : p.muted)
-                    .frame(width: 44, height: 30)
-                    .background(isOn.wrappedValue ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8)
-                            .stroke(isOn.wrappedValue ? p.brand.opacity(0.55) : Color.clear, lineWidth: 1)
-                    )
-            }
-            .buttonStyle(.osPlain)
-            .accessibilityLabel(title)
-            .accessibilityValue(i18n.string(isOn.wrappedValue ? "rec.on" : "rec.off"))
+            Toggle("", isOn: isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .tint(p.brand)
+                .osInteractiveCursor()
+                .accessibilityLabel(title)
+                .accessibilityValue(i18n.string(isOn.wrappedValue ? "rec.on" : "rec.off"))
         }
         .padding(.horizontal, 16)
         .frame(height: 54)
@@ -1906,7 +2071,7 @@ public final class EditorMainWindowController: NSObject, NSWindowDelegate {
         win.isMovableByWindowBackground = false
         win.allowsToolTipsWhenApplicationIsInactive = true
         win.appearance = NSAppearance(named: AppServicesStore.shared.darkMode ? .darkAqua : .aqua)
-        win.minSize = NSSize(width: 1120, height: 740)
+        win.minSize = EditorResponsiveLayout.minWindowSize
         win.center()
         win.delegate = self
         let hv = NSHostingView(

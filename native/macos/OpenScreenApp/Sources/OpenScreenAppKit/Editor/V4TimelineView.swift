@@ -5,6 +5,105 @@ import OpenScreenCoreBridge
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// Pure responsive geometry solver for `V4TimelineView`'s `48px` transport toolbar so
+/// left edit tools, centered Play + timecode, and right zoom controls NEVER overlap or clip
+/// across `960pt`..`1920pt` (including voiceover recording chip, Eraser, and FR labels).
+public struct TimelineToolbarLayout: Equatable, Sendable {
+    public let viewportWidth: CGFloat
+    public let isCompact: Bool
+    public let showShortcutHints: Bool
+    public let showAutoEnhanceNotice: Bool
+    public let showVoiceoverStopLabel: Bool
+    public let useBalancedHStack: Bool
+    public let horizontalPadding: CGFloat
+    public let toolButtonSize: CGFloat
+    public let toolSpacing: CGFloat
+    public let dividerPadding: CGFloat
+    public let zoomSliderWidth: CGFloat
+    public let zoomSpacing: CGFloat
+    public let estimatedLeftEndX: CGFloat
+    public let estimatedCenterMinX: CGFloat
+    public let estimatedCenterMaxX: CGFloat
+    public let estimatedRightStartX: CGFloat
+
+    public static func compute(
+        viewportWidth: CGFloat,
+        isRecordingVoiceover: Bool,
+        hasAutoEnhanceNotice: Bool,
+        hasEditRegions: Bool,
+        isFrench: Bool
+    ) -> TimelineToolbarLayout {
+        let w = max(640, viewportWidth)
+        let isCompact = w < 1100
+        let showShortcutHints = w >= 1260
+        let showAutoEnhanceNotice = hasAutoEnhanceNotice && w >= 1240 && !isRecordingVoiceover
+        let showVoiceoverStopLabel = w >= 1120
+
+        let pad: CGFloat = isCompact ? 10 : 18
+        let btn: CGFloat = isCompact ? 26 : 30
+        let spacing: CGFloat = isCompact ? 2 : 4
+        let divPad: CGFloat = isCompact ? 2 : 4
+        let zoomSliderW: CGFloat = isCompact ? 50 : 68
+        let zoomSpacing: CGFloat = isCompact ? 4 : 5
+
+        // Left: Wand + Div + 8 edit tools (Trim, Split, Annotation, Audio, Speed, Zoom, AutoFocus, Layout) + optional (Div + Eraser)
+        let buttonCount: CGFloat = hasEditRegions ? 10 : 9
+        let dividerCount: CGFloat = hasEditRegions ? 2 : 1
+        let voiceoverChipW: CGFloat = isRecordingVoiceover
+            ? (showVoiceoverStopLabel ? 136 : 92) + spacing
+            : 0
+        let noticeW: CGFloat = showAutoEnhanceNotice ? 116 : 0
+        let leftW = pad
+            + buttonCount * btn
+            + dividerCount * (1 + divPad * 2)
+            + (buttonCount + dividerCount - 1) * spacing
+            + voiceoverChipW
+            + noticeW
+
+        // Right: optional hints + zoom controls (-, slider, +, 1.0×, Fit)
+        let hintsW: CGFloat = showShortcutHints ? (isFrench ? 226 : 204) + 10 : 0
+        let fitW: CGFloat = isFrench ? 56 : 36
+        let zoomW: CGFloat = 22 + zoomSliderW + 22 + 34 + fitW + zoomSpacing * 4
+        let rightW = hintsW + zoomW + pad
+
+        let centerW: CGFloat = 156
+        let centerMinX = (w - centerW) * 0.5
+        let centerMaxX = centerMinX + centerW
+        let rightStartX = w - rightW
+
+        let useBalancedHStack = (leftW + 8 > centerMinX) || (rightStartX < centerMaxX + 8)
+        let resolvedCenterMin: CGFloat
+        let resolvedCenterMax: CGFloat
+        if useBalancedHStack {
+            let freeMiddle = max(0, w - leftW - rightW - centerW)
+            resolvedCenterMin = leftW + freeMiddle * 0.5
+            resolvedCenterMax = resolvedCenterMin + centerW
+        } else {
+            resolvedCenterMin = centerMinX
+            resolvedCenterMax = centerMaxX
+        }
+
+        return TimelineToolbarLayout(
+            viewportWidth: w,
+            isCompact: isCompact,
+            showShortcutHints: showShortcutHints,
+            showAutoEnhanceNotice: showAutoEnhanceNotice,
+            showVoiceoverStopLabel: showVoiceoverStopLabel,
+            useBalancedHStack: useBalancedHStack,
+            horizontalPadding: pad,
+            toolButtonSize: btn,
+            toolSpacing: spacing,
+            dividerPadding: divPad,
+            zoomSliderWidth: zoomSliderW,
+            zoomSpacing: zoomSpacing,
+            estimatedLeftEndX: leftW,
+            estimatedCenterMinX: resolvedCenterMin,
+            estimatedCenterMaxX: resolvedCenterMax,
+            estimatedRightStartX: rightStartX
+        )
+    }
+}
+
 /// Exact v2.5.0 Timeline (`y=506..898`, `h=392` in Edit mode, `h=188` in Media mode):
 /// - `48px` toolbar (`Wand2 | Scissors, MessageSquare, AudioLines, Clock, ZoomIn, Crosshair, PanelsTopLeft | Eraser`,
 ///   centered `34x34` circular Play/Pause + `0:00.0 / 0:12.0`, right interactive zoom `- / slider / + / Fit` + shortcut hints)
@@ -124,6 +223,13 @@ public struct V4TimelineView: View {
     private var activeLayoutRegionAtPlayhead: LayoutRegionModel? {
         let ms = controller.timelineSec * 1000.0
         return (controller.document.layoutRegions ?? []).first { ms >= $0.startMs && ms <= $0.endMs }
+    }
+
+    private var canSplitClipAtPlayhead: Bool {
+        let t = controller.timelineSec
+        return controller.document.timeline.clips.contains {
+            t > $0.timelineStartSec + 0.05 && t < $0.timelineEndSec - 0.05
+        }
     }
 
     private var hasEditRegions: Bool {
@@ -352,267 +458,334 @@ public struct V4TimelineView: View {
             .frame(maxWidth: .infinity)
             .frame(height: 48)
         } else {
-            ZStack {
-                // Truly centered Play/Pause (`34x34`) + Timecode readout (`0:00.0 / 0:12.0`)
-                HStack(spacing: 12) {
-                    Button {
-                        resignTextFocus()
-                        controller.togglePlay()
-                    } label: {
-                        Image(systemName: controller.playing ? "pause.fill" : "play.fill")
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundStyle(p.bg)
-                            .offset(x: controller.playing ? 0 : 1)
-                            .frame(width: 34, height: 34)
-                            .background(p.fg, in: Circle())
+            let tbLayout = TimelineToolbarLayout.compute(
+                viewportWidth: viewportWidth,
+                isRecordingVoiceover: voiceoverRecorder.isRecording,
+                hasAutoEnhanceNotice: autoEnhanceNotice != nil,
+                hasEditRegions: hasEditRegions,
+                isFrench: fr
+            )
+            Group {
+                if tbLayout.useBalancedHStack {
+                    HStack(spacing: 6) {
+                        toolbarLeftTools(layout: tbLayout, palette: p, isFrench: fr)
+                        Spacer(minLength: 4)
+                        toolbarCenterTransport(palette: p, isFrench: fr)
+                        Spacer(minLength: 4)
+                        toolbarRightZoom(layout: tbLayout, palette: p, isFrench: fr)
                     }
-                    .buttonStyle(.osPlain)
-                    .keyboardShortcut(.space, modifiers: [])
-                    .help(controller.playing ? (fr ? "Pause (Espace)" : "Pause (Space)") : (fr ? "Lire (Espace)" : "Play (Space)"))
-
-                    HStack(spacing: 4) {
-                        Text(formatDetailedTimecode(controller.programmeTime(controller.timelineSec)))
-                            .foregroundStyle(p.fg)
-                        Text("/")
-                            .foregroundStyle(p.meta)
-                        Text(formatDetailedTimecode(controller.programmeTime(timelineDuration)))
-                            .foregroundStyle(p.muted)
-                    }
-                    .font(.system(size: 13.5, weight: .medium))
-                    .monospacedDigit()
-                }
-
-                HStack(spacing: 4) {
-                    // 1. Auto-enhance (`wand-2`)
-                    Button {
-                        resignTextFocus()
-                        showAutoEnhancePopover.toggle()
-                    } label: {
-                        LucideIconView("wand-2", size: 15, strokeWidth: 2.0, fallback: "wand.and.stars")
-                            .foregroundStyle(showAutoEnhancePopover ? p.brand : p.muted)
-                            .frame(width: 30, height: 30)
-                            .background(showAutoEnhancePopover ? p.accentSoft : Color.clear, in: RoundedRectangle(cornerRadius: 8))
-                    }
-                    .buttonStyle(.osPlain)
-                    .help(i18n.string("timeline.autoEnhance"))
-                    .popover(isPresented: $showAutoEnhancePopover, arrowEdge: .top) {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text(i18n.string("timeline.autoEnhance")).font(.caption.weight(.semibold)).foregroundStyle(p.muted)
-                            Button {
-                                let count = controller.planAndApplyAutoZooms()
-                                autoEnhanceNotice = count > 0 ? "Added \(count) zoom(s)" : "No click clusters"
-                                showAutoEnhancePopover = false
-                            } label: {
-                                HStack(spacing: 8) {
-                                    LucideIconView("zoom-in", size: 14, strokeWidth: 2.0, fallback: "plus.magnifyingglass")
-                                    Text(i18n.string("timeline.autoZooms"))
-                                }
-                                .font(.system(size: 12.5))
-                                .foregroundStyle(p.fg)
-                            }
-                            .buttonStyle(.osPlain)
-
-                            Button {
-                                let fillers = controller.cutTranscriptFillersCore()
-                                let silences = controller.cutTranscriptSilencesCore(minGapSec: 0.8)
-                                autoEnhanceNotice = "Cut \(fillers) filler(s), \(silences) silence(s)"
-                                showAutoEnhancePopover = false
-                            } label: {
-                                HStack(spacing: 8) {
-                                    LucideIconView("scissors", size: 14, strokeWidth: 2.0, fallback: "scissors")
-                                    Text(i18n.string("timeline.smartCuts"))
-                                }
-                                .font(.system(size: 12.5))
-                                .foregroundStyle(p.fg)
-                            }
-                            .buttonStyle(.osPlain)
+                    .padding(.horizontal, tbLayout.horizontalPadding)
+                } else {
+                    ZStack {
+                        toolbarCenterTransport(palette: p, isFrench: fr)
+                        HStack(spacing: 0) {
+                            toolbarLeftTools(layout: tbLayout, palette: p, isFrench: fr)
+                            Spacer(minLength: 8)
+                            toolbarRightZoom(layout: tbLayout, palette: p, isFrench: fr)
                         }
-                        .padding(12)
-                        .frame(width: 210)
-                        .openScreenNativePopoverBackground(solidFill: p.surface1)
-                    }
-
-                    Rectangle().fill(p.border).frame(width: 1, height: 18).padding(.horizontal, 4)
-
-                    // 2. Trim (`scissors`, T)
-                    toolIconButton("scissors", fallback: "scissors", help: i18n.string("timeline.addTrim"), palette: p) {
-                        resignTextFocus()
-                        controller.addTrimRange(startSec: controller.timelineSec, endSec: controller.timelineSec + 1.0)
-                    }
-                    // 3. Annotation (`message-square`, A)
-                    toolIconButton("message-square", fallback: "text.bubble", help: i18n.string("timeline.addAnnotation"), palette: p) {
-                        resignTextFocus()
-                        controller.addAnnotation(type: .text)
-                    }
-                    // 4. Add audio menu (`audio-lines`, M): Import Audio File + Record Voiceover
-                    Button {
-                        resignTextFocus()
-                        showAddAudioPopover.toggle()
-                    } label: {
-                        LucideIconView(
-                            voiceoverRecorder.isRecording ? "mic" : "audio-lines",
-                            size: 15,
-                            strokeWidth: 2.0,
-                            fallback: voiceoverRecorder.isRecording ? "mic.fill" : "waveform"
-                        )
-                        .foregroundStyle(
-                            voiceoverRecorder.isRecording
-                                ? p.danger
-                                : (showAddAudioPopover ? p.brand : p.muted)
-                        )
-                        .frame(width: 30, height: 30)
-                        .background(
-                            voiceoverRecorder.isRecording
-                                ? p.dangerSoft
-                                : (showAddAudioPopover ? p.accentSoft : Color.clear),
-                            in: RoundedRectangle(cornerRadius: 8)
-                        )
-                    }
-                    .buttonStyle(.osPlain)
-                    .help(i18n.string("timeline.addAudio"))
-                    .popover(isPresented: $showAddAudioPopover, arrowEdge: .top) {
-                        addAudioPopoverContent(palette: p, isFrench: fr)
-                    }
-
-                    // Inline Stop/Cancel chip when recording voiceover so it remains reachable if popover closes
-                    if voiceoverRecorder.isRecording {
-                        HStack(spacing: 6) {
-                            Circle()
-                                .fill(p.danger)
-                                .frame(width: 7, height: 7)
-                            Text(formatDetailedTimecode(voiceoverRecorder.elapsedSec))
-                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(p.fgEmphasis)
-                            Button {
-                                _ = voiceoverRecorder.stopAndInsert(controller: controller, isFrench: fr)
-                                showAddAudioPopover = false
-                            } label: {
-                                Text(fr ? "Insérer" : "Stop")
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(p.accentOn)
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 3)
-                                    .background(p.brand, in: Capsule())
-                            }
-                            .buttonStyle(.osPlain)
-                            Button {
-                                voiceoverRecorder.cancelRecording()
-                            } label: {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 10, weight: .bold))
-                                    .foregroundStyle(p.muted)
-                            }
-                            .buttonStyle(.osPlain)
-                            .help(fr ? "Annuler la voix off" : "Cancel voiceover")
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(p.dangerSoft, in: Capsule())
-                        .overlay(Capsule().stroke(p.danger.opacity(0.4), lineWidth: 1))
-                    }
-
-                    // 5. Speed (`clock`, S)
-                    toolIconButton("clock", fallback: "gauge.with.needle", help: i18n.string("timeline.addSpeed"), palette: p) {
-                        resignTextFocus()
-                        controller.addSpeedRange(at: controller.timelineSec, durationSec: 2.0, speed: 1.5)
-                    }
-                    // 6. Zoom (`zoom-in`, Z)
-                    toolIconButton("zoom-in", fallback: "plus.magnifyingglass", help: i18n.string("timeline.addZoom"), palette: p) {
-                        resignTextFocus()
-                        controller.addZoomRegion()
-                    }
-                    // 7. Auto-focus all zooms (`crosshair`) — live model state + Undo via controller
-                    let allAutoFocused = controller.allZoomsAutoFocused
-                    let hasZooms = !controller.document.zoomRanges.isEmpty
-                    toolIconButton(
-                        "crosshair",
-                        fallback: "scope",
-                        tint: allAutoFocused ? p.brand : nil,
-                        bg: allAutoFocused ? p.accentSoft : Color.clear,
-                        help: i18n.string("timeline.autoFocusZooms"),
-                        palette: p
-                    ) {
-                        resignTextFocus()
-                        controller.toggleAutoFocusAllZooms()
-                    }
-                    .disabled(!hasZooms)
-                    .opacity(hasZooms ? 1.0 : 0.45)
-                    .accessibilityValue(allAutoFocused ? "On" : "Off")
-
-                    // 8. Change layout here (`panels-top-left`, C) with real preset popover
-                    let hasActiveLayoutAtPlayhead = activeLayoutRegionAtPlayhead != nil
-                    Button {
-                        resignTextFocus()
-                        showLayoutPopover.toggle()
-                    } label: {
-                        LucideIconView("panels-top-left", size: 15, strokeWidth: 2.0, fallback: "rectangle.split.2x1")
-                            .foregroundStyle((showLayoutPopover || hasActiveLayoutAtPlayhead) ? p.layoutPill : p.muted)
-                            .frame(width: 30, height: 30)
-                            .background(
-                                (showLayoutPopover || hasActiveLayoutAtPlayhead) ? p.layoutPill.opacity(0.16) : Color.clear,
-                                in: RoundedRectangle(cornerRadius: 8)
-                            )
-                    }
-                    .buttonStyle(.osPlain)
-                    .help(i18n.string("timeline.changeLayout"))
-                    .popover(isPresented: $showLayoutPopover, arrowEdge: .top) {
-                        changeLayoutPopoverContent(palette: p, isFrench: fr)
-                    }
-
-                    if hasEditRegions {
-                        Rectangle().fill(p.border).frame(width: 1, height: 18).padding(.horizontal, 4)
-                        toolIconButton("eraser", fallback: "eraser", help: i18n.string("timeline.clearEdits"), palette: p) {
-                            resignTextFocus()
-                            controller.mutate { doc in
-                                doc.zoomRanges.removeAll()
-                                doc.annotations.removeAll()
-                                doc.timeline.trimRanges.removeAll()
-                                doc.timeline.speedRanges.removeAll()
-                                doc.layoutRegions?.removeAll()
-                            }
-                            controller.selection = nil
-                        }
-                    }
-
-                    if let autoEnhanceNotice {
-                        Text(autoEnhanceNotice)
-                            .font(.caption2)
-                            .foregroundStyle(p.brand)
-                            .padding(.leading, 6)
-                    }
-
-                    Spacer()
-
-                    // Right pan/zoom hints (on wide windows) + interactive timeline zoom controls
-                    HStack(spacing: 10) {
-                        if viewportWidth >= 1260 {
-                            HStack(spacing: 10) {
-                                HStack(spacing: 4) {
-                                    Text("Shift+Scroll")
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .foregroundStyle(p.fg2)
-                                    Text(i18n.string("timeline.pan"))
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(p.muted)
-                                }
-                                HStack(spacing: 4) {
-                                    Text("Cmd+Scroll")
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .foregroundStyle(p.fg2)
-                                    Text(i18n.string("timeline.zoom"))
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(p.muted)
-                                }
-                            }
-                        }
-
-                        timelineZoomControls(palette: p, isFrench: fr)
+                        .padding(.horizontal, tbLayout.horizontalPadding)
                     }
                 }
-                .padding(.horizontal, 18)
             }
             .frame(height: 48)
             .osDefaultCursor()
+        }
+    }
+
+    private func toolbarCenterTransport(palette p: ResolvedThemePalette, isFrench fr: Bool) -> some View {
+        // Truly centered Play/Pause (`34x34`) + Timecode readout (`0:00.0 / 0:12.0`)
+        HStack(spacing: 10) {
+            Button {
+                resignTextFocus()
+                controller.togglePlay()
+            } label: {
+                Image(systemName: controller.playing ? "pause.fill" : "play.fill")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(p.bg)
+                    .offset(x: controller.playing ? 0 : 1)
+                    .frame(width: 34, height: 34)
+                    .background(p.fg, in: Circle())
+            }
+            .buttonStyle(.osPlain)
+            .keyboardShortcut(.space, modifiers: [])
+            .help(controller.playing ? (fr ? "Pause (Espace)" : "Pause (Space)") : (fr ? "Lire (Espace)" : "Play (Space)"))
+
+            HStack(spacing: 4) {
+                Text(formatDetailedTimecode(controller.programmeTime(controller.timelineSec)))
+                    .foregroundStyle(p.fg)
+                Text("/")
+                    .foregroundStyle(p.meta)
+                Text(formatDetailedTimecode(controller.programmeTime(timelineDuration)))
+                    .foregroundStyle(p.muted)
+            }
+            .font(.system(size: 13.5, weight: .medium))
+            .monospacedDigit()
+            .fixedSize(horizontal: true, vertical: false)
+        }
+    }
+
+    private func toolbarLeftTools(
+        layout tbLayout: TimelineToolbarLayout,
+        palette p: ResolvedThemePalette,
+        isFrench fr: Bool
+    ) -> some View {
+        let btnSize = tbLayout.toolButtonSize
+        let canSplit = canSplitClipAtPlayhead
+        return HStack(spacing: tbLayout.toolSpacing) {
+            // 1. Auto-enhance (`wand-2`)
+            Button {
+                resignTextFocus()
+                showAutoEnhancePopover.toggle()
+            } label: {
+                LucideIconView("wand-2", size: 15, strokeWidth: 2.0, fallback: "wand.and.stars")
+                    .foregroundStyle(showAutoEnhancePopover ? p.brand : p.muted)
+                    .frame(width: btnSize, height: btnSize)
+                    .background(showAutoEnhancePopover ? p.accentSoft : Color.clear, in: RoundedRectangle(cornerRadius: 8))
+            }
+            .buttonStyle(.osPlain)
+            .help(i18n.string("timeline.autoEnhance"))
+            .popover(isPresented: $showAutoEnhancePopover, arrowEdge: .top) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(i18n.string("timeline.autoEnhance")).font(.caption.weight(.semibold)).foregroundStyle(p.muted)
+                    Button {
+                        let count = controller.planAndApplyAutoZooms()
+                        autoEnhanceNotice = count > 0 ? "Added \(count) zoom(s)" : "No click clusters"
+                        showAutoEnhancePopover = false
+                    } label: {
+                        HStack(spacing: 8) {
+                            LucideIconView("zoom-in", size: 14, strokeWidth: 2.0, fallback: "plus.magnifyingglass")
+                            Text(i18n.string("timeline.autoZooms"))
+                        }
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(p.fg)
+                    }
+                    .buttonStyle(.osPlain)
+
+                    Button {
+                        let fillers = controller.cutTranscriptFillersCore()
+                        let silences = controller.cutTranscriptSilencesCore(minGapSec: 0.8)
+                        autoEnhanceNotice = "Cut \(fillers) filler(s), \(silences) silence(s)"
+                        showAutoEnhancePopover = false
+                    } label: {
+                        HStack(spacing: 8) {
+                            LucideIconView("scissors", size: 14, strokeWidth: 2.0, fallback: "scissors")
+                            Text(i18n.string("timeline.smartCuts"))
+                        }
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(p.fg)
+                    }
+                    .buttonStyle(.osPlain)
+                }
+                .padding(12)
+                .frame(width: 210)
+                .openScreenNativePopoverBackground(solidFill: p.surface1)
+            }
+
+            Rectangle().fill(p.border).frame(width: 1, height: 18).padding(.horizontal, tbLayout.dividerPadding)
+
+            // 2. Trim (`scissors`, T)
+            toolIconButton("scissors", fallback: "scissors", size: btnSize, help: i18n.string("timeline.addTrim"), palette: p) {
+                resignTextFocus()
+                controller.addTrimRange(startSec: controller.timelineSec, endSec: controller.timelineSec + 1.0)
+            }
+            // 3. Split clip at playhead (`tl.split_clip`)
+            toolIconButton(
+                "square-split-horizontal",
+                fallback: "square.split.2x1",
+                size: btnSize,
+                help: fr ? "Couper le clip à la tête de lecture" : "Split clip at playhead",
+                palette: p
+            ) {
+                resignTextFocus()
+                controller.splitClip(atTimelineSec: controller.timelineSec)
+            }
+            .disabled(!canSplit)
+            .opacity(canSplit ? 1.0 : 0.45)
+
+            // 4. Annotation (`message-square`, A)
+            toolIconButton("message-square", fallback: "text.bubble", size: btnSize, help: i18n.string("timeline.addAnnotation"), palette: p) {
+                resignTextFocus()
+                controller.addAnnotation(type: .text)
+            }
+            // 5. Add audio menu (`audio-lines`, M): Import Audio File + Record Voiceover
+            Button {
+                resignTextFocus()
+                showAddAudioPopover.toggle()
+            } label: {
+                LucideIconView(
+                    voiceoverRecorder.isRecording ? "mic" : "audio-lines",
+                    size: 15,
+                    strokeWidth: 2.0,
+                    fallback: voiceoverRecorder.isRecording ? "mic.fill" : "waveform"
+                )
+                .foregroundStyle(
+                    voiceoverRecorder.isRecording
+                        ? p.danger
+                        : (showAddAudioPopover ? p.brand : p.muted)
+                )
+                .frame(width: btnSize, height: btnSize)
+                .background(
+                    voiceoverRecorder.isRecording
+                        ? p.dangerSoft
+                        : (showAddAudioPopover ? p.accentSoft : Color.clear),
+                    in: RoundedRectangle(cornerRadius: 8)
+                )
+            }
+            .buttonStyle(.osPlain)
+            .help(i18n.string("timeline.addAudio"))
+            .popover(isPresented: $showAddAudioPopover, arrowEdge: .top) {
+                addAudioPopoverContent(palette: p, isFrench: fr)
+            }
+
+            // Inline Stop/Cancel chip when recording voiceover so it remains reachable if popover closes
+            if voiceoverRecorder.isRecording {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(p.danger)
+                        .frame(width: 7, height: 7)
+                    Text(formatDetailedTimecode(voiceoverRecorder.elapsedSec))
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(p.fgEmphasis)
+                    Button {
+                        _ = voiceoverRecorder.stopAndInsert(controller: controller, isFrench: fr)
+                        showAddAudioPopover = false
+                    } label: {
+                        if tbLayout.showVoiceoverStopLabel {
+                            Text(fr ? "Insérer" : "Stop")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(p.accentOn)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(p.brand, in: Capsule())
+                        } else {
+                            Image(systemName: "stop.fill")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(p.accentOn)
+                                .frame(width: 20, height: 18)
+                                .background(p.brand, in: Capsule())
+                        }
+                    }
+                    .buttonStyle(.osPlain)
+                    .help(fr ? "Arrêter et insérer la voix off" : "Stop & insert voiceover")
+                    Button {
+                        voiceoverRecorder.cancelRecording()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(p.muted)
+                    }
+                    .buttonStyle(.osPlain)
+                    .help(fr ? "Annuler la voix off" : "Cancel voiceover")
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 4)
+                .background(p.dangerSoft, in: Capsule())
+                .overlay(Capsule().stroke(p.danger.opacity(0.4), lineWidth: 1))
+            }
+
+            // 6. Speed (`clock`, S)
+            toolIconButton("clock", fallback: "gauge.with.needle", size: btnSize, help: i18n.string("timeline.addSpeed"), palette: p) {
+                resignTextFocus()
+                controller.addSpeedRange(at: controller.timelineSec, durationSec: 2.0, speed: 1.5)
+            }
+            // 7. Zoom (`zoom-in`, Z)
+            toolIconButton("zoom-in", fallback: "plus.magnifyingglass", size: btnSize, help: i18n.string("timeline.addZoom"), palette: p) {
+                resignTextFocus()
+                controller.addZoomRegion()
+            }
+            // 8. Auto-focus all zooms (`crosshair`) — live model state + Undo via controller
+            let allAutoFocused = controller.allZoomsAutoFocused
+            let hasZooms = !controller.document.zoomRanges.isEmpty
+            toolIconButton(
+                "crosshair",
+                fallback: "scope",
+                size: btnSize,
+                tint: allAutoFocused ? p.brand : nil,
+                bg: allAutoFocused ? p.accentSoft : Color.clear,
+                help: i18n.string("timeline.autoFocusZooms"),
+                palette: p
+            ) {
+                resignTextFocus()
+                controller.toggleAutoFocusAllZooms()
+            }
+            .disabled(!hasZooms)
+            .opacity(hasZooms ? 1.0 : 0.45)
+            .accessibilityValue(allAutoFocused ? "On" : "Off")
+
+            // 9. Change layout here (`panels-top-left`, C) with real preset popover
+            let hasActiveLayoutAtPlayhead = activeLayoutRegionAtPlayhead != nil
+            Button {
+                resignTextFocus()
+                showLayoutPopover.toggle()
+            } label: {
+                LucideIconView("panels-top-left", size: 15, strokeWidth: 2.0, fallback: "rectangle.split.2x1")
+                    .foregroundStyle((showLayoutPopover || hasActiveLayoutAtPlayhead) ? p.layoutPill : p.muted)
+                    .frame(width: btnSize, height: btnSize)
+                    .background(
+                        (showLayoutPopover || hasActiveLayoutAtPlayhead) ? p.layoutPill.opacity(0.16) : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 8)
+                    )
+            }
+            .buttonStyle(.osPlain)
+            .help(i18n.string("timeline.changeLayout"))
+            .popover(isPresented: $showLayoutPopover, arrowEdge: .top) {
+                changeLayoutPopoverContent(palette: p, isFrench: fr)
+            }
+
+            if hasEditRegions {
+                Rectangle().fill(p.border).frame(width: 1, height: 18).padding(.horizontal, tbLayout.dividerPadding)
+                toolIconButton("eraser", fallback: "eraser", size: btnSize, help: i18n.string("timeline.clearEdits"), palette: p) {
+                    resignTextFocus()
+                    controller.mutate { doc in
+                        doc.zoomRanges.removeAll()
+                        doc.annotations.removeAll()
+                        doc.timeline.trimRanges.removeAll()
+                        doc.timeline.speedRanges.removeAll()
+                        doc.layoutRegions?.removeAll()
+                    }
+                    controller.selection = nil
+                }
+            }
+
+            if tbLayout.showAutoEnhanceNotice, let autoEnhanceNotice {
+                Text(autoEnhanceNotice)
+                    .font(.caption2)
+                    .foregroundStyle(p.brand)
+                    .lineLimit(1)
+                    .padding(.leading, 4)
+            }
+        }
+    }
+
+    private func toolbarRightZoom(
+        layout tbLayout: TimelineToolbarLayout,
+        palette p: ResolvedThemePalette,
+        isFrench fr: Bool
+    ) -> some View {
+        // Right pan/zoom hints (on wide windows) + interactive timeline zoom controls
+        HStack(spacing: 10) {
+            if tbLayout.showShortcutHints {
+                HStack(spacing: 10) {
+                    HStack(spacing: 4) {
+                        Text("Shift+Scroll")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(p.fg2)
+                        Text(i18n.string("timeline.pan"))
+                            .font(.system(size: 11))
+                            .foregroundStyle(p.muted)
+                    }
+                    HStack(spacing: 4) {
+                        Text("Cmd+Scroll")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(p.fg2)
+                        Text(i18n.string("timeline.zoom"))
+                            .font(.system(size: 11))
+                            .foregroundStyle(p.muted)
+                    }
+                }
+            }
+
+            timelineZoomControls(layout: tbLayout, palette: p, isFrench: fr)
         }
     }
 
@@ -854,7 +1027,11 @@ public struct V4TimelineView: View {
         .openScreenNativePopoverBackground(solidFill: p.surface1)
     }
 
-    private func timelineZoomControls(palette p: ResolvedThemePalette, isFrench: Bool) -> some View {
+    private func timelineZoomControls(
+        layout tbLayout: TimelineToolbarLayout,
+        palette p: ResolvedThemePalette,
+        isFrench: Bool
+    ) -> some View {
         let isZoomed = viewport.zoomMultiplier > 1.01
         let zoomBinding = Binding<Double>(
             get: { viewport.zoomMultiplier },
@@ -862,7 +1039,7 @@ public struct V4TimelineView: View {
                 viewport.setZoom(nextVal, anchorViewportFrac: playheadViewportAnchorFrac())
             }
         )
-        return HStack(spacing: 5) {
+        return HStack(spacing: tbLayout.zoomSpacing) {
             Button {
                 viewport.zoomOut(anchorViewportFrac: playheadViewportAnchorFrac())
             } label: {
@@ -881,7 +1058,7 @@ public struct V4TimelineView: View {
                 range: TimelineViewportMath.minZoom...TimelineViewportMath.maxZoom,
                 palette: p
             )
-            .frame(width: 68)
+            .frame(width: tbLayout.zoomSliderWidth)
             .help(String(format: "%.1f×", viewport.zoomMultiplier))
 
             Button {
@@ -907,6 +1084,8 @@ public struct V4TimelineView: View {
             } label: {
                 Text(isFrench ? "Ajuster" : "Fit")
                     .font(.system(size: 11, weight: .semibold))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .foregroundStyle(isZoomed ? p.brand : p.muted)
                     .padding(.horizontal, 7)
                     .frame(height: 22)
@@ -924,6 +1103,7 @@ public struct V4TimelineView: View {
     private func toolIconButton(
         _ icon: String,
         fallback: String,
+        size: CGFloat = 30,
         tint: Color? = nil,
         bg: Color = Color.clear,
         help: String,
@@ -933,7 +1113,7 @@ public struct V4TimelineView: View {
         Button(action: action) {
             LucideIconView(icon, size: 15, strokeWidth: 2.0, fallback: fallback)
                 .foregroundStyle(tint ?? p.muted)
-                .frame(width: 30, height: 30)
+                .frame(width: size, height: size)
                 .background(bg, in: RoundedRectangle(cornerRadius: 8))
         }
         .buttonStyle(.osPlain)
@@ -1022,6 +1202,17 @@ public struct V4TimelineView: View {
         )
     }
 
+    private func selectionForDragTarget(_ target: TimelinePillDragState.Target) -> TimelineSelection? {
+        switch target {
+        case let .annotation(id): return .annotation(id: id)
+        case let .speed(index): return .speed(index: index)
+        case let .trim(index): return cuts.indices.contains(index) ? .trim(id: cuts[index].id) : nil
+        case let .zoom(id): return .zoom(id: id)
+        case let .layout(id): return .layoutRegion(id: id)
+        case let .audio(id): return .audioTrack(id: id)
+        }
+    }
+
     private func pillBodyGesture(
         target: TimelinePillDragState.Target,
         startSec: Double,
@@ -1050,6 +1241,19 @@ public struct V4TimelineView: View {
                     pillDrag?.deltaSec = deltaSec
                 }
                 onSelect()
+                if moved, let sel = selectionForDragTarget(target) {
+                    let live = resolvedPillSpan(
+                        target: target,
+                        startSec: startSec,
+                        endSec: endSec,
+                        minDurationSec: minDurationSec
+                    )
+                    controller.livePillPreview = LiveTimelineSpanPreview(
+                        selection: sel,
+                        startSec: live.startSec,
+                        endSec: live.endSec
+                    )
+                }
             }
             .onEnded { _ in
                 let wasDrag = pillDrag?.target == target && pillDrag?.didDrag == true
@@ -1060,6 +1264,7 @@ public struct V4TimelineView: View {
                     minDurationSec: minDurationSec
                 )
                 pillDrag = nil
+                controller.livePillPreview = nil
                 if wasDrag {
                     if abs(finalSpan.startSec - startSec) > 0.001
                         || abs(finalSpan.endSec - endSec) > 0.001 {
@@ -1078,6 +1283,10 @@ public struct V4TimelineView: View {
         startSec: Double,
         endSec: Double,
         minDurationSec: Double = 0.25,
+        minStartSec: Double? = nil,
+        maxEndSec: Double? = nil,
+        coupledTarget: TimelinePillDragState.Target? = nil,
+        coupledEdgeIsTrailing: Bool = false,
         width: CGFloat,
         height: CGFloat,
         showGripMinWidth: CGFloat = 22,
@@ -1102,12 +1311,29 @@ public struct V4TimelineView: View {
                             originalStartSec: startSec,
                             originalEndSec: endSec,
                             deltaSec: deltaSec,
-                            didDrag: true
+                            didDrag: true,
+                            minStartSec: minStartSec,
+                            maxEndSec: maxEndSec,
+                            coupledTarget: coupledTarget,
+                            coupledEdgeIsTrailing: coupledEdgeIsTrailing
                         )
                     } else {
                         pillDrag?.deltaSec = deltaSec
                     }
                     onSelect()
+                    if let sel = selectionForDragTarget(target) {
+                        let live = resolvedPillSpan(
+                            target: target,
+                            startSec: startSec,
+                            endSec: endSec,
+                            minDurationSec: minDurationSec
+                        )
+                        controller.livePillPreview = LiveTimelineSpanPreview(
+                            selection: sel,
+                            startSec: live.startSec,
+                            endSec: live.endSec
+                        )
+                    }
                 }
                 .onEnded { _ in
                     let finalSpan = resolvedPillSpan(
@@ -1117,6 +1343,7 @@ public struct V4TimelineView: View {
                         minDurationSec: minDurationSec
                     )
                     pillDrag = nil
+                    controller.livePillPreview = nil
                     if abs(finalSpan.startSec - startSec) > 0.001
                         || abs(finalSpan.endSec - endSec) > 0.001 {
                         onCommit(finalSpan.startSec, finalSpan.endSec)
@@ -1543,6 +1770,7 @@ public struct V4TimelineView: View {
             } else {
                 ForEach(regions) { region in
                     let target = TimelinePillDragState.Target.layout(region.id)
+                    let boundaryCtx = controller.layoutBoundaryContext(for: region.id)
                     let origStart = region.startMs / 1000.0
                     let origEnd = max(origStart + 0.25, region.endMs / 1000.0)
                     let span = resolvedPillSpan(target: target, startSec: origStart, endSec: origEnd)
@@ -1550,6 +1778,7 @@ public struct V4TimelineView: View {
                     let w = max(32, CGFloat((span.endSec - span.startSec) * pixelsPerSecond))
                     let selected = controller.selection == .layoutRegion(id: region.id)
                     let title = i18n.layoutPresetLabel(region.preset)
+                    let isContiguous = (boundaryCtx?.hasAdjacentPrev ?? false) || (boundaryCtx?.hasAdjacentNext ?? false)
                     let isDraggingMove = pillDrag?.target == target && pillDrag?.mode == .move && pillDrag?.didDrag == true
 
                     ZStack(alignment: .leading) {
@@ -1574,47 +1803,61 @@ public struct V4TimelineView: View {
                                 endSec: origEnd,
                                 onSelect: { controller.selection = .layoutRegion(id: region.id) },
                                 onCommit: { newStart, _ in
-                                    controller.moveLayoutRegion(id: region.id, newStartMs: newStart * 1000.0)
+                                    if !isContiguous {
+                                        controller.moveLayoutRegion(id: region.id, newStartMs: newStart * 1000.0)
+                                    }
                                 }
                             )
                         )
                         .overlay(alignment: .leading) {
-                            pillResizeHandle(
-                                target: target,
-                                leading: true,
-                                startSec: origStart,
-                                endSec: origEnd,
-                                width: w,
-                                height: height,
-                                showGripMinWidth: 24,
-                                onSelect: { controller.selection = .layoutRegion(id: region.id) },
-                                onCommit: { newStart, newEnd in
-                                    controller.resizeLayoutRegion(
-                                        id: region.id,
-                                        newStartMs: newStart * 1000.0,
-                                        newEndMs: newEnd * 1000.0
-                                    )
-                                }
-                            )
+                            if boundaryCtx?.isOuterLeadingPinned != true {
+                                pillResizeHandle(
+                                    target: target,
+                                    leading: true,
+                                    startSec: origStart,
+                                    endSec: origEnd,
+                                    minStartSec: boundaryCtx.map { $0.minLeadingMs / 1000.0 },
+                                    maxEndSec: boundaryCtx.map { $0.maxTrailingMs / 1000.0 },
+                                    coupledTarget: boundaryCtx?.prevId.map { .layout($0) },
+                                    coupledEdgeIsTrailing: true,
+                                    width: w,
+                                    height: height,
+                                    showGripMinWidth: 24,
+                                    onSelect: { controller.selection = .layoutRegion(id: region.id) },
+                                    onCommit: { newStart, _ in
+                                        controller.moveLayoutBoundary(
+                                            regionId: region.id,
+                                            leadingEdge: true,
+                                            newTimeMs: newStart * 1000.0
+                                        )
+                                    }
+                                )
+                            }
                         }
                         .overlay(alignment: .trailing) {
-                            pillResizeHandle(
-                                target: target,
-                                leading: false,
-                                startSec: origStart,
-                                endSec: origEnd,
-                                width: w,
-                                height: height,
-                                showGripMinWidth: 24,
-                                onSelect: { controller.selection = .layoutRegion(id: region.id) },
-                                onCommit: { newStart, newEnd in
-                                    controller.resizeLayoutRegion(
-                                        id: region.id,
-                                        newStartMs: newStart * 1000.0,
-                                        newEndMs: newEnd * 1000.0
-                                    )
-                                }
-                            )
+                            if boundaryCtx?.isOuterTrailingPinned != true {
+                                pillResizeHandle(
+                                    target: target,
+                                    leading: false,
+                                    startSec: origStart,
+                                    endSec: origEnd,
+                                    minStartSec: boundaryCtx.map { $0.minLeadingMs / 1000.0 },
+                                    maxEndSec: boundaryCtx.map { $0.maxTrailingMs / 1000.0 },
+                                    coupledTarget: boundaryCtx?.nextId.map { .layout($0) },
+                                    coupledEdgeIsTrailing: false,
+                                    width: w,
+                                    height: height,
+                                    showGripMinWidth: 24,
+                                    onSelect: { controller.selection = .layoutRegion(id: region.id) },
+                                    onCommit: { _, newEnd in
+                                        controller.moveLayoutBoundary(
+                                            regionId: region.id,
+                                            leadingEdge: false,
+                                            newTimeMs: newEnd * 1000.0
+                                        )
+                                    }
+                                )
+                            }
                         }
 
                         if selected && w >= 92 {
@@ -1682,6 +1925,14 @@ public struct V4TimelineView: View {
                     let target = TimelinePillDragState.Target.audio(track.id)
                     let origStart = track.startMs / 1000.0
                     let origEnd = max(origStart + 0.25, track.endMs / 1000.0)
+                    let origOffsetSec = Double(track.offsetMs) / 1000.0
+                    let assetDurSec = controller.audioSourceDurationMs(for: track) / 1000.0
+                    let minAudioStartSec = track.loopEnabled ? 0.0 : max(0.0, origStart - origOffsetSec)
+                    let maxAudioEndSec: Double = {
+                        let baseMax = max(timelineDuration, origEnd)
+                        guard !track.loopEnabled && assetDurSec > 0 else { return baseMax }
+                        return min(baseMax, origStart + max(0.25, assetDurSec - origOffsetSec))
+                    }()
                     let span = resolvedPillSpan(target: target, startSec: origStart, endSec: origEnd)
                     let x = trackX(forSec: span.startSec)
                     let w = max(36, CGFloat((span.endSec - span.startSec) * pixelsPerSecond))
@@ -1714,13 +1965,8 @@ public struct V4TimelineView: View {
                             startSec: origStart,
                             endSec: origEnd,
                             onSelect: { controller.selection = .audioTrack(id: track.id) },
-                            onCommit: { newStart, newEnd in
-                                controller.mutate { doc in
-                                    if let idx = doc.audioTracks.firstIndex(where: { $0.id == track.id }) {
-                                        doc.audioTracks[idx].startMs = newStart * 1000.0
-                                        doc.audioTracks[idx].endMs = newEnd * 1000.0
-                                    }
-                                }
+                            onCommit: { newStart, _ in
+                                controller.moveAudioTrack(id: track.id, newStartMs: newStart * 1000.0)
                             }
                         )
                     )
@@ -1730,16 +1976,18 @@ public struct V4TimelineView: View {
                             leading: true,
                             startSec: origStart,
                             endSec: origEnd,
+                            minStartSec: minAudioStartSec,
+                            maxEndSec: maxAudioEndSec,
                             width: w,
                             height: pillH,
                             onSelect: { controller.selection = .audioTrack(id: track.id) },
                             onCommit: { newStart, newEnd in
-                                controller.mutate { doc in
-                                    if let idx = doc.audioTracks.firstIndex(where: { $0.id == track.id }) {
-                                        doc.audioTracks[idx].startMs = newStart * 1000.0
-                                        doc.audioTracks[idx].endMs = newEnd * 1000.0
-                                    }
-                                }
+                                controller.trimAudioTrack(
+                                    id: track.id,
+                                    newStartMs: newStart * 1000.0,
+                                    newEndMs: newEnd * 1000.0,
+                                    leadingEdge: true
+                                )
                             }
                         )
                     }
@@ -1749,16 +1997,18 @@ public struct V4TimelineView: View {
                             leading: false,
                             startSec: origStart,
                             endSec: origEnd,
+                            minStartSec: minAudioStartSec,
+                            maxEndSec: maxAudioEndSec,
                             width: w,
                             height: pillH,
                             onSelect: { controller.selection = .audioTrack(id: track.id) },
                             onCommit: { newStart, newEnd in
-                                controller.mutate { doc in
-                                    if let idx = doc.audioTracks.firstIndex(where: { $0.id == track.id }) {
-                                        doc.audioTracks[idx].startMs = newStart * 1000.0
-                                        doc.audioTracks[idx].endMs = newEnd * 1000.0
-                                    }
-                                }
+                                controller.trimAudioTrack(
+                                    id: track.id,
+                                    newStartMs: newStart * 1000.0,
+                                    newEndMs: newEnd * 1000.0,
+                                    leadingEdge: false
+                                )
                             }
                         )
                     }
@@ -1910,6 +2160,14 @@ public struct V4TimelineView: View {
                         }
                     }
                     .disabled(hold)
+                    Button(fr ? "Couper à la tête de lecture" : "Split clip at playhead") {
+                        resignTextFocus()
+                        let splitAt: Double = (controller.timelineSec > clip.timelineStartSec + 0.05 && controller.timelineSec < clip.timelineEndSec - 0.05)
+                            ? controller.timelineSec
+                            : (clip.timelineStartSec + clip.timelineEndSec) * 0.5
+                        controller.splitClip(atTimelineSec: splitAt)
+                    }
+                    .disabled(hold || (clip.timelineEndSec - clip.timelineStartSec) < 0.2)
                     Button(fr ? "Dupliquer" : "Duplicate") {
                         _ = controller.applyCoreCommand(["type": "editNarration", "edit": ["op": "duplicate", "clipId": clip.id]])
                     }
@@ -2144,6 +2402,10 @@ struct TimelinePillDragState: Equatable, Sendable {
     let originalEndSec: Double
     var deltaSec: Double
     var didDrag: Bool
+    var minStartSec: Double? = nil
+    var maxEndSec: Double? = nil
+    var coupledTarget: Target? = nil
+    var coupledEdgeIsTrailing: Bool = false
 
     static func resolvedSpan(
         drag: TimelinePillDragState?,
@@ -2153,23 +2415,49 @@ struct TimelinePillDragState: Equatable, Sendable {
         timelineDuration: Double,
         minDurationSec: Double = 0.25
     ) -> (startSec: Double, endSec: Double) {
-        guard let drag, drag.target == target, drag.didDrag else {
+        guard let drag, drag.didDrag else {
             return (startSec, endSec)
         }
-        let maxEnd = max(minDurationSec, timelineDuration)
-        switch drag.mode {
-        case .move:
-            let dur = max(minDurationSec, drag.originalEndSec - drag.originalStartSec)
-            let maxStart = max(0.0, maxEnd - dur)
-            let nextStart = min(maxStart, max(0.0, drag.originalStartSec + drag.deltaSec))
-            return (nextStart, nextStart + dur)
-        case .resizeLeading:
-            let nextStart = min(drag.originalEndSec - minDurationSec, max(0.0, drag.originalStartSec + drag.deltaSec))
-            return (nextStart, drag.originalEndSec)
-        case .resizeTrailing:
-            let nextEnd = min(maxEnd, max(drag.originalStartSec + minDurationSec, drag.originalEndSec + drag.deltaSec))
-            return (drag.originalStartSec, nextEnd)
+        let maxEnd = max(minDurationSec, drag.maxEndSec ?? timelineDuration)
+        let minStart = max(0.0, drag.minStartSec ?? 0.0)
+
+        if drag.target == target {
+            switch drag.mode {
+            case .move:
+                let dur = max(minDurationSec, drag.originalEndSec - drag.originalStartSec)
+                let maxStart = max(0.0, maxEnd - dur)
+                let nextStart = min(maxStart, max(0.0, drag.originalStartSec + drag.deltaSec))
+                return (nextStart, nextStart + dur)
+            case .resizeLeading:
+                let upperStart = max(minStart, drag.originalEndSec - minDurationSec)
+                let nextStart = min(upperStart, max(minStart, drag.originalStartSec + drag.deltaSec))
+                return (nextStart, drag.originalEndSec)
+            case .resizeTrailing:
+                let lowerEnd = drag.originalStartSec + minDurationSec
+                let upperEnd = max(lowerEnd, maxEnd)
+                let nextEnd = min(upperEnd, max(lowerEnd, drag.originalEndSec + drag.deltaSec))
+                return (drag.originalStartSec, nextEnd)
+            }
         }
+
+        if drag.coupledTarget == target {
+            let primary = resolvedSpan(
+                drag: drag,
+                target: drag.target,
+                startSec: drag.originalStartSec,
+                endSec: drag.originalEndSec,
+                timelineDuration: timelineDuration,
+                minDurationSec: minDurationSec
+            )
+            let boundary = drag.mode == .resizeLeading ? primary.startSec : primary.endSec
+            if drag.coupledEdgeIsTrailing {
+                return (startSec, max(startSec + minDurationSec, boundary))
+            } else {
+                return (min(endSec - minDurationSec, boundary), endSec)
+            }
+        }
+
+        return (startSec, endSec)
     }
 }
 

@@ -761,6 +761,7 @@ public struct ChatStripView: View {
     @ObservedObject var i18n: LocalizationManager
     @ObservedObject var viewModel: ChatAgentViewModel
     @ObservedObject var services: AppServicesStore
+    public var panelWidth: CGFloat?
     public var onOpenProviderSettings: () -> Void
 
     @State private var showHistoryPopover = false
@@ -771,12 +772,14 @@ public struct ChatStripView: View {
         i18n: LocalizationManager,
         viewModel: ChatAgentViewModel,
         services: AppServicesStore = .shared,
+        panelWidth: CGFloat? = nil,
         onOpenProviderSettings: @escaping () -> Void
     ) {
         self.controller = controller
         self.i18n = i18n
         self.viewModel = viewModel
         self.services = services
+        self.panelWidth = panelWidth
         self.onOpenProviderSettings = onOpenProviderSettings
     }
 
@@ -1020,7 +1023,7 @@ public struct ChatStripView: View {
             }
             .padding(14)
         }
-        .frame(width: p.chatW)
+        .frame(width: panelWidth ?? p.chatW)
         .background(p.bg)
         .osDefaultCursor()
         .onAppear {

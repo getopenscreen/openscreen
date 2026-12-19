@@ -72,6 +72,26 @@ public extension AppDocumentController {
         }
     }
 
+    /// Safely mutates an annotation region by stable ID (supporting continuous drag without undo flood).
+    func updateAnnotationRegion(
+        id: String,
+        recordUndo: Bool = true,
+        _ transform: (inout AxcutAnnotationRegionModel) -> Void
+    ) {
+        guard document.annotations.contains(where: { $0.id == id }) else { return }
+        if recordUndo {
+            mutate { doc in
+                guard let idx = doc.annotations.firstIndex(where: { $0.id == id }) else { return }
+                transform(&doc.annotations[idx])
+            }
+        } else {
+            guard let idx = document.annotations.firstIndex(where: { $0.id == id }) else { return }
+            transform(&document.annotations[idx])
+            dirty = true
+            syncCoreDocumentFromModel()
+        }
+    }
+
     /// Safely mutates an audio track region by stable ID and refreshes the live audio mixer.
     func updateAudioTrack(
         id: String,

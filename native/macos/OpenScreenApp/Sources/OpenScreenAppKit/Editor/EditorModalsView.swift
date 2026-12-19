@@ -281,6 +281,7 @@ public struct ShortcutsModalView: View {
     @ObservedObject var i18n: LocalizationManager
     @ObservedObject var services: AppServicesStore
     @Environment(\.dismiss) private var dismiss
+    public var hostSize: CGSize?
     public var onClose: (() -> Void)?
 
     @State private var initialShortcuts: ShortcutMapDTO
@@ -291,9 +292,15 @@ public struct ShortcutsModalView: View {
     @State private var keyMonitor: Any?
 
     @MainActor
-    public init(i18n: LocalizationManager = .shared, services: AppServicesStore = .shared, onClose: (() -> Void)? = nil) {
+    public init(
+        i18n: LocalizationManager = .shared,
+        services: AppServicesStore = .shared,
+        hostSize: CGSize? = nil,
+        onClose: (() -> Void)? = nil
+    ) {
         self.i18n = i18n
         self.services = services
+        self.hostSize = hostSize
         self.onClose = onClose
         let normalized = Self.normalizedMap(from: services.shortcuts)
         self._initialShortcuts = State(initialValue: normalized)
@@ -397,6 +404,7 @@ public struct ShortcutsModalView: View {
 
     public var body: some View {
         let p = services.palette
+        let bounds = EditorResponsiveLayout.modalBounds(idealWidth: 470, idealHeight: 680, hostSize: hostSize)
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 LucideIconView("keyboard", size: 16, strokeWidth: 2.0, fallback: "keyboard")
@@ -590,7 +598,7 @@ public struct ShortcutsModalView: View {
             .padding(.horizontal, 18)
             .padding(.vertical, 14)
         }
-        .frame(width: 470, height: 680)
+        .frame(width: bounds.width, height: bounds.height ?? 680)
         .background(p.surface1)
         .osDefaultCursor()
         .onAppear {
@@ -747,6 +755,7 @@ public struct ManageRecordingsModalView: View {
     @ObservedObject var i18n: LocalizationManager
     @ObservedObject var services: AppServicesStore
     @Environment(\.dismiss) private var dismiss
+    public var hostSize: CGSize?
     public var onClose: (() -> Void)?
 
     @State private var selectedPaths: Set<String> = []
@@ -761,11 +770,13 @@ public struct ManageRecordingsModalView: View {
         controller: AppDocumentController,
         i18n: LocalizationManager = .shared,
         services: AppServicesStore = .shared,
+        hostSize: CGSize? = nil,
         onClose: (() -> Void)? = nil
     ) {
         self.controller = controller
         self.i18n = i18n
         self.services = services
+        self.hostSize = hostSize
         self.onClose = onClose
     }
 
@@ -810,6 +821,7 @@ public struct ManageRecordingsModalView: View {
 
     public var body: some View {
         let p = services.palette
+        let bounds = EditorResponsiveLayout.modalBounds(idealWidth: 820, idealHeight: 560, hostSize: hostSize)
         ZStack {
             VStack(spacing: 0) {
                 HStack(alignment: .top) {
@@ -1023,7 +1035,7 @@ public struct ManageRecordingsModalView: View {
                 )
             }
         }
-        .frame(width: 820, height: 560)
+        .frame(width: bounds.width, height: bounds.height ?? 560)
         .background(p.surface)
         .onAppear {
             services.refreshRecordings()
@@ -1216,6 +1228,7 @@ public struct EditClipModalView: View {
     @ObservedObject var services: AppServicesStore
     public let clipId: String
     public var initialDraggedDemo: Bool
+    public var hostSize: CGSize?
     @Environment(\.dismiss) private var dismiss
     public var onClose: (() -> Void)?
 
@@ -1252,6 +1265,7 @@ public struct EditClipModalView: View {
         services: AppServicesStore = .shared,
         clipId: String,
         initialDraggedDemo: Bool = false,
+        hostSize: CGSize? = nil,
         onClose: (() -> Void)? = nil
     ) {
         self.controller = controller
@@ -1259,6 +1273,7 @@ public struct EditClipModalView: View {
         self.services = services
         self.clipId = clipId
         self.initialDraggedDemo = initialDraggedDemo
+        self.hostSize = hostSize
         self.onClose = onClose
         self._activeClipId = State(initialValue: clipId)
     }
@@ -1380,8 +1395,12 @@ public struct EditClipModalView: View {
 
     public var body: some View {
         let p = services.palette
-        VStack(alignment: .leading, spacing: 12) {
-            // Header (`18_edit_clip_open.png` & `19_edit_clip_dragged.png`)
+        let bounds = EditorResponsiveLayout.modalBounds(idealWidth: 760, idealHeight: nil, hostSize: hostSize)
+        let compactHeight = (bounds.maxHeight ?? 800) < 700
+        let previewHeight: CGFloat = compactHeight ? 210 : 280
+
+        VStack(alignment: .leading, spacing: compactHeight ? 10 : 12) {
+            // Pinned Header (`18_edit_clip_open.png` & `19_edit_clip_dragged.png`)
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(i18n.string("inspector.editClip"))
@@ -1404,6 +1423,82 @@ public struct EditClipModalView: View {
                 .help(i18n.string("settings.cancel"))
             }
 
+            if hostSize != nil {
+                ViewThatFits(in: .vertical) {
+                    editClipMiddleContent(previewHeight: previewHeight, palette: p)
+                    ScrollView(.vertical) {
+                        editClipMiddleContent(previewHeight: previewHeight, palette: p)
+                            .padding(.trailing, 4)
+                    }
+                }
+            } else {
+                editClipMiddleContent(previewHeight: previewHeight, palette: p)
+            }
+
+            // Pinned Footer
+            HStack(spacing: 10) {
+                Button(i18n.string("clip.reset"), action: reset)
+                    .disabled(!isActiveClipDirty)
+                    .buttonStyle(.osPlain)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(isActiveClipDirty ? p.fg2 : p.muted)
+                    .padding(.horizontal, 14)
+                    .frame(height: 36)
+                    .background(p.surface2, in: RoundedRectangle(cornerRadius: 9))
+
+                Spacer()
+
+                Button(i18n.string("settings.cancel")) {
+                    stopPlayback()
+                    closeEditorModal(onClose, fallback: dismiss)
+                }
+                .buttonStyle(.osPlain)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(p.fg2)
+                .padding(.horizontal, 14)
+                .frame(height: 36)
+                .background(p.surface2, in: RoundedRectangle(cornerRadius: 9))
+
+                Button {
+                    applyAllEditsAndClose()
+                } label: {
+                    HStack(spacing: 6) {
+                        LucideIconView("pencil", size: 13, strokeWidth: 2.0, fallback: "pencil")
+                        Text(i18n.string("clip.apply"))
+                    }
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(isDirty ? p.accentOn : p.muted)
+                    .padding(.horizontal, 16)
+                    .frame(height: 36)
+                    .background(isDirty ? p.brand : p.surface2, in: RoundedRectangle(cornerRadius: 9))
+                    .overlay(RoundedRectangle(cornerRadius: 9).stroke(isDirty ? Color.clear : p.border, lineWidth: 1))
+                }
+                .buttonStyle(.osPlain)
+                .disabled(!isDirty)
+            }
+        }
+        .padding(.horizontal, 22)
+        .padding(.top, 14)
+        .padding(.bottom, 16)
+        .frame(width: bounds.width, alignment: .top)
+        .frame(maxHeight: bounds.maxHeight)
+        .background(p.surface)
+        .osDefaultCursor()
+        .onAppear {
+            loadClipState(clipId: activeClipId, applyDemo: initialDraggedDemo)
+        }
+        .onDisappear {
+            stopPlayback()
+        }
+        .onChange(of: focusedCropField) { newFocus in
+            if newFocus == nil {
+                commitNumericFields()
+            }
+        }
+    }
+
+    private func editClipMiddleContent(previewHeight: CGFloat, palette p: ResolvedThemePalette) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
             // Multi-clip switcher strip when project has > 1 clip
             if orderedClips.count > 1 {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -1505,7 +1600,7 @@ public struct EditClipModalView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 8))
                 .position(x: geo.size.width / 2, y: geo.size.height / 2)
             }
-            .frame(height: 280)
+            .frame(height: previewHeight)
 
             // Live Preview Transport Bar: Play/Pause + Scrubber + Timecode + Mute
             HStack(spacing: 10) {
@@ -1565,6 +1660,7 @@ public struct EditClipModalView: View {
                 Text(isFr ? "Glissez les poignées Début / Fin pour rogner" : "Drag In & Out handles to trim")
                     .font(.system(size: 11))
                     .foregroundStyle(p.muted)
+                    .lineLimit(1)
             }
 
             // Dual-handle Source-range trim track (In handle + Scrubbable Kept Range + Out handle + Playhead)
@@ -1732,65 +1828,6 @@ public struct EditClipModalView: View {
                 editablePxField("Y (px)", text: $yFieldText, field: .y, palette: p)
                 editablePxField("Width (px)", text: $widthFieldText, field: .width, palette: p)
                 editablePxField("Height (px)", text: $heightFieldText, field: .height, palette: p)
-            }
-
-            HStack(spacing: 10) {
-                Button(i18n.string("clip.reset"), action: reset)
-                    .disabled(!isActiveClipDirty)
-                    .buttonStyle(.osPlain)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(isActiveClipDirty ? p.fg2 : p.muted)
-                    .padding(.horizontal, 14)
-                    .frame(height: 36)
-                    .background(p.surface2, in: RoundedRectangle(cornerRadius: 9))
-
-                Spacer()
-
-                Button(i18n.string("settings.cancel")) {
-                    stopPlayback()
-                    closeEditorModal(onClose, fallback: dismiss)
-                }
-                .buttonStyle(.osPlain)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(p.fg2)
-                .padding(.horizontal, 14)
-                .frame(height: 36)
-                .background(p.surface2, in: RoundedRectangle(cornerRadius: 9))
-
-                Button {
-                    applyAllEditsAndClose()
-                } label: {
-                    HStack(spacing: 6) {
-                        LucideIconView("pencil", size: 13, strokeWidth: 2.0, fallback: "pencil")
-                        Text(i18n.string("clip.apply"))
-                    }
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(isDirty ? p.accentOn : p.muted)
-                    .padding(.horizontal, 16)
-                    .frame(height: 36)
-                    .background(isDirty ? p.brand : p.surface2, in: RoundedRectangle(cornerRadius: 9))
-                    .overlay(RoundedRectangle(cornerRadius: 9).stroke(isDirty ? Color.clear : p.border, lineWidth: 1))
-                }
-                .buttonStyle(.osPlain)
-                .disabled(!isDirty)
-            }
-        }
-        .padding(.horizontal, 22)
-        .padding(.top, 14)
-        .padding(.bottom, 16)
-        .frame(width: 760, alignment: .top)
-        .fixedSize(horizontal: false, vertical: true)
-        .background(p.surface)
-        .osDefaultCursor()
-        .onAppear {
-            loadClipState(clipId: activeClipId, applyDemo: initialDraggedDemo)
-        }
-        .onDisappear {
-            stopPlayback()
-        }
-        .onChange(of: focusedCropField) { newFocus in
-            if newFocus == nil {
-                commitNumericFields()
             }
         }
     }
@@ -2196,6 +2233,7 @@ public struct NewProjectModalView: View {
     @ObservedObject var controller: AppDocumentController
     @ObservedObject var i18n: LocalizationManager
     @ObservedObject var services: AppServicesStore
+    public var hostSize: CGSize?
     public var onImportMedia: (() -> Void)?
     public var onStartRecording: (() -> Void)?
     public var onClose: (() -> Void)?
@@ -2211,6 +2249,7 @@ public struct NewProjectModalView: View {
         controller: AppDocumentController,
         i18n: LocalizationManager = .shared,
         services: AppServicesStore = .shared,
+        hostSize: CGSize? = nil,
         onImportMedia: (() -> Void)? = nil,
         onStartRecording: (() -> Void)? = nil,
         onClose: (() -> Void)? = nil
@@ -2218,6 +2257,7 @@ public struct NewProjectModalView: View {
         self.controller = controller
         self.i18n = i18n
         self.services = services
+        self.hostSize = hostSize
         self.onImportMedia = onImportMedia
         self.onStartRecording = onStartRecording
         self.onClose = onClose
@@ -2232,6 +2272,7 @@ public struct NewProjectModalView: View {
 
     public var body: some View {
         let p = services.palette
+        let bounds = EditorResponsiveLayout.modalBounds(idealWidth: 540, idealHeight: 348, hostSize: hostSize)
         ZStack {
             VStack(alignment: .leading, spacing: 18) {
                 HStack(spacing: 10) {
@@ -2358,7 +2399,7 @@ public struct NewProjectModalView: View {
                 )
             }
         }
-        .frame(width: 540, height: 348)
+        .frame(width: bounds.width, height: bounds.height ?? 348)
         .background(p.surface1)
         .onAppear {
             projectTitleDraft = isFr ? "Projet sans titre" : "Untitled project"
@@ -2438,6 +2479,7 @@ public struct OpenProjectModalView: View {
     @ObservedObject var i18n: LocalizationManager
     @ObservedObject var services: AppServicesStore
     @Environment(\.dismiss) private var dismiss
+    public var hostSize: CGSize?
     public var onClose: (() -> Void)?
 
     @State private var searchQuery: String = ""
@@ -2449,11 +2491,13 @@ public struct OpenProjectModalView: View {
         controller: AppDocumentController,
         i18n: LocalizationManager = .shared,
         services: AppServicesStore = .shared,
+        hostSize: CGSize? = nil,
         onClose: (() -> Void)? = nil
     ) {
         self.controller = controller
         self.i18n = i18n
         self.services = services
+        self.hostSize = hostSize
         self.onClose = onClose
     }
 
@@ -2492,6 +2536,7 @@ public struct OpenProjectModalView: View {
 
     public var body: some View {
         let p = services.palette
+        let bounds = EditorResponsiveLayout.modalBounds(idealWidth: 700, idealHeight: 500, hostSize: hostSize)
         ZStack {
             VStack(spacing: 0) {
                 HStack(spacing: 10) {
@@ -2537,6 +2582,7 @@ public struct OpenProjectModalView: View {
                                 .foregroundStyle(p.muted)
                         }
                         .buttonStyle(.osPlain)
+                        .help(isFr ? "Effacer la recherche" : "Clear search")
                     }
                 }
                 .padding(.horizontal, 10)
@@ -2643,7 +2689,7 @@ public struct OpenProjectModalView: View {
                 )
             }
         }
-        .frame(width: 700, height: 500)
+        .frame(width: bounds.width, height: bounds.height ?? 500)
         .background(p.surface)
         .onAppear {
             controller.refreshProjects()

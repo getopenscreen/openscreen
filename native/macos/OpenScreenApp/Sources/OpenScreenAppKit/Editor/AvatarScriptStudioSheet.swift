@@ -1318,6 +1318,7 @@ public struct AvatarScriptStudioSheet: View {
     @ObservedObject var services: AppServicesStore
     public let secretStore: SecretStoreProtocol
     public let initialClipId: String?
+    public var hostSize: CGSize?
     public var onClose: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
 
@@ -1343,6 +1344,7 @@ public struct AvatarScriptStudioSheet: View {
         services: AppServicesStore = .shared,
         secretStore: SecretStoreProtocol = KeychainSecretStore(),
         initialClipId: String? = nil,
+        hostSize: CGSize? = nil,
         onClose: (() -> Void)? = nil
     ) {
         self.controller = controller
@@ -1350,6 +1352,7 @@ public struct AvatarScriptStudioSheet: View {
         self.services = services
         self.secretStore = secretStore
         self.initialClipId = initialClipId
+        self.hostSize = hostSize
         self.onClose = onClose
     }
 
@@ -1406,20 +1409,27 @@ public struct AvatarScriptStudioSheet: View {
 
     public var body: some View {
         let p = services.palette
+        let bounds = EditorResponsiveLayout.modalBounds(idealWidth: 1020, idealHeight: 700, hostSize: hostSize)
+        let resolvedHeight = bounds.height ?? 700
+        let compactHeight = resolvedHeight < 680
+        let rightColW = min(390, max(310, floor(bounds.width * 0.39)))
         VStack(spacing: 0) {
             headerSection(palette: p)
             Divider().overlay(p.borderSoft)
 
             // Main 2-column split (Clip Preview + Idle Loop | Speech Cue Editor & List)
-            HStack(alignment: .top, spacing: 18) {
-                leftPreviewColumn(palette: p)
-                    .frame(maxWidth: .infinity)
+            HStack(alignment: .top, spacing: compactHeight ? 14 : 18) {
+                ScrollView(.vertical) {
+                    leftPreviewColumn(palette: p)
+                        .frame(maxWidth: .infinity)
+                }
+                .frame(maxWidth: .infinity)
                 rightCueEditorColumn(palette: p)
-                    .frame(width: 390)
+                    .frame(width: rightColW)
             }
             .padding(.horizontal, 22)
-            .padding(.top, 14)
-            .padding(.bottom, 12)
+            .padding(.top, compactHeight ? 10 : 14)
+            .padding(.bottom, compactHeight ? 8 : 12)
             .frame(maxHeight: .infinity)
 
             Divider().overlay(p.borderSoft)
@@ -1427,17 +1437,17 @@ public struct AvatarScriptStudioSheet: View {
             // Bottom Interactive Clip Avatar Timeline
             timelineSection(palette: p)
                 .padding(.horizontal, 22)
-                .padding(.vertical, 12)
+                .padding(.vertical, compactHeight ? 8 : 12)
 
             Divider().overlay(p.border)
 
             // Pinned Footer
             footerSection(palette: p)
                 .padding(.horizontal, 22)
-                .padding(.vertical, 12)
+                .padding(.vertical, compactHeight ? 9 : 12)
                 .background(p.surface1)
         }
-        .frame(width: 1020, height: 700)
+        .frame(width: bounds.width, height: resolvedHeight)
         .background(p.surface)
         .osDefaultCursor()
         .onAppear {

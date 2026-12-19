@@ -493,9 +493,11 @@ public struct SettingsView: View {
     @State private var revealMcpToken: Bool = false
     @State private var showKeychainMigration: Bool = false
     @State private var showAvatarStudioSheet: Bool = false
+    @State private var showSyncModeHelpPopover: Bool = false
     @State private var importedHandoffJSON: String = ""
     @Environment(\.dismiss) private var dismiss
     public let controller: AppDocumentController?
+    public var hostSize: CGSize?
     public var onOpenAvatarStudio: (() -> Void)?
     public var onClose: (() -> Void)?
 
@@ -506,6 +508,7 @@ public struct SettingsView: View {
         secretStore: SecretStoreProtocol = KeychainSecretStore(),
         initialTab: SettingsTab = .chatAI,
         controller: AppDocumentController? = nil,
+        hostSize: CGSize? = nil,
         onOpenAvatarStudio: (() -> Void)? = nil,
         onClose: (() -> Void)? = nil
     ) {
@@ -514,6 +517,7 @@ public struct SettingsView: View {
         self._vm = StateObject(wrappedValue: SettingsViewModel(secretStore: secretStore, services: services))
         self._selectedTab = State(initialValue: initialTab)
         self.controller = controller
+        self.hostSize = hostSize
         self.onOpenAvatarStudio = onOpenAvatarStudio
         self.onClose = onClose
     }
@@ -538,6 +542,7 @@ public struct SettingsView: View {
 
     public var body: some View {
         let p = services.palette
+        let bounds = EditorResponsiveLayout.modalBounds(idealWidth: 760, idealHeight: 640, hostSize: hostSize)
         VStack(spacing: 0) {
             // Modal header
             HStack(alignment: .top) {
@@ -633,7 +638,7 @@ public struct SettingsView: View {
                 .background(p.surface1)
             }
         }
-        .frame(width: 760, height: 640)
+        .frame(width: bounds.width, height: bounds.height ?? 640)
         .background(p.surface)
         .osDefaultCursor()
         .onAppear {
@@ -648,6 +653,7 @@ public struct SettingsView: View {
                 i18n: i18n,
                 services: services,
                 secretStore: vm.secretStore,
+                hostSize: hostSize,
                 onClose: { showAvatarStudioSheet = false }
             )
         }
@@ -1360,9 +1366,47 @@ public struct SettingsView: View {
 
                 // Lip-Sync Timing Mode (`bounce` | `loop` | `cut_off`)
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(i18n.string("settings.lipSyncTiming"))
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(p.fg2)
+                    HStack(spacing: 6) {
+                        Text(i18n.string("settings.lipSyncTiming"))
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(p.fg2)
+                        Button {
+                            showSyncModeHelpPopover.toggle()
+                        } label: {
+                            LucideIconView("help-circle", size: 13.5, strokeWidth: 2.0, fallback: "questionmark.circle")
+                                .foregroundStyle(showSyncModeHelpPopover ? p.brand : p.muted)
+                                .frame(width: 20, height: 20)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.osPlain)
+                        .help(isFr
+                            ? "Explique comment la vidéo de référence s'adapte à la durée audio"
+                            : "Explains how the reference video adapts to the synthesized audio duration")
+                        .popover(isPresented: $showSyncModeHelpPopover, arrowEdge: .trailing) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(i18n.string("settings.lipSyncTiming"))
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundStyle(p.fgEmphasis)
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text(isFr
+                                        ? "• Rebond (Bounce) : inverse la lecture en aller-retour lorsque l'audio dépasse la vidéo de référence (évite les sauts brusques)."
+                                        : "• Bounce: plays the reference video forward then backward when audio is longer than the video (smooth turnaround).")
+                                    Text(isFr
+                                        ? "• Boucle (Loop) : répète la vidéo de référence depuis le début si l'audio est plus long."
+                                        : "• Loop: repeats the reference video from the start when audio is longer.")
+                                    Text(isFr
+                                        ? "• Couper (Cut off) : arrête la vidéo dès que la référence ou l'audio se termine."
+                                        : "• Cut off: trims the output to the shorter of the reference video or audio.")
+                                }
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(p.fg2)
+                                .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .padding(12)
+                            .frame(width: 290, alignment: .leading)
+                            .openScreenNativePopoverBackground(solidFill: p.surface1)
+                        }
+                    }
                     HStack(spacing: 6) {
                         ForEach([
                             ("bounce", i18n.string("settings.timingBounce")),

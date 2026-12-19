@@ -132,6 +132,33 @@ struct TrimPill: Identifiable, Decodable, Equatable {
     let endSec: Double
 }
 
+public struct LiveTimelineSpanPreview: Equatable, Sendable {
+    public let selection: TimelineSelection
+    public let startSec: Double
+    public let endSec: Double
+
+    public init(selection: TimelineSelection, startSec: Double, endSec: Double) {
+        self.selection = selection
+        self.startSec = startSec
+        self.endSec = endSec
+    }
+
+    public var durationSec: Double { max(0.0, endSec - startSec) }
+}
+
+public struct LayoutBoundaryContext: Equatable, Sendable {
+    public let hasAdjacentPrev: Bool
+    public let hasAdjacentNext: Bool
+    public let prevId: String?
+    public let nextId: String?
+    public let isOuterLeadingPinned: Bool
+    public let isOuterTrailingPinned: Bool
+    public let minLeadingMs: Double
+    public let maxLeadingMs: Double
+    public let minTrailingMs: Double
+    public let maxTrailingMs: Double
+}
+
 @MainActor
 public final class AppDocumentController: ObservableObject {
     let narration = NarrationModel()
@@ -152,6 +179,7 @@ public final class AppDocumentController: ObservableObject {
     @Published public var inspectorOpen: Bool = true
     @Published public var chatOpen: Bool = false
     @Published public var selection: TimelineSelection?
+    @Published public var livePillPreview: LiveTimelineSpanPreview?
     @Published public var composition: EditorCompositionSettings = EditorCompositionSettings() {
         didSet {
             guard !isHydratingComposition, composition != oldValue else { return }
@@ -1969,8 +1997,123 @@ public final class AppDocumentController: ObservableObject {
         return regionId
     }
 
+    public func liveSpan(
+        for target: TimelineSelection,
+        fallbackStartSec: Double,
+        fallbackEndSec: Double
+    ) -> (startSec: Double, endSec: Double) {
+        if let live = livePillPreview, live.selection == target {
+            return (live.startSec, live.endSec)
+        }
+        return (fallbackStartSec, fallbackEndSec)
+    }
+
+    public func layoutBoundaryContext(for id: String) -> LayoutBoundaryContext? {
+        let sorted = (document.layoutRegions ?? []).sorted {
+            if abs($0.startMs - $1.startMs) > 0.001 { return $0.startMs < $1.startMs }
+            return $0.id < $1.id
+        }
+        guard let idx = sorted.firstIndex(where: { $0.id == id }) else { return nil }
+        let curr = sorted[idx]
+        let seamEpsilonMs = 25.0
+        let minDurMs = 250.0
+        let totalMs = max(0.0, totalDurationSec * 1000.0)
+
+        let prev: LayoutRegionModel? = idx > 0 ? sorted[idx - 1] : nil
+        let next: LayoutRegionModel? = idx + 1 < sorted.count ? sorted[idx + 1] : nil
+
+        let hasAdjacentPrev = prev.map { abs($0.endMs - curr.startMs) <= seamEpsilonMs } ?? false
+        let hasAdjacentNext = next.map { abs(curr.endMs - $0.startMs) <= seamEpsilonMs } ?? false
+
+        let isOuterLeadingPinned = idx == 0 && sorted.count > 1 && hasAdjacentNext && curr.startMs <= seamEpsilonMs
+        let isOuterTrailingPinned = idx == sorted.count - 1
+            && sorted.count > 1
+            && hasAdjacentPrev
+            && totalMs > 0
+            && abs(curr.endMs - totalMs) <= seamEpsilonMs
+
+        let minLeadingMs: Double
+        if isOuterLeadingPinned {
+            minLeadingMs = curr.startMs
+        } else if hasAdjacentPrev, let prev {
+            minLeadingMs = prev.startMs + minDurMs
+        } else if let prev {
+            minLeadingMs = max(0.0, prev.endMs)
+        } else {
+            minLeadingMs = 0.0
+        }
+        let maxLeadingMs = isOuterLeadingPinned ? curr.startMs : max(minLeadingMs, curr.endMs - minDurMs)
+
+        let minTrailingMs = curr.startMs + minDurMs
+        let maxTrailingMs: Double
+        if isOuterTrailingPinned {
+            maxTrailingMs = curr.endMs
+        } else if hasAdjacentNext, let next {
+            maxTrailingMs = max(minTrailingMs, next.endMs - minDurMs)
+        } else if let next {
+            maxTrailingMs = max(minTrailingMs, next.startMs)
+        } else if totalMs > 0 {
+            maxTrailingMs = max(minTrailingMs, max(totalMs, curr.endMs))
+        } else {
+            maxTrailingMs = max(minTrailingMs, curr.endMs + 60_000.0)
+        }
+
+        return LayoutBoundaryContext(
+            hasAdjacentPrev: hasAdjacentPrev,
+            hasAdjacentNext: hasAdjacentNext,
+            prevId: hasAdjacentPrev ? prev?.id : nil,
+            nextId: hasAdjacentNext ? next?.id : nil,
+            isOuterLeadingPinned: isOuterLeadingPinned,
+            isOuterTrailingPinned: isOuterTrailingPinned,
+            minLeadingMs: minLeadingMs,
+            maxLeadingMs: maxLeadingMs,
+            minTrailingMs: minTrailingMs,
+            maxTrailingMs: maxTrailingMs
+        )
+    }
+
+    /// Slides a layout region edge. When the edge is an interior boundary shared with an
+    /// adjacent layout segment, BOTH segments adjust to the exact same boundary timestamp
+    /// with 0 gap while outer edges of contiguous coverage remain pinned.
+    public func moveLayoutBoundary(regionId id: String, leadingEdge: Bool, newTimeMs: Double) {
+        guard let ctx = layoutBoundaryContext(for: id) else { return }
+        if leadingEdge {
+            if ctx.isOuterLeadingPinned { return }
+            let boundary = min(ctx.maxLeadingMs, max(ctx.minLeadingMs, newTimeMs))
+            mutate { doc in
+                guard var regions = doc.layoutRegions,
+                      let currIdx = regions.firstIndex(where: { $0.id == id }) else { return }
+                regions[currIdx].startMs = boundary
+                if let prevId = ctx.prevId,
+                   let prevIdx = regions.firstIndex(where: { $0.id == prevId }) {
+                    regions[prevIdx].endMs = boundary
+                }
+                regions.sort { $0.startMs < $1.startMs }
+                doc.layoutRegions = regions
+            }
+        } else {
+            if ctx.isOuterTrailingPinned { return }
+            let boundary = min(ctx.maxTrailingMs, max(ctx.minTrailingMs, newTimeMs))
+            mutate { doc in
+                guard var regions = doc.layoutRegions,
+                      let currIdx = regions.firstIndex(where: { $0.id == id }) else { return }
+                regions[currIdx].endMs = boundary
+                if let nextId = ctx.nextId,
+                   let nextIdx = regions.firstIndex(where: { $0.id == nextId }) {
+                    regions[nextIdx].startMs = boundary
+                }
+                regions.sort { $0.startMs < $1.startMs }
+                doc.layoutRegions = regions
+            }
+        }
+    }
+
     public func moveLayoutRegion(id: String, newStartMs: Double) {
         guard let idx = (document.layoutRegions ?? []).firstIndex(where: { $0.id == id }) else { return }
+        if let ctx = layoutBoundaryContext(for: id), (ctx.hasAdjacentPrev || ctx.hasAdjacentNext) {
+            // Contiguous layout partitions cover the timeline without gaps; body drags do not detach them.
+            return
+        }
         let existing = document.layoutRegions![idx]
         let dur = max(250.0, existing.endMs - existing.startMs)
         let maxStart = max(0.0, totalDurationSec * 1000.0 - dur)
@@ -1984,6 +2127,17 @@ public final class AppDocumentController: ObservableObject {
     }
 
     public func resizeLayoutRegion(id: String, newStartMs: Double, newEndMs: Double) {
+        guard let existing = (document.layoutRegions ?? []).first(where: { $0.id == id }) else { return }
+        let startChanged = abs(newStartMs - existing.startMs) > 0.5
+        let endChanged = abs(newEndMs - existing.endMs) > 0.5
+        if startChanged && !endChanged {
+            moveLayoutBoundary(regionId: id, leadingEdge: true, newTimeMs: newStartMs)
+            return
+        }
+        if endChanged && !startChanged {
+            moveLayoutBoundary(regionId: id, leadingEdge: false, newTimeMs: newEndMs)
+            return
+        }
         guard let idx = (document.layoutRegions ?? []).firstIndex(where: { $0.id == id }) else { return }
         let clampedStart = max(0.0, newStartMs)
         let clampedEnd = max(clampedStart + 250.0, newEndMs)
@@ -2024,6 +2178,90 @@ public final class AppDocumentController: ObservableObject {
         if selection == .audioTrack(id: id) {
             selection = nil
         }
+    }
+
+    public func audioSourceDurationMs(for track: AxcutAudioTrackModel) -> Double {
+        if track.durationSec.isFinite && track.durationSec > 0.05 {
+            return track.durationSec * 1000.0
+        }
+        if let assetDur = document.assets.first(where: { $0.id == track.assetId })?.durationSec,
+           assetDur.isFinite, assetDur > 0.05 {
+            return assetDur * 1000.0
+        }
+        return 0.0
+    }
+
+    public func moveAudioTrack(id: String, newStartMs: Double) {
+        guard let idx = document.audioTracks.firstIndex(where: { $0.id == id }) else { return }
+        let existing = document.audioTracks[idx]
+        let dur = max(250.0, existing.endMs - existing.startMs)
+        let totalMs = totalDurationSec * 1000.0
+        let clampedStart: Double
+        if totalMs > 0 {
+            clampedStart = max(0.0, min(max(0.0, totalMs - dur), newStartMs))
+        } else {
+            clampedStart = max(0.0, newStartMs)
+        }
+        mutate { doc in
+            guard doc.audioTracks.indices.contains(idx) else { return }
+            doc.audioTracks[idx].startMs = clampedStart
+            doc.audioTracks[idx].endMs = clampedStart + dur
+        }
+        refreshAudioMix()
+    }
+
+    /// Trims an audio track pill from either its leading edge (updating `startMs` + `offsetMs`
+    /// while anchoring `endMs`) or trailing edge (updating `endMs` while anchoring `startMs` and
+    /// clamping to the source media's remaining duration when `loopEnabled == false`).
+    public func trimAudioTrack(
+        id: String,
+        newStartMs: Double,
+        newEndMs: Double,
+        leadingEdge: Bool
+    ) {
+        guard let idx = document.audioTracks.firstIndex(where: { $0.id == id }) else { return }
+        let existing = document.audioTracks[idx]
+        let minDurMs = 250.0
+        let origStart = existing.startMs
+        let origEnd = max(origStart + minDurMs, existing.endMs)
+        let origOffset = Double(existing.offsetMs)
+        let assetDurMs = audioSourceDurationMs(for: existing)
+        let totalMs = totalDurationSec * 1000.0
+
+        if leadingEdge {
+            let minStart = existing.loopEnabled ? 0.0 : max(0.0, origStart - origOffset)
+            let maxStart = max(minStart, origEnd - minDurMs)
+            let clampedStart = min(maxStart, max(minStart, newStartMs))
+            let deltaMs = clampedStart - origStart
+            let updatedOffsetMs: UInt64
+            if existing.loopEnabled && assetDurMs > 1.0 {
+                let wrapped = ((origOffset + deltaMs).truncatingRemainder(dividingBy: assetDurMs) + assetDurMs)
+                    .truncatingRemainder(dividingBy: assetDurMs)
+                updatedOffsetMs = UInt64(max(0.0, wrapped.rounded()))
+            } else {
+                updatedOffsetMs = UInt64(max(0.0, (origOffset + deltaMs).rounded()))
+            }
+            mutate { doc in
+                guard doc.audioTracks.indices.contains(idx) else { return }
+                doc.audioTracks[idx].startMs = clampedStart
+                doc.audioTracks[idx].endMs = origEnd
+                doc.audioTracks[idx].offsetMs = updatedOffsetMs
+            }
+        } else {
+            let minEnd = origStart + minDurMs
+            var maxEnd = totalMs > 0 ? max(minEnd, max(totalMs, origEnd)) : max(minEnd, newEndMs)
+            if !existing.loopEnabled && assetDurMs > 0 {
+                let sourceLimit = origStart + max(minDurMs, assetDurMs - origOffset)
+                maxEnd = min(maxEnd, sourceLimit)
+            }
+            let clampedEnd = min(maxEnd, max(minEnd, newEndMs))
+            mutate { doc in
+                guard doc.audioTracks.indices.contains(idx) else { return }
+                doc.audioTracks[idx].startMs = origStart
+                doc.audioTracks[idx].endMs = clampedEnd
+            }
+        }
+        refreshAudioMix()
     }
 
     public var formatFillAvailable: Bool {

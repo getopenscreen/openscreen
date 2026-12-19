@@ -1485,7 +1485,7 @@ final class InteractionBehaviorTests: XCTestCase {
         XCTAssertGreaterThan(
             firstCount,
             0,
-            "EditorToolTipHostingView must register native AppKit ToolTipTags for Studio .help() controls"
+            "EditorToolTipContainerView must register native AppKit ToolTipTags for Studio .help() controls (\(windowController.lastToolTipSyncDiagnostics))"
         )
 
         // Second sync with unchanged layout must be idempotent (never drops or churns tooltip tags)

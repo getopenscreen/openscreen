@@ -2351,7 +2351,9 @@ private extension View {
     }
 
     func hudArrowCursor() -> some View {
-        modifier(HUDActiveCursorModifier(kind: .default, enabled: true))
+        // Keep arrow enforcement inside HUDPanelCursorCoordinator without wrapping child buttons
+        // in an outer SwiftUI `.pointerStyle(.default)` that could affect native `.help()` tooltips.
+        background(HUDActiveAlwaysCursorRepresentable(kind: .default))
     }
 }
 

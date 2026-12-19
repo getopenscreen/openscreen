@@ -268,7 +268,9 @@ pub fn build_avatar_studio_dialog(deps: AvatarStudioDeps, catalog: &LocaleCatalo
     )));
     {
         let d_ref = dialog.clone();
-        close_btn.connect_clicked(move |_| d_ref.close());
+        close_btn.connect_clicked(move |_| {
+            d_ref.close();
+        });
     }
     hdr_row.append(&hdr_txt);
     hdr_row.append(&model_dd);

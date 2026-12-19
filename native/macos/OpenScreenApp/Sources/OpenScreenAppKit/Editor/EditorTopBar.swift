@@ -351,9 +351,10 @@ public struct WordmarkAppMenuView: View {
     @MainActor
     public static func visibleItemCount(
         isManagedChannel: Bool = NativeUpdateController.isManagedChannel,
-        isRecording: Bool = NativeScreenCaptureManager.shared.isRecording || NativeScreenCaptureManager.shared.isSaving
+        isRecording: Bool? = nil
     ) -> Int {
-        shouldShowCheckForUpdates(isManagedChannel: isManagedChannel, isRecording: isRecording) ? 12 : 11
+        let recording = isRecording ?? (NativeScreenCaptureManager.shared.isRecording || NativeScreenCaptureManager.shared.isSaving)
+        return shouldShowCheckForUpdates(isManagedChannel: isManagedChannel, isRecording: recording) ? 12 : 11
     }
 
     @MainActor

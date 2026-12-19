@@ -4711,7 +4711,9 @@ pub fn build_recordings_manager_dialog(
     close_btn.add_css_class("openscreen-seg-btn");
     {
         let d_ref = dialog.clone();
-        close_btn.connect_clicked(move |_| d_ref.close());
+        close_btn.connect_clicked(move |_| {
+            d_ref.close();
+        });
     }
 
     footer_row.append(&delete_sel_btn);

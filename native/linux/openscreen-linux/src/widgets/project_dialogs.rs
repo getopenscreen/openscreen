@@ -133,7 +133,9 @@ pub fn build_unsaved_changes_dialog(
     )));
     {
         let d_ref = dialog.clone();
-        close_b.connect_clicked(move |_| d_ref.close());
+        close_b.connect_clicked(move |_| {
+            d_ref.close();
+        });
     }
     hdr.append(&title_lbl);
     hdr.append(&close_b);
@@ -179,7 +181,9 @@ pub fn build_unsaved_changes_dialog(
 
     {
         let d_ref = dialog.clone();
-        cancel_btn.connect_clicked(move |_| d_ref.close());
+        cancel_btn.connect_clicked(move |_| {
+            d_ref.close();
+        });
     }
     {
         let d_ref = dialog.clone();
@@ -253,7 +257,9 @@ pub fn build_new_project_dialog(
     )));
     {
         let d_ref = dialog.clone();
-        close_b.connect_clicked(move |_| d_ref.close());
+        close_b.connect_clicked(move |_| {
+            d_ref.close();
+        });
     }
     hdr.append(&title_lbl);
     hdr.append(&close_b);
@@ -378,7 +384,9 @@ pub fn build_new_project_dialog(
     }
     {
         let d_ref = dialog.clone();
-        cancel_btn.connect_clicked(move |_| d_ref.close());
+        cancel_btn.connect_clicked(move |_| {
+            d_ref.close();
+        });
     }
 
     footer.append(&cancel_btn);
@@ -442,7 +450,9 @@ pub fn build_open_project_dialog(
     )));
     {
         let d_ref = dialog.clone();
-        close_b.connect_clicked(move |_| d_ref.close());
+        close_b.connect_clicked(move |_| {
+            d_ref.close();
+        });
     }
     hdr.append(&title_lbl);
     hdr.append(&close_b);
@@ -793,7 +803,9 @@ pub fn build_open_project_dialog(
     cancel_btn.add_css_class("openscreen-seg-btn");
     {
         let d_ref = dialog.clone();
-        cancel_btn.connect_clicked(move |_| d_ref.close());
+        cancel_btn.connect_clicked(move |_| {
+            d_ref.close();
+        });
     }
 
     footer.append(&browse_btn);

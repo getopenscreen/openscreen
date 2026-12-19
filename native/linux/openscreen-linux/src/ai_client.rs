@@ -7,7 +7,9 @@ use openscreen_core::ai::{
 };
 use openscreen_core::ai_http::{HttpsSseTransport, HttpsTransportConfig, TextDeltaCallback};
 use openscreen_core::document::AxcutDocument;
-use openscreen_core::secrets::{resolve_provider_api_key, CredentialSource, SecretStore, SecretString};
+use openscreen_core::secrets::{
+    resolve_provider_api_key, CredentialSource, SecretStore, SecretString,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedProviderAuth {
@@ -62,11 +64,7 @@ pub fn run_live_https_agent_turn(
             auth.provider_id
         );
     }
-    let cfg = HttpsTransportConfig::for_provider(
-        &auth.provider_id,
-        key,
-        auth.base_url.as_deref(),
-    )?;
+    let cfg = HttpsTransportConfig::for_provider(&auth.provider_id, key, auth.base_url.as_deref())?;
     let mut transport = HttpsSseTransport::new(cfg);
     if let Some(cb) = on_delta {
         transport.on_text_delta = Some(cb);
@@ -84,8 +82,8 @@ pub fn run_live_https_agent_turn(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::{Shutdown, TcpListener};
 
     use openscreen_core::document::create_empty_document;
     use openscreen_core::secrets::{llm_secret_account, InMemorySecretStore};
@@ -94,17 +92,35 @@ mod tests {
     fn https_sse_transport_executes_loopback_sse_with_vault_secret() {
         let vault = InMemorySecretStore::new();
         vault
-            .set_secret(&llm_secret_account("openai"), &SecretString::new("sk-loopback-test"))
+            .set_secret(
+                &llm_secret_account("openai"),
+                &SecretString::new("sk-loopback-test"),
+            )
             .unwrap();
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = std::thread::spawn(move || {
             let (mut sock, _) = listener.accept().unwrap();
-            let mut buf = [0u8; 4096];
-            let n = sock.read(&mut buf).unwrap();
-            let req = String::from_utf8_lossy(&buf[..n]);
-            assert!(req.contains("Authorization: Bearer sk-loopback-test"));
+            let mut reader = BufReader::new(sock.try_clone().unwrap());
+            let mut headers = String::new();
+            let mut content_length = 0usize;
+            loop {
+                let mut line = String::new();
+                let n = reader.read_line(&mut line).unwrap();
+                if n == 0 || line == "\r\n" || line == "\n" {
+                    break;
+                }
+                if let Some((k, v)) = line.split_once(':') {
+                    if k.trim().eq_ignore_ascii_case("content-length") {
+                        content_length = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                headers.push_str(&line);
+            }
+            let mut body = vec![0u8; content_length];
+            reader.read_exact(&mut body).unwrap();
+            assert!(headers.contains("Authorization: Bearer sk-loopback-test"));
             let sse_body = concat!(
                 "data: {\"choices\":[{\"delta\":{\"content\":\"Applied \"}}]}\n\n",
                 "data: {\"choices\":[{\"delta\":{\"content\":\"cut.\"}}]}\n\n",
@@ -116,6 +132,8 @@ mod tests {
                 sse_body
             );
             sock.write_all(resp.as_bytes()).unwrap();
+            sock.flush().unwrap();
+            let _ = sock.shutdown(Shutdown::Write);
         });
 
         let base = format!("http://127.0.0.1:{port}");

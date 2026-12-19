@@ -1873,9 +1873,9 @@ mod tests {
         assert_eq!(extracted.shadow_level, style.shadow_level);
         assert_eq!(extracted.cam_bg_mode, style.cam_bg_mode);
         assert_eq!(extracted.cam_anchor, style.cam_anchor);
-        assert_eq!(extracted.cursor_3d, true);
-        assert_eq!(extracted.cursor_smooth, true);
-        assert_eq!(extracted.click_bounce, true);
+        assert!(extracted.cursor_3d);
+        assert!(extracted.cursor_smooth);
+        assert!(extracted.click_bounce);
         assert!((extracted.bg_blur_pct - 50.0).abs() < 1e-4);
         assert!((extracted.motion_blur_pct - 40.0).abs() < 1e-4);
     }

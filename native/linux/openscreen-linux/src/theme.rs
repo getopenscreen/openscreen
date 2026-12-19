@@ -276,10 +276,6 @@ impl ThemeTokensGtkExt for ThemeTokens {
         } else {
             "0 12px 32px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.14)"
         };
-        let countdown_bg = dark_ref
-            .surface
-            .with_alpha(if opaque { 1.0 } else { 0.92 })
-            .to_css_rgba();
         let scrim_bg = if opaque {
             "rgba(6, 8, 12, 0.88)"
         } else {

@@ -545,8 +545,8 @@ impl WebcamRecorderProcess {
             encoder,
             cfg.emit_preview_frames,
         );
-        let mut child = Command::new(&ffmpeg)
-            .args(&args)
+        let mut child = Command::new(ffmpeg)
+            .args(args)
             .stdin(Stdio::piped())
             .stdout(if cfg.emit_preview_frames {
                 Stdio::piped()

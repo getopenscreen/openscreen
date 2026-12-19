@@ -1589,6 +1589,7 @@ impl HudWindowWidget {
 
         let cd_key = gtk4::EventControllerKey::new();
         {
+            let pol_ref = Rc::clone(&policy);
             let rt_ref = Rc::clone(&runtime);
             let cd_win_ref = countdown_win.clone();
             let notice_ref = status_notice.clone();
@@ -1599,7 +1600,7 @@ impl HudWindowWidget {
                     if let Some(mut cap) = st.capture.take() {
                         cap.cancel_and_cleanup();
                     }
-                    if st.camera_active && st.cam_stream.is_none() {
+                    if pol_ref.borrow().camera_active && st.cam_stream.is_none() {
                         if let Some(dev) = st.selected_camera.clone() {
                             st.cam_stream = Some(LiveCameraPreviewStream::start(dev, 320, 180));
                         }
@@ -2503,7 +2504,7 @@ impl HudWindowWidget {
                     if let Some(mut cap) = st.capture.take() {
                         cap.cancel_and_cleanup();
                     }
-                    if st.camera_active && st.cam_stream.is_none() {
+                    if pol_ref.borrow().camera_active && st.cam_stream.is_none() {
                         if let Some(dev) = st.selected_camera.clone() {
                             st.cam_stream = Some(LiveCameraPreviewStream::start(dev, 320, 180));
                         }

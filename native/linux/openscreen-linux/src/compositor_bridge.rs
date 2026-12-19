@@ -22,7 +22,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::os::fd::RawFd;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
@@ -198,7 +198,7 @@ pub fn compute_preview_render_size(
 pub(crate) fn resolve_cursor_sidecar_path(screen_file: &str) -> Option<String> {
     let p = Path::new(screen_file);
     let mut candidates = vec![
-        Path::new(&format!("{screen_file}.cursor.json")).to_path_buf(),
+        PathBuf::from(format!("{screen_file}.cursor.json")),
         p.with_extension("cursor.json"),
     ];
     if let (Some(parent), Some(stem)) = (p.parent(), p.file_stem().and_then(|s| s.to_str())) {

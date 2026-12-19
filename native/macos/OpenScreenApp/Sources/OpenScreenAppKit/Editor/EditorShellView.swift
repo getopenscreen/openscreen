@@ -370,7 +370,12 @@ public struct EditorShellView: View {
                             }
                         }
                         .zIndex(10)
-                    V4TimelineView(controller: controller, i18n: i18n, services: services)
+                    V4TimelineView(
+                        controller: controller,
+                        i18n: i18n,
+                        services: services,
+                        onEditClip: { clipId in activeModal = .editClip(clipId, dragged: false) }
+                    )
                         .frame(height: controller.mode == .media ? 188 : fittedTimelineHeight)
                         .overlay {
                             if droppingVideo {
@@ -433,11 +438,7 @@ public struct EditorShellView: View {
             // In-window Modal Overlay (`18`..`22`)
             if activeModal != .none {
                 let isTopAlignedExport = (activeModal == .export)
-                let isEditClip: Bool = {
-                    if case .editClip = activeModal { return true }
-                    return false
-                }()
-                ZStack(alignment: (isTopAlignedExport || isEditClip) ? .top : .center) {
+                ZStack(alignment: isTopAlignedExport ? .top : .center) {
                     Color.black.opacity(0.58)
                         .ignoresSafeArea()
                         .onTapGesture { activeModal = .none }
@@ -449,7 +450,8 @@ public struct EditorShellView: View {
                                 .stroke(p.border, lineWidth: 1)
                         )
                         .shadow(color: .black.opacity(0.55), radius: 34, y: 14)
-                        .padding(.top, isTopAlignedExport ? 53 : (isEditClip ? 42 : 0))
+                        .padding(.top, isTopAlignedExport ? 32 : 16)
+                        .padding(.bottom, 16)
                 }
             }
         }
@@ -923,7 +925,8 @@ public struct EditorShellView: View {
                         .foregroundStyle(p.muted)
                         .frame(width: 24, height: 24)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.osPlain)
+                .help(i18n.string("export.cancel"))
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 12)
@@ -984,7 +987,7 @@ public struct EditorShellView: View {
                                 .frame(maxWidth: .infinity, minHeight: 34)
                                 .background(p.brand, in: RoundedRectangle(cornerRadius: 9))
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.osPlain)
                         }
 
                         HStack(spacing: 8) {
@@ -1003,7 +1006,7 @@ public struct EditorShellView: View {
                                 .background(p.surface2, in: RoundedRectangle(cornerRadius: 8))
                                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border, lineWidth: 1))
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.osPlain)
                             .disabled(!fileExists)
 
                             Button {
@@ -1021,7 +1024,7 @@ public struct EditorShellView: View {
                                 .background(p.danger.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
                                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.danger.opacity(0.35), lineWidth: 1))
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.osPlain)
                             .help(isFr ? "Supprimer du projet" : "Delete from Project")
                         }
                     }
@@ -1089,6 +1092,7 @@ public struct EditorShellView: View {
                             .padding(.vertical, 7)
                             .background(p.surface2, in: RoundedRectangle(cornerRadius: 8))
                             .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border, lineWidth: 1))
+                            .osTextCursor()
                             .focused($mediaVocabFocused)
                             .onSubmit {
                                 mediaVocabFocused = false
@@ -1114,6 +1118,7 @@ public struct EditorShellView: View {
                                 .labelsHidden()
                                 .pickerStyle(.menu)
                                 .frame(maxWidth: .infinity)
+                                .osInteractiveCursor()
 
                                 Button {
                                     regenerateTranscript(for: asset)
@@ -1133,7 +1138,7 @@ public struct EditorShellView: View {
                                     .background(p.surface2, in: RoundedRectangle(cornerRadius: 8))
                                     .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border, lineWidth: 1))
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(.osPlain)
                                 .disabled(!fileExists || isGenerating || mediaTranscribingAssetId != nil)
                             }
                         }
@@ -1185,6 +1190,7 @@ public struct EditorShellView: View {
                                                 .font(.system(size: 12))
                                                 .foregroundStyle(p.fg)
                                                 .textSelection(.enabled)
+                                                .osTextCursor()
                                                 .frame(maxWidth: .infinity, alignment: .leading)
                                         }
                                     }
@@ -1200,6 +1206,7 @@ public struct EditorShellView: View {
                                     .font(.system(size: 12))
                                     .foregroundStyle(p.fg)
                                     .textSelection(.enabled)
+                                    .osTextCursor()
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .padding(10)
                             }
@@ -1284,11 +1291,12 @@ public struct EditorShellView: View {
                             .textFieldStyle(.plain)
                             .font(.system(size: 13))
                             .foregroundStyle(p.fg)
+                            .osTextCursor()
                         if !mediaQuery.isEmpty {
                             Button { mediaQuery = "" } label: {
                                 Image(systemName: "xmark.circle.fill")
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.osPlain)
                             .help(i18n.string("export.cancel"))
                         }
                     }
@@ -1310,7 +1318,7 @@ public struct EditorShellView: View {
                         .background(p.surface1, in: RoundedRectangle(cornerRadius: 10))
                         .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border, lineWidth: 1))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.osPlain)
 
                     Button {
                         controller.mode = .rec
@@ -1328,7 +1336,7 @@ public struct EditorShellView: View {
                         .frame(height: 38)
                         .background(p.brand, in: RoundedRectangle(cornerRadius: 10))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.osPlain)
                 }
 
                 if media.isEmpty {
@@ -1346,6 +1354,7 @@ public struct EditorShellView: View {
                                 let isSelected = selectedMediaAssetId == asset.id
                                 mediaCard(asset, selected: isSelected)
                                     .contentShape(RoundedRectangle(cornerRadius: 12))
+                                    .osInteractiveCursor()
                                     .onTapGesture {
                                         selectedMediaAssetId = (selectedMediaAssetId == asset.id) ? nil : asset.id
                                     }
@@ -1357,7 +1366,7 @@ public struct EditorShellView: View {
                                                 .foregroundStyle(.white)
                                                 .background(.black.opacity(0.65), in: Circle())
                                         }
-                                        .buttonStyle(.plain)
+                                        .buttonStyle(.osPlain)
                                         .help(isFr ? "Ajouter au montage" : "Add to timeline")
                                         .accessibilityLabel(isFr ? "Ajouter au montage" : "Add to timeline")
                                         .padding(12)
@@ -1512,6 +1521,7 @@ public struct EditorShellView: View {
                                     }
                                     .labelsHidden()
                                     .pickerStyle(.menu)
+                                    .osInteractiveCursor()
                                 }
                                 HStack(spacing: 4) {
                                     Text(i18n.string("hud.inputLevel"))
@@ -1549,6 +1559,7 @@ public struct EditorShellView: View {
                             }
                             .labelsHidden()
                             .pickerStyle(.menu)
+                            .osInteractiveCursor()
                             .padding(.horizontal, 16)
                             .padding(.bottom, 10)
                         }
@@ -1631,7 +1642,7 @@ public struct EditorShellView: View {
                                 .frame(height: 30)
                                 .background(p.surface2, in: RoundedRectangle(cornerRadius: 8))
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.osPlain)
                             .help(services.recordingsDirectory.path)
 
                             let hasCustomFolder = !(services.settings.recordingsDir?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
@@ -1645,7 +1656,7 @@ public struct EditorShellView: View {
                                     .frame(width: 30, height: 30)
                                     .background(p.surface2, in: RoundedRectangle(cornerRadius: 8))
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.osPlain)
                             .disabled(!hasCustomFolder)
                             .help(i18n.currentLocale.hasPrefix("fr") ? "Réinitialiser le dossier des enregistrements" : "Reset recordings folder")
                         }
@@ -1710,7 +1721,7 @@ public struct EditorShellView: View {
                             .background(p.surface1, in: RoundedRectangle(cornerRadius: 12))
                             .overlay(RoundedRectangle(cornerRadius: 12).stroke(p.border, lineWidth: 1))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.osPlain)
 
                     Button {
                         onHandoffToHudRecord?(recAppendToCurrentProject)
@@ -1728,7 +1739,7 @@ public struct EditorShellView: View {
                         .frame(minWidth: 176, minHeight: 52)
                         .background(p.brand, in: RoundedRectangle(cornerRadius: 13))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.osPlain)
                 }
 
                 Text(i18n.string("rec.hint"))
@@ -1768,7 +1779,7 @@ public struct EditorShellView: View {
                 .frame(height: 30)
                 .background(p.surface2, in: RoundedRectangle(cornerRadius: 8))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.osPlain)
             .help(value)
         }
         .padding(.horizontal, 16)
@@ -1802,7 +1813,7 @@ public struct EditorShellView: View {
                             .stroke(isOn.wrappedValue ? p.brand.opacity(0.55) : Color.clear, lineWidth: 1)
                     )
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.osPlain)
             .accessibilityLabel(title)
             .accessibilityValue(i18n.string(isOn.wrappedValue ? "rec.on" : "rec.off"))
         }
@@ -1867,6 +1878,7 @@ public final class EditorMainWindowController: NSObject, NSWindowDelegate {
                 }
                 existing.contentView = hv
             }
+            existing.allowsToolTipsWhenApplicationIsInactive = true
             existing.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
@@ -1892,6 +1904,7 @@ public final class EditorMainWindowController: NSObject, NSWindowDelegate {
         win.toolbar = toolbar
         win.toolbarStyle = .unified
         win.isMovableByWindowBackground = false
+        win.allowsToolTipsWhenApplicationIsInactive = true
         win.appearance = NSAppearance(named: AppServicesStore.shared.darkMode ? .darkAqua : .aqua)
         win.minSize = NSSize(width: 1120, height: 740)
         win.center()

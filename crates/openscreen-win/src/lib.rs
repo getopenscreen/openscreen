@@ -7115,4 +7115,181 @@ mod tests {
             assert_eq!(upd_lbl, "Mettre à jour v3.1.0");
         }
     }
+
+    #[test]
+    fn empty_timeline_scrub_region_margins_playhead_cap_and_cursors() {
+        use crate::ui_model::{
+            is_timeline_empty_scrub_region, is_timeline_ruler_scrub_hit, playhead_cap_rect,
+            resolve_editor_cursor, scrub_sec_from_x, ActiveDrag, EditorWorkspaceMode,
+            NativeCursorKind, TimelinePillKind, UiControlHit,
+        };
+        let mut doc = pilot_sample_doc();
+        doc.annotations.clear();
+        doc.timeline.speed_ranges.clear();
+        doc.timeline.trim_ranges.clear();
+        doc.zoom_ranges = vec![openscreen_core::document::AxcutZoomRegion {
+            id: "z_mid".into(),
+            start_ms: 4000.0,
+            end_ms: 7000.0,
+            clip_id: None,
+            source_start_sec: None,
+            source_end_sec: None,
+            depth: 2,
+            focus: openscreen_core::document::ZoomFocus { cx: 0.5, cy: 0.5 },
+            focus_mode: None,
+            rotation_preset: None,
+            custom_scale: None,
+            source: None,
+            hide_cursor: None,
+        }];
+        let mut state = EditorPilotState::new(doc, ThemeMode::Dark, "en");
+        state.timeline_sec = 0.0;
+        let layout = compute_editor_layout(&state, 1440.0, 900.0);
+
+        // 1. Playhead map-pin cap (even the 4px overshoot above ruler and left half at t=0)
+        //    is hit-tested for scrubbing and shows Hand cursor on hover.
+        let cap = playhead_cap_rect(&state, &layout).expect("playhead cap in Edit mode");
+        let cap_top_left_x = layout.scrub_track.x - 4.0;
+        let cap_overshoot_y = layout.timeline_dock.y + layout.timeline_toolbar_rect.height - 2.0;
+        assert!(cap.contains(cap_top_left_x, cap_overshoot_y));
+        assert!(is_timeline_ruler_scrub_hit(&state, &layout, cap_top_left_x, cap_overshoot_y));
+        assert!(matches!(
+            hit_test_editor_ui(&state, &layout, cap_top_left_x, cap_overshoot_y),
+            Some(UiControlHit::ScrubToSec(s)) if s.abs() < 1e-6
+        ));
+        assert_eq!(
+            resolve_editor_cursor(&state, &layout, cap_top_left_x, cap_overshoot_y),
+            NativeCursorKind::Hand
+        );
+
+        // 2. Full ruler band including left/right margins and 1px seam below toolbar scrubs cleanly
+        //    and clamps to [0, total_dur].
+        let seam_y = layout.timeline_dock.y + layout.timeline_toolbar_rect.height + 0.25;
+        assert!(is_timeline_ruler_scrub_hit(&state, &layout, 4.0, seam_y));
+        assert!(is_timeline_ruler_scrub_hit(&state, &layout, layout.width - 4.0, seam_y));
+        assert_eq!(scrub_sec_from_x(&state, &layout, 4.0), 0.0);
+        assert!((scrub_sec_from_x(&state, &layout, layout.width - 4.0) - 20.0).abs() < 1e-6);
+
+        // 3. Empty track lanes (annotations, speed, trim, zoom empty part, audio, left/right margin)
+        //    all fall inside `is_timeline_empty_scrub_region`, return `None` from `hit_test_editor_ui`,
+        //    and show default Arrow cursor (never I-Beam or stale resize).
+        for (lane_x, lane_y) in [
+            (layout.scrub_track.x + 120.0, layout.lane_ann_rect.y + 8.0),
+            (layout.scrub_track.x + 120.0, layout.lane_speed_rect.y + 8.0),
+            (layout.scrub_track.x + 120.0, layout.lane_trim_rect.y + 8.0),
+            (layout.scrub_track.x + 40.0, layout.lane_zoom_rect.y + 8.0),
+            (layout.scrub_track.x + 120.0, layout.lane_audio_rect.y + 8.0),
+            (6.0, layout.lane_zoom_rect.y + 8.0),
+            (layout.width - 6.0, layout.lane_audio_rect.y + 8.0),
+        ] {
+            assert!(
+                is_timeline_empty_scrub_region(&state, &layout, lane_x, lane_y),
+                "expected empty scrub region at ({lane_x}, {lane_y})"
+            );
+            assert_eq!(
+                hit_test_editor_ui(&state, &layout, lane_x, lane_y),
+                None,
+                "empty lane at ({lane_x}, {lane_y}) must not hit a control"
+            );
+            assert_eq!(
+                resolve_editor_cursor(&state, &layout, lane_x, lane_y),
+                NativeCursorKind::Arrow,
+                "empty timeline lane at ({lane_x}, {lane_y}) must use default Arrow cursor"
+            );
+        }
+
+        // 4. Clips, pills, resize edges, toolbar buttons, and navigator bar retain their own hits & cursors.
+        let zoom_pill = layout
+            .pills
+            .iter()
+            .find(|p| p.id == "z_mid" && p.kind == TimelinePillKind::Zoom)
+            .expect("z_mid pill");
+        assert!(matches!(
+            hit_test_editor_ui(
+                &state,
+                &layout,
+                zoom_pill.rect.x + zoom_pill.rect.width * 0.5,
+                zoom_pill.rect.y + 8.0,
+            ),
+            Some(UiControlHit::TimelinePill { id, kind: TimelinePillKind::Zoom }) if id == "z_mid"
+        ));
+        assert_eq!(
+            resolve_editor_cursor(&state, &layout, zoom_pill.rect.x + 2.0, zoom_pill.rect.y + 8.0),
+            NativeCursorKind::ResizeEw
+        );
+
+        let clip_pill = layout
+            .pills
+            .iter()
+            .find(|p| p.kind == TimelinePillKind::Clip)
+            .expect("clip pill");
+        assert!(matches!(
+            hit_test_editor_ui(
+                &state,
+                &layout,
+                clip_pill.rect.x + clip_pill.rect.width * 0.5,
+                clip_pill.rect.y + 20.0,
+            ),
+            Some(UiControlHit::TimelinePill { kind: TimelinePillKind::Clip, .. })
+        ));
+        assert_eq!(
+            resolve_editor_cursor(
+                &state,
+                &layout,
+                clip_pill.rect.x + clip_pill.rect.width * 0.5,
+                clip_pill.rect.y + 20.0,
+            ),
+            NativeCursorKind::Hand
+        );
+
+        // Toolbar buttons and navigator bar are excluded from empty-timeline scrub.
+        let play_btn = layout.transport_play_btn;
+        assert!(!is_timeline_empty_scrub_region(
+            &state,
+            &layout,
+            play_btn.x + play_btn.width * 0.5,
+            play_btn.y + play_btn.height * 0.5,
+        ));
+        assert_eq!(
+            resolve_editor_cursor(
+                &state,
+                &layout,
+                play_btn.x + play_btn.width * 0.5,
+                play_btn.y + play_btn.height * 0.5,
+            ),
+            NativeCursorKind::Hand
+        );
+        let nav = layout.nav_thumb_rect.expect("nav thumb");
+        assert!(!is_timeline_empty_scrub_region(
+            &state,
+            &layout,
+            nav.x + nav.width * 0.5,
+            nav.y + nav.height * 0.5,
+        ));
+
+        // 5. Active TimelineScrub shows ResizeEw and immediately returns to Arrow on release.
+        let empty_x = layout.scrub_track.x + 120.0;
+        let empty_y = layout.lane_ann_rect.y + 8.0;
+        state.active_drag = Some(ActiveDrag::TimelineScrub);
+        assert_eq!(
+            resolve_editor_cursor(&state, &layout, empty_x, empty_y),
+            NativeCursorKind::ResizeEw
+        );
+        state.active_drag = None;
+        assert_eq!(
+            resolve_editor_cursor(&state, &layout, empty_x, empty_y),
+            NativeCursorKind::Arrow
+        );
+
+        // 6. Media mode has no playhead cap and does not scrub empty arrange-clips area.
+        state.mode = EditorWorkspaceMode::Media;
+        let media_layout = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(playhead_cap_rect(&state, &media_layout).is_none());
+        assert!(!is_timeline_empty_scrub_region(
+            &state,
+            &media_layout,
+            6.0,
+            media_layout.track_viewport.y + 10.0,
+        ));
+    }
 }

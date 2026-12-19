@@ -64,6 +64,7 @@ public struct StylePresetsPopoverView: View {
                     TextField(i18n.string("presets.namePlaceholder"), text: $nameDraft)
                         .textFieldStyle(.roundedBorder)
                         .font(.system(size: 12))
+                        .osTextCursor()
                     if let errorMessage {
                         Text(errorMessage)
                             .font(.caption2)
@@ -75,7 +76,7 @@ public struct StylePresetsPopoverView: View {
                             nameDraft = ""
                             errorMessage = nil
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.osBordered)
                         .controlSize(.small)
                         Spacer()
                         Button(i18n.string("settings.save")) {
@@ -96,7 +97,7 @@ public struct StylePresetsPopoverView: View {
                                 errorMessage = services.lastStatusMessage ?? i18n.string("presets.couldNotSave")
                             }
                         }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.osBorderedProminent)
                         .tint(p.brand)
                         .controlSize(.small)
                     }
@@ -118,7 +119,7 @@ public struct StylePresetsPopoverView: View {
                     .padding(.vertical, 7)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.osPlain)
             }
         }
         .padding(6)
@@ -170,7 +171,7 @@ public struct StylePresetsPopoverView: View {
                     .padding(.vertical, 5)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.osPlain)
 
                 if !preset.builtin {
                     Button {
@@ -183,7 +184,7 @@ public struct StylePresetsPopoverView: View {
                             .foregroundStyle(p.muted)
                             .frame(width: 24, height: 24)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.osPlain)
                 }
             }
 
@@ -193,15 +194,18 @@ public struct StylePresetsPopoverView: View {
                         TextField(i18n.string("presets.newName"), text: $nameDraft)
                             .textFieldStyle(.roundedBorder)
                             .font(.system(size: 12))
+                            .osTextCursor()
                         HStack {
-                            Button(i18n.string("settings.cancel")) { renamingPresetId = nil }.controlSize(.mini)
+                            Button(i18n.string("settings.cancel")) { renamingPresetId = nil }
+                                .buttonStyle(.osBordered)
+                                .controlSize(.mini)
                             Spacer()
                             Button(i18n.string("settings.save")) {
                                 services.renameStylePreset(id: preset.id, newName: nameDraft)
                                 renamingPresetId = nil
                                 expandedPresetId = nil
                             }
-                            .buttonStyle(.borderedProminent)
+                            .buttonStyle(.osBorderedProminent)
                             .tint(p.brand)
                             .controlSize(.mini)
                         }
@@ -210,14 +214,16 @@ public struct StylePresetsPopoverView: View {
                             .font(.caption)
                             .foregroundStyle(p.fg2)
                         HStack {
-                            Button(i18n.string("settings.cancel")) { deletingPresetId = nil }.controlSize(.mini)
+                            Button(i18n.string("settings.cancel")) { deletingPresetId = nil }
+                                .buttonStyle(.osBordered)
+                                .controlSize(.mini)
                             Spacer()
                             Button(i18n.string("presets.delete")) {
                                 services.deleteStylePreset(id: preset.id)
                                 deletingPresetId = nil
                                 expandedPresetId = nil
                             }
-                            .buttonStyle(.borderedProminent)
+                            .buttonStyle(.osBorderedProminent)
                             .tint(p.danger)
                             .controlSize(.mini)
                         }
@@ -227,28 +233,28 @@ public struct StylePresetsPopoverView: View {
                             expandedPresetId = nil
                         }
                         .font(.caption)
-                        .buttonStyle(.plain)
+                        .buttonStyle(.osPlain)
 
                         Button(preset.defaultForNew ? i18n.string("presets.clearDefault") : i18n.string("presets.useAsDefault")) {
                             services.setDefaultStylePreset(id: preset.defaultForNew ? nil : preset.id)
                             expandedPresetId = nil
                         }
                         .font(.caption)
-                        .buttonStyle(.plain)
+                        .buttonStyle(.osPlain)
 
                         Button(i18n.string("presets.rename")) {
                             nameDraft = preset.name
                             renamingPresetId = preset.id
                         }
                         .font(.caption)
-                        .buttonStyle(.plain)
+                        .buttonStyle(.osPlain)
 
                         Button(i18n.string("presets.delete")) {
                             deletingPresetId = preset.id
                         }
                         .font(.caption)
                         .foregroundStyle(p.danger)
-                        .buttonStyle(.plain)
+                        .buttonStyle(.osPlain)
                     }
                 }
                 .padding(.leading, 18)
@@ -406,7 +412,7 @@ public struct ShortcutsModalView: View {
                         .foregroundStyle(p.muted)
                         .frame(width: 28, height: 28)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.osPlain)
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 14)
@@ -428,13 +434,13 @@ public struct ShortcutsModalView: View {
                     Button(isFr ? "Échanger" : "Swap") {
                         performSwap(conflict)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.osBorderedProminent)
                     .tint(p.brand)
                     .controlSize(.small)
                     Button(i18n.string("settings.cancel")) {
                         pendingConflict = nil
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.osBordered)
                     .controlSize(.small)
                 }
                 .padding(.horizontal, 16)
@@ -456,7 +462,7 @@ public struct ShortcutsModalView: View {
                         LucideIconView("close", size: 12, strokeWidth: 2.0, fallback: "xmark")
                             .foregroundStyle(p.muted)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.osPlain)
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 9)
@@ -497,7 +503,7 @@ public struct ShortcutsModalView: View {
                                                 .stroke(isCapturing ? p.brand : (isConflictRow ? p.warn : p.border), lineWidth: 1)
                                         )
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(.osPlain)
 
                                 Button {
                                     resetSingleAction(action)
@@ -507,7 +513,7 @@ public struct ShortcutsModalView: View {
                                         .frame(width: 24, height: 24)
                                         .background(isCustomized ? p.surface2 : Color.clear, in: RoundedRectangle(cornerRadius: 6))
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(.osPlain)
                                 .disabled(!isCustomized)
                                 .help(isFr ? "Réinitialiser ce raccourci (\(defaultVal.macOSKeycap))" : "Reset to default (\(defaultVal.macOSKeycap))")
                             }
@@ -553,7 +559,7 @@ public struct ShortcutsModalView: View {
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(p.muted)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.osPlain)
 
                 Spacer()
 
@@ -562,7 +568,7 @@ public struct ShortcutsModalView: View {
                     draftShortcuts = initialShortcuts
                     closeEditorModal(onClose, fallback: dismiss)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.osPlain)
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(p.fg2)
                 .padding(.horizontal, 12)
@@ -573,7 +579,7 @@ public struct ShortcutsModalView: View {
                     commitDraftShortcuts()
                     closeEditorModal(onClose, fallback: dismiss)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.osPlain)
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(p.accentOn)
                 .padding(.horizontal, 16)
@@ -583,8 +589,9 @@ public struct ShortcutsModalView: View {
             .padding(.horizontal, 18)
             .padding(.vertical, 14)
         }
-        .frame(width: 470, height: 748)
+        .frame(width: 470, height: 680)
         .background(p.surface1)
+        .osDefaultCursor()
         .onAppear {
             let normalized = Self.normalizedMap(from: services.shortcuts)
             initialShortcuts = normalized
@@ -821,7 +828,7 @@ public struct ManageRecordingsModalView: View {
                             .foregroundStyle(p.muted)
                             .frame(width: 28, height: 28)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.osPlain)
                 }
                 .padding(.horizontal, 18)
                 .padding(.vertical, 14)
@@ -838,7 +845,7 @@ public struct ManageRecordingsModalView: View {
                             Text(isFr ? "Changer de dossier…" : "Change Folder…")
                         }
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.osBordered)
                     .controlSize(.small)
 
                     Button {
@@ -849,7 +856,7 @@ public struct ManageRecordingsModalView: View {
                             Text(isFr ? "Ouvrir le dossier" : "Open Folder")
                         }
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.osBordered)
                     .controlSize(.small)
 
                     Button {
@@ -861,7 +868,7 @@ public struct ManageRecordingsModalView: View {
                             Text(i18n.string("recordings.refresh"))
                         }
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.osBordered)
                     .controlSize(.small)
 
                     Spacer()
@@ -869,7 +876,7 @@ public struct ManageRecordingsModalView: View {
                     Button(isFr ? "Sélectionner inutilisés (\(unusedEntries.count))" : "Select Unused (\(unusedEntries.count))") {
                         selectedPaths = Set(unusedEntries.map(\.path))
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.osBordered)
                     .controlSize(.small)
                     .disabled(unusedEntries.isEmpty)
 
@@ -882,7 +889,7 @@ public struct ManageRecordingsModalView: View {
                             selectedPaths = Set(selectableEntries.map(\.path))
                         }
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.osBordered)
                     .controlSize(.small)
                     .disabled(selectableEntries.isEmpty)
 
@@ -894,7 +901,7 @@ public struct ManageRecordingsModalView: View {
                             Text("\(i18n.string("recordings.moveTrash")) (\(selectedPaths.count))")
                         }
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.osBorderedProminent)
                     .tint(p.danger)
                     .controlSize(.small)
                     .disabled(selectedPaths.isEmpty)
@@ -929,6 +936,7 @@ public struct ManageRecordingsModalView: View {
                                         }
                                     ))
                                     .labelsHidden()
+                                    .osInteractiveCursor()
                                     .disabled(locked)
 
                                     LucideIconView(entry.isProject ? "folder-open" : "film", size: 18, strokeWidth: 1.9, fallback: entry.isProject ? "doc" : "film")
@@ -977,7 +985,7 @@ public struct ManageRecordingsModalView: View {
                                             closeEditorModal(onClose, fallback: dismiss)
                                         }
                                     }
-                                    .buttonStyle(.bordered)
+                                    .buttonStyle(.osBordered)
                                     .controlSize(.small)
                                 }
                                 .padding(10)
@@ -1370,15 +1378,15 @@ public struct EditClipModalView: View {
 
     public var body: some View {
         let p = services.palette
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
             // Header (`18_edit_clip_open.png` & `19_edit_clip_dragged.png`)
             HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 2) {
                     Text(i18n.string("inspector.editClip"))
-                        .font(.system(size: 20, weight: .semibold))
+                        .font(.system(size: 19, weight: .semibold))
                         .foregroundStyle(p.fgEmphasis)
                     Text(asset?.label ?? "screen.mp4")
-                        .font(.system(size: 13))
+                        .font(.system(size: 12.5))
                         .foregroundStyle(p.muted)
                 }
                 Spacer()
@@ -1390,7 +1398,8 @@ public struct EditClipModalView: View {
                         .foregroundStyle(p.muted)
                         .frame(width: 28, height: 28)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.osPlain)
+                .help(i18n.string("settings.cancel"))
             }
 
             // Multi-clip switcher strip when project has > 1 clip
@@ -1420,7 +1429,7 @@ public struct EditClipModalView: View {
                                 .background(selected ? p.accentSoft : p.surface2, in: Capsule())
                                 .overlay(Capsule().stroke(selected ? p.brand : p.border, lineWidth: 1))
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.osPlain)
                         }
                     }
                 }
@@ -1470,8 +1479,8 @@ public struct EditClipModalView: View {
                         Rectangle().fill(Color.white).frame(width: 3, height: 24).offset(x: rw * 0.5)
                     }
                     .frame(width: rw, height: rh)
-                    .offset(x: rx, y: ry)
                     .contentShape(Rectangle())
+                    .osGrabCursor(active: cropDrag != .zero)
                     .gesture(
                         DragGesture(coordinateSpace: .global)
                             .updating($cropDrag) { value, state, _ in state = value.translation }
@@ -1482,6 +1491,7 @@ public struct EditClipModalView: View {
                                 syncNumericFieldsFromCrop()
                             }
                     )
+                    .offset(x: rx, y: ry)
 
                     // 4 Corner resize drag handles
                     cropCornerHandle(leftEdge: true, topEdge: true, x: rx, y: ry, size: size)
@@ -1493,7 +1503,7 @@ public struct EditClipModalView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 8))
                 .position(x: geo.size.width / 2, y: geo.size.height / 2)
             }
-            .frame(height: 310)
+            .frame(height: 280)
 
             // Live Preview Transport Bar: Play/Pause + Scrubber + Timecode + Mute
             HStack(spacing: 10) {
@@ -1511,7 +1521,7 @@ public struct EditClipModalView: View {
                     .background(isPlaying ? p.brand : p.surface2, in: RoundedRectangle(cornerRadius: 7))
                     .overlay(RoundedRectangle(cornerRadius: 7).stroke(isPlaying ? Color.clear : p.border, lineWidth: 1))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.osPlain)
 
                 Slider(
                     value: Binding(
@@ -1524,6 +1534,7 @@ public struct EditClipModalView: View {
                     in: sourceStartSec...max(sourceStartSec + 0.1, sourceEndSec)
                 )
                 .tint(p.brand)
+                .osInteractiveCursor()
 
                 Text("\(formatTime(previewTimeSec)) / \(formatTime(sourceEndSec))")
                     .font(.system(size: 11.5, weight: .medium, design: .monospaced))
@@ -1539,7 +1550,7 @@ public struct EditClipModalView: View {
                         .frame(width: 28, height: 28)
                         .background(p.surface2, in: RoundedRectangle(cornerRadius: 7))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.osPlain)
                 .help(isMuted ? (isFr ? "Activer le son" : "Unmute preview") : (isFr ? "Couper le son" : "Mute preview"))
             }
 
@@ -1579,6 +1590,7 @@ public struct EditClipModalView: View {
                             .frame(height: 34)
                             .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border, lineWidth: 1))
                             .contentShape(Rectangle())
+                            .osInteractiveCursor()
                             .gesture(
                                 DragGesture(minimumDistance: 0)
                                     .onChanged { val in
@@ -1610,10 +1622,7 @@ public struct EditClipModalView: View {
                         }
                         .frame(width: handleW + 8, height: 36)
                         .contentShape(Rectangle())
-                        .offset(x: x0 - 4)
-                        .onHover { inside in
-                            if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
-                        }
+                        .osResizeCursor(horizontal: true)
                         .gesture(
                             DragGesture(minimumDistance: 0, coordinateSpace: .global)
                                 .onChanged { val in
@@ -1629,6 +1638,7 @@ public struct EditClipModalView: View {
                                 .onEnded { _ in trimInDragOrigin = nil }
                         )
                         .help(isFr ? "Poignée de début (In)" : "Trim In handle")
+                        .offset(x: x0 - 4)
 
                         // Right Out trim handle
                         ZStack {
@@ -1644,10 +1654,7 @@ public struct EditClipModalView: View {
                         }
                         .frame(width: handleW + 8, height: 36)
                         .contentShape(Rectangle())
-                        .offset(x: max(x0 + handleW, x0 + bw - handleW) - 4)
-                        .onHover { inside in
-                            if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
-                        }
+                        .osResizeCursor(horizontal: true)
                         .gesture(
                             DragGesture(minimumDistance: 0, coordinateSpace: .global)
                                 .onChanged { val in
@@ -1663,6 +1670,7 @@ public struct EditClipModalView: View {
                                 .onEnded { _ in trimOutDragOrigin = nil }
                         )
                         .help(isFr ? "Poignée de fin (Out)" : "Trim Out handle")
+                        .offset(x: max(x0 + handleW, x0 + bw - handleW) - 4)
 
                         // Playhead needle
                         Rectangle()
@@ -1694,7 +1702,7 @@ public struct EditClipModalView: View {
                     .frame(height: 30)
                     .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
                     .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
-                    .buttonStyle(.plain)
+                    .buttonStyle(.osPlain)
                 }
 
                 Spacer()
@@ -1712,7 +1720,7 @@ public struct EditClipModalView: View {
                     .frame(height: 30)
                     .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
                     .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
-                    .buttonStyle(.plain)
+                    .buttonStyle(.osPlain)
                 }
             }
 
@@ -1727,7 +1735,7 @@ public struct EditClipModalView: View {
             HStack(spacing: 10) {
                 Button(i18n.string("clip.reset"), action: reset)
                     .disabled(!isActiveClipDirty)
-                    .buttonStyle(.plain)
+                    .buttonStyle(.osPlain)
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(isActiveClipDirty ? p.fg2 : p.muted)
                     .padding(.horizontal, 14)
@@ -1740,7 +1748,7 @@ public struct EditClipModalView: View {
                     stopPlayback()
                     closeEditorModal(onClose, fallback: dismiss)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.osPlain)
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(p.fg2)
                 .padding(.horizontal, 14)
@@ -1761,15 +1769,17 @@ public struct EditClipModalView: View {
                     .background(isDirty ? p.brand : p.surface2, in: RoundedRectangle(cornerRadius: 9))
                     .overlay(RoundedRectangle(cornerRadius: 9).stroke(isDirty ? Color.clear : p.border, lineWidth: 1))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.osPlain)
                 .disabled(!isDirty)
             }
         }
-        .padding(.horizontal, 24)
-        .padding(.top, 16)
-        .padding(.bottom, 18)
-        .frame(width: 760, height: orderedClips.count > 1 ? 804 : 770)
+        .padding(.horizontal, 22)
+        .padding(.top, 14)
+        .padding(.bottom, 16)
+        .frame(width: 760, alignment: .top)
+        .fixedSize(horizontal: false, vertical: true)
         .background(p.surface)
+        .osDefaultCursor()
         .onAppear {
             loadClipState(clipId: activeClipId, applyDemo: initialDraggedDemo)
         }
@@ -1798,7 +1808,7 @@ public struct EditClipModalView: View {
         }
         .frame(width: 24, height: 24)
         .contentShape(Rectangle())
-        .position(x: x, y: y)
+        .osInteractiveCursor()
         .gesture(
             DragGesture(minimumDistance: 0, coordinateSpace: .global)
                 .onChanged { val in
@@ -1821,6 +1831,7 @@ public struct EditClipModalView: View {
                     syncNumericFieldsFromCrop()
                 }
         )
+        .position(x: x, y: y)
     }
 
     private func switchToClip(_ targetId: String) {
@@ -2041,6 +2052,7 @@ public struct EditClipModalView: View {
                     RoundedRectangle(cornerRadius: 8)
                         .stroke(focusedCropField == field ? p.brand : p.border, lineWidth: 1)
                 )
+                .osTextCursor()
         }
         .frame(maxWidth: .infinity)
     }
@@ -2128,7 +2140,7 @@ public struct UnsavedChangesModalView: View {
                 Button(isFr ? "Ne pas enregistrer" : "Discard") {
                     onDiscard()
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.osPlain)
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(p.danger)
                 .padding(.horizontal, 12)
@@ -2141,7 +2153,7 @@ public struct UnsavedChangesModalView: View {
                 Button(i18n.string("settings.cancel")) {
                     onCancel()
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.osPlain)
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(p.fg2)
                 .padding(.horizontal, 12)
@@ -2151,7 +2163,7 @@ public struct UnsavedChangesModalView: View {
                 Button(isFr ? "Enregistrer et continuer" : "Save & Continue") {
                     onSaveAndContinue()
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.osPlain)
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(p.accentOn)
                 .padding(.horizontal, 16)
@@ -2237,7 +2249,7 @@ public struct NewProjectModalView: View {
                             .foregroundStyle(p.muted)
                             .frame(width: 28, height: 28)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.osPlain)
                 }
 
                 Divider().overlay(p.borderSoft)
@@ -2259,6 +2271,7 @@ public struct NewProjectModalView: View {
                             RoundedRectangle(cornerRadius: 9)
                                 .stroke(titleFieldFocused ? p.brand : p.border, lineWidth: 1)
                         )
+                        .osTextCursor()
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
@@ -2301,7 +2314,7 @@ public struct NewProjectModalView: View {
                     Button(i18n.string("settings.cancel")) {
                         closeEditorModal(onClose, fallback: dismiss)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.osPlain)
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(p.fg2)
                     .padding(.horizontal, 14)
@@ -2311,7 +2324,7 @@ public struct NewProjectModalView: View {
                     Button(isFr ? "Créer le projet" : "Create Project") {
                         requestCreate()
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.osPlain)
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(p.accentOn)
                     .padding(.horizontal, 16)
@@ -2379,7 +2392,7 @@ public struct NewProjectModalView: View {
             .background(selected ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 10))
             .overlay(RoundedRectangle(cornerRadius: 10).stroke(selected ? p.brand : p.border, lineWidth: selected ? 1.5 : 1))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.osPlain)
     }
 
     private func requestCreate() {
@@ -2491,13 +2504,13 @@ public struct OpenProjectModalView: View {
                             requestOpen(.fileURL(url))
                         }
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.osBordered)
                     Button { closeEditorModal(onClose, fallback: dismiss) } label: {
                         LucideIconView("close", size: 16, strokeWidth: 2.0, fallback: "xmark")
                             .foregroundStyle(p.muted)
                             .frame(width: 28, height: 28)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.osPlain)
                 }
                 .padding(.horizontal, 18)
                 .padding(.top, 16)
@@ -2511,6 +2524,7 @@ public struct OpenProjectModalView: View {
                         .textFieldStyle(.plain)
                         .font(.system(size: 13))
                         .foregroundStyle(p.fg)
+                        .osTextCursor()
                     if !searchQuery.isEmpty {
                         Button {
                             searchQuery = ""
@@ -2518,7 +2532,7 @@ public struct OpenProjectModalView: View {
                             LucideIconView("close", size: 12, strokeWidth: 2.0, fallback: "xmark.circle.fill")
                                 .foregroundStyle(p.muted)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.osPlain)
                     }
                 }
                 .padding(.horizontal, 10)
@@ -2578,7 +2592,7 @@ public struct OpenProjectModalView: View {
                                         }
                                         .contentShape(Rectangle())
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(.osPlain)
 
                                     Button {
                                         projectPendingDelete = proj
@@ -2588,7 +2602,7 @@ public struct OpenProjectModalView: View {
                                             .frame(width: 28, height: 28)
                                             .background(current ? Color.clear : p.danger.opacity(0.1), in: RoundedRectangle(cornerRadius: 7))
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(.osPlain)
                                     .disabled(current)
                                     .help(current
                                         ? (isFr ? "Impossible de supprimer le projet ouvert" : "Cannot delete the currently open project")

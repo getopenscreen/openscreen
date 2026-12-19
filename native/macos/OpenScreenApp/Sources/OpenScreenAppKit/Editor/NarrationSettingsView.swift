@@ -174,13 +174,16 @@ struct NarrationSettingsView: View {
                 HStack {
                     SecureField(saved ? (fr ? "Clé fal.ai enregistrée" : "fal.ai key stored") :
                                     (fr ? "Clé API fal.ai" : "fal.ai API key"), text: $key)
+                        .osTextCursor()
                     Button(fr ? "Enregistrer" : "Save") {
                         do {
                             try settings.secretStore.setSecret(account: account, value: key.trimmingCharacters(in: .whitespacesAndNewlines))
                             key = ""
                             saved = true
                         } catch { settings.statusBanner = error.localizedDescription }
-                    }.disabled(key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                    .buttonStyle(.osBordered)
+                    .disabled(key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     if saved {
                         Button(fr ? "Retirer" : "Remove") {
                             do {
@@ -188,6 +191,7 @@ struct NarrationSettingsView: View {
                                 saved = false
                             } catch { settings.statusBanner = error.localizedDescription }
                         }
+                        .buttonStyle(.osBordered)
                     }
                 }
             }
@@ -252,7 +256,7 @@ struct NarrationSettingsView: View {
                     .background(expanded ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
                     .overlay(RoundedRectangle(cornerRadius: 8).stroke(expanded ? p.brand : p.border, lineWidth: 1))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.osPlain)
                 .disabled(isImporting)
 
                 Button {
@@ -269,7 +273,7 @@ struct NarrationSettingsView: View {
                     .background(p.surface2, in: RoundedRectangle(cornerRadius: 8))
                     .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border, lineWidth: 1))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.osPlain)
                 .disabled(isImporting || capture.working)
 
                 Button {
@@ -286,7 +290,7 @@ struct NarrationSettingsView: View {
                     .background(p.surface2, in: RoundedRectangle(cornerRadius: 8))
                     .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border, lineWidth: 1))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.osPlain)
                 .disabled(isImporting || capture.working)
 
                 Spacer()
@@ -305,7 +309,7 @@ struct NarrationSettingsView: View {
                         .frame(height: 30)
                         .background(p.danger.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.osPlain)
                     .disabled(isImporting || capture.working)
                 }
             }
@@ -342,12 +346,16 @@ struct NarrationSettingsView: View {
                         ForEach(devices.cameras, id: \.id) { device in
                             Text(device.name).tag(Optional(device.id))
                         }
-                    }.disabled(capture.working)
+                    }
+                    .osInteractiveCursor()
+                    .disabled(capture.working)
                     Picker(fr ? "Micro" : "Microphone", selection: $devices.selectedMicrophoneId) {
                         ForEach(devices.microphones, id: \.id) { device in
                             Text(device.name).tag(Optional(device.id))
                         }
-                    }.disabled(capture.working)
+                    }
+                    .osInteractiveCursor()
+                    .disabled(capture.working)
                     if let session = capture.preview {
                         CameraPreviewLayerView(session: session)
                             .frame(height: 154)
@@ -359,7 +367,7 @@ struct NarrationSettingsView: View {
                                 .font(.system(size: 13, weight: .semibold, design: .monospaced))
                                 .foregroundStyle(p.brand)
                             Button(fr ? "Annuler" : "Cancel") { capture.cancel() }
-                                .buttonStyle(.bordered)
+                                .buttonStyle(.osBordered)
                                 .controlSize(.small)
                         } else if capture.working {
                             ProgressView().controlSize(.small)
@@ -368,7 +376,7 @@ struct NarrationSettingsView: View {
                                 statusMessage = nil
                                 capture.capture(camera: devices.selectedCameraId, mic: devices.selectedMicrophoneId)
                             }
-                            .buttonStyle(.borderedProminent)
+                            .buttonStyle(.osBorderedProminent)
                             .tint(p.brand)
                             .controlSize(.small)
                         }

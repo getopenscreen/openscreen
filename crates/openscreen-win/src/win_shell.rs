@@ -3455,7 +3455,9 @@ impl Win32PilotSession {
         //   hardware sample rate and publishes hardware-padding-compensated heard time atomically.
         //   The UI thread NEVER adds `dt` on top of WASAPI and NEVER calls `seek()` during playback!
         // - Only when WASAPI is unavailable (headless/no audio endpoint) do we advance via wall `dt`.
-        if self.ctx.state.playing {
+        if self.ctx.state.playing
+            && !matches!(self.ctx.state.active_drag, Some(ActiveDrag::TimelineScrub))
+        {
             if self.ctx.audio_clock.is_wasapi_active() {
                 let (heard_sec, still_playing) = self.ctx.audio_clock.read_heard_state();
                 self.ctx.state.timeline_sec = heard_sec;
@@ -3999,12 +4001,62 @@ fn seek_timeline_lock_free(ctx: &mut EditorWindowCtx, sec: f64) {
     }
 }
 
+fn begin_timeline_scrub(
+    hwnd: HWND,
+    ctx: &mut EditorWindowCtx,
+    layout: &crate::ui_model::EditorLayout,
+    x: f32,
+    clear_selection: bool,
+) {
+    if clear_selection {
+        ctx.state.selected_id = None;
+    }
+    ctx.state.focused_input = None;
+    ctx.state.selected_transcript_word_id = None;
+    ctx.state.transcript_prose_selected_ids.clear();
+    let sec = scrub_sec_from_x(&ctx.state, layout, x);
+    if ctx.state.playing {
+        // Pause audio output during active scrub so WASAPI neither glitches nor
+        // pulls the playhead back; `finish_active_drag` resumes from the dropped time.
+        ctx.audio_clock.set_playing(false, sec);
+        if !ctx.audio_clock.is_wasapi_active() {
+            if let Ok(mut g) = ctx.audio.try_lock() {
+                g.clock.playing = false;
+            }
+        }
+    }
+    seek_timeline_lock_free(ctx, sec);
+    ctx.last_scrub_mouse_instant = Some(Instant::now());
+    ctx.state.active_drag = Some(ActiveDrag::TimelineScrub);
+    let scale = (window_dpi(hwnd) / 96.0).max(1.0);
+    ctx.gpu
+        .submit_async_video_target(&ctx.state, layout, scale, false);
+    let next_cur = resolve_editor_cursor(&ctx.state, layout, x, layout.scrub_track.y);
+    if next_cur != ctx.current_cursor {
+        ctx.current_cursor = next_cur;
+        apply_native_cursor(next_cur);
+    }
+    unsafe { SetCapture(hwnd) };
+}
+
 /// Unified drag completion used by `WM_LBUTTONUP`, `WM_CAPTURECHANGED`, `WM_CANCELMODE`,
 /// and the `WM_MOUSEMOVE` (`MK_LBUTTON == 0`) safety guard so `active_drag` can NEVER
 /// remain stuck and deferred post-scrub UIA (`timeline.scrub`) always syncs immediately.
 fn finish_active_drag(ctx: &mut EditorWindowCtx, hwnd: HWND, release_capture: bool, release_x: Option<f32>) {
     if let Some(drag) = ctx.state.active_drag.take() {
-        if let ActiveDrag::PanelResize(_) = drag {
+        if matches!(drag, ActiveDrag::TimelineScrub) {
+            if ctx.state.playing {
+                let sec = ctx.state.timeline_sec;
+                ctx.audio_clock.request_seek(sec);
+                ctx.audio_clock.set_playing(true, sec);
+                if !ctx.audio_clock.is_wasapi_active() {
+                    if let Ok(mut g) = ctx.audio.try_lock() {
+                        g.clock.seek(sec, &ctx.state.doc);
+                        g.clock.playing = true;
+                    }
+                }
+            }
+        } else if let ActiveDrag::PanelResize(_) = drag {
             let _ = ctx.state.panel_sizes.save(&ctx.state.settings_dir);
         } else if let ActiveDrag::MediaCardDrag {
             asset_id,
@@ -4091,6 +4143,13 @@ fn finish_active_drag(ctx: &mut EditorWindowCtx, hwnd: HWND, release_capture: bo
         let dpi = window_dpi(hwnd);
         let layout = ensure_cached_layout(ctx, hwnd).clone();
         maybe_sync_editor_uia(ctx, hwnd, &layout, dpi, true);
+        if let Some((hx, hy)) = ctx.state.hover_point {
+            let next_cur = resolve_editor_cursor(&ctx.state, &layout, hx, hy);
+            if next_cur != ctx.current_cursor {
+                ctx.current_cursor = next_cur;
+                apply_native_cursor(next_cur);
+            }
+        }
     }
 }
 
@@ -7806,18 +7865,10 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
                 }
             }
         }
-        if !started_direct_drag && layout.scrub_track.contains(x, y) {
-            let sec = scrub_sec_from_x(&ctx.state, &layout, x);
-            seek_timeline_lock_free(ctx, sec);
-            ctx.last_scrub_mouse_instant = Some(Instant::now());
-            ctx.state.focused_input = None;
-            ctx.state.selected_transcript_word_id = None;
-            ctx.state.transcript_prose_selected_ids.clear();
-            ctx.state.active_drag = Some(ActiveDrag::TimelineScrub);
-            let scale = (window_dpi(hwnd) / 96.0).max(1.0);
-            ctx.gpu
-                .submit_async_video_target(&ctx.state, &layout, scale, false);
-            unsafe { SetCapture(hwnd) };
+        if !started_direct_drag
+            && crate::ui_model::is_timeline_ruler_scrub_hit(&ctx.state, &layout, x, y)
+        {
+            begin_timeline_scrub(hwnd, ctx, &layout, x, false);
             started_direct_drag = true;
         } else if !started_direct_drag
             && ctx.state.mode == EditorWorkspaceMode::Media
@@ -8120,30 +8171,10 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
             handle_ui_hit(hwnd, ctx, hit);
         } else if ctx.state.dialog == ActiveDialog::None
             && no_overlay_popover
-            && layout.timeline_dock.contains(x, y)
-            && y >= layout.scrub_track.y
-            && x >= layout.scrub_track.x
-            && x <= layout.scrub_track.x + layout.scrub_track.width
+            && crate::ui_model::is_timeline_empty_scrub_region(&ctx.state, &layout, x, y)
         {
-            let nav_top_y = layout
-                .nav_thumb_rect
-                .map(|r| r.y - 4.0)
-                .unwrap_or(layout.timeline_dock.y + layout.timeline_dock.height);
-            if y < nav_top_y {
-                // Empty timeline lane click: clear selection & seek/scrub playhead (`#227`).
-                ctx.state.selected_id = None;
-                ctx.state.focused_input = None;
-                ctx.state.selected_transcript_word_id = None;
-                ctx.state.transcript_prose_selected_ids.clear();
-                let sec = scrub_sec_from_x(&ctx.state, &layout, x);
-                seek_timeline_lock_free(ctx, sec);
-                ctx.last_scrub_mouse_instant = Some(Instant::now());
-                ctx.state.active_drag = Some(ActiveDrag::TimelineScrub);
-                let scale = (window_dpi(hwnd) / 96.0).max(1.0);
-                ctx.gpu
-                    .submit_async_video_target(&ctx.state, &layout, scale, false);
-                unsafe { SetCapture(hwnd) };
-            }
+            // Empty timeline lane click: clear selection & seek/scrub playhead (`#227`).
+            begin_timeline_scrub(hwnd, ctx, &layout, x, true);
         }
     }
     // Never block `WM_LBUTTONDOWN` inside a synchronous GPU/FFmpeg render —

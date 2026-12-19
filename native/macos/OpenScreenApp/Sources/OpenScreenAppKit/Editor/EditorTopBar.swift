@@ -234,7 +234,7 @@ private struct EditorTopBarContentView: View, Equatable {
                                     }
                                 }
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.osPlain)
                     }
                 }
                 .padding(3)
@@ -265,7 +265,7 @@ private struct EditorTopBarContentView: View, Equatable {
                                         in: Circle()
                                     )
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.osPlain)
                             .help(i18n.string("topbar.aiChat"))
 
                             Rectangle()
@@ -294,7 +294,8 @@ private struct EditorTopBarContentView: View, Equatable {
                                 in: Capsule(style: .continuous)
                             )
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.osPlain)
+                        .help("OpenScreen")
                     }
                     .padding(.horizontal, 4)
                     .padding(.vertical, 3)
@@ -326,15 +327,18 @@ private struct EditorTopBarContentView: View, Equatable {
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 3)
                                 .background(p.surface2, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .osTextCursor()
                         } else {
                             Text(snapshot.projectTitle)
                                 .font(.system(size: 13, weight: .medium))
                                 .foregroundStyle(p.isDark ? Color.white.opacity(0.84) : p.fg2)
                                 .lineLimit(1)
                                 .truncationMode(.tail)
+                                .osInteractiveCursor()
                                 .onTapGesture {
                                     onStartEditingTitle()
                                 }
+                                .help(i18n.string("topbar.projectTitle"))
                         }
 
                         Circle()
@@ -358,7 +362,7 @@ private struct EditorTopBarContentView: View, Equatable {
                                     .frame(width: 30, height: 30)
                                     .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.osPlain)
                             .disabled(!snapshot.canUndo)
                             .help(i18n.string("topbar.undo"))
 
@@ -370,7 +374,7 @@ private struct EditorTopBarContentView: View, Equatable {
                                     .frame(width: 30, height: 30)
                                     .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.osPlain)
                             .disabled(!snapshot.canRedo)
                             .help(i18n.string("topbar.redo"))
 
@@ -397,7 +401,8 @@ private struct EditorTopBarContentView: View, Equatable {
                                     in: Capsule(style: .continuous)
                                 )
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.osPlain)
+                            .help(i18n.string("topbar.presets"))
                         }
                         .padding(.horizontal, 4)
                         .padding(.vertical, 3)
@@ -436,7 +441,7 @@ private struct EditorTopBarContentView: View, Equatable {
                                     in: Capsule(style: .continuous)
                                 )
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.osPlain)
                             .help(snapshot.locale.hasPrefix("fr")
                                 ? "Installer OpenScreen v\(preparedVersion)"
                                 : "Install OpenScreen v\(preparedVersion)")
@@ -465,8 +470,9 @@ private struct EditorTopBarContentView: View, Equatable {
                                     .stroke(snapshot.isEmptyProject ? p.border : Color.clear, lineWidth: 1)
                             )
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.osPlain)
                         .disabled(snapshot.isEmptyProject)
+                        .help(i18n.string("topbar.export"))
                     }
                 }
                 .padding(.leading, snapshot.leadingInset)
@@ -475,6 +481,7 @@ private struct EditorTopBarContentView: View, Equatable {
         }
         .frame(height: 58)
         .background(p.bg)
+        .osDefaultCursor()
     }
 }
 
@@ -734,7 +741,7 @@ public struct WordmarkAppMenuView: View {
                 )
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.osPlain)
 
             if showLangList {
                 ScrollView {
@@ -758,7 +765,7 @@ public struct WordmarkAppMenuView: View {
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 4)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.osPlain)
                         }
                     }
                 }
@@ -795,7 +802,7 @@ public struct WordmarkAppMenuView: View {
                 )
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.osPlain)
 
             menuRow(index: rowIndex(of: .saveDiagnostics), icon: "life-buoy", fallback: "lifepreserver", title: i18n.string("menu.saveDiagnostics"), palette: p) {
                 triggerItem(.saveDiagnostics)
@@ -815,6 +822,7 @@ public struct WordmarkAppMenuView: View {
             shadowRadius: 20,
             shadowY: 8
         )
+        .osDefaultCursor()
         .onChange(of: activateHighlightNonce) { _ in
             if items.indices.contains(highlightedIndex) {
                 triggerItem(items[highlightedIndex])
@@ -843,6 +851,6 @@ public struct WordmarkAppMenuView: View {
             )
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.osPlain)
     }
 }

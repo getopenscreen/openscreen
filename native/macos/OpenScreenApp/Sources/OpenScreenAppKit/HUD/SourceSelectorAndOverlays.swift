@@ -42,14 +42,14 @@ public struct SourceSelectorView: View {
                         capture.presentSystemContentPicker()
                         onSelectAndClose(capture.selectedSource)
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.osBordered)
                 }
                 Button {
                     Task { await capture.refreshShareableSources() }
                 } label: {
                     Image(systemName: "arrow.clockwise")
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.osBorderless)
                 .help(i18n.string("rec.picker.refreshHint"))
             }
 
@@ -58,6 +58,7 @@ public struct SourceSelectorView: View {
                 Text("\(i18n.string("rec.picker.windows")) (\(windowCount))").tag(CaptureSourceDescriptor.Kind.window)
             }
             .pickerStyle(.segmented)
+            .osInteractiveCursor()
 
             if filteredSources.isEmpty {
                 VStack(spacing: 8) {
@@ -72,6 +73,7 @@ public struct SourceSelectorView: View {
                         Button(i18n.string("rec.picker.permissions")) {
                             PermissionsWindowController.shared.show()
                         }
+                        .buttonStyle(.osBordered)
                     } else {
                         Text(i18n.string("rec.picker.empty"))
                             .font(.subheadline)
@@ -80,6 +82,7 @@ public struct SourceSelectorView: View {
                     Button(i18n.string("rec.picker.refresh")) {
                         Task { await capture.refreshShareableSources() }
                     }
+                    .buttonStyle(.osBordered)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -125,7 +128,7 @@ public struct SourceSelectorView: View {
                                         .stroke(selected ? Color(hex: "#10b981") : Color.secondary.opacity(0.25), lineWidth: selected ? 2 : 1)
                                 )
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.osPlain)
                         }
                     }
                 }
@@ -135,17 +138,19 @@ public struct SourceSelectorView: View {
                 Button(i18n.string("rec.cancel")) {
                     onSelectAndClose(nil)
                 }
+                .buttonStyle(.osBordered)
                 Spacer()
                 Button(i18n.string("rec.picker.share")) {
                     onSelectAndClose(capture.selectedSource)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.osBorderedProminent)
                 .tint(Color(hex: "#10b981"))
                 .disabled(capture.selectedSource == nil)
             }
         }
         .padding(20)
         .frame(width: 600, height: 450)
+        .osDefaultCursor()
         .task {
             await capture.refreshShareableSources()
         }
@@ -171,6 +176,7 @@ public final class SourceSelectorWindowController {
         let win = NSWindow(contentViewController: hosting)
         win.title = i18n.string("rec.picker.windowTitle")
         win.styleMask = [.titled, .closable]
+        win.allowsToolTipsWhenApplicationIsInactive = true
         win.center()
         win.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -362,6 +368,7 @@ public final class FloatingCameraPreviewController: ObservableObject {
                 defer: false
             )
             p.level = .floating
+            p.allowsToolTipsWhenApplicationIsInactive = true
             p.isOpaque = false
             p.backgroundColor = .clear
             p.hasShadow = true
@@ -588,7 +595,7 @@ private struct FloatingCameraBubbleView: View {
                     in: Capsule(style: .continuous)
                 )
                 .overlay(Capsule(style: .continuous).strokeBorder(Color.white.opacity(0.24), lineWidth: 1))
-                .buttonStyle(.plain)
+                .buttonStyle(.osPlain)
                 .padding(.bottom, 12)
                 .transition(.opacity)
             }
@@ -752,6 +759,7 @@ public final class NotesWindowController: NSObject, ObservableObject, NSWindowDe
             p.minSize = NSSize(width: 460, height: 280)
             p.title = "OpenScreen Notes"
             p.level = .floating
+            p.allowsToolTipsWhenApplicationIsInactive = true
             p.appearance = NSAppearance(named: .darkAqua)
             p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
             p.isReleasedWhenClosed = false
@@ -1153,7 +1161,7 @@ private struct NotesTeleprompterView: View {
                     .background(controller.state.isMirrored ? mint : surface2, in: RoundedRectangle(cornerRadius: 6))
                     .overlay(RoundedRectangle(cornerRadius: 6).stroke(controller.state.isMirrored ? mint : border, lineWidth: 1))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.osPlain)
                 .help("Mirror text horizontally for teleprompter glass")
 
                 toolbarSymbolButton(
@@ -1188,7 +1196,7 @@ private struct NotesTeleprompterView: View {
                     .background(controller.state.isAutoScrolling ? mint : surface2, in: RoundedRectangle(cornerRadius: 7))
                     .overlay(RoundedRectangle(cornerRadius: 7).stroke(controller.state.isAutoScrolling ? mint : border, lineWidth: 1))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.osPlain)
 
                 HStack(spacing: 4) {
                     toolbarIconButton(label: "−", active: false, width: 22, help: "Slower scroll") {
@@ -1197,6 +1205,7 @@ private struct NotesTeleprompterView: View {
                     Slider(value: $controller.state.scrollSpeedPxPerSec, in: 10...120)
                         .frame(width: 82)
                         .tint(mint)
+                        .osInteractiveCursor()
                     toolbarIconButton(label: "+", active: false, width: 22, help: "Faster scroll") {
                         controller.state.adjustSpeed(by: 6)
                     }
@@ -1227,7 +1236,7 @@ private struct NotesTeleprompterView: View {
                     .background(surface2, in: RoundedRectangle(cornerRadius: 6))
                     .overlay(RoundedRectangle(cornerRadius: 6).stroke(border, lineWidth: 1))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.osPlain)
                 .help("Reset teleprompter scroll to top")
             }
             .padding(.horizontal, 10)
@@ -1242,6 +1251,7 @@ private struct NotesTeleprompterView: View {
         .frame(minWidth: 460, idealWidth: 484, minHeight: 280, idealHeight: 348)
         .background(Color(hex: "#0a0d12"))
         .preferredColorScheme(.dark)
+        .osDefaultCursor()
         .onReceive(timer) { _ in
             guard controller.state.isAutoScrolling else { return }
             controller.state.step(deltaSec: 1.0 / 30.0)
@@ -1266,7 +1276,7 @@ private struct NotesTeleprompterView: View {
                 .background(active ? mint : surface2, in: RoundedRectangle(cornerRadius: 6))
                 .overlay(RoundedRectangle(cornerRadius: 6).stroke(active ? mint : border, lineWidth: 1))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.osPlain)
         .help(help)
     }
 
@@ -1285,7 +1295,7 @@ private struct NotesTeleprompterView: View {
                 .background(active ? mint : surface2, in: RoundedRectangle(cornerRadius: 6))
                 .overlay(RoundedRectangle(cornerRadius: 6).stroke(active ? mint : border, lineWidth: 1))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.osPlain)
         .help(help)
     }
 }

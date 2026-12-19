@@ -556,7 +556,8 @@ public struct SettingsView: View {
                         .frame(width: 32, height: 32)
                         .background(p.surface2.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.osPlain)
+                .help(i18n.string("settings.cancel"))
             }
             .padding(.horizontal, 24)
             .padding(.top, 18)
@@ -590,7 +591,7 @@ public struct SettingsView: View {
                         )
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.osPlain)
                 }
             }
             .padding(4)
@@ -634,6 +635,7 @@ public struct SettingsView: View {
         }
         .frame(width: 760, height: 640)
         .background(p.surface)
+        .osDefaultCursor()
         .onAppear {
             mcpPortDraft = String(services.settings.mcpSettings.port)
             vm.refreshVoiceCloneStatus()
@@ -709,7 +711,7 @@ public struct SettingsView: View {
                     .stroke((isActive && isReady) ? p.brand : p.brand.opacity(0.35), lineWidth: (isActive && isReady) ? 1.5 : 1)
             )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.osPlain)
     }
 
     private func providerGridView(palette p: ResolvedThemePalette) -> some View {
@@ -760,7 +762,7 @@ public struct SettingsView: View {
                             .stroke((isActive && isReady) ? p.brand : p.border, lineWidth: (isActive && isReady) ? 1.5 : 1)
                     )
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.osPlain)
             }
         }
     }
@@ -781,7 +783,7 @@ public struct SettingsView: View {
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(p.fg2)
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.osBordered)
                 .controlSize(.small)
 
                 Text(spec.label)
@@ -804,6 +806,7 @@ public struct SettingsView: View {
                     .foregroundStyle(p.muted)
                 SecureField(preview.isEmpty ? i18n.string("settings.enterApiKey") : "Keychain (\(preview))", text: $vm.apiKeyInput)
                     .textFieldStyle(.roundedBorder)
+                    .osTextCursor()
             }
 
             if spec.requiresBaseUrl {
@@ -813,6 +816,7 @@ public struct SettingsView: View {
                         .foregroundStyle(p.muted)
                     TextField("http://127.0.0.1:11434/v1", text: $vm.baseUrlInput)
                         .textFieldStyle(.roundedBorder)
+                        .osTextCursor()
                 }
             }
 
@@ -823,6 +827,7 @@ public struct SettingsView: View {
                 HStack(spacing: 8) {
                     TextField(spec.defaultModel, text: $vm.modelInput)
                         .textFieldStyle(.roundedBorder)
+                        .osTextCursor()
                     if !curated.isEmpty {
                         Menu(i18n.string("settings.curated")) {
                             ForEach(curated, id: \.self) { m in
@@ -830,6 +835,7 @@ public struct SettingsView: View {
                             }
                         }
                         .fixedSize()
+                        .osInteractiveCursor()
                     }
                 }
             }
@@ -841,11 +847,13 @@ public struct SettingsView: View {
                     Text("High").tag("high")
                 }
                 .pickerStyle(.segmented)
+                .osInteractiveCursor()
             }
 
             Toggle(i18n.string("settings.allowAgentEdits"), isOn: $vm.allowAgentEdits)
                 .toggleStyle(.switch)
                 .tint(p.brand)
+                .osInteractiveCursor()
 
             HStack {
                 if vm.isProviderConfigured(spec.id) {
@@ -853,20 +861,20 @@ public struct SettingsView: View {
                         vm.disconnectSelectedProvider()
                         vm.editingProviderId = nil
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.osBordered)
                     .foregroundStyle(p.danger)
                 }
                 Spacer()
                 Button(i18n.string("settings.cancel")) {
                     vm.editingProviderId = nil
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.osBordered)
 
                 Button(i18n.string("settings.save")) {
                     vm.saveSelectedProviderKey()
                     vm.editingProviderId = nil
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.osBorderedProminent)
                 .tint(p.brand)
             }
         }
@@ -919,6 +927,7 @@ public struct SettingsView: View {
                 .labelsHidden()
                 .toggleStyle(.switch)
                 .tint(p.brand)
+                .osInteractiveCursor()
                 VStack(alignment: .leading, spacing: 2) {
                     Text(i18n.string("settings.autoTranscribe"))
                         .font(.system(size: 13, weight: .semibold))
@@ -974,7 +983,7 @@ public struct SettingsView: View {
                                 Button(i18n.string("settings.use")) {
                                     vm.selectWhisperModel(opt)
                                 }
-                                .buttonStyle(.bordered)
+                                .buttonStyle(.osBordered)
                                 .controlSize(.small)
                             }
                             Button {
@@ -984,13 +993,13 @@ public struct SettingsView: View {
                                     .font(.system(size: 12))
                                     .foregroundStyle(p.danger)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.osPlain)
                             .help(i18n.string("presets.delete"))
                         } else {
                             Button(i18n.string("settings.download")) {
                                 vm.downloadWhisperModel(opt)
                             }
-                            .buttonStyle(.borderedProminent)
+                            .buttonStyle(.osBorderedProminent)
                             .tint(p.brand)
                             .controlSize(.small)
                             .disabled(vm.downloadingWhisperModelId != nil)
@@ -1026,7 +1035,7 @@ public struct SettingsView: View {
                         .frame(maxWidth: .infinity, minHeight: 30)
                         .background(selected ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
                         .overlay(RoundedRectangle(cornerRadius: 8).stroke(selected ? p.brand : p.border, lineWidth: 1))
-                        .buttonStyle(.plain)
+                        .buttonStyle(.osPlain)
                     }
                 }
             }
@@ -1079,6 +1088,7 @@ public struct SettingsView: View {
                     .labelsHidden()
                     .toggleStyle(.switch)
                     .tint(p.brand)
+                    .osInteractiveCursor()
                     Text(i18n.string("settings.mcpEnable"))
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(p.fg)
@@ -1100,6 +1110,7 @@ public struct SettingsView: View {
                     .labelsHidden()
                     .toggleStyle(.switch)
                     .tint(p.brand)
+                    .osInteractiveCursor()
                     Text(i18n.string("settings.mcpAllowEdits"))
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(p.fg)
@@ -1114,6 +1125,7 @@ public struct SettingsView: View {
                         .foregroundStyle(p.fg2)
                     TextField("47821", text: $mcpPortDraft)
                         .textFieldStyle(.roundedBorder)
+                        .osTextCursor()
                         .frame(width: 96)
                     if let parsed = UInt16(mcpPortDraft), parsed >= 1024, parsed != services.settings.mcpSettings.port {
                         Button(i18n.string("settings.apply")) {
@@ -1121,7 +1133,7 @@ public struct SettingsView: View {
                             vm.prefs.mcpPort = parsed
                             _ = services.applyMcpSettings()
                         }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.osBorderedProminent)
                         .tint(p.brand)
                         .controlSize(.small)
                     }
@@ -1130,6 +1142,7 @@ public struct SettingsView: View {
                         .font(.system(size: 12, design: .monospaced))
                         .foregroundStyle(p.brand)
                         .textSelection(.enabled)
+                        .osTextCursor()
                 }
             }
             .padding(14)
@@ -1149,15 +1162,18 @@ public struct SettingsView: View {
                             .truncationMode(.middle)
                         Spacer()
                         Button(revealMcpToken ? i18n.string("settings.hide") : i18n.string("settings.reveal")) { revealMcpToken.toggle() }
+                            .buttonStyle(.osBordered)
                             .controlSize(.mini)
                         Button(i18n.string("settings.copy")) {
                             NSPasteboard.general.clearContents()
                             NSPasteboard.general.setString(status.token, forType: .string)
                         }
+                        .buttonStyle(.osBordered)
                         .controlSize(.mini)
                         Button(i18n.string("settings.regenerate")) {
                             _ = services.applyMcpSettings(regenerateToken: true)
                         }
+                        .buttonStyle(.osBordered)
                         .controlSize(.mini)
                     }
 
@@ -1182,12 +1198,14 @@ public struct SettingsView: View {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(command, forType: .string)
                 }
+                .buttonStyle(.osBordered)
                 .controlSize(.mini)
             }
             Text(command)
                 .font(.system(size: 11, design: .monospaced))
                 .foregroundStyle(p.fg2)
                 .textSelection(.enabled)
+                .osTextCursor()
                 .padding(8)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(p.surface2, in: RoundedRectangle(cornerRadius: 7))
@@ -1214,7 +1232,7 @@ public struct SettingsView: View {
                         Button(isFr ? "Obtenir une clé ↗" : "Get key ↗") {
                             NSWorkspace.shared.open(falURL)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.osPlain)
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(p.brand)
                     }
@@ -1233,11 +1251,12 @@ public struct SettingsView: View {
                         text: $vm.falKeyInput
                     )
                     .textFieldStyle(.roundedBorder)
+                    .osTextCursor()
 
                     Button(i18n.string("settings.save")) {
                         vm.saveFalKey()
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.osBorderedProminent)
                     .tint(p.brand)
                     .disabled(vm.falKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
@@ -1245,7 +1264,7 @@ public struct SettingsView: View {
                         Button(i18n.string("settings.disconnect")) {
                             vm.removeFalKey()
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.osBordered)
                         .foregroundStyle(p.danger)
                     }
                 }
@@ -1276,7 +1295,7 @@ public struct SettingsView: View {
                             .background(p.surface2, in: RoundedRectangle(cornerRadius: 7))
                             .overlay(RoundedRectangle(cornerRadius: 7).stroke(p.border, lineWidth: 1))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.osPlain)
                         .disabled(!vm.hasCachedClonedVoice)
                         .help(isFr
                             ? "Efface l'identifiant de voix clonée en cache pour re-cloner depuis votre référence."
@@ -1289,6 +1308,7 @@ public struct SettingsView: View {
                         }
                     }
                     .labelsHidden()
+                    .osInteractiveCursor()
                     .onChange(of: vm.falVoiceModel) { _ in vm.persistFalMediaPreferences() }
 
                     Text(usesCloning
@@ -1312,6 +1332,7 @@ public struct SettingsView: View {
                         }
                     }
                     .labelsHidden()
+                    .osInteractiveCursor()
                     .onChange(of: vm.falLipSyncModel) { _ in vm.persistFalMediaPreferences() }
                 }
 
@@ -1332,7 +1353,7 @@ public struct SettingsView: View {
                             .frame(maxWidth: .infinity, minHeight: 30)
                             .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
                             .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
-                            .buttonStyle(.plain)
+                            .buttonStyle(.osPlain)
                         }
                     }
                 }
@@ -1358,7 +1379,7 @@ public struct SettingsView: View {
                             .frame(maxWidth: .infinity, minHeight: 30)
                             .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
                             .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
-                            .buttonStyle(.plain)
+                            .buttonStyle(.osPlain)
                         }
                     }
                 }
@@ -1433,7 +1454,7 @@ public struct SettingsView: View {
                     .frame(height: 34)
                     .background(p.brand, in: RoundedRectangle(cornerRadius: 8))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.osPlain)
             }
             .padding(14)
             .background(p.surface1, in: RoundedRectangle(cornerRadius: 12))
@@ -1464,6 +1485,7 @@ public struct SettingsView: View {
                     Button("Scan / Dry-Run") {
                         vm.runMigrationDryRun(handoffJSON: importedHandoffJSON.isEmpty ? nil : importedHandoffJSON)
                     }
+                    .buttonStyle(.osBordered)
                     Button("Import Handoff JSON…") {
                         let panel = NSOpenPanel()
                         panel.allowedContentTypes = [.json]
@@ -1473,11 +1495,12 @@ public struct SettingsView: View {
                             vm.runMigrationDryRun(handoffJSON: text)
                         }
                     }
+                    .buttonStyle(.osBordered)
                     Spacer()
                     Button("Commit to Keychain") {
                         vm.runMigrationCommit(handoffJSON: importedHandoffJSON.isEmpty ? nil : importedHandoffJSON)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.osBorderedProminent)
                     .tint(p.brand)
                 }
                 if let rep = vm.migrationReport {

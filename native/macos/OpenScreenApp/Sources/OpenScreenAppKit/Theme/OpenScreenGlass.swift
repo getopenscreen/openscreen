@@ -101,6 +101,186 @@ public final class ContinuousVisualEffectNSView: NSVisualEffectView {
     }
 }
 
+/// Non-hit-testing tint + specular rim overlay used inside legacy `NSVisualEffectView` panels.
+private final class NonInteractiveTintBorderView: NSView {
+    private let tintFillColor: NSColor
+    private let rimBorderColor: NSColor
+    private let targetCornerRadius: CGFloat
+
+    init(frame: NSRect, cornerRadius: CGFloat, tintColor: NSColor, borderColor: NSColor) {
+        self.targetCornerRadius = cornerRadius
+        self.tintFillColor = tintColor
+        self.rimBorderColor = borderColor
+        super.init(frame: frame)
+        wantsLayer = true
+        autoresizingMask = [.width, .height]
+        applyLayerStyle()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
+    }
+
+    override func layout() {
+        super.layout()
+        applyLayerStyle()
+    }
+
+    private func applyLayerStyle() {
+        guard let layer else { return }
+        layer.backgroundColor = tintFillColor.cgColor
+        layer.borderWidth = 1.0
+        layer.borderColor = rimBorderColor.cgColor
+        layer.cornerRadius = targetCornerRadius
+        layer.cornerCurve = .continuous
+        layer.masksToBounds = true
+    }
+}
+
+/// 100% opaque continuous-corner backdrop view used when Reduce Transparency or Increase Contrast is active.
+private final class OpaqueFloatingPanelBackdropView: NSView {
+    private let fillColor: NSColor
+    private let borderColor: NSColor
+    private let targetCornerRadius: CGFloat
+    private let borderWidth: CGFloat
+
+    init(
+        frame: NSRect,
+        cornerRadius: CGFloat,
+        fillColor: NSColor,
+        borderColor: NSColor,
+        borderWidth: CGFloat = 1.5
+    ) {
+        self.targetCornerRadius = cornerRadius
+        self.fillColor = fillColor
+        self.borderColor = borderColor
+        self.borderWidth = borderWidth
+        super.init(frame: frame)
+        wantsLayer = true
+        autoresizingMask = [.width, .height]
+        applyLayerStyle()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layout() {
+        super.layout()
+        applyLayerStyle()
+    }
+
+    private func applyLayerStyle() {
+        guard let layer else { return }
+        layer.backgroundColor = fillColor.cgColor
+        layer.borderWidth = borderWidth
+        layer.borderColor = borderColor.cgColor
+        layer.cornerRadius = targetCornerRadius
+        layer.cornerCurve = .continuous
+        layer.masksToBounds = true
+    }
+}
+
+/// Pure-native AppKit root-view factory for tight-sized floating `NSPanel` chrome (HUD bar & popovers):
+/// - Reduce Transparency / Increase Contrast: opaque solid surface with `.continuous` squircle corners + 1.5pt border.
+/// - macOS 26+ (Tahoe / SDK 26+): native AppKit `NSGlassEffectView` directly as `panel.contentView` with
+///   `contentView` hosting the transparent SwiftUI `NSHostingView` (single unified backdrop — eliminates SwiftUI
+///   `.glassEffect()` partial dirty-rect vertical seams on hover).
+/// - macOS 13–15: `ContinuousVisualEffectNSView(.hudWindow, .behindWindow, .active)` with smoked tint + rim border.
+@MainActor
+public enum OpenScreenFloatingGlassHost {
+    public static let defaultFloatingHudTint = NSColor(srgbRed: 0.06, green: 0.08, blue: 0.12, alpha: 0.62)
+
+    /// Detaches an embedded content view from an existing floating glass root view before rebuilding.
+    public static func detachContentView(_ contentView: NSView, from rootView: NSView?) {
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *), let glassView = rootView as? NSGlassEffectView {
+            if glassView.contentView === contentView {
+                glassView.contentView = nil
+            }
+        }
+        #endif
+        contentView.removeFromSuperview()
+    }
+
+    /// Creates the tight panel's root `contentView` wrapping `embeddedView` (e.g. a transparent `NSHostingView`).
+    public static func makePanelRootView(
+        wrapping embeddedView: NSView,
+        size: CGSize,
+        cornerRadius: CGFloat,
+        tintColor: NSColor = defaultFloatingHudTint,
+        opaqueFill: NSColor,
+        opaqueBorder: NSColor
+    ) -> NSView {
+        let bounds = NSRect(origin: .zero, size: size)
+        embeddedView.frame = bounds
+        embeddedView.autoresizingMask = [.width, .height]
+
+        let reduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        let increaseContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        let profile = OpenScreenDesignProfileCache.shared.resolve(
+            darkMode: true,
+            reduceTransparency: reduceTransparency,
+            highContrast: increaseContrast
+        )
+        let forceOpaque = reduceTransparency || increaseContrast || !profile.chromeUsesOsMaterial
+
+        if forceOpaque {
+            let resolvedBorder = increaseContrast
+                ? NSColor.white.withAlphaComponent(0.45)
+                : opaqueBorder
+            let opaqueView = OpaqueFloatingPanelBackdropView(
+                frame: bounds,
+                cornerRadius: cornerRadius,
+                fillColor: opaqueFill,
+                borderColor: resolvedBorder,
+                borderWidth: 1.5
+            )
+            opaqueView.addSubview(embeddedView)
+            return opaqueView
+        }
+
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *) {
+            let glassView = NSGlassEffectView(frame: bounds)
+            glassView.autoresizingMask = [.width, .height]
+            glassView.style = .regular
+            glassView.cornerRadius = cornerRadius
+            glassView.tintColor = tintColor
+            glassView.layer?.cornerCurve = .continuous
+            glassView.contentView = embeddedView
+            return glassView
+        }
+        #endif
+
+        let vfx = ContinuousVisualEffectNSView(frame: bounds)
+        vfx.autoresizingMask = [.width, .height]
+        vfx.material = .hudWindow
+        vfx.blendingMode = .behindWindow
+        vfx.state = .active
+        vfx.isEmphasized = false
+        vfx.targetCornerRadius = cornerRadius
+        vfx.isCapsuleShape = false
+        vfx.applyContinuousCornerMaskIfNeeded()
+
+        let tintOverlay = NonInteractiveTintBorderView(
+            frame: bounds,
+            cornerRadius: cornerRadius,
+            tintColor: tintColor,
+            borderColor: NSColor.white.withAlphaComponent(0.18)
+        )
+        vfx.addSubview(tintOverlay)
+        vfx.addSubview(embeddedView)
+        return vfx
+    }
+}
+
 /// Batches sibling macOS 26 Tahoe Liquid Glass surfaces into a single Metal pass via
 /// `GlassEffectContainer`, while degrading cleanly to a zero-overhead passthrough on macOS 13–15
 /// or when Reduce Transparency / Increase Contrast is enabled.

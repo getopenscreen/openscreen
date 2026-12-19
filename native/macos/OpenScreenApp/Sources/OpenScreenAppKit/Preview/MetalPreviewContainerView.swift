@@ -2,18 +2,22 @@ import AppKit
 import AVFoundation
 import COpenScreenCore
 import CoreGraphics
+import CoreMedia
 import CoreVideo
 import Foundation
 import OpenScreenCoreBridge
 import QuartzCore
 import SwiftUI
 
-/// Non-blocking async VideoToolbox hardware video decoder with:
-/// - Zero main-thread blocking (`submitTarget` returns in < 0.05ms with cached or last valid `CVPixelBuffer`)
-/// - Latest-wins coalesced background scrub worker (`AVAssetImageGenerator` keyframe-fast while scrubbing, exact on settle)
-/// - 64-frame LRU `CVPixelBuffer` cache (IOSurface/Metal compatible)
-/// - Continuous `AVPlayer` + `AVPlayerItemVideoOutput` zero-copy playback path (only seeks on >150ms drift)
-/// - EOF frame hold (never flashes black at end of clip)
+/// Non-blocking zero-copy VideoToolbox hardware video decoder with:
+/// - Zero main-thread blocking (`copyPixelBuffer` returns in < 0.05ms with cached or held `CVPixelBuffer`)
+/// - 100% zero-copy scrub decode via persistent `AVAssetReader` + `AVAssetReaderTrackOutput`
+///   (`kCVPixelFormatType_32BGRA` + `kCVPixelBufferMetalCompatibilityKey` + IOSurface, ZERO `CGImage` roundtrip!)
+/// - Latest-wins coalesced background scrub worker with strict generation & monotonic closer-to-target
+///   acceptance (eliminating out-of-order / backward / ±0.35s keyframe-snap glitches)
+/// - Exact-PTS LRU `CVPixelBuffer` cache that promotes `lastValidFrame` on every hit + EOF frame hold
+/// - Coalesced continuous `AVPlayer` + `AVPlayerItemVideoOutput` zero-copy playback path with
+///   `itemTimeForDisplay` validation (no overlapping seeks, no stale pre-seek cache poisoning)
 /// - Full `os_perf_record_video_decode` (`videotoolbox`) telemetry reporting
 public final class ZeroCopyPreviewPlayer: ObservableObject, @unchecked Sendable {
     private let lock = NSLock()
@@ -23,25 +27,26 @@ public final class ZeroCopyPreviewPlayer: ObservableObject, @unchecked Sendable 
     private var player: AVPlayer?
     private var videoOutput: AVPlayerItemVideoOutput?
     private var asset: AVURLAsset?
-    private var scrubGenerator: AVAssetImageGenerator?
-    private var exactGenerator: AVAssetImageGenerator?
+    private var videoTrack: AVAssetTrack?
     private var loadedPath: String?
-    private var assetDurationSec: Double = 0
 
-    // Latest-wins coalesced scrub request state
-    private var pendingRequest: (sourceSec: Double, keyframeFast: Bool)?
-    private var workerScheduled: Bool = false
+    // Coalesced playback seek state (prevents overlapping AVPlayer.seek bursts and stale pre-seek frames)
+    private var playbackActive: Bool = false
+    private var playbackTargetRate: Float = 1.0
+    private var playbackSeekInFlight: Bool = false
+    private var playbackSeekGeneration: UInt64 = 0
+    private var playbackSeekTargetSec: Double = -1
 
-    // 64-frame LRU cache (quantized to 1/30s buckets) + EOF-held last valid frame
-    private var frameCache: [Int: CVPixelBuffer] = [:]
-    private var cacheOrder: [Int] = []
-    private let maxCacheFrames = 64
-    private var lastValidPixelBuffer: CVPixelBuffer?
-    private var lastDecodedSourceSec: Double = -1
+    // Pure scrub/cache/generation state machine (synchronized under `lock`)
+    private var coordinator = ScrubFrameCoordinator<CVPixelBuffer>(maxCacheFrames: 32)
+
+    // Persistent zero-copy hardware reader (accessed EXCLUSIVELY on `decodeQueue`)
+    private var readerSession: ZeroCopyAssetReaderSession?
+    // Latest-wins paused-only still conversion handoff (synchronized under `lock`)
+    private var pendingPausedStill: (buffer: CVPixelBuffer, targetSec: Double, loadGeneration: UInt64)?
 
     @Published public var previewFrameImage: NSImage?
     public var perfTelemetry: OpenScreenPerfTelemetry?
-    private var requestedStillBucket: Int?
 
     public func pausedImage(path: String?) -> NSImage? {
         lock.lock()
@@ -53,10 +58,31 @@ public final class ZeroCopyPreviewPlayer: ObservableObject, @unchecked Sendable 
         self.perfTelemetry = perfTelemetry
     }
 
+    deinit {
+        player?.pause()
+    }
+
     public var hasHeldFrame: Bool {
         lock.lock()
         defer { lock.unlock() }
-        return lastValidPixelBuffer != nil
+        return coordinator.lastValidFrame != nil
+    }
+
+    /// Actual presentation timestamp of the currently displayed `CVPixelBuffer` (`-1` if none).
+    public var lastDisplayedSourceSec: Double {
+        lock.lock()
+        defer { lock.unlock() }
+        return coordinator.lastValidFrameSec
+    }
+
+    /// Returns `true` during the brief settle window right after scrubbing or playback stops,
+    /// keeping the live Metal frame visible until `previewFrameImage` catches up to `targetSec`.
+    public func isSettlingPausedImage(path: String?, targetSec: Double) -> Bool {
+        let now = CACurrentMediaTime()
+        lock.lock()
+        defer { lock.unlock() }
+        guard let path, loadedPath == path else { return false }
+        return coordinator.isSettlingPausedStill(targetSec: targetSec, hostTime: now)
     }
 
     public func loadIfNeeded(path: String?) {
@@ -70,28 +96,24 @@ public final class ZeroCopyPreviewPlayer: ObservableObject, @unchecked Sendable 
         player = nil
         videoOutput = nil
         asset = nil
-        scrubGenerator = nil
-        exactGenerator = nil
-        requestedStillBucket = nil
-        lastValidPixelBuffer = nil
-        lastDecodedSourceSec = -1
-        frameCache.removeAll()
-        cacheOrder.removeAll()
-        pendingRequest = nil
+        videoTrack = nil
+        playbackActive = false
+        playbackSeekInFlight = false
+        playbackSeekGeneration &+= 1
+        playbackSeekTargetSec = -1
+        pendingPausedStill = nil
+        coordinator.resetForNewAsset()
         lock.unlock()
 
         previous?.pause()
+        decodeQueue.async { [weak self] in
+            self?.readerSession?.cancel()
+            self?.readerSession = nil
+        }
         DispatchQueue.main.async { [weak self] in self?.previewFrameImage = nil }
         guard let path, !path.isEmpty else { return }
         let url = URL(fileURLWithPath: path)
         guard FileManager.default.fileExists(atPath: url.path) else {
-            lock.lock()
-            player = nil
-            videoOutput = nil
-            asset = nil
-            scrubGenerator = nil
-            exactGenerator = nil
-            lock.unlock()
             return
         }
 
@@ -100,6 +122,7 @@ public final class ZeroCopyPreviewPlayer: ObservableObject, @unchecked Sendable 
         let attrs: [String: Any] = [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
             kCVPixelBufferMetalCompatibilityKey as String: true,
+            kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any],
         ]
         let output = AVPlayerItemVideoOutput(pixelBufferAttributes: attrs)
         item.add(output)
@@ -107,275 +130,465 @@ public final class ZeroCopyPreviewPlayer: ObservableObject, @unchecked Sendable 
         avPlayer.isMuted = true
         avPlayer.automaticallyWaitsToMinimizeStalling = false
 
-        let fastGen = AVAssetImageGenerator(asset: urlAsset)
-        fastGen.appliesPreferredTrackTransform = true
-        fastGen.requestedTimeToleranceBefore = CMTime(seconds: 0.35, preferredTimescale: 600)
-        fastGen.requestedTimeToleranceAfter = CMTime(seconds: 0.35, preferredTimescale: 600)
-
-        let exactGen = AVAssetImageGenerator(asset: urlAsset)
-        exactGen.appliesPreferredTrackTransform = true
-        exactGen.requestedTimeToleranceBefore = CMTime(seconds: 0.02, preferredTimescale: 600)
-        exactGen.requestedTimeToleranceAfter = CMTime(seconds: 0.02, preferredTimescale: 600)
-
         let durSec = CMTimeGetSeconds(urlAsset.duration)
+        let track = urlAsset.tracks(withMediaType: .video).first
+        let nominalFPS = Double(track?.nominalFrameRate ?? 0)
+        let minDurSec = track.map { CMTimeGetSeconds($0.minFrameDuration) } ?? 0
+        let frameDurSec: Double = {
+            if nominalFPS.isFinite && nominalFPS >= 5.0 && nominalFPS <= 240.0 {
+                return 1.0 / nominalFPS
+            }
+            if minDurSec.isFinite && minDurSec >= (1.0 / 240.0) && minDurSec <= 0.2 {
+                return minDurSec
+            }
+            return 1.0 / 30.0
+        }()
 
         lock.lock()
+        guard self.loadedPath == path else {
+            lock.unlock()
+            avPlayer.pause()
+            return
+        }
         self.asset = urlAsset
+        self.videoTrack = track
         self.player = avPlayer
         self.videoOutput = output
-        self.scrubGenerator = fastGen
-        self.exactGenerator = exactGen
-        self.assetDurationSec = durSec.isFinite && durSec > 0 ? durSec : 0
+        self.coordinator.updateAssetMetadata(durationSec: durSec, nominalFrameDurationSec: frameDurSec)
+        let shouldStart = self.coordinator.enqueueWarmDecode(sourceSec: 0.0, needsStillImage: true)
         lock.unlock()
 
-        // Pre-warm frame 0 asynchronously on decode queue
-        enqueueAsyncDecode(sourceSec: 0.0, keyframeFast: false)
+        if shouldStart {
+            decodeQueue.async { [weak self] in
+                self?.drainDecodeLoop()
+            }
+        }
     }
 
     public func syncPlaybackTransport(playing: Bool, sourceSec: Double, rate: Double) {
         lock.lock()
         let avPlayer = player
-        let dur = assetDurationSec
+        let dur = coordinator.assetDurationSec
+        let loadGen = coordinator.loadGeneration
+        let wasPlaying = playbackActive
+        let seekInFlight = playbackSeekInFlight
+        let seekTarget = playbackSeekTargetSec
         lock.unlock()
         guard let avPlayer else { return }
 
-        let safeSec = dur > 0 ? min(max(0, sourceSec), max(0, dur - 0.03)) : max(0, sourceSec)
+        let safeSec = ScrubFrameCoordinator<CVPixelBuffer>.clampSourceSec(sourceSec, duration: dur)
         if playing {
-            let currentSec = CMTimeGetSeconds(avPlayer.currentTime())
-            if !currentSec.isFinite || abs(currentSec - safeSec) > 0.16 {
-                let target = CMTime(seconds: safeSec, preferredTimescale: 600)
-                avPlayer.seek(to: target, toleranceBefore: CMTime(seconds: 0.05, preferredTimescale: 600), toleranceAfter: CMTime(seconds: 0.05, preferredTimescale: 600))
+            if !wasPlaying {
+                // Release scrub AVAssetReader while active playback runs on AVPlayer.
+                decodeQueue.async { [weak self] in
+                    self?.readerSession?.cancel()
+                    self?.readerSession = nil
+                }
             }
             let targetRate = Float(max(0.25, min(4.0, rate)))
-            if abs(avPlayer.rate - targetRate) > 0.01 {
-                avPlayer.rate = targetRate
+            let currentSec = CMTimeGetSeconds(avPlayer.currentTime())
+            let drifted = !currentSec.isFinite || abs(currentSec - safeSec) > 0.16
+            let needsSeek = drifted && (!seekInFlight || abs(seekTarget - safeSec) > 0.5)
+
+            if needsSeek {
+                lock.lock()
+                playbackActive = true
+                playbackTargetRate = targetRate
+                playbackSeekInFlight = true
+                playbackSeekTargetSec = safeSec
+                playbackSeekGeneration &+= 1
+                let seekGen = playbackSeekGeneration
+                lock.unlock()
+
+                if avPlayer.rate != 0 {
+                    avPlayer.pause()
+                }
+                let target = CMTime(seconds: safeSec, preferredTimescale: 600)
+                let tol = CMTime(seconds: 0.03, preferredTimescale: 600)
+                avPlayer.seek(to: target, toleranceBefore: tol, toleranceAfter: tol) { [weak self] _ in
+                    self?.handlePlaybackSeekCompleted(
+                        loadGeneration: loadGen,
+                        seekGeneration: seekGen
+                    )
+                }
+            } else {
+                lock.lock()
+                playbackActive = true
+                playbackTargetRate = targetRate
+                let stillSeeking = playbackSeekInFlight
+                lock.unlock()
+                if !stillSeeking && abs(avPlayer.rate - targetRate) > 0.01 {
+                    avPlayer.rate = targetRate
+                }
             }
-        } else if avPlayer.rate != 0 {
-            avPlayer.pause()
+        } else {
+            lock.lock()
+            playbackActive = false
+            playbackSeekInFlight = false
+            playbackSeekGeneration &+= 1
+            lock.unlock()
+            if avPlayer.rate != 0 {
+                avPlayer.pause()
+            }
+        }
+    }
+
+    private func handlePlaybackSeekCompleted(
+        loadGeneration loadGen: UInt64,
+        seekGeneration seekGen: UInt64
+    ) {
+        lock.lock()
+        guard coordinator.loadGeneration == loadGen,
+              playbackSeekGeneration == seekGen else {
+            lock.unlock()
+            return
+        }
+        playbackSeekInFlight = false
+        let shouldPlay = playbackActive
+        lock.unlock()
+
+        if shouldPlay {
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.lock.lock()
+                let stillActive = self.coordinator.loadGeneration == loadGen
+                    && self.playbackSeekGeneration == seekGen
+                    && self.playbackActive
+                let avPlayer = stillActive ? self.player : nil
+                let targetRate = self.playbackTargetRate
+                self.lock.unlock()
+                if let avPlayer, abs(avPlayer.rate - targetRate) > 0.01 {
+                    avPlayer.rate = targetRate
+                }
+            }
         }
     }
 
     /// Non-blocking frame fetch for both playback and high-frequency scrubbing.
     /// Returns immediately (< 0.2ms) with zero-copy `AVPlayerItemVideoOutput` buffer, LRU cache hit,
-    /// or EOF-held `lastValidPixelBuffer`, while coalescing scrub decode requests onto `decodeQueue`.
+    /// or held `lastValidFrame`, while coalescing zero-copy `AVAssetReader` scrub decodes onto `decodeQueue`.
     public func copyPixelBuffer(
         atSourceSec sourceSec: Double,
         playing: Bool = false,
         scrubbing: Bool = false
     ) -> CVPixelBuffer? {
         let t0 = CACurrentMediaTime()
-        lock.lock()
-        let avPlayer = player
-        let output = videoOutput
-        let dur = assetDurationSec
-        let held = lastValidPixelBuffer
-        let bucket = Int((max(0, sourceSec) * 30.0).rounded())
-        let cached = frameCache[bucket]
-        let requestStill = !playing && !scrubbing && requestedStillBucket != bucket
-        requestedStillBucket = playing || scrubbing ? nil : bucket
-        let perf = perfTelemetry
-        lock.unlock()
-
-        let clampedSec = dur > 0 ? min(max(0, sourceSec), max(0, dur - 0.03)) : max(0, sourceSec)
 
         // 1. Active playback path: non-blocking zero-copy IOSurface fetch from AVPlayerItemVideoOutput
-        if playing && !scrubbing, let avPlayer, let output {
-            let itemTime = output.itemTime(forHostTime: CACurrentMediaTime())
-            let lookupTime = (itemTime.isValid && itemTime.isNumeric)
-                ? itemTime
-                : CMTime(seconds: clampedSec, preferredTimescale: 600)
-            if output.hasNewPixelBuffer(forItemTime: lookupTime),
-               let fresh = output.copyPixelBuffer(forItemTime: lookupTime, itemTimeForDisplay: nil) {
-                let decodeMs = (CACurrentMediaTime() - t0) * 1000.0
-                storeFrame(fresh, bucket: bucket, sourceSec: clampedSec)
-                perf?.recordVideoDecode(
-                    decodeMs: decodeMs,
-                    cacheHit: false,
-                    keyframePreview: false,
-                    isHardware: true,
-                    backend: "videotoolbox"
-                )
-                return fresh
+        if playing && !scrubbing {
+            lock.lock()
+            let avPlayer = player
+            let output = videoOutput
+            let dur = coordinator.assetDurationSec
+            let seekInFlight = playbackSeekInFlight
+            let held = coordinator.lastValidFrame
+            let perf = perfTelemetry
+            lock.unlock()
+
+            let clampedSec = ScrubFrameCoordinator<CVPixelBuffer>.clampSourceSec(sourceSec, duration: dur)
+            if !seekInFlight, let avPlayer, let output {
+                let itemTime = output.itemTime(forHostTime: CACurrentMediaTime())
+                let lookupTime = (itemTime.isValid && itemTime.isNumeric)
+                    ? itemTime
+                    : CMTime(seconds: clampedSec, preferredTimescale: 600)
+                if output.hasNewPixelBuffer(forItemTime: lookupTime) {
+                    var displayTime = CMTime.invalid
+                    if let fresh = output.copyPixelBuffer(forItemTime: lookupTime, itemTimeForDisplay: &displayTime) {
+                        let actualSec = Self.resolveActualSeconds(
+                            displayTime: displayTime,
+                            fallbackTime: avPlayer.currentTime(),
+                            defaultSec: clampedSec
+                        )
+                        lock.lock()
+                        let accepted = coordinator.acceptPlaybackFrame(
+                            fresh,
+                            actualSec: actualSec,
+                            expectedSec: clampedSec,
+                            seekInFlight: seekInFlight
+                        )
+                        lock.unlock()
+                        if accepted {
+                            let decodeMs = (CACurrentMediaTime() - t0) * 1000.0
+                            perf?.recordVideoDecode(
+                                decodeMs: decodeMs,
+                                cacheHit: false,
+                                keyframePreview: false,
+                                isHardware: true,
+                                backend: "videotoolbox"
+                            )
+                            return fresh
+                        }
+                    }
+                }
+
+                // Fallback to current player time if host-time buffer was already latched
+                let curTime = avPlayer.currentTime()
+                if curTime.isValid && curTime.isNumeric {
+                    var displayTime = CMTime.invalid
+                    if let fresh = output.copyPixelBuffer(forItemTime: curTime, itemTimeForDisplay: &displayTime) {
+                        let actualSec = Self.resolveActualSeconds(
+                            displayTime: displayTime,
+                            fallbackTime: curTime,
+                            defaultSec: clampedSec
+                        )
+                        lock.lock()
+                        let accepted = coordinator.acceptPlaybackFrame(
+                            fresh,
+                            actualSec: actualSec,
+                            expectedSec: clampedSec,
+                            seekInFlight: seekInFlight
+                        )
+                        lock.unlock()
+                        if accepted {
+                            return fresh
+                        }
+                    }
+                }
             }
-            // Fallback to current player time if host-time buffer already presented
-            let curTime = avPlayer.currentTime()
-            if curTime.isValid && curTime.isNumeric,
-               let fresh = output.copyPixelBuffer(forItemTime: curTime, itemTimeForDisplay: nil) {
-                storeFrame(fresh, bucket: bucket, sourceSec: clampedSec)
-                return fresh
-            }
-            // If near EOF or between frames, hold last valid frame (never flash black)
-            if let cached {
-                return cached
-            }
+
+            // Between frames or while playback seek aligns: hold last valid frame (never flash black)
             if held == nil {
-                enqueueAsyncDecode(sourceSec: clampedSec, keyframeFast: true)
+                lock.lock()
+                let shouldStart = coordinator.enqueueWarmDecode(sourceSec: clampedSec, needsStillImage: false)
+                lock.unlock()
+                if shouldStart {
+                    decodeQueue.async { [weak self] in
+                        self?.drainDecodeLoop()
+                    }
+                }
             }
             return held
         }
 
-        // Cached pixel buffers can be from a playback or scrub frame. The
-        // paused SwiftUI layer still needs an exact image at the new playhead.
-        if requestStill { enqueueAsyncDecode(sourceSec: clampedSec, keyframeFast: false, force: true) }
-        // 2. Scrub / Paused Seek path: instant LRU cache hit OR latest-wins async background decode
-        if let cached {
+        // 2. Scrub / Paused Seek path: zero-copy LRU cache hit OR latest-wins zero-copy AVAssetReader decode
+        lock.lock()
+        let outcome = coordinator.requestScrubOrPausedFrame(
+            atSourceSec: sourceSec,
+            scrubbing: scrubbing,
+            hostTime: t0
+        )
+        let loadGen = coordinator.loadGeneration
+        let targetSecForStill = coordinator.targetSec
+        let perf = perfTelemetry
+        let hasStillWork: Bool
+        if let stillBuffer = outcome.stillSourceFrame {
+            pendingPausedStill = (stillBuffer, targetSecForStill, loadGen)
+            hasStillWork = true
+        } else {
+            hasStillWork = false
+        }
+        lock.unlock()
+
+        if hasStillWork {
+            decodeQueue.async { [weak self] in
+                self?.drainPendingPausedStill()
+            }
+        }
+
+        if outcome.shouldStartWorker {
+            decodeQueue.async { [weak self] in
+                self?.drainDecodeLoop()
+            }
+        }
+
+        if outcome.cacheHit, let frame = outcome.frame {
             let decodeMs = (CACurrentMediaTime() - t0) * 1000.0
             perf?.recordVideoDecode(
                 decodeMs: decodeMs,
                 cacheHit: true,
-                keyframePreview: scrubbing,
+                keyframePreview: false,
                 isHardware: true,
                 backend: "videotoolbox"
             )
-            return cached
+            return frame
         }
 
-        // Cache miss: schedule latest-wins async decode on background worker (zero main-thread block!)
-        if !requestStill { enqueueAsyncDecode(sourceSec: clampedSec, keyframeFast: scrubbing) }
-        return held
+        return outcome.frame
     }
 
-    /// Synchronous warm-decode helper used by offline benchmarks/tests to verify decoded pixel buffer availability.
+    /// Synchronous warm-decode helper used by offline benchmarks/tests to verify zero-copy
+    /// VideoToolbox `CVPixelBuffer` availability.
     public func decodeSynchronouslyForBenchmark(atSourceSec sourceSec: Double, keyframeFast: Bool) -> CVPixelBuffer? {
         decodeQueue.sync {
-            performDecode(sourceSec: sourceSec, keyframeFast: keyframeFast)
-        }
-    }
-
-    private func storeFrame(_ pb: CVPixelBuffer, bucket: Int, sourceSec: Double) {
-        lock.lock()
-        lastValidPixelBuffer = pb
-        lastDecodedSourceSec = sourceSec
-        if frameCache[bucket] == nil {
-            cacheOrder.append(bucket)
-            if cacheOrder.count > maxCacheFrames {
-                let evicted = cacheOrder.removeFirst()
-                frameCache.removeValue(forKey: evicted)
-            }
-        }
-        frameCache[bucket] = pb
-        lock.unlock()
-    }
-
-    private func enqueueAsyncDecode(sourceSec: Double, keyframeFast: Bool, force: Bool = false) {
-        lock.lock()
-        if !force && abs(sourceSec - lastDecodedSourceSec) < 0.016 && lastValidPixelBuffer != nil && pendingRequest == nil {
+            lock.lock()
+            let req = coordinator.makeDirectDecodeRequest(
+                sourceSec: sourceSec,
+                needsStillImage: !keyframeFast
+            )
             lock.unlock()
-            return
-        }
-        // Latest-wins coalescing: overwrite any older unstarted scrub target
-        pendingRequest = (sourceSec, keyframeFast)
-        if workerScheduled {
-            lock.unlock()
-            return
-        }
-        workerScheduled = true
-        lock.unlock()
-
-        decodeQueue.async { [weak self] in
-            self?.drainDecodeLoop()
+            return performDecode(request: req)
         }
     }
 
     private func drainDecodeLoop() {
         while true {
             lock.lock()
-            guard let req = pendingRequest else {
-                workerScheduled = false
+            guard let req = coordinator.popNextRequest() else {
                 lock.unlock()
                 return
             }
-            pendingRequest = nil
             lock.unlock()
 
-            _ = performDecode(sourceSec: req.sourceSec, keyframeFast: req.keyframeFast)
+            _ = performDecode(request: req)
         }
     }
 
     @discardableResult
-    private func performDecode(sourceSec: Double, keyframeFast: Bool) -> CVPixelBuffer? {
+    private func performDecode(request: ScrubFrameCoordinator<CVPixelBuffer>.DecodeRequest) -> CVPixelBuffer? {
         let t0 = CACurrentMediaTime()
         lock.lock()
-        let gen = keyframeFast ? scrubGenerator : exactGenerator
-        let path = loadedPath
-        let dur = assetDurationSec
+        guard request.loadGeneration == coordinator.loadGeneration,
+              let path = loadedPath,
+              let urlAsset = asset,
+              let track = videoTrack else {
+            lock.unlock()
+            return nil
+        }
+        let frameDur = coordinator.nominalFrameDurationSec
         let perf = perfTelemetry
         lock.unlock()
 
-        guard let gen else { return nil }
-        let safeSec = dur > 0 ? min(max(0, sourceSec), max(0, dur - 0.03)) : max(0, sourceSec)
-        let bucket = Int((safeSec * 30.0).rounded())
-        let cmTime = CMTime(seconds: safeSec, preferredTimescale: 600)
+        let session: ZeroCopyAssetReaderSession
+        if let existing = readerSession, existing.path == path {
+            session = existing
+        } else {
+            readerSession?.cancel()
+            let created = ZeroCopyAssetReaderSession(
+                path: path,
+                asset: urlAsset,
+                track: track,
+                frameDurationSec: frameDur
+            )
+            readerSession = created
+            session = created
+        }
 
-        guard let cgImage = try? gen.copyCGImage(at: cmTime, actualTime: nil),
-              let pb = Self.makeMetalCompatiblePixelBuffer(from: cgImage) else {
+        guard let decoded = session.decodeFrame(at: request.sourceSec) else {
+            lock.lock()
+            coordinator.clearSettleIfIdle(loadGeneration: request.loadGeneration)
+            lock.unlock()
             return nil
         }
+
         let decodeMs = (CACurrentMediaTime() - t0) * 1000.0
         lock.lock()
-        let current = loadedPath == path
+        let commit = coordinator.commitDecodedFrame(
+            decoded.buffer,
+            actualSec: decoded.ptsSec,
+            for: request
+        )
+        let targetSecForStill = coordinator.targetSec
         lock.unlock()
-        guard current else { return nil }
-        storeFrame(pb, bucket: bucket, sourceSec: safeSec)
-        if !keyframeFast {
-            let img = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                self.lock.lock()
-                let current = self.loadedPath == path
-                self.lock.unlock()
-                if current { self.previewFrameImage = img }
-            }
+
+        if commit.shouldPublishPausedStill {
+            publishPausedStill(
+                from: decoded.buffer,
+                targetSec: targetSecForStill,
+                loadGeneration: request.loadGeneration
+            )
         }
+
         perf?.recordVideoDecode(
             decodeMs: decodeMs,
             cacheHit: false,
-            keyframePreview: keyframeFast,
+            keyframePreview: false,
             isHardware: true,
             backend: "videotoolbox"
         )
-        return pb
+        return decoded.buffer
     }
 
-    private static func makeMetalCompatiblePixelBuffer(from cgImage: CGImage) -> CVPixelBuffer? {
-        let width = cgImage.width
-        let height = cgImage.height
-        guard width > 0, height > 0 else { return nil }
-        let attrs: [String: Any] = [
-            kCVPixelBufferCGImageCompatibilityKey as String: true,
-            kCVPixelBufferCGBitmapContextCompatibilityKey as String: true,
-            kCVPixelBufferMetalCompatibilityKey as String: true,
-            kCVPixelBufferIOSurfacePropertiesKey as String: [:],
-        ]
-        var pbOut: CVPixelBuffer?
-        let status = CVPixelBufferCreate(
-            kCFAllocatorDefault,
-            width,
-            height,
-            kCVPixelFormatType_32BGRA,
-            attrs as CFDictionary,
-            &pbOut
+    private func drainPendingPausedStill() {
+        lock.lock()
+        let job = pendingPausedStill
+        pendingPausedStill = nil
+        lock.unlock()
+        guard let job else { return }
+        publishPausedStill(
+            from: job.buffer,
+            targetSec: job.targetSec,
+            loadGeneration: job.loadGeneration
         )
-        guard status == kCVReturnSuccess, let pb = pbOut else { return nil }
-        CVPixelBufferLockBaseAddress(pb, [])
-        defer { CVPixelBufferUnlockBaseAddress(pb, []) }
-        guard let base = CVPixelBufferGetBaseAddress(pb) else { return nil }
-        let bytesPerRow = CVPixelBufferGetBytesPerRow(pb)
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-        let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
-        guard let ctx = CGContext(
-            data: base,
+    }
+
+    /// Converts a settled paused `CVPixelBuffer` into an `NSImage` for the static SwiftUI stage.
+    /// Invoked strictly off-main-thread ONLY once when paused/settled (NEVER during live playback or scrubbing).
+    private func publishPausedStill(
+        from pixelBuffer: CVPixelBuffer,
+        targetSec: Double,
+        loadGeneration loadGen: UInt64
+    ) {
+        lock.lock()
+        let stillValid = (coordinator.loadGeneration == loadGen && !coordinator.isScrubbing)
+        lock.unlock()
+        guard stillValid, let cgImage = Self.makePausedCGImage(from: pixelBuffer) else { return }
+
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            let accepted = !self.coordinator.isScrubbing
+                && self.coordinator.markPausedStillPublished(forTargetSec: targetSec, loadGeneration: loadGen)
+            self.lock.unlock()
+            if accepted {
+                self.previewFrameImage = NSImage(
+                    cgImage: cgImage,
+                    size: NSSize(width: cgImage.width, height: cgImage.height)
+                )
+            }
+        }
+    }
+
+    private static func resolveActualSeconds(
+        displayTime: CMTime,
+        fallbackTime: CMTime,
+        defaultSec: Double
+    ) -> Double {
+        if displayTime.isValid && displayTime.isNumeric {
+            let s = CMTimeGetSeconds(displayTime)
+            if s.isFinite && s >= 0 { return s }
+        }
+        if fallbackTime.isValid && fallbackTime.isNumeric {
+            let s = CMTimeGetSeconds(fallbackTime)
+            if s.isFinite && s >= 0 { return s }
+        }
+        return defaultSec
+    }
+
+    /// Builds a paused-only `CGImage` directly from a settled `kCVPixelFormatType_32BGRA` buffer.
+    /// Never called on the live Metal playback or scrubbing paths.
+    private static func makePausedCGImage(from pixelBuffer: CVPixelBuffer) -> CGImage? {
+        guard CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_32BGRA else {
+            return nil
+        }
+        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+        let width = CVPixelBufferGetWidth(pixelBuffer)
+        let height = CVPixelBufferGetHeight(pixelBuffer)
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
+        guard width > 0, height > 0, bytesPerRow >= width * 4,
+              let base = CVPixelBufferGetBaseAddress(pixelBuffer) else {
+            CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly)
+            return nil
+        }
+        let pixelData = Data(bytes: base, count: bytesPerRow * height)
+        CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly)
+
+        guard let provider = CGDataProvider(data: pixelData as CFData) else { return nil }
+        let bitmapInfo = CGBitmapInfo(
+            rawValue: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.noneSkipFirst.rawValue
+        )
+        return CGImage(
             width: width,
             height: height,
             bitsPerComponent: 8,
+            bitsPerPixel: 32,
             bytesPerRow: bytesPerRow,
-            space: colorSpace,
-            bitmapInfo: bitmapInfo
-        ) else {
-            return nil
-        }
-        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
-        return pb
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: bitmapInfo,
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: true,
+            intent: .defaultIntent
+        )
     }
 }
 
@@ -490,6 +703,7 @@ public final class WebcamSegmentationController: ObservableObject, @unchecked Se
     private struct PendingJob {
         let generation: UInt64
         let key: FrameKey
+        let sourceSec: Double
         let pixelBuffer: CVPixelBuffer
         let producePausedImage: Bool
         let configDir: URL?
@@ -510,6 +724,7 @@ public final class WebcamSegmentationController: ObservableObject, @unchecked Se
     private var lastMaskBytes: [UInt8] = []
     private var lastMaskSize: (width: Int, height: Int) = (0, 0)
     private var lastPausedCutoutKey: FrameKey?
+    private var scrubGate = WebcamMaskScrubGate()
     private var isActive: Bool = false
 
     private var pausedCutoutEntry: (path: String, image: NSImage)?
@@ -536,7 +751,9 @@ public final class WebcamSegmentationController: ObservableObject, @unchecked Se
         configDir: URL?
     ) {
         let bucket = Int((max(0, sourceSec) * 30.0).rounded())
-        let key = FrameKey(path: cameraPath, bucket: bucket, bufferID: ObjectIdentifier(pixelBuffer))
+        let bufferID = ObjectIdentifier(pixelBuffer)
+        let bufferToken = UInt(bitPattern: bufferID)
+        let key = FrameKey(path: cameraPath, bucket: bucket, bufferID: bufferID)
         let now = CACurrentMediaTime()
 
         lock.lock()
@@ -545,6 +762,17 @@ public final class WebcamSegmentationController: ObservableObject, @unchecked Se
             return
         }
         isActive = true
+        let hasPausedForBuffer = (lastPausedCutoutKey?.path == cameraPath && lastPausedCutoutKey?.bufferID == bufferID)
+        if !scrubGate.shouldSubmit(
+            path: cameraPath,
+            sourceSec: sourceSec,
+            bufferToken: bufferToken,
+            producePausedImage: producePausedImage,
+            hasPausedCutoutForToken: hasPausedForBuffer
+        ) {
+            lock.unlock()
+            return
+        }
         if lastMaskKey == key && (!producePausedImage || lastPausedCutoutKey == key) {
             lock.unlock()
             return
@@ -558,6 +786,7 @@ public final class WebcamSegmentationController: ObservableObject, @unchecked Se
         pendingJob = PendingJob(
             generation: gen,
             key: key,
+            sourceSec: sourceSec,
             pixelBuffer: pixelBuffer,
             producePausedImage: producePausedImage,
             configDir: configDir
@@ -587,6 +816,7 @@ public final class WebcamSegmentationController: ObservableObject, @unchecked Se
         lastMaskKey = nil
         lastPausedCutoutKey = nil
         pausedCutoutEntry = nil
+        scrubGate.reset()
         lock.unlock()
 
         DispatchQueue.main.async { [weak self] in
@@ -639,7 +869,13 @@ public final class WebcamSegmentationController: ObservableObject, @unchecked Se
                 }
 
                 lock.lock()
+                let hasNewer = (pendingJob != nil)
                 let stillCurrent = (generation == job.generation)
+                    && scrubGate.shouldPublishMask(
+                        path: job.key.path,
+                        sourceSec: job.sourceSec,
+                        hasNewerPendingJob: hasNewer
+                    )
                 if stillCurrent {
                     lastMaskKey = job.key
                     lastMaskBytes = maskBytes
@@ -1180,6 +1416,33 @@ public struct MetalZeroCopyCanvasRepresentable: NSViewRepresentable {
     @ObservedObject var services: AppServicesStore
     @Binding var viewportRect: OsViewportRect
 
+    public final class Coordinator {
+        struct LayoutSignature: Equatable {
+            let boundsWidth: Int
+            let boundsHeight: Int
+            let aspectRatio: String
+            let padding: Double
+            let layoutPreset: LayoutPresetModel
+            let framePreset: FramePreset
+            let formatFollowCursor: Bool
+            let webcamSize: Double
+            let webcamAnchor: String
+            let webcamShape: WebcamShape
+            let hasCamera: Bool
+            let cropRegion: AxcutClipCropRegionModel?
+            let sourceWidth: UInt32?
+            let sourceHeight: UInt32?
+        }
+
+        var lastLayoutSignature: LayoutSignature?
+
+        public init() {}
+    }
+
+    public func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
     @MainActor
     public init(
         controller: AppDocumentController,
@@ -1278,10 +1541,13 @@ public struct MetalZeroCopyCanvasRepresentable: NSViewRepresentable {
                    params.webcamRectNorm.z > 0.001,
                    let camPath = clip.camera,
                    let webcamBuffer {
+                    let actualCamSec = cameraPlayer.lastDisplayedSourceSec >= 0
+                        ? cameraPlayer.lastDisplayedSourceSec
+                        : camSec
                     webcamSegmenter.submit(
                         pixelBuffer: webcamBuffer,
                         cameraPath: camPath,
-                        sourceSec: camSec,
+                        sourceSec: actualCamSec,
                         playing: playing,
                         producePausedImage: !playing && !controller.isScrubbing,
                         configDir: services.configDir
@@ -1315,14 +1581,40 @@ public struct MetalZeroCopyCanvasRepresentable: NSViewRepresentable {
         }
         controller.onScrubFrameRequested = { [weak host] in
             presentFrame()
-            host?.renderCurrentFrame()
+            // When attached to a window, CADisplayLink presents cleanly at display vsync;
+            // avoid off-vsync nextDrawable() bursts from 120-1000 Hz mouse events that can
+            // starve CAMetalLayer's drawable pool and trip backpressure stalls.
+            if host?.window == nil {
+                host?.renderCurrentFrame()
+            }
         }
         return host
     }
 
     public func updateNSView(_ nsView: MetalZeroCopyHostView, context: Context) {
         previewPlayer.perfTelemetry = controller.perfTelemetry
-        nsView.needsLayout = true
+        let comp = controller.composition
+        let clip = controller.previewClip
+        let signature = Coordinator.LayoutSignature(
+            boundsWidth: Int(nsView.bounds.width.rounded()),
+            boundsHeight: Int(nsView.bounds.height.rounded()),
+            aspectRatio: comp.aspectRatio,
+            padding: comp.padding,
+            layoutPreset: controller.activeLayoutPreset(at: controller.timelineSec),
+            framePreset: comp.framePreset,
+            formatFollowCursor: comp.formatFollowCursor,
+            webcamSize: comp.webcamSize,
+            webcamAnchor: comp.webcamAnchor,
+            webcamShape: comp.webcamShape,
+            hasCamera: clip?.camera != nil,
+            cropRegion: clip?.cropRegion,
+            sourceWidth: clip?.sourceVideo?.width,
+            sourceHeight: clip?.sourceVideo?.height
+        )
+        if context.coordinator.lastLayoutSignature != signature {
+            context.coordinator.lastLayoutSignature = signature
+            nsView.needsLayout = true
+        }
     }
 }
 
@@ -1374,12 +1666,25 @@ public struct MetalPreviewContainerView: View {
                 clip: controller.previewClip,
                 hasCamera: hasCamera
             )
+            let clip = controller.previewClip
+            let sourceSec = clip?.sourceTime(controller.timelineSec) ?? controller.timelineSec
+            let screenSec = clip?.heldFrame ?? sourceSec
+            let camSec = max(0, sourceSec - (clip?.offset ?? 0))
+            let screenSettling = previewPlayer.isSettlingPausedImage(path: clip?.path, targetSec: screenSec)
+            let cameraSettling = hasCamera && cameraPlayer.isSettlingPausedImage(path: clip?.camera, targetSec: camSec)
+            let showLiveMetal = controller.playing || controller.isScrubbing || screenSettling || cameraSettling
+            let hideStaticCamera = showLiveMetal && cameraPlayer.hasHeldFrame
             ZStack(alignment: .topLeading) {
                 if controller.isEmptyProject {
                     emptyStageCTAView
                         .frame(width: geo.size.width, height: geo.size.height)
                 } else {
-                    composedStaticStageView(in: geo.size, layout: layout, hasCamera: hasCamera)
+                    composedStaticStageView(
+                        in: geo.size,
+                        layout: layout,
+                        hasCamera: hasCamera,
+                        hideStaticCamera: hideStaticCamera
+                    )
 
                     MetalZeroCopyCanvasRepresentable(
                         controller: controller,
@@ -1391,7 +1696,7 @@ public struct MetalPreviewContainerView: View {
                         viewportRect: $viewportRect
                     )
                     .frame(width: geo.size.width, height: geo.size.height)
-                    .opacity((controller.playing || controller.isScrubbing) ? 1.0 : 0.001)
+                    .opacity(showLiveMetal ? 1.0 : 0.001)
 
                     // Device frame chrome layered cleanly around screen rect in BOTH paused & live Metal playback
                     if controller.composition.framePreset != .none && layout.screenVisible {
@@ -1481,7 +1786,12 @@ public struct MetalPreviewContainerView: View {
 
     /// Exact Legacy v2.5.0 even-border composition framing + all 5 Camera Layout presets:
     /// Picture-in-Picture, Dual Frame, Vertical Stack, Camera Only, and No Webcam.
-    private func composedStaticStageView(in size: CGSize, layout: PreviewStageLayout, hasCamera: Bool) -> some View {
+    private func composedStaticStageView(
+        in size: CGSize,
+        layout: PreviewStageLayout,
+        hasCamera: Bool,
+        hideStaticCamera: Bool = false
+    ) -> some View {
         let comp = controller.composition
         let canvasW = layout.canvas.width
         let canvasH = layout.canvas.height
@@ -1624,8 +1934,10 @@ public struct MetalPreviewContainerView: View {
                 }
 
                 // 5. Webcam layer supporting PiP, Dual Frame, Vertical Stack, Fullscreen Camera Only,
-                //    and live ONNX background segmentation (Cutout / Blur / Custom) matching Rust export
-                if layout.cameraVisible, hasCamera,
+                //    and live ONNX background segmentation (Cutout / Blur / Custom) matching Rust export.
+                //    Hidden while live Metal renders a held webcam CVPixelBuffer so stale paused pixels
+                //    never ghost behind Cutout transparency or rounded borders during scrubbing.
+                if layout.cameraVisible, hasCamera, !hideStaticCamera,
                    let camImg = cameraPlayer.pausedImage(path: controller.previewClip?.camera) {
                     let camBgMode = services.onnxSegmentationAvailable
                         ? WebcamBackgroundEffectMode(modeString: comp.webcamBackgroundMode)

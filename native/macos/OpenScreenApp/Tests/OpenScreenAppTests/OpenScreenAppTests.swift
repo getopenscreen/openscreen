@@ -582,6 +582,92 @@ final class OpenScreenAppTests: XCTestCase {
         XCTAssertFalse(HUDHitTester.shouldAcceptMouseEvents(windowPoint: CGPoint(x: 5, y: 5), interactiveRects: [barRect]))
     }
 
+    func testHUDTightPanelGeometryPivotAndPopoverFlipping() {
+        let visible = CGRect(x: 0, y: 25, width: 1440, height: 875)
+
+        // 1. Tight panel sizing (no 694pt invisible air box)
+        XCTAssertLessThanOrEqual(HUDPanelGeometry.horizontalPanelSize.height, 64)
+        XCTAssertLessThanOrEqual(HUDPanelGeometry.verticalPanelSize.width, 64)
+
+        // 2. Full-screen drag reach all the way to top of visibleFrame (under menu bar)
+        let draggedToTop = HUDPanelGeometry.clampFrame(
+            CGRect(x: 200, y: 980, width: HUDPanelGeometry.horizontalPanelSize.width, height: HUDPanelGeometry.horizontalPanelSize.height),
+            to: visible
+        )
+        XCTAssertEqual(draggedToTop.maxY, visible.maxY, accuracy: 0.001)
+        XCTAssertTrue(visible.contains(draggedToTop))
+
+        // 3. Horizontal <-> Vertical pivots in place around currentFrame.midX / midY (no edge teleport)
+        let customHorizontal = CGRect(x: 220, y: 580, width: 668, height: 52)
+        let pivotedVertical = HUDPanelGeometry.transitionedFrame(
+            from: customHorizontal,
+            toVertical: true,
+            visibleFrame: visible
+        )
+        XCTAssertEqual(pivotedVertical.midX, customHorizontal.midX, accuracy: 0.001)
+        XCTAssertEqual(pivotedVertical.midY, customHorizontal.midY, accuracy: 0.001)
+        XCTAssertTrue(visible.contains(pivotedVertical))
+
+        let pivotedBackHorizontal = HUDPanelGeometry.transitionedFrame(
+            from: pivotedVertical,
+            toVertical: false,
+            visibleFrame: visible
+        )
+        XCTAssertEqual(pivotedBackHorizontal.midX, customHorizontal.midX, accuracy: 0.001)
+        XCTAssertEqual(pivotedBackHorizontal.midY, customHorizontal.midY, accuracy: 0.001)
+
+        // 4. Dynamic bar resize preserves center and stays clamped inside visibleFrame
+        let recordingBar = HUDPanelGeometry.resizedFrame(
+            from: customHorizontal,
+            toSize: CGSize(width: 760, height: 52),
+            visibleFrame: visible
+        )
+        XCTAssertEqual(recordingBar.midX, customHorizontal.midX, accuracy: 0.001)
+        XCTAssertEqual(recordingBar.midY, customHorizontal.midY, accuracy: 0.001)
+        XCTAssertEqual(recordingBar.width, 760, accuracy: 0.001)
+
+        // 5. Child popover flips cleanly above <-> below (horizontal) and left <-> right (vertical)
+        let popSize = CGSize(width: 360, height: 500)
+        let bottomHud = CGRect(x: 386, y: 41, width: 668, height: 52)
+        let popAbove = HUDPanelGeometry.popoverFrame(
+            anchorFrame: bottomHud,
+            popoverSize: popSize,
+            isVertical: false,
+            visibleFrame: visible
+        )
+        XCTAssertEqual(popAbove.minY, bottomHud.maxY + HUDPanelGeometry.popoverGap, accuracy: 0.001)
+        XCTAssertTrue(visible.contains(popAbove))
+
+        let popBelow = HUDPanelGeometry.popoverFrame(
+            anchorFrame: draggedToTop,
+            popoverSize: popSize,
+            isVertical: false,
+            visibleFrame: visible
+        )
+        XCTAssertEqual(popBelow.maxY, draggedToTop.minY - HUDPanelGeometry.popoverGap, accuracy: 0.001)
+        XCTAssertTrue(visible.contains(popBelow))
+
+        let rightVerticalHud = CGRect(x: 1368, y: 180, width: 56, height: 544)
+        let popLeft = HUDPanelGeometry.popoverFrame(
+            anchorFrame: rightVerticalHud,
+            popoverSize: popSize,
+            isVertical: true,
+            visibleFrame: visible
+        )
+        XCTAssertEqual(popLeft.maxX, rightVerticalHud.minX - HUDPanelGeometry.popoverGap, accuracy: 0.001)
+        XCTAssertTrue(visible.contains(popLeft))
+
+        let leftVerticalHud = CGRect(x: 16, y: 180, width: 56, height: 544)
+        let popRight = HUDPanelGeometry.popoverFrame(
+            anchorFrame: leftVerticalHud,
+            popoverSize: popSize,
+            isVertical: true,
+            visibleFrame: visible
+        )
+        XCTAssertEqual(popRight.minX, leftVerticalHud.maxX + HUDPanelGeometry.popoverGap, accuracy: 0.001)
+        XCTAssertTrue(visible.contains(popRight))
+    }
+
     func testNotesTeleprompterStep() {
         var state = NotesTeleprompterState(scrollSpeedPxPerSec: 30, scrollOffset: 0, isAutoScrolling: false)
         state.step(deltaSec: 1.0)

@@ -1437,8 +1437,9 @@ public struct AvatarScriptStudioSheet: View {
                 .padding(.vertical, 12)
                 .background(p.surface1)
         }
-        .frame(width: 1020, height: 720)
+        .frame(width: 1020, height: 700)
         .background(p.surface)
+        .osDefaultCursor()
         .onAppear {
             loadInitialState()
         }
@@ -1482,6 +1483,7 @@ public struct AvatarScriptStudioSheet: View {
                 .labelsHidden()
                 .pickerStyle(.menu)
                 .frame(width: 170)
+                .osInteractiveCursor()
                 .disabled(isGenerating || isGeneratingIdle)
 
                 // Resolution segmented pills (480p / 720p / 1080p)
@@ -1498,7 +1500,7 @@ public struct AvatarScriptStudioSheet: View {
                         .frame(height: 26)
                         .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 6))
                         .overlay(RoundedRectangle(cornerRadius: 6).stroke(active ? p.brand : p.border, lineWidth: 1))
-                        .buttonStyle(.plain)
+                        .buttonStyle(.osPlain)
                         .disabled(isGenerating || isGeneratingIdle)
                     }
                 }
@@ -1511,7 +1513,8 @@ public struct AvatarScriptStudioSheet: View {
                         .frame(width: 28, height: 28)
                         .background(p.surface2.opacity(0.6), in: RoundedRectangle(cornerRadius: 7))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.osPlain)
+                .help(i18n.string("settings.cancel"))
             }
 
             if orderedClips.count > 1 {
@@ -1533,7 +1536,7 @@ public struct AvatarScriptStudioSheet: View {
                                     .background(selected ? p.accentSoft : p.surface2, in: Capsule())
                                     .overlay(Capsule().stroke(selected ? p.brand : p.border, lineWidth: 1))
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.osPlain)
                         }
                     }
                 }
@@ -1623,7 +1626,7 @@ public struct AvatarScriptStudioSheet: View {
                     .background(isPlaying ? p.brand : p.surface2, in: RoundedRectangle(cornerRadius: 8))
                     .overlay(RoundedRectangle(cornerRadius: 8).stroke(isPlaying ? Color.clear : p.border, lineWidth: 1))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.osPlain)
 
                 Text("\(formatTime(playheadSec)) / \(formatTime(clipDurationSec))")
                     .font(.system(size: 12, weight: .medium, design: .monospaced))
@@ -1684,7 +1687,7 @@ public struct AvatarScriptStudioSheet: View {
                     .background(p.surface2, in: RoundedRectangle(cornerRadius: 8))
                     .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border, lineWidth: 1))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.osPlain)
                 .disabled(isGenerating || isGeneratingIdle || !profile.hasPortrait)
             }
             .padding(12)
@@ -1718,7 +1721,7 @@ public struct AvatarScriptStudioSheet: View {
                             .frame(width: 28, height: 28)
                             .background(p.danger.opacity(0.12), in: RoundedRectangle(cornerRadius: 7))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.osPlain)
                     .help(isFr ? "Supprimer ce bloc" : "Delete cue")
                 }
 
@@ -1728,20 +1731,20 @@ public struct AvatarScriptStudioSheet: View {
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(p.muted)
                     Button("-0.5s") { nudgeSelectedCue(by: -0.5) }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.osBordered)
                         .controlSize(.small)
                     Text(formatTime(cue.startSec))
                         .font(.system(size: 12, weight: .semibold, design: .monospaced))
                         .foregroundStyle(p.fgEmphasis)
                         .frame(minWidth: 48)
                     Button("+0.5s") { nudgeSelectedCue(by: 0.5) }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.osBordered)
                         .controlSize(.small)
                     Spacer()
                     Button(isFr ? "À la lecture" : "At playhead") {
                         setSelectedCueStart(playheadSec)
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.osBordered)
                     .controlSize(.small)
                 }
 
@@ -1763,6 +1766,7 @@ public struct AvatarScriptStudioSheet: View {
                     .frame(height: 118)
                     .background(p.surface2, in: RoundedRectangle(cornerRadius: 9))
                     .overlay(RoundedRectangle(cornerRadius: 9).stroke(p.border, lineWidth: 1))
+                    .osTextCursor()
                 }
             } else {
                 VStack(spacing: 8) {
@@ -1791,6 +1795,7 @@ public struct AvatarScriptStudioSheet: View {
                 )
                 .textFieldStyle(.roundedBorder)
                 .font(.system(size: 12))
+                .osTextCursor()
             }
 
             // Compact Cues List
@@ -1810,7 +1815,7 @@ public struct AvatarScriptStudioSheet: View {
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(p.brand)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.osPlain)
                 }
 
                 ScrollView {
@@ -1841,7 +1846,7 @@ public struct AvatarScriptStudioSheet: View {
                                 .background(selected ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 7))
                                 .overlay(RoundedRectangle(cornerRadius: 7).stroke(selected ? p.brand : p.border, lineWidth: 1))
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.osPlain)
                         }
                     }
                 }
@@ -1896,7 +1901,7 @@ public struct AvatarScriptStudioSheet: View {
                         .background(p.accentSoft, in: RoundedRectangle(cornerRadius: 8))
                         .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.brand, lineWidth: 1))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.osPlain)
             }
 
             GeometryReader { geo in
@@ -1937,8 +1942,8 @@ public struct AvatarScriptStudioSheet: View {
                         )
                         .frame(height: 46)
                         .padding(.horizontal, 6)
-                        .offset(y: 26)
                         .contentShape(Rectangle())
+                        .osInteractiveCursor()
                         .onTapGesture(count: 2) {
                             addCue(at: playheadSec)
                         }
@@ -1949,6 +1954,7 @@ public struct AvatarScriptStudioSheet: View {
                                     seekPreview(to: (t * 10).rounded() / 10)
                                 }
                         )
+                        .offset(y: 26)
 
                     // Draggable speech cue pills
                     ForEach(Array(cues.enumerated()), id: \.element.id) { idx, cue in
@@ -1978,30 +1984,35 @@ public struct AvatarScriptStudioSheet: View {
                             RoundedRectangle(cornerRadius: 8)
                                 .stroke(isSelected ? Color.white.opacity(0.85) : p.brand, lineWidth: isSelected ? 1.5 : 1)
                         )
-                        .offset(x: px, y: 30)
-                        .onTapGesture {
-                            selectedCueId = cue.id
-                            seekPreview(to: cue.startSec)
-                        }
+                        .contentShape(RoundedRectangle(cornerRadius: 8))
+                        .osCursor(draggingCueStartOrigin[cue.id] != nil ? .grabActive : .interactive)
                         .gesture(
-                            DragGesture(minimumDistance: 2)
+                            DragGesture(minimumDistance: 0, coordinateSpace: .global)
                                 .onChanged { val in
-                                    if draggingCueStartOrigin[cue.id] == nil {
-                                        draggingCueStartOrigin[cue.id] = cue.startSec
-                                        selectedCueId = cue.id
-                                    }
-                                    let origin = draggingCueStartOrigin[cue.id] ?? cue.startSec
-                                    let deltaSec = Double(val.translation.width / tw) * scale
-                                    let updated = max(0, ((origin + deltaSec) * 10).rounded() / 10)
-                                    if let curIdx = cues.firstIndex(where: { $0.id == cue.id }) {
-                                        cues[curIdx].startSec = updated
+                                    if abs(val.translation.width) >= 3 || draggingCueStartOrigin[cue.id] != nil {
+                                        if draggingCueStartOrigin[cue.id] == nil {
+                                            draggingCueStartOrigin[cue.id] = cue.startSec
+                                            selectedCueId = cue.id
+                                        }
+                                        let origin = draggingCueStartOrigin[cue.id] ?? cue.startSec
+                                        let deltaSec = Double(val.translation.width / tw) * scale
+                                        let updated = max(0, ((origin + deltaSec) * 10).rounded() / 10)
+                                        if let curIdx = cues.firstIndex(where: { $0.id == cue.id }) {
+                                            cues[curIdx].startSec = updated
+                                        }
                                     }
                                 }
                                 .onEnded { _ in
-                                    draggingCueStartOrigin.removeValue(forKey: cue.id)
-                                    cues.sort { $0.startSec < $1.startSec }
+                                    let didDrag = draggingCueStartOrigin.removeValue(forKey: cue.id) != nil
+                                    if didDrag {
+                                        cues.sort { $0.startSec < $1.startSec }
+                                    } else {
+                                        selectedCueId = cue.id
+                                        seekPreview(to: cue.startSec)
+                                    }
                                 }
                         )
+                        .offset(x: px, y: 30)
                     }
 
                     // Playhead needle
@@ -2049,19 +2060,19 @@ public struct AvatarScriptStudioSheet: View {
                     isGeneratingIdle = false
                     progressBox.message = ""
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.osBordered)
                 .foregroundStyle(p.danger)
             } else {
                 Button(isFr ? "Enregistrer les blocs" : "Save Cues") {
                     persistCuesToDocument()
                     closeEditorModal(onClose, fallback: dismiss)
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.osBordered)
 
                 Button(i18n.string("settings.cancel")) {
                     closeEditorModal(onClose, fallback: dismiss)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.osPlain)
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(p.fg2)
                 .padding(.horizontal, 12)
@@ -2080,7 +2091,7 @@ public struct AvatarScriptStudioSheet: View {
                     .frame(height: 34)
                     .background(nonEmptyCueCount > 0 ? p.brand : p.surface2, in: RoundedRectangle(cornerRadius: 8))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.osPlain)
                 .disabled(nonEmptyCueCount == 0)
             }
         }

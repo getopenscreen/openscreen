@@ -206,7 +206,8 @@ public struct ExportSheetView: View {
                         .foregroundStyle(p.muted)
                         .frame(width: 28, height: 28)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.osPlain)
+                .help(i18n.string("export.cancel"))
             }
 
             // Format choice row (`MP4 | GIF`)
@@ -327,6 +328,7 @@ public struct ExportSheetView: View {
                         .toggleStyle(.switch)
                         .controlSize(.small)
                         .tint(p.brand)
+                        .osInteractiveCursor()
                 }
             }
 
@@ -341,9 +343,9 @@ public struct ExportSheetView: View {
                     Text(url.lastPathComponent).font(.caption).foregroundStyle(p.fg).lineLimit(1)
                     Spacer()
                     Button(i18n.string("recordings.open")) { NSWorkspace.shared.open(url) }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.osBordered)
                     Button(i18n.string("export.revealFinder")) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.osBordered)
                 }
             } else if let err = coordinator.errorMessage {
                 Text(err).font(.caption).foregroundStyle(p.danger)
@@ -359,7 +361,7 @@ public struct ExportSheetView: View {
                         closeEditorModal(onClose, fallback: dismiss)
                     }
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.osPlain)
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(p.fg2)
                 .padding(.horizontal, 16)
@@ -379,13 +381,16 @@ public struct ExportSheetView: View {
                     .frame(height: 36)
                     .background(p.brand, in: RoundedRectangle(cornerRadius: 9))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.osPlain)
                 .disabled(coordinator.isExporting || controller.isEmptyProject)
             }
         }
-        .padding(24)
+        .padding(.horizontal, 24)
+        .padding(.top, 18)
+        .padding(.bottom, 22)
         .frame(width: 960)
         .background(p.surface)
+        .osDefaultCursor()
     }
 
     private func exportChoiceButton(
@@ -422,7 +427,7 @@ public struct ExportSheetView: View {
                     .stroke(active ? p.brand : p.border, lineWidth: 1)
             )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.osPlain)
     }
 
     private func chooseSavePathAndExport() {

@@ -14783,6 +14783,78 @@ pub fn scrub_sec_from_x(state: &EditorPilotState, layout: &EditorLayout, px: f32
     (scroll_s + frac * vis_span).clamp(0.0, total_dur)
 }
 
+/// Interactive hit rect for the violet map-pin playhead cap (Edit mode only).
+/// Matches the cap painted in `gpu_timeline.rs` (`head_top = timeline_dock.y + toolbar_h - 4`,
+/// `head_w = 16`, `head_h = 18`, padded slightly horizontally to 20 px for comfortable grabbing).
+pub fn playhead_cap_rect(state: &EditorPilotState, layout: &EditorLayout) -> Option<RectF> {
+    if state.mode != EditorWorkspaceMode::Edit || layout.timeline_dock.height <= 0.0 {
+        return None;
+    }
+    let ph_x = compute_playhead_x(state, layout.scrub_track, layout.rtl);
+    let head_top = layout.timeline_dock.y + layout.timeline_toolbar_rect.height - 4.0;
+    Some(RectF {
+        x: ph_x - 10.0,
+        y: head_top,
+        width: 20.0,
+        height: 18.0,
+    })
+}
+
+/// Returns `true` when `(px, py)` hits the playhead map-pin cap or anywhere along
+/// the graduated ruler band (including left/right horizontal margins so `0:00` and
+/// end-of-timeline edges are always directly scrubbable).
+pub fn is_timeline_ruler_scrub_hit(
+    state: &EditorPilotState,
+    layout: &EditorLayout,
+    px: f32,
+    py: f32,
+) -> bool {
+    if layout.timeline_dock.height <= 0.0 {
+        return false;
+    }
+    if playhead_cap_rect(state, layout).is_some_and(|cap| cap.contains(px, py)) {
+        return true;
+    }
+    if state.mode != EditorWorkspaceMode::Edit {
+        return layout.scrub_track.contains(px, py);
+    }
+    if !layout.timeline_dock.contains(px, py) {
+        return false;
+    }
+    let ruler_top_y =
+        (layout.timeline_dock.y + layout.timeline_toolbar_rect.height).min(layout.scrub_track.y);
+    py >= ruler_top_y && py < layout.track_viewport.y
+}
+
+/// Returns `true` when `(px, py)` falls inside the scrubbable timeline region:
+/// the playhead cap, the full ruler band, or the track-lanes area above the
+/// bottom navigator scrollbar (across the entire horizontal width of the dock).
+/// Callers hit-test clips, pills, resize handles, layout segments/boundaries,
+/// and toolbar buttons first; any remaining press here starts `TimelineScrub`.
+pub fn is_timeline_empty_scrub_region(
+    state: &EditorPilotState,
+    layout: &EditorLayout,
+    px: f32,
+    py: f32,
+) -> bool {
+    if is_timeline_ruler_scrub_hit(state, layout, px, py) {
+        return true;
+    }
+    if state.mode != EditorWorkspaceMode::Edit
+        || layout.timeline_dock.height <= 0.0
+        || !layout.timeline_dock.contains(px, py)
+    {
+        return false;
+    }
+    let ruler_top_y =
+        (layout.timeline_dock.y + layout.timeline_toolbar_rect.height).min(layout.scrub_track.y);
+    let nav_top_y = layout
+        .nav_thumb_rect
+        .map(|r| r.y - 4.0)
+        .unwrap_or(layout.timeline_dock.y + layout.timeline_dock.height);
+    py >= ruler_top_y && py < nav_top_y
+}
+
 /// Gap-tolerant nearest transcript prose word lookup (`#230` Fix 3.5).
 /// Returns `(word_id, timeline_start_sec, clicked_on_left_half)`.
 pub fn nearest_transcript_word(layout: &EditorLayout, x: f32, y: f32) -> Option<(String, f64, bool)> {
@@ -15273,7 +15345,9 @@ pub fn hit_test_editor_ui(
     if layout.transport_play_btn.contains(px, py) {
         return Some(UiControlHit::PlayPause);
     }
-    if layout.scrub_track.contains(px, py) {
+    if playhead_cap_rect(state, layout).is_some_and(|cap| cap.contains(px, py))
+        || layout.scrub_track.contains(px, py)
+    {
         return Some(UiControlHit::ScrubToSec(scrub_sec_from_x(state, layout, px)));
     }
     if !layout.track_viewport.contains(px, py) {
@@ -15652,6 +15726,8 @@ pub fn resolve_editor_cursor(
             if seg.boundary_handle.is_some_and(|bh| bh.contains(px, py)) {
                 return NativeCursorKind::ResizeEw;
             }
+        }
+        for seg in &layout.layout_segments {
             if seg.rect.contains(px, py) {
                 return NativeCursorKind::Hand;
             }

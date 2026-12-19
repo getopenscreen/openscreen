@@ -825,7 +825,7 @@ public struct ChatStripView: View {
                             .stroke(viewModel.canUndoLastAiEdit ? p.accentBorder : p.borderSoft, lineWidth: 0.8)
                     )
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.osPlain)
                 .disabled(!viewModel.canUndoLastAiEdit || viewModel.isThinking)
                 .help(fr ? "Annuler la dernière modification IA" : "Undo last AI edit")
 
@@ -838,7 +838,7 @@ public struct ChatStripView: View {
                         .foregroundStyle(p.muted)
                         .frame(width: 28, height: 28)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.osPlain)
                 .disabled(viewModel.messages.count < 2 || viewModel.isThinking)
                 .help("Compact conversation")
 
@@ -848,7 +848,7 @@ public struct ChatStripView: View {
                         .foregroundStyle(p.muted)
                         .frame(width: 28, height: 28)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.osPlain)
                 .help("AI settings")
 
                 // Chat history popover
@@ -859,7 +859,7 @@ public struct ChatStripView: View {
                         .foregroundStyle(p.muted)
                         .frame(width: 28, height: 28)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.osPlain)
                 .help("Chat history")
                 .popover(isPresented: $showHistoryPopover) {
                     chatHistoryPopover(palette: p)
@@ -873,7 +873,7 @@ public struct ChatStripView: View {
                         .foregroundStyle(p.muted)
                         .frame(width: 28, height: 28)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.osPlain)
                 .help("New chat")
             }
             .padding(.horizontal, 12)
@@ -921,6 +921,7 @@ public struct ChatStripView: View {
                 .padding(.bottom, 26)
                 .background(p.surface1, in: RoundedRectangle(cornerRadius: 12))
                 .overlay(RoundedRectangle(cornerRadius: 12).stroke(p.border, lineWidth: 1))
+                .osTextCursor()
                 .onSubmit {
                     viewModel.startPrompt(controller: controller)
                 }
@@ -942,7 +943,8 @@ public struct ChatStripView: View {
                         .padding(.vertical, 5)
                         .background(p.surface2, in: Capsule())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.osPlain)
+                    .help(fr ? "Configurer le modèle IA" : "Configure AI Model")
 
                     // Reasoning effort selector (`Off` / `Low` / `Medium` / `High`)
                     Menu {
@@ -981,6 +983,7 @@ public struct ChatStripView: View {
                     }
                     .menuStyle(.borderlessButton)
                     .fixedSize()
+                    .osInteractiveCursor()
                     .help(i18n.string("settings.reasoningEffort"))
 
                     Spacer(minLength: 4)
@@ -996,7 +999,7 @@ public struct ChatStripView: View {
                                 .frame(width: 32, height: 32)
                                 .background(p.danger, in: Circle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.osPlain)
                         .help(fr ? "Arrêter le streaming" : "Stop streaming")
                     } else {
                         let canSend = !viewModel.draftPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -1009,7 +1012,7 @@ public struct ChatStripView: View {
                                 .frame(width: 32, height: 32)
                                 .background(canSend ? p.brand : p.surface2, in: Circle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.osPlain)
                         .disabled(!canSend)
                         .help(i18n.string("chat.send"))
                     }
@@ -1019,6 +1022,7 @@ public struct ChatStripView: View {
         }
         .frame(width: p.chatW)
         .background(p.bg)
+        .osDefaultCursor()
         .onAppear {
             viewModel.syncSettingsFromStore()
         }
@@ -1064,7 +1068,7 @@ public struct ChatStripView: View {
                 .frame(maxWidth: .infinity, minHeight: 38)
                 .background(p.brand, in: RoundedRectangle(cornerRadius: 10))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.osPlain)
 
             Spacer(minLength: 4)
         }
@@ -1109,7 +1113,7 @@ public struct ChatStripView: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.osPlain)
 
                     Button {
                         viewModel.deleteSession(id: sess.id)
@@ -1117,7 +1121,8 @@ public struct ChatStripView: View {
                         LucideIconView("trash-2", size: 13, strokeWidth: 2.0, fallback: "trash")
                             .foregroundStyle(p.muted)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.osPlain)
+                    .help(i18n.currentLocale.hasPrefix("fr") ? "Supprimer la conversation" : "Delete chat")
                 }
                 .padding(6)
                 .background(active ? p.accentSoft : Color.clear, in: RoundedRectangle(cornerRadius: 7))
@@ -1154,7 +1159,7 @@ public struct ChatStripView: View {
                         .padding(.vertical, 2)
                         .background(p.accentSoft, in: Capsule())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.osPlain)
                     .disabled(viewModel.isThinking)
                     .help(isFrench ? "Revenir avant cette modification IA" : "Revert changes from this AI reply")
                 }
@@ -1175,7 +1180,7 @@ public struct ChatStripView: View {
                         .font(.caption2)
                         .foregroundStyle(isCopied ? p.brand : p.muted)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.osPlain)
                 .help(isFrench ? "Copier le message" : "Copy message")
 
                 if msg.role == .user {
@@ -1186,7 +1191,7 @@ public struct ChatStripView: View {
                             .font(.caption2)
                             .foregroundStyle(p.muted)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.osPlain)
                     .help(isFrench ? "Revenir ici" : "Rewind here")
                 }
             }
@@ -1199,6 +1204,7 @@ public struct ChatStripView: View {
                     .font(.system(size: 12.5))
                     .foregroundStyle(p.fg)
                     .textSelection(.enabled)
+                    .osTextCursor()
             } else {
                 Text(msg.content)
                     .font(.system(size: 12.5))

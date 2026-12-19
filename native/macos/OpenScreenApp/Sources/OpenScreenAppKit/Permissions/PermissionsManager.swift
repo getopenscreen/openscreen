@@ -365,14 +365,14 @@ public struct PermissionsView: View {
                                 Button("Open Settings") {
                                     manager.openSystemSettings(for: row.kind)
                                 }
-                                .buttonStyle(.bordered)
+                                .buttonStyle(.osBordered)
                                 .controlSize(.small)
                             }
                         } else if status == .denied {
                             Button("Open Settings") {
                                 manager.openSystemSettings(for: row.kind)
                             }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(.osBordered)
                         } else if status == .restricted {
                             Text("Restricted")
                                 .font(.caption.weight(.medium))
@@ -381,7 +381,7 @@ public struct PermissionsView: View {
                             Button("Grant Access") {
                                 Task { await manager.request(row.kind) }
                             }
-                            .buttonStyle(.borderedProminent)
+                            .buttonStyle(.osBorderedProminent)
                         }
                     }
                     .fixedSize(horizontal: true, vertical: false)
@@ -420,6 +420,7 @@ public struct PermissionsView: View {
         .frame(width: 600)
         .fixedSize(horizontal: false, vertical: true)
         .preferredColorScheme(services.darkMode ? .dark : .light)
+        .osDefaultCursor()
         .onAppear {
             manager.startPolling()
         }
@@ -449,6 +450,7 @@ public final class PermissionsWindowController: NSObject, NSWindowDelegate {
         win.styleMask = [.titled, .closable]
         win.appearance = appearance
         win.isReleasedWhenClosed = false
+        win.allowsToolTipsWhenApplicationIsInactive = true
         win.delegate = self
         hosting.view.layoutSubtreeIfNeeded()
         let fitting = hosting.sizeThatFits(in: CGSize(width: 600, height: 900))

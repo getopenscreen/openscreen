@@ -16,6 +16,7 @@ public struct V4TimelineView: View {
     @ObservedObject var controller: AppDocumentController
     @ObservedObject var i18n: LocalizationManager
     @ObservedObject var services: AppServicesStore
+    public var onEditClip: (String) -> Void
 
     @StateObject private var voiceoverRecorder = TimelineVoiceoverRecorder()
 
@@ -23,18 +24,18 @@ public struct V4TimelineView: View {
     @State private var pinchStartZoom: Double?
     @State private var navDragStart: TimelineViewportMath?
     @State private var viewportWidth: CGFloat = 1438
-    @State private var dragStartOffsetSec: [String: Double] = [:]
     @State private var showAutoEnhancePopover: Bool = false
     @State private var showAddAudioPopover: Bool = false
     @State private var showLayoutPopover: Bool = false
     @State private var autoEnhanceNotice: String?
     @State private var cuts: [TrimPill] = []
-    @State private var draggingCut: Int?
-    @State private var trimLeading = false
-    @State private var trimShift: CGFloat = 0
+    @State private var pillDrag: TimelinePillDragState?
     @State private var draggedClip: String?
     @State private var clipShift: CGFloat = 0
-    @State private var layoutDrag: LayoutRegionDragState?
+    @State private var clipDidDrag: Bool = false
+    @State private var lastClipTap: (id: String, time: Date)?
+
+    private static let timelineCoordSpace = "V4TimelineViewportSpace"
 
     private var trackInsetLeft: CGFloat {
         if #available(macOS 26, *) {
@@ -64,10 +65,16 @@ public struct V4TimelineView: View {
         return 10
     }
 
-    public init(controller: AppDocumentController, i18n: LocalizationManager, services: AppServicesStore = .shared) {
+    public init(
+        controller: AppDocumentController,
+        i18n: LocalizationManager,
+        services: AppServicesStore = .shared,
+        onEditClip: @escaping (String) -> Void = { _ in }
+    ) {
         self.controller = controller
         self.i18n = i18n
         self.services = services
+        self.onEditClip = onEditClip
     }
 
     private var timelineDuration: Double {
@@ -147,6 +154,13 @@ public struct V4TimelineView: View {
                 let clipH: CGFloat = isCompact ? 54 : 66
 
                 ZStack(alignment: .topLeading) {
+                    if controller.mode == .edit {
+                        Color.clear
+                            .contentShape(Rectangle())
+                            .osDefaultCursor()
+                            .gesture(timelineScrubGesture(clearSelection: true))
+                    }
+
                     VStack(alignment: .leading, spacing: 0) {
                         rulerView(palette: p)
 
@@ -176,16 +190,21 @@ public struct V4TimelineView: View {
                                 .padding(.bottom, navBottomPad)
                         } else {
                             Spacer(minLength: 4)
-                            clipsLane(height: clipH, palette: p)
-                                .frame(width: usableTrackWidth, alignment: .leading)
-                                .clipped()
-                                .padding(.leading, trackInsetLeft)
-                                .contentShape(Rectangle())
-                                .onTapGesture {
-                                    resignTextFocus()
-                                    controller.selection = nil
-                                }
-                                .padding(.bottom, mediaClipsBottomPadding)
+                            ZStack(alignment: .topLeading) {
+                                Color.clear
+                                    .contentShape(Rectangle())
+                                    .osDefaultCursor()
+                                    .onTapGesture {
+                                        resignTextFocus()
+                                        controller.selection = nil
+                                    }
+                                clipsLane(height: clipH, palette: p)
+                                    .frame(width: usableTrackWidth, alignment: .leading)
+                                    .clipped()
+                                    .padding(.leading, trackInsetLeft)
+                            }
+                            .frame(width: geo.size.width, height: clipH, alignment: .leading)
+                            .padding(.bottom, mediaClipsBottomPadding)
                         }
                     }
                     .frame(width: geo.size.width, height: geo.size.height, alignment: .bottomLeading)
@@ -195,6 +214,7 @@ public struct V4TimelineView: View {
                         playheadPinAndLine(palette: p, lineHeight: max(24, geo.size.height - 28))
                     }
                 }
+                .coordinateSpace(name: Self.timelineCoordSpace)
                 .background(
                     TimelineScrollEventCaptureView(
                         enabled: controller.mode == .edit,
@@ -240,32 +260,61 @@ public struct V4TimelineView: View {
         }
     }
 
+    private func scrubTimeline(atViewportX x: CGFloat, clearSelection: Bool) {
+        resignTextFocus()
+        if clearSelection && !controller.isScrubbing {
+            controller.selection = nil
+        }
+        if !controller.isScrubbing {
+            controller.isScrubbing = true
+        }
+        let contentX = (x - trackInsetLeft) + scrollOffsetPx
+        let raw = Double(contentX / CGFloat(max(1.0, pixelsPerSecond)))
+        let sec = i18n.isRTL
+            ? max(0, min(timelineDuration, timelineDuration - raw))
+            : max(0, min(timelineDuration, raw))
+        controller.seek(to: sec)
+    }
+
+    private func timelineScrubGesture(clearSelection: Bool) -> some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.timelineCoordSpace))
+            .onChanged { val in
+                scrubTimeline(atViewportX: val.location.x, clearSelection: clearSelection)
+            }
+            .onEnded { _ in
+                controller.isScrubbing = false
+            }
+    }
+
     private func editLanesStack(
         laneH: CGFloat,
         audioH: CGFloat,
         clipH: CGFloat,
         palette p: ResolvedThemePalette
     ) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 3) {
-                annotationsLane(height: laneH, palette: p)
-                speedLane(height: laneH, palette: p)
-                trimLane(height: laneH, palette: p)
-                zoomLane(height: laneH, palette: p)
-                layoutLane(height: laneH, palette: p)
-                audioTracksLane(height: audioH, palette: p)
+        ZStack(alignment: .topLeading) {
+            Color.clear
+                .contentShape(Rectangle())
+                .osDefaultCursor()
+                .gesture(timelineScrubGesture(clearSelection: true))
+
+            VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 3) {
+                    annotationsLane(height: laneH, palette: p)
+                    speedLane(height: laneH, palette: p)
+                    trimLane(height: laneH, palette: p)
+                    zoomLane(height: laneH, palette: p)
+                    layoutLane(height: laneH, palette: p)
+                    audioTracksLane(height: audioH, palette: p)
+                }
+                .padding(.bottom, 4)
+                clipsLane(height: clipH, palette: p)
             }
-            .padding(.bottom, 4)
-            clipsLane(height: clipH, palette: p)
+            .frame(width: usableTrackWidth, alignment: .leading)
+            .clipped()
+            .padding(.leading, trackInsetLeft)
         }
-        .frame(width: usableTrackWidth, alignment: .leading)
-        .clipped()
-        .padding(.leading, trackInsetLeft)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            resignTextFocus()
-            controller.selection = nil
-        }
+        .frame(width: viewportWidth, alignment: .leading)
     }
 
     // MARK: - Toolbar (`h=48px`, `y=507..554`)
@@ -299,8 +348,9 @@ public struct V4TimelineView: View {
                             .frame(width: 34, height: 34)
                             .background(p.fg, in: Circle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.osPlain)
                     .keyboardShortcut(.space, modifiers: [])
+                    .help(controller.playing ? (fr ? "Pause (Espace)" : "Pause (Space)") : (fr ? "Lire (Espace)" : "Play (Space)"))
 
                     HStack(spacing: 4) {
                         Text(formatDetailedTimecode(controller.programmeTime(controller.timelineSec)))
@@ -325,7 +375,7 @@ public struct V4TimelineView: View {
                             .frame(width: 30, height: 30)
                             .background(showAutoEnhancePopover ? p.accentSoft : Color.clear, in: RoundedRectangle(cornerRadius: 8))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.osPlain)
                     .help(i18n.string("timeline.autoEnhance"))
                     .popover(isPresented: $showAutoEnhancePopover, arrowEdge: .top) {
                         VStack(alignment: .leading, spacing: 8) {
@@ -342,7 +392,7 @@ public struct V4TimelineView: View {
                                 .font(.system(size: 12.5))
                                 .foregroundStyle(p.fg)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.osPlain)
 
                             Button {
                                 let fillers = controller.cutTranscriptFillersCore()
@@ -357,7 +407,7 @@ public struct V4TimelineView: View {
                                 .font(.system(size: 12.5))
                                 .foregroundStyle(p.fg)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.osPlain)
                         }
                         .padding(12)
                         .frame(width: 210)
@@ -400,7 +450,7 @@ public struct V4TimelineView: View {
                             in: RoundedRectangle(cornerRadius: 8)
                         )
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.osPlain)
                     .help(i18n.string("timeline.addAudio"))
                     .popover(isPresented: $showAddAudioPopover, arrowEdge: .top) {
                         addAudioPopoverContent(palette: p, isFrench: fr)
@@ -426,7 +476,7 @@ public struct V4TimelineView: View {
                                     .padding(.vertical, 3)
                                     .background(p.brand, in: Capsule())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.osPlain)
                             Button {
                                 voiceoverRecorder.cancelRecording()
                             } label: {
@@ -434,7 +484,7 @@ public struct V4TimelineView: View {
                                     .font(.system(size: 10, weight: .bold))
                                     .foregroundStyle(p.muted)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.osPlain)
                             .help(fr ? "Annuler la voix off" : "Cancel voiceover")
                         }
                         .padding(.horizontal, 8)
@@ -485,7 +535,7 @@ public struct V4TimelineView: View {
                                 in: RoundedRectangle(cornerRadius: 8)
                             )
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.osPlain)
                     .help(i18n.string("timeline.changeLayout"))
                     .popover(isPresented: $showLayoutPopover, arrowEdge: .top) {
                         changeLayoutPopoverContent(palette: p, isFrench: fr)
@@ -544,6 +594,7 @@ public struct V4TimelineView: View {
                 .padding(.horizontal, 18)
             }
             .frame(height: 48)
+            .osDefaultCursor()
         }
     }
 
@@ -595,7 +646,7 @@ public struct V4TimelineView: View {
                 .padding(.horizontal, 6)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.osPlain)
             .disabled(voiceoverRecorder.isRecording)
 
             Divider().overlay(p.borderSoft)
@@ -642,7 +693,7 @@ public struct V4TimelineView: View {
                             .frame(maxWidth: .infinity, minHeight: 28)
                             .background(p.brand, in: RoundedRectangle(cornerRadius: 7))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.osPlain)
 
                         Button {
                             voiceoverRecorder.cancelRecording()
@@ -654,7 +705,7 @@ public struct V4TimelineView: View {
                                 .frame(height: 28)
                                 .background(p.surface2, in: RoundedRectangle(cornerRadius: 7))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.osPlain)
                     }
                 }
                 .padding(8)
@@ -699,7 +750,7 @@ public struct V4TimelineView: View {
                     .padding(.horizontal, 6)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.osPlain)
             }
 
             if let err = voiceoverRecorder.lastError, !err.isEmpty {
@@ -756,7 +807,7 @@ public struct V4TimelineView: View {
                         .background(isCurrent ? p.accentSoft : Color.clear, in: RoundedRectangle(cornerRadius: 7))
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.osPlain)
                 }
             }
 
@@ -777,7 +828,7 @@ public struct V4TimelineView: View {
                     .padding(.vertical, 5)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.osPlain)
             }
         }
         .padding(12)
@@ -803,7 +854,7 @@ public struct V4TimelineView: View {
                     .frame(width: 22, height: 22)
                     .background(p.surface2, in: RoundedRectangle(cornerRadius: 6))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.osPlain)
             .disabled(viewport.zoomMultiplier <= 1.001)
             .help(isFrench ? "Dézoomer la timeline" : "Zoom out timeline")
 
@@ -824,7 +875,7 @@ public struct V4TimelineView: View {
                     .frame(width: 22, height: 22)
                     .background(p.surface2, in: RoundedRectangle(cornerRadius: 6))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.osPlain)
             .disabled(viewport.zoomMultiplier >= 11.999)
             .help(isFrench ? "Zoomer la timeline" : "Zoom in timeline")
 
@@ -847,7 +898,7 @@ public struct V4TimelineView: View {
                             .stroke(isZoomed ? p.accentBorder : p.border, lineWidth: 0.8)
                     )
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.osPlain)
             .help(isFrench ? "Ajuster la timeline (1×)" : "Fit timeline (1×)")
         }
     }
@@ -867,7 +918,7 @@ public struct V4TimelineView: View {
                 .frame(width: 30, height: 30)
                 .background(bg, in: RoundedRectangle(cornerRadius: 8))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.osPlain)
         .help(help)
     }
 
@@ -924,24 +975,8 @@ public struct V4TimelineView: View {
         }
         .frame(width: viewportWidth, height: 36)
         .contentShape(Rectangle())
-        .gesture(
-            DragGesture(minimumDistance: 0)
-                .onChanged { val in
-                    resignTextFocus()
-                    if !controller.isScrubbing {
-                        controller.isScrubbing = true
-                    }
-                    let contentX = (val.location.x - trackInsetLeft) + scrollOffsetPx
-                    let raw = Double(contentX / CGFloat(pixelsPerSecond))
-                    let sec = i18n.isRTL
-                        ? max(0, min(timelineDuration, timelineDuration - raw))
-                        : max(0, min(timelineDuration, raw))
-                    controller.seek(to: sec)
-                }
-                .onEnded { _ in
-                    controller.isScrubbing = false
-                }
-        )
+        .osInteractiveCursor()
+        .gesture(timelineScrubGesture(clearSelection: false))
     }
 
     // MARK: - Bottom-Anchored Track Lanes (clipped to `usableTrackWidth`)
@@ -950,14 +985,150 @@ public struct V4TimelineView: View {
         RoundedRectangle(cornerRadius: 6)
             .fill(p.fg.opacity(p.isDark ? 0.024 : 0.035))
             .frame(width: usableTrackWidth, height: height)
+            .allowsHitTesting(false)
+    }
+
+    private func resolvedPillSpan(
+        target: TimelinePillDragState.Target,
+        startSec: Double,
+        endSec: Double,
+        minDurationSec: Double = 0.25
+    ) -> (startSec: Double, endSec: Double) {
+        guard let drag = pillDrag, drag.target == target, drag.didDrag else {
+            return (startSec, endSec)
+        }
+        let maxEnd = max(minDurationSec, timelineDuration)
+        switch drag.mode {
+        case .move:
+            let dur = max(minDurationSec, drag.originalEndSec - drag.originalStartSec)
+            let maxStart = max(0.0, maxEnd - dur)
+            let nextStart = min(maxStart, max(0.0, drag.originalStartSec + drag.deltaSec))
+            return (nextStart, nextStart + dur)
+        case .resizeLeading:
+            let nextStart = min(drag.originalEndSec - minDurationSec, max(0.0, drag.originalStartSec + drag.deltaSec))
+            return (nextStart, drag.originalEndSec)
+        case .resizeTrailing:
+            let nextEnd = min(maxEnd, max(drag.originalStartSec + minDurationSec, drag.originalEndSec + drag.deltaSec))
+            return (drag.originalStartSec, nextEnd)
+        }
+    }
+
+    private func pillBodyGesture(
+        target: TimelinePillDragState.Target,
+        startSec: Double,
+        endSec: Double,
+        minDurationSec: Double = 0.25,
+        onSelect: @escaping () -> Void,
+        onCommit: @escaping (Double, Double) -> Void
+    ) -> some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .global)
+            .onChanged { val in
+                let dx = val.translation.width
+                let moved = abs(dx) >= 3 || (pillDrag?.target == target && pillDrag?.didDrag == true)
+                let deltaSec = Double(dx) / max(1.0, pixelsPerSecond)
+                if pillDrag?.target != target || pillDrag?.mode != .move {
+                    resignTextFocus()
+                    pillDrag = TimelinePillDragState(
+                        target: target,
+                        mode: .move,
+                        originalStartSec: startSec,
+                        originalEndSec: endSec,
+                        deltaSec: moved ? deltaSec : 0,
+                        didDrag: moved
+                    )
+                } else if moved {
+                    pillDrag?.didDrag = true
+                    pillDrag?.deltaSec = deltaSec
+                }
+                onSelect()
+            }
+            .onEnded { _ in
+                let wasDrag = pillDrag?.target == target && pillDrag?.didDrag == true
+                let finalSpan = resolvedPillSpan(
+                    target: target,
+                    startSec: startSec,
+                    endSec: endSec,
+                    minDurationSec: minDurationSec
+                )
+                pillDrag = nil
+                if wasDrag {
+                    if abs(finalSpan.startSec - startSec) > 0.001
+                        || abs(finalSpan.endSec - endSec) > 0.001 {
+                        onCommit(finalSpan.startSec, finalSpan.endSec)
+                    }
+                } else {
+                    resignTextFocus()
+                    onSelect()
+                }
+            }
+    }
+
+    private func pillResizeHandle(
+        target: TimelinePillDragState.Target,
+        leading: Bool,
+        startSec: Double,
+        endSec: Double,
+        minDurationSec: Double = 0.25,
+        width: CGFloat,
+        height: CGFloat,
+        showGripMinWidth: CGFloat = 22,
+        onSelect: @escaping () -> Void,
+        onCommit: @escaping (Double, Double) -> Void
+    ) -> some View {
+        let mode: TimelinePillDragState.Mode = leading ? .resizeLeading : .resizeTrailing
+        return TimelineEdgeHandle(
+            width: min(10, max(4, width * 0.28)),
+            height: height,
+            showGrip: width > showGripMinWidth
+        )
+        .highPriorityGesture(
+            DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .onChanged { val in
+                    let deltaSec = Double(val.translation.width) / max(1.0, pixelsPerSecond)
+                    if pillDrag?.target != target || pillDrag?.mode != mode {
+                        resignTextFocus()
+                        pillDrag = TimelinePillDragState(
+                            target: target,
+                            mode: mode,
+                            originalStartSec: startSec,
+                            originalEndSec: endSec,
+                            deltaSec: deltaSec,
+                            didDrag: true
+                        )
+                    } else {
+                        pillDrag?.deltaSec = deltaSec
+                    }
+                    onSelect()
+                }
+                .onEnded { _ in
+                    let finalSpan = resolvedPillSpan(
+                        target: target,
+                        startSec: startSec,
+                        endSec: endSec,
+                        minDurationSec: minDurationSec
+                    )
+                    pillDrag = nil
+                    if abs(finalSpan.startSec - startSec) > 0.001
+                        || abs(finalSpan.endSec - endSec) > 0.001 {
+                        onCommit(finalSpan.startSec, finalSpan.endSec)
+                    }
+                }
+        )
     }
 
     private func annotationsLane(height: CGFloat, palette p: ResolvedThemePalette) -> some View {
-        ZStack(alignment: .leading) {
+        let fr = i18n.currentLocale.hasPrefix("fr")
+        return ZStack(alignment: .leading) {
             laneBackdrop(height: height, palette: p)
             ForEach(controller.document.annotations) { ann in
-                let x = trackX(forSec: ann.startMs / 1000.0)
-                let w = max(32, CGFloat(((ann.endMs - ann.startMs) / 1000.0) * pixelsPerSecond))
+                let target = TimelinePillDragState.Target.annotation(ann.id)
+                let origStart = ann.startMs / 1000.0
+                let origEnd = max(origStart + 0.25, ann.endMs / 1000.0)
+                let span = resolvedPillSpan(target: target, startSec: origStart, endSec: origEnd)
+                let x = trackX(forSec: span.startSec)
+                let w = max(32, CGFloat((span.endSec - span.startSec) * pixelsPerSecond))
+                let isDraggingMove = pillDrag?.target == target && pillDrag?.mode == .move && pillDrag?.didDrag == true
+
                 candyPill(
                     icon: "message-square",
                     fallback: "text.bubble",
@@ -969,36 +1140,91 @@ public struct V4TimelineView: View {
                     height: height,
                     palette: p
                 )
-                .offset(x: x)
-                .onTapGesture {
-                    resignTextFocus()
-                    controller.selection = .annotation(id: ann.id)
-                }
+                .clipped()
+                .contentShape(RoundedRectangle(cornerRadius: 7))
+                .osCursor(isDraggingMove ? .grabActive : .interactive)
                 .gesture(
-                    DragGesture(minimumDistance: 2, coordinateSpace: .global)
-                        .onChanged { val in
-                            let baseSec = dragStartOffsetSec[ann.id] ?? (ann.startMs / 1000.0)
-                            if dragStartOffsetSec[ann.id] == nil { dragStartOffsetSec[ann.id] = baseSec }
-                            let nextSec = max(0, baseSec + Double(val.translation.width) / pixelsPerSecond)
-                            controller.moveAnnotationRegion(id: ann.id, newStartMs: nextSec * 1000.0)
-                            controller.selection = .annotation(id: ann.id)
+                    pillBodyGesture(
+                        target: target,
+                        startSec: origStart,
+                        endSec: origEnd,
+                        onSelect: { controller.selection = .annotation(id: ann.id) },
+                        onCommit: { newStart, newEnd in
+                            controller.mutate { doc in
+                                if let idx = doc.annotations.firstIndex(where: { $0.id == ann.id }) {
+                                    doc.annotations[idx].startMs = newStart * 1000.0
+                                    doc.annotations[idx].endMs = newEnd * 1000.0
+                                }
+                            }
                         }
-                        .onEnded { _ in dragStartOffsetSec.removeValue(forKey: ann.id) }
+                    )
                 )
+                .overlay(alignment: .leading) {
+                    pillResizeHandle(
+                        target: target,
+                        leading: true,
+                        startSec: origStart,
+                        endSec: origEnd,
+                        width: w,
+                        height: height,
+                        onSelect: { controller.selection = .annotation(id: ann.id) },
+                        onCommit: { newStart, newEnd in
+                            controller.mutate { doc in
+                                if let idx = doc.annotations.firstIndex(where: { $0.id == ann.id }) {
+                                    doc.annotations[idx].startMs = newStart * 1000.0
+                                    doc.annotations[idx].endMs = newEnd * 1000.0
+                                }
+                            }
+                        }
+                    )
+                }
+                .overlay(alignment: .trailing) {
+                    pillResizeHandle(
+                        target: target,
+                        leading: false,
+                        startSec: origStart,
+                        endSec: origEnd,
+                        width: w,
+                        height: height,
+                        onSelect: { controller.selection = .annotation(id: ann.id) },
+                        onCommit: { newStart, newEnd in
+                            controller.mutate { doc in
+                                if let idx = doc.annotations.firstIndex(where: { $0.id == ann.id }) {
+                                    doc.annotations[idx].startMs = newStart * 1000.0
+                                    doc.annotations[idx].endMs = newEnd * 1000.0
+                                }
+                            }
+                        }
+                    )
+                }
+                .contextMenu {
+                    Button(fr ? "Supprimer l’annotation" : "Delete annotation", role: .destructive) {
+                        controller.selection = .annotation(id: ann.id)
+                        controller.deleteSelectedElement()
+                    }
+                }
+                .offset(x: x)
             }
         }
         .frame(width: usableTrackWidth, height: height, alignment: .leading)
     }
 
     private func speedLane(height: CGFloat, palette p: ResolvedThemePalette) -> some View {
-        ZStack(alignment: .leading) {
+        let fr = i18n.currentLocale.hasPrefix("fr")
+        return ZStack(alignment: .leading) {
             laneBackdrop(height: height, palette: p)
             ForEach(Array(controller.document.timeline.speedRanges.enumerated()), id: \.offset) { idx, spd in
-                let x = trackX(forSec: spd.startSec)
-                let dur = max(0.1, spd.endSec - spd.startSec)
+                let target = TimelinePillDragState.Target.speed(idx)
+                let origStart = spd.startSec
+                let origEnd = max(origStart + 0.25, spd.endSec)
+                let span = resolvedPillSpan(target: target, startSec: origStart, endSec: origEnd)
+                let x = trackX(forSec: span.startSec)
+                let dur = max(0.1, span.endSec - span.startSec)
                 let w = max(32, CGFloat(dur * pixelsPerSecond))
                 let speed = spd.playbackSpeed
                 let label = "\(AxcutRangeModel.speedLabel(speed)) · \(formatDetailedTimecode(dur / speed))"
+                let isDraggingMove = pillDrag?.target == target && pillDrag?.mode == .move && pillDrag?.didDrag == true
+
                 candyPill(
                     icon: "clock",
                     fallback: "clock",
@@ -1010,11 +1236,70 @@ public struct V4TimelineView: View {
                     height: height,
                     palette: p
                 )
-                .offset(x: x)
-                .onTapGesture {
-                    resignTextFocus()
-                    controller.selection = .speed(index: idx)
+                .clipped()
+                .contentShape(RoundedRectangle(cornerRadius: 7))
+                .osCursor(isDraggingMove ? .grabActive : .interactive)
+                .gesture(
+                    pillBodyGesture(
+                        target: target,
+                        startSec: origStart,
+                        endSec: origEnd,
+                        onSelect: { controller.selection = .speed(index: idx) },
+                        onCommit: { newStart, newEnd in
+                            controller.mutate { doc in
+                                if doc.timeline.speedRanges.indices.contains(idx) {
+                                    doc.timeline.speedRanges[idx].startSec = newStart
+                                    doc.timeline.speedRanges[idx].endSec = newEnd
+                                }
+                            }
+                        }
+                    )
+                )
+                .overlay(alignment: .leading) {
+                    pillResizeHandle(
+                        target: target,
+                        leading: true,
+                        startSec: origStart,
+                        endSec: origEnd,
+                        width: w,
+                        height: height,
+                        onSelect: { controller.selection = .speed(index: idx) },
+                        onCommit: { newStart, newEnd in
+                            controller.mutate { doc in
+                                if doc.timeline.speedRanges.indices.contains(idx) {
+                                    doc.timeline.speedRanges[idx].startSec = newStart
+                                    doc.timeline.speedRanges[idx].endSec = newEnd
+                                }
+                            }
+                        }
+                    )
                 }
+                .overlay(alignment: .trailing) {
+                    pillResizeHandle(
+                        target: target,
+                        leading: false,
+                        startSec: origStart,
+                        endSec: origEnd,
+                        width: w,
+                        height: height,
+                        onSelect: { controller.selection = .speed(index: idx) },
+                        onCommit: { newStart, newEnd in
+                            controller.mutate { doc in
+                                if doc.timeline.speedRanges.indices.contains(idx) {
+                                    doc.timeline.speedRanges[idx].startSec = newStart
+                                    doc.timeline.speedRanges[idx].endSec = newEnd
+                                }
+                            }
+                        }
+                    )
+                }
+                .contextMenu {
+                    Button(fr ? "Supprimer le changement de vitesse" : "Delete speed segment", role: .destructive) {
+                        controller.selection = .speed(index: idx)
+                        controller.deleteSelectedElement()
+                    }
+                }
+                .offset(x: x)
             }
         }
         .frame(width: usableTrackWidth, height: height, alignment: .leading)
@@ -1024,10 +1309,18 @@ public struct V4TimelineView: View {
         ZStack(alignment: .leading) {
             laneBackdrop(height: height, palette: p)
             ForEach(Array(cuts.enumerated()), id: \.element.id) { index, trim in
-                let bounds = adjustedCut(index, trim)
-                let dur = bounds.upperBound - bounds.lowerBound
+                let target = TimelinePillDragState.Target.trim(index)
+                let span = resolvedPillSpan(
+                    target: target,
+                    startSec: trim.startSec,
+                    endSec: trim.endSec,
+                    minDurationSec: 0.02
+                )
+                let dur = max(0.02, span.endSec - span.startSec)
                 let w = max(3, CGFloat(dur * pixelsPerSecond))
-                let x = trackX(forSec: bounds.lowerBound)
+                let x = trackX(forSec: span.startSec)
+                let isDraggingMove = pillDrag?.target == target && pillDrag?.mode == .move && pillDrag?.didDrag == true
+
                 candyPill(
                     icon: "scissors",
                     fallback: "scissors",
@@ -1041,12 +1334,51 @@ public struct V4TimelineView: View {
                 )
                 .clipped()
                 .contentShape(Rectangle())
-                .onTapGesture {
-                    resignTextFocus()
-                    controller.selection = .trim(id: trim.id)
+                .osCursor(isDraggingMove ? .grabActive : .interactive)
+                .gesture(
+                    pillBodyGesture(
+                        target: target,
+                        startSec: trim.startSec,
+                        endSec: trim.endSec,
+                        minDurationSec: 0.02,
+                        onSelect: { controller.selection = .trim(id: trim.id) },
+                        onCommit: { newStart, newEnd in
+                            controller.changeTrim(index, start: newStart, end: newEnd)
+                        }
+                    )
+                )
+                .overlay(alignment: .leading) {
+                    pillResizeHandle(
+                        target: target,
+                        leading: true,
+                        startSec: trim.startSec,
+                        endSec: trim.endSec,
+                        minDurationSec: 0.02,
+                        width: w,
+                        height: height,
+                        showGripMinWidth: 15,
+                        onSelect: { controller.selection = .trim(id: trim.id) },
+                        onCommit: { newStart, newEnd in
+                            controller.changeTrim(index, start: newStart, end: newEnd)
+                        }
+                    )
                 }
-                .overlay(alignment: .leading) { cutHandle(index, trim, true, width: w, height: height) }
-                .overlay(alignment: .trailing) { cutHandle(index, trim, false, width: w, height: height) }
+                .overlay(alignment: .trailing) {
+                    pillResizeHandle(
+                        target: target,
+                        leading: false,
+                        startSec: trim.startSec,
+                        endSec: trim.endSec,
+                        minDurationSec: 0.02,
+                        width: w,
+                        height: height,
+                        showGripMinWidth: 15,
+                        onSelect: { controller.selection = .trim(id: trim.id) },
+                        onCommit: { newStart, newEnd in
+                            controller.changeTrim(index, start: newStart, end: newEnd)
+                        }
+                    )
+                }
                 .contextMenu {
                     Button(i18n.currentLocale.hasPrefix("fr") ? "Rétablir" : "Restore cut") {
                         controller.changeTrim(index)
@@ -1061,40 +1393,19 @@ public struct V4TimelineView: View {
         .onChange(of: controller.document.timeline) { _ in cuts = controller.projectedTrims() }
     }
 
-    private func adjustedCut(_ index: Int, _ trim: TrimPill) -> ClosedRange<Double> {
-        guard draggingCut == index else { return trim.startSec...trim.endSec }
-        let delta = Double(trimShift) / pixelsPerSecond
-        if trimLeading {
-            return max(0, min(trim.endSec - 0.02, trim.startSec + delta))...trim.endSec
-        }
-        return trim.startSec...max(trim.startSec, min(timelineDuration, max(trim.startSec + 0.02, trim.endSec + delta)))
-    }
-
-    private func cutHandle(_ index: Int, _ trim: TrimPill, _ leading: Bool, width: CGFloat, height: CGFloat) -> some View {
-        TimelineEdgeHandle(width: min(9, max(4, width * 0.3)), height: height, showGrip: width > 15)
-            .highPriorityGesture(
-                DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                    .onChanged { event in
-                        draggingCut = index
-                        trimLeading = leading
-                        trimShift = event.translation.width
-                    }
-                    .onEnded { _ in
-                        let span = adjustedCut(index, trim)
-                        draggingCut = nil
-                        trimShift = 0
-                        controller.changeTrim(index, start: span.lowerBound, end: span.upperBound)
-                    }
-            )
-    }
-
     private func zoomLane(height: CGFloat, palette p: ResolvedThemePalette) -> some View {
-        ZStack(alignment: .leading) {
+        let fr = i18n.currentLocale.hasPrefix("fr")
+        return ZStack(alignment: .leading) {
             laneBackdrop(height: height, palette: p)
             ForEach(controller.document.zoomRanges) { zoom in
-                let x = trackX(forSec: zoom.startMs / 1000.0)
-                let w = max(32, CGFloat(((zoom.endMs - zoom.startMs) / 1000.0) * pixelsPerSecond))
+                let target = TimelinePillDragState.Target.zoom(zoom.id)
+                let origStart = zoom.startMs / 1000.0
+                let origEnd = max(origStart + 0.25, zoom.endMs / 1000.0)
+                let span = resolvedPillSpan(target: target, startSec: origStart, endSec: origEnd)
+                let x = trackX(forSec: span.startSec)
+                let w = max(32, CGFloat((span.endSec - span.startSec) * pixelsPerSecond))
                 let trailW = CGFloat(1.0 * pixelsPerSecond)
+                let isDraggingMove = pillDrag?.target == target && pillDrag?.mode == .move && pillDrag?.didDrag == true
 
                 // Translucent ease-in & ease-out zoom trails behind the blue pill
                 HStack(spacing: 0) {
@@ -1126,49 +1437,76 @@ public struct V4TimelineView: View {
                     height: height,
                     palette: p
                 )
-                .offset(x: x)
-                .onTapGesture {
-                    resignTextFocus()
-                    controller.selection = .zoom(id: zoom.id)
-                }
+                .clipped()
+                .contentShape(RoundedRectangle(cornerRadius: 7))
+                .osCursor(isDraggingMove ? .grabActive : .interactive)
                 .gesture(
-                    DragGesture(minimumDistance: 2, coordinateSpace: .global)
-                        .onChanged { val in
-                            let baseSec = dragStartOffsetSec[zoom.id] ?? (zoom.startMs / 1000.0)
-                            if dragStartOffsetSec[zoom.id] == nil { dragStartOffsetSec[zoom.id] = baseSec }
-                            let nextSec = max(0, baseSec + Double(val.translation.width) / pixelsPerSecond)
-                            controller.moveZoomRegion(id: zoom.id, newStartMs: nextSec * 1000.0)
-                            controller.selection = .zoom(id: zoom.id)
+                    pillBodyGesture(
+                        target: target,
+                        startSec: origStart,
+                        endSec: origEnd,
+                        onSelect: { controller.selection = .zoom(id: zoom.id) },
+                        onCommit: { newStart, newEnd in
+                            controller.mutate { doc in
+                                if let idx = doc.zoomRanges.firstIndex(where: { $0.id == zoom.id }) {
+                                    doc.zoomRanges[idx].startMs = newStart * 1000.0
+                                    doc.zoomRanges[idx].endMs = newEnd * 1000.0
+                                }
+                            }
                         }
-                        .onEnded { _ in dragStartOffsetSec.removeValue(forKey: zoom.id) }
+                    )
                 )
+                .overlay(alignment: .leading) {
+                    pillResizeHandle(
+                        target: target,
+                        leading: true,
+                        startSec: origStart,
+                        endSec: origEnd,
+                        width: w,
+                        height: height,
+                        onSelect: { controller.selection = .zoom(id: zoom.id) },
+                        onCommit: { newStart, newEnd in
+                            controller.mutate { doc in
+                                if let idx = doc.zoomRanges.firstIndex(where: { $0.id == zoom.id }) {
+                                    doc.zoomRanges[idx].startMs = newStart * 1000.0
+                                    doc.zoomRanges[idx].endMs = newEnd * 1000.0
+                                }
+                            }
+                        }
+                    )
+                }
+                .overlay(alignment: .trailing) {
+                    pillResizeHandle(
+                        target: target,
+                        leading: false,
+                        startSec: origStart,
+                        endSec: origEnd,
+                        width: w,
+                        height: height,
+                        onSelect: { controller.selection = .zoom(id: zoom.id) },
+                        onCommit: { newStart, newEnd in
+                            controller.mutate { doc in
+                                if let idx = doc.zoomRanges.firstIndex(where: { $0.id == zoom.id }) {
+                                    doc.zoomRanges[idx].startMs = newStart * 1000.0
+                                    doc.zoomRanges[idx].endMs = newEnd * 1000.0
+                                }
+                            }
+                        }
+                    )
+                }
+                .contextMenu {
+                    Button(fr ? "Supprimer le zoom" : "Delete zoom", role: .destructive) {
+                        controller.selection = .zoom(id: zoom.id)
+                        controller.deleteSelectedElement()
+                    }
+                }
+                .offset(x: x)
             }
         }
         .frame(width: usableTrackWidth, height: height, alignment: .leading)
     }
 
     // MARK: - Camera Layout Lane (`tl.lane.layout`)
-
-    private func resolvedLayoutSpan(for region: LayoutRegionModel) -> (startMs: Double, endMs: Double) {
-        guard let drag = layoutDrag, drag.regionId == region.id else {
-            return (region.startMs, region.endMs)
-        }
-        let maxTimelineMs = max(250.0, timelineDuration * 1000.0)
-        let deltaMs = drag.deltaSec * 1000.0
-        switch drag.kind {
-        case .move:
-            let dur = max(250.0, drag.originalEndMs - drag.originalStartMs)
-            let maxStart = max(0.0, maxTimelineMs - dur)
-            let start = min(maxStart, max(0.0, drag.originalStartMs + deltaMs))
-            return (start, start + dur)
-        case .resizeLeading:
-            let start = min(drag.originalEndMs - 250.0, max(0.0, drag.originalStartMs + deltaMs))
-            return (start, drag.originalEndMs)
-        case .resizeTrailing:
-            let end = min(maxTimelineMs, max(drag.originalStartMs + 250.0, drag.originalEndMs + deltaMs))
-            return (drag.originalStartMs, end)
-        }
-    }
 
     private func layoutLane(height: CGFloat, palette p: ResolvedThemePalette) -> some View {
         let regions = controller.document.layoutRegions ?? []
@@ -1177,84 +1515,115 @@ public struct V4TimelineView: View {
         return ZStack(alignment: .leading) {
             laneBackdrop(height: height, palette: p)
             if regions.isEmpty {
-                Button {
-                    resignTextFocus()
-                    showLayoutPopover = true
-                } label: {
-                    Text(i18n.string("timeline.changeLayout"))
-                        .font(.system(size: 11))
-                        .foregroundStyle(p.muted.opacity(0.6))
-                        .frame(width: usableTrackWidth, height: height, alignment: .center)
+                HStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    Button {
+                        resignTextFocus()
+                        showLayoutPopover = true
+                    } label: {
+                        Text(i18n.string("timeline.changeLayout"))
+                            .font(.system(size: 11))
+                            .foregroundStyle(p.muted.opacity(0.6))
+                            .padding(.horizontal, 10)
+                            .frame(height: height)
+                    }
+                    .buttonStyle(.osPlain)
+                    Spacer(minLength: 0)
                 }
-                .buttonStyle(.plain)
+                .frame(width: usableTrackWidth, height: height)
             } else {
                 ForEach(regions) { region in
-                    let span = resolvedLayoutSpan(for: region)
-                    let x = trackX(forSec: span.startMs / 1000.0)
-                    let w = max(32, CGFloat(((span.endMs - span.startMs) / 1000.0) * pixelsPerSecond))
+                    let target = TimelinePillDragState.Target.layout(region.id)
+                    let origStart = region.startMs / 1000.0
+                    let origEnd = max(origStart + 0.25, region.endMs / 1000.0)
+                    let span = resolvedPillSpan(target: target, startSec: origStart, endSec: origEnd)
+                    let x = trackX(forSec: span.startSec)
+                    let w = max(32, CGFloat((span.endSec - span.startSec) * pixelsPerSecond))
                     let selected = controller.selection == .layoutRegion(id: region.id)
                     let title = i18n.layoutPresetLabel(region.preset)
+                    let isDraggingMove = pillDrag?.target == target && pillDrag?.mode == .move && pillDrag?.didDrag == true
 
-                    candyPill(
-                        icon: "panels-top-left",
-                        fallback: "rectangle.split.2x1",
-                        title: w >= 56 ? title : "",
-                        topColor: Color(hex: "#d8b4fe"),
-                        bottomColor: p.layoutPill,
-                        selected: selected,
-                        width: w,
-                        height: height,
-                        palette: p
-                    )
-                    .clipped()
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        resignTextFocus()
-                        controller.selection = .layoutRegion(id: region.id)
-                    }
-                    .gesture(
-                        DragGesture(minimumDistance: 2, coordinateSpace: .global)
-                            .onChanged { val in
-                                let deltaSec = Double(val.translation.width) / pixelsPerSecond
-                                if layoutDrag?.regionId != region.id || layoutDrag?.kind != .move {
-                                    layoutDrag = LayoutRegionDragState(
-                                        regionId: region.id,
-                                        kind: .move,
-                                        originalStartMs: region.startMs,
-                                        originalEndMs: region.endMs,
-                                        deltaSec: deltaSec
+                    ZStack(alignment: .leading) {
+                        candyPill(
+                            icon: "panels-top-left",
+                            fallback: "rectangle.split.2x1",
+                            title: w >= 56 ? title : "",
+                            topColor: Color(hex: "#d8b4fe"),
+                            bottomColor: p.layoutPill,
+                            selected: selected,
+                            width: w,
+                            height: height,
+                            palette: p
+                        )
+                        .clipped()
+                        .contentShape(RoundedRectangle(cornerRadius: 7))
+                        .osCursor(isDraggingMove ? .grabActive : .interactive)
+                        .gesture(
+                            pillBodyGesture(
+                                target: target,
+                                startSec: origStart,
+                                endSec: origEnd,
+                                onSelect: { controller.selection = .layoutRegion(id: region.id) },
+                                onCommit: { newStart, _ in
+                                    controller.moveLayoutRegion(id: region.id, newStartMs: newStart * 1000.0)
+                                }
+                            )
+                        )
+                        .overlay(alignment: .leading) {
+                            pillResizeHandle(
+                                target: target,
+                                leading: true,
+                                startSec: origStart,
+                                endSec: origEnd,
+                                width: w,
+                                height: height,
+                                showGripMinWidth: 24,
+                                onSelect: { controller.selection = .layoutRegion(id: region.id) },
+                                onCommit: { newStart, newEnd in
+                                    controller.resizeLayoutRegion(
+                                        id: region.id,
+                                        newStartMs: newStart * 1000.0,
+                                        newEndMs: newEnd * 1000.0
                                     )
-                                } else {
-                                    layoutDrag?.deltaSec = deltaSec
                                 }
-                                controller.selection = .layoutRegion(id: region.id)
-                            }
-                            .onEnded { _ in
-                                let finalSpan = resolvedLayoutSpan(for: region)
-                                layoutDrag = nil
-                                if abs(finalSpan.startMs - region.startMs) > 1.0 {
-                                    controller.moveLayoutRegion(id: region.id, newStartMs: finalSpan.startMs)
+                            )
+                        }
+                        .overlay(alignment: .trailing) {
+                            pillResizeHandle(
+                                target: target,
+                                leading: false,
+                                startSec: origStart,
+                                endSec: origEnd,
+                                width: w,
+                                height: height,
+                                showGripMinWidth: 24,
+                                onSelect: { controller.selection = .layoutRegion(id: region.id) },
+                                onCommit: { newStart, newEnd in
+                                    controller.resizeLayoutRegion(
+                                        id: region.id,
+                                        newStartMs: newStart * 1000.0,
+                                        newEndMs: newEnd * 1000.0
+                                    )
                                 }
-                            }
-                    )
-                    .overlay(alignment: .leading) {
-                        layoutResizeHandle(region: region, leading: true, width: w, height: height)
-                    }
-                    .overlay(alignment: .trailing) {
-                        layoutResizeHandle(region: region, leading: false, width: w, height: height)
-                    }
-                    .overlay(alignment: .trailing) {
+                            )
+                        }
+
                         if selected && w >= 92 {
-                            Button {
-                                controller.deleteLayoutRegion(id: region.id)
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(Color(hex: "#0b1220").opacity(0.75))
+                            HStack(spacing: 0) {
+                                Spacer(minLength: 0)
+                                Button {
+                                    controller.deleteLayoutRegion(id: region.id)
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(Color(hex: "#0b1220").opacity(0.75))
+                                        .frame(width: 16, height: 16)
+                                }
+                                .buttonStyle(.osPlain)
+                                .padding(.trailing, 12)
+                                .help(fr ? "Supprimer la disposition" : "Delete layout")
                             }
-                            .buttonStyle(.plain)
-                            .padding(.trailing, 12)
-                            .help(fr ? "Supprimer la disposition" : "Delete layout")
+                            .frame(width: w, height: height)
                         }
                     }
                     .contextMenu {
@@ -1274,52 +1643,12 @@ public struct V4TimelineView: View {
                             controller.deleteLayoutRegion(id: region.id)
                         }
                     }
-                    .help("\(title) · \(formatDetailedTimecode((span.endMs - span.startMs) / 1000.0))")
+                    .help("\(title) · \(formatDetailedTimecode(span.endSec - span.startSec))")
                     .offset(x: x)
                 }
             }
         }
         .frame(width: usableTrackWidth, height: height, alignment: .leading)
-    }
-
-    private func layoutResizeHandle(
-        region: LayoutRegionModel,
-        leading: Bool,
-        width: CGFloat,
-        height: CGFloat
-    ) -> some View {
-        let kind: LayoutRegionDragState.Kind = leading ? .resizeLeading : .resizeTrailing
-        return TimelineEdgeHandle(width: min(10, max(5, width * 0.25)), height: height, showGrip: width > 24)
-            .highPriorityGesture(
-                DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                    .onChanged { val in
-                        let deltaSec = Double(val.translation.width) / pixelsPerSecond
-                        if layoutDrag?.regionId != region.id || layoutDrag?.kind != kind {
-                            layoutDrag = LayoutRegionDragState(
-                                regionId: region.id,
-                                kind: kind,
-                                originalStartMs: region.startMs,
-                                originalEndMs: region.endMs,
-                                deltaSec: deltaSec
-                            )
-                        } else {
-                            layoutDrag?.deltaSec = deltaSec
-                        }
-                        controller.selection = .layoutRegion(id: region.id)
-                    }
-                    .onEnded { _ in
-                        let finalSpan = resolvedLayoutSpan(for: region)
-                        layoutDrag = nil
-                        if abs(finalSpan.startMs - region.startMs) > 1.0
-                            || abs(finalSpan.endMs - region.endMs) > 1.0 {
-                            controller.resizeLayoutRegion(
-                                id: region.id,
-                                newStartMs: finalSpan.startMs,
-                                newEndMs: finalSpan.endMs
-                            )
-                        }
-                    }
-            )
     }
 
     private var musicAndEffects: [AxcutAudioTrackModel] {
@@ -1338,10 +1667,15 @@ public struct V4TimelineView: View {
                     .font(.system(size: 11.5))
                     .foregroundStyle(p.muted)
                     .frame(width: usableTrackWidth, height: height, alignment: .center)
+                    .allowsHitTesting(false)
             } else {
                 ForEach(musicAndEffects) { track in
-                    let x = trackX(forSec: track.startMs / 1000.0)
-                    let w = max(36, CGFloat(((track.endMs - track.startMs) / 1000.0) * pixelsPerSecond))
+                    let target = TimelinePillDragState.Target.audio(track.id)
+                    let origStart = track.startMs / 1000.0
+                    let origEnd = max(origStart + 0.25, track.endMs / 1000.0)
+                    let span = resolvedPillSpan(target: target, startSec: origStart, endSec: origEnd)
+                    let x = trackX(forSec: span.startSec)
+                    let w = max(36, CGFloat((span.endSec - span.startSec) * pixelsPerSecond))
                     let isVoiceover = track.kind == .voiceover
                     let topColor = track.muted
                         ? p.muted
@@ -1349,6 +1683,8 @@ public struct V4TimelineView: View {
                     let bottomColor = track.muted
                         ? p.muted
                         : (isVoiceover ? Color(hex: "#14b8a6") : p.audioPill)
+                    let isDraggingMove = pillDrag?.target == target && pillDrag?.mode == .move && pillDrag?.didDrag == true
+
                     candyPill(
                         icon: isVoiceover ? "mic" : "music",
                         fallback: isVoiceover ? "mic.fill" : "music.note",
@@ -1360,10 +1696,62 @@ public struct V4TimelineView: View {
                         height: pillH,
                         palette: p
                     )
-                    .offset(x: x)
-                    .onTapGesture {
-                        resignTextFocus()
-                        controller.selection = .audioTrack(id: track.id)
+                    .clipped()
+                    .contentShape(RoundedRectangle(cornerRadius: 7))
+                    .osCursor(isDraggingMove ? .grabActive : .interactive)
+                    .gesture(
+                        pillBodyGesture(
+                            target: target,
+                            startSec: origStart,
+                            endSec: origEnd,
+                            onSelect: { controller.selection = .audioTrack(id: track.id) },
+                            onCommit: { newStart, newEnd in
+                                controller.mutate { doc in
+                                    if let idx = doc.audioTracks.firstIndex(where: { $0.id == track.id }) {
+                                        doc.audioTracks[idx].startMs = newStart * 1000.0
+                                        doc.audioTracks[idx].endMs = newEnd * 1000.0
+                                    }
+                                }
+                            }
+                        )
+                    )
+                    .overlay(alignment: .leading) {
+                        pillResizeHandle(
+                            target: target,
+                            leading: true,
+                            startSec: origStart,
+                            endSec: origEnd,
+                            width: w,
+                            height: pillH,
+                            onSelect: { controller.selection = .audioTrack(id: track.id) },
+                            onCommit: { newStart, newEnd in
+                                controller.mutate { doc in
+                                    if let idx = doc.audioTracks.firstIndex(where: { $0.id == track.id }) {
+                                        doc.audioTracks[idx].startMs = newStart * 1000.0
+                                        doc.audioTracks[idx].endMs = newEnd * 1000.0
+                                    }
+                                }
+                            }
+                        )
+                    }
+                    .overlay(alignment: .trailing) {
+                        pillResizeHandle(
+                            target: target,
+                            leading: false,
+                            startSec: origStart,
+                            endSec: origEnd,
+                            width: w,
+                            height: pillH,
+                            onSelect: { controller.selection = .audioTrack(id: track.id) },
+                            onCommit: { newStart, newEnd in
+                                controller.mutate { doc in
+                                    if let idx = doc.audioTracks.firstIndex(where: { $0.id == track.id }) {
+                                        doc.audioTracks[idx].startMs = newStart * 1000.0
+                                        doc.audioTracks[idx].endMs = newEnd * 1000.0
+                                    }
+                                }
+                            }
+                        )
                     }
                     .contextMenu {
                         Button(track.muted ? (fr ? "Réactiver le son" : "Unmute") : (fr ? "Couper le son" : "Mute")) {
@@ -1377,6 +1765,7 @@ public struct V4TimelineView: View {
                             controller.deleteAudioTrack(id: track.id)
                         }
                     }
+                    .offset(x: x)
                 }
             }
         }
@@ -1392,62 +1781,139 @@ public struct V4TimelineView: View {
                 let rawWidth = CGFloat(dur * pixelsPerSecond)
                 let w = max(2, rawWidth - min(6, rawWidth * 0.1))
                 let selected = controller.selection == .clip(id: clip.id)
-                let lifted = draggedClip == clip.id
+                let lifted = draggedClip == clip.id && clipDidDrag
                 let x = trackX(forSec: clip.timelineStartSec)
                 let hold = clip.insertedSpeech != nil
+                let showDeleteButton = (selected || hold) && w >= 68
+                let showDuration = w >= (showDeleteButton ? 124 : 96)
+                let cornerRadius = min(12, w / 3)
                 let color = hold ? Color(hex: "#b789f4") : Color(hex: "#58d4a2")
                 let base = hold ? Color(hex: "#9361e3") : Color(hex: "#34b883")
-                HStack(spacing: 6) {
-                    if w >= 38 {
-                        Image(systemName: hold ? "sparkles" : "pencil")
-                            .font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
-                            .frame(width: 26, height: 26)
-                            .background(Color.black.opacity(0.65), in: Circle())
+
+                ZStack(alignment: .leading) {
+                    // Back sibling: clip card surface + duration + unified click / double-click / reorder-drag
+                    HStack(spacing: 0) {
+                        if showDuration {
+                            Text(formatDetailedTimecode(dur))
+                                .font(.system(size: 12, weight: .semibold)).monospacedDigit()
+                                .foregroundStyle(Color(hex: "#0b1220"))
+                                .lineLimit(1)
+                                .padding(.leading, w >= 44 ? 42 : 34)
+                                .padding(.trailing, showDeleteButton ? 42 : 8)
+                        }
+                        Spacer(minLength: 0)
                     }
-                    if w >= 100 {
-                        Text(formatDetailedTimecode(dur))
-                            .font(.system(size: 12, weight: .semibold)).monospacedDigit()
-                            .foregroundStyle(Color(hex: "#0b1220")).lineLimit(1)
+                    .frame(width: w, height: height, alignment: .leading)
+                    .background(LinearGradient(colors: [color, base], startPoint: .top, endPoint: .bottom))
+                    .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: cornerRadius)
+                            .stroke(selected || lifted ? Color.white : Color.black.opacity(0.16), lineWidth: selected || lifted ? 2 : 1)
+                    )
+                    .shadow(color: .black.opacity(lifted ? 0.35 : 0), radius: 8, y: 6)
+                    .contentShape(RoundedRectangle(cornerRadius: cornerRadius))
+                    .osCursor(lifted ? .grabActive : .interactive)
+                    .gesture(
+                        DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                            .onChanged { value in
+                                if !hold && clips.count > 1 && (clipDidDrag || abs(value.translation.width) >= 4) {
+                                    clipDidDrag = true
+                                    draggedClip = clip.id
+                                    clipShift = value.translation.width
+                                }
+                            }
+                            .onEnded { value in
+                                let wasReorderDrag = clipDidDrag && draggedClip == clip.id
+                                draggedClip = nil
+                                clipShift = 0
+                                clipDidDrag = false
+                                if wasReorderDrag {
+                                    guard !hold else { return }
+                                    let mid = clip.timelineStartSec + dur / 2 + Double(value.translation.width) / max(1.0, pixelsPerSecond)
+                                    let destination = clips.filter { $0.id != clip.id && ($0.timelineStartSec + $0.timelineEndSec) / 2 <= mid }.count
+                                    if destination != idx {
+                                        _ = controller.applyCoreCommand(["type": "reorderClip", "clipId": clip.id, "toIndex": destination])
+                                    }
+                                } else {
+                                    resignTextFocus()
+                                    controller.selection = .clip(id: clip.id)
+                                    let now = Date()
+                                    if !hold, let prev = lastClipTap, prev.id == clip.id, now.timeIntervalSince(prev.time) < 0.35 {
+                                        lastClipTap = nil
+                                        onEditClip(clip.id)
+                                    } else {
+                                        lastClipTap = (clip.id, now)
+                                    }
+                                }
+                            }
+                    )
+
+                    // Front sibling: inline Edit (pencil) and Delete (trash) action buttons
+                    HStack(spacing: 0) {
+                        if w >= 38 {
+                            ClipActionCircleButton(
+                                icon: hold ? "sparkles" : "pencil",
+                                fallback: hold ? "sparkles" : "pencil",
+                                isDanger: false,
+                                palette: p,
+                                help: hold
+                                    ? (fr ? "Modifier le discours inséré" : "Edit inserted speech")
+                                    : i18n.string("inspector.editClip")
+                            ) {
+                                resignTextFocus()
+                                controller.selection = .clip(id: clip.id)
+                                if !hold {
+                                    onEditClip(clip.id)
+                                }
+                            }
+                            .padding(.leading, w >= 44 ? 8 : 3)
+                        }
+
+                        Spacer(minLength: 0)
+
+                        if showDeleteButton {
+                            ClipActionCircleButton(
+                                icon: "trash-2",
+                                fallback: "trash",
+                                isDanger: true,
+                                palette: p,
+                                help: hold
+                                    ? (fr ? "Supprimer le discours inséré et réunir le clip" : "Delete inserted speech & rejoin clip")
+                                    : (fr ? "Supprimer le clip" : "Delete clip")
+                            ) {
+                                resignTextFocus()
+                                _ = controller.applyCoreCommand(["type": "deleteClip", "clipId": clip.id])
+                                if controller.selection == .clip(id: clip.id) {
+                                    controller.selection = nil
+                                }
+                            }
+                            .padding(.trailing, 8)
+                        }
                     }
-                }
-                .padding(.leading, w >= 44 ? 8 : 3)
-                .frame(width: w, height: height, alignment: .leading)
-                .background(LinearGradient(colors: [color, base], startPoint: .top, endPoint: .bottom))
-                .clipShape(RoundedRectangle(cornerRadius: min(12, w / 3)))
-                .overlay(RoundedRectangle(cornerRadius: min(12, w / 3))
-                    .stroke(selected || lifted ? Color.white : Color.black.opacity(0.16), lineWidth: selected || lifted ? 2 : 1))
-                .shadow(color: .black.opacity(lifted ? 0.35 : 0), radius: 8, y: 6)
-                .onTapGesture {
-                    resignTextFocus()
-                    controller.selection = .clip(id: clip.id)
+                    .frame(width: w, height: height)
                 }
                 .contextMenu {
+                    Button(fr ? "Modifier le clip…" : "Edit clip…") {
+                        resignTextFocus()
+                        controller.selection = .clip(id: clip.id)
+                        if !hold {
+                            onEditClip(clip.id)
+                        }
+                    }
+                    .disabled(hold)
                     Button(fr ? "Dupliquer" : "Duplicate") {
-                        controller.applyCoreCommand(["type": "editNarration", "edit": ["op": "duplicate", "clipId": clip.id]])
+                        _ = controller.applyCoreCommand(["type": "editNarration", "edit": ["op": "duplicate", "clipId": clip.id]])
                     }
                     Button(fr ? "Supprimer le clip" : "Remove clip", role: .destructive) {
-                        controller.selection = .clip(id: clip.id)
-                        controller.deleteSelectedElement()
+                        _ = controller.applyCoreCommand(["type": "deleteClip", "clipId": clip.id])
+                        if controller.selection == .clip(id: clip.id) {
+                            controller.selection = nil
+                        }
                     }
                 }
-                .gesture(DragGesture(minimumDistance: 4, coordinateSpace: .global)
-                    .onChanged { value in
-                        guard !hold else { return }
-                        draggedClip = clip.id
-                        clipShift = value.translation.width
-                    }
-                    .onEnded { value in
-                        defer { draggedClip = nil; clipShift = 0 }
-                        guard !hold, draggedClip == clip.id else { return }
-                        let mid = clip.timelineStartSec + dur / 2 + Double(value.translation.width) / pixelsPerSecond
-                        let destination = clips.filter { $0.id != clip.id && ($0.timelineStartSec + $0.timelineEndSec) / 2 <= mid }.count
-                        if destination != idx {
-                            controller.applyCoreCommand(["type": "reorderClip", "clipId": clip.id, "toIndex": destination])
-                        }
-                    })
                 .help("#\(idx + 1) · \(formatDetailedTimecode(dur))")
                 .offset(x: x + (lifted ? clipShift : 0), y: lifted ? -7 : 0)
-                .zIndex(lifted ? 1 : 0)
+                .zIndex(lifted ? 2 : 0)
             }
         }
         .frame(width: usableTrackWidth, height: height, alignment: .leading)
@@ -1468,6 +1934,7 @@ public struct V4TimelineView: View {
                 .overlay(Capsule().stroke(p.border, lineWidth: 0.75))
                 .frame(width: barW, height: barH)
                 .contentShape(Rectangle())
+                .osInteractiveCursor()
                 .gesture(
                     DragGesture(minimumDistance: 0)
                         .onChanged { val in
@@ -1503,6 +1970,7 @@ public struct V4TimelineView: View {
                 )
                 .frame(width: thumb.width, height: barH)
                 .contentShape(Rectangle())
+                .osGrabCursor(active: navDragStart != nil)
                 .gesture(
                     DragGesture(minimumDistance: 1, coordinateSpace: .global)
                         .onChanged { val in
@@ -1645,18 +2113,69 @@ private struct TimelineBottomAnchoredScrollModifier: ViewModifier {
     }
 }
 
-private struct LayoutRegionDragState: Equatable {
-    enum Kind: Equatable {
+private struct TimelinePillDragState: Equatable {
+    enum Target: Equatable {
+        case annotation(String)
+        case speed(Int)
+        case trim(Int)
+        case zoom(String)
+        case layout(String)
+        case audio(String)
+    }
+
+    enum Mode: Equatable {
         case move
         case resizeLeading
         case resizeTrailing
     }
 
-    let regionId: String
-    let kind: Kind
-    let originalStartMs: Double
-    let originalEndMs: Double
+    let target: Target
+    let mode: Mode
+    let originalStartSec: Double
+    let originalEndSec: Double
     var deltaSec: Double
+    var didDrag: Bool
+}
+
+private struct ClipActionCircleButton: View {
+    let icon: String
+    let fallback: String
+    let isDanger: Bool
+    let palette: ResolvedThemePalette
+    let help: String
+    let action: () -> Void
+
+    @State private var isHovered: Bool = false
+
+    var body: some View {
+        Button(action: action) {
+            LucideIconView(icon, size: 12.5, strokeWidth: 2.0, fallback: fallback)
+                .foregroundStyle(
+                    isHovered
+                        ? (isDanger ? Color.white : palette.brand)
+                        : Color.white
+                )
+                .frame(width: 28, height: 28)
+                .background(
+                    isHovered
+                        ? (isDanger ? palette.danger : Color.white)
+                        : Color.black.opacity(0.65),
+                    in: Circle()
+                )
+                .overlay(
+                    Circle()
+                        .stroke(
+                            isHovered
+                                ? (isDanger ? palette.danger : Color.white)
+                                : Color.white.opacity(0.22),
+                            lineWidth: 1
+                        )
+                )
+        }
+        .buttonStyle(.osPlain)
+        .onHover { isHovered = $0 }
+        .help(help)
+    }
 }
 
 private struct TimelineEdgeHandle: View {
@@ -1678,20 +2197,9 @@ private struct TimelineEdgeHandle: View {
                         .allowsHitTesting(false)
                 }
             }
+            .osResizeCursor(horizontal: true)
             .onHover { hovering in
-                if hovering && !isHovered {
-                    isHovered = true
-                    NSCursor.resizeLeftRight.push()
-                } else if !hovering && isHovered {
-                    isHovered = false
-                    NSCursor.pop()
-                }
-            }
-            .onDisappear {
-                if isHovered {
-                    isHovered = false
-                    NSCursor.pop()
-                }
+                isHovered = hovering
             }
     }
 }

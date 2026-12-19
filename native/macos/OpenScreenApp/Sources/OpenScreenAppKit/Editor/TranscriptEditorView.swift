@@ -222,6 +222,8 @@ public struct TranscriptEditorView: View {
                             language: "auto", clipID: target.clipID)
                     }
                     .controlSize(.small)
+                    .transcriptInteractiveCursor()
+                    .help(fr ? "Transcrire l’audio de ce clip" : "Transcribe this clip’s audio")
                 }
                 .padding(.horizontal, 12)
             }
@@ -245,26 +247,42 @@ public struct TranscriptEditorView: View {
                     }
                 }
             if let error = narration.notice {
-                Text(error).font(.caption).foregroundStyle(p.danger).lineLimit(3).help(error)
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(p.danger)
+                    .lineLimit(3)
+                    .help(error)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12)
             }
             if let extra = narration.sheet?.shortageSec, extra > 0.001 {
                 HStack {
                     Text(String(format: fr ? "Il manque %.1f s" : "%.1f s needed", extra))
                         .font(.caption).foregroundStyle(.orange)
                     Button(fr ? "Prolonger" : "Extend") { narration.perform(["extend": true]) }
+                        .transcriptInteractiveCursor()
+                        .help(fr ? "Prolonger le clip sur une image figée" : "Extend clip with a held frame")
                 }
+                .padding(.horizontal, 12)
             }
             if let operation = narration.operation {
                 HStack {
                     ProgressView().controlSize(.small)
-                    Button(fr ? "Annuler" : "Cancel") { narration.cancel() }.controlSize(.small)
+                    Button(fr ? "Annuler" : "Cancel") { narration.cancel() }
+                        .controlSize(.small)
+                        .transcriptInteractiveCursor()
+                        .help(fr ? "Annuler l’opération en cours" : "Cancel current operation")
                     Text(operation).lineLimit(2).font(.caption)
                 }
+                .padding(.horizontal, 12)
             }
             Divider()
             HStack(spacing: 8) {
                 if narration.recording {
-                    Button(fr ? "Annuler" : "Cancel") { narration.cancel() }.controlSize(.small)
+                    Button(fr ? "Annuler" : "Cancel") { narration.cancel() }
+                        .controlSize(.small)
+                        .transcriptInteractiveCursor()
+                        .help(fr ? "Annuler la prise micro" : "Cancel microphone take")
                     Circle().fill(Color.red).frame(width: 8, height: 8)
                     Text(String(format: "%.1fs", narration.elapsed)).monospacedDigit()
                     ProgressView(value: Double(narration.level)).tint(p.brand)
@@ -273,11 +291,13 @@ public struct TranscriptEditorView: View {
                         Label(fr ? "Voix" : "Voice", systemImage: "plus")
                     }
                     .help(fr ? "Ajouter la voix aux passages muets" : "Add voice to silent passages")
+                    .transcriptInteractiveCursor(enabled: !narration.busy)
                     .disabled(narration.busy)
                     Button { fill(voice: false) } label: {
                         Label(fr ? "Caméra" : "Camera", systemImage: "plus")
                     }
                     .help(fr ? "Ajouter la caméra aux passages sans image" : "Add missing camera")
+                    .transcriptInteractiveCursor(enabled: !narration.busy)
                     .disabled(narration.busy)
                     Spacer()
                 }
@@ -288,13 +308,17 @@ public struct TranscriptEditorView: View {
                 }
                 .keyboardShortcut("m", modifiers: .control)
                 .help(fr ? "Enregistrer · ⌃M" : "Record · ⌃M")
+                .transcriptInteractiveCursor(enabled: narration.operation == nil)
                 .disabled(narration.operation != nil)
                 if !narration.recording {
+                    let generateDisabled = narration.busy || (narration.sheet?.shortageSec ?? 0) > 0.001
                     Button { narration.reviewMedia(store: services.secretStore, fr: fr) } label: {
                         Label(fr ? "Générer" : "Generate", systemImage: "sparkles")
                     }
                     .buttonStyle(.borderedProminent).tint(p.brand)
-                    .disabled(narration.busy || (narration.sheet?.shortageSec ?? 0) > 0.001)
+                    .transcriptInteractiveCursor(enabled: !generateDisabled)
+                    .disabled(generateDisabled)
+                    .help(fr ? "Générer la voix et la caméra demandées" : "Generate requested voice and camera")
                 }
             }
             .font(.system(size: 12, weight: .semibold))
@@ -319,10 +343,13 @@ public struct TranscriptEditorView: View {
                 Text(fr ? "Le texte est déjà dans la transcription." : "The words are already in your transcript.")
                 HStack {
                     Button(fr ? "Écouter" : "Listen") { narration.audition() }
+                        .transcriptInteractiveCursor()
                     Spacer()
                     Button(fr ? "Texte seul" : "Text only") { narration.keep(false) }
+                        .transcriptInteractiveCursor()
                     Button(fr ? "Garder la voix" : "Keep recording") { narration.keep(true) }
                         .buttonStyle(.borderedProminent).tint(p.brand)
+                        .transcriptInteractiveCursor()
                 }
             }.padding(24).frame(width: 430).interactiveDismissDisabled()
         }
@@ -337,10 +364,12 @@ public struct TranscriptEditorView: View {
                     }
                     HStack {
                         Button(fr ? "Retour" : "Back") { narration.review = nil }
+                            .transcriptInteractiveCursor()
                         Spacer()
                         if review.ready {
                             Button(fr ? "Générer" : "Generate") { narration.generate(store: services.secretStore, fr: fr) }
                                 .buttonStyle(.borderedProminent).tint(p.brand)
+                                .transcriptInteractiveCursor()
                         } else if review.setup != nil {
                             Button(fr ? "Réglages Voix & Synchro labiale" : "Open Voice & Lip-Sync Settings") {
                                 narration.review = nil
@@ -351,6 +380,7 @@ public struct TranscriptEditorView: View {
                                 }
                             }
                             .buttonStyle(.borderedProminent).tint(p.brand)
+                            .transcriptInteractiveCursor()
                         }
                     }
                 }.padding(24).frame(width: 430)
@@ -406,7 +436,9 @@ public struct TranscriptEditorView: View {
                 .toggleStyle(.switch)
                 .controlSize(.small)
                 .tint(p.brand)
+                .transcriptInteractiveCursor(enabled: hasTranscript)
                 .disabled(!hasTranscript)
+                .help(fr ? "Afficher ou masquer les sous-titres" : "Show or hide captions")
             }
 
             if !hasTranscript {
@@ -461,6 +493,8 @@ public struct TranscriptEditorView: View {
                         )
                         .accessibilityAddTraits(active ? .isSelected : [])
                         .buttonStyle(.plain)
+                        .transcriptInteractiveCursor()
+                        .help(styleLabel)
                     }
                 }
             }
@@ -495,8 +529,11 @@ public struct TranscriptEditorView: View {
                             .frame(maxWidth: .infinity, minHeight: 28)
                             .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 7))
                             .overlay(RoundedRectangle(cornerRadius: 7).stroke(active ? p.brand : p.border, lineWidth: 1))
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .transcriptInteractiveCursor()
+                    .help(item.label(french: fr))
                 }
             }
 
@@ -559,6 +596,8 @@ public struct TranscriptEditorView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .transcriptInteractiveCursor()
+            .help(fr ? "Afficher ou masquer les options de style" : "Show or hide style options")
 
             if customizeCaptionsExpanded {
                 VStack(alignment: .leading, spacing: 6) {
@@ -579,6 +618,7 @@ public struct TranscriptEditorView: View {
                                     .overlay(RoundedRectangle(cornerRadius: 7).stroke(active ? p.brand : p.border, lineWidth: 1))
                             }
                             .buttonStyle(.plain)
+                            .transcriptInteractiveCursor()
                         }
                     }
                 }
@@ -612,6 +652,7 @@ public struct TranscriptEditorView: View {
                     .toggleStyle(.switch)
                     .controlSize(.small)
                     .tint(p.brand)
+                    .transcriptInteractiveCursor()
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
@@ -638,6 +679,7 @@ public struct TranscriptEditorView: View {
                                     )
                             }
                             .buttonStyle(.plain)
+                            .transcriptInteractiveCursor()
                             .help(hex)
                         }
                         Spacer()
@@ -710,6 +752,7 @@ public struct TranscriptEditorView: View {
                 .toggleStyle(.switch)
                 .controlSize(.small)
                 .tint(p.brand)
+                .transcriptInteractiveCursor()
             }
 
             if cap.backgroundEnabled {
@@ -741,6 +784,7 @@ public struct TranscriptEditorView: View {
                                 )
                         }
                         .buttonStyle(.plain)
+                        .transcriptInteractiveCursor()
                         .help(hex)
                     }
                 }
@@ -816,6 +860,7 @@ public struct TranscriptEditorView: View {
                     .contentShape(Rectangle())
                 }
                 .menuStyle(.borderlessButton)
+                .transcriptInteractiveCursor(enabled: !isTranslatingCaptions)
                 .disabled(isTranslatingCaptions)
 
                 Button {
@@ -846,7 +891,9 @@ public struct TranscriptEditorView: View {
                     )
                 }
                 .buttonStyle(.plain)
+                .transcriptInteractiveCursor(enabled: hasTranscript && !isTranslatingCaptions)
                 .disabled(!hasTranscript || isTranslatingCaptions)
+                .help(fr ? "Traduire les sous-titres vers la langue sélectionnée" : "Translate captions into the selected language")
             }
 
             if !savedTranslationCodes.isEmpty || cap.language != nil {
@@ -900,6 +947,7 @@ public struct TranscriptEditorView: View {
                         .overlay(RoundedRectangle(cornerRadius: 7).stroke(p.border, lineWidth: 1))
                     }
                     .menuStyle(.borderlessButton)
+                    .transcriptInteractiveCursor()
 
                     Spacer()
 
@@ -914,6 +962,7 @@ public struct TranscriptEditorView: View {
                                 .background(p.danger.opacity(0.12), in: RoundedRectangle(cornerRadius: 7))
                         }
                         .buttonStyle(.plain)
+                        .transcriptInteractiveCursor()
                         .help(fr ? "Supprimer cette traduction" : "Delete this translation")
                     }
                 }
@@ -933,8 +982,11 @@ public struct TranscriptEditorView: View {
                         .frame(maxWidth: .infinity, minHeight: 28)
                         .background(p.surface2, in: RoundedRectangle(cornerRadius: 7))
                         .overlay(RoundedRectangle(cornerRadius: 7).stroke(p.border, lineWidth: 1))
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .transcriptInteractiveCursor()
+                    .help(fr ? "Revenir aux sous-titres originaux" : "Revert to original captions")
                 }
             }
 
@@ -953,6 +1005,7 @@ public struct TranscriptEditorView: View {
                                 .foregroundStyle(p.brand)
                         }
                         .buttonStyle(.plain)
+                        .transcriptInteractiveCursor()
                     }
                 }
                 .padding(9)
@@ -998,7 +1051,9 @@ public struct TranscriptEditorView: View {
                     .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border, lineWidth: 1))
                 }
                 .buttonStyle(.plain)
+                .transcriptInteractiveCursor(enabled: hasTranscript)
                 .disabled(!hasTranscript)
+                .help(fr ? "Exporter les sous-titres au format SRT" : "Export subtitles as SRT")
 
                 Button {
                     exportSubtitles(format: .vtt)
@@ -1014,7 +1069,9 @@ public struct TranscriptEditorView: View {
                     .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border, lineWidth: 1))
                 }
                 .buttonStyle(.plain)
+                .transcriptInteractiveCursor(enabled: hasTranscript)
                 .disabled(!hasTranscript)
+                .help(fr ? "Exporter les sous-titres au format WebVTT" : "Export subtitles as WebVTT")
             }
         }
     }
@@ -1043,6 +1100,7 @@ public struct TranscriptEditorView: View {
                         .frame(width: 18, height: 18)
                 }
                 .buttonStyle(.plain)
+                .transcriptInteractiveCursor()
                 .help("Reset \(label.lowercased())")
             }
             V4SliderView(value: value, range: range, palette: p) { editing in
@@ -1173,5 +1231,57 @@ public struct TranscriptEditorView: View {
         case let .failure(error):
             translationError = error.localizedDescription
         }
+    }
+}
+
+private struct TranscriptInteractiveCursorModifier: ViewModifier {
+    let enabled: Bool
+    @Environment(\.isEnabled) private var envEnabled
+    @State private var isHovering = false
+    @State private var cursorPushed = false
+
+    private var active: Bool { enabled && envEnabled }
+
+    func body(content: Content) -> some View {
+        #if compiler(>=6.0)
+        if #available(macOS 15, *) {
+            content.pointerStyle(active ? .link : .default)
+        } else {
+            fallbackBody(content)
+        }
+        #else
+        fallbackBody(content)
+        #endif
+    }
+
+    private func fallbackBody(_ content: Content) -> some View {
+        content
+            .onHover { hovering in
+                isHovering = hovering
+                setCursorPushed(hovering && active)
+            }
+            .onChange(of: active) { isActive in
+                setCursorPushed(isHovering && isActive)
+            }
+            .onDisappear {
+                isHovering = false
+                setCursorPushed(false)
+            }
+    }
+
+    private func setCursorPushed(_ pushed: Bool) {
+        if pushed && !cursorPushed {
+            NSCursor.pointingHand.push()
+            cursorPushed = true
+        } else if !pushed && cursorPushed {
+            NSCursor.pop()
+            cursorPushed = false
+        }
+    }
+}
+
+private extension View {
+    func transcriptInteractiveCursor(enabled: Bool = true) -> some View {
+        modifier(TranscriptInteractiveCursorModifier(enabled: enabled))
     }
 }

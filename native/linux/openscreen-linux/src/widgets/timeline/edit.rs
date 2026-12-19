@@ -175,6 +175,23 @@ enum Handle {
     Body,
 }
 
+fn handle_for(pill: &TimelinePill, pointer: f64) -> Handle {
+    let edge = 6_f64.min(0.45 * pill.width);
+    if matches!(pill.lane, Lane::Clip | Lane::AudioTrack) {
+        Handle::Body
+    } else if pointer < pill.x + edge {
+        Handle::Left
+    } else if pointer > pill.x + pill.width - edge {
+        Handle::Right
+    } else {
+        Handle::Body
+    }
+}
+
+pub(super) fn is_resize_edge(pill: &TimelinePill, pointer: f64) -> bool {
+    handle_for(pill, pointer) != Handle::Body
+}
+
 pub(super) struct Drag {
     pill: TimelinePill,
     handle: Handle,
@@ -184,22 +201,16 @@ pub(super) struct Drag {
 
 impl Drag {
     pub fn new(pill: &TimelinePill, pointer: f64) -> Option<Self> {
-        let edge = 6_f64.min(0.45 * pill.width);
-        let handle = if matches!(pill.lane, Lane::Clip | Lane::AudioTrack) {
-            Handle::Body
-        } else if pointer < pill.x + edge {
-            Handle::Left
-        } else if pointer > pill.x + pill.width - edge {
-            Handle::Right
-        } else {
-            Handle::Body
-        };
         Some(Self {
             pill: pill.clone(),
-            handle,
+            handle: handle_for(pill, pointer),
             pointer,
             delta: 0.,
         })
+    }
+
+    pub fn is_resize(&self) -> bool {
+        self.handle != Handle::Body
     }
 
     fn destination(&self, model: &V4TimelineModel, width: f64) -> usize {

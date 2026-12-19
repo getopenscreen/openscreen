@@ -3,7 +3,7 @@ import Foundation
 import OpenScreenCoreBridge
 import SwiftUI
 
-/// Pure click-through geometry tester for the floating HUD panel.
+/// Pure click-through geometry tester retained for hit-testing parity and unit test coverage.
 public enum HUDHitTester {
     public static func shouldAcceptMouseEvents(
         windowPoint: CGPoint,
@@ -35,27 +35,34 @@ public enum HUDHitTester {
     }
 }
 
-/// Pure, testable geometry calculator for horizontal and vertical HUD panel sizing & clamping.
+/// Pure, testable geometry calculator for tight-sized horizontal and vertical HUD panels,
+/// in-place orientation pivoting, dynamic bar resizing, and edge-flipping child popovers.
 public enum HUDPanelGeometry {
-    public static let horizontalPanelSize = CGSize(width: 906, height: 694)
-    public static let verticalPanelSize = CGSize(width: 492, height: 694)
+    /// Tight default bar sizes before SwiftUI's measured content size refines exact dimensions.
+    public static let horizontalPanelSize = CGSize(width: 668, height: 52)
+    public static let verticalPanelSize = CGSize(width: 56, height: 544)
+    public static let popoverGap: CGFloat = 10
 
     public static func panelSize(isVertical: Bool) -> CGSize {
         isVertical ? verticalPanelSize : horizontalPanelSize
     }
 
-    public static func initialFrame(isVertical: Bool, visibleFrame: CGRect) -> CGRect {
-        let size = panelSize(isVertical: isVertical)
-        let clampedW = min(size.width, visibleFrame.width)
-        let clampedH = min(size.height, visibleFrame.height)
+    public static func initialFrame(
+        isVertical: Bool,
+        visibleFrame: CGRect,
+        barSize: CGSize? = nil
+    ) -> CGRect {
+        let size = barSize ?? panelSize(isVertical: isVertical)
+        let clampedW = min(max(1, size.width), visibleFrame.width)
+        let clampedH = min(max(1, size.height), visibleFrame.height)
         let originX: CGFloat
         let originY: CGFloat
         if isVertical {
-            originX = visibleFrame.maxX - clampedW - 12
+            originX = visibleFrame.maxX - clampedW - 16
             originY = visibleFrame.midY - clampedH * 0.5
         } else {
             originX = visibleFrame.midX - clampedW * 0.5
-            originY = visibleFrame.minY + 4
+            originY = visibleFrame.minY + 16
         }
         return clampFrame(
             CGRect(x: originX, y: originY, width: clampedW, height: clampedH),
@@ -63,23 +70,83 @@ public enum HUDPanelGeometry {
         )
     }
 
+    /// Pivots horizontal <-> vertical in place around the current bar's center (`midX` / `midY`)
+    /// and clamps cleanly inside `visibleFrame`.
     public static func transitionedFrame(
         from currentFrame: CGRect,
         toVertical: Bool,
+        visibleFrame: CGRect,
+        targetSize: CGSize? = nil
+    ) -> CGRect {
+        let size = targetSize ?? panelSize(isVertical: toVertical)
+        let clampedW = min(max(1, size.width), visibleFrame.width)
+        let clampedH = min(max(1, size.height), visibleFrame.height)
+        let originX = currentFrame.midX - clampedW * 0.5
+        let originY = currentFrame.midY - clampedH * 0.5
+        return clampFrame(
+            CGRect(x: originX, y: originY, width: clampedW, height: clampedH),
+            to: visibleFrame
+        )
+    }
+
+    /// Resizes the tight HUD panel around its current center while clamping inside `visibleFrame`.
+    public static func resizedFrame(
+        from currentFrame: CGRect,
+        toSize newSize: CGSize,
         visibleFrame: CGRect
     ) -> CGRect {
-        let size = panelSize(isVertical: toVertical)
-        let clampedW = min(size.width, visibleFrame.width)
-        let clampedH = min(size.height, visibleFrame.height)
+        let clampedW = min(max(1, newSize.width), visibleFrame.width)
+        let clampedH = min(max(1, newSize.height), visibleFrame.height)
+        let originX = currentFrame.midX - clampedW * 0.5
+        let originY = currentFrame.midY - clampedH * 0.5
+        return clampFrame(
+            CGRect(x: originX, y: originY, width: clampedW, height: clampedH),
+            to: visibleFrame
+        )
+    }
+
+    /// Anchors a child HUD popover panel relative to the HUD bar's current frame, flipping
+    /// above <-> below (horizontal) or left <-> right (vertical) when near screen edges.
+    public static func popoverFrame(
+        anchorFrame: CGRect,
+        popoverSize: CGSize,
+        isVertical: Bool,
+        visibleFrame: CGRect,
+        gap: CGFloat = popoverGap
+    ) -> CGRect {
+        let clampedW = min(max(1, popoverSize.width), visibleFrame.width)
+        let clampedH = min(max(1, popoverSize.height), visibleFrame.height)
         let originX: CGFloat
         let originY: CGFloat
-        if toVertical {
-            originX = visibleFrame.maxX - clampedW - 12
-            originY = visibleFrame.midY - clampedH * 0.5
+
+        if isVertical {
+            originY = anchorFrame.midY - clampedH * 0.5
+            let leftX = anchorFrame.minX - gap - clampedW
+            let rightX = anchorFrame.maxX + gap
+            if leftX >= visibleFrame.minX {
+                originX = leftX
+            } else if rightX + clampedW <= visibleFrame.maxX {
+                originX = rightX
+            } else {
+                let roomLeft = (anchorFrame.minX - gap) - visibleFrame.minX
+                let roomRight = visibleFrame.maxX - (anchorFrame.maxX + gap)
+                originX = roomLeft >= roomRight ? leftX : rightX
+            }
         } else {
-            originX = currentFrame.midX - clampedW * 0.5
-            originY = visibleFrame.minY + 4
+            originX = anchorFrame.midX - clampedW * 0.5
+            let aboveY = anchorFrame.maxY + gap
+            let belowY = anchorFrame.minY - gap - clampedH
+            if aboveY + clampedH <= visibleFrame.maxY {
+                originY = aboveY
+            } else if belowY >= visibleFrame.minY {
+                originY = belowY
+            } else {
+                let roomAbove = visibleFrame.maxY - (anchorFrame.maxY + gap)
+                let roomBelow = (anchorFrame.minY - gap) - visibleFrame.minY
+                originY = roomAbove >= roomBelow ? aboveY : belowY
+            }
         }
+
         return clampFrame(
             CGRect(x: originX, y: originY, width: clampedW, height: clampedH),
             to: visibleFrame
@@ -105,6 +172,36 @@ public final class FloatingHUDPanel: NSPanel {
     public override var canBecomeMain: Bool { false }
     public var onCancelOperation: (() -> Void)?
 
+    public override init(
+        contentRect: NSRect,
+        styleMask style: NSWindow.StyleMask,
+        backing backingStoreType: NSWindow.BackingStoreType,
+        defer flag: Bool
+    ) {
+        super.init(contentRect: contentRect, styleMask: style, backing: backingStoreType, defer: flag)
+        allowsToolTipsWhenApplicationIsInactive = true
+    }
+
+    public override func cancelOperation(_ sender: Any?) {
+        onCancelOperation?()
+    }
+}
+
+public final class FloatingHUDPopoverPanel: NSPanel {
+    public override var canBecomeKey: Bool { true }
+    public override var canBecomeMain: Bool { false }
+    public var onCancelOperation: (() -> Void)?
+
+    public override init(
+        contentRect: NSRect,
+        styleMask style: NSWindow.StyleMask,
+        backing backingStoreType: NSWindow.BackingStoreType,
+        defer flag: Bool
+    ) {
+        super.init(contentRect: contentRect, styleMask: style, backing: backingStoreType, defer: flag)
+        allowsToolTipsWhenApplicationIsInactive = true
+    }
+
     public override func cancelOperation(_ sender: Any?) {
         onCancelOperation?()
     }
@@ -116,9 +213,26 @@ public enum HUDPopoverKind: Equatable, Sendable {
     case language
 }
 
+private struct HUDMeasuredSizePreferenceKey: PreferenceKey {
+    static var defaultValue: CGSize { .zero }
+
+    static func reduce(value: inout CGSize, nextValue: () -> CGSize) {
+        let next = nextValue()
+        if next.width > 0 && next.height > 0 {
+            value = next
+        }
+    }
+}
+
 @MainActor
 public final class FloatingHUDController: ObservableObject {
     public static let shared = FloatingHUDController()
+
+    private static let hudCornerRadius: CGFloat = 17
+    private static let hudOpaqueFill = NSColor(srgbRed: 0x14 / 255.0, green: 0x17 / 255.0, blue: 0x1c / 255.0, alpha: 1.0)
+    private static let hudOpaqueBorder = NSColor(srgbRed: 0x24 / 255.0, green: 0x29 / 255.0, blue: 0x32 / 255.0, alpha: 1.0)
+    private static let popoverOpaqueFill = NSColor(srgbRed: 0x1a / 255.0, green: 0x1e / 255.0, blue: 0x25 / 255.0, alpha: 1.0)
+    private static let popoverOpaqueBorder = NSColor.white.withAlphaComponent(0.14)
 
     @Published public var isVertical: Bool = false
     @Published public var editableCursor: Bool = true {
@@ -130,8 +244,22 @@ public final class FloatingHUDController: ObservableObject {
     @Published public var activePopover: HUDPopoverKind = .none
 
     public private(set) var panel: FloatingHUDPanel?
-    private var cursorPollTimer: Timer?
+    public private(set) var popoverPanel: FloatingHUDPopoverPanel?
+
+    private var hudHostingView: NSHostingView<FloatingHUDView>?
+    private var popoverHostingView: NSHostingView<FloatingHUDPopoverContentView>?
+    private var lastMeasuredHorizontalSize: CGSize?
+    private var lastMeasuredVerticalSize: CGSize?
+
+    private var boundCapture: NativeScreenCaptureManager = .shared
+    private var boundWebcam: WebcamCaptureManager = .shared
+    private var boundI18n: LocalizationManager = .shared
+    private var boundServices: AppServicesStore = .shared
+
     private var escapeMonitor: Any?
+    private var globalMouseDownMonitor: Any?
+    private var localMouseDownMonitor: Any?
+    private var accessibilityObserver: NSObjectProtocol?
 
     public var onOpenStudio: (() -> Void)?
     public var onOpenSourceSelector: (() -> Void)?
@@ -145,12 +273,25 @@ public final class FloatingHUDController: ObservableObject {
         return UInt32(num)
     }
 
+    public var excludedWindowNumbers: [UInt32] {
+        [panel?.windowNumber, popoverPanel?.windowNumber]
+            .compactMap { num -> UInt32? in
+                guard let num, num > 0 else { return nil }
+                return UInt32(num)
+            }
+    }
+
     public func show(
         capture: NativeScreenCaptureManager = .shared,
         webcam: WebcamCaptureManager = .shared,
         i18n: LocalizationManager = .shared,
         services: AppServicesStore = .shared
     ) {
+        boundCapture = capture
+        boundWebcam = webcam
+        boundI18n = i18n
+        boundServices = services
+
         if panel == nil {
             let content = FloatingHUDView(
                 hud: self,
@@ -159,12 +300,25 @@ public final class FloatingHUDController: ObservableObject {
                 i18n: i18n,
                 services: services
             )
-            let hosting = NSHostingController(rootView: content)
+            let hosting = NSHostingView(rootView: content)
             hosting.sizingOptions = []
+            hosting.layoutSubtreeIfNeeded()
+
+            let measured = hosting.fittingSize
+            let initialSize: CGSize
+            if isMeasuredSizeValid(measured, forVertical: isVertical) {
+                initialSize = CGSize(width: ceil(measured.width), height: ceil(measured.height))
+                storeMeasuredSize(initialSize, forVertical: isVertical)
+            } else {
+                initialSize = HUDPanelGeometry.panelSize(isVertical: isVertical)
+            }
+
             let screenFrame = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-            let initial = HUDPanelGeometry.initialFrame(isVertical: isVertical, visibleFrame: screenFrame)
-            hosting.preferredContentSize = initial.size
-            hosting.view.frame = NSRect(origin: .zero, size: initial.size)
+            let initial = HUDPanelGeometry.initialFrame(
+                isVertical: isVertical,
+                visibleFrame: screenFrame,
+                barSize: initialSize
+            )
 
             let hudPanel = FloatingHUDPanel(
                 contentRect: initial,
@@ -175,9 +329,11 @@ public final class FloatingHUDController: ObservableObject {
             hudPanel.level = .floating
             hudPanel.isOpaque = false
             hudPanel.backgroundColor = .clear
-            hudPanel.hasShadow = false
+            hudPanel.hasShadow = true
             hudPanel.isMovableByWindowBackground = false
             hudPanel.appearance = NSAppearance(named: .darkAqua)
+            hudPanel.allowsToolTipsWhenApplicationIsInactive = true
+            hudPanel.ignoresMouseEvents = false
             hudPanel.onCancelOperation = { [weak self] in
                 Task { @MainActor in
                     self?.dismissActivePopover()
@@ -186,10 +342,20 @@ public final class FloatingHUDController: ObservableObject {
             // Multi-Spaces + Fullscreen auxiliary. Never set `sharingType = .none` (macOS 26+ Tahoe bug);
             // instead pass `windowNumber` to `SCContentFilter(excludingWindows:)`.
             hudPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
-            hudPanel.contentViewController = hosting
+            hudPanel.contentView = OpenScreenFloatingGlassHost.makePanelRootView(
+                wrapping: hosting,
+                size: initial.size,
+                cornerRadius: Self.hudCornerRadius,
+                opaqueFill: Self.hudOpaqueFill,
+                opaqueBorder: Self.hudOpaqueBorder
+            )
             hudPanel.setFrame(initial, display: false)
-            hudPanel.ignoresMouseEvents = true
+            hudPanel.invalidateShadow()
+
+            self.hudHostingView = hosting
             self.panel = hudPanel
+        } else {
+            refreshGlassSurfaceAppearance()
         }
 
         if editableCursor != capture.captureEditableCursor {
@@ -197,17 +363,15 @@ public final class FloatingHUDController: ObservableObject {
         }
         panel?.orderFrontRegardless()
         isVisible = true
-        startCursorHitTestPoll()
-        installEscapeMonitor()
+        installAccessibilityObserver()
     }
 
     public func hide() {
         dismissActivePopover()
-        if !NativeScreenCaptureManager.shared.isRecording && !FloatingCameraPreviewController.shared.isVisible {
-            WebcamCaptureManager.shared.stopPreview()
+        if !boundCapture.isRecording && !FloatingCameraPreviewController.shared.isVisible {
+            boundWebcam.stopPreview()
         }
-        stopCursorHitTestPoll()
-        removeEscapeMonitor()
+        removeAccessibilityObserver()
         panel?.orderOut(nil)
         isVisible = false
     }
@@ -216,213 +380,443 @@ public final class FloatingHUDController: ObservableObject {
         guard activePopover != .none else { return }
         let wasDeviceSettings = activePopover == .deviceSettings
         activePopover = .none
-        WebcamCaptureManager.shared.stopMicLevelMetering()
+        closePopoverPanel()
+        removePopoverDismissMonitors()
+        boundWebcam.stopMicLevelMetering()
         if wasDeviceSettings {
             stopCameraPreviewIfIdle()
         }
-        updateClickThroughState()
     }
 
     public func toggleOrientation() {
         dismissActivePopover()
         isVertical.toggle()
-        if let panel {
-            let visibleFrame = panel.screen?.visibleFrame
-                ?? NSScreen.main?.visibleFrame
-                ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-            let nextFrame = HUDPanelGeometry.transitionedFrame(
-                from: panel.frame,
-                toVertical: isVertical,
-                visibleFrame: visibleFrame
+        guard let panel else { return }
+        let visibleFrame = activeVisibleFrame(for: panel)
+        let targetSize = isVertical
+            ? (lastMeasuredVerticalSize ?? HUDPanelGeometry.verticalPanelSize)
+            : (lastMeasuredHorizontalSize ?? HUDPanelGeometry.horizontalPanelSize)
+        let nextFrame = HUDPanelGeometry.transitionedFrame(
+            from: panel.frame,
+            toVertical: isVertical,
+            visibleFrame: visibleFrame,
+            targetSize: targetSize
+        )
+        panel.setFrame(nextFrame, display: true)
+        panel.invalidateShadow()
+    }
+
+    public func togglePopover(_ kind: HUDPopoverKind) {
+        guard kind != .none else {
+            dismissActivePopover()
+            return
+        }
+        if activePopover == kind {
+            dismissActivePopover()
+            return
+        }
+
+        let wasDeviceSettings = activePopover == .deviceSettings
+        closePopoverPanel()
+        activePopover = kind
+
+        if kind == .deviceSettings {
+            boundWebcam.refreshDevices()
+            boundWebcam.startMicLevelMetering()
+            if boundCapture.captureWebcam || !boundWebcam.cameras.isEmpty {
+                boundWebcam.startPreview()
+            }
+        } else {
+            boundWebcam.stopMicLevelMetering()
+            if wasDeviceSettings {
+                stopCameraPreviewIfIdle()
+            }
+        }
+
+        presentPopoverPanel(for: kind)
+        installPopoverDismissMonitors()
+    }
+
+    func updatePanelSizeIfNeeded(_ measured: CGSize) {
+        guard let panel, isMeasuredSizeValid(measured, forVertical: isVertical) else { return }
+        let target = CGSize(width: ceil(measured.width), height: ceil(measured.height))
+        storeMeasuredSize(target, forVertical: isVertical)
+        guard abs(target.width - panel.frame.width) > 0.5
+            || abs(target.height - panel.frame.height) > 0.5 else {
+            return
+        }
+        let visibleFrame = activeVisibleFrame(for: panel)
+        let nextFrame = HUDPanelGeometry.resizedFrame(
+            from: panel.frame,
+            toSize: target,
+            visibleFrame: visibleFrame
+        )
+        panel.setFrame(nextFrame, display: true)
+        panel.invalidateShadow()
+        repositionActivePopoverIfNeeded()
+    }
+
+    func updatePopoverSizeIfNeeded(_ measured: CGSize) {
+        guard let popPanel = popoverPanel,
+              let hudPanel = panel,
+              activePopover != .none,
+              measured.width >= 40,
+              measured.height >= 40 else {
+            return
+        }
+        let visibleFrame = activeVisibleFrame(for: hudPanel)
+        let maxHeight = max(120, visibleFrame.height - 24)
+        let target = CGSize(
+            width: ceil(measured.width),
+            height: min(ceil(measured.height), maxHeight)
+        )
+        guard abs(target.width - popPanel.frame.width) > 0.5
+            || abs(target.height - popPanel.frame.height) > 0.5 else {
+            return
+        }
+        let nextFrame = HUDPanelGeometry.popoverFrame(
+            anchorFrame: hudPanel.frame,
+            popoverSize: target,
+            isVertical: isVertical,
+            visibleFrame: visibleFrame
+        )
+        popPanel.setFrame(nextFrame, display: true)
+        popPanel.invalidateShadow()
+    }
+
+    func repositionActivePopoverIfNeeded() {
+        guard let popPanel = popoverPanel,
+              let hudPanel = panel,
+              activePopover != .none else {
+            return
+        }
+        let visibleFrame = activeVisibleFrame(for: hudPanel)
+        let nextFrame = HUDPanelGeometry.popoverFrame(
+            anchorFrame: hudPanel.frame,
+            popoverSize: popPanel.frame.size,
+            isVertical: isVertical,
+            visibleFrame: visibleFrame
+        )
+        if abs(nextFrame.minX - popPanel.frame.minX) > 0.5
+            || abs(nextFrame.minY - popPanel.frame.minY) > 0.5
+            || abs(nextFrame.width - popPanel.frame.width) > 0.5
+            || abs(nextFrame.height - popPanel.frame.height) > 0.5 {
+            popPanel.setFrame(nextFrame, display: true)
+        }
+    }
+
+    private func presentPopoverPanel(for kind: HUDPopoverKind) {
+        guard let hudPanel = panel, kind != .none else { return }
+
+        let content = FloatingHUDPopoverContentView(
+            kind: kind,
+            hud: self,
+            capture: boundCapture,
+            webcam: boundWebcam,
+            i18n: boundI18n,
+            services: boundServices
+        )
+        let hosting = NSHostingView(rootView: content)
+        hosting.sizingOptions = []
+        hosting.layoutSubtreeIfNeeded()
+
+        let fallback = Self.defaultPopoverSize(for: kind)
+        let measured = hosting.fittingSize
+        let visibleFrame = activeVisibleFrame(for: hudPanel)
+        let maxHeight = max(120, visibleFrame.height - 24)
+        let resolvedSize = CGSize(
+            width: fallback.width,
+            height: min(measured.height >= 40 ? ceil(measured.height) : fallback.height, maxHeight)
+        )
+        let popFrame = HUDPanelGeometry.popoverFrame(
+            anchorFrame: hudPanel.frame,
+            popoverSize: resolvedSize,
+            isVertical: isVertical,
+            visibleFrame: visibleFrame
+        )
+
+        let popPanel = FloatingHUDPopoverPanel(
+            contentRect: popFrame,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        popPanel.level = .floating
+        popPanel.isOpaque = false
+        popPanel.backgroundColor = .clear
+        popPanel.hasShadow = true
+        popPanel.isMovableByWindowBackground = false
+        popPanel.appearance = NSAppearance(named: .darkAqua)
+        popPanel.allowsToolTipsWhenApplicationIsInactive = true
+        popPanel.ignoresMouseEvents = false
+        popPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        popPanel.onCancelOperation = { [weak self] in
+            Task { @MainActor in
+                self?.dismissActivePopover()
+            }
+        }
+        popPanel.contentView = OpenScreenFloatingGlassHost.makePanelRootView(
+            wrapping: hosting,
+            size: popFrame.size,
+            cornerRadius: Self.popoverCornerRadius(for: kind),
+            opaqueFill: Self.popoverOpaqueFill,
+            opaqueBorder: Self.popoverOpaqueBorder
+        )
+        popPanel.setFrame(popFrame, display: false)
+        hudPanel.addChildWindow(popPanel, ordered: .above)
+        popPanel.orderFrontRegardless()
+        popPanel.makeKey()
+        popPanel.invalidateShadow()
+
+        self.popoverHostingView = hosting
+        self.popoverPanel = popPanel
+    }
+
+    private func closePopoverPanel() {
+        guard let popPanel = popoverPanel else { return }
+        if let hosting = popoverHostingView {
+            OpenScreenFloatingGlassHost.detachContentView(hosting, from: popPanel.contentView)
+        }
+        panel?.removeChildWindow(popPanel)
+        popPanel.orderOut(nil)
+        popoverPanel = nil
+        popoverHostingView = nil
+    }
+
+    private func refreshGlassSurfaceAppearance() {
+        if let panel, let hudHostingView {
+            OpenScreenFloatingGlassHost.detachContentView(hudHostingView, from: panel.contentView)
+            panel.contentView = OpenScreenFloatingGlassHost.makePanelRootView(
+                wrapping: hudHostingView,
+                size: panel.frame.size,
+                cornerRadius: Self.hudCornerRadius,
+                opaqueFill: Self.hudOpaqueFill,
+                opaqueBorder: Self.hudOpaqueBorder
             )
-            panel.contentViewController?.preferredContentSize = nextFrame.size
-            panel.contentViewController?.view.frame = NSRect(origin: .zero, size: nextFrame.size)
-            panel.setFrame(nextFrame, display: true)
-            updateClickThroughState()
+            panel.invalidateShadow()
+        }
+        if let popoverPanel, let popoverHostingView, activePopover != .none {
+            OpenScreenFloatingGlassHost.detachContentView(popoverHostingView, from: popoverPanel.contentView)
+            popoverPanel.contentView = OpenScreenFloatingGlassHost.makePanelRootView(
+                wrapping: popoverHostingView,
+                size: popoverPanel.frame.size,
+                cornerRadius: Self.popoverCornerRadius(for: activePopover),
+                opaqueFill: Self.popoverOpaqueFill,
+                opaqueBorder: Self.popoverOpaqueBorder
+            )
+            popoverPanel.invalidateShadow()
         }
     }
 
     private func stopCameraPreviewIfIdle() {
-        if !NativeScreenCaptureManager.shared.isRecording
-            && !NativeScreenCaptureManager.shared.captureWebcam
+        if !boundCapture.isRecording
+            && !boundCapture.captureWebcam
             && !FloatingCameraPreviewController.shared.isVisible {
-            WebcamCaptureManager.shared.stopPreview()
+            boundWebcam.stopPreview()
         }
     }
 
-    public func togglePopover(_ kind: HUDPopoverKind) {
-        if activePopover == kind {
-            dismissActivePopover()
-        } else {
-            let wasDeviceSettings = activePopover == .deviceSettings
-            activePopover = kind
-            if kind == .deviceSettings {
-                WebcamCaptureManager.shared.refreshDevices()
-                WebcamCaptureManager.shared.startMicLevelMetering()
-                if NativeScreenCaptureManager.shared.captureWebcam || !WebcamCaptureManager.shared.cameras.isEmpty {
-                    WebcamCaptureManager.shared.startPreview()
-                }
-            } else {
-                WebcamCaptureManager.shared.stopMicLevelMetering()
-                if wasDeviceSettings {
-                    stopCameraPreviewIfIdle()
+    private func installPopoverDismissMonitors() {
+        if escapeMonitor == nil {
+            escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event -> NSEvent? in
+                MainActor.assumeIsolated { () -> NSEvent? in
+                    guard let self, self.isVisible, self.activePopover != .none, event.keyCode == 53 else {
+                        return event
+                    }
+                    self.dismissActivePopover()
+                    return nil
                 }
             }
-            panel?.makeKey()
-            updateClickThroughState()
         }
-    }
-
-    private func installEscapeMonitor() {
-        guard escapeMonitor == nil else { return }
-        escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, self.isVisible, self.activePopover != .none, event.keyCode == 53 else {
-                return event
+        if globalMouseDownMonitor == nil {
+            globalMouseDownMonitor = NSEvent.addGlobalMonitorForEvents(
+                matching: [.leftMouseDown, .rightMouseDown]
+            ) { [weak self] _ in
+                let screenPoint = NSEvent.mouseLocation
+                Task { @MainActor [weak self] in
+                    self?.dismissPopoverIfClickOutside(screenPoint: screenPoint)
+                }
             }
-            self.dismissActivePopover()
-            return nil
+        }
+        if localMouseDownMonitor == nil {
+            localMouseDownMonitor = NSEvent.addLocalMonitorForEvents(
+                matching: [.leftMouseDown, .rightMouseDown]
+            ) { [weak self] event -> NSEvent? in
+                MainActor.assumeIsolated { () -> NSEvent? in
+                    guard let self, self.isVisible, self.activePopover != .none else {
+                        return event
+                    }
+                    if event.window !== self.panel && event.window !== self.popoverPanel {
+                        self.dismissPopoverIfClickOutside(screenPoint: NSEvent.mouseLocation)
+                    }
+                    return event
+                }
+            }
         }
     }
 
-    private func removeEscapeMonitor() {
+    private func removePopoverDismissMonitors() {
         if let escapeMonitor {
             NSEvent.removeMonitor(escapeMonitor)
             self.escapeMonitor = nil
         }
+        if let globalMouseDownMonitor {
+            NSEvent.removeMonitor(globalMouseDownMonitor)
+            self.globalMouseDownMonitor = nil
+        }
+        if let localMouseDownMonitor {
+            NSEvent.removeMonitor(localMouseDownMonitor)
+            self.localMouseDownMonitor = nil
+        }
     }
 
-    private func startCursorHitTestPoll() {
-        cursorPollTimer?.invalidate()
-        cursorPollTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 31.25, repeats: true) { [weak self] _ in
+    private func dismissPopoverIfClickOutside(screenPoint: NSPoint) {
+        guard isVisible, activePopover != .none else { return }
+        if panel?.frame.contains(screenPoint) == true {
+            return
+        }
+        if popoverPanel?.frame.contains(screenPoint) == true {
+            return
+        }
+        dismissActivePopover()
+    }
+
+    private func installAccessibilityObserver() {
+        guard accessibilityObserver == nil else { return }
+        accessibilityObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.updateClickThroughState()
+                self?.refreshGlassSurfaceAppearance()
             }
         }
     }
 
-    private func stopCursorHitTestPoll() {
-        cursorPollTimer?.invalidate()
-        cursorPollTimer = nil
+    private func removeAccessibilityObserver() {
+        if let accessibilityObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(accessibilityObserver)
+            self.accessibilityObserver = nil
+        }
     }
 
-    public func updateClickThroughState() {
-        guard let panel, panel.isVisible else { return }
-        let screenPoint = NSEvent.mouseLocation
-        let windowPoint = CGPoint(
-            x: screenPoint.x - panel.frame.minX,
-            y: screenPoint.y - panel.frame.minY
-        )
+    private func activeVisibleFrame(for window: NSWindow) -> CGRect {
+        window.screen?.visibleFrame
+            ?? NSScreen.main?.visibleFrame
+            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+    }
 
-        var rects: [CGRect] = []
-        let barSize: CGSize
-        if isVertical {
-            barSize = CGSize(width: NativeScreenCaptureManager.shared.isRecording ? 92 : 66, height: 590)
+    private func isMeasuredSizeValid(_ size: CGSize, forVertical vertical: Bool) -> Bool {
+        guard size.width >= 32, size.height >= 32 else { return false }
+        return vertical ? (size.height > size.width) : (size.width > size.height)
+    }
+
+    private func storeMeasuredSize(_ size: CGSize, forVertical vertical: Bool) {
+        if vertical {
+            lastMeasuredVerticalSize = size
         } else {
-            barSize = CGSize(width: NativeScreenCaptureManager.shared.isRecording ? 790 : 720, height: 64)
+            lastMeasuredHorizontalSize = size
         }
-        let barRect = HUDHitTester.interactiveBarRect(panelSize: panel.frame.size, barSize: barSize, isVertical: isVertical)
-        rects.append(barRect.insetBy(dx: -8, dy: -8))
+    }
 
-        switch activePopover {
+    private static func defaultPopoverSize(for kind: HUDPopoverKind) -> CGSize {
+        switch kind {
         case .deviceSettings:
-            let popW: CGFloat = 372
-            let popH: CGFloat = 595
-            if isVertical {
-                let popX = max(8, barRect.minX - popW - 10)
-                let popY = max(12, (panel.frame.height - popH) * 0.5)
-                rects.append(CGRect(x: popX, y: popY, width: popW, height: popH))
-            } else {
-                let popX = max(8, (panel.frame.width - popW) * 0.5)
-                let popY = barRect.maxY + 6
-                rects.append(CGRect(x: popX, y: popY, width: popW, height: popH))
-            }
+            return CGSize(width: 360, height: 500)
         case .language:
-            let popW: CGFloat = 240
-            let popH: CGFloat = 360
-            if isVertical {
-                let popX = max(8, barRect.minX - popW - 10)
-                let popY = max(12, (panel.frame.height - popH) * 0.5)
-                rects.append(CGRect(x: popX, y: popY, width: popW, height: popH))
-            } else {
-                let popX = min(panel.frame.width - popW - 12, barRect.maxX - popW - 60)
-                let popY = barRect.maxY + 6
-                rects.append(CGRect(x: popX, y: popY, width: popW, height: popH))
-            }
+            return CGSize(width: 224, height: 336)
         case .none:
-            break
+            return .zero
         }
+    }
 
-        let hit = HUDHitTester.shouldAcceptMouseEvents(windowPoint: windowPoint, interactiveRects: rects)
-        if panel.ignoresMouseEvents == hit {
-            panel.ignoresMouseEvents = !hit
+    private static func popoverCornerRadius(for kind: HUDPopoverKind) -> CGFloat {
+        switch kind {
+        case .deviceSettings:
+            return 15
+        case .language:
+            return 14
+        case .none:
+            return 14
         }
     }
 }
 
-/// Native AppKit drag-handle view (6-dot grip) that genuinely drags the borderless floating HUD
-/// window via mouse events and clamps the panel inside the active screen's `visibleFrame`.
-private struct HUDWindowDragHandleView: NSViewRepresentable {
+/// Native AppKit drag-handle view (6-dot grip) that drags the tight floating HUD window freely
+/// across the entire visible screen (and across multiple displays), clamping cleanly to the
+/// screen under the cursor.
+private struct HUDWindowDragHandleView: View {
     let isVertical: Bool
     let tooltip: String
-    let onHoverChange: (Bool) -> Void
+    let onDragMoved: () -> Void
+
+    @State private var isDragging = false
+
+    var body: some View {
+        let handle = HUDDragHandleRepresentable(
+            isVertical: isVertical,
+            tooltip: tooltip,
+            onDragStateChange: { dragging in
+                isDragging = dragging
+            },
+            onDragMoved: onDragMoved
+        )
+        #if compiler(>=6.0)
+        if #available(macOS 15.0, *) {
+            handle.pointerStyle(isDragging ? .grabActive : .grabIdle)
+        } else {
+            handle
+        }
+        #else
+        handle
+        #endif
+    }
+}
+
+private struct HUDDragHandleRepresentable: NSViewRepresentable {
+    let isVertical: Bool
+    let tooltip: String
+    let onDragStateChange: (Bool) -> Void
+    let onDragMoved: () -> Void
 
     func makeNSView(context: Context) -> HUDDragHandleNSView {
         let view = HUDDragHandleNSView(frame: NSRect(x: 0, y: 0, width: 24, height: 28))
         view.isVertical = isVertical
         view.toolTip = tooltip
-        view.onHoverChange = onHoverChange
+        view.onDragStateChange = onDragStateChange
+        view.onDragMoved = onDragMoved
         return view
     }
 
     func updateNSView(_ nsView: HUDDragHandleNSView, context: Context) {
         nsView.isVertical = isVertical
         nsView.toolTip = tooltip
-        nsView.onHoverChange = onHoverChange
+        nsView.onDragStateChange = onDragStateChange
+        nsView.onDragMoved = onDragMoved
         nsView.needsDisplay = true
     }
 }
 
 private final class HUDDragHandleNSView: NSView {
     var isVertical: Bool = false
-    var onHoverChange: ((Bool) -> Void)?
+    var onDragStateChange: ((Bool) -> Void)?
+    var onDragMoved: (() -> Void)?
     private var dragStartMouse: NSPoint?
     private var dragStartOrigin: NSPoint?
-    private var trackingArea: NSTrackingArea?
 
     override var acceptsFirstResponder: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let trackingArea {
-            removeTrackingArea(trackingArea)
-        }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        trackingArea = area
-    }
-
     override func resetCursorRects() {
         addCursorRect(bounds, cursor: dragStartMouse != nil ? .closedHand : .openHand)
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-        onHoverChange?(true)
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        onHoverChange?(false)
     }
 
     override func mouseDown(with event: NSEvent) {
         guard let window else { return }
         dragStartMouse = NSEvent.mouseLocation
         dragStartOrigin = window.frame.origin
+        onDragStateChange?(true)
         NSCursor.closedHand.push()
     }
 
@@ -431,18 +825,23 @@ private final class HUDDragHandleNSView: NSView {
         let current = NSEvent.mouseLocation
         let dx = current.x - startMouse.x
         let dy = current.y - startMouse.y
-        var nextOrigin = NSPoint(x: startOrigin.x + dx, y: startOrigin.y + dy)
+        let candidate = NSRect(
+            x: startOrigin.x + dx,
+            y: startOrigin.y + dy,
+            width: window.frame.width,
+            height: window.frame.height
+        )
 
-        if let visible = window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame {
-            // Keep the bar portion comfortably reachable within screen bounds.
-            let minX = visible.minX - (isVertical ? window.frame.width - 76 : 120)
-            let maxX = visible.maxX - 76
-            let minY = visible.minY - (isVertical ? 120 : 12)
-            let maxY = visible.maxY - 84
-            nextOrigin.x = min(max(nextOrigin.x, minX), maxX)
-            nextOrigin.y = min(max(nextOrigin.y, minY), maxY)
+        let targetScreen = NSScreen.screens.first { $0.frame.contains(current) }
+            ?? window.screen
+            ?? NSScreen.main
+        if let visible = targetScreen?.visibleFrame {
+            let clamped = HUDPanelGeometry.clampFrame(candidate, to: visible)
+            window.setFrameOrigin(clamped.origin)
+        } else {
+            window.setFrameOrigin(candidate.origin)
         }
-        window.setFrameOrigin(nextOrigin)
+        onDragMoved?()
     }
 
     override func mouseUp(with event: NSEvent) {
@@ -451,6 +850,7 @@ private final class HUDDragHandleNSView: NSView {
         }
         dragStartMouse = nil
         dragStartOrigin = nil
+        onDragStateChange?(false)
         window?.invalidateCursorRects(for: self)
     }
 
@@ -486,13 +886,7 @@ public struct FloatingHUDView: View {
     @ObservedObject var camPreview: FloatingCameraPreviewController = .shared
     @ObservedObject var notes: NotesWindowController = .shared
 
-    @State private var hoveredTooltip: String?
-
-    private let barBg = Color(hex: "#14171c")
-    private let barBorder = Color(hex: "#242932")
-    private let popoverBg = Color(hex: "#1a1e25")
     private let idleFg = Color.white.opacity(0.86)
-    private let secondaryFg = Color.white.opacity(0.74)
     private let titleFg = Color.white.opacity(0.96)
     private let mint = Color(hex: "#10b981")
     private let mintOn = Color(hex: "#08090d")
@@ -500,78 +894,24 @@ public struct FloatingHUDView: View {
     private let amber = Color(hex: "#fbbf24")
 
     public var body: some View {
-        let panelSize = HUDPanelGeometry.panelSize(isVertical: hud.isVertical)
-        ZStack(alignment: hud.isVertical ? .trailing : .bottom) {
-            Color.clear
-
-            // Keep hudBar, popovers, and hover tooltip strictly OUTSIDE any shared GlassEffectContainer
-            // so moving the pointer across buttons never resizes or shifts a merged glass backing rect.
-            if hud.isVertical {
-                HStack(alignment: .center, spacing: 10) {
-                    Spacer(minLength: 0)
-
-                    if hud.activePopover == .deviceSettings {
-                        deviceSettingsCard
-                            .transition(.opacity.combined(with: .move(edge: .trailing)))
-                    } else if hud.activePopover == .language {
-                        languagePopoverCard
-                            .transition(.opacity.combined(with: .move(edge: .trailing)))
-                    } else if let tip = hoveredTooltip, !tip.isEmpty {
-                        hudTooltipPill(tip)
-                            .allowsHitTesting(false)
-                    }
-
-                    hudBar
-                        .padding(.trailing, 16)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
-            } else {
-                VStack(spacing: 10) {
-                    Spacer(minLength: 0)
-
-                    if hud.activePopover == .deviceSettings {
-                        deviceSettingsCard
-                            .transition(.opacity.combined(with: .move(edge: .bottom)))
-                    } else if hud.activePopover == .language {
-                        languagePopoverCard
-                            .transition(.opacity.combined(with: .move(edge: .bottom)))
-                    } else if let tip = hoveredTooltip, !tip.isEmpty {
-                        hudTooltipPill(tip)
-                            .allowsHitTesting(false)
-                    }
-
-                    hudBar
-                        .padding(.bottom, 20)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-            }
-        }
-        .frame(width: panelSize.width, height: panelSize.height)
-        .preferredColorScheme(.dark)
-    }
-
-    private func hudTooltipPill(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 11.5, weight: .semibold))
-            .foregroundStyle(titleFg)
-            .padding(.horizontal, 11)
-            .padding(.vertical, 5)
+        hudBar
+            .fixedSize()
             .background(
-                Color(red: 0.08, green: 0.10, blue: 0.14).opacity(0.92),
-                in: Capsule(style: .continuous)
+                GeometryReader { proxy in
+                    Color.clear
+                        .preference(key: HUDMeasuredSizePreferenceKey.self, value: proxy.size)
+                }
             )
-            .overlay(Capsule(style: .continuous).strokeBorder(Color.white.opacity(0.20), lineWidth: 1))
-            .shadow(color: .black.opacity(0.40), radius: 8, y: 3)
+            .onPreferenceChange(HUDMeasuredSizePreferenceKey.self) { measured in
+                hud.updatePanelSizeIfNeeded(measured)
+            }
+            .preferredColorScheme(.dark)
     }
 
-    private func trackTooltip(_ text: String) -> (Bool) -> Void {
-        { hovering in
-            if hovering {
-                hoveredTooltip = text
-            } else if hoveredTooltip == text {
-                hoveredTooltip = nil
-            }
-        }
+    private var sourceButtonTitle: String {
+        let raw = capture.selectedSource?.title ?? i18n.string("hud.source")
+        guard raw.count > 24 else { return raw }
+        return String(raw.prefix(23)) + "…"
     }
 
     private var hudBar: some View {
@@ -585,16 +925,14 @@ public struct FloatingHUDView: View {
             HUDWindowDragHandleView(
                 isVertical: hud.isVertical,
                 tooltip: i18n.string("hud.dragBar"),
-                onHoverChange: trackTooltip(i18n.string("hud.dragBar"))
+                onDragMoved: { hud.repositionActivePopoverIfNeeded() }
             )
             .frame(width: hud.isVertical ? 28 : 24, height: hud.isVertical ? 24 : 28)
-            .help(i18n.string("hud.dragBar"))
 
             hudDivider
 
             // Orientation toggle (`01_hud.png` vertical capsule split)
             Button {
-                hoveredTooltip = nil
                 hud.toggleOrientation()
             } label: {
                 ZStack {
@@ -610,7 +948,7 @@ public struct FloatingHUDView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .onHover(perform: trackTooltip(i18n.string("hud.switchOrientation")))
+            .hudInteractiveCursor()
             .help(i18n.string("hud.switchOrientation"))
 
             // Source selector button (intrinsic width, crisp monitor icon + label)
@@ -621,7 +959,7 @@ public struct FloatingHUDView: View {
                 HStack(spacing: 6) {
                     LucideIconView("monitor", size: 18, strokeWidth: 2.1, fallback: "display")
                     if !hud.isVertical {
-                        Text(capture.selectedSource?.title ?? i18n.string("hud.source"))
+                        Text(sourceButtonTitle)
                             .font(.system(size: 13.5, weight: .semibold))
                             .lineLimit(1)
                     }
@@ -634,7 +972,7 @@ public struct FloatingHUDView: View {
             .buttonStyle(.plain)
             .opacity(locked ? 0.5 : 1.0)
             .disabled(locked)
-            .onHover(perform: trackTooltip(i18n.string("hud.chooseSource")))
+            .hudInteractiveCursor(enabled: !locked)
             .help(i18n.string("hud.chooseSource"))
 
             hudDivider
@@ -736,7 +1074,7 @@ public struct FloatingHUDView: View {
             .buttonStyle(.plain)
             .opacity(locked ? 0.5 : 1.0)
             .disabled(locked)
-            .onHover(perform: trackTooltip(i18n.string("hud.editableCursor")))
+            .hudInteractiveCursor(enabled: !locked)
             .help(i18n.string("hud.editableCursor"))
 
             // Record / Active Recording Stop + Timer + Pause / Restart / Cancel
@@ -773,7 +1111,7 @@ public struct FloatingHUDView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .onHover(perform: trackTooltip(i18n.string("hud.stopRecording")))
+                .hudInteractiveCursor()
                 .help(i18n.string("hud.stopRecording"))
 
                 let recControlsLayout = hud.isVertical
@@ -830,7 +1168,7 @@ public struct FloatingHUDView: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .onHover(perform: trackTooltip(recordTooltip))
+                .hudInteractiveCursor()
                 .help(recordTooltip)
 
                 // Open Studio clapperboard
@@ -885,7 +1223,7 @@ public struct FloatingHUDView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .onHover(perform: trackTooltip("Update to v\(prepared.version)"))
+                .hudInteractiveCursor()
                 .help("Update to v\(prepared.version)")
             }
 
@@ -911,7 +1249,7 @@ public struct FloatingHUDView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .onHover(perform: trackTooltip(i18n.string("hud.language")))
+            .hudInteractiveCursor()
             .help(i18n.string("hud.language"))
 
             hudDivider
@@ -941,15 +1279,7 @@ public struct FloatingHUDView: View {
         .padding(.leading, hud.isVertical ? 7 : 13)
         .padding(.trailing, hud.isVertical ? 7 : 10)
         .padding(.vertical, hud.isVertical ? 9 : 7)
-        .openScreenGlassSurface(
-            .floatingHud,
-            cornerRadius: 17,
-            isDark: true,
-            solidFill: barBg,
-            solidBorder: barBorder,
-            shadowRadius: 18,
-            shadowY: 8
-        )
+        .hudArrowCursor()
     }
 
     private var hudDivider: some View {
@@ -979,12 +1309,58 @@ public struct FloatingHUDView: View {
             dangerHover: dangerHover,
             useSystemSymbolOnly: useSystemSymbolOnly,
             helpText: help,
-            onHoverChange: trackTooltip(help),
             action: action
         )
     }
 
-    // MARK: - Device Settings Popover (`360px` card above/beside HUD bar)
+    private func formatElapsed(_ sec: TimeInterval) -> String {
+        let total = max(0, Int(sec))
+        return String(format: "%02d:%02d", total / 60, total % 60)
+    }
+}
+
+/// Transparent SwiftUI popover content embedded inside `FloatingHUDPopoverPanel`'s native
+/// AppKit `NSGlassEffectView` / `NSVisualEffectView` root view.
+private struct FloatingHUDPopoverContentView: View {
+    let kind: HUDPopoverKind
+    @ObservedObject var hud: FloatingHUDController
+    @ObservedObject var capture: NativeScreenCaptureManager
+    @ObservedObject var webcam: WebcamCaptureManager
+    @ObservedObject var i18n: LocalizationManager
+    @ObservedObject var services: AppServicesStore
+    @ObservedObject var updater: NativeUpdateController = .shared
+
+    private let idleFg = Color.white.opacity(0.86)
+    private let secondaryFg = Color.white.opacity(0.74)
+    private let titleFg = Color.white.opacity(0.96)
+    private let mint = Color(hex: "#10b981")
+    private let amber = Color(hex: "#fbbf24")
+
+    var body: some View {
+        Group {
+            switch kind {
+            case .deviceSettings:
+                deviceSettingsCard
+            case .language:
+                languagePopoverCard
+            case .none:
+                EmptyView()
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .background(
+            GeometryReader { proxy in
+                Color.clear
+                    .preference(key: HUDMeasuredSizePreferenceKey.self, value: proxy.size)
+            }
+        )
+        .onPreferenceChange(HUDMeasuredSizePreferenceKey.self) { measured in
+            hud.updatePopoverSizeIfNeeded(measured)
+        }
+        .preferredColorScheme(.dark)
+    }
+
+    // MARK: - Device Settings Popover (`360px` card in child popover panel)
 
     private var deviceSettingsCard: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -1003,6 +1379,7 @@ public struct FloatingHUDView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .hudInteractiveCursor()
             }
 
             Divider().overlay(Color.white.opacity(0.14))
@@ -1037,8 +1414,10 @@ public struct FloatingHUDView: View {
                             .padding(.horizontal, 8)
                             .padding(.vertical, 5)
                             .background(selected ? Color.white.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .hudInteractiveCursor()
                     }
                 }
 
@@ -1078,6 +1457,7 @@ public struct FloatingHUDView: View {
                     .pickerStyle(.segmented)
                     .frame(width: 156)
                     .controlSize(.mini)
+                    .hudInteractiveCursor()
                 }
 
                 if webcam.cameras.isEmpty {
@@ -1104,8 +1484,10 @@ public struct FloatingHUDView: View {
                             .padding(.horizontal, 8)
                             .padding(.vertical, 5)
                             .background(selected ? Color.white.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .hudInteractiveCursor()
                     }
                 }
 
@@ -1148,6 +1530,7 @@ public struct FloatingHUDView: View {
                 .toggleStyle(.switch)
                 .controlSize(.small)
                 .tint(mint)
+                .hudInteractiveCursor()
             }
 
             if capture.captureEditableCursor {
@@ -1161,6 +1544,7 @@ public struct FloatingHUDView: View {
                         .toggleStyle(.switch)
                         .controlSize(.small)
                         .tint(mint)
+                        .hudInteractiveCursor()
                 }
             }
 
@@ -1188,6 +1572,7 @@ public struct FloatingHUDView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(updater.isChecking)
+                .hudInteractiveCursor(enabled: !updater.isChecking)
                 .help(i18n.string("menu.checkUpdates"))
             }
 
@@ -1203,15 +1588,7 @@ public struct FloatingHUDView: View {
         }
         .padding(14)
         .frame(width: 360)
-        .openScreenGlassSurface(
-            .floatingHud,
-            cornerRadius: 15,
-            isDark: true,
-            solidFill: popoverBg,
-            solidBorder: Color.white.opacity(0.10),
-            shadowRadius: 22,
-            shadowY: 10
-        )
+        .hudArrowCursor()
     }
 
     // MARK: - Language Popover (18 locales from `openscreen-app`)
@@ -1248,29 +1625,87 @@ public struct FloatingHUDView: View {
                             .padding(.horizontal, 8)
                             .padding(.vertical, 5)
                             .background(selected ? Color.white.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .hudInteractiveCursor()
                     }
                 }
             }
-            .frame(maxHeight: 290)
+            .frame(height: 290)
         }
         .padding(8)
         .frame(width: 224)
-        .openScreenGlassSurface(
-            .floatingHud,
-            cornerRadius: 14,
-            isDark: true,
-            solidFill: popoverBg,
-            solidBorder: Color.white.opacity(0.10),
-            shadowRadius: 20,
-            shadowY: 8
-        )
+        .hudArrowCursor()
+    }
+}
+
+private enum HUDPointerKind {
+    case interactive
+    case arrow
+}
+
+private struct HUDPointerStyleModifier: ViewModifier {
+    let kind: HUDPointerKind
+    let enabled: Bool
+
+    @Environment(\.isEnabled) private var envEnabled
+    @State private var pushedCursor = false
+
+    private var isActiveInteractive: Bool {
+        kind == .interactive && enabled && envEnabled
     }
 
-    private func formatElapsed(_ sec: TimeInterval) -> String {
-        let total = max(0, Int(sec))
-        return String(format: "%02d:%02d", total / 60, total % 60)
+    func body(content: Content) -> some View {
+        #if compiler(>=6.0)
+        if #available(macOS 15.0, *) {
+            content.pointerStyle(isActiveInteractive ? .link : .default)
+        } else {
+            legacyCursorBody(content)
+        }
+        #else
+        legacyCursorBody(content)
+        #endif
+    }
+
+    @ViewBuilder
+    private func legacyCursorBody(_ content: Content) -> some View {
+        if kind == .interactive {
+            content
+                .onHover { hovering in
+                    updateLegacyCursor(hovering && isActiveInteractive)
+                }
+                .onChange(of: isActiveInteractive) { active in
+                    if !active {
+                        updateLegacyCursor(false)
+                    }
+                }
+                .onDisappear {
+                    updateLegacyCursor(false)
+                }
+        } else {
+            content
+        }
+    }
+
+    private func updateLegacyCursor(_ pushed: Bool) {
+        if pushed && !pushedCursor {
+            NSCursor.pointingHand.push()
+            pushedCursor = true
+        } else if !pushed && pushedCursor {
+            NSCursor.pop()
+            pushedCursor = false
+        }
+    }
+}
+
+private extension View {
+    func hudInteractiveCursor(enabled: Bool = true) -> some View {
+        modifier(HUDPointerStyleModifier(kind: .interactive, enabled: enabled))
+    }
+
+    func hudArrowCursor() -> some View {
+        modifier(HUDPointerStyleModifier(kind: .arrow, enabled: true))
     }
 }
 
@@ -1284,7 +1719,6 @@ private struct HUDHoverIconButton: View {
     let dangerHover: Bool
     let useSystemSymbolOnly: Bool
     let helpText: String
-    let onHoverChange: (Bool) -> Void
     let action: () -> Void
 
     @State private var hovered = false
@@ -1315,8 +1749,8 @@ private struct HUDHoverIconButton: View {
         .buttonStyle(.plain)
         .onHover { isHovering in
             hovered = isHovering
-            onHoverChange(isHovering)
         }
+        .hudInteractiveCursor()
         .help(helpText)
     }
 }

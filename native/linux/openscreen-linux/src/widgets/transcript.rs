@@ -270,7 +270,9 @@ impl TranscriptPaneWidget {
         set_default_cursor(&menu);
         // Absorb clicks on small inter-button gaps so clicking the toolbar background
         // never passes through to the TextView to move the caret or dismiss the menu.
+        // Restrict to Target phase so child button clicks are never swallowed in Bubble phase (LIN-12).
         let menu_absorb = gtk4::GestureClick::new();
+        menu_absorb.set_propagation_phase(gtk4::PropagationPhase::Target);
         menu_absorb.connect_pressed(|g, _, _, _| {
             g.set_state(gtk4::EventSequenceState::Claimed);
         });

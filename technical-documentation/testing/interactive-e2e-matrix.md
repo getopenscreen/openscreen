@@ -1,8 +1,8 @@
-# 12-Journey Live Interactive E2E Matrix (Native 3.0.0)
+# 13-Journey Live Interactive E2E & Responsive Resize Matrix (Native 3.0.0)
 
 This document is the canonical live interactive end-to-end verification matrix for OpenScreen 3.0.0 native desktop builds (**Linux GTK4/Libadwaita**, **macOS AppKit/SwiftUI**, and **Windows Win32/DirectComposition**).
 
-It complements [manual-e2e-checklist.md](manual-e2e-checklist.md) and [transcript-v3.md](transcript-v3.md) by isolating the **12 highest-risk interactive pointer, keyboard, cursor, tooltip, popover, capture, and export journeys** where layout/gesture/hit-test regressions hide behind passing unit tests and static screenshots.
+It complements [manual-e2e-checklist.md](manual-e2e-checklist.md) and [transcript-v3.md](transcript-v3.md) by isolating the **13 highest-risk interactive pointer, keyboard, cursor, tooltip, popover, capture, export, and responsive window-resize journeys** where layout/gesture/hit-test regressions hide behind passing unit tests and static screenshots.
 
 ## Verification Rules (Anti-Cheat Contract)
 
@@ -18,7 +18,7 @@ It complements [manual-e2e-checklist.md](manual-e2e-checklist.md) and [transcrip
 
 ---
 
-## Canonical 12 Journeys (J1–J12)
+## Canonical 13 Journeys (J1–J13)
 
 | ID | Journey | Real OS Actions | Required Observable Behavioral Deltas |
 | --- | --- | --- | --- |
@@ -34,12 +34,39 @@ It complements [manual-e2e-checklist.md](manual-e2e-checklist.md) and [transcrip
 | **J10** | **App-Wide OS Cursor Consistency** | Move real OS pointer across enabled clickable buttons (HUD, HeaderBar, Rail, Inspector, Transcript popup, Timeline toolbar/pills/clips, Modals), disabled buttons, text inputs (Transcript, Settings API key, Preset name, Avatar script), resize handles (Paned dividers, pill trim edges), and empty canvas/timeline background. | Real OS cursor query reports pointing hand (`pointer`/`hand`) on enabled clickable controls, I-Beam (`text`/`xterm`) on text inputs, directional resize arrows (`ew-resize`/`h_double_arrow`, `ns-resize`/`v_double_arrow`) on resize handles, and default arrow (`default`/`left_ptr`) on empty surfaces and disabled controls. |
 | **J11** | **Modals & Forms** | Open **AI Settings** (all 4 tabs), **Presets**, **Avatar Script Studio**, and **Export**; click controls (tabs, Sync Mode, `+0.5s`, preset save), type text into inputs/textareas, and close modals via both `×` button and `Esc`. | Every modal opens unclipped at 720p+, accepts live clicks and typed text with immediate UI updates, and cleanly closes via both `×` and `Esc` (including after async completion states). |
 | **J12** | **Undo/Redo & Real Export** | Click Undo and Redo after a timeline pill drag; open Export, configure a fast MP4 export (e.g. Source 30 fps), export to a real `.mp4` file, and probe the output with `ffprobe`. | Undo reverts the pill edit cleanly and Redo reapplies it; Export runs to completion with progress feedback, and `ffprobe` confirms non-empty MP4 (`size > 0`) with valid H.264 video + AAC audio streams and edited timeline duration. |
+| **J13** | **Responsive Window Resize** | Resize the live Editor window across `1280×720`, `1024×680`, and narrow `960×680` (and `1440×900` / `1920×1080` where display allows); inspect HeaderBar, Preview stage, Inspector/Timeline split + bottom margin, Timeline toolbar, AND open `Edit clip`, `Settings`, and `Export` modals at `1024×680` / `960×680`. | HeaderBar never collides or clips `Export` (project title ellipsizes cleanly, center tabs stay legible); Preview retains crisp positive bounds (`>= 320×180`); Inspector & Timeline clamp gracefully keeping bottom breathing margin intact; Timeline toolbar never overlaps; `Edit clip`, `Settings`, and `Export` modals fit inside `680px` height with zero clipped primary controls or actions. |
 
 ---
 
 ## Live Execution Results — Linux (GTK4 / Libadwaita)
 
-### Run L1 — Commit `4db12fa07` (CI Run `50496238796`)
+### Run L2 — Commit `fd1254628` (CI Run `50507072039` — Re-test Pass)
+
+- **Date:** 2026-12-19
+- **Commit SHA:** `fd125462866b08bba4987987f547ce2493a7779f` (`codex/rc3-native-integration`)
+- **CI Run / Artifact:** [`50507072039`](https://github.com/getopenscreen/openscreen/actions/runs/50507072039) · `openscreen-linux-native-fd125462866b08bba4987987f547ce2493a7779f` (artifact ID `17317643595`, `openscreen-linux-native-3.0.0-rc.1-x86_64.tar.gz` SHA-256 verified OK)
+- **Binary:** `usr/bin/openscreen-linux` (`OpenScreen 3.0.0-rc.1`) · SHA-256 `1be481194a79dfdd4c74453d9f376b2272f3c233a5472c4c96dc80e2a749a63b`
+- **Machine / Session:** ASUS Vivobook Go E1404FA (`vivobook`, Ubuntu 24.04.4 LTS x86_64), Rusuban leased private X11 sessions (`worker-20261219160335-qa4db12` for J1–J12 & `worker-20261219161559-qa4db12` for J13, `1280×720×24`, both leases independently verified `FREE` after cleanup), real X11 XTEST input (`computer-use-linux-0.7.16` + `xdotool`), OS cursor verification via `XFixesGetCursorImage`
+- **Proof Screenshots (artifact dir, uncommitted):** `interactive-e2e-linux/l2-j1-01-hud-vertical.png` … `l2-j13-06-1024x680-export.png` (32 new `1280×720` PNGs on top of Run L1)
+- **Summary Verdict:** **11 PASS · 1 PARTIAL (`J13` min-width clamp `1002px > 960px` on `fd1254628`, already addressed in follow-up `#605`/`9eec95002`) · 1 FAIL (`J7` blocked by new P0 click-swallow regression `LIN-12`)** — **ALL 11 Run L1 defects (`LIN-01`..`LIN-11`) verified FIXED LIVE**; live real-mouse testing caught **1 new P0 regression (`LIN-12`)** in `transcript.rs:273-277` (`menu_absorb` GestureClick claiming child button presses in bubble phase, preventing all 6 Transcript floating toolbar buttons from firing on real mouse clicks — invisible to unit tests calling `emit_clicked()`!) and verified **`J13` responsive layout** across `1280×720`, `1024×680` (+ all 3 modals unclipped), and `960×680`.
+
+| ID | Journey | Status (`fd1254628`) | Observable Behavioral Proof (`fd1254628`) | Proof Files |
+| --- | --- | --- | --- | --- |
+| **J1** | **HUD** | **PASS** | **`LIN-01`, `LIN-10`, `LIN-11` FIXED:** `XFixesGetCursorImage` reports `"hand2"` (grab) on drag grip and `"hand"` on all HUD buttons (`orient`, `mic`, `gear`, `record`, `studio`, `lang`); H→V toggle at `(275,266)` fits **100% on-screen at `1280×720`** (all 13 controls including Language, Hide, Quit unclipped); drag to top-left `(40,31)` clean; Device Settings **hides `Camera quality`** when `No camera found` and cleanly shows `Auto-zoom after recording`; Device Settings (`49869→23098 B`) & Language (`33797→23098 B`) auto-flip below bar and dismiss on outside click. | `l2-j1-01-hud-vertical.png` … `l2-j1-06-hud-lang-dismissed.png` |
+| **J2** | **Real Capture & Audio** | **PASS** | Verified in Run L1 (`312,293 B` live X11 capture + live `QA_Virtual_Mic` VU animation + `ffprobe`-verified `tr3` multi-track project); multi-track `tr3-audio.openscreen` loaded cleanly in Run L2 with webcam PiP & audio track active. | Run L1 `j2-01`…`j2-05` + `l2-j8-01-rail-tooltip.png` |
+| **J3** | **Timeline Empty Scrub** | **PASS** | Verified in Run L1; ruler seeks (`x=510`, `x=850`) and playhead scrubbing worked cleanly in Run L2 without accidental pill/clip grabs. | Run L1 `j3-01`…`j3-03` + `l2-j4-02-trim-before.png` |
+| **J4** | **Timeline Pills** | **PASS** | **`LIN-06`, `LIN-07`, `LIN-08` ALL FIXED:** (1) Audio pill right edge `(381,648)` reports `"h_double_arrow"` and drag `381→260` cleanly shrank Audio pill duration (`0:03..0:11 → 0:03..0:07.3`) keeping left edge anchored; (2) Trim pill edge drag resized `0:01.5 → 0:04.1` (`0:36.5 → 0:33.9`) AND open Inspector `Trim` card **live-updated immediately** `"1.5s" → "4.1s of source media hidden..."`; (3) Layout `picture-in-picture | dual-frame` seam drag `850→740` slid **both segments seamlessly with ZERO gap** and live Dual Frame preview! | `l2-j4-01-audio-trimmed.png` … `l2-j4-04-layout-seam-left.png` |
+| **J5** | **Timeline Clips** | **PASS** | **`LIN-02` FIXED:** All 5 clip pills render both left Edit pencil and right red circular **Trash** badge; clicking Clip 2 Trash `(457,672)` cleanly deleted Clip 2 (`5→4` clips, `0:33.9→0:29.9`, zero scrub/drag), and Undo restored it cleanly. | `l2-j5-01-after-trash.png`, `l2-j7-01-transcript-open.png` |
+| **J6** | **Webcam Scrubbing** | **PASS** | Verified in Run L1; webcam PiP & Dual Frame preview updated cleanly across seeks (`0:00.0`, `0:15.0`, `0:21.4`, `0:01.5`, `0:01.9`) in Run L2 with zero black flashes or freezes. | Run L1 `j6-01`…`j6-03` + `l2-j4-04`, `l2-j7-02` |
+| **J7** | **Transcript Popup & Gutter** | **FAIL** | **`LIN-01`, `LIN-04a`, `LIN-05` FIXED:** Floating toolbar buttons report `"hand"` cursor (`tr_popup_voice`/`tr_popup_camera`); clicking non-focusable Preview canvas `(400,260)` **cleanly dismissed** the popup (`208292→203678 B`); left-gutter Cut & Voice restore badges render **razor-sharp, aligned pure Cairo vector scissors & undo-arrow icons (ZERO tofu `▯`)**. **NEW P0 REGRESSION (`LIN-12`):** `menu_absorb` `GestureClick` (`transcript.rs:273-277`) claims `pressed` in bubble phase, canceling child `GtkButton` gestures so **real mouse clicks on ALL 6 floating toolbar buttons (`Insert`, `Overtype`, `Voice`, `Camera`, `Erase`, `Cut`) never fire!** (1-line fix: `menu_absorb.set_propagation_phase(gtk4::PropagationPhase::Target);`). | `l2-j7-01-transcript-open.png` … `l2-j7-08-gutter-keys.png` |
+| **J8** | **Help `?` & Hover Tooltips** | **PASS** | **`LIN-04b` FIXED:** ALL 3 `?` help popovers opened cleanly on click: Inspector `Composition` `(1163,111)` -> `"Composition & Background"`, Transcript `(1126,165)` -> `"Editing with Transcript"`, and Settings -> Voice & Lip-Sync -> `Sync mode` `(963,577)` -> `"Lip-Sync Mode"`. Real 1 s OS hover on Inspector Rail Camera icon `(1227,152)` displayed `"Camera layout"` tooltip. | `l2-j8-01-rail-tooltip.png` … `l2-j8-05-sync-mode-help.png` |
+| **J9** | **Resize Handles & Margin** | **PASS** | Verified in Run L1; Inspector bottom breathing margin (~`18px` above Timeline) preserved across Composition, Selection cards, and Transcript in Run L2. | Run L1 `j9-01`…`j9-02` + `l2-j7-01-transcript-open.png` |
+| **J10** | **Cursor Consistency** | **PASS** | **`LIN-01` FIXED:** `XFixesGetCursorImage` verified 100% consistent OS cursors across ALL surfaces: HUD drag `"hand2"` (grab), HUD buttons / HeaderBar (`Chat`, `Presets`, `Export`) / Inspector `?` / Rail (`Camera`) / Transcript (`?`, `Voice`, `Camera`, `Generate`) / Settings (`×`, `Voice & Lip-Sync` tab) / Timeline toolbar & pills (`"hand"`), Audio pill right edge (`"h_double_arrow"`), Transcript text & Settings API input (`"xterm"`), Preview & empty Timeline (`"left_ptr"`). | `x11_probe.py` `XFixesGetCursorImage` logs across Run L2 |
+| **J11** | **Modals & Forms** | **PASS** | **`LIN-09` FIXED:** Settings opened via Brand menu, `Sync mode ?` popover dismissed with first `Esc`, Settings closed with second `Esc`; Export modal completed MP4 export and **cleanly closed on `Escape` after `Export Complete`** (`l2-j11-01` `135534 B` → `l2-j11-02` `207110 B`). | `l2-j8-04`, `l2-j8-05`, `l2-j11-01-export-complete.png`, `l2-j11-02-export-after-esc.png` |
+| **J12** | **Undo/Redo & Export** | **PASS** | Undo restored deleted Clip 2 cleanly; real quick Export (`Source 480×270 @ 30fps`) completed to `/tmp/os3-retest-qa/l2-export.mp4`: `ffprobe` verified **`7,869,342 B`**, `h264` `480×270` `30/1 fps` + `aac` audio, **`33.566667 s`**. | `l2-j5-01`, `l2-j7-01`, `l2-j11-01-export-complete.png` |
+| **J13** | **Responsive Window Resize** | **PARTIAL** | **PASS (`1280×720` & `1024×680` + modals):** At `1280×720` and `1024×680`, HeaderBar has zero collision & `Export` unclipped (`TR3...` ellipsized), Preview crisp with webcam PiP, Timeline toolbar unclipped, Inspector retains clean bottom breathing margin above Timeline; **`Edit clip`**, **`AI Settings`**, and **`Export`** modals ALL fit **100% unclipped inside `1024×680`** (including `Edit clip` bottom `Reset`/`Cancel`/`Apply` buttons). **DEFECT (`LIN-13` on `fd1254628`):** Resizing to `960×680` clamped at GTK4 minimum width **`1002×680`** and collapsed the HeaderBar project title to bare `"..."` (already addressed in post-`fd1254628` responsive wave `#605`/`9eec95002`; queued for live re-verify alongside `LIN-12`). | `l2-j13-01-1280x720.png` … `l2-j13-06-1024x680-export.png` |
+
+### Run L1 — Commit `4db12fa07` (CI Run `50496238796` — Baseline Pass)
 
 - **Date:** 2026-12-19
 - **Commit SHA:** `4db12fa071a2f7d4353514b6e3a83fb5abc81b33` (`codex/rc3-native-integration`)
@@ -65,22 +92,24 @@ It complements [manual-e2e-checklist.md](manual-e2e-checklist.md) and [transcrip
 | **J11** | **Modals & Forms** | **PARTIAL** | **PASS:** Brand menu -> AI Settings (all 4 tabs, typed text in API key, selected Sync mode `Loop`, closed via `×`); Avatar Script Studio (typed `"Hello from Linux QA"`, `+0.5s` updated cue `#1 - 0:00.5` & `~1.9s`, closed via `Esc`); Presets (typed `"QA Preset"`, clicked `Save` -> appeared in list, closed via `Esc`); Export modal opened, closed via `×` and `Esc` (pre-export). **DEFECT (`LIN-09`):** After `Export Complete`, `Escape` no longer dismissed the Export modal (`135140B` unchanged; `×` still worked). | `j11-01-presets-open.png` … `j11-09-export-modal.png`, `j12-04-export-done.png` |
 | **J12** | **Undo/Redo & Export** | **PASS** | Undo `(881,32)` reverted Layout pill drag (`x=760 → 850`) and Redo `(917,32)` reapplied (`x=850 → 760`). Real quick Export (`Source 480×270 @ 30fps`) completed cleanly to `/tmp/os3-interactive-qa/j12-export.mp4`: `ffprobe` verified **`8,329,556 B`**, `h264` `480×270` `30/1 fps`, `aac` audio, **`33.566667 s`** (exact match to `0:33.6` edited timeline). | `j12-01-after-undo.png` … `j12-04-export-done.png` |
 
-### Live Linux Defect Tracker (`4db12fa07` vs Follow-Up Wave `#557`)
+### Live Linux Defect Tracker (`4db12fa07` → `fd1254628`)
 
-| Defect ID | Journey | Severity | Observed Bug on `4db12fa07` | Status vs `#557` (`@qa-linux-gtk-tests`) |
+| Defect ID | Journey | Severity | Observed Bug | Status (`fd1254628` Run L2) |
 | --- | --- | --- | --- | --- |
-| `LIN-01` | J1, J7, J10, J11 | High | Enabled clickable buttons outside Timeline (HUD, HeaderBar, Rail, Transcript popup, Modals) show default cursor instead of `"pointer"`/`"hand"`. | **Addressed in `#557`** (`apply_interactive_cursors`); retest on next Linux CI artifact. |
-| `LIN-02` | J5 | High | Timeline clips lack a visible Trash (delete) icon button (only left Edit pencil shown; `Delete` key works). | **Addressed in `#557`** (right circular Trash badge on clips `w >= 76`); retest on next CI artifact. |
-| `LIN-03` | J7 | High | Clicking `Voice` in Transcript floating contextual popup destroys/closes the popup immediately (causing follow-up toggle clicks to fall through to lines below). | **Addressed in `#557`** (stay-open toolbar); retest on next CI artifact. |
-| `LIN-04a` | J7 | High | Clicking outside Transcript onto a non-focusable canvas (Preview `(400,260)`) leaves floating popup stuck open (`EventControllerFocus::connect_leave` alone does not fire on non-focusable `DrawingArea`). | **OPEN** — `#557` only wires `EventControllerFocus::connect_leave`; needs capture-phase toplevel outside-click handler. |
-| `LIN-04b` | J8 | High | Inspector `Composition` `?` button is dead; Transcript & Settings `Sync mode` lack `?` help popovers; Inspector Rail Camera icon lacks tooltip. | **Addressed in `#557`** (`build_help_popover_button` × 7 + rail tooltips); retest on next CI artifact. |
-| `LIN-05` | J7 | High | Transcript left-gutter restore/cut badges render **missing-glyph tofu boxes `▯`** (`Cairo::show_text("↶")`) on Ubuntu 24.04 with staggered X alignment. | **OPEN** — `#557` still uses `cr.show_text("↶")` for `MarkerKind::Voice` (`transcript.rs:747-755`); replace with Cairo vector path. |
-| `LIN-06` | J4 | High | Resizing a Layout segment right edge left (`picture-in-picture` | `dual-frame`) opens a dead empty gap instead of sliding the shared boundary. | **OPEN** — reported to `@qa-linux-gtk-tests` & `@coordinator`. |
-| `LIN-07` | J4 | Medium | Audio timeline pill has no edge-trim handles (edge cursor stays `"hand"` and edge drag translates the entire pill instead of changing duration). | **OPEN** — reported to `@qa-linux-gtk-tests` & `@coordinator`. |
-| `LIN-08` | J4 | Medium | Right Inspector `Trim` card displays stale duration (`"1.5s"`) after live edge-resizing the selected Trim pill (`0:01.5 → 0:04.0`). | **OPEN** — reported to `@qa-linux-gtk-tests` & `@coordinator`. |
-| `LIN-09` | J11, J12 | Low | `Escape` stops dismissing the Export modal once `Export Complete` is shown (`×` still closes it). | **OPEN** — reported to `@qa-linux-gtk-tests` & `@coordinator`. |
-| `LIN-10` | J1 | Medium | HUD H→V toggle near middle/bottom of a `1280×720` display grows downward past `y=720`, clipping Language/Hide/Quit buttons off-screen on X11. | **OPEN** — reported to `@qa-linux-gtk-tests` & `@coordinator`. |
-| `LIN-11` | J1 | Low | HUD Device Settings popover keeps `Camera quality 4K` dropdown visible when `No camera found` (expected hidden per `manual-e2e-checklist.md`). | **OPEN** — reported to `@qa-linux-gtk-tests` & `@coordinator`. |
+| `LIN-01` | J1, J7, J10, J11 | High | Enabled clickable buttons outside Timeline (HUD, HeaderBar, Rail, Transcript popup, Modals) showed default cursor instead of `"pointer"`/`"hand"`. | **VERIFIED FIXED LIVE** (`XFixesGetCursorImage`: `"hand"` / `"hand2"` across all surfaces). |
+| `LIN-02` | J5 | High | Timeline clips lacked a visible Trash (delete) icon button (only left Edit pencil shown). | **VERIFIED FIXED LIVE** (red circular Trash badge on clips; click cleanly deletes Clip 2). |
+| `LIN-03` | J7 | High | Clicking `Voice` in Transcript floating contextual popup destroyed/closed the popup immediately. | **BLOCKED BY `LIN-12`** — unit tests pass via `emit_clicked()`, live mouse clicks currently swallowed by `LIN-12`; re-verify once `LIN-12` lands. |
+| `LIN-04a` | J7 | High | Clicking outside Transcript onto a non-focusable canvas (Preview `(400,260)`) left floating popup stuck open. | **VERIFIED FIXED LIVE** (clicking Preview `(400,260)` cleanly dismissed popup `l2-j7-06`). |
+| `LIN-04b` | J8 | High | Inspector `Composition` `?` button was dead; Transcript & Settings `Sync mode` lacked `?` help popovers; Inspector Rail Camera icon lacked tooltip. | **VERIFIED FIXED LIVE** (all 3 `?` popovers + Rail `"Camera layout"` tooltip verified `l2-j8-01..05`). |
+| `LIN-05` | J7 | High | Transcript left-gutter restore/cut badges rendered missing-glyph tofu boxes `▯` on Ubuntu 24.04 with staggered X alignment. | **VERIFIED FIXED LIVE** (crisp aligned Cairo vector scissors + undo-arrow icons, zero tofu `l2-j7-08`). |
+| `LIN-06` | J4 | High | Resizing a Layout segment right edge left opened a dead empty gap instead of sliding the shared boundary. | **VERIFIED FIXED LIVE** (`picture-in-picture \| dual-frame` slides seamlessly with 0 gap `l2-j4-04`). |
+| `LIN-07` | J4 | Medium | Audio timeline pill had no edge-trim handles (edge cursor stayed `"hand"` and edge drag translated whole pill). | **VERIFIED FIXED LIVE** (`"h_double_arrow"` on edge; drag trimmed `0:03..0:11 → 0:03..0:07.3` `l2-j4-01`). |
+| `LIN-08` | J4 | Medium | Right Inspector `Trim` card displayed stale duration (`"1.5s"`) after live edge-resizing the selected Trim pill. | **VERIFIED FIXED LIVE** (Inspector `Trim` immediately updated `"1.5s" → "4.1s"` `l2-j4-03`). |
+| `LIN-09` | J11, J12 | Low | `Escape` stopped dismissing Export modal once `Export Complete` was shown. | **VERIFIED FIXED LIVE** (`Escape` cleanly closed Export after `Export Complete` `l2-j11-02`). |
+| `LIN-10` | J1 | Medium | HUD H→V toggle near middle/bottom of `1280×720` grew downward past `y=720`, clipping Language/Hide/Quit off-screen. | **VERIFIED FIXED LIVE** (all 13 vertical HUD controls fit cleanly on `1280×720` `l2-j1-01`). |
+| `LIN-11` | J1 | Low | HUD Device Settings popover kept `Camera quality 4K` visible when `No camera found`. | **VERIFIED FIXED LIVE** (`Camera quality` hidden when `No camera found` `l2-j1-03`). |
+| `LIN-12` | J7 | **P0** | **NEW regression in `fd1254628` (`transcript.rs:273-277`)**: `menu_absorb` `GestureClick` calls `g.set_state(EventSequenceState::Claimed)` in `connect_pressed` in bubble phase, canceling child `GtkButton` gestures so **real mouse clicks on ALL 6 Transcript floating toolbar buttons (`Insert`, `Overtype`, `Voice`, `Camera`, `Erase`, `Cut`) never fire!** (Bypassed by unit tests using `emit_clicked()`.) | **OPEN** — reported immediately to `@qa-linux-gtk-tests` & `@coordinator` (1-line fix: `menu_absorb.set_propagation_phase(gtk4::PropagationPhase::Target);`). |
+| `LIN-13` | J13 | Medium | On `fd1254628`, Editor GTK4 minimum width clamped at **`1002×680`** when resized to `960×680`, and HeaderBar project title collapsed to bare `"..."` (while `1024×680` + all 3 modals `Edit clip`, `AI Settings`, `Export` passed 100% unclipped). | **FIXED IN `#605`/`9eec95002`** (compact `Presets` label `<1080px` & `measure() <= 960×680`); pending live re-verification on next green Linux CI build alongside `LIN-12`. |
 
 ---
 
@@ -106,3 +135,12 @@ It complements [manual-e2e-checklist.md](manual-e2e-checklist.md) and [transcrip
 | **J10** | **Cursor Consistency** | `PENDING` | Native `.pointerStyle`/balanced `NSCursor`: pointing hand on enabled controls, I-Beam on text inputs, resize cursors on dividers/edges, default arrow on empty canvas & disabled controls. | — |
 | **J11** | **Modals & Forms** | `PENDING` | Settings, Export, Presets, Avatar Studio controls + typing + close via `×` (including off-stroke click) and `Esc`. | — |
 | **J12** | **Undo/Redo & Export** | `PENDING` | Undo/Redo revert & reapply after pill drag; quick MP4 export verified non-empty via `ffprobe`. | — |
+| **J13** | **Responsive Window Resize** | `PENDING` | Resize live Editor window across `960×680`, `1024×680`, `1280×720`, `1440×900`, `1920×1080`: zero HeaderBar collision/Export clip, positive Preview bounds, Inspector bottom margin intact, zero Timeline toolbar overlap, and `Edit clip`/`Settings`/`Export` fit cleanly at `680pt` height. | — |
+
+---
+
+## Live Execution Results — Windows (Win32 / DirectComposition)
+
+### Run W1 — Windows QA VM (`windows-qa` — In Progress)
+
+- **Status:** **IN PROGRESS** — tracked in parallel by `@qa-live-windows` against Windows CI `50496238901` (`4db12fa07`) across all 13 journeys (`J1`–`J13`); results will be merged here upon completion of `windows-interactive-report.md`.

@@ -110,6 +110,7 @@ pub struct HudWindowWidget {
     pub mic_vu_area: gtk4::DrawingArea,
     pub cam_quality_row: gtk4::Box,
     pub cam_quality_dropdown: gtk4::DropDown,
+    pub popover_cam_area: gtk4::DrawingArea,
     pub check_updates_btn: gtk4::Button,
     pub camera_toggle_btn: gtk4::ToggleButton,
     pub cam_eye_btn: gtk4::ToggleButton,
@@ -568,10 +569,11 @@ impl HudWindowWidget {
         cam_q_row.append(&cam_quality_dropdown);
         pop_box.append(&cam_q_row);
 
-        // 16:9 Live mirrored Camera preview inside Device Settings
+        // 16:9 Live mirrored Camera preview inside Device Settings (hidden when no camera detected)
         let popover_cam_area = gtk4::DrawingArea::new();
         popover_cam_area.set_content_width(316);
         popover_cam_area.set_content_height(136);
+        popover_cam_area.set_visible(!real_cams.is_empty());
         {
             let rt_ref = Rc::clone(&runtime);
             popover_cam_area.set_draw_func(move |_area, cr, w, h| {
@@ -1744,8 +1746,15 @@ impl HudWindowWidget {
                         d.set_halign(gtk4::Align::Fill);
                     }
                 }
-                // Release cached size so the non-resizable HUD shrinks/expands cleanly on H <-> V pivot
+                // Release cached size so the non-resizable HUD shrinks/expands cleanly on H <-> V pivot,
+                // then clamp its X11 screen position into the active monitor work area (LIN-A3 / LIN-10).
                 win_ref.set_default_size(-1, -1);
+                let win_clamp = win_ref.downgrade();
+                glib::idle_add_local_once(move || {
+                    if let Some(w) = win_clamp.upgrade() {
+                        clamp_x11_hud_window_to_monitor(&w);
+                    }
+                });
             });
         }
 
@@ -2447,6 +2456,7 @@ impl HudWindowWidget {
             mic_vu_area,
             cam_quality_row: cam_q_row,
             cam_quality_dropdown,
+            popover_cam_area,
             check_updates_btn,
             camera_toggle_btn,
             cam_eye_btn,
@@ -2637,6 +2647,159 @@ impl HudWindowWidget {
         }
     }
 }
+
+/// Clamp a floating HUD window's top-left origin `(x, y)` of size `(w, h)` so the
+/// entire pill remains inside `monitor_rect` `(mx, my, mw, mh)` with a `margin` inset.
+pub fn clamp_hud_origin_to_monitor(
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    monitor_rect: (i32, i32, i32, i32),
+    margin: i32,
+) -> (i32, i32) {
+    let (mx, my, mw, mh) = monitor_rect;
+    let m = margin.max(0);
+    let min_x = mx + m;
+    let max_x = (mx + mw - m - w.max(1)).max(min_x);
+    let min_y = my + m;
+    let max_y = (my + mh - m - h.max(1)).max(min_y);
+    (x.clamp(min_x, max_x), y.clamp(min_y, max_y))
+}
+
+#[cfg(target_os = "linux")]
+fn clamp_x11_hud_window_to_monitor(win: &gtk4::Window) {
+    use std::ffi::c_void;
+
+    if !win.is_mapped() {
+        return;
+    }
+    let Some(surface) = win.surface() else {
+        return;
+    };
+    let display = surface.display();
+    if !surface.type_().name().starts_with("GdkX11")
+        || !display.type_().name().starts_with("GdkX11")
+    {
+        return;
+    }
+    let Some(monitor) = display.monitor_at_surface(&surface).or_else(|| {
+        display
+            .monitors()
+            .item(0)
+            .and_downcast::<gdk::Monitor>()
+    }) else {
+        return;
+    };
+
+    let scale = monitor.scale_factor().max(1);
+    let geom = monitor.geometry();
+    let mon_dev = (
+        geom.x() * scale,
+        geom.y() * scale,
+        geom.width() * scale,
+        geom.height() * scale,
+    );
+    let (_, nat_w, _, _) = win.measure(gtk4::Orientation::Horizontal, -1);
+    let (_, nat_h, _, _) = win.measure(gtk4::Orientation::Vertical, -1);
+    let w_dev = nat_w.max(1) * scale;
+    let h_dev = nat_h.max(1) * scale;
+
+    type GdkX11DisplayGetXDisplayFn = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
+    type GdkX11SurfaceGetXidFn = unsafe extern "C" fn(*mut c_void) -> libc::c_ulong;
+    type XDefaultRootWindowFn = unsafe extern "C" fn(*mut c_void) -> libc::c_ulong;
+    type XTranslateCoordinatesFn = unsafe extern "C" fn(
+        *mut c_void,
+        libc::c_ulong,
+        libc::c_ulong,
+        libc::c_int,
+        libc::c_int,
+        *mut libc::c_int,
+        *mut libc::c_int,
+        *mut libc::c_ulong,
+    ) -> libc::c_int;
+    type XMoveWindowFn =
+        unsafe extern "C" fn(*mut c_void, libc::c_ulong, libc::c_int, libc::c_int) -> libc::c_int;
+    type XFlushFn = unsafe extern "C" fn(*mut c_void) -> libc::c_int;
+
+    unsafe {
+        let p_disp = libc::dlsym(
+            libc::RTLD_DEFAULT,
+            b"gdk_x11_display_get_xdisplay\0"
+                .as_ptr()
+                .cast::<libc::c_char>(),
+        );
+        let p_xid = libc::dlsym(
+            libc::RTLD_DEFAULT,
+            b"gdk_x11_surface_get_xid\0"
+                .as_ptr()
+                .cast::<libc::c_char>(),
+        );
+        let p_root = libc::dlsym(
+            libc::RTLD_DEFAULT,
+            b"XDefaultRootWindow\0".as_ptr().cast::<libc::c_char>(),
+        );
+        let p_xlate = libc::dlsym(
+            libc::RTLD_DEFAULT,
+            b"XTranslateCoordinates\0".as_ptr().cast::<libc::c_char>(),
+        );
+        let p_move = libc::dlsym(
+            libc::RTLD_DEFAULT,
+            b"XMoveWindow\0".as_ptr().cast::<libc::c_char>(),
+        );
+        let p_flush = libc::dlsym(
+            libc::RTLD_DEFAULT,
+            b"XFlush\0".as_ptr().cast::<libc::c_char>(),
+        );
+        if p_disp.is_null()
+            || p_xid.is_null()
+            || p_root.is_null()
+            || p_xlate.is_null()
+            || p_move.is_null()
+            || p_flush.is_null()
+        {
+            return;
+        }
+        let get_xdisplay: GdkX11DisplayGetXDisplayFn = std::mem::transmute(p_disp);
+        let get_xid: GdkX11SurfaceGetXidFn = std::mem::transmute(p_xid);
+        let default_root: XDefaultRootWindowFn = std::mem::transmute(p_root);
+        let xlate_coords: XTranslateCoordinatesFn = std::mem::transmute(p_xlate);
+        let move_window: XMoveWindowFn = std::mem::transmute(p_move);
+        let flush: XFlushFn = std::mem::transmute(p_flush);
+
+        let xdisplay = get_xdisplay(glib::object::ObjectType::as_ptr(&display).cast::<c_void>());
+        let xid = get_xid(glib::object::ObjectType::as_ptr(&surface).cast::<c_void>());
+        if xdisplay.is_null() || xid == 0 {
+            return;
+        }
+        let root_win = default_root(xdisplay);
+        let mut root_x: libc::c_int = 0;
+        let mut root_y: libc::c_int = 0;
+        let mut child: libc::c_ulong = 0;
+        if xlate_coords(
+            xdisplay,
+            xid,
+            root_win,
+            0,
+            0,
+            &mut root_x,
+            &mut root_y,
+            &mut child,
+        ) == 0
+        {
+            return;
+        }
+        let (cx, cy) =
+            clamp_hud_origin_to_monitor(root_x, root_y, w_dev, h_dev, mon_dev, 24 * scale);
+        if (cx, cy) != (root_x, root_y) {
+            move_window(xdisplay, xid, cx, cy);
+            flush(xdisplay);
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn clamp_x11_hud_window_to_monitor(_win: &gtk4::Window) {}
 
 fn make_hud_divider(vertical: bool) -> gtk4::Box {
     let d = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);

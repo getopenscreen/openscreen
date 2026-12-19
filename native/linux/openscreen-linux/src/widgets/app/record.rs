@@ -46,13 +46,13 @@ pub struct RecordTabWidget {
     pub root: gtk4::Box,
     pub start_btn: gtk4::Button,
     pub cancel_btn: gtk4::Button,
-    pub system_audio_btn: gtk4::ToggleButton,
-    pub microphone_btn: gtk4::ToggleButton,
-    pub camera_btn: gtk4::ToggleButton,
-    pub editable_cursor_btn: gtk4::ToggleButton,
-    pub auto_zoom_btn: gtk4::ToggleButton,
-    pub countdown_btn: gtk4::ToggleButton,
-    pub add_to_project_btn: gtk4::ToggleButton,
+    pub system_audio_btn: gtk4::Switch,
+    pub microphone_btn: gtk4::Switch,
+    pub camera_btn: gtk4::Switch,
+    pub editable_cursor_btn: gtk4::Switch,
+    pub auto_zoom_btn: gtk4::Switch,
+    pub countdown_btn: gtk4::Switch,
+    pub add_to_project_btn: gtk4::Switch,
     pub footer_hint_label: gtk4::Label,
     pub preview_subtitle_label: gtk4::Label,
     on_tab_active: Rc<dyn Fn(bool)>,
@@ -458,39 +458,11 @@ pub fn build_record_tab(deps: RecordTabDeps) -> RecordTabWidget {
         (row, icon_slot)
     };
 
-    let make_on_off = |initial_on: bool| {
-        let b = gtk4::ToggleButton::with_label(&if initial_on {
-            cat_init.t_or("editor.rec.on", "On")
-        } else {
-            cat_init.t_or("editor.rec.off", "Off")
-        });
-        b.add_css_class("openscreen-rec-toggle");
-        b.set_active(initial_on);
-        b.set_valign(gtk4::Align::Center);
-        {
-            let cat_c = Rc::clone(&catalog);
-            b.connect_toggled(move |btn| {
-                let c = cat_c.borrow();
-                btn.set_label(&if btn.is_active() {
-                    c.t_or("editor.rec.on", "On")
-                } else {
-                    c.t_or("editor.rec.off", "Off")
-                });
-            });
-        }
-        {
-            let bw = b.downgrade();
-            locale_reg.bind_custom(move |c| {
-                if let Some(btn) = bw.upgrade() {
-                    btn.set_label(&if btn.is_active() {
-                        c.t_or("editor.rec.on", "On")
-                    } else {
-                        c.t_or("editor.rec.off", "Off")
-                    });
-                }
-            });
-        }
-        b
+    let make_switch = |initial_on: bool| {
+        let sw = gtk4::Switch::new();
+        sw.set_active(initial_on);
+        sw.set_valign(gtk4::Align::Center);
+        sw
     };
 
     // Row 1: Source (non-interactive muted text on Linux; portal decides on Start)
@@ -514,7 +486,7 @@ pub fn build_record_tab(deps: RecordTabDeps) -> RecordTabWidget {
     rec_side_inner.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
 
     // Row 2: System audio
-    let system_audio_btn = make_on_off(init_sys_audio);
+    let system_audio_btn = make_switch(init_sys_audio);
     system_audio_btn.set_tooltip_text(Some(&cat_init.t_or(
         "editor.rec.systemAudioTip",
         "Records the sound your computer plays",
@@ -538,8 +510,8 @@ pub fn build_record_tab(deps: RecordTabDeps) -> RecordTabWidget {
     );
     {
         let slot = sys_icon_slot.clone();
-        system_audio_btn.connect_toggled(move |btn| {
-            let on = btn.is_active();
+        system_audio_btn.connect_active_notify(move |sw| {
+            let on = sw.is_active();
             set_icon_slot(
                 &slot,
                 if on {
@@ -556,7 +528,7 @@ pub fn build_record_tab(deps: RecordTabDeps) -> RecordTabWidget {
     rec_side_inner.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
 
     // Row 3: Microphone + inline device selector + live 12-segment Mic VU equalizer when On
-    let microphone_btn = make_on_off(init_mic);
+    let microphone_btn = make_switch(init_mic);
     let (mic_row, mic_icon_slot) = make_row_shell(
         if init_mic {
             VectorIcon::Mic
@@ -760,8 +732,8 @@ pub fn build_record_tab(deps: RecordTabDeps) -> RecordTabWidget {
         let pill = rec_mic_pill.clone();
         let start_vu = Rc::clone(&start_mic_meter);
         let stop_vu = Rc::clone(&stop_mic_meter);
-        microphone_btn.connect_toggled(move |btn| {
-            let on = btn.is_active();
+        microphone_btn.connect_active_notify(move |sw| {
+            let on = sw.is_active();
             set_icon_slot(
                 &slot,
                 if on {
@@ -784,7 +756,7 @@ pub fn build_record_tab(deps: RecordTabDeps) -> RecordTabWidget {
     rec_side_inner.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
 
     // Row 4: Camera + inline device selector when On + live preview in left card
-    let camera_btn = make_on_off(init_cam);
+    let camera_btn = make_switch(init_cam);
     if real_cams.is_empty() {
         camera_btn.set_sensitive(false);
         camera_btn.set_tooltip_text(Some(
@@ -846,8 +818,8 @@ pub fn build_record_tab(deps: RecordTabDeps) -> RecordTabWidget {
         let pv_stack = rec_preview_stack.clone();
         let start_cam = Rc::clone(&start_cam_preview);
         let stop_cam = Rc::clone(&stop_cam_preview);
-        camera_btn.connect_toggled(move |btn| {
-            let on = btn.is_active();
+        camera_btn.connect_active_notify(move |sw| {
+            let on = sw.is_active();
             set_icon_slot(
                 &slot,
                 if on {
@@ -870,7 +842,7 @@ pub fn build_record_tab(deps: RecordTabDeps) -> RecordTabWidget {
     rec_side_inner.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
 
     // Row 5: Editable cursor
-    let editable_cursor_btn = make_on_off(init_cursor);
+    let editable_cursor_btn = make_switch(init_cursor);
     editable_cursor_btn.set_tooltip_text(Some(&cat_init.t_or(
         "editor.rec.editableCursorTip",
         "On: editable cursor, with restyling and auto-zoom. Off: system cursor, recorded in the video.",
@@ -890,11 +862,11 @@ pub fn build_record_tab(deps: RecordTabDeps) -> RecordTabWidget {
     );
     {
         let slot = cur_icon_slot.clone();
-        editable_cursor_btn.connect_toggled(move |btn| {
+        editable_cursor_btn.connect_active_notify(move |sw| {
             set_icon_slot(
                 &slot,
                 VectorIcon::MousePointer2,
-                if btn.is_active() {
+                if sw.is_active() {
                     "#10b981"
                 } else {
                     "#8b95a3"
@@ -907,7 +879,7 @@ pub fn build_record_tab(deps: RecordTabDeps) -> RecordTabWidget {
     rec_side_inner.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
 
     // Row 6: Auto-zoom after recording
-    let auto_zoom_btn = make_on_off(init_auto_zoom);
+    let auto_zoom_btn = make_switch(init_auto_zoom);
     let (az_row, az_icon_slot) = make_row_shell(
         VectorIcon::ZoomIn,
         if init_auto_zoom { "#10b981" } else { "#8b95a3" },
@@ -918,11 +890,11 @@ pub fn build_record_tab(deps: RecordTabDeps) -> RecordTabWidget {
     );
     {
         let slot = az_icon_slot.clone();
-        auto_zoom_btn.connect_toggled(move |btn| {
+        auto_zoom_btn.connect_active_notify(move |sw| {
             set_icon_slot(
                 &slot,
                 VectorIcon::ZoomIn,
-                if btn.is_active() {
+                if sw.is_active() {
                     "#10b981"
                 } else {
                     "#8b95a3"
@@ -934,36 +906,44 @@ pub fn build_record_tab(deps: RecordTabDeps) -> RecordTabWidget {
     rec_side_inner.append(&az_row);
     rec_side_inner.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
 
-    // Row 7: Countdown (3s / Off) — persisted & forwarded to HUD
-    let countdown_btn = gtk4::ToggleButton::with_label(&if init_countdown {
-        "3s".to_string()
-    } else {
-        cat_init.t_or("editor.rec.off", "Off")
-    });
-    countdown_btn.add_css_class("openscreen-rec-toggle");
-    countdown_btn.set_active(init_countdown);
-    countdown_btn.set_valign(gtk4::Align::Center);
-    let (cd_row, cd_icon_slot) = make_row_shell(
+    // Row 7: Countdown (3 s) — native Switch persisted & forwarded to HUD
+    let countdown_btn = make_switch(init_countdown);
+    let cd_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+    cd_row.set_height_request(46);
+    let cd_icon_slot = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+    cd_icon_slot.set_valign(gtk4::Align::Center);
+    cd_icon_slot.append(&lucide_image(
         VectorIcon::Clock,
+        16,
         if init_countdown { "#10b981" } else { "#8b95a3" },
         "alarm-symbolic",
-        "editor.rec.countdown",
-        "Countdown",
-        countdown_btn.upcast_ref(),
-    );
+    ));
+    let cd_lbl = gtk4::Label::new(Some(&format!(
+        "{} · 3 s",
+        cat_init.t_or("editor.rec.countdown", "Countdown")
+    )));
+    cd_lbl.add_css_class("heading");
+    cd_lbl.set_wrap(true);
+    cd_lbl.set_max_width_chars(24);
+    cd_lbl.set_hexpand(true);
+    cd_lbl.set_xalign(0.0);
     {
-        let cat_c = Rc::clone(&catalog);
+        let lw = cd_lbl.downgrade();
+        locale_reg.bind_custom(move |c| {
+            if let Some(l) = lw.upgrade() {
+                l.set_text(&format!("{} · 3 s", c.t_or("editor.rec.countdown", "Countdown")));
+            }
+        });
+    }
+    cd_row.append(&cd_icon_slot);
+    cd_row.append(&cd_lbl);
+    cd_row.append(&countdown_btn);
+    {
         let slot = cd_icon_slot.clone();
         let settings_ref = Rc::clone(&settings);
         let cfg_dir = config_dir.clone();
-        countdown_btn.connect_toggled(move |btn| {
-            let on = btn.is_active();
-            let c = cat_c.borrow();
-            btn.set_label(&if on {
-                "3s".to_string()
-            } else {
-                c.t_or("editor.rec.off", "Off")
-            });
+        countdown_btn.connect_active_notify(move |sw| {
+            let on = sw.is_active();
             set_icon_slot(
                 &slot,
                 VectorIcon::Clock,
@@ -977,18 +957,6 @@ pub fn build_record_tab(deps: RecordTabDeps) -> RecordTabWidget {
                 s.recording_prefs.countdown_sec = sec;
             }
             let _ = save_persisted_settings(&cfg_dir, &settings_ref.borrow());
-        });
-    }
-    {
-        let bw = countdown_btn.downgrade();
-        locale_reg.bind_custom(move |c| {
-            if let Some(btn) = bw.upgrade() {
-                btn.set_label(&if btn.is_active() {
-                    "3s".to_string()
-                } else {
-                    c.t_or("editor.rec.off", "Off")
-                });
-            }
         });
     }
     rec_side_inner.append(&cd_row);
@@ -1121,7 +1089,7 @@ pub fn build_record_tab(deps: RecordTabDeps) -> RecordTabWidget {
     rec_side_inner.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
 
     // Row 9: T-001 Add to current project
-    let add_to_project_btn = make_on_off(true);
+    let add_to_project_btn = make_switch(true);
     let add_to_proj_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
     add_to_proj_row.set_height_request(46);
     let add_icon_slot = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
@@ -1155,11 +1123,11 @@ pub fn build_record_tab(deps: RecordTabDeps) -> RecordTabWidget {
     }
     {
         let slot = add_icon_slot.clone();
-        add_to_project_btn.connect_toggled(move |btn| {
+        add_to_project_btn.connect_active_notify(move |sw| {
             set_icon_slot(
                 &slot,
                 VectorIcon::Plus,
-                if btn.is_active() {
+                if sw.is_active() {
                     "#10b981"
                 } else {
                     "#8b95a3"

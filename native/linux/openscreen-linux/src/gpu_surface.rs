@@ -26,7 +26,9 @@ use openscreen_core::surface::{
 };
 
 use crate::theme::{mark_custom_cursor, RgbaColorGtkExt, ThemeTokens};
-use crate::ui_state::{display_crop, move_annotation_pct, move_zoom_focus, FULL_FRAME};
+use crate::ui_state::{
+    display_crop, move_annotation_pct, move_zoom_focus, set_legacy_editor_field, FULL_FRAME,
+};
 use crate::video_player::{sample_cursor_detailed_at, CursorPreviewSample, DecodedFrame};
 
 /// The decoder fits every source into a padded preview texture. Unpad it before
@@ -213,6 +215,8 @@ pub struct InteractiveStageModel {
     pub timeline_sec: f64,
     pub active_zoom_focus: Option<(f32, f32, f32)>,
     pub pip_rect_norm: Option<(f32, f32, f32, f32)>,
+    pub pip_dragging: bool,
+    pub composition_viewport: Option<ViewportRect>,
     pub selected_overlay_id: Option<String>,
     pub mode: SurfaceRenderMode,
 }
@@ -227,21 +231,56 @@ impl Default for InteractiveStageModel {
             timeline_sec: 0.0,
             active_zoom_focus: None,
             pip_rect_norm: Some((0.76, 0.72, 0.20, 0.22)),
+            pip_dragging: false,
+            composition_viewport: None,
             selected_overlay_id: None,
             mode: SurfaceRenderMode::GlAreaFallback,
         }
     }
 }
 
+/// Map a normalized PiP center `(cx, cy)` in `[0, 1]^2` onto the nearest 3x3 `webcamAnchor` preset.
+pub fn nearest_webcam_anchor(cx_norm: f32, cy_norm: f32) -> &'static str {
+    let col = if cx_norm < 1.0 / 3.0 {
+        0
+    } else if cx_norm > 2.0 / 3.0 {
+        2
+    } else {
+        1
+    };
+    let row = if cy_norm < 1.0 / 3.0 {
+        0
+    } else if cy_norm > 2.0 / 3.0 {
+        2
+    } else {
+        1
+    };
+    match (row, col) {
+        (0, 0) => "top-left",
+        (0, 1) => "top",
+        (0, 2) => "top-right",
+        (1, 0) => "left",
+        (1, 1) => "center",
+        (1, 2) => "right",
+        (2, 0) => "bottom-left",
+        (2, 1) => "bottom",
+        _ => "bottom-right",
+    }
+}
+
 impl InteractiveStageModel {
+    const ANN_RESIZE_HANDLE_PX: f32 = 14.0;
+
     pub fn viewport(&self) -> ViewportRect {
-        compute_preview_viewport(
-            self.container_w,
-            self.container_h,
-            self.scene_w,
-            self.scene_h,
-            16.0,
-        )
+        self.composition_viewport.unwrap_or_else(|| {
+            compute_preview_viewport(
+                self.container_w,
+                self.container_h,
+                self.scene_w,
+                self.scene_h,
+                16.0,
+            )
+        })
     }
 
     pub fn overlays(&self, doc: &AxcutDocument) -> Vec<OverlayHitBox> {
@@ -249,18 +288,30 @@ impl InteractiveStageModel {
         let vp = self.viewport();
         let t_ms = self.timeline_sec * 1000.0;
         for z in &doc.zoom_ranges {
-            if t_ms >= z.start_ms && t_ms <= z.end_ms {
+            let is_selected = self.selected_overlay_id.as_deref() == Some(z.id.as_str());
+            let is_active = t_ms >= z.start_ms && t_ms <= z.end_ms;
+            if is_active || is_selected {
                 let cx = vp.x + (z.focus.cx as f32).clamp(0.0, 1.0) * vp.width;
                 let cy = vp.y + (z.focus.cy as f32).clamp(0.0, 1.0) * vp.height;
+                let zs = effective_zoom_scale(z.depth, z.custom_scale) as f32;
+                let (bx, by, bw, bh) = if is_selected {
+                    let rw = (vp.width / zs).clamp(48.0, vp.width.max(48.0));
+                    let rh = (vp.height / zs).clamp(48.0, vp.height.max(48.0));
+                    let rx = (cx - rw * 0.5).clamp(vp.x, (vp.x + vp.width - rw).max(vp.x));
+                    let ry = (cy - rh * 0.5).clamp(vp.y, (vp.y + vp.height - rh).max(vp.y));
+                    (rx, ry, rw, rh)
+                } else {
+                    (cx - 20.0, cy - 20.0, 40.0, 40.0)
+                };
                 boxes.push(OverlayHitBox {
                     id: z.id.clone(),
                     kind: OverlayKind::ZoomFocusBadge,
-                    x: cx - 18.0,
-                    y: cy - 18.0,
-                    width: 36.0,
-                    height: 36.0,
-                    z_index: 900,
-                    text: Some(format!("{}x", z.depth)),
+                    x: bx,
+                    y: by,
+                    width: bw,
+                    height: bh,
+                    z_index: if is_selected { 910 } else { 900 },
+                    text: Some(format!("{zs:.1}×")),
                 });
             }
         }
@@ -273,7 +324,26 @@ impl InteractiveStageModel {
         hit_test_overlays(&boxes, px, py).cloned()
     }
 
+    fn annotation_resize_handle_hit(&self, doc: &AxcutDocument, px: f32, py: f32) -> Option<String> {
+        let sel_id = self.selected_overlay_id.as_deref()?;
+        let boxes = self.overlays(doc);
+        let ob = boxes
+            .iter()
+            .find(|b| b.id == sel_id && !matches!(b.kind, OverlayKind::ZoomFocusBadge))?;
+        let rx = ob.x + ob.width;
+        let ry = ob.y + ob.height;
+        if (px - rx).abs() <= Self::ANN_RESIZE_HANDLE_PX
+            && (py - ry).abs() <= Self::ANN_RESIZE_HANDLE_PX
+        {
+            return Some(ob.id.clone());
+        }
+        None
+    }
+
     pub fn pick_drag_target(&self, doc: &AxcutDocument, px: f32, py: f32) -> Option<StageDragTarget> {
+        if let Some(id) = self.annotation_resize_handle_hit(doc, px, py) {
+            return Some(StageDragTarget::AnnotationResize(id));
+        }
         if let Some(hit) = self.hit_test(doc, px, py) {
             return Some(match hit.kind {
                 OverlayKind::ZoomFocusBadge => StageDragTarget::ZoomFocus(hit.id),
@@ -309,6 +379,8 @@ impl InteractiveStageModel {
                     let nx = (x + dx_norm).clamp(0.0, (1.0 - w).max(0.0));
                     let ny = (y + dy_norm).clamp(0.0, (1.0 - h).max(0.0));
                     self.pip_rect_norm = Some((nx, ny, w, h));
+                    let anchor = nearest_webcam_anchor(nx + w * 0.5, ny + h * 0.5);
+                    set_legacy_editor_field(doc, "webcamAnchor", serde_json::json!(anchor));
                     return true;
                 }
                 false
@@ -329,6 +401,16 @@ impl InteractiveStageModel {
                 }
                 false
             }
+            StageDragTarget::AnnotationResize(id) => {
+                if let Some(a) = doc.annotations.iter_mut().find(|a| a.id == *id) {
+                    let max_w = (100.0 - a.position.x).clamp(6.0, 100.0);
+                    let max_h = (100.0 - a.position.y).clamp(6.0, 100.0);
+                    a.size.width = (a.size.width + (dx_norm as f64) * 100.0).clamp(6.0, max_w);
+                    a.size.height = (a.size.height + (dy_norm as f64) * 100.0).clamp(6.0, max_h);
+                    return true;
+                }
+                false
+            }
         }
     }
 }
@@ -338,6 +420,7 @@ pub enum StageDragTarget {
     Pip,
     ZoomFocus(String),
     Annotation(String),
+    AnnotationResize(String),
 }
 
 /// Resolve the hover cursor for the interactive stage overlay canvas.
@@ -347,12 +430,16 @@ pub fn stage_hover_cursor_name(
     x: f32,
     y: f32,
 ) -> &'static str {
-    if model.pick_drag_target(doc, x, y).is_some() {
-        "grab"
-    } else if model.hit_test(doc, x, y).is_some() {
-        "pointer"
-    } else {
-        "default"
+    match model.pick_drag_target(doc, x, y) {
+        Some(StageDragTarget::AnnotationResize(_)) => "nwse-resize",
+        Some(_) => "grab",
+        None => {
+            if model.hit_test(doc, x, y).is_some() {
+                "pointer"
+            } else {
+                "default"
+            }
+        }
     }
 }
 
@@ -442,7 +529,6 @@ impl InteractivePreviewStage {
                 m.container_h = height as f32;
                 let tok = *tokens_ref.borrow();
                 let doc_borrow = doc_ref.borrow();
-                let overlays = m.overlays(&doc_borrow);
 
                 // Stage letterbox canvas (`#0a0d12` dark / `#eaeef3` light)
                 let (br, bg, bb, ba) = tok.bg.to_cairo_tuple();
@@ -538,6 +624,13 @@ impl InteractivePreviewStage {
                 };
                 let vx = ((width as f64 - vw) * 0.5).round();
                 let vy = ((height as f64 - vh) * 0.5).round();
+                m.composition_viewport = Some(ViewportRect {
+                    x: vx as f32,
+                    y: vy as f32,
+                    width: vw as f32,
+                    height: vh as f32,
+                });
+                let overlays = m.overlays(&doc_borrow);
 
                 // Soft outer drop shadow under composition card
                 cr.set_source_rgba(0.0, 0.0, 0.0, 0.34);
@@ -951,7 +1044,9 @@ impl InteractivePreviewStage {
                         }
                     }
 
-                    // Selected Zoom Region crop reticle overlay (`17_selection_zoom.png`)
+                    let _ = cr.restore();
+
+                    // Selected Zoom Region crop reticle + focus target crosshair (unzoomed 1:1 stage space, LIN-A2)
                     if let Some(sel_id) = m.selected_overlay_id.as_deref() {
                         if let Some(z) = doc_borrow.zoom_ranges.iter().find(|z| z.id == sel_id) {
                             let zs = effective_zoom_scale(z.depth, z.custom_scale);
@@ -959,13 +1054,37 @@ impl InteractivePreviewStage {
                             let rh = fh / zs;
                             let rx = (fx + z.focus.cx * fw - rw * 0.5).clamp(fx, fx + fw - rw);
                             let ry = (fy + z.focus.cy * fh - rh * 0.5).clamp(fy, fy + fh - rh);
-                            cr.set_source_rgba(0.06, 0.72, 0.50, 0.55);
-                            cr.set_line_width(1.2);
+                            cr.set_source_rgba(0.06, 0.72, 0.50, 0.78);
+                            cr.set_line_width(1.6);
                             rounded_rect(cr, rx, ry, rw, rh, 6.0);
                             let _ = cr.stroke();
+                            let fcx = rx + rw * 0.5;
+                            let fcy = ry + rh * 0.5;
+                            cr.set_source_rgba(0.06, 0.72, 0.50, 0.94);
+                            cr.set_line_width(1.6);
+                            cr.arc(fcx, fcy, 10.0, 0.0, std::f64::consts::TAU);
+                            let _ = cr.stroke();
+                            cr.move_to(fcx - 16.0, fcy);
+                            cr.line_to(fcx - 5.0, fcy);
+                            cr.move_to(fcx + 5.0, fcy);
+                            cr.line_to(fcx + 16.0, fcy);
+                            cr.move_to(fcx, fcy - 16.0);
+                            cr.line_to(fcx, fcy - 5.0);
+                            cr.move_to(fcx, fcy + 5.0);
+                            cr.line_to(fcx, fcy + 16.0);
+                            let _ = cr.stroke();
+                            cr.arc(fcx, fcy, 2.8, 0.0, std::f64::consts::TAU);
+                            let _ = cr.fill();
+                            let badge = format!("{zs:.1}×");
+                            cr.set_source_rgba(0.04, 0.07, 0.10, 0.84);
+                            rounded_rect(cr, rx + 8.0, ry + 8.0, 44.0, 20.0, 6.0);
+                            let _ = cr.fill();
+                            cr.set_source_rgba(0.20, 0.88, 0.64, 0.98);
+                            cr.set_font_size(11.0);
+                            cr.move_to(rx + 15.0, ry + 22.0);
+                            let _ = cr.show_text(&badge);
                         }
                     }
-                    let _ = cr.restore();
 
                     // Device frame foreground details (phone Dynamic Island / home bar)
                     if frame_style == "phone" {
@@ -975,6 +1094,9 @@ impl InteractivePreviewStage {
 
                 // Render webcam in Dual Frame / Vertical Stack / Picture-in-Picture (honoring No Webcam!)
                 if let Some((bx, by, bw, bh)) = block_cam_rect {
+                    if !m.pip_dragging {
+                        m.pip_rect_norm = None;
+                    }
                     if let Some(cf) = cam_ref.borrow().as_ref() {
                         paint_webcam_box(
                             cr,
@@ -986,7 +1108,7 @@ impl InteractivePreviewStage {
                             webcam_shadow,
                         );
                     }
-                } else if use_pip && m.pip_rect_norm.is_some() {
+                } else if use_pip {
                     if let Some(cf) = cam_ref.borrow().as_ref() {
                         let reactive_mul = if webcam_reactive_zoom && active_zoom.is_some() {
                             0.76
@@ -1002,11 +1124,35 @@ impl InteractivePreviewStage {
                             (base_h, base_h)
                         };
                         let margin = 10.0;
-                        let (rx, ry) = anchor_rect_in_bounds(
-                            webcam_anchor,
-                            (vx + margin, vy + margin, (vw - margin * 2.0).max(1.0), (vh - margin * 2.0).max(1.0)),
-                            (pip_w, pip_h),
-                        );
+                        let (rx, ry) = if m.pip_dragging {
+                            if let Some((nx, ny, _, _)) = m.pip_rect_norm {
+                                (
+                                    (vx + (nx as f64) * vw)
+                                        .clamp(vx + margin, (vx + vw - margin - pip_w).max(vx + margin)),
+                                    (vy + (ny as f64) * vh)
+                                        .clamp(vy + margin, (vy + vh - margin - pip_h).max(vy + margin)),
+                                )
+                            } else {
+                                anchor_rect_in_bounds(
+                                    webcam_anchor,
+                                    (vx + margin, vy + margin, (vw - margin * 2.0).max(1.0), (vh - margin * 2.0).max(1.0)),
+                                    (pip_w, pip_h),
+                                )
+                            }
+                        } else {
+                            let (ax, ay) = anchor_rect_in_bounds(
+                                webcam_anchor,
+                                (vx + margin, vy + margin, (vw - margin * 2.0).max(1.0), (vh - margin * 2.0).max(1.0)),
+                                (pip_w, pip_h),
+                            );
+                            m.pip_rect_norm = Some((
+                                ((ax - vx) / vw.max(1.0)) as f32,
+                                ((ay - vy) / vh.max(1.0)) as f32,
+                                (pip_w / vw.max(1.0)) as f32,
+                                (pip_h / vh.max(1.0)) as f32,
+                            ));
+                            (ax, ay)
+                        };
                         let pip_rad = pip_w.min(pip_h) * 0.5 * webcam_roundness;
                         paint_webcam_box(
                             cr,
@@ -1017,7 +1163,16 @@ impl InteractivePreviewStage {
                             webcam_crop,
                             webcam_shadow,
                         );
+                        if m.pip_dragging {
+                            let (r, g, b, a) = tok.brand.to_cairo_tuple();
+                            cr.set_source_rgba(r, g, b, a);
+                            cr.set_line_width(2.0);
+                            rounded_rect(cr, rx, ry, pip_w, pip_h, pip_rad);
+                            let _ = cr.stroke();
+                        }
                     }
+                } else if !m.pip_dragging {
+                    m.pip_rect_norm = None;
                 }
 
                 // Live rich annotations inside the composition viewport (Text / Arrow / Blur / Image)
@@ -1034,7 +1189,7 @@ impl InteractivePreviewStage {
                 }
                 let _ = cr.restore();
 
-                // Interactive selection hit outlines (skipping already-rendered annotations unless selected)
+                // Interactive selection hit outlines + bottom-right resize knob for selected annotations
                 for ob in overlays {
                     let selected = m.selected_overlay_id.as_deref() == Some(ob.id.as_str());
                     if matches!(ob.kind, OverlayKind::ZoomFocusBadge) || !selected {
@@ -1049,6 +1204,14 @@ impl InteractivePreviewStage {
                     cr.set_source_rgba(r, g, b, a);
                     cr.set_line_width(2.0);
                     rounded_rect(cr, ob.x as f64, ob.y as f64, ob.width as f64, ob.height as f64, 6.0);
+                    let _ = cr.stroke();
+                    let hx = (ob.x + ob.width) as f64 - 4.5;
+                    let hy = (ob.y + ob.height) as f64 - 4.5;
+                    cr.set_source_rgba(1.0, 1.0, 1.0, 0.96);
+                    rounded_rect(cr, hx, hy, 9.0, 9.0, 2.5);
+                    let _ = cr.fill_preserve();
+                    cr.set_source_rgba(r, g, b, a);
+                    cr.set_line_width(1.5);
                     let _ = cr.stroke();
                 }
             });
@@ -1104,11 +1267,17 @@ impl InteractivePreviewStage {
                 };
                 if let Some(t) = target {
                     g.set_state(gtk4::EventSequenceState::Claimed);
-                    if !matches!(t, StageDragTarget::Pip) {
-                        mut_cb(false); // push undo snapshot before mutating document
+                    if matches!(t, StageDragTarget::Pip) {
+                        model_ref.borrow_mut().pip_dragging = true;
                     }
+                    mut_cb(false); // push undo snapshot before mutating document
+                    let drag_cur = if matches!(t, StageDragTarget::AnnotationResize(_)) {
+                        "nwse-resize"
+                    } else {
+                        "grabbing"
+                    };
                     *drag_ref.borrow_mut() = Some((t, 0.0, 0.0));
-                    set_cur("grabbing");
+                    set_cur(drag_cur);
                 }
             });
         }
@@ -1133,23 +1302,32 @@ impl InteractivePreviewStage {
             });
         }
         {
+            let model_ref = Rc::clone(&model);
             let drag_ref = Rc::clone(&active_drag);
             let mut_cb = Rc::clone(&on_stage_mutated);
             let set_cur = Rc::clone(&apply_stage_cur);
+            let canvas_ref = overlay_canvas.clone();
             drag.connect_drag_end(move |_g, _ox, _oy| {
                 if let Some((target, _, _)) = drag_ref.borrow_mut().take() {
-                    if !matches!(target, StageDragTarget::Pip) {
-                        mut_cb(true); // mark document dirty after drag completes
+                    if matches!(target, StageDragTarget::Pip) {
+                        model_ref.borrow_mut().pip_dragging = false;
+                        canvas_ref.queue_draw();
                     }
+                    mut_cb(true); // mark document dirty & sync Inspector after drag completes
                 }
                 set_cur("default");
             });
         }
         {
+            let model_ref = Rc::clone(&model);
             let drag_ref = Rc::clone(&active_drag);
             let set_cur = Rc::clone(&apply_stage_cur);
+            let canvas_ref = overlay_canvas.clone();
             drag.connect_cancel(move |_g, _seq| {
-                drag_ref.borrow_mut().take();
+                if let Some((StageDragTarget::Pip, _, _)) = drag_ref.borrow_mut().take() {
+                    model_ref.borrow_mut().pip_dragging = false;
+                    canvas_ref.queue_draw();
+                }
                 set_cur("default");
             });
         }

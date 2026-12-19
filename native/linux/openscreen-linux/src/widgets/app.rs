@@ -1037,18 +1037,31 @@ impl OpenScreenAppWindow {
             Rc::clone(&tokens),
             {
                 let insp_slot = Rc::clone(&inspector_slot);
+                let doc_sel = Rc::clone(&doc);
                 Rc::new(move |hit_id| {
                     if let Some(i) = insp_slot.borrow().as_ref() {
-                        let sel = hit_id.map(TimelineSelection::Annotation);
+                        let sel = hit_id.map(|id| {
+                            if doc_sel.borrow().zoom_ranges.iter().any(|z| z.id == id) {
+                                TimelineSelection::Zoom(id)
+                            } else {
+                                TimelineSelection::Annotation(id)
+                            }
+                        });
                         i.show_selection(sel.as_ref());
                     }
                 })
             },
             {
                 let changed_cb = Rc::clone(&on_doc_changed);
+                let hist_mut = Rc::clone(&history);
+                let doc_mut = Rc::clone(&doc);
                 Rc::new(move |completed| {
                     if completed {
                         changed_cb();
+                    } else {
+                        hist_mut
+                            .borrow_mut()
+                            .push_snapshot("Edit stage overlay", doc_mut.borrow().clone());
                     }
                 })
             },
@@ -1871,7 +1884,9 @@ impl OpenScreenAppWindow {
             let sp_r = split.clone();
             let last_size = Rc::new(Cell::new((0_i32, 0_i32)));
             let pending = Rc::new(Cell::new(false));
-            let apply_for_window: Rc<dyn Fn(&adw::ApplicationWindow, bool)> = Rc::new(
+            type ApplyResponsiveFn = Rc<dyn Fn(&adw::ApplicationWindow, bool)>;
+            type ScheduleResponsiveFn = Rc<dyn Fn(&adw::ApplicationWindow)>;
+            let apply_for_window: ApplyResponsiveFn = Rc::new(
                 move |win: &adw::ApplicationWindow, force_default_split: bool| {
                     let w = if win.width() > 0 {
                         win.width()
@@ -1915,7 +1930,7 @@ impl OpenScreenAppWindow {
                     sp_r.set_position(layout.vertical_split_pos);
                 },
             );
-            let schedule_apply: Rc<dyn Fn(&adw::ApplicationWindow)> = {
+            let schedule_apply: ScheduleResponsiveFn = {
                 let pend = Rc::clone(&pending);
                 let apply_fn = Rc::clone(&apply_for_window);
                 Rc::new(move |win: &adw::ApplicationWindow| {

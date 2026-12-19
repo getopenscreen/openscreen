@@ -20,14 +20,17 @@ use openscreen_app::settings_store::PersistedNativeSettings;
 use openscreen_app::shortcuts_store::ShortcutMap;
 use openscreen_core::commands::CommandHistory;
 use openscreen_core::document::{
-    create_empty_document, AssetKind, AudioTrackKind, AxcutAsset, AxcutAudioTrack, AxcutClip,
-    AxcutDocument, AxcutTranscript, AxcutTranscriptSegment, AxcutWord, AxcutZoomRegion,
-    LayoutPreset, RegionOrigin, TranscriptSegmentKind, WordSource, ZoomFocus,
+    create_empty_document, AnnotationStyle, AnnotationType, AssetKind, AudioTrackKind,
+    AxcutAnnotationRegion, AxcutAsset, AxcutAudioTrack, AxcutClip, AxcutDocument, AxcutTranscript,
+    AxcutTranscriptSegment, AxcutWord, AxcutZoomRegion, LayoutPreset, Point2D, RegionOrigin,
+    Size2D, TranscriptSegmentKind, WordSource, ZoomFocus,
 };
 use openscreen_core::store::next_unique_id;
 use openscreen_core::timeline::SpanBounds;
 
-use openscreen_linux::gpu_surface::{stage_hover_cursor_name, InteractiveStageModel};
+use openscreen_linux::gpu_surface::{
+    nearest_webcam_anchor, stage_hover_cursor_name, InteractiveStageModel, StageDragTarget,
+};
 use openscreen_linux::i18n::LocaleCatalog;
 use openscreen_linux::secrets_linux::{LinuxPreferencesBundle, LinuxSecretServiceStore};
 use openscreen_linux::theme::{clamp_dialog_content_size, CUSTOM_CURSOR_CLASS};
@@ -42,7 +45,7 @@ use openscreen_linux::widgets::dialogs::{
     build_ai_settings_dialog, build_edit_clip_dialog, build_export_dialog, build_shortcuts_dialog,
     AiSettingsDialogDeps, EditClipDialogDeps,
 };
-use openscreen_linux::widgets::hud::HudWindowWidget;
+use openscreen_linux::widgets::hud::{clamp_hud_origin_to_monitor, HudWindowWidget};
 use openscreen_linux::widgets::project_dialogs::{
     build_new_project_dialog, build_open_project_dialog, build_unsaved_changes_dialog,
     OpenProjectDialogDeps,
@@ -952,8 +955,27 @@ fn check_transcript_floating_popup_stay_open_cursors_and_gutter_layout(app: &adw
     let tp = &win.inspector.transcript_pane;
 
     // 3. Floating contextual toolbar container has "default" (NOT "text" I-Beam!),
+    //    its gap-absorbing GestureClick runs strictly in Target phase (LIN-12, never Bubble),
     //    and every toolbar button has "pointer" cursor + non-empty tooltip.
     assert_eq!(cursor_name(tp.floating_menu()).as_deref(), Some("default"));
+    let menu_controllers = tp.floating_menu().observe_controllers();
+    let mut click_ctrl_count = 0u32;
+    for i in 0..menu_controllers.n_items() {
+        if let Some(obj) = menu_controllers.item(i) {
+            if let Ok(click_ctrl) = obj.downcast::<gtk4::GestureClick>() {
+                click_ctrl_count += 1;
+                assert_eq!(
+                    click_ctrl.propagation_phase(),
+                    gtk4::PropagationPhase::Target,
+                    "floating_menu GestureClick must stay in Target phase so child buttons receive real clicks (LIN-12)"
+                );
+            }
+        }
+    }
+    assert!(
+        click_ctrl_count >= 1,
+        "floating_menu should have a Target-phase gap-absorbing GestureClick"
+    );
     for btn in [
         tp.insert_button().upcast_ref::<gtk4::Widget>(),
         tp.overtype_button().upcast_ref::<gtk4::Widget>(),
@@ -1044,7 +1066,7 @@ fn check_hud_orientation_pivot_inspector_margin_and_edit_clip_720p_layout(app: &
     let win = OpenScreenAppWindow::build(app, Some(doc.clone()), root.clone());
     let hud = HudWindowWidget::new(app, &catalog, Rc::new(|| {}), Rc::new(|_| {}));
 
-    // 1. HUD H <-> V pivot updates bar orientation & compact vertical class cleanly both ways (LIN-10).
+    // 1. HUD H <-> V pivot updates bar orientation & compact vertical class cleanly both ways (LIN-10 / LIN-A3).
     assert!(!hud.is_vertical());
     assert_eq!(hud.bar_box.orientation(), gtk4::Orientation::Horizontal);
     assert!(!hud.bar_box.has_css_class("openscreen-hud-bar-vertical"));
@@ -1052,10 +1074,43 @@ fn check_hud_orientation_pivot_inspector_margin_and_edit_clip_720p_layout(app: &
     assert!(hud.is_vertical());
     assert_eq!(hud.bar_box.orientation(), gtk4::Orientation::Vertical);
     assert!(hud.bar_box.has_css_class("openscreen-hud-bar-vertical"));
+    let (_, vert_nat_h, _, _) = hud.bar_box.measure(gtk4::Orientation::Vertical, -1);
+    assert!(
+        vert_nat_h <= 620,
+        "Vertical HUD natural height ({vert_nat_h}px) must fit inside a 720p monitor"
+    );
     hud.orient_btn.emit_clicked();
     assert!(!hud.is_vertical());
     assert_eq!(hud.bar_box.orientation(), gtk4::Orientation::Horizontal);
     assert!(!hud.bar_box.has_css_class("openscreen-hud-bar-vertical"));
+
+    // 1a. HUD Device Settings hides the 16:9 camera preview area when no camera is attached (LIN-A4),
+    //     and all 7 Record-tab switches are native gtk4::Switch widgets with proper cursors (LIN-A5).
+    assert_eq!(
+        hud.popover_cam_area.is_visible(),
+        hud.cam_quality_dropdown.is_sensitive(),
+        "HUD Device Settings camera preview must be hidden when no camera is detected (LIN-A4)"
+    );
+    for sw in [
+        &win.record_tab.system_audio_btn,
+        &win.record_tab.microphone_btn,
+        &win.record_tab.camera_btn,
+        &win.record_tab.editable_cursor_btn,
+        &win.record_tab.auto_zoom_btn,
+        &win.record_tab.countdown_btn,
+        &win.record_tab.add_to_project_btn,
+    ] {
+        let expected = if sw.is_sensitive() {
+            "pointer"
+        } else {
+            "default"
+        };
+        assert_eq!(
+            cursor_name(sw).as_deref(),
+            Some(expected),
+            "Record-tab native gtk4::Switch must carry {expected} cursor (LIN-A5)"
+        );
+    }
 
     // 1b. Open Inspector Trim card refreshes live duration text when Trim pill is resized externally (LIN-08).
     {
@@ -1159,6 +1214,134 @@ fn check_hud_orientation_pivot_inspector_margin_and_edit_clip_720p_layout(app: &
     );
 
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn stage_pip_zoom_annotation_resize_and_hud_monitor_clamping() {
+    // 1. LIN-A1: 3x3 webcam anchor mapping + PiP drag persists `webcamAnchor`.
+    assert_eq!(nearest_webcam_anchor(0.1, 0.1), "top-left");
+    assert_eq!(nearest_webcam_anchor(0.5, 0.1), "top");
+    assert_eq!(nearest_webcam_anchor(0.9, 0.1), "top-right");
+    assert_eq!(nearest_webcam_anchor(0.1, 0.5), "left");
+    assert_eq!(nearest_webcam_anchor(0.5, 0.5), "center");
+    assert_eq!(nearest_webcam_anchor(0.9, 0.5), "right");
+    assert_eq!(nearest_webcam_anchor(0.1, 0.9), "bottom-left");
+    assert_eq!(nearest_webcam_anchor(0.5, 0.9), "bottom");
+    assert_eq!(nearest_webcam_anchor(0.9, 0.9), "bottom-right");
+
+    let mut doc = make_two_clip_transcribed_doc();
+    doc.annotations.push(AxcutAnnotationRegion {
+        id: "ann_resize".into(),
+        start_ms: 0.0,
+        end_ms: 5000.0,
+        clip_id: None,
+        source_start_sec: None,
+        source_end_sec: None,
+        kind: AnnotationType::Text,
+        content: "Note".into(),
+        text_content: Some("Note".into()),
+        image_content: None,
+        space: None,
+        position: Point2D { x: 10.0, y: 10.0 },
+        size: Size2D {
+            width: 24.0,
+            height: 16.0,
+        },
+        style: AnnotationStyle {
+            color: "#ffffff".into(),
+            background_color: "transparent".into(),
+            last_background_color: None,
+            font_size: 20.0,
+            font_family: "Geist".into(),
+            font_weight: Default::default(),
+            font_style: Default::default(),
+            text_decoration: Default::default(),
+            text_align: Default::default(),
+            text_animation: None,
+        },
+        z_index: 2,
+        annotation_source: None,
+        figure_data: None,
+        blur_data: None,
+    });
+
+    let mut stage = InteractiveStageModel::default();
+    let vp = stage.viewport();
+    assert!(stage.apply_drag(
+        &mut doc,
+        &StageDragTarget::Pip,
+        -vp.width * 0.72,
+        -vp.height * 0.70,
+    ));
+    let persisted_anchor = doc
+        .legacy_editor
+        .as_ref()
+        .and_then(|v| v.get("webcamAnchor"))
+        .and_then(|v| v.as_str());
+    assert_eq!(
+        persisted_anchor,
+        Some("top-left"),
+        "dragging PiP to top-left must persist webcamAnchor in legacy_editor (LIN-A1)"
+    );
+
+    // 2. LIN-A2: Selected zoom focus reticle is hittable & draggable even outside its time window.
+    stage.timeline_sec = 0.0; // z1 is [1000ms..3000ms]
+    stage.selected_overlay_id = Some("z1".into());
+    let z_cx = vp.x + 0.5 * vp.width;
+    let z_cy = vp.y + 0.5 * vp.height;
+    assert_eq!(stage_hover_cursor_name(&stage, &doc, z_cx, z_cy), "grab");
+    assert_eq!(
+        stage.pick_drag_target(&doc, z_cx, z_cy),
+        Some(StageDragTarget::ZoomFocus("z1".into()))
+    );
+    assert!(stage.apply_drag(
+        &mut doc,
+        &StageDragTarget::ZoomFocus("z1".into()),
+        vp.width * 0.15,
+        -vp.height * 0.10,
+    ));
+    assert!((doc.zoom_ranges[0].focus.cx - 0.65).abs() < 1e-4);
+    assert!((doc.zoom_ranges[0].focus.cy - 0.40).abs() < 1e-4);
+
+    // 3. LIN-A2: Selected annotation bottom-right handle shows nwse-resize & resizes cleanly.
+    stage.selected_overlay_id = Some("ann_resize".into());
+    let ann_box = stage
+        .overlays(&doc)
+        .into_iter()
+        .find(|b| b.id == "ann_resize")
+        .expect("annotation overlay box");
+    let handle_x = ann_box.x + ann_box.width;
+    let handle_y = ann_box.y + ann_box.height;
+    assert_eq!(
+        stage_hover_cursor_name(&stage, &doc, handle_x, handle_y),
+        "nwse-resize"
+    );
+    assert_eq!(
+        stage.pick_drag_target(&doc, handle_x, handle_y),
+        Some(StageDragTarget::AnnotationResize("ann_resize".into()))
+    );
+    assert!(stage.apply_drag(
+        &mut doc,
+        &StageDragTarget::AnnotationResize("ann_resize".into()),
+        vp.width * 0.10,
+        vp.height * 0.08,
+    ));
+    assert!((doc.annotations[0].size.width - 34.0).abs() < 1e-4);
+    assert!((doc.annotations[0].size.height - 24.0).abs() < 1e-4);
+
+    // 4. LIN-A3: HUD H <-> V X11 monitor clamping keeps pivoted pill 100% on-screen at 720p & multi-monitor.
+    assert_eq!(
+        clamp_hud_origin_to_monitor(600, 640, 46, 460, (0, 0, 1280, 720), 24),
+        (600, 236)
+    );
+    assert_eq!(
+        clamp_hud_origin_to_monitor(1200, 100, 640, 52, (0, 0, 1280, 720), 24),
+        (616, 100)
+    );
+    assert_eq!(
+        clamp_hud_origin_to_monitor(3100, 650, 48, 480, (1920, 0, 1280, 720), 24),
+        (3100, 216)
+    );
 }
 
 #[test]

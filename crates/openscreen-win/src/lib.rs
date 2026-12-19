@@ -32,6 +32,7 @@ pub mod recordings_store;
 pub mod uia;
 pub mod ui_model;
 pub mod vault;
+pub mod win_design;
 
 #[cfg(all(windows, feature = "compositor-bridge"))]
 pub mod compositor_bridge;

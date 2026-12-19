@@ -220,6 +220,7 @@ impl HudWindowWidget {
             .resizable(false)
             .build();
         window.add_css_class("openscreen-hud-window");
+        crate::theme::ensure_high_contrast_theme_sync();
 
         let policy = Rc::new(RefCell::new(HudWaylandPolicy::new(detect_session_kind())));
 
@@ -230,11 +231,13 @@ impl HudWindowWidget {
         outer_vbox.set_margin_end(6);
 
         let status_notice = gtk4::Label::new(None);
+        status_notice.add_css_class("osd");
         status_notice.add_css_class("openscreen-overlay-badge");
         status_notice.set_visible(false);
         outer_vbox.append(&status_notice);
 
         let bar_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+        bar_box.add_css_class("osd");
         bar_box.add_css_class("openscreen-hud-bar");
 
         // 1. Drag handle (6 dots)
@@ -1348,7 +1351,8 @@ impl HudWindowWidget {
             .decorated(false)
             .resizable(false)
             .build();
-        floating_camera_win.add_css_class("openscreen-panel");
+        floating_camera_win.add_css_class("osd");
+        floating_camera_win.add_css_class("openscreen-camera-bubble");
 
         // Drag anywhere on the camera bubble surface to move it (Wayland + X11 safe)
         {
@@ -1368,6 +1372,7 @@ impl HudWindowWidget {
 
         // Hover overlay controls (`hud.cam_bubble.controls`: resize -/+, close X)
         let cam_bubble_controls = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+        cam_bubble_controls.add_css_class("osd");
         cam_bubble_controls.add_css_class("openscreen-rec-badge");
         cam_bubble_controls.set_halign(gtk4::Align::End);
         cam_bubble_controls.set_valign(gtk4::Align::Start);
@@ -1453,6 +1458,8 @@ impl HudWindowWidget {
         }
 
         let cam_overlay = gtk4::Overlay::new();
+        cam_overlay.add_css_class("openscreen-camera-bubble-inner");
+        cam_overlay.set_overflow(gtk4::Overflow::Hidden);
         cam_overlay.set_child(Some(&camera_preview));
         cam_overlay.add_overlay(&cam_bubble_controls);
         {
@@ -1478,6 +1485,7 @@ impl HudWindowWidget {
             .build();
         countdown_win.add_css_class("openscreen-hud-window");
         let countdown_label = gtk4::Label::new(Some("3"));
+        countdown_label.add_css_class("osd");
         countdown_label.add_css_class("openscreen-countdown-pill");
         countdown_win.set_child(Some(&countdown_label));
 

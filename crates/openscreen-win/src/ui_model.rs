@@ -29,7 +29,10 @@ use openscreen_core::surface::{
 use openscreen_core::timeline::{pills, resequence_clips};
 use crate::pill_ops;
 
-use crate::theme::{is_rtl_locale, resolve_locale_bundle, LocaleBundle, ThemeMode, ThemeTokens};
+use crate::theme::{
+    design_profile_for, is_rtl_locale, resolve_locale_bundle, AccessibilityPrefs, DesignPlatform,
+    DesignProfile, LocaleBundle, ThemeMode, ThemeTokens,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1644,6 +1647,8 @@ pub struct HudPilotState {
     pub close_btn: RectF,
     pub available_update_version: Option<String>,
     pub update_btn: RectF,
+    /// Live Windows OS accessibility preferences (`EnableTransparency` / `SPI_GETHIGHCONTRAST`).
+    pub accessibility: AccessibilityPrefs,
 }
 
 impl HudPilotState {
@@ -1726,9 +1731,15 @@ impl HudPilotState {
             close_btn: zero,
             available_update_version: None,
             update_btn: zero,
+            accessibility: AccessibilityPrefs::default(),
         };
         hud.recompute_layout();
         hud
+    }
+
+    /// Resolve the canonical Windows [`DesignProfile`] for the floating HUD overlay.
+    pub fn design_profile(&self) -> DesignProfile {
+        design_profile_for(DesignPlatform::Windows, true, self.accessibility)
     }
 
     pub fn translate_by(&mut self, dx: f32, dy: f32) {
@@ -3949,6 +3960,8 @@ pub struct EditorPilotState {
     // Round 19 — Free-caret & substring selection inside inline transcript drafts
     pub inline_caret_char: usize,
     pub inline_sel_anchor_char: Option<usize>,
+    /// Live Windows OS accessibility preferences (`EnableTransparency` / `SPI_GETHIGHCONTRAST`).
+    pub accessibility: AccessibilityPrefs,
 }
 
 /// Snapshot of a timeline item copied via `ShortcutActionId::Copy` (`Ctrl+C`) for `Paste` (`Ctrl+V`).
@@ -4596,6 +4609,7 @@ impl EditorPilotState {
             avatar_studio_error: String::new(),
             inline_caret_char: 0,
             inline_sel_anchor_char: None,
+            accessibility: AccessibilityPrefs::default(),
         }
     }
 
@@ -7445,6 +7459,15 @@ impl EditorPilotState {
 
     pub fn tokens(&self) -> ThemeTokens {
         ThemeTokens::for_mode(self.theme)
+    }
+
+    /// Resolve the canonical Windows [`DesignProfile`] for the current theme & OS accessibility state.
+    pub fn design_profile(&self) -> DesignProfile {
+        design_profile_for(
+            DesignPlatform::Windows,
+            self.theme == ThemeMode::Dark,
+            self.accessibility,
+        )
     }
 
     pub fn audio_plan(&self) -> AudioMixerPlan {

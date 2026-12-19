@@ -1,8 +1,24 @@
 //! Design tokens directly re-exported from `openscreen_app::theme` (`design/tokens/v4.css`),
-//! GTK4 CSS generation matching v2.5.0 Dark/Light parity, and `adw::StyleManager` sync.
+//! pure-native Linux / Libadwaita 1.5 [`DesignProfile`] CSS generation (100% GTK 4.14-safe:
+//! zero `--*` CSS custom properties, zero `color-mix()`, zero compositor blur hacks),
+//! and live `adw::StyleManager` theme + `notify::high-contrast` synchronization.
 
+use std::cell::{Cell, RefCell};
+
+use gtk4::gdk;
+use gtk4::glib::prelude::ObjectExt;
 use libadwaita as adw;
-pub use openscreen_app::theme::{RgbaColor, ThemeMode, ThemeTokens};
+pub use openscreen_app::theme::{
+    concentric_inner, design_profile_for, AccessibilityPrefs, CornerRadiusScale, DesignPlatform,
+    DesignProfile, InkPolarity, PillWeight, RgbaColor, SurfaceMaterial, ThemeMode, ThemeTokens,
+    TintedGlassSpec,
+};
+
+thread_local! {
+    static ACTIVE_THEME_MODE: Cell<ThemeMode> = const { Cell::new(ThemeMode::Dark) };
+    static HIGH_CONTRAST_WATCHER_ATTACHED: Cell<bool> = const { Cell::new(false) };
+    static LIVE_THEME_CSS_PROVIDER: RefCell<Option<gtk4::CssProvider>> = const { RefCell::new(None) };
+}
 
 /// GTK4 / Cairo conversion helpers on `openscreen_app::theme::RgbaColor`.
 pub trait RgbaColorGtkExt {
@@ -15,25 +31,126 @@ impl RgbaColorGtkExt for RgbaColor {
         let r = (self.r * 255.0).round().clamp(0.0, 255.0) as u8;
         let g = (self.g * 255.0).round().clamp(0.0, 255.0) as u8;
         let b = (self.b * 255.0).round().clamp(0.0, 255.0) as u8;
-        if (self.a - 1.0).abs() < 1e-4 {
+        let a = self.a.clamp(0.0, 1.0);
+        if (a - 1.0).abs() < 1e-4 {
             format!("#{r:02x}{g:02x}{b:02x}")
         } else {
-            format!("rgba({r}, {g}, {b}, {:.3})", self.a)
+            format!("rgba({r}, {g}, {b}, {a:.3})")
         }
     }
 
     fn to_cairo_tuple(self) -> (f64, f64, f64, f64) {
-        (self.r as f64, self.g as f64, self.b as f64, self.a as f64)
+        (
+            f64::from(self.r),
+            f64::from(self.g),
+            f64::from(self.b),
+            f64::from(self.a),
+        )
     }
 }
 
-/// GTK4 CSS stylesheet generator on `openscreen_app::theme::ThemeTokens`.
+/// Query Linux OS accessibility preferences via `adw::StyleManager::default().is_high_contrast()`.
+/// Safe to call in headless unit tests before `gtk4::init()` / `adw::init()` (returns defaults).
+pub fn current_accessibility_prefs() -> AccessibilityPrefs {
+    let high_contrast = if gtk4::is_initialized_main_thread() && adw::is_initialized() {
+        adw::StyleManager::default().is_high_contrast()
+    } else {
+        false
+    };
+    AccessibilityPrefs {
+        reduce_transparency: false,
+        high_contrast,
+    }
+}
+
+/// Resolve the canonical Linux [`DesignProfile`] for `mode` and explicit `prefs`.
+pub fn linux_design_profile(mode: ThemeMode, prefs: AccessibilityPrefs) -> DesignProfile {
+    design_profile_for(DesignPlatform::Linux, mode == ThemeMode::Dark, prefs)
+}
+
+/// Resolve the live Linux [`DesignProfile`] using `adw::StyleManager::default().is_high_contrast()`.
+pub fn current_linux_design_profile(mode: ThemeMode) -> DesignProfile {
+    linux_design_profile(mode, current_accessibility_prefs())
+}
+
+/// Subscribe to live `notify::high-contrast` changes on `adw::StyleManager::default()`.
+/// Returns `None` when called off the GTK main thread or before `adw::init()`.
+pub fn connect_high_contrast_changed<F: Fn(AccessibilityPrefs) + 'static>(
+    on_change: F,
+) -> Option<gtk4::glib::SignalHandlerId> {
+    if !gtk4::is_initialized_main_thread() || !adw::is_initialized() {
+        return None;
+    }
+    let style_manager = adw::StyleManager::default();
+    Some(style_manager.connect_notify_local(Some("high-contrast"), move |sm, _| {
+        on_change(AccessibilityPrefs {
+            reduce_transparency: false,
+            high_contrast: sm.is_high_contrast(),
+        });
+    }))
+}
+
+fn reload_live_theme_css(mode: ThemeMode, high_contrast: bool) {
+    let Some(display) = gdk::Display::default() else {
+        return;
+    };
+    let prefs = AccessibilityPrefs {
+        reduce_transparency: false,
+        high_contrast,
+    };
+    let profile = linux_design_profile(mode, prefs);
+    let css_text = ThemeTokens::for_mode(mode).to_gtk_css_with_profile(&profile);
+
+    LIVE_THEME_CSS_PROVIDER.with(|slot| {
+        let mut guard = slot.borrow_mut();
+        let provider = guard.get_or_insert_with(|| {
+            let p = gtk4::CssProvider::new();
+            gtk4::style_context_add_provider_for_display(
+                &display,
+                &p,
+                gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
+            );
+            p
+        });
+        provider.load_from_string(&css_text);
+    });
+}
+
+/// Ensure a single `notify::high-contrast` listener is attached on `adw::StyleManager::default()`
+/// so GTK CSS updates live when GNOME / Ubuntu High Contrast is toggled.
+pub fn ensure_high_contrast_theme_sync() {
+    if !gtk4::is_initialized_main_thread() || !adw::is_initialized() {
+        return;
+    }
+    let already_attached = HIGH_CONTRAST_WATCHER_ATTACHED.with(|flag| flag.replace(true));
+    if already_attached {
+        return;
+    }
+    let _ = connect_high_contrast_changed(|prefs| {
+        let mode = ACTIVE_THEME_MODE.with(Cell::get);
+        reload_live_theme_css(mode, prefs.high_contrast);
+    });
+}
+
+/// GTK4 4.14-safe CSS stylesheet generator on `openscreen_app::theme::ThemeTokens`.
 pub trait ThemeTokensGtkExt {
     fn to_gtk_css(&self) -> String;
+    fn to_gtk_css_with_profile(&self, profile: &DesignProfile) -> String;
 }
 
 impl ThemeTokensGtkExt for ThemeTokens {
     fn to_gtk_css(&self) -> String {
+        let profile = current_linux_design_profile(self.mode);
+        self.to_gtk_css_with_profile(&profile)
+    }
+
+    fn to_gtk_css_with_profile(&self, profile: &DesignProfile) -> String {
+        let opaque = profile.accessibility.prefers_opaque();
+        let is_dark = self.mode == ThemeMode::Dark;
+        let dark_ref = ThemeTokens::dark();
+
+        // Pre-compute every color & alpha in Rust so the emitted stylesheet stays 100%
+        // compatible with Ubuntu 24.04 LTS (GTK 4.14 / Libadwaita 1.5): no `--*`, no `color-mix()`.
         let bg = self.bg.to_css_rgba();
         let surface = self.surface.to_css_rgba();
         let surface_1 = self.surface_1.to_css_rgba();
@@ -51,13 +168,143 @@ impl ThemeTokensGtkExt for ThemeTokens {
         let brand = self.brand.to_css_rgba();
         let brand_lo = self.brand_lo.to_css_rgba();
         let accent_on = self.accent_on.to_css_rgba();
-        let accent_soft = self.accent_soft.to_css_rgba();
-        let accent_border = self.accent_border.to_css_rgba();
+        let accent_soft = if opaque {
+            self.brand.with_alpha(0.28).to_css_rgba()
+        } else {
+            self.accent_soft.to_css_rgba()
+        };
+        let accent_border = if opaque {
+            brand.clone()
+        } else {
+            self.accent_border.to_css_rgba()
+        };
         let danger = self.danger.to_css_rgba();
         let danger_soft = self.danger_soft.to_css_rgba();
         let warn = self.warn.to_css_rgba();
         let warn_soft = self.warn_soft.to_css_rgba();
         let playhead = self.playhead.to_css_rgba();
+
+        // CornerRadiusScale::Linux (`12px` panels/popovers/modals, `16px` HUD `.osd`,
+        // `6–8px` controls, `10px` clips, `6px` regions/tooltips, `9999px` badges).
+        let radii = profile.radii;
+        let r_panel = radii.panel.round() as i32;
+        let r_popover = radii.popover.round() as i32;
+        let r_hud_bar = radii.hud_bar.round() as i32;
+        let r_hud_pad = radii.hud_pad.round() as i32;
+        let r_hud_btn = radii.hud_button.round() as i32;
+        let r_hud_capsule = concentric_inner(radii.hud_bar, 6.0, 4.0).round() as i32;
+        let r_control = radii.control.round() as i32;
+        let r_control_lg = (radii.control + 2.0).round() as i32;
+        let r_rail_btn = concentric_inner(radii.panel, 4.0, radii.control).round() as i32;
+        let r_mode_pill = (radii.control + 4.0).round() as i32;
+        let r_mode_btn = concentric_inner(radii.control + 4.0, 3.0, radii.control).round() as i32;
+        let r_clip = radii.timeline_clip.round() as i32;
+        let r_tooltip = radii.tooltip.round() as i32;
+        let r_badge = radii.badge.round() as i32;
+
+        // Subtle tonal elevation on Libadwaita panels/popovers/modals (100% solid opaque).
+        let panel_border_w = if opaque { "1.5px" } else { "1px" };
+        let panel_border_color = if opaque {
+            fg.as_str()
+        } else {
+            border.as_str()
+        };
+        let panel_shadow = if opaque {
+            "none"
+        } else if is_dark {
+            "inset 0 1px 0 rgba(255, 255, 255, 0.06)"
+        } else {
+            "inset 0 1px 0 rgba(255, 255, 255, 0.72)"
+        };
+        let rule_w = if opaque { "1.5px" } else { "1px" };
+
+        // GNOME `.osd` styling for floating HUD bar, camera bubble & overlay pills:
+        // translucent `rgba(20, 24, 31, 0.900)` + top highlight gradient + specular rim;
+        // 100% opaque solid with crisp 1.5px high-contrast border when High Contrast is enabled.
+        let osd_bg = dark_ref
+            .surface
+            .with_alpha(if opaque { 1.0 } else { 0.90 })
+            .to_css_rgba();
+        let osd_bg_image = if opaque {
+            "none"
+        } else {
+            "linear-gradient(180deg, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0.00) 45%)"
+        };
+        let osd_border_w = if opaque { "1.5px" } else { "1px" };
+        let osd_border_color = if opaque {
+            "#ffffff"
+        } else {
+            "rgba(255, 255, 255, 0.14)"
+        };
+        let osd_shadow = if opaque {
+            "none"
+        } else {
+            "0 10px 30px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.20)"
+        };
+        let osd_badge_bg = dark_ref
+            .surface
+            .with_alpha(if opaque { 1.0 } else { 0.86 })
+            .to_css_rgba();
+        let osd_badge_shadow = if opaque {
+            "none"
+        } else {
+            "inset 0 1px 0 rgba(255, 255, 255, 0.20)"
+        };
+        let osd_capsule_bg = dark_ref
+            .surface_2
+            .with_alpha(if opaque { 1.0 } else { 0.86 })
+            .to_css_rgba();
+        let osd_capsule_border = if opaque {
+            "1.5px solid #cbd5e1"
+        } else {
+            "1px solid rgba(255, 255, 255, 0.10)"
+        };
+        let osd_popover_bg = dark_ref
+            .surface_1
+            .with_alpha(if opaque { 1.0 } else { 0.96 })
+            .to_css_rgba();
+        let osd_popover_shadow = if opaque {
+            "none"
+        } else {
+            "0 12px 32px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.14)"
+        };
+        let countdown_bg = dark_ref
+            .surface
+            .with_alpha(if opaque { 1.0 } else { 0.92 })
+            .to_css_rgba();
+        let scrim_bg = if opaque {
+            "rgba(6, 8, 12, 0.88)"
+        } else {
+            "rgba(6, 8, 12, 0.72)"
+        };
+        let hud_brand = dark_ref.brand.to_css_rgba();
+        let hud_brand_lo = dark_ref.brand_lo.to_css_rgba();
+        let hud_brand_soft = dark_ref
+            .brand
+            .with_alpha(if opaque { 0.32 } else { 0.16 })
+            .to_css_rgba();
+        let hud_brand_border = dark_ref
+            .brand
+            .with_alpha(if opaque { 1.0 } else { 0.42 })
+            .to_css_rgba();
+        let hud_rec_bg = dark_ref
+            .danger
+            .with_alpha(if opaque { 0.30 } else { 0.16 })
+            .to_css_rgba();
+        let hud_rec_hover_bg = dark_ref
+            .danger
+            .with_alpha(if opaque { 0.42 } else { 0.26 })
+            .to_css_rgba();
+        let hud_rec_border = dark_ref
+            .danger
+            .with_alpha(if opaque { 1.0 } else { 0.30 })
+            .to_css_rgba();
+        let rec_start_shadow = if opaque {
+            "none"
+        } else {
+            "0 6px 20px rgba(16, 185, 129, 0.24)"
+        };
+
         format!(
             r#"
 @define-color accent_bg_color {brand};
@@ -78,9 +325,20 @@ window.openscreen-root {{
     background-color: {bg};
     color: {fg};
 }}
+tooltip,
+tooltip.background {{
+    border-radius: {r_tooltip}px;
+}}
+popover > contents {{
+    background-color: {surface};
+    border: {panel_border_w} solid {panel_border_color};
+    border-radius: {r_popover}px;
+    box-shadow: {panel_shadow};
+    color: {fg};
+}}
 .openscreen-header {{
     background-color: {bg};
-    border-bottom: 1px solid {shell_rule};
+    border-bottom: {rule_w} solid {shell_rule};
     color: {fg};
     min-height: 58px;
     padding: 0 12px;
@@ -88,7 +346,7 @@ window.openscreen-root {{
 .openscreen-header headerbar {{
     background-color: {bg};
     box-shadow: none;
-    border-bottom: 1px solid {shell_rule};
+    border-bottom: {rule_w} solid {shell_rule};
     min-height: 58px;
     padding: 0 8px;
 }}
@@ -98,6 +356,7 @@ window.openscreen-root {{
     background-color: transparent;
     background-image: none;
     border: none;
+    border-radius: {r_control}px;
     box-shadow: none;
     min-height: 32px;
     padding: 4px 8px;
@@ -114,7 +373,7 @@ window.openscreen-root {{
     box-shadow: none;
     color: {accent_on};
     border: none;
-    border-radius: 9px;
+    border-radius: {r_control_lg}px;
     font-weight: 700;
     font-size: 13px;
     padding: 4px 12px;
@@ -129,7 +388,7 @@ window.openscreen-root {{
     box-shadow: none;
     color: #ffffff;
     border: none;
-    border-radius: 9px;
+    border-radius: {r_control_lg}px;
     font-weight: 600;
     font-size: 12.5px;
     padding: 4px 11px;
@@ -147,21 +406,21 @@ window.openscreen-root {{
     background-image: none;
     box-shadow: none;
     border: 1px solid transparent;
-    border-radius: 7px;
+    border-radius: {r_control}px;
     padding: 3px 8px;
     min-height: 28px;
     color: {fg};
 }}
 .openscreen-title-btn:hover {{
     background-color: {surface_2};
-    border-color: {border};
+    border-color: {panel_border_color};
 }}
 .openscreen-danger-btn {{
     background-color: {danger_soft};
     background-image: none;
     box-shadow: none;
-    border: 1px solid {danger};
-    border-radius: 8px;
+    border: {panel_border_w} solid {danger};
+    border-radius: {r_control_lg}px;
     color: {danger};
     font-size: 12px;
     font-weight: 600;
@@ -180,22 +439,22 @@ window.openscreen-root {{
 }}
 .openscreen-saved-dot {{
     background-color: {brand};
-    border-radius: 9999px;
+    border-radius: {r_badge}px;
     min-width: 7px;
     min-height: 7px;
     margin-left: 6px;
 }}
 .openscreen-saved-dot-warn {{
     background-color: {warn};
-    border-radius: 9999px;
+    border-radius: {r_badge}px;
     min-width: 7px;
     min-height: 7px;
     margin-left: 6px;
 }}
 .openscreen-mode-pill {{
     background-color: {surface};
-    border: 1px solid {border};
-    border-radius: 10px;
+    border: {panel_border_w} solid {panel_border_color};
+    border-radius: {r_mode_pill}px;
     padding: 3px;
 }}
 headerbar .openscreen-mode-pill button.toggle,
@@ -205,7 +464,7 @@ headerbar .openscreen-mode-pill button.toggle,
     background-image: none;
     box-shadow: none;
     border: none;
-    border-radius: 7px;
+    border-radius: {r_mode_btn}px;
     color: {muted};
     font-weight: 500;
     font-size: 13px;
@@ -229,14 +488,14 @@ headerbar .openscreen-mode-pill button.toggle:checked,
     font-size: 12px;
 }}
 .openscreen-modal-scrim {{
-    background-color: rgba(6, 8, 12, 0.72);
+    background-color: {scrim_bg};
 }}
 .openscreen-seg-btn {{
     background-color: {surface_1};
     background-image: none;
     box-shadow: none;
-    border: 1px solid {border};
-    border-radius: 8px;
+    border: {panel_border_w} solid {panel_border_color};
+    border-radius: {r_control_lg}px;
     color: {fg_2};
     font-size: 12px;
     font-weight: 500;
@@ -250,7 +509,7 @@ headerbar .openscreen-mode-pill button.toggle:checked,
 .openscreen-seg-btn:checked,
 .openscreen-seg-btn.active {{
     background-color: {accent_soft};
-    border: 1px solid {brand};
+    border: {panel_border_w} solid {brand};
     color: {fg_emph};
     font-weight: 600;
 }}
@@ -258,8 +517,8 @@ headerbar .openscreen-mode-pill button.toggle:checked,
     background-color: {surface_1};
     background-image: none;
     box-shadow: none;
-    border: 1px solid {border};
-    border-radius: 8px;
+    border: {panel_border_w} solid {panel_border_color};
+    border-radius: {r_control_lg}px;
     color: {muted};
     font-size: 12px;
     font-weight: 500;
@@ -268,14 +527,15 @@ headerbar .openscreen-mode-pill button.toggle:checked,
 }}
 .openscreen-seg-pill:checked {{
     background-color: {accent_soft};
-    border: 1px solid {accent_border};
+    border: {panel_border_w} solid {accent_border};
     color: {brand};
     font-weight: 600;
 }}
 .openscreen-modal-card {{
     background-color: {surface};
-    border: 1px solid {border};
-    border-radius: 16px;
+    border: {panel_border_w} solid {panel_border_color};
+    border-radius: {r_popover}px;
+    box-shadow: {panel_shadow};
     color: {fg};
 }}
 .openscreen-wallpaper-thumb {{
@@ -283,7 +543,7 @@ headerbar .openscreen-mode-pill button.toggle:checked,
     background-image: none;
     box-shadow: none;
     border: 1px solid {border_soft};
-    border-radius: 5px;
+    border-radius: {r_control}px;
     padding: 0;
     margin: 0;
     min-width: 24px;
@@ -295,7 +555,7 @@ headerbar .openscreen-mode-pill button.toggle:checked,
 .openscreen-dashed-btn {{
     background: transparent;
     border: 1px dashed {border_hi};
-    border-radius: 12px;
+    border-radius: {r_panel}px;
     color: {fg_2};
     padding: 14px;
     min-height: 46px;
@@ -306,8 +566,8 @@ headerbar .openscreen-mode-pill button.toggle:checked,
 }}
 .openscreen-rec-preview {{
     background: linear-gradient(135deg, #1a1c22 0%, #0e0f14 100%);
-    border: 1px solid rgba(255, 255, 255, 0.09);
-    border-radius: 16px;
+    border: {osd_border_w} solid {osd_border_color};
+    border-radius: {r_panel}px;
     color: #f5f7fa;
     box-shadow: 0 24px 56px rgba(0, 0, 0, 0.55), 0 8px 20px rgba(0, 0, 0, 0.35);
 }}
@@ -323,14 +583,18 @@ headerbar .openscreen-mode-pill button.toggle:checked,
 }}
 .openscreen-rec-panel {{
     background-color: {surface_1};
-    border: 1px solid {border};
-    border-radius: 16px;
+    border: {panel_border_w} solid {panel_border_color};
+    border-radius: {r_panel}px;
+    box-shadow: {panel_shadow};
     color: {fg};
 }}
-.openscreen-rec-badge {{
-    background-color: rgba(8, 10, 13, 0.68);
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    border-radius: 9999px;
+.openscreen-rec-badge,
+.osd.openscreen-rec-badge {{
+    background-color: {osd_badge_bg};
+    background-image: {osd_bg_image};
+    border: {osd_border_w} solid {osd_border_color};
+    border-radius: {r_badge}px;
+    box-shadow: {osd_badge_shadow};
     padding: 5px 12px;
     font-size: 12px;
     font-weight: 500;
@@ -340,8 +604,8 @@ headerbar .openscreen-mode-pill button.toggle:checked,
     background-color: {surface_2};
     background-image: none;
     box-shadow: none;
-    border: 1px solid {border};
-    border-radius: 9px;
+    border: {panel_border_w} solid {panel_border_color};
+    border-radius: {r_control_lg}px;
     color: {muted};
     font-size: 12px;
     font-weight: 600;
@@ -355,15 +619,15 @@ headerbar .openscreen-mode-pill button.toggle:checked,
 }}
 .openscreen-rec-toggle:checked {{
     background-color: {accent_soft};
-    border: 1px solid {accent_border};
+    border: {panel_border_w} solid {accent_border};
     color: {brand};
 }}
 .openscreen-rec-picker-btn {{
     background-color: {surface_2};
     background-image: none;
     box-shadow: none;
-    border: 1px solid {border};
-    border-radius: 9px;
+    border: {panel_border_w} solid {panel_border_color};
+    border-radius: {r_control_lg}px;
     color: {fg};
     font-size: 12.5px;
     font-weight: 500;
@@ -378,8 +642,8 @@ headerbar .openscreen-mode-pill button.toggle:checked,
     background-color: {surface_1};
     background-image: none;
     box-shadow: none;
-    border: 1px solid {border};
-    border-radius: 12px;
+    border: {panel_border_w} solid {panel_border_color};
+    border-radius: {r_panel}px;
     color: {fg_2};
     font-size: 13.5px;
     font-weight: 500;
@@ -394,10 +658,10 @@ headerbar .openscreen-mode-pill button.toggle:checked,
 .openscreen-rec-start-btn {{
     background-color: {brand};
     background-image: none;
-    box-shadow: 0 6px 20px rgba(16, 185, 129, 0.24);
+    box-shadow: {rec_start_shadow};
     color: {accent_on};
     border: none;
-    border-radius: 13px;
+    border-radius: {r_panel}px;
     font-weight: 700;
     font-size: 14px;
     padding: 0 22px;
@@ -409,29 +673,29 @@ headerbar .openscreen-mode-pill button.toggle:checked,
 }}
 .openscreen-rec-start-dot {{
     background-color: #ffffff;
-    border-radius: 9999px;
+    border-radius: {r_badge}px;
     min-width: 9px;
     min-height: 9px;
 }}
 .openscreen-media-thumb {{
     background: linear-gradient(135deg, #fb7185 0%, #fb923c 100%);
-    border-radius: 10px 10px 0 0;
+    border-radius: {r_clip}px {r_clip}px 0 0;
     min-height: 92px;
 }}
 scale trough {{
     background-color: {surface_3};
-    border-radius: 9999px;
+    border-radius: {r_badge}px;
     min-height: 4px;
 }}
 scale highlight {{
     background-color: {brand};
-    border-radius: 9999px;
+    border-radius: {r_badge}px;
     min-height: 4px;
 }}
 scale slider {{
     background-color: #ffffff;
     border: none;
-    border-radius: 9999px;
+    border-radius: {r_badge}px;
     min-width: 14px;
     min-height: 14px;
     margin: -5px;
@@ -446,14 +710,15 @@ switch:checked {{
 }}
 .openscreen-panel {{
     background-color: {surface};
-    border: 1px solid {border};
-    border-radius: 14px;
+    border: {panel_border_w} solid {panel_border_color};
+    border-radius: {r_panel}px;
+    box-shadow: {panel_shadow};
     color: {fg};
 }}
 .openscreen-card {{
     background-color: {surface_1};
-    border: 1px solid {border};
-    border-radius: 10px;
+    border: {panel_border_w} solid {panel_border_color};
+    border-radius: {r_control_lg}px;
     padding: 10px 12px;
     color: {fg};
 }}
@@ -463,15 +728,16 @@ switch:checked {{
 }}
 .openscreen-card-active {{
     background-color: {accent_soft};
-    border: 1px solid {accent_border};
-    border-radius: 10px;
+    border: {panel_border_w} solid {accent_border};
+    border-radius: {r_control_lg}px;
     padding: 10px 12px;
     color: {fg_emph};
 }}
 .openscreen-rail {{
     background-color: {surface};
-    border: 1px solid {border};
-    border-radius: 14px;
+    border: {panel_border_w} solid {panel_border_color};
+    border-radius: {r_panel}px;
+    box-shadow: {panel_shadow};
     padding: 6px 4px;
 }}
 .openscreen-rail button.toggle {{
@@ -479,7 +745,7 @@ switch:checked {{
     background-image: none;
     box-shadow: none;
     border: 1px solid transparent;
-    border-radius: 10px;
+    border-radius: {r_rail_btn}px;
     min-width: 38px;
     min-height: 38px;
     padding: 0;
@@ -496,10 +762,12 @@ switch:checked {{
 }}
 .openscreen-stage {{
     background-color: {bg};
+    background-image: none;
 }}
 .openscreen-timeline {{
     background-color: {surface};
-    border-top: 1px solid {shell_rule};
+    background-image: none;
+    border-top: {rule_w} solid {shell_rule};
 }}
 .openscreen-export-btn {{
     background-color: {brand};
@@ -507,7 +775,7 @@ switch:checked {{
     box-shadow: none;
     color: {accent_on};
     border: none;
-    border-radius: 10px;
+    border-radius: {r_control_lg}px;
     font-weight: 700;
     font-size: 13px;
     padding: 6px 14px;
@@ -516,26 +784,11 @@ switch:checked {{
 .openscreen-export-btn:hover {{
     background-color: {brand_lo};
 }}
-.openscreen-update-btn {{
-    background-color: #2563eb;
-    background-image: none;
-    box-shadow: none;
-    color: #ffffff;
-    border: none;
-    border-radius: 9px;
-    font-weight: 600;
-    font-size: 12.5px;
-    padding: 4px 11px;
-    min-height: 32px;
-}}
-.openscreen-update-btn:hover {{
-    background-color: #1d4ed8;
-}}
 .openscreen-badge-accent {{
     background-color: {accent_soft};
     color: {brand};
-    border: 1px solid {accent_border};
-    border-radius: 9999px;
+    border: {panel_border_w} solid {accent_border};
+    border-radius: {r_badge}px;
     font-weight: 600;
     font-size: 11px;
     padding: 2px 8px;
@@ -543,8 +796,8 @@ switch:checked {{
 .openscreen-badge-warn {{
     background-color: {warn_soft};
     color: {warn};
-    border: 1px solid {warn};
-    border-radius: 9999px;
+    border: {panel_border_w} solid {warn};
+    border-radius: {r_badge}px;
     font-weight: 600;
     font-size: 11px;
     padding: 2px 8px;
@@ -552,15 +805,15 @@ switch:checked {{
 .openscreen-badge-muted {{
     background-color: {surface_2};
     color: {muted};
-    border: 1px solid {border};
-    border-radius: 9999px;
+    border: {panel_border_w} solid {panel_border_color};
+    border-radius: {r_badge}px;
     font-size: 11px;
     padding: 2px 8px;
 }}
 .openscreen-keycap {{
     background-color: {surface_2};
-    border: 1px solid {border_hi};
-    border-radius: 6px;
+    border: {panel_border_w} solid {border_hi};
+    border-radius: {r_control}px;
     color: {fg_2};
     font-family: monospace;
     font-size: 12px;
@@ -569,22 +822,37 @@ switch:checked {{
 .openscreen-playhead-accent {{
     color: {playhead};
 }}
-/* Floating Recording HUD matching v2.5.0 01_hud.png (exact ~664x56 pill) */
+/* Floating Recording HUD & Camera Bubble: GNOME/Libadwaita `.osd` translucent pill (opaque in High Contrast) */
 window.openscreen-hud-window {{
     background-color: transparent;
 }}
-.openscreen-hud-bar {{
-    background-color: #14171c;
-    border: 1px solid #242932;
-    border-radius: 16px;
-    padding: 6px 8px;
+.openscreen-hud-bar,
+.osd.openscreen-hud-bar {{
+    background-color: {osd_bg};
+    background-image: {osd_bg_image};
+    border: {osd_border_w} solid {osd_border_color};
+    border-radius: {r_hud_bar}px;
+    padding: 6px {r_hud_pad}px;
     color: #f5f7fa;
-    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+    box-shadow: {osd_shadow};
+}}
+window.openscreen-camera-bubble,
+window.osd.openscreen-camera-bubble,
+.openscreen-camera-bubble {{
+    background-color: {osd_bg};
+    background-image: {osd_bg_image};
+    border: {osd_border_w} solid {osd_border_color};
+    border-radius: {r_panel}px;
+    color: #f5f7fa;
+    box-shadow: {osd_shadow};
+}}
+.openscreen-camera-bubble-inner {{
+    border-radius: {r_panel}px;
 }}
 .openscreen-hud-capsule {{
-    background-color: #1c2029;
-    border: 1px solid #282e39;
-    border-radius: 11px;
+    background-color: {osd_capsule_bg};
+    border: {osd_capsule_border};
+    border-radius: {r_hud_capsule}px;
     padding: 2px 3px;
 }}
 .openscreen-hud-divider {{
@@ -604,8 +872,8 @@ window.openscreen-hud-window {{
     background-color: transparent;
     background-image: none;
     box-shadow: none;
-    border: none;
-    border-radius: 9px;
+    border: 1px solid transparent;
+    border-radius: {r_hud_btn}px;
     min-width: 32px;
     min-height: 32px;
     padding: 0;
@@ -618,8 +886,9 @@ window.openscreen-hud-window {{
     color: #f5f7fa;
 }}
 .openscreen-hud-btn:checked {{
-    color: #10b981;
-    background-color: rgba(16, 185, 129, 0.14);
+    color: {hud_brand};
+    background-color: {hud_brand_soft};
+    border: {osd_border_w} solid {hud_brand_border};
 }}
 .openscreen-hud-pill-btn,
 .openscreen-hud-pill-btn > button.toggle {{
@@ -627,7 +896,7 @@ window.openscreen-hud-window {{
     background-image: none;
     box-shadow: none;
     border: none;
-    border-radius: 9px;
+    border-radius: {r_hud_btn}px;
     min-width: 32px;
     min-height: 32px;
     padding: 0 7px;
@@ -641,38 +910,39 @@ window.openscreen-hud-window {{
     color: #ffffff;
 }}
 .openscreen-hud-cursor-active {{
-    background-color: #10b981;
+    background-color: {hud_brand};
     background-image: none;
     box-shadow: none;
     color: #08090d;
-    border-radius: 10px;
+    border: none;
+    border-radius: {r_hud_btn}px;
     min-width: 34px;
     min-height: 34px;
     padding: 0;
 }}
 .openscreen-hud-cursor-active:hover {{
-    background-color: #34d399;
+    background-color: {hud_brand_lo};
 }}
 .openscreen-record-btn {{
-    background-color: rgba(248, 113, 113, 0.16);
+    background-color: {hud_rec_bg};
     background-image: none;
     box-shadow: none;
     color: #ef4444;
-    border: 1px solid rgba(248, 113, 113, 0.25);
-    border-radius: 9999px;
+    border: {osd_border_w} solid {hud_rec_border};
+    border-radius: {r_badge}px;
     min-width: 36px;
     min-height: 36px;
     padding: 0;
     font-weight: 700;
 }}
 .openscreen-record-btn:hover {{
-    background-color: rgba(248, 113, 113, 0.26);
+    background-color: {hud_rec_hover_bg};
 }}
 .openscreen-record-btn-recording {{
     background-color: {danger_soft};
     color: {danger};
-    border: 1px solid {danger};
-    border-radius: 17px;
+    border: {osd_border_w} solid {danger};
+    border-radius: {r_badge}px;
     min-width: 78px;
     min-height: 34px;
     padding: 0 12px;
@@ -681,35 +951,39 @@ window.openscreen-hud-window {{
 .openscreen-record-btn-paused {{
     background-color: {warn_soft};
     color: {warn};
-    border: 1px solid {warn};
-    border-radius: 17px;
+    border: {osd_border_w} solid {warn};
+    border-radius: {r_badge}px;
     min-width: 78px;
     min-height: 34px;
     padding: 0 12px;
     font-weight: 700;
 }}
 .openscreen-hud-quit:hover {{
-    background-color: rgba(248, 113, 113, 0.16);
+    background-color: {hud_rec_bg};
     color: #f87171;
 }}
-.openscreen-countdown-pill {{
-    background-color: rgba(14, 18, 24, 0.90);
-    border: 2px solid #10b981;
+.openscreen-countdown-pill,
+.osd.openscreen-countdown-pill {{
+    background-color: {countdown_bg};
+    background-image: {osd_bg_image};
+    border: 2px solid {hud_brand};
     border-radius: 28px;
+    box-shadow: {osd_shadow};
     color: #ffffff;
     font-size: 64px;
     font-weight: 800;
     padding: 24px 48px;
 }}
 .openscreen-popover-surface {{
-    background-color: #1a1e25;
-    border: 1px solid rgba(255, 255, 255, 0.10);
-    border-radius: 15px;
+    background-color: {osd_popover_bg};
+    border: {osd_border_w} solid {osd_border_color};
+    border-radius: {r_popover}px;
+    box-shadow: {osd_popover_shadow};
     color: #e6e9ef;
     padding: 12px;
 }}
 .openscreen-vu-bar progress {{
-    background-color: #10b981;
+    background-color: {brand};
     border-radius: 4px;
 }}
 .openscreen-vu-bar trough {{
@@ -720,15 +994,18 @@ window.openscreen-hud-window {{
 .openscreen-muted {{
     color: {muted};
 }}
-.openscreen-overlay-badge {{
-    background-color: rgba(10, 13, 18, 0.82);
+.openscreen-overlay-badge,
+.osd.openscreen-overlay-badge {{
+    background-color: {osd_bg};
+    background-image: {osd_bg_image};
     color: #ffffff;
-    border: 1px solid {brand};
-    border-radius: 8px;
+    border: {osd_border_w} solid {brand};
+    border-radius: {r_control_lg}px;
+    box-shadow: {osd_badge_shadow};
     padding: 4px 8px;
 }}
 .openscreen-swatch {{
-    border-radius: 8px;
+    border-radius: {r_control_lg}px;
     border: 1px solid {border_soft};
     min-width: 34px;
     min-height: 24px;
@@ -738,13 +1015,14 @@ window.openscreen-hud-window {{
 }}
 .openscreen-timeline-toolbar {{
     background-color: {bg};
+    background-image: none;
 }}
 .openscreen-timeline-btn {{
     background: transparent;
     background-image: none;
     box-shadow: none;
     border: none;
-    border-radius: 7px;
+    border-radius: {r_control}px;
     color: {muted};
     min-width: 30px;
     min-height: 30px;
@@ -760,7 +1038,7 @@ window.openscreen-hud-window {{
     box-shadow: none;
     color: {bg};
     border: none;
-    border-radius: 9999px;
+    border-radius: {r_badge}px;
     min-width: 34px;
     min-height: 34px;
     padding: 0;
@@ -775,15 +1053,19 @@ window.openscreen-hud-window {{
     }
 }
 
-/// Apply the theme mode to `adw::StyleManager` and return the corresponding `ThemeTokens`.
+/// Apply the theme mode to `adw::StyleManager`, wire live `notify::high-contrast` CSS sync,
+/// and return the corresponding `ThemeTokens`.
 /// Must be called on the GTK main thread when a display is available.
 pub fn apply_adwaita_theme(mode: ThemeMode) -> ThemeTokens {
+    ACTIVE_THEME_MODE.with(|slot| slot.set(mode));
     let style_manager = adw::StyleManager::default();
     let scheme = match mode {
         ThemeMode::Dark => adw::ColorScheme::ForceDark,
         ThemeMode::Light => adw::ColorScheme::ForceLight,
     };
     style_manager.set_color_scheme(scheme);
+    ensure_high_contrast_theme_sync();
+    reload_live_theme_css(mode, style_manager.is_high_contrast());
     ThemeTokens::for_mode(mode)
 }
 
@@ -803,9 +1085,45 @@ mod tests {
 
         let css = dark.to_gtk_css();
         assert!(css.contains(".openscreen-hud-bar"));
+        assert!(css.contains(".openscreen-camera-bubble"));
         assert!(css.contains(".openscreen-countdown-pill"));
         assert!(css.contains(".openscreen-rec-preview"));
         assert!(css.contains(".openscreen-rec-start-btn"));
         assert!(css.contains("#10b981"));
+    }
+
+    #[test]
+    fn gtk_4_14_css_forbids_gtk416_syntax_and_applies_linux_radii_and_osd() {
+        let normal = linux_design_profile(ThemeMode::Dark, AccessibilityPrefs::default());
+        let css = ThemeTokens::dark().to_gtk_css_with_profile(&normal);
+
+        // Hard GTK 4.14 / Ubuntu 24.04 compatibility guards.
+        assert!(!css.contains("--window-bg-color"));
+        assert!(!css.contains("color-mix("));
+        assert!(!css.contains("backdrop-filter"));
+        assert!(!css.contains("@media"));
+
+        // Linux Libadwaita 1.5 CornerRadiusScale & GNOME `.osd` HUD styling.
+        assert!(css.contains("rgba(20, 24, 31, 0.900)"));
+        assert!(css.contains("inset 0 1px 0 rgba(255, 255, 255, 0.20)"));
+        assert!(css.contains("border-radius: 16px;"));
+        assert!(css.contains("border-radius: 12px;"));
+        assert!(css.contains("border-radius: 8px;"));
+        assert!(css.contains("border-radius: 6px;"));
+
+        // High Contrast switches floating `.osd` surfaces to 100% opaque solid + crisp 1.5px rim.
+        let hc = linux_design_profile(
+            ThemeMode::Dark,
+            AccessibilityPrefs {
+                reduce_transparency: false,
+                high_contrast: true,
+            },
+        );
+        let hc_css = ThemeTokens::dark().to_gtk_css_with_profile(&hc);
+        assert!(hc.accessibility.prefers_opaque());
+        assert!(!hc_css.contains("rgba(20, 24, 31, 0.900)"));
+        assert!(!hc_css.contains("inset 0 1px 0 rgba(255, 255, 255, 0.20)"));
+        assert!(hc_css.contains("background-color: #14181f;"));
+        assert!(hc_css.contains("1.5px solid #ffffff"));
     }
 }

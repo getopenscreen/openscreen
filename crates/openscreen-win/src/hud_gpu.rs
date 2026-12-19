@@ -22,9 +22,13 @@ use crate::camera_preview::{
     CameraPreviewButton, FloatingCameraState, CAMERA_PREVIEW_RADIUS, CAMERA_PREVIEW_SIZES,
 };
 use crate::lucide_data::VectorIcon;
-use crate::theme::RgbaColor;
+use crate::theme::{CornerRadiusScale, RgbaColor};
 use crate::ui_model::{
     HudHitAction, HudPilotState, HudPopoverAction, HudPopoverItemKind, HudPopoverKind, RectF,
+};
+use crate::win_design::{
+    resolve_fluent_hud_bar_surface, resolve_fluent_hud_popover_surface,
+    resolve_fluent_hud_tooltip_surface,
 };
 use crate::win_gpu::{d2d_rect, FontFamilyKind, TextAlignKind, ZeroCopyGpuPipeline};
 
@@ -56,17 +60,29 @@ impl ZeroCopyGpuPipeline {
             height: r.height,
         };
 
-        let bg_b = self.make_brush(RgbaColor::from_hex(0x14171c, 1.0))?;
-        let border_b = self.make_brush(RgbaColor::from_hex(0x242932, 1.0))?;
-        let capsule_brd_b = self.make_brush(RgbaColor::from_hex(0x282d36, 1.0))?;
-        let div_b = self.make_brush(RgbaColor::from_hex(0xffffff, 0.08))?;
-        let hover_wash_b = self.make_brush(RgbaColor::from_hex(0xffffff, 0.08))?;
-        let quit_hover_b = self.make_brush(RgbaColor::from_hex(0xf87171, 0.16))?;
+        let profile = hud.design_profile();
+        let radii = profile.radii;
+        let r_bar = radii.hud_bar;
+        let r_btn = radii.hud_button;
+        let r_pop = radii.popover;
+        let r_tip = radii.tooltip;
+        let r_capsule = CornerRadiusScale::concentric_inner(r_bar, 4.0, r_btn);
+        let opaque = profile.accessibility.prefers_opaque();
+        let bar_surface = resolve_fluent_hud_bar_surface(hud.accessibility);
+
+        let capsule_brd_b = self.make_brush(if opaque {
+            RgbaColor::from_hex(0x94a3b8, 1.0)
+        } else {
+            RgbaColor::from_hex(0xffffff, 0.12)
+        })?;
+        let div_b = self.make_brush(RgbaColor::from_hex(0xffffff, if opaque { 0.22 } else { 0.10 }))?;
+        let hover_wash_b = self.make_brush(RgbaColor::from_hex(0xffffff, if opaque { 0.16 } else { 0.10 }))?;
+        let quit_hover_b = self.make_brush(RgbaColor::from_hex(0xf87171, if opaque { 0.30 } else { 0.18 }))?;
         let brand_b = self.make_brush(RgbaColor::from_hex(0x10b981, 1.0))?;
         let brand_hov_b = self.make_brush(RgbaColor::from_hex(0x0e9e6e, 1.0))?;
-        let brand_soft_b = self.make_brush(RgbaColor::from_hex(0x10b981, 0.18))?;
-        let rec_sq_b = self.make_brush(RgbaColor::from_hex(0x302227, 1.0))?;
-        let rec_sq_hov_b = self.make_brush(RgbaColor::from_hex(0x42262d, 1.0))?;
+        let brand_soft_b = self.make_brush(RgbaColor::from_hex(0x10b981, if opaque { 0.32 } else { 0.18 }))?;
+        let rec_sq_b = self.make_brush(RgbaColor::from_hex(0x302227, if opaque { 1.0 } else { 0.92 }))?;
+        let rec_sq_hov_b = self.make_brush(RgbaColor::from_hex(0x42262d, if opaque { 1.0 } else { 0.96 }))?;
         let rec_brd_b = self.make_brush(RgbaColor::from_hex(0x472d34, 1.0))?;
         let rec_dot_b = self.make_brush(RgbaColor::from_hex(0xf87171, 1.0))?;
         let amber_b = self.make_brush(RgbaColor::from_hex(0xfbbf24, 1.0))?;
@@ -91,21 +107,22 @@ impl ZeroCopyGpuPipeline {
             }
         };
 
-        // ── 1. Painted Pill Bar (`666×54` idle at `(120, 620)` matching `01_hud.png`) ──
+        // ── 1. Painted Translucent Fluent 2 Pill Bar (`12px` radius, `6px` concentric buttons,
+        //        1px directional top specular border; `hud_hwnd` keeps DirectComposition per-pixel alpha) ──
         let bar = local(hud.bar_rect);
-        // Subtle drop shadow strictly matching LaunchWindow.module.css `0 2px 6px -2px rgba(0,0,0,0.35)`
-        self.fill_round(
-            RectF {
-                x: bar.x + 1.0,
-                y: bar.y + 2.0,
-                width: (bar.width - 2.0).max(2.0),
-                height: bar.height,
-            },
-            17.0,
-            &shadow_b,
-        );
-        self.fill_round(bar, 17.0, &bg_b);
-        self.stroke_round_crisp(bar, 17.0, &border_b);
+        if !opaque {
+            self.fill_round(
+                RectF {
+                    x: bar.x + 1.0,
+                    y: bar.y + 2.0,
+                    width: (bar.width - 2.0).max(2.0),
+                    height: bar.height,
+                },
+                r_bar,
+                &shadow_b,
+            );
+        }
+        self.draw_fluent_surface(bar, r_bar, &bar_surface)?;
 
         // Dividers (vertical in H mode, horizontal in V mode)
         for div in &hud.dividers {
@@ -166,7 +183,7 @@ impl ZeroCopyGpuPipeline {
         let lay_r = local(hud.layout_toggle_btn);
         let lay_hov = is_hov(&HudHitAction::ToggleLayout) && !hud.saving;
         if lay_hov {
-            self.fill_round(lay_r, 10.0, &hover_wash_b);
+            self.fill_round(lay_r, r_btn, &hover_wash_b);
         }
         self.draw_vec_icon(
             VectorIcon::PanelsTopLeft,
@@ -182,7 +199,7 @@ impl ZeroCopyGpuPipeline {
         let src_open = matches!(hud.open_popover, HudPopoverKind::SourcePicker { .. });
         let src_hov = is_hov(&HudHitAction::ToggleSourcePicker) && !locked;
         if src_open || src_hov {
-            self.fill_round(src_r, 10.0, &hover_wash_b);
+            self.fill_round(src_r, r_btn, &hover_wash_b);
         }
         let src_col = dim(hud_bright, locked);
         if hud.vertical_layout {
@@ -222,9 +239,9 @@ impl ZeroCopyGpuPipeline {
         let sys_r = local(hud.sys_audio_btn);
         let sys_hov = is_hov(&HudHitAction::ToggleSysAudio) && !locked;
         if hud.system_audio_enabled {
-            self.fill_round(sys_r, 10.0, &brand_soft_b);
+            self.fill_round(sys_r, r_btn, &brand_soft_b);
         } else if sys_hov {
-            self.fill_round(sys_r, 10.0, &hover_wash_b);
+            self.fill_round(sys_r, r_btn, &hover_wash_b);
         }
         self.draw_vec_icon(
             if hud.system_audio_enabled {
@@ -249,7 +266,7 @@ impl ZeroCopyGpuPipeline {
 
         // 5. Device capsule (Mic | Camera | [Eye preview if Camera On] | Device settings gear)
         let dg_r = local(hud.device_group_rect);
-        self.stroke_round_crisp(dg_r, 11.0, &capsule_brd_b);
+        self.stroke_round_crisp(dg_r, r_capsule, &capsule_brd_b);
 
         let dev_open = matches!(hud.open_popover, HudPopoverKind::DeviceSettings);
         let mut dev_items: Vec<(RectF, VectorIcon, bool, HudHitAction, bool)> = vec![
@@ -289,9 +306,9 @@ impl ZeroCopyGpuPipeline {
             let r = local(r_abs);
             let hov = is_hov(&act) && !item_locked;
             if active && act != HudHitAction::OpenDeviceSettings {
-                self.fill_round(r, 8.0, &brand_soft_b);
+                self.fill_round(r, r_btn, &brand_soft_b);
             } else if hov || (act == HudHitAction::OpenDeviceSettings && dev_open) {
-                self.fill_round(r, 8.0, &hover_wash_b);
+                self.fill_round(r, r_btn, &hover_wash_b);
             }
             let base_col = if active && act != HudHitAction::OpenDeviceSettings {
                 brand_col
@@ -322,7 +339,7 @@ impl ZeroCopyGpuPipeline {
             } else {
                 brand_b.clone()
             };
-            self.fill_round(cur_r, 10.0, &pill_b);
+            self.fill_round(cur_r, r_btn, &pill_b);
             self.draw_vec_icon_filled(
                 VectorIcon::MousePointer2,
                 cur_r.x + cur_r.width * 0.5,
@@ -332,7 +349,7 @@ impl ZeroCopyGpuPipeline {
             );
         } else {
             if cur_hov {
-                self.fill_round(cur_r, 10.0, &hover_wash_b);
+                self.fill_round(cur_r, r_btn, &hover_wash_b);
             }
             self.draw_vec_icon(
                 VectorIcon::MousePointer2,
@@ -420,7 +437,7 @@ impl ZeroCopyGpuPipeline {
             let p_r = local(hud.pause_btn);
             let p_hov = is_hov(&HudHitAction::PauseResume) && !hud.saving;
             if p_hov {
-                self.fill_round(p_r, 10.0, &hover_wash_b);
+                self.fill_round(p_r, r_btn, &hover_wash_b);
             }
             self.draw_vec_icon(
                 if hud.paused { VectorIcon::Play } else { VectorIcon::Pause },
@@ -442,7 +459,7 @@ impl ZeroCopyGpuPipeline {
             let rst_r = local(hud.restart_btn);
             let rst_hov = is_hov(&HudHitAction::RestartRecord) && !hud.saving;
             if rst_hov {
-                self.fill_round(rst_r, 10.0, &hover_wash_b);
+                self.fill_round(rst_r, r_btn, &hover_wash_b);
             }
             self.draw_vec_icon(
                 VectorIcon::RotateCcw,
@@ -455,7 +472,7 @@ impl ZeroCopyGpuPipeline {
             let can_r = local(hud.cancel_btn);
             let can_hov = is_hov(&HudHitAction::CancelRecord) && !hud.saving;
             if can_hov {
-                self.fill_round(can_r, 10.0, &quit_hover_b);
+                self.fill_round(can_r, r_btn, &quit_hover_b);
             }
             self.draw_vec_icon(
                 VectorIcon::Trash2,
@@ -468,7 +485,7 @@ impl ZeroCopyGpuPipeline {
             let st_r = local(hud.studio_btn);
             let st_hov = is_hov(&HudHitAction::OpenStudio);
             if st_hov {
-                self.fill_round(st_r, 10.0, &hover_wash_b);
+                self.fill_round(st_r, r_btn, &hover_wash_b);
             }
             self.draw_vec_icon(
                 VectorIcon::Clapperboard,
@@ -483,9 +500,9 @@ impl ZeroCopyGpuPipeline {
         let n_r = local(hud.notes_btn);
         let n_hov = is_hov(&HudHitAction::ToggleNotes) && !hud.saving;
         if hud.notes_open {
-            self.fill_round(n_r, 10.0, &brand_soft_b);
+            self.fill_round(n_r, r_btn, &brand_soft_b);
         } else if n_hov {
-            self.fill_round(n_r, 10.0, &hover_wash_b);
+            self.fill_round(n_r, r_btn, &hover_wash_b);
         }
         self.draw_vec_icon(
             VectorIcon::NotepadText,
@@ -511,8 +528,8 @@ impl ZeroCopyGpuPipeline {
                 RgbaColor::from_hex(0x2563eb, 0.96)
             })?;
             let blue_brd = self.make_brush(RgbaColor::from_hex(0x60a5fa, 0.55))?;
-            self.fill_round(ub, 10.0, &blue_fill);
-            self.stroke_round_crisp(ub, 10.0, &blue_brd);
+            self.fill_round(ub, r_btn, &blue_fill);
+            self.stroke_round_crisp(ub, r_btn, &blue_brd);
             if hud.vertical_layout {
                 self.draw_vec_icon(
                     VectorIcon::CircleArrowDown,
@@ -557,7 +574,7 @@ impl ZeroCopyGpuPipeline {
         let loc_open = matches!(hud.open_popover, HudPopoverKind::LanguageMenu);
         let loc_hov = is_hov(&HudHitAction::ToggleLanguageMenu) && !locked;
         if loc_open || loc_hov {
-            self.fill_round(loc_r, 10.0, &hover_wash_b);
+            self.fill_round(loc_r, r_btn, &hover_wash_b);
         }
         if hud.vertical_layout {
             self.draw_vec_icon(
@@ -596,7 +613,7 @@ impl ZeroCopyGpuPipeline {
         let hide_r = local(hud.hide_btn);
         let hide_hov = is_hov(&HudHitAction::HideHud) && !hud.saving;
         if hide_hov {
-            self.fill_round(hide_r, 10.0, &hover_wash_b);
+            self.fill_round(hide_r, r_btn, &hover_wash_b);
         }
         self.draw_vec_icon(
             VectorIcon::Minus,
@@ -609,7 +626,7 @@ impl ZeroCopyGpuPipeline {
         let close_r = local(hud.close_btn);
         let close_hov = is_hov(&HudHitAction::CloseHud) && !locked;
         if close_hov {
-            self.fill_round(close_r, 10.0, &quit_hover_b);
+            self.fill_round(close_r, r_btn, &quit_hover_b);
         }
         self.draw_vec_icon(
             VectorIcon::Close,
@@ -644,10 +661,10 @@ impl ZeroCopyGpuPipeline {
                 width: tw,
                 height: 30.0,
             };
-            let toast_bg = self.make_brush(RgbaColor::from_hex(0x1a1e25, 0.96))?;
-            let toast_brd = self.make_brush(RgbaColor::from_hex(0xf87171, 0.45))?;
-            self.fill_round(nr, 10.0, &toast_bg);
-            self.stroke_round_crisp(nr, 10.0, &toast_brd);
+            let toast_surface = resolve_fluent_hud_tooltip_surface(hud.accessibility);
+            self.draw_fluent_surface(nr, r_pop, &toast_surface)?;
+            let toast_brd = self.make_brush(RgbaColor::from_hex(0xf87171, if opaque { 0.90 } else { 0.45 }))?;
+            self.stroke_round_crisp(nr, r_pop, &toast_brd);
             self.draw_text(
                 notice,
                 RectF { x: nr.x + 12.0, y: nr.y, width: nr.width - 24.0, height: nr.height },
@@ -691,10 +708,8 @@ impl ZeroCopyGpuPipeline {
                         (x, y)
                     };
                     let tr = RectF { x: tx.round(), y: ty.round(), width: tip_w.round(), height: tip_h };
-                    let tip_bg = self.make_brush(RgbaColor::from_hex(0x0f1217, 0.96))?;
-                    let tip_brd = self.make_brush(RgbaColor::from_hex(0xffffff, 0.12))?;
-                    self.fill_round(tr, 8.0, &tip_bg);
-                    self.stroke_round_crisp(tr, 8.0, &tip_brd);
+                    let tip_surface = resolve_fluent_hud_tooltip_surface(hud.accessibility);
+                    self.draw_fluent_surface(tr, r_tip, &tip_surface)?;
                     self.draw_text(
                         &tip,
                         tr,
@@ -724,13 +739,20 @@ impl ZeroCopyGpuPipeline {
             width: r.width,
             height: r.height,
         };
+        let profile = hud.design_profile();
+        let radii = profile.radii;
+        let r_pop = radii.popover;
+        let r_btn = radii.hud_button;
+        let r_ctrl = radii.control;
+        let r_tip = radii.tooltip;
+        let opaque = profile.accessibility.prefers_opaque();
+        let pop_surface = resolve_fluent_hud_popover_surface(hud.accessibility);
+
         let sh_b = self.make_brush(RgbaColor::from_hex(0x000000, 0.45))?;
-        let pop_bg = self.make_brush(RgbaColor::from_hex(0x1a1e25, 0.98))?;
-        let pop_brd = self.make_brush(RgbaColor::from_hex(0xffffff, 0.10))?;
-        let row_hov_b = self.make_brush(RgbaColor::from_hex(0xffffff, 0.08))?;
-        let row_act_b = self.make_brush(RgbaColor::from_hex(0x10b981, 0.16))?;
-        let card_bg = self.make_brush(RgbaColor::from_hex(0x12161d, 1.0))?;
-        let card_brd = self.make_brush(RgbaColor::from_hex(0xffffff, 0.08))?;
+        let row_hov_b = self.make_brush(RgbaColor::from_hex(0xffffff, if opaque { 0.16 } else { 0.08 }))?;
+        let row_act_b = self.make_brush(RgbaColor::from_hex(0x10b981, if opaque { 0.30 } else { 0.16 }))?;
+        let card_bg = self.make_brush(RgbaColor::from_hex(0x12161d, if opaque { 1.0 } else { 0.92 }))?;
+        let card_brd = self.make_brush(RgbaColor::from_hex(0xffffff, if opaque { 0.24 } else { 0.08 }))?;
         let brand_b = self.make_brush(RgbaColor::from_hex(0x10b981, 1.0))?;
         let seg_off_b = self.make_brush(RgbaColor::from_hex(0xffffff, 0.10))?;
         let pv_bg = self.make_brush(RgbaColor::from_hex(0x0d1014, 1.0))?;
@@ -740,14 +762,16 @@ impl ZeroCopyGpuPipeline {
         let muted = RgbaColor::from_hex(0x8c95a6, 1.0);
         let brand_col = RgbaColor::from_hex(0x10b981, 1.0);
 
-        // Elevated shadow + rounded `#1a1e25` popover surface (`r=15px`)
-        self.fill_round(
-            RectF { x: pr.x, y: pr.y + 4.0, width: pr.width, height: pr.height },
-            15.0,
-            &sh_b,
-        );
-        self.fill_round(pr, 15.0, &pop_bg);
-        self.stroke_round_crisp(pr, 15.0, &pop_brd);
+        // Elevated shadow + Fluent 2 translucent popover (`r=8px`, 1px directional specular border,
+        // auto-opaque in accessibility fallback)
+        if !opaque {
+            self.fill_round(
+                RectF { x: pr.x, y: pr.y + 4.0, width: pr.width, height: pr.height },
+                r_pop,
+                &sh_b,
+            );
+        }
+        self.draw_fluent_surface(pr, r_pop, &pop_surface)?;
 
         // Popover-specific headers & static section labels
         match hud.open_popover {
@@ -884,13 +908,13 @@ impl ZeroCopyGpuPipeline {
                 }
                 if let Some(pvr_abs) = hud.popover_cam_preview_rect {
                     let pvr = local(pvr_abs);
-                    self.fill_round(pvr, 10.0, &pv_bg);
-                    self.stroke_round_crisp(pvr, 10.0, &card_brd);
+                    self.fill_round(pvr, r_btn, &pv_bg);
+                    self.stroke_round_crisp(pvr, r_btn, &card_brd);
                     let mut drew = false;
                     {
                         let cache = self.bitmap_cache.borrow();
                         if let Some(bmp) = cache.get_cached_bitmap("__live_cam__") {
-                            draw_fitted_frame_bitmap(&self.d2d_context, bmp, pvr, 10.0, 0, true, true);
+                            draw_fitted_frame_bitmap(&self.d2d_context, bmp, pvr, r_btn, 0, true, true);
                             drew = true;
                         }
                     }
@@ -900,13 +924,13 @@ impl ZeroCopyGpuPipeline {
                             if let Some(bmp) =
                                 cache.set_memory_png_bitmap(&self.d2d_context, "__hud_cam_preview__", bytes)
                             {
-                                draw_rounded_cover_bitmap(&self.d2d_context, bmp, pvr, 10.0);
+                                draw_rounded_cover_bitmap(&self.d2d_context, bmp, pvr, r_btn);
                                 drew = true;
                             }
                         } else {
                             let cache = self.bitmap_cache.borrow();
                             if let Some(bmp) = cache.get_cached_bitmap("__hud_cam_preview__") {
-                                draw_rounded_cover_bitmap(&self.d2d_context, bmp, pvr, 10.0);
+                                draw_rounded_cover_bitmap(&self.d2d_context, bmp, pvr, r_btn);
                                 drew = true;
                             }
                         }
@@ -1009,7 +1033,7 @@ impl ZeroCopyGpuPipeline {
             match item.kind {
                 HudPopoverItemKind::CloseButton => {
                     if hov {
-                        self.fill_round(r, 8.0, &row_hov_b);
+                        self.fill_round(r, r_ctrl, &row_hov_b);
                     }
                     self.draw_vec_icon(
                         VectorIcon::Close,
@@ -1021,7 +1045,7 @@ impl ZeroCopyGpuPipeline {
                 }
                 HudPopoverItemKind::RefreshButton => {
                     if hov {
-                        self.fill_round(r, 8.0, &row_hov_b);
+                        self.fill_round(r, r_ctrl, &row_hov_b);
                     }
                     self.draw_vec_icon(
                         VectorIcon::RefreshCw,
@@ -1033,12 +1057,12 @@ impl ZeroCopyGpuPipeline {
                 }
                 HudPopoverItemKind::Tab => {
                     if item.active {
-                        self.fill_round(r, 8.0, &row_act_b);
-                        self.stroke_round_crisp(r, 8.0, &brand_b);
+                        self.fill_round(r, r_btn, &row_act_b);
+                        self.stroke_round_crisp(r, r_btn, &brand_b);
                     } else if hov {
-                        self.fill_round(r, 8.0, &row_hov_b);
+                        self.fill_round(r, r_btn, &row_hov_b);
                     } else {
-                        self.fill_round(r, 8.0, &card_bg);
+                        self.fill_round(r, r_btn, &card_bg);
                     }
                     self.draw_text(
                         &item.label,
@@ -1056,11 +1080,11 @@ impl ZeroCopyGpuPipeline {
                     )?;
                 }
                 HudPopoverItemKind::SourceCard { is_window } => {
-                    self.fill_round(r, 10.0, if item.active { &row_act_b } else if hov { &row_hov_b } else { &card_bg });
+                    self.fill_round(r, r_btn, if item.active { &row_act_b } else if hov { &row_hov_b } else { &card_bg });
                     if item.active {
-                        self.stroke_round_crisp(r, 10.0, &brand_b);
+                        self.stroke_round_crisp(r, r_btn, &brand_b);
                     } else {
-                        self.stroke_round_crisp(r, 10.0, &card_brd);
+                        self.stroke_round_crisp(r, r_btn, &card_brd);
                     }
                     let thumb = RectF {
                         x: r.x + 6.0,
@@ -1077,7 +1101,7 @@ impl ZeroCopyGpuPipeline {
                         let key = format!("__src_thumb__:{src_id}");
                         let cache = self.bitmap_cache.borrow();
                         if let Some(bmp) = cache.get_cached_bitmap(&key) {
-                            draw_rounded_cover_bitmap(&self.d2d_context, bmp, thumb, 6.0);
+                            draw_rounded_cover_bitmap(&self.d2d_context, bmp, thumb, r_ctrl);
                             drew_thumb = true;
                         }
                     }
@@ -1091,13 +1115,13 @@ impl ZeroCopyGpuPipeline {
                             self.d2d_context.FillRoundedRectangle(
                                 &D2D1_ROUNDED_RECT {
                                     rect: d2d_rect(thumb),
-                                    radiusX: 6.0,
-                                    radiusY: 6.0,
+                                    radiusX: r_ctrl,
+                                    radiusY: r_ctrl,
                                 },
                                 &lg,
                             );
                         } else {
-                            self.fill_round(thumb, 6.0, &pv_bg);
+                            self.fill_round(thumb, r_ctrl, &pv_bg);
                         }
                         self.draw_vec_icon(
                             if is_window { VectorIcon::AppWindow } else { VectorIcon::Monitor },
@@ -1114,8 +1138,8 @@ impl ZeroCopyGpuPipeline {
                         width: 63.0,
                         height: 15.0,
                     };
-                    let chip_bg = self.make_brush(RgbaColor::from_hex(0x05070b, 0.78))?;
-                    self.fill_round(chip, 4.0, &chip_bg);
+                    let chip_bg = self.make_brush(RgbaColor::from_hex(0x05070b, if opaque { 1.0 } else { 0.78 }))?;
+                    self.fill_round(chip, r_tip, &chip_bg);
                     self.draw_text(
                         &item.sublabel,
                         chip,
@@ -1178,9 +1202,9 @@ impl ZeroCopyGpuPipeline {
                 }
                 HudPopoverItemKind::RadioRow => {
                     if item.active {
-                        self.fill_round(r, 8.0, &row_act_b);
+                        self.fill_round(r, r_btn, &row_act_b);
                     } else if hov {
-                        self.fill_round(r, 8.0, &row_hov_b);
+                        self.fill_round(r, r_btn, &row_hov_b);
                     }
                     self.draw_text(
                         &item.label,
@@ -1213,7 +1237,7 @@ impl ZeroCopyGpuPipeline {
                 }
                 HudPopoverItemKind::ToggleRow => {
                     if hov {
-                        self.fill_round(r, 8.0, &row_hov_b);
+                        self.fill_round(r, r_btn, &row_hov_b);
                     }
                     self.draw_text_ellipsized(
                         &item.label,
@@ -1261,14 +1285,14 @@ impl ZeroCopyGpuPipeline {
                 }
                 HudPopoverItemKind::QualityChip => {
                     if item.active {
-                        self.fill_round(r, 7.0, &row_act_b);
-                        self.stroke_round_crisp(r, 7.0, &brand_b);
+                        self.fill_round(r, r_ctrl, &row_act_b);
+                        self.stroke_round_crisp(r, r_ctrl, &brand_b);
                     } else if hov {
-                        self.fill_round(r, 7.0, &row_hov_b);
-                        self.stroke_round_crisp(r, 7.0, &card_brd);
+                        self.fill_round(r, r_ctrl, &row_hov_b);
+                        self.stroke_round_crisp(r, r_ctrl, &card_brd);
                     } else {
-                        self.fill_round(r, 7.0, &card_bg);
-                        self.stroke_round_crisp(r, 7.0, &card_brd);
+                        self.fill_round(r, r_ctrl, &card_bg);
+                        self.stroke_round_crisp(r, r_ctrl, &card_brd);
                     }
                     self.draw_text(
                         &item.label,

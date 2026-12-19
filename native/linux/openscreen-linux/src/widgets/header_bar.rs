@@ -85,7 +85,7 @@ impl HeaderBarWidget {
 
         let bar = adw::HeaderBar::new();
         bar.add_css_class("openscreen-header");
-        bar.set_decoration_layout(Some(":minimize,maximize,close"));
+        // Respect the desktop's native `gtk-decoration-layout` (Ubuntu/GNOME right, left if configured, KDE).
 
         // Left: Chat sidebar toggle
         let chat_toggle_btn = gtk4::ToggleButton::new();

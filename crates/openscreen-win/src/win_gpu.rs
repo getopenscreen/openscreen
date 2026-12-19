@@ -80,7 +80,10 @@ use crate::icons::{round_stroke_style, IconGeometryCache};
 use crate::lucide_data::VectorIcon;
 use crate::perf_telemetry::PerfTelemetry;
 mod narration;
-use crate::theme::{is_rtl_locale, RgbaColor, ThemeMode};
+use crate::theme::{
+    is_rtl_locale, AccessibilityPrefs, CornerRadiusScale, RgbaColor, ThemeMode, ThemeTokens,
+};
+use crate::win_design::{resolve_fluent_specular_border, FluentSurfaceSpec};
 use crate::ui_model::{
     chat_input_text_box_geometry, compute_chat_onboarding_layout, compute_editor_layout,
     editable_text_box_geometry_for_control, format_timecode, format_timecode_pair,
@@ -1362,6 +1365,12 @@ impl ZeroCopyGpuPipeline {
         has_live_video_frame: bool,
     ) -> Result<()> {
         let tokens = state.tokens();
+        let profile = state.design_profile();
+        let radii = profile.radii;
+        let r_panel = radii.panel;
+        let r_pop = radii.popover;
+        let r_ctrl = radii.control;
+        let r_btn = radii.timeline_region;
         let hover = state.hover_point;
         let is_hov = |r: RectF| hover.is_some_and(|(hx, hy)| r.contains(hx, hy));
 
@@ -1613,11 +1622,11 @@ impl ZeroCopyGpuPipeline {
 
         // Project Title + inline Save Status Dot (follows actual measured title width, matching `.projectSlot`)
         if state.focused_input == Some(InputFocusTarget::ProjectTitle) {
-            self.fill_round(layout.project_badge_rect, 9.0, &surface_b);
-            self.stroke_round(layout.project_badge_rect, 9.0, &brand_b, 1.0);
+            self.fill_round(layout.project_badge_rect, r_btn, &surface_b);
+            self.stroke_round(layout.project_badge_rect, r_btn, &brand_b, 1.0);
         } else if is_hov(layout.project_badge_rect) {
-            self.fill_round(layout.project_badge_rect, 9.0, &surface1_b);
-            self.stroke_round(layout.project_badge_rect, 9.0, &border_b, 1.0);
+            self.fill_round(layout.project_badge_rect, r_btn, &surface1_b);
+            self.stroke_round(layout.project_badge_rect, r_btn, &border_b, 1.0);
         }
         let max_title_w = (layout.project_badge_rect.width - 28.0).max(40.0);
         let title_x = if layout.rtl {
@@ -1675,9 +1684,16 @@ impl ZeroCopyGpuPipeline {
             if state.dirty { &warn_b } else { &brand_b },
         );
 
-        // Centered Mode Switcher (`Media | Edit | Record`) matching v4.css (.modeSwitch)
-        self.fill_round(layout.mode_switch_bg, 12.0, &surface1_b);
-        self.stroke_round(layout.mode_switch_bg, 12.0, &border_b, 1.0);
+        // Centered Mode Switcher (`Media | Edit | Record`) matching Fluent 2 Windows radii
+        let r_mode_inner = CornerRadiusScale::concentric_inner(r_panel, 2.0, r_ctrl);
+        self.fill_round(layout.mode_switch_bg, r_panel, &surface1_b);
+        self.stroke_fluent_specular_border(
+            layout.mode_switch_bg,
+            r_panel,
+            &tokens,
+            state.accessibility,
+            false,
+        )?;
         let labels = state.mode_labels();
         let tabs = [
             (layout.mode_media_btn, EditorWorkspaceMode::Media, VectorIcon::Film),
@@ -1691,9 +1707,9 @@ impl ZeroCopyGpuPipeline {
         for (label, (rect, mode, icon)) in labels.into_iter().zip(tabs) {
             let active = state.mode == mode;
             if active {
-                self.fill_round(rect, 9.0, &surface3_b);
+                self.fill_round(rect, r_mode_inner, &surface3_b);
             } else if is_hov(rect) {
-                self.fill_round(rect, 9.0, &surface2_b);
+                self.fill_round(rect, r_mode_inner, &surface2_b);
             }
             if font < 11. {
                 self.draw_vec_icon(icon, rect.x + rect.width * 0.5, rect.y + rect.height * 0.5, 15.,
@@ -1724,7 +1740,7 @@ impl ZeroCopyGpuPipeline {
             } else {
                 RgbaColor::from_hex(0x2563eb, 0.96)
             })?;
-            self.fill_round(ub, 8.0, &blue_fill);
+            self.fill_round(ub, r_btn, &blue_fill);
             let ulbl = crate::ui_model::format_update_available_label(
                 &state.locale,
                 state.available_update_version.as_deref().unwrap_or(""),
@@ -1758,7 +1774,7 @@ impl ZeroCopyGpuPipeline {
         ] {
             let hov = is_hov(btn) && enabled;
             if hov {
-                self.fill_round(btn, 9.0, &surface2_b);
+                self.fill_round(btn, r_btn, &surface2_b);
             }
             self.draw_vec_icon(
                 icon,
@@ -1777,8 +1793,14 @@ impl ZeroCopyGpuPipeline {
 
         // Presets button with real SwatchBook Lucide icon (RTL-aware)
         if state.presets_menu_open || is_hov(layout.presets_btn) {
-            self.fill_round(layout.presets_btn, 9.0, &surface1_b);
-            self.stroke_round(layout.presets_btn, 9.0, &border_b, 1.0);
+            self.fill_round(layout.presets_btn, r_btn, &surface1_b);
+            self.stroke_fluent_specular_border(
+                layout.presets_btn,
+                r_btn,
+                &tokens,
+                state.accessibility,
+                false,
+            )?;
         }
         let presets_icon_x = if layout.rtl {
             layout.presets_btn.x + layout.presets_btn.width - 15.0
@@ -1818,7 +1840,7 @@ impl ZeroCopyGpuPipeline {
         // Export CTA button (`#10b981` fill when project has clips; muted/disabled when empty `P2-10`)
         let can_export = !state.doc.timeline.clips.is_empty();
         let export_hover = can_export && is_hov(layout.export_btn);
-        if can_export && tokens.mode == ThemeMode::Dark {
+        if can_export && tokens.mode == ThemeMode::Dark && !profile.accessibility.prefers_opaque() {
             let exp_glow_b = self.make_brush(tokens.brand.with_alpha(0.12))?;
             self.fill_round(
                 RectF {
@@ -1827,7 +1849,7 @@ impl ZeroCopyGpuPipeline {
                     width: layout.export_btn.width + 2.0,
                     height: layout.export_btn.height + 1.5,
                 },
-                11.0,
+                r_btn + 1.0,
                 &exp_glow_b,
             );
         }
@@ -1838,9 +1860,17 @@ impl ZeroCopyGpuPipeline {
         } else {
             self.make_brush(tokens.brand)?
         };
-        self.fill_round(layout.export_btn, 10.0, &export_fill);
+        self.fill_round(layout.export_btn, r_btn, &export_fill);
         if !can_export {
-            self.stroke_round(layout.export_btn, 10.0, &border_b, 1.0);
+            self.stroke_round(layout.export_btn, r_btn, &border_b, 1.0);
+        } else {
+            self.stroke_fluent_specular_border(
+                layout.export_btn,
+                r_btn,
+                &tokens,
+                state.accessibility,
+                false,
+            )?;
         }
         let export_ink = if can_export {
             tokens.accent_on
@@ -1981,15 +2011,32 @@ impl ZeroCopyGpuPipeline {
             self.d2d_context.FillRectangle(&d2d_rect(grip), &accent);
         }
 
-        // ── 6. Floating AppMenu & Modals ───────────────────────────────────
+        // ── 6. Floating AppMenu & Modals (Fluent 2 `8px` popovers + 1px directional specular top hairline) ─
         if let Some(menu_rect) = layout.app_menu_panel {
             let menu_bg_b = self.make_brush(if tokens.mode == ThemeMode::Light {
                 RgbaColor::from_hex(0xffffff, 1.0)
             } else {
                 tokens.surface_1
             })?;
-            self.fill_round(menu_rect, 12.0, &menu_bg_b);
-            self.stroke_round(menu_rect, 12.0, &border_hi_b, 1.0);
+            let shadow_b = self.make_brush(RgbaColor::from_hex(0x000000, 0.28))?;
+            self.fill_round(
+                RectF {
+                    x: menu_rect.x - 1.0,
+                    y: menu_rect.y + 3.0,
+                    width: menu_rect.width + 2.0,
+                    height: menu_rect.height + 2.0,
+                },
+                r_pop + 1.0,
+                &shadow_b,
+            );
+            self.fill_round(menu_rect, r_pop, &menu_bg_b);
+            self.stroke_fluent_specular_border(
+                menu_rect,
+                r_pop,
+                &tokens,
+                state.accessibility,
+                true,
+            )?;
             let mut sub_top = f32::INFINITY;
             let mut sub_bot = f32::NEG_INFINITY;
             let menu_focus_brd = self.make_brush(tokens.brand.with_alpha(0.45))?;
@@ -2006,10 +2053,10 @@ impl ZeroCopyGpuPipeline {
                         height: r.height,
                     };
                     if is_hov(*r) || kbd_focused {
-                        self.fill_round(sub_pill, 6.0, &surface2_b);
+                        self.fill_round(sub_pill, r_ctrl, &surface2_b);
                     }
                     if kbd_focused {
-                        self.stroke_round(sub_pill, 6.0, &menu_focus_brd, 1.0);
+                        self.stroke_round(sub_pill, r_ctrl, &menu_focus_brd, 1.0);
                     }
                     self.draw_text(
                         lbl,
@@ -2032,10 +2079,10 @@ impl ZeroCopyGpuPipeline {
                     )?;
                 } else {
                     if is_hov(*r) || kbd_focused {
-                        self.fill_round(*r, 7.0, &surface2_b);
+                        self.fill_round(*r, r_ctrl, &surface2_b);
                     }
                     if kbd_focused {
-                        self.stroke_round(*r, 7.0, &menu_focus_brd, 1.0);
+                        self.stroke_round(*r, r_ctrl, &menu_focus_brd, 1.0);
                     }
                     let item_icon = match act {
                         AppMenuAction::NewProject => VectorIcon::FolderPlus,
@@ -2158,8 +2205,8 @@ impl ZeroCopyGpuPipeline {
         }
 
         if let Some(pm_rect) = layout.presets_menu_panel {
-            self.fill_round(pm_rect, 12.0, &surface_b);
-            self.stroke_round(pm_rect, 12.0, &border_hi_b, 1.0);
+            self.fill_round(pm_rect, r_pop, &surface_b);
+            self.stroke_fluent_specular_border(pm_rect, r_pop, &tokens, state.accessibility, true)?;
             self.draw_text(
                 state.tr("settings.stylePresets.title", "Style presets"),
                 RectF {
@@ -2179,8 +2226,8 @@ impl ZeroCopyGpuPipeline {
         }
 
         if let Some(cp_rect) = layout.clip_picker_panel {
-            self.fill_round(cp_rect, 12.0, &surface_b);
-            self.stroke_round(cp_rect, 12.0, &border_hi_b, 1.0);
+            self.fill_round(cp_rect, r_pop, &surface_b);
+            self.stroke_fluent_specular_border(cp_rect, r_pop, &tokens, state.accessibility, true)?;
             self.draw_text(
                 "Choose a clip to edit",
                 RectF {
@@ -2200,8 +2247,8 @@ impl ZeroCopyGpuPipeline {
         }
 
         if let Some(ae_rect) = layout.auto_enhance_popover_panel {
-            self.fill_round(ae_rect, 10.0, &surface_b);
-            self.stroke_round(ae_rect, 10.0, &border_hi_b, 1.0);
+            self.fill_round(ae_rect, r_pop, &surface_b);
+            self.stroke_fluent_specular_border(ae_rect, r_pop, &tokens, state.accessibility, true)?;
             self.draw_panel_controls(state, &layout.auto_enhance_popover_controls)?;
             for (idx, ctrl) in layout.auto_enhance_popover_controls.iter().enumerate() {
                 let icon = if idx == 0 {
@@ -2220,8 +2267,8 @@ impl ZeroCopyGpuPipeline {
         }
 
         if let Some(aa_rect) = layout.add_audio_popover_panel {
-            self.fill_round(aa_rect, 10.0, &surface_b);
-            self.stroke_round(aa_rect, 10.0, &border_hi_b, 1.0);
+            self.fill_round(aa_rect, r_pop, &surface_b);
+            self.stroke_fluent_specular_border(aa_rect, r_pop, &tokens, state.accessibility, true)?;
             self.draw_panel_controls(state, &layout.add_audio_popover_controls)?;
             for (idx, ctrl) in layout.add_audio_popover_controls.iter().enumerate() {
                 let (icon, col) = if idx == 0 {
@@ -2250,11 +2297,11 @@ impl ZeroCopyGpuPipeline {
                     width: lp_rect.width + 2.0,
                     height: lp_rect.height + 2.0,
                 },
-                11.0,
+                r_pop + 1.0,
                 &shadow_b,
             );
-            self.fill_round(lp_rect, 10.0, &surface_b);
-            self.stroke_round(lp_rect, 10.0, &border_hi_b, 1.0);
+            self.fill_round(lp_rect, r_pop, &surface_b);
+            self.stroke_fluent_specular_border(lp_rect, r_pop, &tokens, state.accessibility, true)?;
             self.draw_text(
                 &layout.layout_popover_header,
                 RectF {
@@ -2410,6 +2457,9 @@ impl ZeroCopyGpuPipeline {
             width: box_w,
             height: box_h,
         };
+        let profile = state.design_profile();
+        let r_tip = profile.radii.tooltip;
+        let opaque = profile.accessibility.prefers_opaque();
         let shadow_b = self.make_brush(RgbaColor::from_hex(0x000000, 0.34))?;
         self.fill_round(
             RectF {
@@ -2418,7 +2468,7 @@ impl ZeroCopyGpuPipeline {
                 width: tip_r.width + 2.0,
                 height: tip_r.height + 2.0,
             },
-            8.0,
+            r_tip + 1.0,
             &shadow_b,
         );
         let bg_hex = if tokens.mode == ThemeMode::Dark {
@@ -2426,10 +2476,15 @@ impl ZeroCopyGpuPipeline {
         } else {
             0x18181b
         };
-        let bg_b = self.make_brush(RgbaColor::from_hex(bg_hex, 0.98))?;
-        let brd_b = self.make_brush(RgbaColor::from_hex(0xffffff, 0.12))?;
-        self.fill_round(tip_r, 7.0, &bg_b);
-        self.stroke_round(tip_r, 7.0, &brd_b, 1.0);
+        let bg_b = self.make_brush(RgbaColor::from_hex(bg_hex, if opaque { 1.0 } else { 0.95 }))?;
+        self.fill_round(tip_r, r_tip, &bg_b);
+        self.stroke_fluent_specular_border(
+            tip_r,
+            r_tip,
+            &ThemeTokens::dark(),
+            state.accessibility,
+            true,
+        )?;
 
         let fg_b = self.make_brush(RgbaColor::from_hex(0xf4f4f5, 1.0))?;
         let text_y = tip_r.y + pad_y + ((content_h - text_h) * 0.5).max(0.0);
@@ -2541,10 +2596,13 @@ impl ZeroCopyGpuPipeline {
             return Ok(());
         };
         let tokens = state.tokens();
+        let profile = state.design_profile();
+        let r_pop = profile.radii.popover;
+        let r_ctrl = profile.radii.control;
         let g = cp.geometry(layout.width, layout.height, layout.rtl);
         let panel = g.panel;
 
-        // Elevation shadow + surface card matching `ColorField.tsx:130-142` (`216px`, `borderRadius: 14`)
+        // Elevation shadow + Fluent 2 `8px` surface card with 1px directional specular top hairline
         let shadow_outer = self.make_brush(RgbaColor::from_hex(0x000000, 0.30))?;
         let shadow_inner = self.make_brush(RgbaColor::from_hex(0x000000, 0.18))?;
         self.fill_round(
@@ -2554,7 +2612,7 @@ impl ZeroCopyGpuPipeline {
                 width: panel.width + 4.0,
                 height: panel.height + 4.0,
             },
-            15.0,
+            r_pop + 1.0,
             &shadow_outer,
         );
         self.fill_round(
@@ -2564,7 +2622,7 @@ impl ZeroCopyGpuPipeline {
                 width: panel.width + 2.0,
                 height: panel.height + 2.0,
             },
-            14.5,
+            r_pop + 0.5,
             &shadow_inner,
         );
 
@@ -2575,15 +2633,15 @@ impl ZeroCopyGpuPipeline {
         let white_b = self.make_brush(RgbaColor::from_hex(0xffffff, 1.0))?;
         let dark_ring_b = self.make_brush(RgbaColor::from_hex(0x000000, 0.45))?;
 
-        self.fill_round(panel, 14.0, &bg_b);
-        self.stroke_round(panel, 14.0, &brd_b, 1.0);
+        self.fill_round(panel, r_pop, &bg_b);
+        self.stroke_fluent_specular_border(panel, r_pop, &tokens, state.accessibility, true)?;
 
         // Optional Gradient Mode bar (`1-color` / `2-stop`, Stop 1/2 chips, Angle cycle)
         if let Some(mr) = g.mode_toggle_rect {
-            self.fill_round(mr, 6.0, &s2_b);
+            self.fill_round(mr, r_ctrl, &s2_b);
             self.stroke_round(
                 mr,
-                6.0,
+                r_ctrl,
                 if cp.two_stop_mode { &accent_b } else { &brd_b },
                 1.0,
             );
@@ -2844,6 +2902,9 @@ impl ZeroCopyGpuPipeline {
             return Ok(());
         };
         let tokens = state.tokens();
+        let profile = state.design_profile();
+        let r_pop = profile.radii.popover;
+        let r_ctrl = profile.radii.control;
         let panel = dd.panel_rect(layout.width, layout.height);
         let shadow_outer = self.make_brush(RgbaColor::from_hex(0x000000, 0.28))?;
         let shadow_inner = self.make_brush(RgbaColor::from_hex(0x000000, 0.18))?;
@@ -2854,7 +2915,7 @@ impl ZeroCopyGpuPipeline {
                 width: panel.width + 4.0,
                 height: panel.height + 4.0,
             },
-            12.0,
+            r_pop + 2.0,
             &shadow_outer,
         );
         self.fill_round(
@@ -2864,17 +2925,16 @@ impl ZeroCopyGpuPipeline {
                 width: panel.width + 2.0,
                 height: panel.height + 2.0,
             },
-            11.0,
+            r_pop + 1.0,
             &shadow_inner,
         );
 
         let bg_b = self.make_brush(tokens.surface_2)?;
-        let brd_b = self.make_brush(tokens.border_hi)?;
         let hov_b = self.make_brush(tokens.surface_3)?;
         let danger_hov_b = self.make_brush(RgbaColor::from_hex(0xEF4444, 0.20))?;
         let badge_bg_b = self.make_brush(tokens.surface_1)?;
-        self.fill_round(panel, 10.0, &bg_b);
-        self.stroke_round(panel, 10.0, &brd_b, 1.0);
+        self.fill_round(panel, r_pop, &bg_b);
+        self.stroke_fluent_specular_border(panel, r_pop, &tokens, state.accessibility, true)?;
 
         let clip_r = RectF {
             x: panel.x + 1.0,
@@ -2900,7 +2960,7 @@ impl ZeroCopyGpuPipeline {
             }
             let is_hot = hover_idx == Some(idx);
             if is_hot {
-                self.fill_round(row, 6.0, if opt.danger { &danger_hov_b } else { &hov_b });
+                self.fill_round(row, r_ctrl, if opt.danger { &danger_hov_b } else { &hov_b });
             }
             let left_pad = if has_any_check { 26.0 } else { 10.0 };
             if opt.checked {
@@ -4002,9 +4062,16 @@ impl ZeroCopyGpuPipeline {
             )?;
 
             // Capabilities card with 3 mint bullets
+            let r_panel = state.design_profile().radii.panel;
             let cap_card = ob.card_rect;
-            self.fill_round(cap_card, 12.0, &card_b);
-            self.stroke_round(cap_card, 12.0, &border_b, 1.0);
+            self.fill_round(cap_card, r_panel, &card_b);
+            self.stroke_fluent_specular_border(
+                cap_card,
+                r_panel,
+                &tokens,
+                state.accessibility,
+                false,
+            )?;
             let bullets = [
                 "Cut silences, tighten pauses, drop filler words",
                 "Add captions, zoom on the camera, generate a title",
@@ -4099,12 +4166,13 @@ impl ZeroCopyGpuPipeline {
                         width: bubble_w,
                         height: bh,
                     };
+                    let r_bubble = state.design_profile().radii.panel;
                     if is_user {
-                        self.fill_round(bubble, 10.0, &user_fill);
-                        self.stroke_round(bubble, 10.0, &user_brd, 1.0);
+                        self.fill_round(bubble, r_bubble, &user_fill);
+                        self.stroke_round(bubble, r_bubble, &user_brd, 1.0);
                     } else {
-                        self.fill_round(bubble, 10.0, &card_b);
-                        self.stroke_round(bubble, 10.0, &border_b, 1.0);
+                        self.fill_round(bubble, r_bubble, &card_b);
+                        self.stroke_round(bubble, r_bubble, &border_b, 1.0);
                     }
                     if let Ok(measured) = self.create_styled_text_layout(
                         body,
@@ -4333,6 +4401,11 @@ impl ZeroCopyGpuPipeline {
         layout: &EditorLayout,
     ) -> Result<()> {
         let tokens = state.tokens();
+        let profile = state.design_profile();
+        let r_panel = profile.radii.panel;
+        let r_pop = profile.radii.popover;
+        let r_rail_btn =
+            CornerRadiusScale::concentric_inner(r_panel, 2.0, profile.radii.control);
         let hover = state.hover_point;
         let is_hov = |r: RectF| hover.is_some_and(|(hx, hy)| r.contains(hx, hy));
 
@@ -4341,15 +4414,21 @@ impl ZeroCopyGpuPipeline {
         let border_b = self.make_brush(tokens.border)?;
         let accent_soft_b = self.make_brush(tokens.accent_soft)?;
 
-        // Rightmost 52px vertical floating facet rail (`.facetRail` — borderless soft active pill, no extra divider)
-        self.fill_round(layout.rail, 14.0, &surface_b);
-        self.stroke_round(layout.rail, 14.0, &border_b, 1.0);
+        // Rightmost 52px vertical floating facet rail (Fluent 2 `8px` panel + 1px directional specular top hairline)
+        self.fill_round(layout.rail, r_panel, &surface_b);
+        self.stroke_fluent_specular_border(
+            layout.rail,
+            r_panel,
+            &tokens,
+            state.accessibility,
+            false,
+        )?;
         for &(facet, rect) in &layout.inspector_facet_btns {
             let active = state.inspector_open && (state.selected_id.is_none() || state.narration_panel()) && state.facet == facet;
             if active {
-                self.fill_round(rect, 10.0, &accent_soft_b);
+                self.fill_round(rect, r_rail_btn, &accent_soft_b);
             } else if is_hov(rect) {
-                self.fill_round(rect, 10.0, &surface2_b);
+                self.fill_round(rect, r_rail_btn, &surface2_b);
             }
             let icon = match facet {
                 InspectorFacet::Effects => VectorIcon::SlidersVertical,
@@ -4379,9 +4458,9 @@ impl ZeroCopyGpuPipeline {
         }
         let edit_clip_active = state.dialog == ActiveDialog::EditClip;
         if edit_clip_active {
-            self.fill_round(layout.rail_edit_clip_btn, 10.0, &accent_soft_b);
+            self.fill_round(layout.rail_edit_clip_btn, r_rail_btn, &accent_soft_b);
         } else if is_hov(layout.rail_edit_clip_btn) {
-            self.fill_round(layout.rail_edit_clip_btn, 10.0, &surface2_b);
+            self.fill_round(layout.rail_edit_clip_btn, r_rail_btn, &surface2_b);
         }
         self.draw_vec_icon(
             VectorIcon::Pencil,
@@ -4395,10 +4474,16 @@ impl ZeroCopyGpuPipeline {
             },
         );
 
-        // Adjacent Floating Inspector Card (`.inspector` — `16px` radius, `--surface-1`)
+        // Adjacent Floating Inspector Card (Fluent 2 `8px` panel, opaque `--surface-1`, 1px specular hairline)
         if layout.inspector.width > 10.0 {
-            self.fill_round(layout.inspector, 16.0, &surface_b);
-            self.stroke_round(layout.inspector, 16.0, &border_b, 1.0);
+            self.fill_round(layout.inspector, r_panel, &surface_b);
+            self.stroke_fluent_specular_border(
+                layout.inspector,
+                r_panel,
+                &tokens,
+                state.accessibility,
+                false,
+            )?;
 
             let (hdr_icon, hdr_title) = if let Some(sel) = state.selected_id.as_deref().filter(|_| !state.narration_panel()) {
                 let is_layout_seg = openscreen_core::layout_regions::layout_runs(&state.doc)
@@ -4678,9 +4763,14 @@ impl ZeroCopyGpuPipeline {
             if state.help_popover_open {
                 let help_r = crate::ui_model::inspector_help_popover_rect(layout.inspector);
                 let pop_b = self.make_brush(tokens.surface_2)?;
-                let brd_b = self.make_brush(tokens.border_hi)?;
-                self.fill_round(help_r, 9.0, &pop_b);
-                self.stroke_round(help_r, 9.0, &brd_b, 1.0);
+                self.fill_round(help_r, r_pop, &pop_b);
+                self.stroke_fluent_specular_border(
+                    help_r,
+                    r_pop,
+                    &tokens,
+                    state.accessibility,
+                    true,
+                )?;
                 let help_text = match state.facet {
                     InspectorFacet::Effects => state.tr(
                         "settings.effects.help",
@@ -6531,6 +6621,7 @@ impl ZeroCopyGpuPipeline {
                         )?;
                         continue;
                     }
+                    let r_chip = state.design_profile().radii.timeline_region;
                     let fill = if ctrl.active {
                         &accent_soft_b
                     } else if hov {
@@ -6538,11 +6629,11 @@ impl ZeroCopyGpuPipeline {
                     } else {
                         &s2_b
                     };
-                    self.fill_round(ctrl.rect, 8.0, fill);
+                    self.fill_round(ctrl.rect, r_chip, fill);
                     if ctrl.active {
-                        self.stroke_round_crisp(ctrl.rect, 8.0, &brand_b);
+                        self.stroke_round_crisp(ctrl.rect, r_chip, &brand_b);
                     } else {
-                        self.stroke_round(ctrl.rect, 8.0, &border_b, 1.0);
+                        self.stroke_round(ctrl.rect, r_chip, &border_b, 1.0);
                     }
                     if let ControlVisual::FrameTile(icon) = ctrl.visual {
                         self.draw_vec_icon(
@@ -6732,12 +6823,15 @@ impl ZeroCopyGpuPipeline {
                     }
                 }
                 PanelControlKind::ActionButton => {
+                    let radii = state.design_profile().radii;
+                    let r_action = radii.timeline_region;
+                    let r_compact = radii.control;
                     if let ControlVisual::PrimaryIconButton(icon) = ctrl.visual {
                         if ctrl.active {
-                            self.fill_round(ctrl.rect, 9.0, &brand_b);
+                            self.fill_round(ctrl.rect, r_action, &brand_b);
                         } else {
-                            self.fill_round(ctrl.rect, 9.0, &s2_b);
-                            self.stroke_round(ctrl.rect, 9.0, &border_b, 1.0);
+                            self.fill_round(ctrl.rect, r_action, &s2_b);
+                            self.stroke_round(ctrl.rect, r_action, &border_b, 1.0);
                         }
                         let fg_col = if ctrl.active { tokens.accent_on } else { tokens.muted };
                         let lbl_w = self.measure_text_width(
@@ -6771,7 +6865,7 @@ impl ZeroCopyGpuPipeline {
                             &state.locale,
                         )?;
                     } else if let ControlVisual::InlineActionBadge(icon) = ctrl.visual {
-                        self.fill_round(ctrl.rect, 5.0, &brand_b);
+                        self.fill_round(ctrl.rect, r_compact, &brand_b);
                         self.draw_vec_icon(
                             icon,
                             ctrl.rect.x + ctrl.rect.width * 0.5,
@@ -6783,7 +6877,7 @@ impl ZeroCopyGpuPipeline {
                         let dsoft = self.make_brush(tokens.danger_soft)?;
                         let dbrd = self.make_brush(tokens.danger)?;
                         let is_compact = ctrl.id == "tr.inline.delete";
-                        let rad = if is_compact { 6.0 } else { 9.0 };
+                        let rad = if is_compact { r_compact } else { r_action };
                         let icon_sz = if is_compact { 11.5 } else { 13.5 };
                         self.fill_round(ctrl.rect, rad, &dsoft);
                         self.stroke_round(ctrl.rect, rad, &dbrd, 1.0);
@@ -6825,8 +6919,8 @@ impl ZeroCopyGpuPipeline {
                             )?;
                         }
                     } else if ctrl.id == "tr.inline.commit" && !ctrl.active {
-                        self.fill_round(ctrl.rect, 6.0, &s2_b);
-                        self.stroke_round(ctrl.rect, 6.0, &border_b, 1.0);
+                        self.fill_round(ctrl.rect, r_compact, &s2_b);
+                        self.stroke_round(ctrl.rect, r_compact, &border_b, 1.0);
                         self.draw_text(
                             &ctrl.label,
                             ctrl.rect,
@@ -6838,7 +6932,7 @@ impl ZeroCopyGpuPipeline {
                             &state.locale,
                         )?;
                     } else {
-                        let rad = if ctrl.id == "tr.inline.commit" { 6.0 } else { 9.0 };
+                        let rad = if ctrl.id == "tr.inline.commit" { r_compact } else { r_action };
                         self.fill_round(ctrl.rect, rad, &brand_b);
                         self.draw_text(
                             &ctrl.label,
@@ -9987,6 +10081,136 @@ impl ZeroCopyGpuPipeline {
             1.0,
             None,
         );
+    }
+
+    /// Paint a Fluent 2 translucent (or accessibility-opaque) floating Direct2D surface
+    /// with optional top highlight sheen and crisp 1px directional top specular border.
+    pub(crate) unsafe fn draw_fluent_surface(
+        &self,
+        r: RectF,
+        radius: f32,
+        surface: &FluentSurfaceSpec,
+    ) -> Result<()> {
+        if r.width <= 0.5 || r.height <= 0.5 {
+            return Ok(());
+        }
+        let rad = radius.min(r.width * 0.5).min(r.height * 0.5).max(0.0);
+        let rr = D2D1_ROUNDED_RECT {
+            rect: d2d_rect(r),
+            radiusX: rad,
+            radiusY: rad,
+        };
+        let top_pt = D2D_POINT_2F { x: r.x, y: r.y };
+        let bot_pt = D2D_POINT_2F {
+            x: r.x,
+            y: r.y + r.height,
+        };
+
+        if surface.opaque {
+            let solid = self.make_brush(surface.fill_top)?;
+            self.d2d_context.FillRoundedRectangle(&rr, &solid);
+        } else if let Some(fill_grad) =
+            self.make_linear_gradient_brush(top_pt, bot_pt, surface.fill_top, surface.fill_bot)
+        {
+            self.d2d_context.FillRoundedRectangle(&rr, &fill_grad);
+        } else {
+            let solid = self.make_brush(surface.fill_bot)?;
+            self.d2d_context.FillRoundedRectangle(&rr, &solid);
+        }
+
+        if surface.draw_sheen && surface.sheen_top.a > 0.001 {
+            let stop = surface.sheen_stop.clamp(0.05, 1.0);
+            if let Some(sheen_grad) = self.make_multi_gradient_brush(
+                top_pt,
+                bot_pt,
+                &[
+                    (0.0, surface.sheen_top),
+                    (stop, RgbaColor::from_hex(0xffffff, 0.0)),
+                ],
+            ) {
+                self.d2d_context.FillRoundedRectangle(&rr, &sheen_grad);
+            }
+        }
+
+        let half_w = surface.border_width * 0.5;
+        let inset = RectF {
+            x: r.x.round() + half_w,
+            y: r.y.round() + half_w,
+            width: (r.width.round() - surface.border_width).max(1.0),
+            height: (r.height.round() - surface.border_width).max(1.0),
+        };
+        let brd_rr = D2D1_ROUNDED_RECT {
+            rect: d2d_rect(inset),
+            radiusX: (rad - half_w).max(0.0),
+            radiusY: (rad - half_w).max(0.0),
+        };
+        if surface.opaque {
+            let brd = self.make_brush(surface.border_top)?;
+            self.d2d_context
+                .DrawRoundedRectangle(&brd_rr, &brd, surface.border_width, None);
+        } else if let Some(brd_grad) = self.make_multi_gradient_brush(
+            top_pt,
+            bot_pt,
+            &[
+                (0.0, surface.border_top),
+                (0.28, surface.border_mid),
+                (1.0, surface.border_bot),
+            ],
+        ) {
+            self.d2d_context
+                .DrawRoundedRectangle(&brd_rr, &brd_grad, surface.border_width, None);
+        } else {
+            let brd = self.make_brush(surface.border_mid)?;
+            self.d2d_context
+                .DrawRoundedRectangle(&brd_rr, &brd, surface.border_width, None);
+        }
+        Ok(())
+    }
+
+    /// Draw a crisp 1px (or 1.5px high-contrast) Fluent 2 directional top-specular hairline border
+    /// around editor floating popovers, inspector cards, dropdowns, and modal dialogs.
+    pub(crate) unsafe fn stroke_fluent_specular_border(
+        &self,
+        r: RectF,
+        radius: f32,
+        tokens: &ThemeTokens,
+        prefs: AccessibilityPrefs,
+        elevated: bool,
+    ) -> Result<()> {
+        if r.width <= 1.0 || r.height <= 1.0 {
+            return Ok(());
+        }
+        let (top, mid, bot, width) = resolve_fluent_specular_border(tokens, prefs, elevated);
+        let half_w = width * 0.5;
+        let inset = RectF {
+            x: r.x.round() + half_w,
+            y: r.y.round() + half_w,
+            width: (r.width.round() - width).max(1.0),
+            height: (r.height.round() - width).max(1.0),
+        };
+        let rad = (radius - half_w).max(0.0);
+        let rr = D2D1_ROUNDED_RECT {
+            rect: d2d_rect(inset),
+            radiusX: rad,
+            radiusY: rad,
+        };
+        if prefs.prefers_opaque() {
+            let brd = self.make_brush(top)?;
+            self.d2d_context.DrawRoundedRectangle(&rr, &brd, width, None);
+        } else if let Some(grad) = self.make_multi_gradient_brush(
+            D2D_POINT_2F { x: r.x, y: r.y },
+            D2D_POINT_2F {
+                x: r.x,
+                y: r.y + r.height,
+            },
+            &[(0.0, top), (0.24, mid), (1.0, bot)],
+        ) {
+            self.d2d_context.DrawRoundedRectangle(&rr, &grad, width, None);
+        } else {
+            let brd = self.make_brush(mid)?;
+            self.d2d_context.DrawRoundedRectangle(&rr, &brd, width, None);
+        }
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]

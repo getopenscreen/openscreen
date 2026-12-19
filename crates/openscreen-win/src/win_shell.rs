@@ -21,7 +21,7 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::Graphics::Dwm::{
     DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWCP_DONOTROUND, DWMWCP_ROUND,
-    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
+    DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
 };
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, CreateBitmap, CreateDIBSection, DeleteObject,
@@ -76,7 +76,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOVE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE,
     WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NULL, WM_PAINT, WM_QUIT, WM_RBUTTONUP, WM_SETCURSOR,
-    WM_SETICON, WM_SIZE, WM_VSCROLL, WNDCLASSEXW,
+    WM_SETICON, WM_SETTINGCHANGE, WM_SIZE, WM_THEMECHANGED, WM_VSCROLL, WNDCLASSEXW,
     WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_EX_TRANSPARENT, WS_OVERLAPPEDWINDOW, WS_POPUP,
 };
@@ -116,7 +116,8 @@ use crate::settings_store::{
     probe_stt_runtime, resolve_tts_api_key, save_persisted_settings,
     tts_secret_account, TTS_PROVIDER_SPECS,
 };
-use crate::theme::ThemeMode;
+use crate::theme::{AccessibilityPrefs, ThemeMode};
+use crate::win_design::{dwm_border_colorref, query_windows_accessibility_prefs};
 use crate::uia::WindowsAccessKitHost;
 use crate::ui_model::{
     apply_crop_drag, apply_webcam_framing_drag, build_hud_uia_tree, clip_delete_badge_rect,
@@ -243,6 +244,47 @@ pub fn apply_dwm_theme(hwnd: HWND, theme: ThemeMode) {
             (&dark as *const BOOL).cast(),
             std::mem::size_of::<BOOL>() as u32,
         );
+    }
+}
+
+/// Apply subtle Windows 11 Fluent 2 DWM window chrome on the Editor HWND:
+/// immersive dark mode, native 8px rounded corners (`DWMWCP_ROUND`), and theme-matched
+/// `DWMWA_BORDER_COLOR` (graceful no-op on Windows 10; restores system High Contrast frame).
+///
+/// NEVER call this on `hud_hwnd` (which must stay `DWMWCP_DONOTROUND` with DirectComposition
+/// per-pixel alpha and zero DWM system backdrop).
+pub fn apply_dwm_editor_chrome(hwnd: HWND, theme: ThemeMode, prefs: AccessibilityPrefs) {
+    apply_dwm_theme(hwnd, theme);
+    let corner_pref = DWMWCP_ROUND;
+    let border_color = dwm_border_colorref(theme, prefs);
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            (&corner_pref as *const _) as *const c_void,
+            std::mem::size_of_val(&corner_pref) as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            (&border_color as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
+    }
+}
+
+/// Re-query Windows OS accessibility preferences (`EnableTransparency` + `SPI_GETHIGHCONTRAST`)
+/// on `WM_SETTINGCHANGE` / `WM_THEMECHANGED` and trigger repaints if changed.
+fn refresh_windows_accessibility(ctx: &mut EditorWindowCtx, force_repaint: bool) {
+    let prefs = query_windows_accessibility_prefs();
+    let changed = prefs != ctx.state.accessibility || prefs != ctx.hud.accessibility;
+    if changed || force_repaint {
+        ctx.state.accessibility = prefs;
+        ctx.hud.accessibility = prefs;
+        apply_dwm_editor_chrome(ctx.editor_hwnd, ctx.state.theme, prefs);
+        ctx.state.scene_dirty = true;
+        ctx.needs_render = true;
+        ctx.hud_needs_paint = true;
     }
 }
 
@@ -1853,15 +1895,10 @@ impl Win32PilotSession {
         unsafe {
             DragAcceptFiles(editor_hwnd, true);
         }
-        apply_dwm_theme(editor_hwnd, state.theme);
+        let initial_accessibility = query_windows_accessibility_prefs();
+        state.accessibility = initial_accessibility;
+        apply_dwm_editor_chrome(editor_hwnd, state.theme, initial_accessibility);
         unsafe {
-            let pref = DWMWCP_ROUND;
-            let _ = DwmSetWindowAttribute(
-                editor_hwnd,
-                DWMWA_WINDOW_CORNER_PREFERENCE,
-                (&pref as *const _) as *const c_void,
-                std::mem::size_of_val(&pref) as u32,
-            );
             let margins = MARGINS {
                 cxLeftWidth: 0,
                 cxRightWidth: 0,
@@ -1888,6 +1925,7 @@ impl Win32PilotSession {
             !disable_content_protection,
         );
         hud.active_locale = state.locale.clone();
+        hud.accessibility = initial_accessibility;
         hud.locale_label = state
             .locale
             .split('-')
@@ -4252,6 +4290,9 @@ unsafe extern "system" fn editor_wnd_proc(
                 ctx.layout_dirty = true;
                 ctx.needs_render = true;
                 return LRESULT(0);
+            }
+            WM_SETTINGCHANGE | WM_THEMECHANGED => {
+                refresh_windows_accessibility(ctx, msg == WM_THEMECHANGED);
             }
             WM_MOVE => {
                 persist_editor_window_bounds(hwnd, &ctx.state.settings_dir);
@@ -8194,7 +8235,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         ThemeMode::Dark => ThemeMode::Light,
                         ThemeMode::Light => ThemeMode::Dark,
                     };
-                    apply_dwm_theme(hwnd, ctx.state.theme);
+                    apply_dwm_editor_chrome(hwnd, ctx.state.theme, ctx.state.accessibility);
                     notes_window::sync_notes_window_theme(ctx);
                 }
                 AppMenuAction::ToggleLanguageSubmenu => {
@@ -8407,7 +8448,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                 ThemeMode::Dark => ThemeMode::Light,
                 ThemeMode::Light => ThemeMode::Dark,
             };
-            apply_dwm_theme(hwnd, ctx.state.theme);
+            apply_dwm_editor_chrome(hwnd, ctx.state.theme, ctx.state.accessibility);
         }
         UiControlHit::OpenLocaleDropdown => {
             ctx.state.app_menu_open = false;
@@ -13311,6 +13352,9 @@ unsafe extern "system" fn hud_wnd_proc(
                     ctx.hud_needs_paint = true;
                     return LRESULT(0);
                 }
+            }
+            WM_SETTINGCHANGE | WM_THEMECHANGED => {
+                refresh_windows_accessibility(ctx, msg == WM_THEMECHANGED);
             }
             WM_MOVE => {
                 let hud_scale = window_dpi(hwnd) / 96.0;

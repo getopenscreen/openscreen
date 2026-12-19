@@ -40,8 +40,16 @@ impl ZeroCopyGpuPipeline {
                 },
                 &dim_b,
             );
-            self.fill_round(dialog_rect, 16.0, surface_b);
-            self.stroke_round(dialog_rect, 16.0, border_hi_b, 1.0);
+            let r_modal = state.design_profile().radii.panel;
+            let _ = border_hi_b;
+            self.fill_round(dialog_rect, r_modal, surface_b);
+            self.stroke_fluent_specular_border(
+                dialog_rect,
+                r_modal,
+                &tokens,
+                state.accessibility,
+                true,
+            )?;
 
             let (dlg_title, dlg_subtitle, title_icon): (&str, Option<String>, Option<VectorIcon>) =
                 match state.dialog {

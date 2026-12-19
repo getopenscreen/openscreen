@@ -444,19 +444,22 @@ public struct BlurDataModel: Codable, Equatable, Sendable {
     public var color: String
     public var intensity: Double
     public var blockSize: Double
+    public var freehandPoints: [Point2DModel]?
 
     public init(
         type: String = "mosaic",
         shape: String = "rectangle",
         color: String = "black",
-        intensity: Double = 0.65,
-        blockSize: Double = 14
+        intensity: Double = 12.0,
+        blockSize: Double = 14.0,
+        freehandPoints: [Point2DModel]? = nil
     ) {
         self.type = type
         self.shape = shape
         self.color = color
         self.intensity = intensity
         self.blockSize = blockSize
+        self.freehandPoints = freehandPoints
     }
 }
 
@@ -465,16 +468,60 @@ public struct AxcutAnnotationRegionModel: Codable, Equatable, Identifiable, Send
     public var startMs: Double
     public var endMs: Double
     public var clipId: String?
+    public var sourceStartSec: Double?
+    public var sourceEndSec: Double?
     public var type: AnnotationTypeModel
     public var content: String
     public var textContent: String?
     public var imageContent: String?
+    public var space: String?
     public var position: Point2DModel
     public var size: Size2DModel
     public var style: AnnotationStyleModel
     public var zIndex: UInt32
+    public var annotationSource: String?
     public var figureData: FigureDataModel?
     public var blurData: BlurDataModel?
+
+    public init(
+        id: String,
+        startMs: Double,
+        endMs: Double,
+        clipId: String? = nil,
+        sourceStartSec: Double? = nil,
+        sourceEndSec: Double? = nil,
+        type: AnnotationTypeModel,
+        content: String,
+        textContent: String? = nil,
+        imageContent: String? = nil,
+        space: String? = nil,
+        position: Point2DModel,
+        size: Size2DModel,
+        style: AnnotationStyleModel,
+        zIndex: UInt32,
+        annotationSource: String? = nil,
+        figureData: FigureDataModel? = nil,
+        blurData: BlurDataModel? = nil
+    ) {
+        self.id = id
+        self.startMs = startMs
+        self.endMs = endMs
+        self.clipId = clipId
+        self.sourceStartSec = sourceStartSec
+        self.sourceEndSec = sourceEndSec
+        self.type = type
+        self.content = content
+        self.textContent = textContent
+        self.imageContent = imageContent
+        self.space = space
+        self.position = position
+        self.size = size
+        self.style = style
+        self.zIndex = zIndex
+        self.annotationSource = annotationSource
+        self.figureData = figureData
+        self.blurData = blurData
+    }
 }
 
 public struct ZoomFocusModel: Codable, Equatable, Sendable {
@@ -492,6 +539,8 @@ public struct AxcutZoomRegionModel: Codable, Equatable, Identifiable, Sendable {
     public var startMs: Double
     public var endMs: Double
     public var clipId: String?
+    public var sourceStartSec: Double?
+    public var sourceEndSec: Double?
     public var depth: UInt8
     public var focus: ZoomFocusModel
     public var focusMode: String?
@@ -505,6 +554,8 @@ public struct AxcutZoomRegionModel: Codable, Equatable, Identifiable, Sendable {
         startMs: Double,
         endMs: Double,
         clipId: String? = nil,
+        sourceStartSec: Double? = nil,
+        sourceEndSec: Double? = nil,
         depth: UInt8 = 2,
         focus: ZoomFocusModel = ZoomFocusModel(),
         focusMode: String? = "manual",
@@ -517,6 +568,8 @@ public struct AxcutZoomRegionModel: Codable, Equatable, Identifiable, Sendable {
         self.startMs = startMs
         self.endMs = endMs
         self.clipId = clipId
+        self.sourceStartSec = sourceStartSec
+        self.sourceEndSec = sourceEndSec
         self.depth = depth
         self.focus = focus
         self.focusMode = focusMode
@@ -589,7 +642,30 @@ public struct LayoutRegionModel: Codable, Equatable, Identifiable, Sendable {
     public var startMs: Double
     public var endMs: Double
     public var clipId: String?
+    public var sourceStartSec: Double?
+    public var sourceEndSec: Double?
     public var preset: LayoutPresetModel
+    public var legacyCamera: AnyCodableValue?
+
+    public init(
+        id: String,
+        startMs: Double,
+        endMs: Double,
+        clipId: String? = nil,
+        sourceStartSec: Double? = nil,
+        sourceEndSec: Double? = nil,
+        preset: LayoutPresetModel,
+        legacyCamera: AnyCodableValue? = nil
+    ) {
+        self.id = id
+        self.startMs = startMs
+        self.endMs = endMs
+        self.clipId = clipId
+        self.sourceStartSec = sourceStartSec
+        self.sourceEndSec = sourceEndSec
+        self.preset = preset
+        self.legacyCamera = legacyCamera
+    }
 }
 
 // MARK: - Composition / Background / Cursor Editor State
@@ -670,6 +746,7 @@ public struct EditorCompositionSettings: Equatable, Sendable {
     public var cursorClickSound: Bool = false
     public var cursorClickSoundGainDb: Double = 0.0
     public var cursorAsArrow: [String] = []
+    public var voiceEnhance: Bool = false
 
     public var clickBounce: Bool {
         get { cursorClickBounce > 0.05 }
@@ -746,7 +823,18 @@ public struct EditorCompositionSettings: Equatable, Sendable {
                 }
             }(),
             camShape: webcamShape == .square ? "Square" : "Rectangle",
-            camAnchor: webcamAnchor,
+            camAnchor: {
+                switch webcamAnchor {
+                case "TopLeft": return "TopLeft"
+                case "TopCenter", "Top": return "Top"
+                case "TopRight": return "TopRight"
+                case "MiddleLeft", "Left": return "Left"
+                case "MiddleRight", "Right": return "Right"
+                case "BottomLeft": return "BottomLeft"
+                case "BottomCenter", "Bottom": return "Bottom"
+                default: return "BottomRight"
+                }
+            }(),
             camSizePct: Float(webcamSize * 100.0),
             camBgMode: webcamBackgroundMode,
             camShadow: webcamShadow,
@@ -781,7 +869,7 @@ public struct EditorCompositionSettings: Equatable, Sendable {
         shadowLevel = appearance.shadowLevel
         switch appearance.frameStyle {
         case "Window": framePreset = frameTheme == "Light" ? .windowLight : .windowDark
-        case "Browser": framePreset = .monitor
+        case "Browser", "Monitor": framePreset = .monitor
         case "Laptop": framePreset = .laptop
         case "Phone": framePreset = .phone
         default: framePreset = .none
@@ -802,8 +890,22 @@ public struct EditorCompositionSettings: Equatable, Sendable {
         case "NoWebcam": layoutPreset = .noWebcam
         default: layoutPreset = .pictureInPicture
         }
-        webcamShape = appearance.camShape == "Square" ? .square : .rounded
-        webcamAnchor = appearance.camAnchor
+        switch appearance.camShape {
+        case "Square": webcamShape = .square
+        case "Circle": webcamShape = .circle
+        default: webcamShape = .rounded
+        }
+        switch appearance.camAnchor {
+        case "TopLeft": webcamAnchor = "TopLeft"
+        case "Top", "TopCenter": webcamAnchor = "TopCenter"
+        case "TopRight": webcamAnchor = "TopRight"
+        case "Left", "MiddleLeft": webcamAnchor = "MiddleLeft"
+        case "Center": webcamAnchor = "Center"
+        case "Right", "MiddleRight": webcamAnchor = "MiddleRight"
+        case "BottomLeft": webcamAnchor = "BottomLeft"
+        case "Bottom", "BottomCenter": webcamAnchor = "BottomCenter"
+        default: webcamAnchor = "BottomRight"
+        }
         webcamSize = max(0.12, min(0.45, Double(appearance.camSizePct) / 100.0))
         webcamBackgroundMode = appearance.camBgMode
         webcamShadow = appearance.camShadow

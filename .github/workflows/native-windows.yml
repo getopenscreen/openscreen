@@ -11,6 +11,7 @@ on:
       - "scripts/package-windows-nsis.mjs"
       - "scripts/generate-ui-spec.mjs"
       - "scripts/verify-native-interactions.mjs"
+      - "scripts/verify-ssot-architecture.mjs"
       - "technical-documentation/ui-spec/**"
       - "scripts/windows-preview/**"
       - "src/i18n/locales/**"
@@ -29,6 +30,7 @@ on:
       - "scripts/package-windows-nsis.mjs"
       - "scripts/generate-ui-spec.mjs"
       - "scripts/verify-native-interactions.mjs"
+      - "scripts/verify-ssot-architecture.mjs"
       - "technical-documentation/ui-spec/**"
       - "scripts/windows-preview/**"
       - "src/i18n/locales/**"
@@ -58,6 +60,13 @@ jobs:
       - name: Verify native interaction invariants (Windows)
         shell: pwsh
         run: node scripts/verify-native-interactions.mjs --platform=windows
+
+      - name: Verify SSOT preview & shader architecture invariants (Core + Windows)
+        shell: pwsh
+        run: |
+          node scripts/verify-ssot-architecture.mjs --platform=core --strict
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/verify-ssot-architecture.mjs --platform=windows --strict
 
       - name: Install packaging dependencies
         run: npm ci --ignore-scripts

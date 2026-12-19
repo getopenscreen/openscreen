@@ -4291,6 +4291,13 @@ impl EditorPilotState {
             .and_then(|v| v.as_f64())
             .map(|b| (b * 100.0).clamp(0.0, 100.0) as f32)
             .unwrap_or(30.0);
+        let cursor_smoothing = legacy_bool_or_positive(legacy, "cursorSmoothing", true);
+        let cursor_click_bounce = legacy_bool_or_positive(legacy, "cursorClickBounce", true);
+        let output_gain_pct = legacy
+            .and_then(|m| m.get("audioGainDb").or_else(|| m.get("outputGainDb")))
+            .and_then(|v| v.as_f64())
+            .map(|db| output_gain_db_to_pct(db as f32))
+            .unwrap_or(100.0);
         let cam_mirror = legacy
             .and_then(|m| m.get("webcamMirrored").or_else(|| m.get("webcamMirror")))
             .and_then(|v| v.as_bool())
@@ -4498,7 +4505,7 @@ impl EditorPilotState {
             cam_crop_pan_x,
             cam_crop_pan_y,
             onnx_ready,
-            output_gain_pct: 100.0,
+            output_gain_pct,
             voice_enhance_enabled,
             tts_provider_idx: crate::settings_store::default_tts_provider_index(),
             status_banner: None,
@@ -4506,8 +4513,8 @@ impl EditorPilotState {
             cursor_auto_hide,
             cursor_theme,
             cursor_size_pct,
-            cursor_smoothing: true,
-            cursor_click_bounce: true,
+            cursor_smoothing,
+            cursor_click_bounce,
             click_impact,
             cursor_3d,
             cursor_motion_blur_pct,
@@ -6828,11 +6835,16 @@ impl EditorPilotState {
         self.refresh_credential_statuses(vault);
     }
 
+    /// Canonical output gain in dB (`-12.0..=+12.0 dB`), matching `compositor::audio::finish_audio`
+    /// (`AUDIO_GAIN_DB_LIMIT`) and `legacyEditor.audioGainDb`.
+    pub fn output_gain_db(&self) -> f32 {
+        output_gain_pct_to_db(self.output_gain_pct)
+    }
+
     /// Linear playback gain derived from `output_gain_pct` (`0..200%` -> `-12..+12 dB`),
     /// matching `compositor::audio::finish_audio`'s `10^(gain_db / 20)` curve.
     pub fn output_gain_linear(&self) -> f32 {
-        let db = (((self.output_gain_pct - 100.0) / 100.0) * 12.0).clamp(-12.0, 12.0);
-        10.0_f32.powf(db / 20.0)
+        output_gain_db_to_linear(self.output_gain_db())
     }
 
     pub fn effective_recordings_dir(&self) -> PathBuf {
@@ -7008,7 +7020,10 @@ impl EditorPilotState {
         let prev = self.doc.clone();
         let a = &entry.appearance;
         self.wallpaper_value = a.wallpaper_value.clone();
-        self.bg_tab = if self.wallpaper_value.starts_with("linear-gradient(") {
+        self.bg_tab = if self.wallpaper_value.starts_with("linear-gradient(")
+            || self.wallpaper_value.starts_with("radial-gradient(")
+            || self.wallpaper_value.starts_with("conic-gradient(")
+        {
             BgTabKind::Gradient
         } else if self.wallpaper_value.starts_with('#') {
             BgTabKind::Color
@@ -7028,6 +7043,14 @@ impl EditorPilotState {
         self.cam_pip_enabled = a.cam_preset != CamLayoutPreset::NoWebcam;
         self.cam_mask_shape = a.cam_shape;
         self.cam_anchor = a.cam_anchor;
+        self.cam_corner = match a.cam_anchor {
+            CamAnchorKind::TopLeft | CamAnchorKind::Top | CamAnchorKind::Left => {
+                CamCornerKind::TopLeft
+            }
+            CamAnchorKind::TopRight | CamAnchorKind::Right => CamCornerKind::TopRight,
+            CamAnchorKind::BottomLeft | CamAnchorKind::Bottom => CamCornerKind::BottomLeft,
+            CamAnchorKind::BottomRight => CamCornerKind::BottomRight,
+        };
         self.cam_size_pct = a.cam_size_pct.clamp(12.0, 50.0);
         self.cam_bg_mode = a.cam_bg_mode;
         self.cam_shadow_level = a.cam_shadow;
@@ -7046,12 +7069,24 @@ impl EditorPilotState {
 
         remove_legacy_editor_field(&mut self.doc, "wallpaperGradient");
         set_legacy_editor_field(&mut self.doc, "wallpaper", serde_json::json!(self.wallpaper_value));
+        let motion_str = match self.wallpaper_motion {
+            WallpaperMotionKind::None => "none",
+            WallpaperMotionKind::Drift => "drift",
+            WallpaperMotionKind::Aurora => "aurora",
+            WallpaperMotionKind::Waves => "waves",
+        };
+        set_legacy_editor_field(&mut self.doc, "wallpaperMotion", serde_json::json!(motion_str));
         set_legacy_editor_field(
             &mut self.doc,
             "backgroundBlur",
             serde_json::json!((self.bg_blur_pct / 100.0) as f64),
         );
-        set_legacy_editor_field(&mut self.doc, "aspectRatio", serde_json::json!(self.aspect_ratio));
+        let ratio_str = if self.aspect_ratio.eq_ignore_ascii_case("auto") {
+            "auto".to_string()
+        } else {
+            self.aspect_ratio.clone()
+        };
+        set_legacy_editor_field(&mut self.doc, "aspectRatio", serde_json::json!(ratio_str));
         let frame_str = match self.frame_style {
             FrameStyleKind::None => "none",
             FrameStyleKind::Window => "window",
@@ -7063,11 +7098,40 @@ impl EditorPilotState {
             FrameThemeKind::Dark => "dark",
             FrameThemeKind::Light => "light",
         };
+        let shadow_val = match self.shadow_level {
+            ShadowLevelKind::None => 0.0_f64,
+            ShadowLevelKind::Light => 0.35,
+            ShadowLevelKind::Medium => 0.65,
+            ShadowLevelKind::Strong => 0.95,
+        };
         set_legacy_editor_field(&mut self.doc, "frame", serde_json::json!(frame_str));
         set_legacy_editor_field(&mut self.doc, "frameTheme", serde_json::json!(frame_theme_str));
+        set_legacy_editor_field(&mut self.doc, "shadowIntensity", serde_json::json!(shadow_val));
         set_legacy_editor_field(&mut self.doc, "padding", serde_json::json!(self.padding_pct as f64));
         set_legacy_editor_field(&mut self.doc, "borderRadius", serde_json::json!(self.roundness_px as f64));
+        set_legacy_editor_field(
+            &mut self.doc,
+            "motionBlurAmount",
+            serde_json::json!((self.motion_blur_pct / 100.0) as f64),
+        );
+        self.sync_camera_to_doc();
+        set_legacy_editor_field(&mut self.doc, "cursorTheme", serde_json::json!(self.cursor_theme));
+        set_legacy_editor_field(
+            &mut self.doc,
+            "cursorSize",
+            serde_json::json!((self.cursor_size_pct / 50.0) as f64),
+        );
+        set_legacy_editor_field(
+            &mut self.doc,
+            "cursorSmoothing",
+            serde_json::json!(if self.cursor_smoothing { 0.3 } else { 0.0 }),
+        );
         set_legacy_editor_field(&mut self.doc, "cursorModel3d", serde_json::json!(self.cursor_3d));
+        set_legacy_editor_field(
+            &mut self.doc,
+            "cursorClickBounce",
+            serde_json::json!(if self.cursor_click_bounce { 1.0 } else { 0.0 }),
+        );
         set_legacy_editor_field(&mut self.doc, "cursorClickImpact", serde_json::json!(self.click_impact));
         self.history.push_snapshot(format!("Apply preset: {}", entry.name), prev);
         self.presets_menu_open = false;
@@ -7734,12 +7798,11 @@ impl EditorPilotState {
             .and_then(|m| m.get("voiceEnhance"))
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
-        if let Some(db) = legacy
+        self.output_gain_pct = legacy
             .and_then(|m| m.get("audioGainDb").or_else(|| m.get("outputGainDb")))
             .and_then(|v| v.as_f64())
-        {
-            self.output_gain_pct = (100.0 + (db as f32 / 12.0) * 100.0).clamp(0.0, 200.0);
-        }
+            .map(|db| output_gain_db_to_pct(db as f32))
+            .unwrap_or(100.0);
         self.cursor_visible = legacy
             .and_then(|m| m.get("cursorShow"))
             .and_then(|v| v.as_bool())
@@ -7758,6 +7821,8 @@ impl EditorPilotState {
         } else {
             self.cursor_size_pct = 180.0;
         }
+        self.cursor_smoothing = legacy_bool_or_positive(legacy, "cursorSmoothing", true);
+        self.cursor_click_bounce = legacy_bool_or_positive(legacy, "cursorClickBounce", true);
         self.cursor_3d = legacy
             .and_then(|m| m.get("cursorModel3d").or_else(|| m.get("cursor3d")))
             .and_then(|v| v.as_bool())
@@ -7766,6 +7831,25 @@ impl EditorPilotState {
             .and_then(|m| m.get("cursorClickImpact"))
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        self.cursor_click_sound = legacy
+            .and_then(|m| m.get("cursorClickSound"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        self.cursor_click_volume_db = legacy
+            .and_then(|m| m.get("cursorClickSoundGainDb"))
+            .and_then(|v| v.as_f64())
+            .map(|v| (v as f32).clamp(-24.0, 0.0))
+            .unwrap_or(0.0);
+        self.cursor_as_arrow = legacy
+            .and_then(|m| m.get("cursorAsArrow"))
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(|s| s.trim().to_ascii_lowercase()))
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
         self.cursor_motion_blur_pct = legacy
             .and_then(|m| m.get("cursorMotionBlur"))
             .and_then(|v| v.as_f64())
@@ -8028,11 +8112,6 @@ impl EditorPilotState {
         );
         set_legacy_editor_field(
             &mut self.doc,
-            "cameraBackgroundImage",
-            serde_json::json!(self.cam_custom_bg),
-        );
-        set_legacy_editor_field(
-            &mut self.doc,
             "webcamCropRegion",
             serde_json::json!({ "x": cx, "y": cy, "width": cw, "height": ch }),
         );
@@ -8099,6 +8178,46 @@ impl EditorPilotState {
             self.doc.assets.first().and_then(|a| a.duration_sec),
             SttTiming::default(),
         ))
+    }
+}
+
+/// Canonical output trim range (`±12 dB`), matching `compositor::audio::finish_audio`
+/// (`AUDIO_GAIN_DB_LIMIT`) and `openscreen_core::scene`.
+pub const OUTPUT_GAIN_DB_LIMIT: f32 = 12.0;
+
+/// Map the Output Level slider value (`0..=200%`, center `100% = 0 dB`) to canonical dB (`-12..=+12 dB`).
+pub fn output_gain_pct_to_db(pct: f32) -> f32 {
+    (((pct.clamp(0.0, 200.0) - 100.0) / 100.0) * OUTPUT_GAIN_DB_LIMIT)
+        .clamp(-OUTPUT_GAIN_DB_LIMIT, OUTPUT_GAIN_DB_LIMIT)
+}
+
+/// Inverse of [`output_gain_pct_to_db`]: map persisted `audioGainDb` (`-12..=+12 dB`) back to `0..=200%`.
+pub fn output_gain_db_to_pct(db: f32) -> f32 {
+    (100.0 + (db.clamp(-OUTPUT_GAIN_DB_LIMIT, OUTPUT_GAIN_DB_LIMIT) / OUTPUT_GAIN_DB_LIMIT) * 100.0)
+        .clamp(0.0, 200.0)
+}
+
+/// Convert canonical output gain dB (`-12..=+12 dB`) to linear amplitude multiplier (`10^(dB/20)`).
+pub fn output_gain_db_to_linear(db: f32) -> f32 {
+    10.0_f32.powf(db.clamp(-OUTPUT_GAIN_DB_LIMIT, OUTPUT_GAIN_DB_LIMIT) / 20.0)
+}
+
+/// Read a legacy editor setting that may be serialized either as a numeric intensity (`> 0` = on,
+/// `0` = off, matching `cursorSmoothing` / `cursorClickBounce`) or as a legacy boolean.
+fn legacy_bool_or_positive(
+    legacy: Option<&serde_json::Map<String, serde_json::Value>>,
+    key: &str,
+    default: bool,
+) -> bool {
+    let Some(val) = legacy.and_then(|m| m.get(key)) else {
+        return default;
+    };
+    if let Some(b) = val.as_bool() {
+        b
+    } else if let Some(n) = val.as_f64() {
+        n > 0.001
+    } else {
+        default
     }
 }
 
@@ -8206,7 +8325,11 @@ fn panel_action_undo_label(action: &InspectorControlAction, dragging: bool) -> O
         | InspectorControlAction::ToggleClickImpact
         | InspectorControlAction::ToggleCursor3d
         | InspectorControlAction::SetCursorMotionBlur(_)
-        | InspectorControlAction::ResetCursorMotionBlur => Some("Update cursor"),
+        | InspectorControlAction::ResetCursorMotionBlur
+        | InspectorControlAction::ToggleCursorClickSound
+        | InspectorControlAction::SetCursorClickVolumeDb(_)
+        | InspectorControlAction::ToggleCursorType(_) => Some("Update cursor"),
+        InspectorControlAction::ApplyStudioPreset(_) => Some("Apply studio preset"),
         InspectorControlAction::ToggleCaptions
         | InspectorControlAction::SelectCaptionStyle(_)
         | InspectorControlAction::SetCaptionFont(_)
@@ -8581,7 +8704,7 @@ impl EditorPilotState {
             }
             InspectorControlAction::SetOutputGain(v) => {
                 self.output_gain_pct = v.clamp(0.0, 200.0);
-                let db = ((self.output_gain_pct - 100.0) / 100.0) * 12.0;
+                let db = self.output_gain_db();
                 set_legacy_editor_field(&mut self.doc, "audioGainDb", serde_json::json!(db));
                 self.dirty = true;
                 self.scene_dirty = true;
@@ -9918,10 +10041,16 @@ impl EditorPilotState {
                     ShadowLevelKind::Medium => 0.6,
                     ShadowLevelKind::Strong => 0.9,
                 };
+                remove_legacy_editor_field(&mut self.doc, "wallpaperGradient");
                 set_legacy_editor_field(&mut self.doc, "wallpaper", serde_json::json!(preset.wallpaper));
                 set_legacy_editor_field(&mut self.doc, "padding", serde_json::json!(preset.padding_pct as f64));
                 set_legacy_editor_field(&mut self.doc, "borderRadius", serde_json::json!(preset.roundness_px as f64));
-                set_legacy_editor_field(&mut self.doc, "aspectRatio", serde_json::json!(preset.ratio));
+                let ratio_val = if preset.ratio.eq_ignore_ascii_case("auto") {
+                    "auto"
+                } else {
+                    preset.ratio
+                };
+                set_legacy_editor_field(&mut self.doc, "aspectRatio", serde_json::json!(ratio_val));
                 let frame_theme_str = match self.frame_theme {
                     FrameThemeKind::Dark => "dark",
                     FrameThemeKind::Light => "light",

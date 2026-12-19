@@ -2285,6 +2285,8 @@ pub struct FrameGeometry {
     /// The clip being composed is turned by 180°. Everything above is planned in display
     /// space; only the screen layer's texture sampling turns, through `screen_src`.
     pub screen_turn: bool,
+    /// Normalized clockwise screen rotation in degrees (`0`, `90`, `180`, or `270`).
+    pub screen_rotation: u16,
     /// `[u_max, v_max]` of the screen texture: the valid area `screen_src` mirrors within.
     pub screen_uv_max: [f32; 2],
 }
@@ -2373,11 +2375,62 @@ impl FrameGeometry {
     /// interpolate linearly from `src.xy` to `src.zw`, so that IS the half turn. `cut` and
     /// everything planned from it stay in display space.
     pub fn screen_src(&self, uv: [f32; 4]) -> [f32; 4] {
-        if !self.screen_turn {
-            return uv;
-        }
         let [um, vm] = self.screen_uv_max;
-        [um - uv[0], vm - uv[1], um - uv[2], vm - uv[3]]
+        match self.screen_rotation {
+            180 => [um - uv[0], vm - uv[1], um - uv[2], vm - uv[3]],
+            90 => {
+                let (um_safe, vm_safe) = (um.max(1e-6), vm.max(1e-6));
+                let (dx0, dy0, dx1, dy1) = (
+                    uv[0] / um_safe,
+                    uv[1] / vm_safe,
+                    uv[2] / um_safe,
+                    uv[3] / vm_safe,
+                );
+                [dy0 * um, (1.0 - dx1) * vm, dy1 * um, (1.0 - dx0) * vm]
+            }
+            270 => {
+                let (um_safe, vm_safe) = (um.max(1e-6), vm.max(1e-6));
+                let (dx0, dy0, dx1, dy1) = (
+                    uv[0] / um_safe,
+                    uv[1] / vm_safe,
+                    uv[2] / um_safe,
+                    uv[3] / vm_safe,
+                );
+                [(1.0 - dy1) * um, dx0 * vm, (1.0 - dy0) * um, dx1 * vm]
+            }
+            _ => uv,
+        }
+    }
+
+    /// Screen draw quad + plane size for `tilted_screen_cb` (mode 8). Identical to
+    /// `screen_tilt(s_px)` for 0°/180° clips; for 90°/270° clockwise clips, synthesizes a
+    /// planar quad when upright and cyclically permutes the four corners so UV `(0,0)` lands
+    /// on the rotated display corner across all three GPU backends with zero shader changes.
+    pub fn screen_render_tilt(&self, s_px: [f32; 2]) -> Option<(crate::regions::TiltedQuad, [f32; 2])> {
+        let base = self.screen_tilt(s_px);
+        if !matches!(self.screen_rotation, 90 | 270) {
+            return base.map(|q| (q, s_px));
+        }
+        let mut quad = base.unwrap_or_else(|| {
+            let (hw, hh) = (s_px[0] * 0.5, s_px[1] * 0.5);
+            crate::regions::TiltedQuad {
+                corners: [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)],
+                scale: 1.0,
+                depth_k: (0.0, 0.0),
+                rot: [0.0; 3],
+                perspective: 0.0,
+                offset: [0.0; 2],
+                projective: false,
+                lamp: false,
+            }
+        });
+        let [c00, c10, c11, c01] = quad.corners;
+        quad.corners = if self.screen_rotation == 90 {
+            [c10, c11, c01, c00]
+        } else {
+            [c01, c00, c10, c11]
+        };
+        Some((quad, [s_px[1], s_px[0]]))
     }
 
     /// Le quad de l'écran incliné pour une boîte de `s_px` px, `None` quand l'écran est droit.
@@ -3481,15 +3534,29 @@ pub fn plan_frame(input: &FrameGeometryInput) -> FrameGeometry {
         // A turned clip is planned in what the viewer sees: its crop (stored in source
         // coordinates) is mirrored here, its cursor track is mirrored where it is loaded, and
         // only the screen layer's sampling maps back to the texture (`screen_src`).
-        let screen_turn = scene.is_some_and(|s| s.screen_turned());
+        let screen_rotation = scene.map_or(0, crate::scene::Scene::screen_rotation_deg);
+        let screen_turn = screen_rotation == 180;
         let active_crop = scene
             .and_then(|scene| scene.crop_by_clip.get(scene.active_clip_index).copied().flatten())
-            .map(|c| {
-                if screen_turn {
-                    SceneCrop { x: 1.0 - c.x - c.width, y: 1.0 - c.y - c.height, ..c }
-                } else {
-                    c
-                }
+            .map(|c| match screen_rotation {
+                90 => SceneCrop {
+                    x: 1.0 - c.y - c.height,
+                    y: c.x,
+                    width: c.height,
+                    height: c.width,
+                },
+                180 => SceneCrop {
+                    x: 1.0 - c.x - c.width,
+                    y: 1.0 - c.y - c.height,
+                    ..c
+                },
+                270 => SceneCrop {
+                    x: c.y,
+                    y: 1.0 - c.x - c.width,
+                    width: c.height,
+                    height: c.width,
+                },
+                _ => c,
             });
         if !zoom_regions.is_empty() {
             // L'orbite en focus auto lit le curseur dans l'image SOURCE recadrée — pas dans la
@@ -3618,11 +3685,16 @@ pub fn plan_frame(input: &FrameGeometryInput) -> FrameGeometry {
         // diffère de la boîte du preset) se retrouve étiré pour remplir cette boîte — parité web
         // cassée : `computeCompositeLayout`/`centerRectInBounds` (TS) contiennent déjà le crop
         // dans sa boîte en respectant son ratio, le natif ne le faisait pas (rapport utilisateur).
+        let (disp_scw, disp_sch) = if matches!(screen_rotation, 90 | 270) {
+            (sch, scw)
+        } else {
+            (scw, sch)
+        };
         let crop_aspect = match active_crop {
             Some(c) if c.width > 0.0001 && c.height > 0.0001 => {
-                (c.width * scw) / (c.height * sch).max(0.0001)
+                (c.width * disp_scw) / (c.height * disp_sch).max(0.0001)
             }
-            _ => scw / sch.max(0.0001),
+            _ => disp_scw / disp_sch.max(0.0001),
         };
         // Contain (parité `centerRectInBounds`) : rétrécit `dst` (centré) pour que son ratio
         // devienne `aspect`, sans jamais dépasser sa boîte d'origine. La boîte se mesure en px du
@@ -3717,10 +3789,15 @@ pub fn plan_frame(input: &FrameGeometryInput) -> FrameGeometry {
         let previous_cover_box_ar = (keep_screen_clip_prev || previous_layout.as_ref()
             .map(|sample| sample.layout.screen_cover).unwrap_or(screen_cover))
             .then_some((s_base_prev[2] * rw) / (s_base_prev[3] * rh).max(0.0001));
+        let cover_tex = if matches!(screen_rotation, 90 | 270) {
+            [sth as f32, stw as f32]
+        } else {
+            [stw as f32, sth as f32]
+        };
         let cover_for = |uv: [f32; 4], at: Option<[f32; 2]>, box_ar: Option<f32>| -> [f32; 4] {
             match (box_ar, at) {
-                (Some(ar), Some(at)) => follow_cover_uv_rect(uv, [stw as f32, sth as f32], ar, at),
-                (Some(ar), None) => cover_uv_rect(uv, [stw as f32, sth as f32], ar),
+                (Some(ar), Some(at)) => follow_cover_uv_rect(uv, cover_tex, ar, at),
+                (Some(ar), None) => cover_uv_rect(uv, cover_tex, ar),
                 (None, _) => uv,
             }
         };
@@ -4049,6 +4126,7 @@ pub fn plan_frame(input: &FrameGeometryInput) -> FrameGeometry {
         window_frame,
         screen_mask,
         screen_turn,
+        screen_rotation,
         screen_uv_max: [u_max, v_max],
     }
 }
@@ -9082,6 +9160,7 @@ mod tests {
             window_frame: None,
             screen_mask: None,
             screen_turn: false,
+            screen_rotation: 0,
             screen_uv_max: [1.0, 1.0],
         }
     }
@@ -10409,5 +10488,59 @@ mod tests {
         let spec_edge = cursor_model_cache_spec(&cb_edge, "arrow.png", [1920.0, 1080.0]).expect("spec");
         assert!(spec_edge.near_edge);
         assert!(spec_edge.tap_blit_dst(&cb_center, [1920.0, 1080.0]).is_none());
+    }
+
+    #[test]
+    fn screen_rotation_90_and_270_swaps_aspect_permutes_corners_and_maps_crops() {
+        let cfg = crate::config::all().pop().expect("cfg");
+        let base_json = serde_json::json!({
+            "clips": [],
+            "layout": {
+                "preset": "screen-only",
+                "webcamSize": 1.0,
+                "webcamShape": "circle",
+                "webcamMirror": false,
+                "webcamReactiveZoom": false
+            },
+            "effects": { "padding": 0.0, "blur": false, "shadow": 0.0, "roundnessFrac": 0.0, "motionBlur": 0.0 },
+            "background": { "kind": "color", "color": "#000000" },
+            "zoomRegions": [],
+            "cursor": { "show": false, "size": 1.0, "smoothing": 0.0, "motionBlur": 0.0, "clickBounce": 1.0, "clipToBounds": false, "theme": "default" },
+            "output": { "width": 1080, "height": 1080, "fps": 60 },
+            "cropByClip": [{ "x": 0.0, "y": 0.0, "width": 0.5, "height": 1.0 }],
+            "rotationByClip": [90]
+        });
+        let scene90 = Scene::from_json(&base_json.to_string()).expect("scene90");
+        assert_eq!(scene90.screen_rotation_deg(), 90);
+        let mut inp = golden_input(&scene90, &cfg);
+        inp.render_px = [1080.0, 1080.0];
+        inp.screen_visible_px = [1920.0, 1080.0];
+        inp.screen_tex_px = [1920.0, 1080.0];
+        inp.u_max = 1.0;
+        inp.v_max = 1.0;
+        let g90 = plan_frame(&inp);
+        assert_eq!(g90.screen_rotation, 90);
+        // Source left half (960x1080) rotated 90 deg CW becomes 1080x960 (wider than tall!).
+        assert!(g90.s_dst[2] > g90.s_dst[3], "rotated crop must swap aspect: {:?}", g90.s_dst);
+        let src90 = g90.screen_src(g90.cut);
+        assert!((src90[0] - 0.0).abs() < 1e-4 && (src90[2] - 0.5).abs() < 1e-4, "src90={src90:?}");
+        assert!((src90[1] - 0.0).abs() < 1e-4 && (src90[3] - 1.0).abs() < 1e-4, "src90={src90:?}");
+        let (q90, plane90) = g90.screen_render_tilt([1080.0, 960.0]).expect("90 tilt");
+        assert_eq!(plane90, [960.0, 1080.0]);
+        // 90 deg CW puts source TL (0,0) at display TR (+hw, -hh).
+        assert!(q90.corners[0].0 > 0.0 && q90.corners[0].1 < 0.0, "q90={:?}", q90.corners);
+
+        let mut j270 = base_json;
+        j270["rotationByClip"] = serde_json::json!([270]);
+        let scene270 = Scene::from_json(&j270.to_string()).expect("scene270");
+        assert_eq!(scene270.screen_rotation_deg(), 270);
+        inp.scene = Some(&scene270);
+        let g270 = plan_frame(&inp);
+        let src270 = g270.screen_src(g270.cut);
+        assert!((src270[0] - 0.0).abs() < 1e-4 && (src270[2] - 0.5).abs() < 1e-4, "src270={src270:?}");
+        assert!((src270[1] - 0.0).abs() < 1e-4 && (src270[3] - 1.0).abs() < 1e-4, "src270={src270:?}");
+        let (q270, _) = g270.screen_render_tilt([1080.0, 960.0]).expect("270 tilt");
+        // 270 deg CW puts source TL (0,0) at display BL (-hw, +hh).
+        assert!(q270.corners[0].0 < 0.0 && q270.corners[0].1 > 0.0, "q270={:?}", q270.corners);
     }
 }

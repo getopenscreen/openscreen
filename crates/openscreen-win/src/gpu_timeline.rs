@@ -922,7 +922,7 @@ impl ZeroCopyGpuPipeline {
         } else {
             0.12
         };
-        let output_gain = (state.output_gain_pct / 100.0).clamp(0.0, 4.0);
+        let output_gain = state.output_gain_linear().clamp(0.0, 4.0);
         let total_doc_dur = raw_timeline_duration_sec(&state.doc).max(0.001);
 
         for pill in pills {

@@ -1279,9 +1279,6 @@ fn sync_live_camera_stream(ctx: &mut EditorWindowCtx) {
 }
 
 fn position_countdown_window(ctx: &mut EditorWindowCtx) {
-    let scale = (window_dpi(ctx.countdown_hwnd) / 96.0).max(1.0);
-    let w = (COUNTDOWN_W_DIP * scale).round().max(64.0) as i32;
-    let h = (COUNTDOWN_H_DIP * scale).round().max(64.0) as i32;
     let (cx, cy) = if let Some(src) = ctx.state.rec_sources.get(ctx.state.rec_source_idx) {
         if src.source_type != "window" && src.width > 0 && src.height > 0 {
             (src.x + (src.width as i32) / 2, src.y + (src.height as i32) / 2)
@@ -1293,6 +1290,9 @@ fn position_countdown_window(ctx: &mut EditorWindowCtx) {
         let (wx, wy, ww, wh) = primary_work_area();
         ((wx + ww * 0.5).round() as i32, (wy + wh * 0.5).round() as i32)
     };
+    let mut scale = (window_dpi(ctx.countdown_hwnd) / 96.0).max(1.0);
+    let mut w = (COUNTDOWN_W_DIP * scale).round().max(64.0) as i32;
+    let mut h = (COUNTDOWN_H_DIP * scale).round().max(64.0) as i32;
     unsafe {
         let _ = SetWindowPos(
             ctx.countdown_hwnd,
@@ -1303,6 +1303,25 @@ fn position_countdown_window(ctx: &mut EditorWindowCtx) {
             h,
             SWP_NOZORDER | SWP_NOACTIVATE,
         );
+    }
+    // Re-query DPI after placing the window on the target monitor so mixed-DPI multi-monitor
+    // setups size and center the countdown ring using the destination monitor's scale.
+    let target_scale = (window_dpi(ctx.countdown_hwnd) / 96.0).max(1.0);
+    if (target_scale - scale).abs() > 1e-3 {
+        scale = target_scale;
+        w = (COUNTDOWN_W_DIP * scale).round().max(64.0) as i32;
+        h = (COUNTDOWN_H_DIP * scale).round().max(64.0) as i32;
+        unsafe {
+            let _ = SetWindowPos(
+                ctx.countdown_hwnd,
+                None,
+                cx - w / 2,
+                cy - h / 2,
+                w,
+                h,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
     }
     if (w as u32) != ctx.countdown_presenter.width || (h as u32) != ctx.countdown_presenter.height
     {
@@ -7752,7 +7771,7 @@ fn update_inspector_slider(
     ctx.layout_dirty = true;
     if update_gain {
         if let Ok(mut mixer) = ctx.audio.try_lock() {
-            mixer.output_gain_linear = (ctx.state.output_gain_pct / 100.0).clamp(0.0, 4.0);
+            mixer.output_gain_linear = ctx.state.output_gain_linear();
         }
     }
 }
@@ -10341,6 +10360,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     if let Ok(mut g) = ctx.audio.lock() {
                         g.doc = ctx.state.doc.clone();
                         g.asset_pcm.clear();
+                        g.asset_loudness_gain.clear();
                         g.decoded_pcm = None;
                         g.waveform_peaks = None;
                         g.clock.mute_recording = false;

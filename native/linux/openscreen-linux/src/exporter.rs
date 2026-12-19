@@ -1,9 +1,11 @@
 //! The editor renders the native document, including all clips and narration.
 
+use std::ffi::CString;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 #[cfg(test)]
 use std::sync::Arc;
+use std::sync::OnceLock;
 
 use anyhow::Result;
 use openscreen_core::document::AxcutDocument;
@@ -12,7 +14,9 @@ pub use openscreen_core::export::{
     ExportProgress, ExportQuality,
 };
 
-use crate::ui_state::{is_recording_muted, ExportDialogState, UiExportQuality, UiGifSize};
+use crate::ui_state::{
+    is_recording_muted, ExportDialogState, UiExportQuality, UiGifSize, UiVideoCodec,
+};
 
 static ACTIVE_EXPORT_SESSIONS: AtomicUsize = AtomicUsize::new(0);
 
@@ -93,13 +97,36 @@ fn quality_tier(quality: UiExportQuality) -> &'static str {
     }
 }
 
+/// Returns `true` when the linked FFmpeg runtime exposes at least one Linux HEVC (H.265)
+/// encoder (`hevc_vaapi`, `hevc_nvenc`, or LGPL software `libkvazaar`).
+pub fn hevc_export_supported() -> bool {
+    static SUPPORTED: OnceLock<bool> = OnceLock::new();
+    *SUPPORTED.get_or_init(|| {
+        const HEVC_ENCODERS: [&str; 3] = ["hevc_vaapi", "hevc_nvenc", "libkvazaar"];
+        HEVC_ENCODERS.iter().any(|name| {
+            CString::new(*name).ok().is_some_and(|c| {
+                // SAFETY: `avcodec_find_encoder_by_name` is a read-only registry lookup over a
+                // valid NUL-terminated C string.
+                !unsafe {
+                    openscreen_app::openscreen_compositor::ffi::avcodec_find_encoder_by_name(
+                        c.as_ptr(),
+                    )
+                }
+                .is_null()
+            })
+        })
+    })
+}
+
 pub fn dimensions_for(doc: &AxcutDocument, quality: UiExportQuality) -> (u32, u32) {
-    // Unstyled Linux projects use the capture aspect. An explicit "auto"
-    // is a different choice that accounts for the frame and its padding.
-    let aspect = doc.legacy_editor.as_ref()
+    // Match `openscreen_core::scene::resolve_document_aspect_ratio` and Live Preview:
+    // unset `aspectRatio` defaults to `"auto"` so Preview and Export canvas dimensions agree.
+    let aspect = doc
+        .legacy_editor
+        .as_ref()
         .and_then(|editor| editor.get("aspectRatio"))
         .and_then(serde_json::Value::as_str)
-        .unwrap_or("native");
+        .unwrap_or("auto");
     openscreen_core::scene::compute_export_dimensions(doc, quality_tier(quality), Some(aspect))
 }
 
@@ -143,10 +170,19 @@ pub fn execute_native_export(
     } else {
         settings.fps.max(1)
     };
+    let use_hevc = settings.codec == UiVideoCodec::Hevc && hevc_export_supported();
     let req = NativeExportRequest {
         doc,
         format: if settings.format == ExportFormat::Gif {
             "gif"
+        } else if settings.format == ExportFormat::Mov {
+            if use_hevc {
+                "mov-hevc"
+            } else {
+                "mov"
+            }
+        } else if use_hevc {
+            "hevc"
         } else {
             "mp4"
         },
@@ -259,6 +295,13 @@ mod tests {
             fps: 30.0,
             codec: "h264".into(),
         });
+        // Unset `aspectRatio` matches Core & Live Preview `"auto"` (no Preview-vs-Export drift).
+        assert_eq!(
+            dimensions_for(&doc, UiExportQuality::Source),
+            openscreen_core::scene::compute_export_dimensions(&doc, "source", Some("auto"))
+        );
+        // Explicit `"native"` preserves raw source pixel aspect 1:1.
+        doc.legacy_editor = Some(serde_json::json!({"aspectRatio": "native"}));
         assert_eq!(dimensions_for(&doc, UiExportQuality::Source), (320, 180));
         doc.legacy_editor = Some(serde_json::json!({"aspectRatio": "9:16"}));
         assert_eq!(dimensions_for(&doc, UiExportQuality::Source), (180, 320));
@@ -276,6 +319,7 @@ mod tests {
 
         let gif_state = ExportDialogState {
             format: ExportFormat::Gif,
+            codec: UiVideoCodec::H264,
             quality: UiExportQuality::P720,
             fps: 24,
             gif_fps: 20,

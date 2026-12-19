@@ -269,6 +269,7 @@ impl Drop for CVMetalTextureCache {
 /// perceptible en 16 ms, et c'est le seul levier mesuré qui divise le coût par deux sans
 /// toucher au modèle.
 const SEGMENTATION_HZ: u32 = 30;
+const SEGMENTATION_SCRUB_HZ: u32 = 10;
 
 /// Cible RGBA + miroir de lecture pour extraire la frame webcam à la résolution du modèle.
 ///
@@ -471,6 +472,8 @@ pub struct Compositor {
     seg_failed: RefCell<bool>,
     /// Optional wakeup callback invoked by `SegmentationWorker` when a new mask arrives.
     seg_mask_ready_cb: RefCell<Option<std::sync::Arc<dyn Fn() + Send + Sync>>>,
+    seg_scrubbing: std::cell::Cell<bool>,
+    seg_mask_fresh: std::cell::Cell<bool>,
 }
 
 /// Descripteur de texture — les six cibles ne diffèrent que par format, taille et
@@ -981,6 +984,8 @@ impl Compositor {
             seg_scratch: RefCell::new(Vec::new()),
             seg_failed: RefCell::new(false),
             seg_mask_ready_cb: RefCell::new(None),
+            seg_scrubbing: std::cell::Cell::new(false),
+            seg_mask_fresh: std::cell::Cell::new(false),
         })
     }
 
@@ -2730,6 +2735,7 @@ impl Compositor {
                 crate::segmentation::MODEL_WIDTH,
                 crate::segmentation::MODEL_HEIGHT,
             )?;
+            self.seg_mask_fresh.set(true);
         }
 
         // La cadence horloge est le bon réglage en preview et le mauvais à l'export, où les
@@ -2767,11 +2773,13 @@ impl Compositor {
                             crate::segmentation::MODEL_WIDTH,
                             crate::segmentation::MODEL_HEIGHT,
                         )?;
+                        self.seg_mask_fresh.set(true);
                     }
                     Err(e) => eprintln!("[segmentation] frame skipped: {e}"),
                 }
             }
         } else if let Some(w) = self.seg_worker.borrow().as_ref() {
+            self.seg_mask_fresh.set(false);
             w.submit(&scratch);
         }
         Ok(())
@@ -2819,6 +2827,7 @@ impl Compositor {
         *self.webcam_mask.borrow_mut() = None;
         self.seg_rate.borrow_mut().reset();
         *self.seg_failed.borrow_mut() = false;
+        self.seg_mask_fresh.set(false);
     }
 
     pub fn set_segmentation_mask_ready_callback(
@@ -2828,12 +2837,29 @@ impl Compositor {
         *self.seg_mask_ready_cb.borrow_mut() = cb;
     }
 
+    pub fn set_segmentation_scrubbing(&self, scrubbing: bool) {
+        let prev = self.seg_scrubbing.replace(scrubbing);
+        let mut rate = self.seg_rate.borrow_mut();
+        rate.set_hz(if scrubbing {
+            SEGMENTATION_SCRUB_HZ
+        } else {
+            SEGMENTATION_HZ
+        });
+        if prev && !scrubbing {
+            rate.reset();
+        }
+    }
+
     pub fn has_segmentation_worker(&self) -> bool {
         self.seg_worker.borrow().is_some() || self.seg_sync.borrow().is_some()
     }
 
     pub fn has_webcam_mask(&self) -> bool {
         self.webcam_mask.borrow().is_some()
+    }
+
+    pub fn segmentation_mask_fresh(&self) -> bool {
+        self.seg_mask_fresh.get()
     }
 
     /// Bascule la segmentation en mode reproductible, pour l'export.
@@ -2999,6 +3025,34 @@ impl Compositor {
     ///
     /// Avec `model`, ce sprite extrudé (mode 15) : même résolution que `plan_cursor`, qui en a
     /// tiré la pose. Parité `compositor_windows.rs`.
+    /// Mode 4 procedural dot+ring fallback cursor (parity with `compositor_windows::draw_cursor`)
+    /// so missing bundled PNGs never make the cursor invisible.
+    unsafe fn draw_cursor_fallback(
+        &self,
+        enc: &metal::RenderCommandEncoderRef,
+        placement: crate::frame_geometry::CursorPlacement,
+        size_px: f32,
+        a: f32,
+        clip: [f32; 4],
+    ) -> [f32; 4] {
+        let center = placement.upright_center();
+        let w = size_px / (self.render_w as f32).max(1.0);
+        let h = size_px / (self.render_h as f32).max(1.0);
+        let dst = [center[0] - w * 0.5, center[1] - h * 0.5, w, h];
+        self.draw_solid(
+            enc,
+            &LayerCB {
+                dst,
+                quad_px: [size_px, size_px],
+                mode: 4.0,
+                color: [1.0, 1.0, 1.0, a],
+                fx: clip,
+                ..Default::default()
+            },
+        );
+        dst
+    }
+
     #[allow(clippy::too_many_arguments)]
     unsafe fn draw_cur_themed(
         &self,
@@ -3011,16 +3065,35 @@ impl Compositor {
         clip: [f32; 4],
         model: Option<crate::frame_geometry::CursorPose>,
     ) -> Option<[f32; 4]> {
-        let sprite = cursor_type.and_then(|t| sprites.get(t)).or_else(|| sprites.get("arrow"))?;
-        self.draw_cursor_sprite(enc, placement, size_px, a, sprite, clip, model).unwrap_or_else(|e| {
-            eprintln!("[compositor] cursor sprite \"{}\": {e:#}", sprite.path);
-            None
-        })
+        let Some(sprite) = cursor_type.and_then(|t| sprites.get(t)).or_else(|| sprites.get("arrow"))
+        else {
+            return Some(self.draw_cursor_fallback(enc, placement, size_px, a, clip));
+        };
+        match self.draw_cursor_sprite(enc, placement, size_px, a, sprite, clip, model) {
+            Ok(Some(dst)) => Some(dst),
+            Ok(None) => Some(self.draw_cursor_fallback(enc, placement, size_px, a, clip)),
+            Err(e) => {
+                eprintln!("[compositor] cursor sprite \"{}\": {e:#}", sprite.path);
+                Some(self.draw_cursor_fallback(enc, placement, size_px, a, clip))
+            }
+        }
     }
 
     /// Le métrage dans la dernière image composée : ses coins et son warp (`FootageQuad`).
     pub fn footage_quad(&self) -> Option<crate::frame_geometry::FootageQuad> {
         self.footage.get()
+    }
+
+    /// Returns a retained (`+1`) `id<MTLTexture>` pointer to the composited render target
+    /// (`RGBA8Unorm`, `StorageMode::Private`, `RenderTarget | ShaderRead`).
+    ///
+    /// Because `compose_frame` commits its work onto the shared `MTLCommandQueue`, a native host
+    /// constructed with `Gpu::from_existing` can sample this texture directly on the same queue
+    /// (VRAM→VRAM blit into a `CAMetalLayer` drawable) with zero CPU readback and zero
+    /// `waitUntilCompleted`. The caller owns the `+1` retain count and must release it (e.g.
+    /// `Unmanaged<MTLTexture>.fromOpaque(ptr).takeRetainedValue()` in Swift).
+    pub fn rt_texture_ptr(&self) -> *mut std::ffi::c_void {
+        unsafe { objc_retain(self.rt.as_ptr() as *mut std::ffi::c_void) }
     }
 
     /// Compose la frame : fond, ombre écran, écran, ombre caméra, caméra — puis miroir
@@ -3252,7 +3325,7 @@ impl Compositor {
             let s_px = [g.s_dst[2] * rw, g.s_dst[3] * rh];
             // Géométrie du tilt calculée UNE fois : l'ombre et l'écran doivent porter exactement
             // le même quadrilatère, sinon l'ombre se décolle dès que l'un des deux change.
-            let tilt = g.screen_tilt(s_px);
+            let render_tilt = g.screen_render_tilt(s_px);
             // Flou de mouvement de l'écran CADRÉ (`FrameGeometry::screen_trail`) : ombre, cadre,
             // métrage et appareil se dessinent dans un rendu isolé et transparent, que le mode 18
             // recompose ensuite sur le fond le long de la trajectoire de la boîte, ou du plan incliné.
@@ -3352,7 +3425,7 @@ impl Compositor {
             // Sous le masque d'un layout en bloc, rogné au slot (`FrameGeometry::mask_flat_screen`).
             let (dst, src, quad_px, radius_px) =
                 g.mask_flat_screen(g.s_dst, [su0, sv0, su1, sv1], s_px, g.s_radius, [rw, rh]);
-            match tilt.as_ref() {
+            match render_tilt.as_ref() {
                 None => self.draw_video(
                     enc,
                     &LayerCB {
@@ -3370,10 +3443,10 @@ impl Compositor {
                     &sy,
                     &suv,
                 ),
-                Some(quad) => self.draw_tilted_screen(
+                Some((quad, plane_px)) => self.draw_tilted_screen(
                     enc,
                     quad,
-                    s_px,
+                    *plane_px,
                     quad_center_px,
                     g.screen_src(g.cut),
                     g.focus_plane,

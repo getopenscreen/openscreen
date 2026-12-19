@@ -217,7 +217,7 @@ pub fn spawn_decode_audio_for_doc(
     }
     let primary_asset_id = doc.timeline.clips.first().map(|c| c.asset_id.clone());
 
-    let mut missing_jobs: Vec<(String, String, f64)> = Vec::new();
+    let mut missing_jobs: Vec<(String, String, f64, bool)> = Vec::new();
     if let Ok(mut g) = audio.lock() {
         g.doc = doc.clone();
         // Retain only assets still referenced by this document so old projects don't leak RAM.
@@ -226,6 +226,8 @@ pub fn spawn_decode_audio_for_doc(
         g.asset_pcm_source
             .retain(|id, _| valid_ids.contains(id.as_str()));
         g.asset_waveform_peaks
+            .retain(|id, _| valid_ids.contains(id.as_str()));
+        g.asset_loudness_gain
             .retain(|id, _| valid_ids.contains(id.as_str()));
         // Invalidate any cached asset whose SSOT effective audio source changed (e.g. toggling
         // between `Recorded` mic audio and `Avatar` synthesized narration on `camera_track`).
@@ -238,6 +240,7 @@ pub fn spawn_decode_audio_for_doc(
                     g.asset_pcm.remove(aid);
                     g.asset_waveform_peaks.remove(aid);
                     g.asset_pcm_source.remove(aid);
+                    g.asset_loudness_gain.remove(aid);
                 }
             }
         }
@@ -288,7 +291,12 @@ pub fn spawn_decode_audio_for_doc(
                         .or_else(|| (track_span > 0.2).then_some(track_span))
                         .unwrap_or(120.0)
                         .clamp(1.0, 300.0);
-                    missing_jobs.push((aid.clone(), resolved, dur));
+                    let is_voice = doc.timeline.clips.iter().any(|c| &c.asset_id == aid)
+                        || doc.audio_tracks.iter().any(|t| {
+                            &t.asset_id == aid
+                                && t.kind == openscreen_core::document::AudioTrackKind::Voiceover
+                        });
+                    missing_jobs.push((aid.clone(), resolved, dur, is_voice));
                 }
             }
         }
@@ -300,7 +308,7 @@ pub fn spawn_decode_audio_for_doc(
 
     let audio_clone = Arc::clone(audio);
     std::thread::spawn(move || {
-        for (asset_id, resolved, dur) in missing_jobs {
+        for (asset_id, resolved, dur, is_voice) in missing_jobs {
             let decoded_opt: Option<DecodedAssetPcm> = if resolved
                 .to_ascii_lowercase()
                 .ends_with(".wav")
@@ -316,6 +324,9 @@ pub fn spawn_decode_audio_for_doc(
             if let Some(pcm) = decoded_opt {
                 let is_primary = primary_asset_id.as_deref() == Some(asset_id.as_str());
                 let peaks = compute_waveform_peaks(&pcm.left, 120);
+                // Measure `-16 LUFS` voice loudness normalization gain on this background thread
+                // via `compositor::audio::loudness_gain_db` (shares process cache with Export!).
+                let loudness_lin = measure_voice_loudness_linear(&resolved, is_voice);
                 if let Ok(mut guard) = audio_clone.lock() {
                     if is_primary {
                         guard.waveform_peaks = Some(peaks.clone());
@@ -323,6 +334,7 @@ pub fn spawn_decode_audio_for_doc(
                     if !peaks.is_empty() {
                         guard.asset_waveform_peaks.insert(asset_id.clone(), peaks);
                     }
+                    guard.asset_loudness_gain.insert(asset_id.clone(), loudness_lin);
                     guard.asset_pcm_source.insert(asset_id.clone(), resolved);
                     guard.asset_pcm.insert(asset_id, Arc::new(pcm));
                 }
@@ -475,6 +487,34 @@ fn decode_via_compositor_if_enabled(resolved: &str, dur: f64) -> Option<DecodedA
     }
 }
 
+/// Measure `-16 LUFS` voice loudness normalisation linear gain (`10^(dB/20)`) matching Export
+/// (`compositor::audio::loudness_gain_db`), sharing the process-wide `(path, len, mtime)` cache.
+fn measure_voice_loudness_linear(resolved: &str, is_voice: bool) -> f32 {
+    if !is_voice {
+        return 1.0;
+    }
+    #[cfg(feature = "compositor-bridge")]
+    {
+        let db = openscreen_compositor::audio::loudness_gain_db(resolved);
+        if db.is_finite() {
+            10.0_f32.powf(db / 20.0)
+        } else {
+            1.0
+        }
+    }
+    #[cfg(not(feature = "compositor-bridge"))]
+    {
+        let _ = resolved;
+        1.0
+    }
+}
+
+/// Canonical linear output gain derived from `doc.legacy_editor["audioGainDb" | "outputGainDb"]`
+/// (`-12..+12 dB`, SSOT shared with `openscreen_core::audio_live` and Export `finish_audio`).
+fn doc_output_gain_linear(doc: &AxcutDocument) -> f32 {
+    openscreen_core::scene::audio_gain_linear(doc)
+}
+
 fn drain_atomic_commands(atomic_clock: &AtomicPlaybackClock, state: &mut SharedAudioMixerState) {
     if atomic_clock.drain_commands(&mut state.clock, &state.doc) {
         state.last_write_instant = Instant::now();
@@ -509,6 +549,9 @@ pub struct SharedAudioMixerState {
     pub asset_pcm_source: HashMap<String, String>,
     /// Per-asset normalized waveform peaks (`AUD-4`: enables waveforms on every audio/voiceover pill).
     pub asset_waveform_peaks: HashMap<String, Vec<f32>>,
+    /// Per-asset `-16 LUFS` voice loudness normalization linear gain (measured via
+    /// `compositor::audio::loudness_gain_db` for primary & voiceover assets, matching Export).
+    pub asset_loudness_gain: HashMap<String, f32>,
     /// Legacy single-clip fallback (used only by unit tests when `asset_pcm` is empty).
     pub decoded_pcm: Option<(Vec<f32>, Vec<f32>)>,
     pub waveform_peaks: Option<Vec<f32>>,
@@ -558,19 +601,21 @@ pub fn compute_waveform_peaks(pcm: &[f32], buckets: usize) -> Vec<f32> {
 
 impl SharedAudioMixerState {
     pub fn new(doc: AxcutDocument, sample_rate: u32) -> Self {
+        let initial_gain = doc_output_gain_linear(&doc);
         Self {
             clock: MasterAvClock::default(),
             doc,
             sample_rate: sample_rate.max(8_000),
             channels: 2,
             phase: 0.0,
-            output_gain_linear: 1.0,
+            output_gain_linear: initial_gain,
             voice_enhance_enabled: false,
             hp_prev_in: [0.0; 2],
             hp_prev_out: [0.0; 2],
             asset_pcm: HashMap::new(),
             asset_pcm_source: HashMap::new(),
             asset_waveform_peaks: HashMap::new(),
+            asset_loudness_gain: HashMap::new(),
             decoded_pcm: None,
             waveform_peaks: None,
             synthesize_test_tone: false,
@@ -691,6 +736,16 @@ impl SharedAudioMixerState {
             resolve_audio_mix(&self.doc, self.clock.timeline_sec, self.clock.mute_recording);
         let sr = self.sample_rate.max(8_000) as f64;
         let master_gain = self.output_gain_linear.clamp(0.0, 4.0);
+        // `audio_live::resolve_audio_mix` already bakes `doc_output_gain_linear(&self.doc)` into
+        // `primary_gain` and every `track.gain`. Divide out `doc_gain` so `audioGainDb` is applied
+        // EXACTLY ONCE while live slider drags (`self.output_gain_linear` updated ahead of doc
+        // re-clone) remain smooth with zero gain jumps on mouse-up.
+        let doc_gain = doc_output_gain_linear(&self.doc);
+        let plan_gain_adjust = if doc_gain > 1e-6 {
+            master_gain / doc_gain
+        } else {
+            1.0
+        };
         self.last_write_instant = Instant::now();
 
         let has_any_real_pcm = !self.asset_pcm.is_empty()
@@ -731,7 +786,13 @@ impl SharedAudioMixerState {
                     .and_then(|aid| self.asset_pcm.get(aid));
                 if !sub_plan.primary_muted && sub_plan.primary_gain > 0.0 {
                     let start_sec = sub_plan.source_time_sec.unwrap_or(start_timeline_sec);
-                    let p_gain = sub_plan.primary_gain * master_gain;
+                    let loudness_lin = sub_plan
+                        .primary_asset_id
+                        .as_deref()
+                        .and_then(|aid| self.asset_loudness_gain.get(aid))
+                        .copied()
+                        .unwrap_or(1.0);
+                    let p_gain = sub_plan.primary_gain * loudness_lin * plan_gain_adjust;
                     if let Some(pcm) = active_primary_asset {
                         for i in 0..sub_frames {
                             let idx = rendered_frames + i;
@@ -783,7 +844,17 @@ impl SharedAudioMixerState {
                     } else {
                         1.0_f32
                     };
-                    let t_gain = track.gain * duck * master_gain;
+                    let loudness_lin = if track.kind
+                        == openscreen_core::audio_live::AudioSourceKind::Voiceover
+                    {
+                        self.asset_loudness_gain
+                            .get(&track.asset_id)
+                            .copied()
+                            .unwrap_or(1.0)
+                    } else {
+                        1.0
+                    };
+                    let t_gain = track.gain * loudness_lin * duck * plan_gain_adjust;
                     let t_rate = track.playback_rate.max(0.1);
                     for i in 0..sub_frames {
                         let idx = rendered_frames + i;
@@ -900,8 +971,8 @@ impl SharedAudioMixerState {
         let aux_gain: f32 = first_plan.tracks.iter().map(|t| t.gain).sum();
         let mixed = mix_pcm_buffers(
             &[
-                (&primary_buf, first_plan.primary_gain * master_gain),
-                (&track_buf, aux_gain * master_gain),
+                (&primary_buf, first_plan.primary_gain * plan_gain_adjust),
+                (&track_buf, aux_gain * plan_gain_adjust),
             ],
             out_pcm.len(),
         );

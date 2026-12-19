@@ -28,3 +28,59 @@ uint32_t os_mac_segmenter_mask_height(void);
 OsStatus os_mac_segmenter_create(const char *, const char *, OsMacSegmenter **);
 void os_mac_segmenter_destroy(OsMacSegmenter *);
 OsStatus os_mac_segmenter_segment_bgra(const OsMacSegmenter *, const uint8_t *, uint32_t, uint32_t, size_t, uint8_t *, size_t);
+
+OsStatus os_mac_compute_export_dimensions(
+    const OsDocument *,
+    const char *,
+    const char *,
+    uint32_t *,
+    uint32_t *
+);
+
+typedef struct OsMacPreview OsMacPreview;
+
+typedef struct OsMacFootageQuad {
+    bool valid;
+    bool projective;
+    float corners[8];
+} OsMacFootageQuad;
+
+OsStatus os_mac_preview_create(
+    void *,
+    void *,
+    uint32_t,
+    uint32_t,
+    OsMacPreview **
+);
+void os_mac_preview_destroy(OsMacPreview *);
+OsStatus os_mac_preview_resize(OsMacPreview *, uint32_t, uint32_t);
+OsStatus os_mac_preview_sync_document(OsMacPreview *, const OsDocument *, double);
+void os_mac_preview_set_scrubbing(OsMacPreview *, bool);
+void os_mac_preview_set_deterministic(OsMacPreview *, bool);
+void os_mac_preview_set_mask_ready_callback(OsMacPreview *, void *, void (*)(void *));
+bool os_mac_preview_poll_async_updates(OsMacPreview *);
+OsStatus os_mac_preview_compose(
+    OsMacPreview *,
+    void *,
+    uint32_t,
+    uint32_t,
+    uint32_t,
+    void *,
+    uint32_t,
+    uint32_t,
+    uint32_t,
+    double,
+    double,
+    double,
+    OsMacFootageQuad *
+);
+void *os_mac_preview_rt_texture_ptr(const OsMacPreview *);
+void os_mac_preview_render_size(const OsMacPreview *, uint32_t *, uint32_t *);
+OsStatus os_mac_preview_readback_rgba(
+    const OsMacPreview *,
+    uint32_t *,
+    uint32_t *,
+    uint8_t **,
+    size_t *
+);
+void os_mac_preview_free_bytes(uint8_t *, size_t);

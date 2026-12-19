@@ -9,7 +9,7 @@ use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -21,11 +21,13 @@ use ashpd::WindowIdentifier;
 use openscreen_app::auto_zoom::plan_auto_zooms_from_cursor_json;
 use openscreen_app::settings_store::resolve_ffmpeg_executable;
 use openscreen_core::document::{
-    create_empty_document, AssetKind, AxcutAsset, AxcutAssetVideo, AxcutCameraTrack,
-    AxcutDocument, RegionOrigin,
+    create_empty_document, AssetKind, AxcutAsset, AxcutAssetVideo, AxcutCameraTrack, AxcutDocument,
+    RegionOrigin,
 };
 use openscreen_core::store::{next_unique_id, now_iso8601, ProjectStore};
 use serde::{Deserialize, Serialize};
+
+use crate::webcam::LiveCameraFrame;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -74,10 +76,21 @@ impl CursorCaptureMode {
 
 /// Only sent on native X11. Wayland always obtains its source from the portal.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum X11Source {
-    Display { x: i32, y: i32, width: u32, height: u32 },
-    Window { window_id: u32 },
+    Display {
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+    },
+    Window {
+        window_id: u32,
+    },
 }
 
 /// Exact JSON request schema accepted on `argv[1]` by `openscreen-pipewire-helper`.
@@ -220,6 +233,8 @@ pub enum PipeWireHelperEvent {
         asset: Option<HelperCursorAsset>,
         #[serde(default)]
         interaction_type: Option<String>,
+        #[serde(default, alias = "shape", alias = "cursorShape")]
+        cursor_type: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
     AudioSource {
@@ -339,6 +354,8 @@ pub struct NormalizedCursorSample {
     pub visible: bool,
     pub interaction_type: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub asset_id: Option<String>,
 }
 
@@ -382,13 +399,250 @@ struct CaptureSessionShared {
     total_paused_ms: u64,
 }
 
+/// Configuration for synchronized V4L2/FFmpeg webcam recording alongside PipeWire screen capture.
+#[derive(Debug, Clone)]
+pub struct WebcamCaptureConfig {
+    pub device_path: PathBuf,
+    pub output_path: PathBuf,
+    pub quality: String,
+    pub emit_preview_frames: bool,
+}
+
+/// Derive the sibling `-webcam.mp4` output path for a screen recording path.
+pub fn derive_webcam_output_path(screen_path: &Path) -> PathBuf {
+    let stem = screen_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("recording");
+    let file_name = format!("{stem}-webcam.mp4");
+    match screen_path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.join(file_name),
+        _ => PathBuf::from(file_name),
+    }
+}
+
+fn webcam_max_height_for_quality(quality: &str) -> u32 {
+    match quality.trim().to_ascii_lowercase().as_str() {
+        "2160p" | "4k" => 2160,
+        "1440p" => 1440,
+        _ => 1080,
+    }
+}
+
+fn preferred_webcam_ffmpeg_encoder() -> &'static str {
+    static ENCODER: OnceLock<&'static str> = OnceLock::new();
+    *ENCODER.get_or_init(|| {
+        let ffmpeg = resolve_ffmpeg_executable().unwrap_or_else(|| PathBuf::from("ffmpeg"));
+        if let Ok(out) = Command::new(ffmpeg)
+            .args(["-hide_banner", "-encoders"])
+            .output()
+        {
+            let listing = String::from_utf8_lossy(&out.stdout);
+            for cand in ["libx264", "libopenh264", "mpeg4"] {
+                if listing.contains(cand) {
+                    return cand;
+                }
+            }
+        }
+        "libx264"
+    })
+}
+
+/// Build the FFmpeg argument vector for recording a Linux V4L2 webcam to `-webcam.mp4`,
+/// optionally splitting a mirrored `320x180` RGBA preview stream onto stdout so the floating
+/// camera bubble stays live from the same single V4L2 handle (avoiding `EBUSY`).
+pub fn build_webcam_capture_args(
+    device_path: &Path,
+    output_path: &Path,
+    quality: &str,
+    encoder: &str,
+    emit_preview_frames: bool,
+) -> Vec<String> {
+    let max_h = webcam_max_height_for_quality(quality);
+    let mut args = vec![
+        "-hide_banner".to_string(),
+        "-loglevel".to_string(),
+        "error".to_string(),
+        "-y".to_string(),
+        "-f".to_string(),
+        "v4l2".to_string(),
+        "-framerate".to_string(),
+        "30".to_string(),
+        "-i".to_string(),
+        device_path.to_string_lossy().into_owned(),
+    ];
+
+    if emit_preview_frames {
+        let fc = format!(
+            "[0:v]split=2[rec][prev];\
+             [rec]scale=-2:'min(ih,{max_h})',format=yuv420p[recout];\
+             [prev]hflip,scale=320:180:force_original_aspect_ratio=increase,crop=320:180,format=rgba[prevout]"
+        );
+        args.extend([
+            "-filter_complex".to_string(),
+            fc,
+            "-map".to_string(),
+            "[recout]".to_string(),
+        ]);
+    } else {
+        args.extend([
+            "-vf".to_string(),
+            format!("scale=-2:'min(ih,{max_h})',format=yuv420p"),
+        ]);
+    }
+
+    args.extend(["-c:v".to_string(), encoder.to_string()]);
+    if encoder == "libx264" {
+        args.extend([
+            "-preset".to_string(),
+            "ultrafast".to_string(),
+            "-crf".to_string(),
+            "22".to_string(),
+        ]);
+    }
+    args.extend([
+        "-pix_fmt".to_string(),
+        "yuv420p".to_string(),
+        "-movflags".to_string(),
+        "+faststart".to_string(),
+        "-an".to_string(),
+        output_path.to_string_lossy().into_owned(),
+    ]);
+
+    if emit_preview_frames {
+        args.extend([
+            "-map".to_string(),
+            "[prevout]".to_string(),
+            "-f".to_string(),
+            "rawvideo".to_string(),
+            "-pix_fmt".to_string(),
+            "rgba".to_string(),
+            "pipe:1".to_string(),
+        ]);
+    }
+
+    args
+}
+
+struct WebcamRecorderProcess {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    output_path: PathBuf,
+    latest_preview: Arc<Mutex<Option<LiveCameraFrame>>>,
+    stop_preview: Arc<AtomicBool>,
+    _preview_thread: Option<JoinHandle<()>>,
+}
+
+impl WebcamRecorderProcess {
+    fn spawn(cfg: &WebcamCaptureConfig) -> Result<Self> {
+        let ffmpeg = resolve_ffmpeg_executable().unwrap_or_else(|| PathBuf::from("ffmpeg"));
+        let encoder = preferred_webcam_ffmpeg_encoder();
+        let args = build_webcam_capture_args(
+            &cfg.device_path,
+            &cfg.output_path,
+            &cfg.quality,
+            encoder,
+            cfg.emit_preview_frames,
+        );
+        let mut child = Command::new(&ffmpeg)
+            .args(&args)
+            .stdin(Stdio::piped())
+            .stdout(if cfg.emit_preview_frames {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stderr(Stdio::null())
+            .spawn()
+            .with_context(|| {
+                format!(
+                    "failed to spawn webcam ffmpeg capture for {}",
+                    cfg.device_path.display()
+                )
+            })?;
+        let stdin = child.stdin.take();
+        let latest_preview = Arc::new(Mutex::new(None));
+        let stop_preview = Arc::new(AtomicBool::new(false));
+        let preview_thread = child.stdout.take().map(|mut stdout| {
+            let latest_ref = Arc::clone(&latest_preview);
+            let stop_ref = Arc::clone(&stop_preview);
+            std::thread::spawn(move || {
+                const W: u32 = 320;
+                const H: u32 = 180;
+                let mut buf = vec![0u8; (W as usize) * (H as usize) * 4];
+                let mut seq = 0u64;
+                while !stop_ref.load(Ordering::Relaxed) {
+                    if stdout.read_exact(&mut buf).is_err() {
+                        break;
+                    }
+                    seq = seq.wrapping_add(1);
+                    if let Ok(mut guard) = latest_ref.lock() {
+                        *guard = Some(LiveCameraFrame {
+                            width: W,
+                            height: H,
+                            rgba: buf.clone(),
+                            seq,
+                        });
+                    }
+                }
+            })
+        });
+        Ok(Self {
+            child,
+            stdin,
+            output_path: cfg.output_path.clone(),
+            latest_preview,
+            stop_preview,
+            _preview_thread: preview_thread,
+        })
+    }
+
+    fn latest_preview_frame(&self) -> Option<LiveCameraFrame> {
+        self.latest_preview.lock().ok()?.clone()
+    }
+
+    fn stop_gracefully(&mut self) {
+        self.stop_preview.store(true, Ordering::Relaxed);
+        if let Some(mut stdin) = self.stdin.take() {
+            let _ = stdin.write_all(b"q\n");
+            let _ = stdin.flush();
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                _ => {
+                    let _ = self.child.kill();
+                    let _ = self.child.wait();
+                    break;
+                }
+            }
+        }
+    }
+
+    fn kill_and_cleanup(&mut self) {
+        self.stop_preview.store(true, Ordering::Relaxed);
+        self.stdin.take();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_file(&self.output_path);
+    }
+}
+
 /// Active subprocess recording controller with non-blocking stdout/stderr drains,
-/// pause/resume duration accounting, cursor sidecar collection, and bounded stop.
+/// pause/resume duration accounting, cursor sidecar collection, synchronized V4L2 webcam
+/// capture, and bounded stop.
 pub struct PipeWireCaptureProcess {
     child: Child,
     stdin: Option<ChildStdin>,
     output_path: PathBuf,
     webcam_path: Option<PathBuf>,
+    pending_webcam: Option<WebcamCaptureConfig>,
+    webcam_recorder: Option<WebcamRecorderProcess>,
     started_at: Instant,
     paused_started_at: Option<Instant>,
     total_paused: Duration,
@@ -400,6 +654,14 @@ pub struct PipeWireCaptureProcess {
 
 impl PipeWireCaptureProcess {
     pub fn spawn(helper_path: &Path, request: &NativeLinuxRecordingRequest) -> Result<Self> {
+        Self::spawn_with_webcam(helper_path, request, None)
+    }
+
+    pub fn spawn_with_webcam(
+        helper_path: &Path,
+        request: &NativeLinuxRecordingRequest,
+        webcam: Option<WebcamCaptureConfig>,
+    ) -> Result<Self> {
         let payload = serde_json::to_string(request)?;
         let mut cmd = Command::new(helper_path);
         cmd.arg(payload)
@@ -486,6 +748,7 @@ impl PipeWireCaptureProcess {
                                     asset_id,
                                     asset,
                                     interaction_type,
+                                    cursor_type,
                                 } => {
                                     if let Some(a) = asset {
                                         st.assets.entry(a.id.clone()).or_insert_with(|| a.clone());
@@ -505,6 +768,7 @@ impl PipeWireCaptureProcess {
                                             interaction_type: interaction_type
                                                 .clone()
                                                 .unwrap_or_else(|| "move".to_string()),
+                                            cursor_type: cursor_type.clone(),
                                             asset_id: asset_id.clone(),
                                         });
                                     }
@@ -539,11 +803,25 @@ impl PipeWireCaptureProcess {
             })
         });
 
+        let (webcam_path, pending_webcam, webcam_recorder) = match webcam {
+            Some(cfg) if !request.defer_start => match WebcamRecorderProcess::spawn(&cfg) {
+                Ok(proc) => (Some(cfg.output_path), None, Some(proc)),
+                Err(err) => {
+                    eprintln!("[capture] webcam capture unavailable: {err:#}");
+                    (None, None, None)
+                }
+            },
+            Some(cfg) => (Some(cfg.output_path.clone()), Some(cfg), None),
+            None => (None, None, None),
+        };
+
         Ok(Self {
             child,
             stdin,
             output_path: request.output_path.clone().unwrap_or_default(),
-            webcam_path: None,
+            webcam_path,
+            pending_webcam,
+            webcam_recorder,
             started_at: Instant::now(),
             paused_started_at: None,
             total_paused: Duration::ZERO,
@@ -573,7 +851,29 @@ impl PipeWireCaptureProcess {
 
     pub fn start_deferred_recording(&mut self) -> Result<()> {
         self.started_at = Instant::now();
+        if let Some(cfg) = self.pending_webcam.take() {
+            match WebcamRecorderProcess::spawn(&cfg) {
+                Ok(proc) => {
+                    self.webcam_path = Some(cfg.output_path);
+                    self.webcam_recorder = Some(proc);
+                }
+                Err(err) => {
+                    eprintln!("[capture] deferred webcam capture unavailable: {err:#}");
+                    self.webcam_path = None;
+                }
+            }
+        }
         self.send_command("record")
+    }
+
+    pub fn has_webcam_preview(&self) -> bool {
+        self.webcam_recorder.is_some()
+    }
+
+    pub fn latest_webcam_preview_frame(&self) -> Option<LiveCameraFrame> {
+        self.webcam_recorder
+            .as_ref()
+            .and_then(WebcamRecorderProcess::latest_preview_frame)
     }
 
     pub fn pause(&mut self) -> Result<()> {
@@ -640,6 +940,10 @@ impl PipeWireCaptureProcess {
     }
 
     pub fn cancel_and_cleanup(&mut self) {
+        self.pending_webcam = None;
+        if let Some(mut cam_rec) = self.webcam_recorder.take() {
+            cam_rec.kill_and_cleanup();
+        }
         self.stdin.take();
         let _ = self.child.kill();
         let _ = self.child.wait();
@@ -654,6 +958,10 @@ impl PipeWireCaptureProcess {
     }
 
     pub fn stop(&mut self) -> Result<()> {
+        self.pending_webcam = None;
+        if let Some(mut cam_rec) = self.webcam_recorder.take() {
+            cam_rec.stop_gracefully();
+        }
         let _ = self.send_command("stop");
         self.stdin.take();
         let deadline = Instant::now() + Duration::from_secs(15);
@@ -678,7 +986,11 @@ impl PipeWireCaptureProcess {
     pub fn stop_and_finalize(&mut self, auto_zoom: bool) -> Result<FinishedRecording> {
         self.stop()?;
         if !self.output_path.metadata().is_ok_and(|m| m.len() > 0) {
-            bail!("{}", self.last_error().unwrap_or_else(|| "No recording was written".into()));
+            bail!(
+                "{}",
+                self.last_error()
+                    .unwrap_or_else(|| "No recording was written".into())
+            );
         }
         let (samples, assets, width, height, fps, source_kind, stopped_dur_ms) = {
             let st = self.shared.lock().expect("finalize mutex");
@@ -735,9 +1047,14 @@ impl PipeWireCaptureProcess {
             .filter(|f| *f > 1.0)
             .unwrap_or_else(|| fps.max(30) as f64);
 
+        let finalized_webcam_path = self
+            .webcam_path
+            .clone()
+            .filter(|p| p.metadata().is_ok_and(|m| m.len() > 0));
+
         Ok(FinishedRecording {
             screen_path: self.output_path.clone(),
-            webcam_path: self.webcam_path.clone(),
+            webcam_path: finalized_webcam_path,
             cursor_sidecar_path,
             duration_sec,
             width: final_w,
@@ -764,7 +1081,10 @@ pub fn cursor_sidecar_path_for(screen_path: &Path) -> PathBuf {
 /// Returns `true` when a helper `Error` event represents user cancellation of the
 /// XDG `ScreenCast` portal dialog rather than an unexpected capture failure.
 pub fn is_portal_cancelled_error(code: Option<&str>, message: &str) -> bool {
-    if matches!(code, Some("portal-cancelled" | "cancelled" | "user-cancelled")) {
+    if matches!(
+        code,
+        Some("portal-cancelled" | "cancelled" | "user-cancelled")
+    ) {
         return true;
     }
     message.to_ascii_lowercase().contains("cancel")
@@ -772,10 +1092,7 @@ pub fn is_portal_cancelled_error(code: Option<&str>, message: &str) -> bool {
 
 /// Resolve the recordings output folder from an optional persisted/override directory,
 /// falling back to `default_recordings_dir(config_dir)`.
-pub fn resolve_effective_recordings_dir(
-    config_dir: &Path,
-    override_dir: Option<&str>,
-) -> PathBuf {
+pub fn resolve_effective_recordings_dir(config_dir: &Path, override_dir: Option<&str>) -> PathBuf {
     if let Some(custom) = override_dir.map(str::trim).filter(|s| !s.is_empty()) {
         return PathBuf::from(custom);
     }
@@ -862,14 +1179,17 @@ pub fn append_recording_to_document(doc: &mut AxcutDocument, rec: &FinishedRecor
         .to_string();
     let size_bytes = std::fs::metadata(&rec.screen_path).ok().map(|m| m.len());
 
-    let camera_track = rec.webcam_path.as_ref().map(|cam_path| AxcutCameraTrack {
-        source_path: cam_path.display().to_string(),
-        start_ms: 0.0,
-        offset_ms: 0,
-        visible: true,
-        width: Some(1280),
-        height: Some(720),
-        ..Default::default()
+    let camera_track = rec.webcam_path.as_ref().map(|cam_path| {
+        let cam_meta = probe_video_metadata(cam_path);
+        AxcutCameraTrack {
+            source_path: cam_path.display().to_string(),
+            start_ms: 0.0,
+            offset_ms: 0,
+            visible: true,
+            width: Some(cam_meta.map(|m| m.width).filter(|&w| w > 0).unwrap_or(1280)),
+            height: Some(cam_meta.map(|m| m.height).filter(|&h| h > 0).unwrap_or(720)),
+            ..Default::default()
+        }
     });
 
     doc.assets.push(AxcutAsset {
@@ -1216,7 +1536,12 @@ impl LiveMicLevelMeter {
                 .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"));
             let mut cmd = if Command::new("parec").arg("--version").output().is_ok() {
                 let mut c = Command::new("parec");
-                c.args(["--rate=16000", "--channels=1", "--format=float32le", "--latency-msec=40"]);
+                c.args([
+                    "--rate=16000",
+                    "--channels=1",
+                    "--format=float32le",
+                    "--latency-msec=40",
+                ]);
                 if let Some(dev) = resolved_dev {
                     c.args(["--device", dev]);
                 }
@@ -1376,7 +1701,15 @@ mod tests {
         for with_sound in [true, false] {
             let path = std::env::temp_dir().join(format!("{}.mp4", next_unique_id("capture")));
             let mut cmd = std::process::Command::new(&ffmpeg);
-            cmd.args(["-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=s=64x64:r=10"]);
+            cmd.args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=s=64x64:r=10",
+            ]);
             if with_sound {
                 cmd.args(["-f", "lavfi", "-i", "sine=r=48000", "-c:a", "aac"]);
             }
@@ -1427,7 +1760,9 @@ mod tests {
 
         let raw_enc = r#"{"event":"encoder-selection","video":"vaapi","rejected":[]}"#;
         let enc_ev = parse_helper_event_line(raw_enc).unwrap();
-        assert!(matches!(enc_ev, PipeWireHelperEvent::EncoderSelection { encoder, .. } if encoder == "vaapi"));
+        assert!(
+            matches!(enc_ev, PipeWireHelperEvent::EncoderSelection { encoder, .. } if encoder == "vaapi")
+        );
 
         assert_eq!(
             CursorCaptureMode::Metadata.resolve(&[CursorCaptureMode::Embedded]),
@@ -1596,5 +1931,31 @@ Source #52
         assert!(!parsed[1].is_default);
         assert!(!parsed[1].muted);
         assert_eq!(parsed[1].ui_label(false), "Digital Microphone");
+    }
+
+    #[test]
+    fn webcam_capture_path_and_ffmpeg_args_preserve_mp4_and_preview_pipe() {
+        let screen = PathBuf::from("/tmp/rec/recording-1234.mp4");
+        let cam = derive_webcam_output_path(&screen);
+        assert_eq!(cam, PathBuf::from("/tmp/rec/recording-1234-webcam.mp4"));
+
+        let args =
+            build_webcam_capture_args(Path::new("/dev/video0"), &cam, "1080p", "libx264", true);
+        assert!(args.iter().any(|a| a == "v4l2"));
+        assert!(args.iter().any(|a| a == "/dev/video0"));
+        assert!(args.iter().any(|a| a == "+faststart"));
+        assert!(args.iter().any(|a| a == "pipe:1"));
+        assert!(args.iter().any(|a| a.contains("recording-1234-webcam.mp4")));
+
+        let no_preview = build_webcam_capture_args(
+            Path::new("/dev/video2"),
+            &cam,
+            "1440p",
+            "libopenh264",
+            false,
+        );
+        assert!(!no_preview.iter().any(|a| a == "pipe:1"));
+        assert!(no_preview.iter().any(|a| a.contains("1440")));
+        assert!(no_preview.iter().any(|a| a == "libopenh264"));
     }
 }

@@ -18,9 +18,7 @@ use adw::prelude::*;
 use gtk4::gdk;
 use gtk4::glib;
 use libadwaita as adw;
-use openscreen_app::recordings_store::{
-    build_diagnostics_zip_from_snapshot, DiagnosticsSnapshot,
-};
+use openscreen_app::recordings_store::{build_diagnostics_zip_from_snapshot, DiagnosticsSnapshot};
 use openscreen_app::settings_store::{
     default_app_config_dir, load_persisted_settings, onnx_segmentation_ready,
     resolve_ffmpeg_executable,
@@ -210,7 +208,10 @@ fn create_opt_in_demo_document() -> AxcutDocument {
 
 fn main() -> glib::ExitCode {
     let raw_args: Vec<String> = std::env::args().collect();
-    if matches!(raw_args.get(1).map(String::as_str), Some("--version" | "-V")) {
+    if matches!(
+        raw_args.get(1).map(String::as_str),
+        Some("--version" | "-V")
+    ) {
         println!("OpenScreen {}", env!("CARGO_PKG_VERSION"));
         return glib::ExitCode::SUCCESS;
     }
@@ -271,8 +272,7 @@ fn main() -> glib::ExitCode {
             let ts = Arc::clone(&tray_state);
             let tx = tray_tx.clone();
             std::thread::spawn(move || {
-                let Ok(conn) =
-                    pollster::block_on(start_status_notifier_item(Arc::clone(&ts), tx))
+                let Ok(conn) = pollster::block_on(start_status_notifier_item(Arc::clone(&ts), tx))
                 else {
                     return;
                 };
@@ -306,32 +306,35 @@ fn main() -> glib::ExitCode {
             let ed_slot = Rc::clone(&editor_slot);
             let h_slot = Rc::clone(&hud_slot);
             let root_ref = projects_root.clone();
-            Rc::new(move |override_doc: Option<AxcutDocument>, project_path: Option<PathBuf>| {
-                if let Some(existing) = ed_slot.borrow().as_ref() {
-                    if let Some(new_doc) = override_doc {
-                        *existing.opened_project_path.borrow_mut() = project_path;
-                        *existing.doc.borrow_mut() = new_doc;
-                        (existing.on_doc_changed)();
-                    }
-                    existing.window.present();
-                    return;
-                }
-                let doc_to_use = override_doc.or_else(|| load_most_recent_real_project(&root_ref));
-                let h_slot_for_rec = Rc::clone(&h_slot);
-                let win = OpenScreenAppWindow::build_with_project_path(
-                    &app_ref,
-                    doc_to_use,
-                    project_path,
-                    root_ref.clone(),
-                    Rc::new(move |options| {
-                        if let Some(hud) = h_slot_for_rec.borrow().as_ref() {
-                            hud.launch_from_record_options(&options);
+            Rc::new(
+                move |override_doc: Option<AxcutDocument>, project_path: Option<PathBuf>| {
+                    if let Some(existing) = ed_slot.borrow().as_ref() {
+                        if let Some(new_doc) = override_doc {
+                            *existing.opened_project_path.borrow_mut() = project_path;
+                            *existing.doc.borrow_mut() = new_doc;
+                            (existing.on_doc_changed)();
                         }
-                    }),
-                );
-                win.window.present();
-                *ed_slot.borrow_mut() = Some(win);
-            })
+                        existing.window.present();
+                        return;
+                    }
+                    let doc_to_use =
+                        override_doc.or_else(|| load_most_recent_real_project(&root_ref));
+                    let h_slot_for_rec = Rc::clone(&h_slot);
+                    let win = OpenScreenAppWindow::build_with_project_path(
+                        &app_ref,
+                        doc_to_use,
+                        project_path,
+                        root_ref.clone(),
+                        Rc::new(move |options| {
+                            if let Some(hud) = h_slot_for_rec.borrow().as_ref() {
+                                hud.launch_from_record_options(&options);
+                            }
+                        }),
+                    );
+                    win.window.present();
+                    *ed_slot.borrow_mut() = Some(win);
+                },
+            )
         };
 
         // Construct floating HUD widget (always available for Record mode & default startup)
@@ -380,7 +383,20 @@ fn main() -> glib::ExitCode {
                         }
                     })
                 },
-                on_locale_changed: Rc::new(|_| {}),
+                on_locale_changed: {
+                    let ed_slot = Rc::clone(&editor_slot);
+                    Rc::new(move |code| {
+                        let next = LocaleCatalog::load_default(&code);
+                        openscreen_linux::i18n::apply_gtk_locale_direction(&next);
+                        if let Some(ed) = ed_slot.borrow().as_ref() {
+                            *ed.catalog.borrow_mut() = next.clone();
+                            ed.inspector.apply_locale(&next);
+                            ed.header.apply_locale(&next, false);
+                            ed.timeline.apply_locale(&next);
+                            ed.chat.refresh(&next);
+                        }
+                    })
+                },
                 on_update_ready: {
                     let ts = Arc::clone(&tray_state);
                     Rc::new(move |prepared| {
@@ -521,7 +537,10 @@ fn main() -> glib::ExitCode {
                                     settings_dir: cfg_dir.display().to_string(),
                                     llm_provider: s.llm_config.provider.clone(),
                                     model_id: s.llm_config.model.clone(),
-                                    allow_agent_edits: s.llm_config.allow_agent_edits.unwrap_or(true),
+                                    allow_agent_edits: s
+                                        .llm_config
+                                        .allow_agent_edits
+                                        .unwrap_or(true),
                                     tts_provider_idx: 5,
                                     tts_voice: s.tts_audio_config.tts_voice.clone(),
                                     stt_language: s.tts_audio_config.stt_language.clone(),
@@ -610,79 +629,142 @@ fn main() -> glib::ExitCode {
                                 ed.seek_to(0.0);
                             }
                             1 => {
-                                let _ = snapshot_widget_to_png(&hud_ref.window, &out_dir.join("01_hud.png"));
+                                let _ = snapshot_widget_to_png(
+                                    &hud_ref.window,
+                                    &out_dir.join("01_hud.png"),
+                                );
                                 hud_ref.window.set_visible(false);
                                 ed.window.present();
                             }
                             2 => {
-                                let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("02_editor_dark.png"));
-                                let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("09_inspector_composition_top.png"));
+                                let _ = snapshot_paintable_to_png(
+                                    &ed.window,
+                                    &ed_paintable,
+                                    &out_dir.join("02_editor_dark.png"),
+                                );
+                                let _ = snapshot_paintable_to_png(
+                                    &ed.window,
+                                    &ed_paintable,
+                                    &out_dir.join("09_inspector_composition_top.png"),
+                                );
                                 // 04_presets_menu (Dark theme + Presets menu)
                                 ed.show_presets_overlay(true);
                             }
                             3 => {
-                                let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("04_presets_menu.png"));
+                                let _ = snapshot_paintable_to_png(
+                                    &ed.window,
+                                    &ed_paintable,
+                                    &out_dir.join("04_presets_menu.png"),
+                                );
                                 ed.show_presets_overlay(false);
                                 // Switch to Light theme for 05_editor_light & 03_wordmark_menu
                                 ed.header.theme_btn.emit_clicked();
                             }
                             4 => {
-                                let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("05_editor_light.png"));
+                                let _ = snapshot_paintable_to_png(
+                                    &ed.window,
+                                    &ed_paintable,
+                                    &out_dir.join("05_editor_light.png"),
+                                );
                                 ed.show_wordmark_overlay(true);
                             }
                             5 => {
-                                let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("03_wordmark_menu.png"));
+                                let _ = snapshot_paintable_to_png(
+                                    &ed.window,
+                                    &ed_paintable,
+                                    &out_dir.join("03_wordmark_menu.png"),
+                                );
                                 ed.show_wordmark_overlay(false);
                                 // Back to Dark + open Chat strip
                                 ed.header.theme_btn.emit_clicked();
                                 ed.header.chat_toggle_btn.set_active(true);
                             }
                             6 => {
-                                let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("06_chat_panel.png"));
+                                let _ = snapshot_paintable_to_png(
+                                    &ed.window,
+                                    &ed_paintable,
+                                    &out_dir.join("06_chat_panel.png"),
+                                );
                                 ed.header.chat_toggle_btn.set_active(false);
                                 ed.header.mode_media_btn.set_active(true);
                             }
                             7 => {
-                                let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("07_mode_media.png"));
+                                let _ = snapshot_paintable_to_png(
+                                    &ed.window,
+                                    &ed_paintable,
+                                    &out_dir.join("07_mode_media.png"),
+                                );
                                 ed.header.mode_rec_btn.set_active(true);
                             }
                             8 => {
-                                let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("08_mode_record.png"));
+                                let _ = snapshot_paintable_to_png(
+                                    &ed.window,
+                                    &ed_paintable,
+                                    &out_dir.join("08_mode_record.png"),
+                                );
                                 ed.header.mode_edit_btn.set_active(true);
                                 ed.inspector.facet_buttons[0].1.set_active(true);
                                 ed.inspector.scroll_effects_to(1.0);
                             }
                             9 => {
-                                let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("10_inspector_composition_bottom.png"));
+                                let _ = snapshot_paintable_to_png(
+                                    &ed.window,
+                                    &ed_paintable,
+                                    &out_dir.join("10_inspector_composition_bottom.png"),
+                                );
                                 ed.inspector.scroll_effects_to(0.0);
                                 ed.inspector.facet_buttons[1].1.set_active(true);
                                 ed.inspector.scroll_layout_to(0.0);
                             }
                             10 => {
-                                let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("11_inspector_camera_top.png"));
+                                let _ = snapshot_paintable_to_png(
+                                    &ed.window,
+                                    &ed_paintable,
+                                    &out_dir.join("11_inspector_camera_top.png"),
+                                );
                                 ed.inspector.scroll_layout_to(1.0);
                             }
                             11 => {
-                                let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("12_inspector_camera_cutout_bottom.png"));
+                                let _ = snapshot_paintable_to_png(
+                                    &ed.window,
+                                    &ed_paintable,
+                                    &out_dir.join("12_inspector_camera_cutout_bottom.png"),
+                                );
                                 ed.inspector.scroll_layout_to(0.0);
                                 ed.inspector.facet_buttons[2].1.set_active(true);
                             }
                             12 => {
-                                let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("13_inspector_audio.png"));
+                                let _ = snapshot_paintable_to_png(
+                                    &ed.window,
+                                    &ed_paintable,
+                                    &out_dir.join("13_inspector_audio.png"),
+                                );
                                 ed.inspector.facet_buttons[3].1.set_active(true);
                             }
                             13 => {
-                                let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("14_inspector_cursor.png"));
+                                let _ = snapshot_paintable_to_png(
+                                    &ed.window,
+                                    &ed_paintable,
+                                    &out_dir.join("14_inspector_cursor.png"),
+                                );
                                 ed.inspector.facet_buttons[4].1.set_active(true);
                             }
                             14 => {
-                                let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("15_inspector_transcript.png"));
+                                let _ = snapshot_paintable_to_png(
+                                    &ed.window,
+                                    &ed_paintable,
+                                    &out_dir.join("15_inspector_transcript.png"),
+                                );
                                 if let Some((_, btn)) = ed.inspector.facet_buttons.get(5) {
                                     btn.set_active(true);
                                 }
                             }
                             15 => {
-                                let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("16_inspector_captions.png"));
+                                let _ = snapshot_paintable_to_png(
+                                    &ed.window,
+                                    &ed_paintable,
+                                    &out_dir.join("16_inspector_captions.png"),
+                                );
                                 let zoom_id = ed
                                     .doc
                                     .borrow()
@@ -696,7 +778,11 @@ fn main() -> glib::ExitCode {
                                 ));
                             }
                             16 => {
-                                let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("17_selection_zoom.png"));
+                                let _ = snapshot_paintable_to_png(
+                                    &ed.window,
+                                    &ed_paintable,
+                                    &out_dir.join("17_selection_zoom.png"),
+                                );
                                 ed.stage.set_selected_overlay(None);
                                 ed.inspector.show_selection(None);
                                 let clip_id = ed
@@ -710,7 +796,11 @@ fn main() -> glib::ExitCode {
                                 ed.open_edit_clip_modal(clip_id, None);
                             }
                             17 => {
-                                let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("18_edit_clip_open.png"));
+                                let _ = snapshot_paintable_to_png(
+                                    &ed.window,
+                                    &ed_paintable,
+                                    &out_dir.join("18_edit_clip_open.png"),
+                                );
                                 let clip_id = ed
                                     .doc
                                     .borrow()
@@ -722,26 +812,49 @@ fn main() -> glib::ExitCode {
                                 // Dragged crop matching 19_edit_clip_dragged.png: X=267, Y=150, W=1653, H=930, Trim=1.0..6.0
                                 ed.open_edit_clip_modal(
                                     clip_id,
-                                    Some((267.0 / 1920.0, 150.0 / 1080.0, 1653.0 / 1920.0, 930.0 / 1080.0, 1.0, 6.0)),
+                                    Some((
+                                        267.0 / 1920.0,
+                                        150.0 / 1080.0,
+                                        1653.0 / 1920.0,
+                                        930.0 / 1080.0,
+                                        1.0,
+                                        6.0,
+                                    )),
                                 );
                             }
                             18 => {
-                                let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("19_edit_clip_dragged.png"));
+                                let _ = snapshot_paintable_to_png(
+                                    &ed.window,
+                                    &ed_paintable,
+                                    &out_dir.join("19_edit_clip_dragged.png"),
+                                );
                                 ed.close_active_dialog();
                                 ed.header.export_btn.emit_clicked();
                             }
                             19 => {
-                                let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("20_dialog_export.png"));
+                                let _ = snapshot_paintable_to_png(
+                                    &ed.window,
+                                    &ed_paintable,
+                                    &out_dir.join("20_dialog_export.png"),
+                                );
                                 ed.close_active_dialog();
                                 ed.header.prefs_btn.emit_clicked();
                             }
                             20 => {
-                                let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("21_dialog_ai_settings.png"));
+                                let _ = snapshot_paintable_to_png(
+                                    &ed.window,
+                                    &ed_paintable,
+                                    &out_dir.join("21_dialog_ai_settings.png"),
+                                );
                                 ed.close_active_dialog();
                                 ed.open_shortcuts_modal();
                             }
                             21 => {
-                                let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("22_dialog_shortcuts.png"));
+                                let _ = snapshot_paintable_to_png(
+                                    &ed.window,
+                                    &ed_paintable,
+                                    &out_dir.join("22_dialog_shortcuts.png"),
+                                );
                                 ed.close_active_dialog();
                                 app_quit.quit();
                                 return glib::ControlFlow::Break;
@@ -810,7 +923,10 @@ mod tests {
             "/tmp/test.openscreen".into(),
         ]);
         assert!(!should_start_hud(&proj));
-        assert_eq!(proj.project_path, Some(PathBuf::from("/tmp/test.openscreen")));
+        assert_eq!(
+            proj.project_path,
+            Some(PathBuf::from("/tmp/test.openscreen"))
+        );
 
         let forced_hud = parse_launch_args(&["openscreen-linux".into(), "--hud".into()]);
         assert!(should_start_hud(&forced_hud));

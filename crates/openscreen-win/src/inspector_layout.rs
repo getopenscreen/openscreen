@@ -3262,11 +3262,7 @@ pub(crate) fn build_inspector_controls(
             // Exact v2.5.0 `13_inspector_audio.png` (x=[1070..1319], y=160/236/290) + compact T-002 below divider
             let ix = panel.x + 30.0;
             let iw = (panel.width - 58.0).max(160.0);
-            let db_val = if state.output_gain_pct <= 1.0 {
-                -60.0_f32
-            } else {
-                20.0 * (state.output_gain_pct / 100.0).log10()
-            };
+            let db_val = state.output_gain_db();
             let gain_label = if db_val.abs() < 0.05 {
                 "0.0 dB".to_string()
             } else {

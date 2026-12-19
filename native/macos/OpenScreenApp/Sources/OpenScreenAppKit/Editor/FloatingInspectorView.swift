@@ -67,11 +67,11 @@ public struct FloatingInspectorView: View {
         "#f59e0b", "#ef4444", "#a855f7",
     ]
 
-    private let gradientLabels: [(Int, String, Color, Color)] = [
-        (0, "Obsidian", Color(hex: "#0a0d12"), Color(hex: "#192030")),
-        (1, "Cobalt", Color(hex: "#0f172a"), Color(hex: "#1e3a8a")),
-        (2, "Emerald", Color(hex: "#064e3b"), Color(hex: "#0f172a")),
-        (3, "Ultraviolet", Color(hex: "#3b0764"), Color(hex: "#0a0d12")),
+    private let gradientLabels: [(Int, String, Color, Color, String)] = [
+        (0, "Obsidian", Color(hex: "#0a0d12"), Color(hex: "#192030"), "linear-gradient(135deg, #0a0d12 0%, #192030 100%)"),
+        (1, "Cobalt", Color(hex: "#0f172a"), Color(hex: "#1e3a8a"), "linear-gradient(135deg, #0f172a 0%, #1e3a8a 100%)"),
+        (2, "Emerald", Color(hex: "#064e3b"), Color(hex: "#0f172a"), "linear-gradient(135deg, #064e3b 0%, #0f172a 100%)"),
+        (3, "Ultraviolet", Color(hex: "#3b0764"), Color(hex: "#0a0d12"), "linear-gradient(135deg, #3b0764 0%, #0a0d12 100%)"),
     ]
 
     private let webcamAnchors: [(id: String, symbol: String)] = [
@@ -592,10 +592,14 @@ public struct FloatingInspectorView: View {
                 }
             } else if controller.composition.backgroundKind == .gradient {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: 4), spacing: 5) {
-                    ForEach(gradientLabels, id: \.0) { idx, name, c1, c2 in
+                    ForEach(gradientLabels, id: \.0) { idx, name, c1, c2, css in
                         let active = controller.composition.backgroundGradientIndex == idx
+                            || controller.composition.wallpaperValue.caseInsensitiveCompare(css) == .orderedSame
                         Button {
-                            controller.mutateComposition { $0.backgroundGradientIndex = idx }
+                            controller.mutateComposition { comp in
+                                comp.backgroundGradientIndex = idx
+                                comp.wallpaperValue = css
+                            }
                         } label: {
                             RoundedRectangle(cornerRadius: 8)
                                 .fill(LinearGradient(colors: [c1, c2], startPoint: .topLeading, endPoint: .bottomTrailing))
@@ -689,8 +693,8 @@ public struct FloatingInspectorView: View {
                     }
                     .buttonStyle(.osPlain)
 
-                    HStack(spacing: 4) {
-                        ForEach(["16:9", "9:16", "1:1", "4:3"], id: \.self) { ratio in
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 3), spacing: 4) {
+                        ForEach(["16:9", "9:16", "1:1", "4:3", "4:5", "21:9"], id: \.self) { ratio in
                             let active = !isOriginal && controller.composition.aspectRatio == ratio
                             Button(ratio) {
                                 controller.mutateComposition { $0.aspectRatio = ratio }
@@ -870,7 +874,16 @@ public struct FloatingInspectorView: View {
     private func bgTabButton(_ label: String, kind: BackgroundKind, palette p: ResolvedThemePalette) -> some View {
         let active = controller.composition.backgroundKind == kind
         return Button(label) {
-            controller.mutateComposition { $0.backgroundKind = kind }
+            controller.mutateComposition { comp in
+                comp.backgroundKind = kind
+                if kind == .gradient, !comp.wallpaperValue.contains("gradient") {
+                    let idx = max(0, min(gradientLabels.count - 1, comp.backgroundGradientIndex))
+                    comp.wallpaperValue = gradientLabels[idx].4
+                } else if kind == .image,
+                          comp.wallpaperValue.hasPrefix("#") || comp.wallpaperValue.contains("gradient") {
+                    comp.wallpaperValue = comp.customBackgroundPath ?? "/wallpapers/wallpaper11.jpg"
+                }
+            }
         }
         .font(.system(size: 12, weight: active ? .semibold : .medium))
         .foregroundStyle(active ? p.fgEmphasis : p.muted)
@@ -1524,22 +1537,28 @@ public struct FloatingInspectorView: View {
     // MARK: - Audio (`13_inspector_audio.png`)
 
     private func audioPane(palette p: ResolvedThemePalette) -> some View {
-        let gainDb = controller.outputGain <= 0.001 ? -60.0 : 20.0 * log10(Double(controller.outputGain))
+        let rawGainDb = controller.outputGain <= 0.001 ? -12.0 : 20.0 * log10(Double(controller.outputGain))
+        let gainDb = min(12.0, max(-12.0, rawGainDb))
+        let isFrench = i18n.currentLocale.hasPrefix("fr")
         return VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Text(i18n.string("inspector.outputLevel")).font(.system(size: 12.5, weight: .medium)).foregroundStyle(p.fg2)
                     Spacer()
-                    Text(String(format: "%.1f dB", abs(gainDb) < 0.05 ? 0.0 : gainDb))
+                    Text(String(format: "%+.1f dB", abs(gainDb) < 0.05 ? 0.0 : gainDb))
                         .font(.system(size: 12, design: .monospaced))
                         .foregroundStyle(p.muted)
                 }
                 V4SliderView(
                     value: Binding(
-                        get: { Double(controller.outputGain) },
-                        set: { controller.outputGain = Float($0); controller.refreshAudioMix() }
+                        get: { gainDb },
+                        set: { db in
+                            let clamped = min(12.0, max(-12.0, db))
+                            controller.outputGain = Float(pow(10.0, clamped / 20.0))
+                            controller.refreshAudioMix(force: true)
+                        }
                     ),
-                    range: 0...2.0,
+                    range: -12.0...12.0,
                     palette: p
                 ) { editing in
                     if editing {
@@ -1558,8 +1577,24 @@ public struct FloatingInspectorView: View {
                     set: {
                         controller.recordUndoCheckpoint()
                         controller.muteRecording = $0
-                        controller.refreshAudioMix()
+                        controller.refreshAudioMix(force: true)
                     }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .tint(p.brand)
+                .osInteractiveCursor()
+            }
+
+            HStack {
+                Text(i18n.string("inspector.voiceEnhance", fallback: isFrench ? "Améliorer la voix" : "Voice enhance"))
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(p.fg2)
+                Spacer()
+                Toggle("", isOn: Binding(
+                    get: { controller.composition.voiceEnhance },
+                    set: { val in controller.mutateComposition { $0.voiceEnhance = val } }
                 ))
                 .labelsHidden()
                 .toggleStyle(.switch)
@@ -1573,7 +1608,8 @@ public struct FloatingInspectorView: View {
                     controller.recordUndoCheckpoint()
                     controller.outputGain = 1.0
                     controller.muteRecording = false
-                    controller.refreshAudioMix()
+                    controller.mutateComposition { $0.voiceEnhance = false }
+                    controller.refreshAudioMix(force: true)
                 } label: {
                     Text(i18n.string("inspector.resetAudio"))
                         .font(.system(size: 12.5, weight: .medium))
@@ -2606,17 +2642,22 @@ public struct FloatingInspectorView: View {
                         }
                     }
 
-                    // Text animation (`None` | `Fade` | `Pop` | `Slide`)
+                    // Text animation (canonical `TextAnimationKind` kebab-case values)
                     VStack(alignment: .leading, spacing: 6) {
                         Text(i18n.string("inspector.textAnimation")).font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
-                        HStack(spacing: 5) {
+                        let currentAnim = (ann.style.textAnimation ?? "none").lowercased()
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: 4), spacing: 5) {
                             ForEach([
                                 ("none", i18n.string("inspector.levelNone")),
                                 ("fade", "Fade"),
+                                ("rise", "Rise"),
                                 ("pop", "Pop"),
-                                ("slide", "Slide"),
+                                ("slide-left", "Slide"),
+                                ("typewriter", "Type"),
+                                ("pulse", "Pulse"),
                             ], id: \.0) { animTag, label in
-                                let active = (ann.style.textAnimation ?? "none") == animTag
+                                let active = currentAnim == animTag
+                                    || (animTag == "slide-left" && currentAnim == "slide")
                                 Button(label) {
                                     controller.mutate { $0.annotations[idx].style.textAnimation = animTag }
                                 }
@@ -2691,8 +2732,9 @@ public struct FloatingInspectorView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Text(i18n.string("inspector.blurStyle")).font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
                     HStack(spacing: 6) {
-                        ForEach([("smooth", i18n.string("inspector.blurSmooth")), ("mosaic", i18n.string("inspector.blurMosaic"))], id: \.0) { styleVal, label in
-                            let active = blur.type.lowercased() == styleVal
+                        ForEach([("blur", i18n.string("inspector.blurSmooth")), ("mosaic", i18n.string("inspector.blurMosaic"))], id: \.0) { styleVal, label in
+                            let currentType = blur.type.lowercased()
+                            let active = currentType == styleVal || (styleVal == "blur" && currentType == "smooth")
                             Button(label) {
                                 controller.mutate { doc in
                                     var updated = doc.annotations[idx].blurData ?? BlurDataModel()
@@ -2730,15 +2772,19 @@ public struct FloatingInspectorView: View {
                     }
 
                     sliderRow(i18n.string("inspector.blurIntensity"), value: Binding(
-                        get: { blur.intensity },
+                        get: {
+                            let raw = blur.intensity
+                            let px = raw <= 1.0 ? (raw * 32.0) : raw
+                            return min(32.0, max(4.0, px))
+                        },
                         set: { val in
                             controller.mutate { doc in
                                 var updated = doc.annotations[idx].blurData ?? BlurDataModel()
-                                updated.intensity = val
+                                updated.intensity = min(32.0, max(4.0, val))
                                 doc.annotations[idx].blurData = updated
                             }
                         }
-                    ), range: 0.1...1.0, suffix: "%", scale: 100, palette: p)
+                    ), range: 4.0...32.0, suffix: "px", scale: 1, resetValue: 12.0, palette: p)
                 }
 
             case .image:

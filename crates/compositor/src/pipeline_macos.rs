@@ -738,6 +738,7 @@ pub struct ClipSource {
 }
 
 /// Codec cible pour l'export. Identique à `pipeline_windows::ExportCodec`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExportCodec {
     H264,
     H265,
@@ -1029,9 +1030,10 @@ impl VideoEncoder {
         };
         if candidate.pix_fmt != crate::ffi::AVPixelFormat::AV_PIX_FMT_VIDEOTOOLBOX {
             encoder.sw = alloc_sw_frame(candidate.pix_fmt, w, h)?;
-            if candidate.pix_fmt != crate::ffi::AVPixelFormat::AV_PIX_FMT_YUV420P {
-                // libopenh264 accepte NV12 directement ; sinon (rare), il faudrait un
-                // buffer YUV420P intermédiaire + nv12_to_yuv420p.
+            if candidate.pix_fmt != crate::ffi::AVPixelFormat::AV_PIX_FMT_NV12 {
+                // `read_nv12_scaled` and VideoToolbox transfer produce NV12; when the software
+                // encoder expects YUV420P (`libopenh264` / `libkvazaar`), stage NV12 into
+                // `encoder.nv12` and de-interleave into `encoder.sw` via `nv12_to_yuv420p`.
                 encoder.nv12 = alloc_sw_frame(crate::ffi::AVPixelFormat::AV_PIX_FMT_NV12, w, h)?;
             }
         }
@@ -1164,14 +1166,30 @@ impl VideoEncoder {
                 crate::ffi::av_frame_make_writable(self.sw),
                 "make_writable_sw",
             )?;
-            compositor.read_nv12_scaled(
-                w,
-                h,
-                (*self.sw).data[0],
-                (*self.sw).linesize[0] as usize,
-                (*self.sw).data[1],
-                (*self.sw).linesize[1] as usize,
-            )?;
+            if !self.nv12.is_null() {
+                crate::ffi::averr(
+                    crate::ffi::av_frame_make_writable(self.nv12),
+                    "make_writable_nv12",
+                )?;
+                compositor.read_nv12_scaled(
+                    w,
+                    h,
+                    (*self.nv12).data[0],
+                    (*self.nv12).linesize[0] as usize,
+                    (*self.nv12).data[1],
+                    (*self.nv12).linesize[1] as usize,
+                )?;
+                nv12_to_yuv420p(self.nv12, self.sw);
+            } else {
+                compositor.read_nv12_scaled(
+                    w,
+                    h,
+                    (*self.sw).data[0],
+                    (*self.sw).linesize[0] as usize,
+                    (*self.sw).data[1],
+                    (*self.sw).linesize[1] as usize,
+                )?;
+            }
             (*self.sw).pts = pts;
             let _p = crate::export_probe::scope(crate::export_probe::Stage::SendFrame);
             crate::ffi::averr(
@@ -1220,14 +1238,25 @@ unsafe fn alloc_sw_frame(
     Ok(frame)
 }
 
-/// Dé-interleave NV12 → YUV420P (utilisé quand l'encodeur attend YUV420P mais la
-/// frame source est NV12 — rare sur macOS puisque libopenh264 accepte NV12
-/// directement, mais `libkvazaar` HEVC et quelques encodeurs logiciels anciens
-/// veulent du YUV420P). Symétrique de `pipeline_windows::nv12_to_yuv420p`.
-unsafe fn nv12_to_yuv420p(_src: *mut crate::ffi::AVFrame, _dst: *mut crate::ffi::AVFrame) {
-    // Le câblage memcpy plan-par-plan viendra avec le commit « export zero-copy » quand
-    // un encodeur macOS en aura effectivement besoin — pour l'instant, NV12→YUV420P n'est
-    // pas exercé (libopenh264 prend NV12, h264_videotoolbox prend VT).
+/// De-interleave NV12 → YUV420P (exact mirror of `pipeline_windows::nv12_to_yuv420p`).
+unsafe fn nv12_to_yuv420p(src: *mut crate::ffi::AVFrame, dst: *mut crate::ffi::AVFrame) {
+    let (w, h) = ((*src).width as usize, (*src).height as usize);
+    for y in 0..h {
+        ptr::copy_nonoverlapping(
+            (*src).data[0].add(y * (*src).linesize[0] as usize),
+            (*dst).data[0].add(y * (*dst).linesize[0] as usize),
+            w,
+        );
+    }
+    for y in 0..h.div_ceil(2) {
+        let uv = (*src).data[1].add(y * (*src).linesize[1] as usize);
+        let u = (*dst).data[1].add(y * (*dst).linesize[1] as usize);
+        let v = (*dst).data[2].add(y * (*dst).linesize[2] as usize);
+        for x in 0..w.div_ceil(2) {
+            *u.add(x) = *uv.add(2 * x);
+            *v.add(x) = *uv.add(2 * x + 1);
+        }
+    }
 }
 
 /// C0 (§9) — stub symétrique à `pipeline_windows::run_c0`.
@@ -1456,6 +1485,8 @@ fn run_multi_inner(
             },
         )?
     };
+    comp.set_timeline_time(None);
+    comp.set_scene(scene.clone());
 
     // Flush : vider l'éventuelle frame VT pipelinée puis envoyer un null frame à l'encodeur.
     unsafe {

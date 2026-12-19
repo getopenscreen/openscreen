@@ -1542,6 +1542,7 @@ pub fn run_composited_multi_cancellable(
 /// VP9 a été essayé via un chemin logiciel (libvpx-vp9) mais retiré : trop lent pour être
 /// utile en pratique, pas la peine de maintenir ce chemin. Choisir VP9 échoue avec un message
 /// clair plutôt que de silencieusement retomber sur H264.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExportCodec {
     H264,
     H265,

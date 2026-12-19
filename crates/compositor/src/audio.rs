@@ -71,6 +71,26 @@ pub fn finish_audio(mut pcm: PlanarPcm, settings: SceneAudio) -> PlanarPcm {
         channel.resize(samples, 0.0);
     }
 
+    if settings.voice_enhance {
+        // Studio Voice Enhance DSP (exact parity with Windows WASAPI live preview):
+        // 85 Hz 1st-order high-pass rumble removal + +3.5 dB vocal presence lift + tanh soft-clip.
+        let dt = 1.0_f32 / AUDIO_OUTPUT_SAMPLE_RATE as f32;
+        let rc = 1.0_f32 / (std::f32::consts::TAU * 85.0);
+        let alpha = rc / (rc + dt);
+        const BOOST: f32 = 1.496; // +3.5 dB
+        for channel in pcm.iter_mut() {
+            let mut prev_in = 0.0_f32;
+            let mut prev_out = 0.0_f32;
+            for sample in channel.iter_mut() {
+                let x = *sample;
+                let y = alpha * (prev_out + x - prev_in);
+                prev_in = x;
+                prev_out = y;
+                *sample = (y * BOOST).tanh();
+            }
+        }
+    }
+
     let trim = 10.0f32.powf(settings.gain_db.clamp(-12.0, 12.0) / 20.0);
     for sample in pcm.iter_mut().flatten() {
         *sample *= trim;
@@ -2175,12 +2195,6 @@ fn overlay_external_track(programme: &mut PlanarPcm, track: &SceneAudioTrack, du
         return;
     }
     let trim_start = track.trim_start_sec.max(0.0);
-    let Some(trim_end_full) = track.trim_end_sec else {
-        // Without a concrete end there is no safe window to decode (see the doc
-        // comment); the renderer always resolves one, so this only guards a
-        // hand-written scene.
-        return;
-    };
     // Cap the decode window at the room left in the programme. Everything past
     // `offset` that overflows is discarded by `overlay_track_pcm` anyway, so
     // decoding it only wastes time and memory — a three-hour track placed at
@@ -2189,6 +2203,14 @@ fn overlay_external_track(programme: &mut PlanarPcm, track: &SceneAudioTrack, du
     // Narration overlays follow the same 0.25–16× range as the screen.
     let rate = track.playback_rate.filter(|r| r.is_finite() && *r > 0.0)
         .unwrap_or(1.0).clamp(0.25, 16.0);
+    // If `trim_end_sec` was omitted (`None`), safely bound the window to the room left in the
+    // programme rather than silently dropping the track. An explicit `Some(end)` <= `trim_start`
+    // stays an empty window and is skipped below before any decode.
+    let trim_end_full = match track.trim_end_sec {
+        Some(e) if e.is_finite() => e,
+        Some(_) => return,
+        None => trim_start + remaining_sec * rate,
+    };
     let trim_end = trim_end_full.min(trim_start + remaining_sec * rate);
     // The track's own length, before that cap. The fades belong to the track, not to
     // whatever the programme had room for — capping first and measuring after is what
@@ -3113,7 +3135,7 @@ mod tests {
         for gain_db in [-12.0f32, -6.0206, 0.0, 6.0206, 12.0] {
             let result = finish_audio(
                 planar(&[0.15, -0.15]),
-                SceneAudio { gain_db },
+                SceneAudio { gain_db, ..Default::default() },
             );
             let expected = 0.15 * 10.0f32.powf(gain_db / 20.0);
             assert!(
@@ -3129,11 +3151,11 @@ mod tests {
     fn out_of_range_gain_is_clamped_to_the_editor_bound() {
         // A hand-edited project, the AI edition agent, or a future UI change must not be
         // able to ask for a gain the slider cannot display.
-        let quiet = finish_audio(planar(&[0.5]), SceneAudio { gain_db: -99.0 });
+        let quiet = finish_audio(planar(&[0.5]), SceneAudio { gain_db: -99.0, ..Default::default() });
         let floor = 0.5 * 10.0f32.powf(-12.0 / 20.0);
         assert!((quiet[0][0] - floor).abs() < 1e-6);
 
-        let loud = finish_audio(planar(&[0.1]), SceneAudio { gain_db: 99.0 });
+        let loud = finish_audio(planar(&[0.1]), SceneAudio { gain_db: 99.0, ..Default::default() });
         let ceiling = 0.1 * 10.0f32.powf(12.0 / 20.0);
         assert!((loud[0][0] - ceiling).abs() < 1e-6);
     }
@@ -3393,7 +3415,7 @@ mod tests {
     #[test]
     fn a_signal_under_the_ceiling_leaves_finishing_untouched() {
         let pcm = sine(1.0);
-        let result = finish_audio(pcm.clone(), SceneAudio { gain_db: 0.0 });
+        let result = finish_audio(pcm.clone(), SceneAudio { gain_db: 0.0, ..Default::default() });
         assert_eq!(result, pcm, "the limiter must be transparent below its ceiling");
     }
 
@@ -3439,7 +3461,7 @@ mod tests {
             }
         }
         let len = pcm[0].len();
-        let result = finish_audio(pcm, SceneAudio { gain_db: 12.0 });
+        let result = finish_audio(pcm, SceneAudio { gain_db: 12.0, ..Default::default() });
         assert_eq!(result[0].len(), len);
         let peak = result.iter().flatten().fold(0.0f32, |peak, s| peak.max(s.abs()));
         assert!(peak <= LIMITER_CEILING * (1.0 + 1e-6), "peak {peak} over the ceiling");
@@ -3502,7 +3524,7 @@ mod tests {
             .map(|i| (PI / 2.0 * i as f32 + PI / 4.0).sin())
             .collect();
         assert!(plane.iter().all(|s| s.abs() <= LIMITER_CEILING), "the samples are all under");
-        let result = finish_audio(vec![plane.clone(), plane], SceneAudio { gain_db: 0.0 });
+        let result = finish_audio(vec![plane.clone(), plane], SceneAudio { gain_db: 0.0, ..Default::default() });
         // Away from the edges the samples are the tone's at 45°: its amplitude is theirs × √2.
         let amplitude = result[0][len / 4..3 * len / 4]
             .iter()
@@ -3625,7 +3647,7 @@ mod tests {
         assert!(hot > 1.0, "crests over full scale, like #1157's +4.9 dBTP: {hot:.2}");
         let unmade = limited_loudness(&recording, &true_peak_envelope(&recording), 1.0).unwrap();
 
-        let finished = finish_audio(recording, SceneAudio { gain_db: 0.0 });
+        let finished = finish_audio(recording, SceneAudio { gain_db: 0.0, ..Default::default() });
         let exported = through_aac(&finished, "clipped-export");
         let peak = true_peak_dbtp(&exported);
         assert!(peak <= -1.0, "true peak {peak:.2} dBTP, over −1");
@@ -3658,7 +3680,7 @@ mod tests {
         apply_gain_db(&mut recording, gain);
         assert!(true_peak_dbtp(&recording) > -1.0, "the plosives need limiting");
 
-        let finished = finish_audio(recording, SceneAudio { gain_db: 0.0 });
+        let finished = finish_audio(recording, SceneAudio { gain_db: 0.0, ..Default::default() });
         let exported = through_aac(&finished, "plosive-export");
         let loudness = loudness_of(&exported).unwrap();
         let peak = true_peak_dbtp(&exported);
@@ -3698,7 +3720,7 @@ mod tests {
         let single_peak = true_peak_envelope(&single).into_iter().fold(0.0f32, f32::max);
         assert!(single_peak > LIMITER_CEILING, "the fixture must reach past one pass");
 
-        let result = finish_audio(pcm, SceneAudio { gain_db: 0.0 });
+        let result = finish_audio(pcm, SceneAudio { gain_db: 0.0, ..Default::default() });
         let peak = true_peak_envelope(&result).into_iter().fold(0.0f32, f32::max);
         assert!(peak <= LIMITER_CEILING * 1.000_01, "{peak} over {LIMITER_CEILING}");
     }
@@ -3714,7 +3736,7 @@ mod tests {
         let envelope = true_peak_envelope(&pcm);
         let makeup = loudness_makeup(&pcm, &envelope);
         assert!(makeup <= 10.0f32.powf(LIMITER_MAX_MAKEUP_DB as f32 / 20.0) * 1.0001);
-        let result = finish_audio(pcm, SceneAudio { gain_db: 0.0 });
+        let result = finish_audio(pcm, SceneAudio { gain_db: 0.0, ..Default::default() });
         assert!(true_peak_envelope(&result).iter().all(|&p| p <= LIMITER_CEILING * 1.01));
     }
 
@@ -3844,5 +3866,74 @@ mod tests {
         let (env, skipped) = true_peak_envelope_with_skip(&sparse, pass1_skip);
         assert!(skipped > 200, "expected quiet sub-blocks skipped, got {skipped}");
         assert!((env[16_384] - true_peak_envelope(&sparse)[16_384]).abs() < 1e-6);
+    }
+
+    #[test]
+    fn voice_enhance_attenuates_dc_rumble_and_boosts_vocal_band_in_export() {
+        // 1 s signal: constant DC offset (0.2) + 440 Hz vocal tone (0.15 amplitude).
+        let n = AUDIO_OUTPUT_SAMPLE_RATE as usize;
+        let mut raw = vec![Vec::with_capacity(n); AUDIO_OUTPUT_CHANNELS];
+        for i in 0..n {
+            let t = i as f32 / AUDIO_OUTPUT_SAMPLE_RATE as f32;
+            let sample = 0.20 + 0.15 * (2.0 * PI * 440.0 * t).sin();
+            for ch in &mut raw {
+                ch.push(sample);
+            }
+        }
+        let plain = finish_audio(
+            raw.clone(),
+            SceneAudio {
+                gain_db: 0.0,
+                voice_enhance: false,
+            },
+        );
+        let enhanced = finish_audio(
+            raw,
+            SceneAudio {
+                gain_db: 0.0,
+                voice_enhance: true,
+            },
+        );
+        // Inspect steady-state tail (second half of the 1 s clip, well past HPF settling).
+        let tail_plain = &plain[0][n / 2..];
+        let tail_enh = &enhanced[0][n / 2..];
+        let dc_plain = tail_plain.iter().copied().sum::<f32>() / tail_plain.len() as f32;
+        let dc_enh = tail_enh.iter().copied().sum::<f32>() / tail_enh.len() as f32;
+        assert!(dc_plain > 0.18, "plain audio keeps DC: {dc_plain}");
+        assert!(dc_enh.abs() < 0.01, "85 Hz HPF must strip DC offset: {dc_enh}");
+
+        let ac_rms = |s: &[f32], mean: f32| -> f32 {
+            (s.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / s.len() as f32).sqrt()
+        };
+        let ac_plain = ac_rms(tail_plain, dc_plain);
+        let ac_enh = ac_rms(tail_enh, dc_enh);
+        // +3.5 dB vocal presence boost (1.496x before gentle tanh saturation).
+        assert!(
+            ac_enh > ac_plain * 1.35,
+            "voice_enhance should boost 440 Hz vocal band: plain={ac_plain} enhanced={ac_enh}"
+        );
+    }
+
+    #[test]
+    fn mix_external_tracks_decodes_when_trim_end_sec_is_none() {
+        let dir = std::env::temp_dir();
+        let wav = dir.join(format!("openscreen-untrimmed-{}.wav", std::process::id()));
+        write_wav(&wav, &planar(&[0.3; 4800]));
+        let tracks = vec![SceneAudioTrack {
+            path: wav.to_string_lossy().into_owned(),
+            kind: SceneAudioTrackKind::Voiceover,
+            start_sec: 0.0,
+            gain_db: 0.0,
+            trim_start_sec: 0.0,
+            trim_end_sec: None,
+            ..Default::default()
+        }];
+        let out = mix_external_tracks(planar(&[0.0; 4800]), &tracks);
+        let _ = std::fs::remove_file(&wav);
+        assert!(
+            out[0][1000] > 0.25,
+            "trim_end_sec=None must play across programme instead of silently dropping: {}",
+            out[0][1000]
+        );
     }
 }

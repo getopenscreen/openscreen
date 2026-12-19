@@ -3,16 +3,19 @@
 //! Used uniformly by Windows (`openscreen-win`), macOS Swift (via C-ABI),
 //! and Linux (`gtk4-rs`) so all platforms share identical timeline & document invariants.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::document::{
-    validate_document, AnnotationStyle, AnnotationType, AudioTrackKind, AxcutAnnotationRegion,
-    AxcutAudioTrack, AxcutClip, AxcutDocument, AxcutRange, AxcutTrimRange, AxcutWord,
-    AxcutZoomRegion, Point2D, RegionOrigin, ShaderEffectValue, Size2D, WordSource, ZoomFocus,
-    ZoomFocusMode, ZoomSource,
+    validate_document, AnnotationStyle, AnnotationType, ArrowDirection, AudioTrackKind,
+    AxcutAnnotationRegion, AxcutAudioTrack, AxcutClip, AxcutDocument, AxcutRange,
+    AxcutShaderEffect, AxcutShaderEffectRange, AxcutTrimRange, AxcutWord, AxcutZoomRegion,
+    BlurColor, BlurData, BlurShape, BlurType, FigureData, Point2D, RegionOrigin,
+    ShaderEffectCost, ShaderEffectImage, ShaderEffectKeyframe, ShaderEffectParam,
+    ShaderEffectTarget, ShaderEffectValue, Size2D, WordSource, ZoomFocus, ZoomFocusMode,
+    ZoomSource,
 };
 use crate::store::next_unique_id;
 use crate::timeline::{pills, resequence_clips, SpanBounds};
@@ -106,6 +109,53 @@ pub enum DocumentCommand {
         param_key: String,
         value: ShaderEffectValue,
     },
+    #[serde(rename_all = "camelCase")]
+    AddShaderEffect {
+        start_ms: f64,
+        end_ms: f64,
+        #[serde(default)]
+        effect_id: Option<String>,
+        #[serde(default)]
+        definition: Option<AxcutShaderEffect>,
+        #[serde(default)]
+        values: HashMap<String, ShaderEffectValue>,
+        #[serde(default)]
+        animate: Option<HashMap<String, Vec<ShaderEffectKeyframe>>>,
+        #[serde(default)]
+        target: ShaderEffectTarget,
+    },
+    #[serde(rename_all = "camelCase")]
+    UpdateShaderEffectRange {
+        range_id: String,
+        #[serde(default)]
+        start_ms: Option<f64>,
+        #[serde(default)]
+        end_ms: Option<f64>,
+        #[serde(default)]
+        values: Option<HashMap<String, ShaderEffectValue>>,
+        #[serde(default)]
+        animate: Option<HashMap<String, Vec<ShaderEffectKeyframe>>>,
+        #[serde(default)]
+        target: Option<ShaderEffectTarget>,
+    },
+    #[serde(rename_all = "camelCase")]
+    UpdateShaderEffectDefinition {
+        effect_id: String,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        description: Option<String>,
+        #[serde(default)]
+        code: Option<String>,
+        #[serde(default)]
+        params: Option<Vec<ShaderEffectParam>>,
+        #[serde(default)]
+        image: Option<Option<ShaderEffectImage>>,
+        #[serde(default)]
+        cost: Option<ShaderEffectCost>,
+    },
+    #[serde(rename_all = "camelCase")]
+    RemoveShaderEffectRange { range_id: String },
     #[serde(rename_all = "camelCase")]
     InsertTtsWord {
         asset_id: String,
@@ -642,8 +692,8 @@ pub fn apply_command_raw(
                 source_end_sec: None,
                 kind,
                 content: content.clone(),
-                text_content: matches!(kind, AnnotationType::Text).then_some(content),
-                image_content: None,
+                text_content: matches!(kind, AnnotationType::Text).then(|| content.clone()),
+                image_content: matches!(kind, AnnotationType::Image).then_some(content),
                 space: None,
                 position: Point2D {
                     x: x.clamp(0.0, 100.0),
@@ -667,8 +717,19 @@ pub fn apply_command_raw(
                 },
                 z_index: next_z,
                 annotation_source: None,
-                figure_data: None,
-                blur_data: None,
+                figure_data: matches!(kind, AnnotationType::Figure).then(|| FigureData {
+                    arrow_direction: ArrowDirection::Right,
+                    color: "#34B27B".into(),
+                    stroke_width: 4.0,
+                }),
+                blur_data: matches!(kind, AnnotationType::Blur).then(|| BlurData {
+                    kind: BlurType::Mosaic,
+                    shape: BlurShape::Rectangle,
+                    color: BlurColor::White,
+                    intensity: 12.0,
+                    block_size: 12.0,
+                    freehand_points: None,
+                }),
             };
             let parts = pills::region_fragments(&doc.timeline.clips, &annotation, SpanBounds {
                 start: start_ms/1000., end: end_ms/1000.
@@ -807,6 +868,256 @@ pub fn apply_command_raw(
             range.values.insert(param_key, value);
             let rid = range.id.clone();
             Ok(("Update shader effect".to_string(), Some(rid)))
+        }
+
+        DocumentCommand::AddShaderEffect {
+            start_ms,
+            end_ms,
+            effect_id,
+            definition,
+            values,
+            animate,
+            target,
+        } => {
+            if !start_ms.is_finite() || !end_ms.is_finite() || start_ms < 0.0 || end_ms <= start_ms
+            {
+                bail!("invalid shader effect range [{start_ms}, {end_ms}]");
+            }
+            let (resolved_effect_id, created_def) = match (effect_id, definition) {
+                (Some(_), Some(_)) | (None, None) => {
+                    bail!("provide either `effectId` or `definition`, not both");
+                }
+                (Some(eid), None) => {
+                    let exists = doc
+                        .shader_effects
+                        .as_ref()
+                        .is_some_and(|list| list.iter().any(|e| e.id == eid));
+                    if !exists {
+                        bail!("unknown shader effect `{eid}`");
+                    }
+                    (eid, None)
+                }
+                (None, Some(mut def)) => {
+                    if def.id.trim().is_empty() {
+                        def.id = next_unique_id("fx");
+                    }
+                    if def.contract == 0 {
+                        def.contract = 1;
+                    }
+                    let id = def.id.clone();
+                    (id, Some(def))
+                }
+            };
+            let existing_ranges = doc.shader_effect_ranges.as_deref().unwrap_or(&[]);
+            if let Some(conflict) = existing_ranges
+                .iter()
+                .find(|r| r.start_ms < end_ms - 0.5 && r.end_ms > start_ms + 0.5)
+            {
+                bail!(
+                    "shader effect range [{start_ms}, {end_ms}] overlaps existing range `{}`",
+                    conflict.id
+                );
+            }
+            let range_id = next_unique_id("fxr");
+            let base = AxcutShaderEffectRange {
+                id: range_id.clone(),
+                start_ms,
+                end_ms,
+                clip_id: None,
+                source_start_sec: None,
+                source_end_sec: None,
+                effect_id: resolved_effect_id,
+                values,
+                animate: animate.filter(|m| !m.is_empty()),
+                target,
+            };
+            let parts = pills::region_fragments(
+                &doc.timeline.clips,
+                &base,
+                SpanBounds {
+                    start: start_ms / 1000.0,
+                    end: end_ms / 1000.0,
+                },
+            );
+            if !doc.timeline.clips.is_empty() && parts.is_empty() {
+                bail!("shader effect range [{start_ms}, {end_ms}] covers no playable clip");
+            }
+            if let Some(def) = created_def {
+                doc.shader_effects.get_or_insert_with(Vec::new).push(def);
+            }
+            let ranges = doc.shader_effect_ranges.get_or_insert_with(Vec::new);
+            let created_id = if parts.is_empty() {
+                ranges.push(base);
+                range_id
+            } else {
+                let first_id = parts[0].id.clone();
+                ranges.extend(parts);
+                first_id
+            };
+            Ok(("Add shader effect".to_string(), Some(created_id)))
+        }
+
+        DocumentCommand::UpdateShaderEffectRange {
+            range_id,
+            start_ms,
+            end_ms,
+            values,
+            animate,
+            target,
+        } => {
+            let ranges = doc
+                .shader_effect_ranges
+                .as_mut()
+                .ok_or_else(|| anyhow::anyhow!("document has no shaderEffectRanges"))?;
+            let pill = pills::region_pills(ranges)
+                .into_iter()
+                .find(|p| p.ids.iter().any(|id| id == &range_id))
+                .ok_or_else(|| anyhow::anyhow!("shader effect range `{range_id}` not found"))?;
+            let pill_ids: HashSet<String> = pill.ids.iter().cloned().collect();
+            let cur_start = (pill.start * 1000.0).round();
+            let cur_end = (pill.end * 1000.0).round();
+            let new_start = start_ms.unwrap_or(cur_start);
+            let new_end = end_ms.unwrap_or(cur_end);
+            if !new_start.is_finite()
+                || !new_end.is_finite()
+                || new_start < 0.0
+                || new_end <= new_start
+            {
+                bail!("invalid shader effect range [{new_start}, {new_end}]");
+            }
+            if let Some(conflict) = ranges.iter().find(|r| {
+                !pill_ids.contains(&r.id)
+                    && r.start_ms < new_end - 0.5
+                    && r.end_ms > new_start + 0.5
+            }) {
+                bail!(
+                    "shader effect range [{new_start}, {new_end}] overlaps existing range `{}`",
+                    conflict.id
+                );
+            }
+            let mut template = pill.member;
+            if let Some(vals) = values {
+                for (k, v) in vals {
+                    template.values.insert(k, v);
+                }
+            }
+            if let Some(anim) = animate {
+                let mut merged = template.animate.unwrap_or_default();
+                for (k, track) in anim {
+                    if track.is_empty() {
+                        merged.remove(&k);
+                    } else {
+                        merged.insert(k, track);
+                    }
+                }
+                template.animate = (!merged.is_empty()).then_some(merged);
+            }
+            if let Some(t) = target {
+                template.target = t;
+            }
+            let moved = start_ms.is_some() || end_ms.is_some();
+            if moved {
+                template.start_ms = new_start;
+                template.end_ms = new_end;
+                let parts = pills::region_fragments(
+                    &doc.timeline.clips,
+                    &template,
+                    SpanBounds {
+                        start: new_start / 1000.0,
+                        end: new_end / 1000.0,
+                    },
+                );
+                if !doc.timeline.clips.is_empty() && parts.is_empty() {
+                    bail!("shader effect range [{new_start}, {new_end}] covers no playable clip");
+                }
+                ranges.retain(|r| !pill_ids.contains(&r.id));
+                if parts.is_empty() {
+                    let id = template.id.clone();
+                    ranges.push(template);
+                    return Ok(("Update shader effect range".to_string(), Some(id)));
+                }
+                let first_id = parts[0].id.clone();
+                ranges.extend(parts);
+                return Ok(("Update shader effect range".to_string(), Some(first_id)));
+            }
+            for r in ranges.iter_mut().filter(|r| pill_ids.contains(&r.id)) {
+                r.values.clone_from(&template.values);
+                r.animate.clone_from(&template.animate);
+                r.target = template.target;
+            }
+            Ok(("Update shader effect range".to_string(), Some(range_id)))
+        }
+
+        DocumentCommand::UpdateShaderEffectDefinition {
+            effect_id,
+            name,
+            description,
+            code,
+            params,
+            image,
+            cost,
+        } => {
+            let effects = doc
+                .shader_effects
+                .as_mut()
+                .ok_or_else(|| anyhow::anyhow!("document has no shaderEffects"))?;
+            let effect = effects
+                .iter_mut()
+                .find(|e| e.id == effect_id)
+                .ok_or_else(|| anyhow::anyhow!("shader effect `{effect_id}` not found"))?;
+            if let Some(n) = name {
+                effect.name = n;
+            }
+            if let Some(d) = description {
+                effect.description = d;
+            }
+            if let Some(c) = code {
+                effect.code = c;
+            }
+            let new_params = params.clone();
+            if let Some(p) = params {
+                effect.params = p;
+            }
+            if let Some(img) = image {
+                effect.image = img;
+            }
+            if let Some(c) = cost {
+                effect.cost = Some(c);
+            }
+            if let Some(valid_params) = new_params {
+                let valid_names: HashSet<String> =
+                    valid_params.iter().map(|p| p.name().to_owned()).collect();
+                for r in doc
+                    .shader_effect_ranges
+                    .iter_mut()
+                    .flatten()
+                    .filter(|r| r.effect_id == effect_id)
+                {
+                    r.values.retain(|k, _| valid_names.contains(k));
+                    if let Some(anim) = &mut r.animate {
+                        anim.retain(|k, _| valid_names.contains(k));
+                        if anim.is_empty() {
+                            r.animate = None;
+                        }
+                    }
+                }
+            }
+            Ok((
+                "Update shader effect definition".to_string(),
+                Some(effect_id),
+            ))
+        }
+
+        DocumentCommand::RemoveShaderEffectRange { range_id } => {
+            let removed = doc
+                .shader_effect_ranges
+                .as_mut()
+                .is_some_and(|ranges| pills::remove_region_pill(ranges, &range_id));
+            if !removed {
+                bail!("shader effect range `{range_id}` not found");
+            }
+            crate::ai::prune_unused_shader_effects(doc);
+            Ok(("Remove shader effect".to_string(), Some(range_id)))
         }
 
         DocumentCommand::InsertTtsWord {

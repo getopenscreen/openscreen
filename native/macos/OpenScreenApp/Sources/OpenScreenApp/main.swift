@@ -152,8 +152,7 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
         // Exclude HUD, Notes, FloatingCameraPreview, and Countdown via `SCContentFilter(excludingWindows:)`
         // rather than `NSWindow.sharingType = .none` (macOS 26+ Tahoe safety).
         capture.ownExcludedWindowIDsProvider = {
-            [
-                hud.excludedWindowNumber,
+            hud.excludedWindowNumbers + [
                 notes.excludedWindowNumber,
                 camPreview.excludedWindowNumber,
                 countdown.excludedWindowNumber,

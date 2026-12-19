@@ -194,9 +194,13 @@ impl EditSession {
         }
         {
             let now = Instant::now();
-            let coalesce = self.last_slider_undo.borrow().as_ref().is_some_and(|(l, t)| {
-                l == label && now.duration_since(*t) < Duration::from_millis(550)
-            });
+            let coalesce = self
+                .last_slider_undo
+                .borrow()
+                .as_ref()
+                .is_some_and(|(l, t)| {
+                    l == label && now.duration_since(*t) < Duration::from_millis(550)
+                });
             *self.doc.borrow_mut() = next;
             if !coalesce {
                 self.history.borrow_mut().push_snapshot(label, before);
@@ -371,7 +375,11 @@ impl FloatingInspectorWidget {
             on_toggle_mute,
         } = deps;
 
-        let session = EditSession::new(Rc::clone(&doc), Rc::clone(&history), Rc::clone(&on_doc_changed));
+        let session = EditSession::new(
+            Rc::clone(&doc),
+            Rc::clone(&history),
+            Rc::clone(&on_doc_changed),
+        );
         let locale_reg = Rc::new(LocaleRegistry::new());
         let catalog_snap = locale.borrow().clone();
 
@@ -419,8 +427,12 @@ impl FloatingInspectorWidget {
         stack.add_named(&layout_scroll, Some(InspectorFacet::Layout.id()));
 
         // Facet 3: Audio
-        let (audio_page, audio_controls) =
-            build_audio_page(&catalog_snap, &locale_reg, session.clone(), Rc::clone(&on_toggle_mute));
+        let (audio_page, audio_controls) = build_audio_page(
+            &catalog_snap,
+            &locale_reg,
+            session.clone(),
+            Rc::clone(&on_toggle_mute),
+        );
         stack.add_named(&wrap_scroll(&audio_page), Some(InspectorFacet::Audio.id()));
 
         // Facet 4: Cursor + Auto-zoom
@@ -431,7 +443,10 @@ impl FloatingInspectorWidget {
             session.clone(),
             on_tool,
         );
-        stack.add_named(&wrap_scroll(&cursor_page), Some(InspectorFacet::Cursor.id()));
+        stack.add_named(
+            &wrap_scroll(&cursor_page),
+            Some(InspectorFacet::Cursor.id()),
+        );
 
         // Facet 5: Transcript + Captions segmented sub-toggle inside Transcript panel
         let (captions_page, captions_controls) = build_captions_page(
@@ -886,15 +901,21 @@ impl FloatingInspectorWidget {
             || le.and_then(|m| m.get("wallpaperGradient")).is_some();
         if is_color && !self.effects_controls.tab_col.is_active() {
             self.effects_controls.tab_col.set_active(true);
-            self.effects_controls.bg_stack.set_visible_child_name("color");
+            self.effects_controls
+                .bg_stack
+                .set_visible_child_name("color");
             self.effects_controls.bg_motion_blur_box.set_visible(false);
         } else if is_grad && !is_color && !self.effects_controls.tab_grad.is_active() {
             self.effects_controls.tab_grad.set_active(true);
-            self.effects_controls.bg_stack.set_visible_child_name("gradient");
+            self.effects_controls
+                .bg_stack
+                .set_visible_child_name("gradient");
             self.effects_controls.bg_motion_blur_box.set_visible(true);
         } else if !is_color && !is_grad && !self.effects_controls.tab_img.is_active() {
             self.effects_controls.tab_img.set_active(true);
-            self.effects_controls.bg_stack.set_visible_child_name("image");
+            self.effects_controls
+                .bg_stack
+                .set_visible_child_name("image");
             self.effects_controls.bg_motion_blur_box.set_visible(true);
         }
 
@@ -911,8 +932,8 @@ impl FloatingInspectorWidget {
         let blur = le
             .and_then(|m| m.get("backgroundBlur"))
             .and_then(|v| v.as_f64())
-            .unwrap_or(0.0)
-            .clamp(0.0, 100.0);
+            .map(unit_scalar_to_pct)
+            .unwrap_or(0.0);
         if (self.effects_controls.blur_scale.value() - blur).abs() > 0.25 {
             self.effects_controls.blur_scale.set_value(blur);
         }
@@ -927,7 +948,9 @@ impl FloatingInspectorWidget {
             }
         }
         let show_rec_fill = !matches!(fmt, "auto" | "native");
-        self.effects_controls.recording_box.set_visible(show_rec_fill);
+        self.effects_controls
+            .recording_box
+            .set_visible(show_rec_fill);
         let follow = le
             .and_then(|m| m.get("formatFollowCursor"))
             .and_then(|v| v.as_bool())
@@ -993,8 +1016,8 @@ impl FloatingInspectorWidget {
         let mb = le
             .and_then(|m| m.get("motionBlurAmount"))
             .and_then(|v| v.as_f64())
-            .unwrap_or(0.0)
-            .clamp(0.0, 100.0);
+            .map(unit_scalar_to_pct)
+            .unwrap_or(0.0);
         if (self.effects_controls.mb_scale.value() - mb).abs() > 0.25 {
             self.effects_controls.mb_scale.set_value(mb);
         }
@@ -1164,7 +1187,7 @@ impl FloatingInspectorWidget {
                     .map(|lvl| (lvl - 100.0) / 4.0)
             })
             .unwrap_or(0.0)
-            .clamp(-24.0, 24.0);
+            .clamp(-12.0, 12.0);
         if (self.audio_controls.gain_scale.value() - db).abs() > 0.25 {
             self.audio_controls.gain_scale.set_value(db);
         }
@@ -1326,10 +1349,14 @@ impl FloatingInspectorWidget {
             }
         }
         if (self.captions_controls.inset_y_scale.value() - cs.inset_y as f64).abs() > 0.25 {
-            self.captions_controls.inset_y_scale.set_value(cs.inset_y as f64);
+            self.captions_controls
+                .inset_y_scale
+                .set_value(cs.inset_y as f64);
         }
         if (self.captions_controls.inset_x_scale.value() - cs.inset_x as f64).abs() > 0.25 {
-            self.captions_controls.inset_x_scale.set_value(cs.inset_x as f64);
+            self.captions_controls
+                .inset_x_scale
+                .set_value(cs.inset_x as f64);
         }
         if (self.captions_controls.font_size_scale.value() - cs.font_size as f64).abs() > 0.5 {
             self.captions_controls
@@ -1373,8 +1400,12 @@ impl FloatingInspectorWidget {
             .set_visible(has_translation_active);
 
         let has_cues = has_transcript || !raw_caption_cues(doc, &cs).is_empty();
-        self.captions_controls.export_srt_btn.set_sensitive(has_cues);
-        self.captions_controls.export_vtt_btn.set_sensitive(has_cues);
+        self.captions_controls
+            .export_srt_btn
+            .set_sensitive(has_cues);
+        self.captions_controls
+            .export_vtt_btn
+            .set_sensitive(has_cues);
     }
 
     fn set_selection_header(&self, icon: VectorIcon, fallback_icon: &str, title: &str) {
@@ -1392,8 +1423,10 @@ impl FloatingInspectorWidget {
             self.selection_body.remove(&ch);
         }
         if *self.active_facet.borrow() == InspectorFacet::Transcript {
-            self.transcript_sub_stack.set_visible_child_name("transcript");
-            self.stack.set_visible_child_name(InspectorFacet::Transcript.id());
+            self.transcript_sub_stack
+                .set_visible_child_name("transcript");
+            self.stack
+                .set_visible_child_name(InspectorFacet::Transcript.id());
             return;
         }
         self.selection_label.set_tooltip_text(None);
@@ -1485,7 +1518,11 @@ impl FloatingInspectorWidget {
         // Primary CTA to launch the full interactive Edit Clip modal
         let open_modal_btn = gtk4::Button::with_label(&cat.t_or(
             "editor.inspector.openCrop",
-            if fr { "Ouvrir l'éditeur de clip…" } else { "Open Edit Clip…" },
+            if fr {
+                "Ouvrir l'éditeur de clip…"
+            } else {
+                "Open Edit Clip…"
+            },
         ));
         open_modal_btn.add_css_class("openscreen-export-btn");
         {
@@ -1496,7 +1533,9 @@ impl FloatingInspectorWidget {
         self.selection_body.append(&open_modal_btn);
 
         let turn_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-        let label = gtk4::Label::new(Some(&cat.t_or("editor.editClipDialog.rotation", "Rotation")));
+        let label = gtk4::Label::new(Some(
+            &cat.t_or("editor.editClipDialog.rotation", "Rotation"),
+        ));
         label.set_hexpand(true);
         label.set_xalign(0.0);
         let upright = gtk4::ToggleButton::with_label("0°");
@@ -1552,7 +1591,12 @@ impl FloatingInspectorWidget {
             let scales = scales.clone();
             move || {
                 let [x, y, width, height] = scales.each_ref().map(|s| s.value() / 100.0);
-                AxcutClipCropRegion { x, y, width, height }
+                AxcutClipCropRegion {
+                    x,
+                    y,
+                    width,
+                    height,
+                }
             }
         };
         let write = {
@@ -1590,7 +1634,9 @@ impl FloatingInspectorWidget {
             apply.connect_clicked(move |_| {
                 let region = rd();
                 let turned_now = ht.is_active();
-                sess.commit("Crop clip", |d| set_clip_crop_region(d, &cid, region, turned_now));
+                sess.commit("Crop clip", |d| {
+                    set_clip_crop_region(d, &cid, region, turned_now)
+                });
             });
         }
         {
@@ -1726,7 +1772,11 @@ impl FloatingInspectorWidget {
         let cam3d_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
         let mut first_3d: Option<gtk4::ToggleButton> = None;
         for (icon, rot_opt, rot_lbl) in [
-            (VectorIcon::Monitor, None, cat.t_or("settings.zoom.camera.off", "Off")),
+            (
+                VectorIcon::Monitor,
+                None,
+                cat.t_or("settings.zoom.camera.off", "Off"),
+            ),
             (
                 VectorIcon::CircleDotDashed,
                 Some(Rotation3DPreset::Orbit),
@@ -1784,8 +1834,9 @@ impl FloatingInspectorWidget {
         self.selection_body.append(&cam3d_row);
 
         // Focus mode: Manual | Auto
-        let fm_lbl =
-            gtk4::Label::new(Some(&cat.t_or("settings.zoom.focusMode.title", "Focus mode")));
+        let fm_lbl = gtk4::Label::new(Some(
+            &cat.t_or("settings.zoom.focusMode.title", "Focus mode"),
+        ));
         fm_lbl.add_css_class("heading");
         fm_lbl.set_xalign(0.0);
         self.selection_body.append(&fm_lbl);
@@ -2002,9 +2053,8 @@ impl FloatingInspectorWidget {
         custom_row.append(&custom_spin);
         self.selection_body.append(&custom_row);
 
-        let del_btn = gtk4::Button::with_label(
-            &cat.t_or("settings.speed.deleteRegion", "Delete speed"),
-        );
+        let del_btn =
+            gtk4::Button::with_label(&cat.t_or("settings.speed.deleteRegion", "Delete speed"));
         del_btn.add_css_class("openscreen-danger-btn");
         {
             let sess = self.session.clone();
@@ -2109,10 +2159,30 @@ impl FloatingInspectorWidget {
 
         let mut first_t: Option<gtk4::ToggleButton> = None;
         for (kind, stack_name, key, fallback) in [
-            (AnnotationType::Text, "text", "settings.annotation.typeText", "Text"),
-            (AnnotationType::Figure, "arrow", "settings.annotation.typeArrow", "Arrow"),
-            (AnnotationType::Blur, "blur", "settings.annotation.typeBlur", "Blur"),
-            (AnnotationType::Image, "image", "settings.annotation.typeImage", "Image"),
+            (
+                AnnotationType::Text,
+                "text",
+                "settings.annotation.typeText",
+                "Text",
+            ),
+            (
+                AnnotationType::Figure,
+                "arrow",
+                "settings.annotation.typeArrow",
+                "Arrow",
+            ),
+            (
+                AnnotationType::Blur,
+                "blur",
+                "settings.annotation.typeBlur",
+                "Blur",
+            ),
+            (
+                AnnotationType::Image,
+                "image",
+                "settings.annotation.typeImage",
+                "Image",
+            ),
         ] {
             let b = gtk4::ToggleButton::with_label(&cat.t_or(key, fallback));
             b.set_hexpand(true);
@@ -2236,8 +2306,9 @@ impl FloatingInspectorWidget {
         text_page.append(&fs_row);
 
         // Text color swatches
-        let col_lbl =
-            gtk4::Label::new(Some(&cat.t_or("settings.annotation.textColor", "Text color")));
+        let col_lbl = gtk4::Label::new(Some(
+            &cat.t_or("settings.annotation.textColor", "Text color"),
+        ));
         col_lbl.add_css_class("heading");
         col_lbl.set_xalign(0.0);
         text_page.append(&col_lbl);
@@ -2269,7 +2340,11 @@ impl FloatingInspectorWidget {
         for (key, fb, val) in [
             ("settings.textPlate.none", "None", "transparent"),
             ("settings.textPlate.dark", "Dark", "rgba(0,0,0,0.78)"),
-            ("settings.textPlate.light", "Light", "rgba(255,255,255,0.92)"),
+            (
+                "settings.textPlate.light",
+                "Light",
+                "rgba(255,255,255,0.92)",
+            ),
         ] {
             let b = gtk4::ToggleButton::with_label(&cat.t_or(key, fb));
             b.add_css_class("openscreen-seg-btn");
@@ -2321,13 +2396,37 @@ impl FloatingInspectorWidget {
         tanim_lbl.set_xalign(0.0);
         text_page.append(&tanim_lbl);
         let anim_specs: &[(TextAnimationKind, &str, &str)] = &[
-            (TextAnimationKind::None, "settings.textAnimation.none", "None"),
-            (TextAnimationKind::Fade, "settings.textAnimation.fade", "Fade"),
-            (TextAnimationKind::Rise, "settings.textAnimation.rise", "Rise"),
+            (
+                TextAnimationKind::None,
+                "settings.textAnimation.none",
+                "None",
+            ),
+            (
+                TextAnimationKind::Fade,
+                "settings.textAnimation.fade",
+                "Fade",
+            ),
+            (
+                TextAnimationKind::Rise,
+                "settings.textAnimation.rise",
+                "Rise",
+            ),
             (TextAnimationKind::Pop, "settings.textAnimation.pop", "Pop"),
-            (TextAnimationKind::SlideLeft, "settings.textAnimation.slideLeft", "Slide left"),
-            (TextAnimationKind::Typewriter, "settings.textAnimation.typewriter", "Typewriter"),
-            (TextAnimationKind::Pulse, "settings.textAnimation.pulse", "Pulse"),
+            (
+                TextAnimationKind::SlideLeft,
+                "settings.textAnimation.slideLeft",
+                "Slide left",
+            ),
+            (
+                TextAnimationKind::Typewriter,
+                "settings.textAnimation.typewriter",
+                "Typewriter",
+            ),
+            (
+                TextAnimationKind::Pulse,
+                "settings.textAnimation.pulse",
+                "Pulse",
+            ),
         ];
         let anim_names: Vec<String> = anim_specs
             .iter()
@@ -2452,8 +2551,13 @@ impl FloatingInspectorWidget {
             })
         }));
 
-        let (sw_row, sw_scale) =
-            make_labeled_scale_unit("Thickness", 2.0, 16.0, fig.stroke_width.clamp(2.0, 16.0), "px");
+        let (sw_row, sw_scale) = make_labeled_scale_unit(
+            "Thickness",
+            2.0,
+            16.0,
+            fig.stroke_width.clamp(2.0, 16.0),
+            "px",
+        );
         {
             let sess = self.session.clone();
             let aid = ann_id.to_string();
@@ -2487,16 +2591,13 @@ impl FloatingInspectorWidget {
             block_size: 14.0,
             freehand_points: None,
         });
-        let bt_lbl = gtk4::Label::new(Some(
-            &cat.t_or("settings.annotation.blurType", "Blur type"),
-        ));
+        let bt_lbl = gtk4::Label::new(Some(&cat.t_or("settings.annotation.blurType", "Blur type")));
         bt_lbl.add_css_class("heading");
         bt_lbl.set_xalign(0.0);
         blur_page.append(&bt_lbl);
         let bt_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-        let b_smooth = gtk4::ToggleButton::with_label(
-            &cat.t_or("settings.annotation.blurTypeBlur", "Smooth"),
-        );
+        let b_smooth =
+            gtk4::ToggleButton::with_label(&cat.t_or("settings.annotation.blurTypeBlur", "Smooth"));
         b_smooth.add_css_class("openscreen-seg-btn");
         b_smooth.set_hexpand(true);
         let b_mosaic = gtk4::ToggleButton::with_label(
@@ -2551,9 +2652,8 @@ impl FloatingInspectorWidget {
         );
         b_rect.add_css_class("openscreen-seg-btn");
         b_rect.set_hexpand(true);
-        let b_oval = gtk4::ToggleButton::with_label(
-            &cat.t_or("settings.annotation.blurShapeOval", "Oval"),
-        );
+        let b_oval =
+            gtk4::ToggleButton::with_label(&cat.t_or("settings.annotation.blurShapeOval", "Oval"));
         b_oval.add_css_class("openscreen-seg-btn");
         b_oval.set_hexpand(true);
         b_oval.set_group(Some(&b_rect));
@@ -2630,9 +2730,8 @@ impl FloatingInspectorWidget {
         let img_entry = gtk4::Entry::new();
         img_entry.set_placeholder_text(Some("Image path…"));
         img_entry.set_text(ann.image_content.as_deref().unwrap_or(""));
-        let browse_btn = gtk4::Button::with_label(
-            &cat.t_or("settings.annotation.uploadImage", "Upload image"),
-        );
+        let browse_btn =
+            gtk4::Button::with_label(&cat.t_or("settings.annotation.uploadImage", "Upload image"));
         browse_btn.add_css_class("openscreen-seg-btn");
         {
             let sess = self.session.clone();
@@ -2781,9 +2880,8 @@ impl FloatingInspectorWidget {
         mute_row.append(&msw);
         self.selection_body.append(&mute_row);
 
-        let del_btn = gtk4::Button::with_label(
-            &cat.t_or("settings.audioTrack.remove", "Remove track"),
-        );
+        let del_btn =
+            gtk4::Button::with_label(&cat.t_or("settings.audioTrack.remove", "Remove track"));
         del_btn.add_css_class("openscreen-danger-btn");
         {
             let sess = self.session.clone();
@@ -3201,7 +3299,10 @@ fn effective_cursor_types(doc: &AxcutDocument) -> Vec<String> {
 
 fn read_cursor_as_arrow(doc: &AxcutDocument, all_types: &[String]) -> Vec<String> {
     let le = doc.legacy_editor.as_ref().and_then(|v| v.as_object());
-    if let Some(arr) = le.and_then(|m| m.get("cursorAsArrow")).and_then(|v| v.as_array()) {
+    if let Some(arr) = le
+        .and_then(|m| m.get("cursorAsArrow"))
+        .and_then(|v| v.as_array())
+    {
         return arr
             .iter()
             .filter_map(|v| v.as_str().map(|s| s.trim().to_ascii_lowercase()))
@@ -3618,8 +3719,10 @@ fn disable_scale_scroll(scale: &gtk4::Scale) {
             if let Some(anc) = sc.ancestor(gtk4::ScrolledWindow::static_type()) {
                 if let Ok(sw) = anc.downcast::<gtk4::ScrolledWindow>() {
                     let vadj = sw.vadjustment();
-                    let next = (vadj.value() + dy * 38.0)
-                        .clamp(vadj.lower(), (vadj.upper() - vadj.page_size()).max(vadj.lower()));
+                    let next = (vadj.value() + dy * 38.0).clamp(
+                        vadj.lower(),
+                        (vadj.upper() - vadj.page_size()).max(vadj.lower()),
+                    );
                     vadj.set_value(next);
                 }
             }
@@ -3728,7 +3831,8 @@ fn make_labeled_scale_loc(
     initial: f64,
     unit: &'static str,
 ) -> (gtk4::Box, gtk4::Scale) {
-    let (row, scale, lbl) = make_labeled_scale_unit_with_label(&cat.t_or(key, fallback), min, max, initial, unit);
+    let (row, scale, lbl) =
+        make_labeled_scale_unit_with_label(&cat.t_or(key, fallback), min, max, initial, unit);
     reg.bind_label(&lbl, key, fallback);
     (row, scale)
 }
@@ -3920,7 +4024,11 @@ fn build_effects_page(
     upload_tile.set_tooltip_text(Some(
         &cat.t_or("settings.background.uploadCustom", "Upload image"),
     ));
-    reg.bind_tooltip(&upload_tile, "settings.background.uploadCustom", "Upload image");
+    reg.bind_tooltip(
+        &upload_tile,
+        "settings.background.uploadCustom",
+        "Upload image",
+    );
     upload_tile.set_child(Some(&lucide_image(
         VectorIcon::ImagePlus,
         13,
@@ -4052,7 +4160,9 @@ fn build_effects_page(
             });
         });
         grad_grid.attach(&btn, (idx % 4) as i32, (idx / 4) as i32, 1, 1);
-        grad_btns_rc.borrow_mut().push((spec.to_string(), btn.clone()));
+        grad_btns_rc
+            .borrow_mut()
+            .push((spec.to_string(), btn.clone()));
         gradient_buttons.push((spec.to_string(), btn));
     }
     grad_page.append(&grad_grid);
@@ -4155,7 +4265,9 @@ fn build_effects_page(
             });
         });
         col_grid.attach(&btn, (idx % 4) as i32, (idx / 4) as i32, 1, 1);
-        col_btns_rc.borrow_mut().push((hex.to_string(), btn.clone()));
+        col_btns_rc
+            .borrow_mut()
+            .push((hex.to_string(), btn.clone()));
         color_buttons.push((hex.to_string(), btn));
     }
     col_page.append(&col_grid);
@@ -4254,9 +4366,9 @@ fn build_effects_page(
     {
         let sess = session.clone();
         blur_scale.connect_value_changed(move |s| {
-            let val = s.value();
+            let norm = pct_to_unit_scalar(s.value());
             sess.commit_slider("Blur background", |d| {
-                set_legacy_editor_field(d, "backgroundBlur", serde_json::json!(val));
+                set_legacy_editor_field(d, "backgroundBlur", serde_json::json!(norm));
                 true
             });
         });
@@ -4295,7 +4407,11 @@ fn build_effects_page(
                 if !is_grad {
                     sess.commit("Select gradient background", |d| {
                         remove_legacy_editor_field(d, "wallpaperGradient");
-                        set_legacy_editor_field(d, "wallpaper", serde_json::json!(GRADIENT_PRESETS[0]));
+                        set_legacy_editor_field(
+                            d,
+                            "wallpaper",
+                            serde_json::json!(GRADIENT_PRESETS[0]),
+                        );
                         true
                     });
                 }
@@ -4321,7 +4437,11 @@ fn build_effects_page(
                 if !is_col {
                     sess.commit("Select solid color background", |d| {
                         remove_legacy_editor_field(d, "wallpaperGradient");
-                        set_legacy_editor_field(d, "wallpaper", serde_json::json!(SOLID_COLOR_PRESETS[0]));
+                        set_legacy_editor_field(
+                            d,
+                            "wallpaper",
+                            serde_json::json!(SOLID_COLOR_PRESETS[0]),
+                        );
                         true
                     });
                 }
@@ -4390,12 +4510,18 @@ fn build_effects_page(
         ("1:1", None, "1:1"),
         ("4:3", None, "4:3"),
         ("4:5", None, "4:5"),
-        ("native", Some("settings.effects.formatOriginal"), "Original"),
+        (
+            "native",
+            Some("settings.effects.formatOriginal"),
+            "Original",
+        ),
     ]
     .into_iter()
     .enumerate()
     {
-        let text = key.map(|k| cat.t_or(k, fb)).unwrap_or_else(|| fb.to_string());
+        let text = key
+            .map(|k| cat.t_or(k, fb))
+            .unwrap_or_else(|| fb.to_string());
         let b = gtk4::ToggleButton::with_label(&text);
         b.add_css_class("openscreen-seg-btn");
         if let Some(k) = key {
@@ -4472,11 +4598,36 @@ fn build_effects_page(
     let mut first_fr: Option<gtk4::ToggleButton> = None;
     let mut frame_buttons = Vec::new();
     for (i, (icon, val, tip_key, tip_fb)) in [
-        (VectorIcon::SquareDashed, "none", "settings.effects.windowNone", "None"),
-        (VectorIcon::AppWindow, "window", "settings.effects.frameWindow", "Window"),
-        (VectorIcon::Laptop, "laptop", "settings.effects.frameLaptop", "Laptop"),
-        (VectorIcon::Smartphone, "phone", "settings.effects.framePhone", "Phone"),
-        (VectorIcon::Monitor, "monitor", "settings.effects.frameScreen", "Screen"),
+        (
+            VectorIcon::SquareDashed,
+            "none",
+            "settings.effects.windowNone",
+            "None",
+        ),
+        (
+            VectorIcon::AppWindow,
+            "window",
+            "settings.effects.frameWindow",
+            "Window",
+        ),
+        (
+            VectorIcon::Laptop,
+            "laptop",
+            "settings.effects.frameLaptop",
+            "Laptop",
+        ),
+        (
+            VectorIcon::Smartphone,
+            "phone",
+            "settings.effects.framePhone",
+            "Phone",
+        ),
+        (
+            VectorIcon::Monitor,
+            "monitor",
+            "settings.effects.frameScreen",
+            "Screen",
+        ),
     ]
     .into_iter()
     .enumerate()
@@ -4509,7 +4660,6 @@ fn build_effects_page(
             ftb.set_visible(val != "none");
             sess.commit("Change frame", |d| {
                 set_legacy_editor_field(d, "frame", serde_json::json!(val));
-                set_legacy_editor_field(d, "frameStyle", serde_json::json!(val));
                 true
             });
         });
@@ -4627,9 +4777,9 @@ fn build_effects_page(
     {
         let sess = session.clone();
         mb_scale.connect_value_changed(move |s| {
-            let v = s.value();
+            let norm = pct_to_unit_scalar(s.value());
             sess.commit_slider("Motion blur", |d| {
-                set_legacy_editor_field(d, "motionBlurAmount", serde_json::json!(v));
+                set_legacy_editor_field(d, "motionBlurAmount", serde_json::json!(norm));
                 true
             });
         });
@@ -4693,7 +4843,9 @@ fn build_layout_page(
     preset_hdr.append(&preset_name_lbl);
     page.append(&preset_hdr);
 
-    let ev_lbl = gtk4::Label::new(Some(&cat.t_or("timeline.layouts.wholeVideo", "Entire video")));
+    let ev_lbl = gtk4::Label::new(Some(
+        &cat.t_or("timeline.layouts.wholeVideo", "Entire video"),
+    ));
     ev_lbl.add_css_class("caption");
     ev_lbl.add_css_class("openscreen-muted");
     ev_lbl.set_xalign(0.0);
@@ -4714,7 +4866,12 @@ fn build_layout_page(
         b.add_css_class("openscreen-seg-btn");
         b.set_hexpand(true);
         b.set_tooltip_text(Some(&camera_preset_label(cat, val)));
-        b.set_child(Some(&lucide_image(icon, 16, "#10b981", "camera-web-symbolic")));
+        b.set_child(Some(&lucide_image(
+            icon,
+            16,
+            "#10b981",
+            "camera-web-symbolic",
+        )));
         if let Some(f) = &first_p {
             b.set_group(Some(f));
         } else {
@@ -4742,9 +4899,10 @@ fn build_layout_page(
     }
     page.append(&preset_row);
 
-    let ws_lbl = gtk4::Label::new(Some(
-        &cat.t_or("timeline.layouts.sharedSettings", "Webcam settings · entire video"),
-    ));
+    let ws_lbl = gtk4::Label::new(Some(&cat.t_or(
+        "timeline.layouts.sharedSettings",
+        "Webcam settings · entire video",
+    )));
     ws_lbl.add_css_class("caption");
     ws_lbl.add_css_class("heading");
     ws_lbl.set_xalign(0.0);
@@ -4757,8 +4915,9 @@ fn build_layout_page(
 
     let mirror_sw = gtk4::Switch::new();
     let mirror_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-    let mirror_lbl =
-        gtk4::Label::new(Some(&cat.t_or("settings.layout.mirrorWebcam", "Mirror webcam")));
+    let mirror_lbl = gtk4::Label::new(Some(
+        &cat.t_or("settings.layout.mirrorWebcam", "Mirror webcam"),
+    ));
     mirror_lbl.set_hexpand(true);
     mirror_lbl.set_xalign(0.0);
     reg.bind_label(&mirror_lbl, "settings.layout.mirrorWebcam", "Mirror webcam");
@@ -4779,11 +4938,16 @@ fn build_layout_page(
     let shrink_sw = gtk4::Switch::new();
     shrink_sw.set_active(true);
     let shrink_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-    let shrink_lbl =
-        gtk4::Label::new(Some(&cat.t_or("settings.layout.reactiveWebcam", "Shrink on zoom")));
+    let shrink_lbl = gtk4::Label::new(Some(
+        &cat.t_or("settings.layout.reactiveWebcam", "Shrink on zoom"),
+    ));
     shrink_lbl.set_hexpand(true);
     shrink_lbl.set_xalign(0.0);
-    reg.bind_label(&shrink_lbl, "settings.layout.reactiveWebcam", "Shrink on zoom");
+    reg.bind_label(
+        &shrink_lbl,
+        "settings.layout.reactiveWebcam",
+        "Shrink on zoom",
+    );
     shrink_row.append(&shrink_lbl);
     shrink_row.append(&shrink_sw);
     {
@@ -4843,8 +5007,9 @@ fn build_layout_page(
     page.append(&sh_row);
 
     // Camera shape: Square / Original + Roundness slider + 9-anchor Position grid
-    let shape_lbl =
-        gtk4::Label::new(Some(&cat.t_or("settings.layout.webcamShape", "Camera shape")));
+    let shape_lbl = gtk4::Label::new(Some(
+        &cat.t_or("settings.layout.webcamShape", "Camera shape"),
+    ));
     shape_lbl.add_css_class("heading");
     shape_lbl.set_xalign(0.0);
     reg.bind_label(&shape_lbl, "settings.layout.webcamShape", "Camera shape");
@@ -4862,7 +5027,11 @@ fn build_layout_page(
     shape_original.add_css_class("openscreen-seg-btn");
     shape_original.set_hexpand(true);
     shape_original.set_group(Some(&shape_square));
-    reg.bind_toggle(&shape_original, "settings.layout.shapes.original", "Original");
+    reg.bind_toggle(
+        &shape_original,
+        "settings.layout.shapes.original",
+        "Original",
+    );
     for (btn, val) in [(&shape_square, "square"), (&shape_original, "original")] {
         let sess = session.clone();
         btn.connect_toggled(move |b| {
@@ -4901,8 +5070,9 @@ fn build_layout_page(
     }
     page.append(&round_row);
 
-    let pos_lbl =
-        gtk4::Label::new(Some(&cat.t_or("settings.layout.webcamPosition", "Position")));
+    let pos_lbl = gtk4::Label::new(Some(
+        &cat.t_or("settings.layout.webcamPosition", "Position"),
+    ));
     pos_lbl.add_css_class("heading");
     pos_lbl.set_xalign(0.0);
     reg.bind_label(&pos_lbl, "settings.layout.webcamPosition", "Position");
@@ -4915,15 +5085,35 @@ fn build_layout_page(
     let mut first_anc: Option<gtk4::ToggleButton> = None;
     let mut anchor_buttons = Vec::new();
     for (idx, (val, glyph, tip_key, tip_fb)) in [
-        ("top-left", "↖", "settings.layout.anchors.topLeft", "Top left"),
+        (
+            "top-left",
+            "↖",
+            "settings.layout.anchors.topLeft",
+            "Top left",
+        ),
         ("top", "↑", "settings.layout.anchors.top", "Top"),
-        ("top-right", "↗", "settings.layout.anchors.topRight", "Top right"),
+        (
+            "top-right",
+            "↗",
+            "settings.layout.anchors.topRight",
+            "Top right",
+        ),
         ("left", "←", "settings.layout.anchors.left", "Left"),
         ("center", "•", "settings.layout.webcamPosition", "Center"),
         ("right", "→", "settings.layout.anchors.right", "Right"),
-        ("bottom-left", "↙", "settings.layout.anchors.bottomLeft", "Bottom left"),
+        (
+            "bottom-left",
+            "↙",
+            "settings.layout.anchors.bottomLeft",
+            "Bottom left",
+        ),
         ("bottom", "↓", "settings.layout.anchors.bottom", "Bottom"),
-        ("bottom-right", "↘", "settings.layout.anchors.bottomRight", "Bottom right"),
+        (
+            "bottom-right",
+            "↘",
+            "settings.layout.anchors.bottomRight",
+            "Bottom right",
+        ),
     ]
     .into_iter()
     .enumerate()
@@ -5075,7 +5265,8 @@ fn build_layout_page(
     bg_color_entry.set_hexpand(true);
 
     let mut bg_color_buttons = Vec::new();
-    let bg_col_btns_rc: Rc<RefCell<Vec<(String, gtk4::Button)>>> = Rc::new(RefCell::new(Vec::new()));
+    let bg_col_btns_rc: Rc<RefCell<Vec<(String, gtk4::Button)>>> =
+        Rc::new(RefCell::new(Vec::new()));
     for (idx, &hex) in WEBCAM_BG_COLOR_PRESETS.iter().enumerate() {
         let btn = gtk4::Button::new();
         btn.add_css_class("openscreen-swatch");
@@ -5112,12 +5303,13 @@ fn build_layout_page(
             sess.commit("Camera background color", |d| {
                 set_legacy_editor_field(d, "webcamBackgroundMode", serde_json::json!("custom"));
                 set_legacy_editor_field(d, "webcamWallpaper", serde_json::json!(hex));
-                set_legacy_editor_field(d, "cameraBackgroundImage", serde_json::json!(hex));
                 true
             });
         });
         bg_color_grid.attach(&btn, (idx % 4) as i32, (idx / 4) as i32, 1, 1);
-        bg_col_btns_rc.borrow_mut().push((hex.to_string(), btn.clone()));
+        bg_col_btns_rc
+            .borrow_mut()
+            .push((hex.to_string(), btn.clone()));
         bg_color_buttons.push((hex.to_string(), btn));
     }
     bg_color_page.append(&bg_color_grid);
@@ -5143,7 +5335,6 @@ fn build_layout_page(
                 sess.commit("Camera background color", |d| {
                     set_legacy_editor_field(d, "webcamBackgroundMode", serde_json::json!("custom"));
                     set_legacy_editor_field(d, "webcamWallpaper", serde_json::json!(raw));
-                    set_legacy_editor_field(d, "cameraBackgroundImage", serde_json::json!(raw));
                     true
                 });
             }
@@ -5161,16 +5352,14 @@ fn build_layout_page(
 
     // Custom Image sub-panel (file chooser + quick built-in wallpapers)
     let bg_image_page = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
-    let bg_image_label = gtk4::Label::new(Some(
-        if !init_bg_wp.starts_with('#') {
-            Path::new(&init_bg_wp)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or(&init_bg_wp)
-        } else {
-            ""
-        },
-    ));
+    let bg_image_label = gtk4::Label::new(Some(if !init_bg_wp.starts_with('#') {
+        Path::new(&init_bg_wp)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(&init_bg_wp)
+    } else {
+        ""
+    }));
     bg_image_label.add_css_class("caption");
     bg_image_label.add_css_class("openscreen-muted");
     bg_image_label.set_xalign(0.0);
@@ -5204,9 +5393,10 @@ fn build_layout_page(
             let filter = gtk4::FileFilter::new();
             filter.set_name(Some("Images (JPG, PNG, WebP)"));
             filter.add_mime_type("image/*");
-            let title = loc_ref
-                .borrow()
-                .t_or("settings.layout.chooseBgImage", "Choose camera background image");
+            let title = loc_ref.borrow().t_or(
+                "settings.layout.chooseBgImage",
+                "Choose camera background image",
+            );
             let dlg = gtk4::FileDialog::builder()
                 .title(&title)
                 .default_filter(&filter)
@@ -5230,11 +5420,6 @@ fn build_layout_page(
                                 serde_json::json!("custom"),
                             );
                             set_legacy_editor_field(d, "webcamWallpaper", serde_json::json!(p));
-                            set_legacy_editor_field(
-                                d,
-                                "cameraBackgroundImage",
-                                serde_json::json!(p),
-                            );
                             true
                         });
                     }
@@ -5286,12 +5471,13 @@ fn build_layout_page(
             sess.commit("Camera background wallpaper", |d| {
                 set_legacy_editor_field(d, "webcamBackgroundMode", serde_json::json!("custom"));
                 set_legacy_editor_field(d, "webcamWallpaper", serde_json::json!(spec_owned));
-                set_legacy_editor_field(d, "cameraBackgroundImage", serde_json::json!(spec_owned));
                 true
             });
         });
         bg_wp_grid.attach(&btn, ((idx - 1) % 5) as i32, ((idx - 1) / 5) as i32, 1, 1);
-        bg_wp_btns_rc.borrow_mut().push((wp_spec.clone(), btn.clone()));
+        bg_wp_btns_rc
+            .borrow_mut()
+            .push((wp_spec.clone(), btn.clone()));
         bg_wallpaper_buttons.push((wp_spec, btn));
     }
     bg_image_page.append(&bg_wp_grid);
@@ -5326,11 +5512,6 @@ fn build_layout_page(
                                 "webcamWallpaper",
                                 serde_json::json!(fallback),
                             );
-                            set_legacy_editor_field(
-                                d,
-                                "cameraBackgroundImage",
-                                serde_json::json!(fallback),
-                            );
                             true
                         });
                     }
@@ -5359,11 +5540,6 @@ fn build_layout_page(
                                 "webcamWallpaper",
                                 serde_json::json!(default_wp),
                             );
-                            set_legacy_editor_field(
-                                d,
-                                "cameraBackgroundImage",
-                                serde_json::json!(default_wp),
-                            );
                             true
                         });
                     }
@@ -5380,7 +5556,11 @@ fn build_layout_page(
     let mut bg_mode_buttons = Vec::new();
     for (val, key, fb) in [
         ("none", "settings.layout.bgModes.none", "Original"),
-        ("transparent", "settings.layout.bgModes.transparent", "Cutout"),
+        (
+            "transparent",
+            "settings.layout.bgModes.transparent",
+            "Cutout",
+        ),
         ("blur", "settings.layout.bgModes.blur", "Blur"),
         ("custom", "settings.layout.bgModes.custom", "Custom"),
     ] {
@@ -5416,11 +5596,7 @@ fn build_layout_page(
                         .is_some_and(|s| !s.trim().is_empty());
                     if !has_wp {
                         let fallback = read_webcam_wallpaper(d);
-                        set_legacy_editor_field(
-                            d,
-                            "webcamWallpaper",
-                            serde_json::json!(fallback),
-                        );
+                        set_legacy_editor_field(d, "webcamWallpaper", serde_json::json!(fallback));
                     }
                 }
                 true
@@ -5929,18 +6105,17 @@ fn build_audio_page(
         "Output level",
         cat,
         reg,
-        -24.0,
-        24.0,
+        -12.0,
+        12.0,
         0.0,
         ".0 dB",
     );
     {
         let sess = session.clone();
         gain_scale.connect_value_changed(move |s| {
-            let db = s.value();
+            let db = s.value().clamp(-12.0, 12.0);
             sess.commit_slider("Output level", |d| {
                 set_legacy_editor_field(d, "audioGainDb", serde_json::json!(db));
-                set_legacy_editor_field(d, "audioOutputLevel", serde_json::json!(100.0 + db * 4.0));
                 true
             });
         });
@@ -5988,7 +6163,6 @@ fn build_audio_page(
             sc.set_value(0.0);
             sess.commit("Reset audio", |d| {
                 set_legacy_editor_field(d, "audioGainDb", serde_json::json!(0.0));
-                set_legacy_editor_field(d, "audioOutputLevel", serde_json::json!(100.0));
                 true
             });
             if is_recording_muted(&sess.doc.borrow()) {
@@ -5999,7 +6173,13 @@ fn build_audio_page(
     }
     page.append(&reset_btn);
 
-    (page, AudioControls { gain_scale, mute_sw })
+    (
+        page,
+        AudioControls {
+            gain_scale,
+            mute_sw,
+        },
+    )
 }
 
 fn build_cursor_page(
@@ -6082,38 +6262,44 @@ fn build_cursor_page(
         .map(|(id, _)| *id)
         .unwrap_or("default");
 
-    let make_cursor_switch = |key: &'static str, fb: &'static str, init: bool, field: &'static str| {
-        let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-        let lbl = gtk4::Label::new(Some(&cat.t_or(key, fb)));
-        lbl.add_css_class("heading");
-        lbl.set_hexpand(true);
-        lbl.set_xalign(0.0);
-        reg.bind_label(&lbl, key, fb);
-        let sw = gtk4::Switch::new();
-        sw.set_active(init);
-        let sess = session.clone();
-        sw.connect_state_set(move |_, active| {
-            sess.commit(fb, |d| {
-                set_legacy_editor_field(d, field, serde_json::json!(active));
-                true
+    let make_cursor_switch =
+        |key: &'static str, fb: &'static str, init: bool, field: &'static str| {
+            let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+            let lbl = gtk4::Label::new(Some(&cat.t_or(key, fb)));
+            lbl.add_css_class("heading");
+            lbl.set_hexpand(true);
+            lbl.set_xalign(0.0);
+            reg.bind_label(&lbl, key, fb);
+            let sw = gtk4::Switch::new();
+            sw.set_active(init);
+            let sess = session.clone();
+            sw.connect_state_set(move |_, active| {
+                sess.commit(fb, |d| {
+                    set_legacy_editor_field(d, field, serde_json::json!(active));
+                    true
+                });
+                gtk4::glib::Propagation::Proceed
             });
-            gtk4::glib::Propagation::Proceed
-        });
-        row.append(&lbl);
-        row.append(&sw);
-        (row, sw)
-    };
+            row.append(&lbl);
+            row.append(&sw);
+            (row, sw)
+        };
 
     // Click sound section (`cursorClickSound` + conditional `-24..0 dB` volume slider)
     let click_sound_box = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
     click_sound_box.set_visible(init_show);
     let click_sound_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-    let click_sound_lbl =
-        gtk4::Label::new(Some(&cat.t_or("settings.cursor.clickSound", "Mouse clicks")));
+    let click_sound_lbl = gtk4::Label::new(Some(
+        &cat.t_or("settings.cursor.clickSound", "Mouse clicks"),
+    ));
     click_sound_lbl.add_css_class("heading");
     click_sound_lbl.set_hexpand(true);
     click_sound_lbl.set_xalign(0.0);
-    reg.bind_label(&click_sound_lbl, "settings.cursor.clickSound", "Mouse clicks");
+    reg.bind_label(
+        &click_sound_lbl,
+        "settings.cursor.clickSound",
+        "Mouse clicks",
+    );
     let click_sound_sw = gtk4::Switch::new();
     click_sound_sw.set_active(init_click_sound);
     click_sound_row.set_tooltip_text(Some(&cat.t_or(
@@ -6374,8 +6560,9 @@ fn build_cursor_page(
     }
     page.append(&blur_row);
 
-    let bounce_lbl =
-        gtk4::Label::new(Some(&cat.t_or("settings.cursor.clickBounce", "Click bounce")));
+    let bounce_lbl = gtk4::Label::new(Some(
+        &cat.t_or("settings.cursor.clickBounce", "Click bounce"),
+    ));
     bounce_lbl.add_css_class("heading");
     bounce_lbl.set_xalign(0.0);
     reg.bind_label(&bounce_lbl, "settings.cursor.clickBounce", "Click bounce");
@@ -6425,9 +6612,10 @@ fn build_cursor_page(
 
     page.append(&click_sound_box);
 
-    let auto_zoom_btn = gtk4::Button::with_label(
-        &cat.t_or("timeline.toolbar.automaticZooms", "Generate Auto-Zoom from Cursor"),
-    );
+    let auto_zoom_btn = gtk4::Button::with_label(&cat.t_or(
+        "timeline.toolbar.automaticZooms",
+        "Generate Auto-Zoom from Cursor",
+    ));
     auto_zoom_btn.add_css_class("openscreen-seg-btn");
     reg.bind_button(
         &auto_zoom_btn,
@@ -6484,8 +6672,7 @@ fn build_captions_page(
     page.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
 
     let enable_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-    let enable_lbl =
-        gtk4::Label::new(Some(&cat.t_or("settings.captions.show", "Show captions")));
+    let enable_lbl = gtk4::Label::new(Some(&cat.t_or("settings.captions.show", "Show captions")));
     enable_lbl.add_css_class("heading");
     enable_lbl.set_hexpand(true);
     enable_lbl.set_xalign(0.0);
@@ -6739,11 +6926,16 @@ fn build_captions_page(
     }));
 
     let bg_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-    let bg_lbl =
-        gtk4::Label::new(Some(&cat.t_or("settings.captions.showBackground", "Show background")));
+    let bg_lbl = gtk4::Label::new(Some(
+        &cat.t_or("settings.captions.showBackground", "Show background"),
+    ));
     bg_lbl.set_hexpand(true);
     bg_lbl.set_xalign(0.0);
-    reg.bind_label(&bg_lbl, "settings.captions.showBackground", "Show background");
+    reg.bind_label(
+        &bg_lbl,
+        "settings.captions.showBackground",
+        "Show background",
+    );
     let bg_sw = gtk4::Switch::new();
     bg_sw.set_active(true);
     {
@@ -6894,7 +7086,11 @@ fn build_captions_page(
         gtk4::Button::with_label(&cat.t_or("editor.providerSettings.title", "AI settings"));
     tr_setup_btn.add_css_class("openscreen-seg-btn");
     tr_setup_btn.set_visible(false);
-    reg.bind_button(&tr_setup_btn, "editor.providerSettings.title", "AI settings");
+    reg.bind_button(
+        &tr_setup_btn,
+        "editor.providerSettings.title",
+        "AI settings",
+    );
     {
         let open_prefs = Rc::clone(&on_open_preferences);
         tr_setup_btn.connect_clicked(move |_| open_prefs());
@@ -7439,23 +7635,46 @@ mod tests {
         );
 
         assert!(session.commit("Change wallpaper", |d| {
-            set_legacy_editor_field(d, "wallpaper", serde_json::json!("/wallpapers/wallpaper1.jpg"));
+            set_legacy_editor_field(
+                d,
+                "wallpaper",
+                serde_json::json!("/wallpapers/wallpaper1.jpg"),
+            );
             true
         }));
         assert!(session.commit_slider("Blur background", |d| {
-            set_legacy_editor_field(d, "backgroundBlur", serde_json::json!(58.0));
+            set_legacy_editor_field(
+                d,
+                "backgroundBlur",
+                serde_json::json!(pct_to_unit_scalar(58.0)),
+            );
             true
         }));
         assert!(session.commit("Change frame", |d| {
             set_legacy_editor_field(d, "frame", serde_json::json!("laptop"));
             true
         }));
-        assert_eq!(doc.borrow().legacy_editor.as_ref().unwrap()["frame"], "laptop");
+        assert_eq!(
+            doc.borrow().legacy_editor.as_ref().unwrap()["frame"],
+            "laptop"
+        );
 
         assert!(history.borrow_mut().undo(&mut doc.borrow_mut()).is_some());
-        assert!(doc.borrow().legacy_editor.as_ref().unwrap().get("frame").is_none());
+        assert!(doc
+            .borrow()
+            .legacy_editor
+            .as_ref()
+            .unwrap()
+            .get("frame")
+            .is_none());
         assert!(history.borrow_mut().undo(&mut doc.borrow_mut()).is_some());
-        assert!(doc.borrow().legacy_editor.as_ref().unwrap().get("backgroundBlur").is_none());
+        assert!(doc
+            .borrow()
+            .legacy_editor
+            .as_ref()
+            .unwrap()
+            .get("backgroundBlur")
+            .is_none());
         assert!(history.borrow_mut().undo(&mut doc.borrow_mut()).is_some());
         assert!(doc.borrow().legacy_editor.is_none());
     }
@@ -7508,7 +7727,11 @@ mod tests {
         assert_eq!(read_webcam_bg_mode(&doc), "blur");
         assert!((read_webcam_blur_pct(&doc) - 75.0).abs() < 1e-6);
 
-        set_legacy_editor_field(&mut doc, "webcamBackgroundMode", serde_json::json!("custom"));
+        set_legacy_editor_field(
+            &mut doc,
+            "webcamBackgroundMode",
+            serde_json::json!("custom"),
+        );
         set_legacy_editor_field(&mut doc, "webcamWallpaper", serde_json::json!("#3b82f6"));
         assert_eq!(read_webcam_bg_mode(&doc), "custom");
         assert_eq!(read_webcam_wallpaper(&doc), "#3b82f6");
@@ -7543,10 +7766,15 @@ mod tests {
 
         // Legacy `cursorAlwaysArrow: true` reads as all types overridden
         set_legacy_editor_field(&mut doc, "cursorAlwaysArrow", serde_json::json!(true));
-        assert_eq!(read_cursor_as_arrow(&doc, &all_types).len(), all_types.len());
+        assert_eq!(
+            read_cursor_as_arrow(&doc, &all_types).len(),
+            all_types.len()
+        );
 
         // Restoring `pointer` switches to explicit `cursorAsArrow` and clears `cursorAlwaysArrow`
-        assert!(set_cursor_type_as_arrow(&mut doc, "pointer", false, &all_types));
+        assert!(set_cursor_type_as_arrow(
+            &mut doc, "pointer", false, &all_types
+        ));
         let after = read_cursor_as_arrow(&doc, &all_types);
         assert!(!after.iter().any(|t| t == "pointer"));
         assert!(after.iter().any(|t| t == "text"));
@@ -7576,20 +7804,22 @@ mod tests {
             transcription_failure: None,
             camera_track: None,
         });
-        doc.timeline.clips.push(openscreen_core::document::AxcutClip {
-            id: "c1".into(),
-            asset_id: "a1".into(),
-            source_start_sec: 0.0,
-            source_end_sec: Some(6.0),
-            timeline_start_sec: 0.0,
-            timeline_end_sec: 6.0,
-            word_refs: Vec::new(),
-            origin: openscreen_core::document::RegionOrigin::User,
-            reason: "Main".into(),
-            crop_region: None,
-            rotation: None,
-            inserted_speech: None,
-        });
+        doc.timeline
+            .clips
+            .push(openscreen_core::document::AxcutClip {
+                id: "c1".into(),
+                asset_id: "a1".into(),
+                source_start_sec: 0.0,
+                source_end_sec: Some(6.0),
+                timeline_start_sec: 0.0,
+                timeline_end_sec: 6.0,
+                word_refs: Vec::new(),
+                origin: openscreen_core::document::RegionOrigin::User,
+                reason: "Main".into(),
+                crop_region: None,
+                rotation: None,
+                inserted_speech: None,
+            });
         doc.transcripts.push(AxcutTranscript {
             asset_id: "a1".into(),
             language: "en".into(),
@@ -7641,7 +7871,14 @@ mod tests {
 
         let mut translated = BTreeMap::new();
         translated.insert("seg1".to_string(), "Bonjour le monde".to_string());
-        write_caption_translation(&mut doc, "fr", "Français", "a1", translated, Some("gpt-4o".into()));
+        write_caption_translation(
+            &mut doc,
+            "fr",
+            "Français",
+            "a1",
+            translated,
+            Some("gpt-4o".into()),
+        );
 
         let (batches2, already2) = collect_untranslated_caption_batches(&doc, "fr");
         assert!(batches2.is_empty());
@@ -7652,5 +7889,60 @@ mod tests {
         let vtt = format_subtitle_file(&doc, Some("fr"), SubtitleFormat::Vtt);
         assert!(vtt.starts_with("WEBVTT\n\n"));
         assert!(vtt.contains("Bonjour le monde"));
+    }
+
+    #[test]
+    fn blur_and_motion_blur_scalars_stay_canonical_zero_to_one() {
+        assert!((pct_to_unit_scalar(0.0) - 0.0).abs() < 1e-9);
+        assert!((pct_to_unit_scalar(50.0) - 0.5).abs() < 1e-9);
+        assert!((pct_to_unit_scalar(100.0) - 1.0).abs() < 1e-9);
+        assert!((pct_to_unit_scalar(140.0) - 1.0).abs() < 1e-9);
+        assert!((pct_to_unit_scalar(-10.0) - 0.0).abs() < 1e-9);
+
+        // Canonical 0..1 values convert back to 0..100% UI slider percentages.
+        assert!((unit_scalar_to_pct(0.0) - 0.0).abs() < 1e-9);
+        assert!((unit_scalar_to_pct(0.5) - 50.0).abs() < 1e-9);
+        assert!((unit_scalar_to_pct(0.58) - 58.0).abs() < 1e-9);
+        assert!((unit_scalar_to_pct(1.0) - 100.0).abs() < 1e-9);
+        // Legacy pre-fix files (>1.0) still display cleanly without 100x blowup.
+        assert!((unit_scalar_to_pct(50.0) - 50.0).abs() < 1e-9);
+
+        let mut doc = create_empty_document("blur_unit", "Blur Unit", "2026-01-01T00:00:00Z");
+        set_legacy_editor_field(
+            &mut doc,
+            "backgroundBlur",
+            serde_json::json!(pct_to_unit_scalar(50.0)),
+        );
+        set_legacy_editor_field(
+            &mut doc,
+            "motionBlurAmount",
+            serde_json::json!(pct_to_unit_scalar(40.0)),
+        );
+        let scene = openscreen_core::scene::build_scene_description(
+            &doc,
+            openscreen_core::scene::SceneOutput {
+                width: 1280,
+                height: 720,
+                fps: Some(60.0),
+            },
+        );
+        assert!((scene.effects.blur - 0.5).abs() < 1e-4);
+        assert!((scene.effects.motion_blur - 0.4).abs() < 1e-4);
+    }
+}
+
+/// Convert a 0..100 UI percentage slider into the canonical 0.0..1.0 scalar expected by
+/// `openscreen_core::scene` (`backgroundBlur`, `motionBlurAmount`).
+pub(crate) fn pct_to_unit_scalar(pct: f64) -> f64 {
+    (pct / 100.0).clamp(0.0, 1.0)
+}
+
+/// Convert a canonical 0.0..1.0 document scalar into a 0..100 UI slider percentage,
+/// transparently normalizing legacy pre-fix projects that stored `> 1.0` percentages.
+pub(crate) fn unit_scalar_to_pct(raw: f64) -> f64 {
+    if raw > 1.0 {
+        raw.clamp(0.0, 100.0)
+    } else {
+        (raw * 100.0).clamp(0.0, 100.0)
     }
 }

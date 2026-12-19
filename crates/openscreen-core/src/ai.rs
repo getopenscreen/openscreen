@@ -5,19 +5,21 @@
 //! `electron/ai-edition/chat-compaction.ts`, `electron/ai-edition/agent-tools.ts`,
 //! and `technical-documentation/architecture/{ai-agent.md,llm-providers.md}`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::document::{
-    validate_document, AxcutDocument, AxcutTrimRange, AxcutZoomRegion, RegionOrigin, ZoomFocus,
+    validate_document, AxcutDocument, AxcutShaderEffect, AxcutShaderEffectRange, AxcutTrimRange,
+    AxcutZoomRegion, RegionOrigin, ShaderCostTier, ShaderEffectCost, ShaderEffectImage,
+    ShaderEffectKeyframe, ShaderEffectParam, ShaderEffectTarget, ShaderEffectValue, ZoomFocus,
     ZoomFocusMode, ZoomSource,
 };
-use crate::scene::{build_scene_description, SceneOutput};
+use crate::scene::{build_scene_description, SceneOutput, ShaderParamDecl, ShaderParamType};
 use crate::store::{next_unique_id, now_iso8601};
-use crate::timeline::resequence_clips;
+use crate::timeline::{pills, resequence_clips, SpanBounds};
 
 pub const ANTHROPIC_API_MAX_OUTPUT_TOKENS: u32 = 16_384;
 pub const CHARS_PER_TOKEN: usize = 4;
@@ -746,8 +748,291 @@ pub fn parse_sse_turn(protocol: WireProtocol, raw_sse: &str) -> Result<ModelTurn
 pub fn is_mutating_tool(name: &str) -> bool {
     !matches!(
         name,
-        "getCurrentDocument" | "getTranscript" | "buildScene"
+        "getCurrentDocument" | "getTranscript" | "buildScene" | "getEffect" | "checkShaderEffect"
     )
+}
+
+/// Optional compositor-backed WGSL compiler + cost estimator injected by `openscreen-app` /
+/// `openscreen-mcp` (`openscreen_compositor::shader_fx::check_for_agent`).
+pub type ShaderEffectChecker<'a> =
+    dyn Fn(&str, &[ShaderParamDecl], bool) -> std::result::Result<ShaderEffectCost, String> + 'a;
+
+/// Remove shader effect definitions that no longer have any placed ranges in `doc`.
+pub fn prune_unused_shader_effects(doc: &mut AxcutDocument) {
+    let used: HashSet<String> = doc
+        .shader_effect_ranges
+        .iter()
+        .flatten()
+        .map(|r| r.effect_id.clone())
+        .collect();
+    if let Some(effects) = &mut doc.shader_effects {
+        effects.retain(|e| used.contains(&e.id));
+    }
+}
+
+/// Canonical `(effects, effectDefinitions)` JSON summaries shared by `getCurrentDocument`
+/// (in-app AI) and `getProjectSummary` (MCP), matching `electron/ai-edition/agent-tools.ts:1562-1585`.
+pub fn shader_effect_summary_json(doc: &AxcutDocument) -> (Value, Value) {
+    let ranges = doc.shader_effect_ranges.as_deref().unwrap_or(&[]);
+    let definitions = doc.shader_effects.as_deref().unwrap_or(&[]);
+    let by_id: HashMap<&str, &AxcutShaderEffect> =
+        definitions.iter().map(|e| (e.id.as_str(), e)).collect();
+
+    let effects: Vec<Value> = pills::region_pills(ranges)
+        .into_iter()
+        .map(|pill| {
+            let r = &pill.member;
+            let mut obj = json!({
+                "id": r.id,
+                "effectId": r.effect_id,
+                "name": by_id.get(r.effect_id.as_str()).map(|e| e.name.as_str()),
+                "startSec": (pill.start * 1000.0).round() / 1000.0,
+                "endSec": (pill.end * 1000.0).round() / 1000.0,
+                "target": r.target,
+                "values": r.values,
+            });
+            if let Some(anim) = &r.animate {
+                if !anim.is_empty() {
+                    obj["animate"] = json!(anim);
+                }
+            }
+            obj
+        })
+        .collect();
+
+    let effect_definitions: Vec<Value> = definitions
+        .iter()
+        .map(|e| {
+            let matching: Vec<AxcutShaderEffectRange> = ranges
+                .iter()
+                .filter(|r| r.effect_id == e.id)
+                .cloned()
+                .collect();
+            let region_count = pills::region_pills(&matching).len();
+            let mut obj = json!({
+                "effectId": e.id,
+                "name": e.name,
+                "description": e.description,
+                "contract": e.contract,
+                "lines": e.code.lines().count().max(1),
+                "regions": region_count,
+                "cost": e.cost,
+                "params": e.params,
+            });
+            if let Some(img) = &e.image {
+                obj["image"] = json!({ "width": img.width, "height": img.height });
+            }
+            obj
+        })
+        .collect();
+
+    (Value::Array(effects), Value::Array(effect_definitions))
+}
+
+fn shader_param_decls(params: &[ShaderEffectParam]) -> Vec<ShaderParamDecl> {
+    params
+        .iter()
+        .map(|p| ShaderParamDecl {
+            name: p.name().to_owned(),
+            ty: match p {
+                ShaderEffectParam::Number { .. } => ShaderParamType::Number,
+                ShaderEffectParam::Toggle { .. } => ShaderParamType::Toggle,
+                ShaderEffectParam::Color { .. } => ShaderParamType::Color,
+                ShaderEffectParam::Point { .. } => ShaderParamType::Point,
+            },
+        })
+        .collect()
+}
+
+fn shader_cost_advice(tier: ShaderCostTier, span_sec: f64) -> Option<String> {
+    let (limit, lighter) = match tier {
+        ShaderCostTier::Light => return None,
+        ShaderCostTier::Medium => (60.0, "light"),
+        ShaderCostTier::Heavy => (10.0, "medium or light"),
+        ShaderCostTier::VeryHeavy => (3.0, "heavy or lighter"),
+    };
+    if span_sec <= limit {
+        return None;
+    }
+    let tier_str = match tier {
+        ShaderCostTier::Light => "light",
+        ShaderCostTier::Medium => "medium",
+        ShaderCostTier::Heavy => "heavy",
+        ShaderCostTier::VeryHeavy => "very-heavy",
+    };
+    Some(format!(
+        "{tier_str} over {span_sec:.1} s: this tier is meant for at most {limit:.0} s; for a region this long, aim {lighter}. It is a recommendation, not a limit."
+    ))
+}
+
+fn effect_cost_report(cost: Option<&ShaderEffectCost>, span_sec: f64) -> Value {
+    match cost {
+        Some(c) => {
+            let mut obj = json!({
+                "tier": c.tier,
+                "frameReads": c.frame_reads,
+            });
+            if let Some(advice) = shader_cost_advice(c.tier, span_sec) {
+                obj["advice"] = json!(advice);
+            }
+            obj
+        }
+        None => Value::Null,
+    }
+}
+
+fn is_valid_hex_color(hex: &str) -> bool {
+    let Some(body) = hex.strip_prefix('#') else {
+        return false;
+    };
+    (body.len() == 6 || body.len() == 8) && body.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+fn resolve_shader_value_clamped(
+    param: &ShaderEffectParam,
+    value: &ShaderEffectValue,
+) -> Option<ShaderEffectValue> {
+    match (param, value) {
+        (ShaderEffectParam::Number { min, max, .. }, ShaderEffectValue::Number(v))
+            if v.is_finite() =>
+        {
+            Some(ShaderEffectValue::Number(v.clamp(*min, *max)))
+        }
+        (ShaderEffectParam::Toggle { .. }, ShaderEffectValue::Toggle(b)) => {
+            Some(ShaderEffectValue::Toggle(*b))
+        }
+        (ShaderEffectParam::Color { .. }, ShaderEffectValue::Color(hex))
+            if is_valid_hex_color(hex) =>
+        {
+            Some(ShaderEffectValue::Color(hex.clone()))
+        }
+        (ShaderEffectParam::Point { .. }, ShaderEffectValue::Point(pt))
+            if pt.x.is_finite() && pt.y.is_finite() =>
+        {
+            Some(ShaderEffectValue::Point(crate::document::Point2D {
+                x: pt.x.clamp(0.0, 1.0),
+                y: pt.y.clamp(0.0, 1.0),
+            }))
+        }
+        _ => None,
+    }
+}
+
+fn stored_shader_values(
+    params: &[ShaderEffectParam],
+    incoming: &HashMap<String, ShaderEffectValue>,
+) -> HashMap<String, ShaderEffectValue> {
+    let mut stored = HashMap::new();
+    for p in params {
+        if let Some(raw) = incoming.get(p.name()) {
+            if let Some(clamped) = resolve_shader_value_clamped(p, raw) {
+                let is_default = match (p, &clamped) {
+                    (ShaderEffectParam::Number { default, .. }, ShaderEffectValue::Number(v)) => {
+                        (*v - *default).abs() <= 1e-9
+                    }
+                    (ShaderEffectParam::Toggle { default, .. }, ShaderEffectValue::Toggle(b)) => {
+                        b == default
+                    }
+                    (ShaderEffectParam::Color { default, .. }, ShaderEffectValue::Color(s)) => {
+                        s.eq_ignore_ascii_case(default)
+                    }
+                    (ShaderEffectParam::Point { default, .. }, ShaderEffectValue::Point(pt)) => {
+                        (pt.x - default.x).abs() <= 1e-9 && (pt.y - default.y).abs() <= 1e-9
+                    }
+                    _ => false,
+                };
+                if !is_default {
+                    stored.insert(p.name().to_owned(), clamped);
+                }
+            }
+        }
+    }
+    stored
+}
+
+fn stored_shader_animate(
+    params: &[ShaderEffectParam],
+    incoming: &HashMap<String, Vec<ShaderEffectKeyframe>>,
+) -> std::result::Result<Option<HashMap<String, Vec<ShaderEffectKeyframe>>>, String> {
+    let mut out = HashMap::new();
+    for (name, track) in incoming {
+        let Some(param) = params.iter().find(|p| p.name() == name) else {
+            let declared = if params.is_empty() {
+                "none".to_string()
+            } else {
+                params
+                    .iter()
+                    .map(ShaderEffectParam::name)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            return Err(format!(
+                "animate: \"{name}\" is not a parameter of this effect. Declared: {declared}."
+            ));
+        };
+        if track.is_empty() {
+            continue;
+        }
+        let mut cleaned = Vec::with_capacity(track.len());
+        for (idx, kf) in track.iter().enumerate() {
+            if !kf.at_sec.is_finite() || kf.at_sec < 0.0 {
+                return Err(format!("animate.{name}[{idx}]: atSec must be finite and >= 0."));
+            }
+            let Some(val) = resolve_shader_value_clamped(param, &kf.value) else {
+                return Err(format!(
+                    "animate.{name}[{idx}]: value type does not match parameter \"{name}\"."
+                ));
+            };
+            cleaned.push(ShaderEffectKeyframe {
+                at_sec: kf.at_sec,
+                value: val,
+                ease: kf.ease.clone(),
+            });
+        }
+        cleaned.sort_by(|a, b| a.at_sec.total_cmp(&b.at_sec));
+        out.insert(name.clone(), cleaned);
+    }
+    Ok((!out.is_empty()).then_some(out))
+}
+
+fn effect_blocked_msg(
+    ranges: &[AxcutShaderEffectRange],
+    start_ms: f64,
+    end_ms: f64,
+    except: &HashSet<String>,
+) -> Option<String> {
+    let others: Vec<AxcutShaderEffectRange> = ranges
+        .iter()
+        .filter(|r| !except.contains(&r.id))
+        .cloned()
+        .collect();
+    let wall = pills::region_pills(&others)
+        .into_iter()
+        .find(|p| p.start * 1000.0 < end_ms - 0.5 && p.end * 1000.0 > start_ms + 0.5)?;
+    Some(format!(
+        "{:.2} – {:.2} s would run into effect {} at {:.2} – {:.2} s, and one effect runs at a time. To combine two looks, write them in one shader (setEffectDefinition); otherwise pick a span clear of it.",
+        start_ms / 1000.0,
+        end_ms / 1000.0,
+        wall.ids.first().map(String::as_str).unwrap_or(&wall.member.id),
+        wall.start,
+        wall.end
+    ))
+}
+
+fn validate_wgsl_basic(code: &str) -> std::result::Result<(), String> {
+    let trimmed = code.trim();
+    if trimmed.is_empty() {
+        return Err("WGSL shader `code` cannot be empty".to_string());
+    }
+    if trimmed.len() > 65_536 {
+        return Err("WGSL shader `code` exceeds 65536 bytes".to_string());
+    }
+    if !trimmed.contains("fn effect") {
+        return Err(
+            "WGSL shader must define `fn effect(uv: vec2<f32>) -> vec4<f32>`".to_string(),
+        );
+    }
+    Ok(())
 }
 
 pub fn agent_tool_schemas() -> Vec<Value> {
@@ -857,14 +1142,112 @@ pub fn agent_tool_schemas() -> Vec<Value> {
                 }
             }
         }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "addEffect",
+                "description": "Place a custom WGSL Off-Menu shader effect over `[startSec, endSec]`. Pass `effect` (`{ name, description, code, params?, image? }`) to write a new effect defining `fn effect(uv: vec2<f32>) -> vec4<f32>`, or `effectId` to reuse an existing definition.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "startSec": { "type": "number" },
+                        "endSec": { "type": "number" },
+                        "effectId": { "type": "string" },
+                        "effect": {
+                            "type": "object",
+                            "properties": {
+                                "name": { "type": "string" },
+                                "description": { "type": "string" },
+                                "code": { "type": "string" },
+                                "params": { "type": "array" },
+                                "image": { "type": ["string", "object"] }
+                            },
+                            "required": ["name", "code"]
+                        },
+                        "values": { "type": "object" },
+                        "animate": { "type": "object" },
+                        "target": { "type": "string", "enum": ["image", "text", "both"] }
+                    },
+                    "required": ["startSec", "endSec"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "setEffect",
+                "description": "Move, tune parameter values, animate keyframes, or change the target of a placed shader effect region (`effectRegionId`).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "effectRegionId": { "type": "string" },
+                        "startSec": { "type": "number" },
+                        "endSec": { "type": "number" },
+                        "values": { "type": "object" },
+                        "animate": { "type": "object" },
+                        "target": { "type": "string", "enum": ["image", "text", "both"] }
+                    },
+                    "required": ["effectRegionId"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "setEffectDefinition",
+                "description": "Update an existing shader effect definition (`name`, `description`, WGSL `code`, `params`, or `image`) across all of its placed regions.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "effectId": { "type": "string" },
+                        "name": { "type": "string" },
+                        "description": { "type": "string" },
+                        "code": { "type": "string" },
+                        "params": { "type": "array" },
+                        "image": { "type": ["string", "object", "null"] }
+                    },
+                    "required": ["effectId"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "getEffect",
+                "description": "Read a shader effect definition (including its WGSL source `code`, `params`, `cost`) and every region where it is placed.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "effectId": { "type": "string" }
+                    },
+                    "required": ["effectId"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "checkShaderEffect",
+                "description": "Validate and compile a custom WGSL shader effect (`fn effect(uv: vec2<f32>) -> vec4<f32>`) on the native GPU backend and report its cost tier.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "code": { "type": "string" },
+                        "params": { "type": "array" },
+                        "image": { "type": "boolean" }
+                    },
+                    "required": ["code"]
+                }
+            }
+        }),
     ]
 }
 
 pub fn build_agent_system_prompt(allow_agent_edits: bool, doc: &AxcutDocument) -> String {
     let consent_clause = if allow_agent_edits {
-        "Project edits are enabled. Always read `getCurrentDocument` before placing or targeting timeline edits, and never invent clip/region IDs or out-of-range bounds."
+        "Project edits are enabled. Always read `getCurrentDocument` before placing or targeting timeline edits, and never invent clip/region IDs or out-of-range bounds. You can author bespoke Off-Menu WGSL shader effects at runtime (`addEffect`, `setEffect`, `setEffectDefinition`, `getEffect`, `checkShaderEffect`) which render identically in Live Preview and Export."
     } else {
-        "IMPORTANT: `allowAgentEdits` is FALSE. You MUST NOT emit any mutating tool calls (`addTrim`, `addZoom`, `removeModifier`, `reorderClips`, `setProjectInfo`). Ask the user for permission or to enable project edits first."
+        "IMPORTANT: `allowAgentEdits` is FALSE. You MUST NOT emit any mutating tool calls (`addTrim`, `addZoom`, `addEffect`, `setEffect`, `setEffectDefinition`, `removeModifier`, `reorderClips`, `setProjectInfo`). Ask the user for permission or to enable project edits first."
     };
     format!(
         "You are OpenScreen's native editing assistant for project \"{}\" (id={}, schemaVersion={}). {consent_clause}",
@@ -886,6 +1269,18 @@ pub fn execute_agent_tool(
     name: &str,
     args_json: &str,
     allow_agent_edits: bool,
+) -> AgentToolExecution {
+    execute_agent_tool_with_checker(doc, name, args_json, allow_agent_edits, None)
+}
+
+/// Pure document-level executor with an optional GPU WGSL shader compiler/checker
+/// (`openscreen_compositor::shader_fx::check_for_agent`).
+pub fn execute_agent_tool_with_checker(
+    doc: &AxcutDocument,
+    name: &str,
+    args_json: &str,
+    allow_agent_edits: bool,
+    shader_checker: Option<&ShaderEffectChecker<'_>>,
 ) -> AgentToolExecution {
     let args: Value = match serde_json::from_str(args_json) {
         Ok(v) => v,
@@ -923,6 +1318,7 @@ pub fn execute_agent_tool(
                 .iter()
                 .map(|c| c.timeline_end_sec)
                 .fold(0.0_f64, f64::max);
+            let (effects, effect_definitions) = shader_effect_summary_json(doc);
             let payload = json!({
                 "project": doc.project,
                 "timelineEndSec": timeline_end,
@@ -938,6 +1334,8 @@ pub fn execute_agent_tool(
                 "trimRanges": doc.timeline.trim_ranges,
                 "zoomRanges": doc.zoom_ranges,
                 "annotations": doc.annotations,
+                "effects": effects,
+                "effectDefinitions": effect_definitions,
             });
             AgentToolExecution {
                 ok: true,
@@ -1118,13 +1516,34 @@ pub fn execute_agent_tool(
             let after = next.timeline.trim_ranges.len()
                 + next.zoom_ranges.len()
                 + next.annotations.len();
-            if after == before {
+            let removed_shader = if after == before {
+                let hit = next
+                    .shader_effect_ranges
+                    .as_mut()
+                    .is_some_and(|ranges| pills::remove_region_pill(ranges, id));
+                if hit {
+                    prune_unused_shader_effects(&mut next);
+                }
+                hit
+            } else {
+                false
+            };
+            if after == before && !removed_shader {
                 return err_exec(format!("modifier `{id}` not found"));
+            }
+            let kind = if removed_shader {
+                Some("shaderEffect")
+            } else {
+                None
+            };
+            let mut res = json!({ "ok": true, "removed": id });
+            if let Some(k) = kind {
+                res["kind"] = json!(k);
             }
             AgentToolExecution {
                 ok: true,
                 mutated: true,
-                result_json: json!({ "ok": true, "removed": id }).to_string(),
+                result_json: res.to_string(),
                 document: Some(next),
             }
         }
@@ -1171,6 +1590,616 @@ pub fn execute_agent_tool(
                 ok: true,
                 mutated: true,
                 result_json: json!({ "ok": true, "title": next.project.title }).to_string(),
+                document: Some(next),
+            }
+        }
+
+        "checkShaderEffect" => {
+            let Some(code) = args.get("code").and_then(Value::as_str) else {
+                return err_exec("missing `code` for checkShaderEffect");
+            };
+            if let Err(e) = validate_wgsl_basic(code) {
+                return err_exec(e);
+            }
+            let params: Vec<ShaderEffectParam> = match args.get("params") {
+                Some(v) => match serde_json::from_value(v.clone()) {
+                    Ok(p) => p,
+                    Err(err) => return err_exec(format!("invalid `params`: {err}")),
+                },
+                None => Vec::new(),
+            };
+            let has_image = args.get("image").and_then(Value::as_bool).unwrap_or(false);
+            let decls = shader_param_decls(&params);
+            match shader_checker {
+                Some(checker) => match checker(code, &decls, has_image) {
+                    Ok(cost) => AgentToolExecution {
+                        ok: true,
+                        mutated: false,
+                        result_json: json!({
+                            "ok": true,
+                            "validated": true,
+                            "tier": cost.tier,
+                            "frameReads": cost.frame_reads,
+                        })
+                        .to_string(),
+                        document: None,
+                    },
+                    Err(err) => err_exec(format!("The effect does not compile:\n{err}")),
+                },
+                None => AgentToolExecution {
+                    ok: true,
+                    mutated: false,
+                    result_json: json!({
+                        "ok": true,
+                        "validated": false,
+                        "message": "Basic WGSL contract passed (no GPU compiler attached in this context).",
+                    })
+                    .to_string(),
+                    document: None,
+                },
+            }
+        }
+
+        "getEffect" => {
+            let Some(effect_id) = args.get("effectId").and_then(Value::as_str) else {
+                return err_exec("missing `effectId` for getEffect");
+            };
+            let Some(effect) = doc
+                .shader_effects
+                .as_deref()
+                .unwrap_or(&[])
+                .iter()
+                .find(|e| e.id == effect_id)
+            else {
+                return err_exec(format!("Unknown effect: {effect_id}."));
+            };
+            let matching: Vec<AxcutShaderEffectRange> = doc
+                .shader_effect_ranges
+                .as_deref()
+                .unwrap_or(&[])
+                .iter()
+                .filter(|r| r.effect_id == effect.id)
+                .cloned()
+                .collect();
+            let regions: Vec<Value> = pills::region_pills(&matching)
+                .into_iter()
+                .map(|p| {
+                    let mut obj = json!({
+                        "id": p.member.id,
+                        "startSec": (p.start * 1000.0).round() / 1000.0,
+                        "endSec": (p.end * 1000.0).round() / 1000.0,
+                        "target": p.member.target,
+                        "values": p.member.values,
+                    });
+                    if let Some(anim) = &p.member.animate {
+                        if !anim.is_empty() {
+                            obj["animate"] = json!(anim);
+                        }
+                    }
+                    obj
+                })
+                .collect();
+            let mut payload = serde_json::to_value(effect).unwrap_or_else(|_| json!({}));
+            payload["regions"] = Value::Array(regions);
+            AgentToolExecution {
+                ok: true,
+                mutated: false,
+                result_json: payload.to_string(),
+                document: None,
+            }
+        }
+
+        "addEffect" => {
+            let (Some(raw_s), Some(raw_e)) = (
+                args.get("startSec").and_then(Value::as_f64),
+                args.get("endSec").and_then(Value::as_f64),
+            ) else {
+                return err_exec("missing startSec/endSec for addEffect");
+            };
+            if !raw_s.is_finite() || !raw_e.is_finite() || raw_s < 0.0 || raw_e < 0.0 {
+                return err_exec(format!("invalid effect span [{raw_s}, {raw_e}]"));
+            }
+            let start_sec = raw_s.min(raw_e);
+            let end_sec = raw_s.max(raw_e);
+            if end_sec <= start_sec {
+                return err_exec(format!("invalid effect span [{start_sec}, {end_sec}]"));
+            }
+            let effect_id_arg = args.get("effectId").and_then(Value::as_str);
+            let effect_obj_arg = args.get("effect");
+            if effect_id_arg.is_some() == effect_obj_arg.is_some() {
+                return err_exec("Pass either `effect` to write a new effect, or `effectId` to reuse one of this project's (getCurrentDocument lists them under effectDefinitions), not both.");
+            }
+            let created = effect_obj_arg.is_some();
+            let mut validated = false;
+            let definition: AxcutShaderEffect = if let Some(eff_val) = effect_obj_arg {
+                let Some(obj) = eff_val.as_object() else {
+                    return err_exec("`effect` must be an object");
+                };
+                let name = obj
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned);
+                let Some(name) = name else {
+                    return err_exec("`effect.name` must be non-empty");
+                };
+                let description = obj
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                let Some(code) = obj.get("code").and_then(Value::as_str) else {
+                    return err_exec("`effect.code` is required");
+                };
+                if let Err(e) = validate_wgsl_basic(code) {
+                    return err_exec(e);
+                }
+                let params: Vec<ShaderEffectParam> = match obj.get("params") {
+                    Some(v) => match serde_json::from_value(v.clone()) {
+                        Ok(p) => p,
+                        Err(err) => return err_exec(format!("invalid `effect.params`: {err}")),
+                    },
+                    None => Vec::new(),
+                };
+                let image: Option<ShaderEffectImage> = match obj.get("image") {
+                    Some(Value::String(path)) if !path.trim().is_empty() => {
+                        Some(ShaderEffectImage {
+                            path: path.clone(),
+                            width: 1,
+                            height: 1,
+                        })
+                    }
+                    Some(Value::Object(_)) => {
+                        match serde_json::from_value::<ShaderEffectImage>(
+                            obj.get("image").cloned().unwrap_or(Value::Null),
+                        ) {
+                            Ok(img) => Some(img),
+                            Err(err) => return err_exec(format!("invalid `effect.image`: {err}")),
+                        }
+                    }
+                    _ => None,
+                };
+                let cost = if let Some(checker) = shader_checker {
+                    let decls = shader_param_decls(&params);
+                    match checker(code, &decls, image.is_some()) {
+                        Ok(c) => {
+                            validated = true;
+                            Some(c)
+                        }
+                        Err(err) => return err_exec(format!("The effect does not compile:\n{err}")),
+                    }
+                } else {
+                    None
+                };
+                AxcutShaderEffect {
+                    id: next_unique_id("fx"),
+                    name,
+                    description,
+                    contract: 1,
+                    code: code.to_owned(),
+                    params,
+                    image,
+                    origin: RegionOrigin::Agent,
+                    cost,
+                }
+            } else {
+                let eid = effect_id_arg.unwrap_or("");
+                let Some(existing) = doc
+                    .shader_effects
+                    .as_deref()
+                    .unwrap_or(&[])
+                    .iter()
+                    .find(|e| e.id == eid)
+                else {
+                    return err_exec(format!("Unknown effect: {eid}."));
+                };
+                existing.clone()
+            };
+
+            let start_ms = (start_sec * 1000.0).round();
+            let end_ms = (end_sec * 1000.0).round();
+            let empty_set = HashSet::new();
+            if let Some(msg) = effect_blocked_msg(
+                doc.shader_effect_ranges.as_deref().unwrap_or(&[]),
+                start_ms,
+                end_ms,
+                &empty_set,
+            ) {
+                return err_exec(format!("The effect was NOT placed: {msg}"));
+            }
+            let incoming_values: HashMap<String, ShaderEffectValue> = match args.get("values") {
+                Some(v) => match serde_json::from_value(v.clone()) {
+                    Ok(m) => m,
+                    Err(err) => return err_exec(format!("invalid `values`: {err}")),
+                },
+                None => HashMap::new(),
+            };
+            let incoming_animate: HashMap<String, Vec<ShaderEffectKeyframe>> =
+                match args.get("animate") {
+                    Some(v) => match serde_json::from_value(v.clone()) {
+                        Ok(m) => m,
+                        Err(err) => return err_exec(format!("invalid `animate`: {err}")),
+                    },
+                    None => HashMap::new(),
+                };
+            let animate = match stored_shader_animate(&definition.params, &incoming_animate) {
+                Ok(a) => a,
+                Err(e) => return err_exec(format!("The effect was NOT placed: {e}")),
+            };
+            let target: ShaderEffectTarget = match args.get("target") {
+                Some(v) => match serde_json::from_value(v.clone()) {
+                    Ok(t) => t,
+                    Err(err) => return err_exec(format!("invalid `target`: {err}")),
+                },
+                None => ShaderEffectTarget::Image,
+            };
+
+            let base_range = AxcutShaderEffectRange {
+                id: next_unique_id("fxr"),
+                start_ms,
+                end_ms,
+                clip_id: None,
+                source_start_sec: None,
+                source_end_sec: None,
+                effect_id: definition.id.clone(),
+                values: stored_shader_values(&definition.params, &incoming_values),
+                animate,
+                target,
+            };
+            let parts = pills::region_fragments(
+                &doc.timeline.clips,
+                &base_range,
+                SpanBounds {
+                    start: start_sec,
+                    end: end_sec,
+                },
+            );
+            if !doc.timeline.clips.is_empty() && parts.is_empty() {
+                let timeline_end = doc
+                    .timeline
+                    .clips
+                    .iter()
+                    .map(|c| c.timeline_end_sec)
+                    .fold(0.0_f64, f64::max);
+                return err_exec(format!(
+                    "The span {start_sec:.1}–{end_sec:.1} s covers no clip, so no effect was placed (it could never play). The timeline runs 0.0–{timeline_end:.1} s."
+                ));
+            }
+            let mut next = doc.clone();
+            if created {
+                next.shader_effects
+                    .get_or_insert_with(Vec::new)
+                    .push(definition.clone());
+            }
+            let (region_id, land_s, land_e) = if parts.is_empty() {
+                let rid = base_range.id.clone();
+                next.shader_effect_ranges
+                    .get_or_insert_with(Vec::new)
+                    .push(base_range);
+                (rid, start_sec, end_sec)
+            } else {
+                let rid = parts[0].id.clone();
+                let ls = parts
+                    .iter()
+                    .map(|p| p.start_ms / 1000.0)
+                    .fold(f64::INFINITY, f64::min);
+                let le = parts
+                    .iter()
+                    .map(|p| p.end_ms / 1000.0)
+                    .fold(0.0_f64, f64::max);
+                next.shader_effect_ranges
+                    .get_or_insert_with(Vec::new)
+                    .extend(parts);
+                (rid, ls, le)
+            };
+            if let Err(err) = validate_document(&next) {
+                return err_exec(format!("document validation failed: {err}"));
+            }
+            let mut payload = json!({
+                "ok": true,
+                "effectRegionId": region_id,
+                "effectId": definition.id,
+                "startSec": (land_s * 1000.0).round() / 1000.0,
+                "endSec": (land_e * 1000.0).round() / 1000.0,
+                "cost": effect_cost_report(definition.cost.as_ref(), (land_e - land_s).max(0.0)),
+            });
+            if created {
+                payload["validated"] = json!(validated);
+            }
+            AgentToolExecution {
+                ok: true,
+                mutated: true,
+                result_json: payload.to_string(),
+                document: Some(next),
+            }
+        }
+
+        "setEffect" => {
+            let Some(region_id) = args.get("effectRegionId").and_then(Value::as_str) else {
+                return err_exec("missing `effectRegionId` for setEffect");
+            };
+            let prev = doc.shader_effect_ranges.as_deref().unwrap_or(&[]);
+            let Some(pill) = pills::region_pills(prev)
+                .into_iter()
+                .find(|p| p.ids.iter().any(|id| id == region_id))
+            else {
+                return err_exec(format!("Unknown effect region: {region_id}"));
+            };
+            let Some(definition) = doc
+                .shader_effects
+                .as_deref()
+                .unwrap_or(&[])
+                .iter()
+                .find(|e| e.id == pill.member.effect_id)
+            else {
+                return err_exec(format!(
+                    "Effect {} is missing from the project.",
+                    pill.member.effect_id
+                ));
+            };
+            let pill_ids: HashSet<String> = pill.ids.iter().cloned().collect();
+            let start_sec = args
+                .get("startSec")
+                .and_then(Value::as_f64)
+                .unwrap_or(pill.start);
+            let end_sec = args
+                .get("endSec")
+                .and_then(Value::as_f64)
+                .unwrap_or(pill.end);
+            if !start_sec.is_finite() || !end_sec.is_finite() || start_sec < 0.0 || end_sec <= start_sec
+            {
+                return err_exec(format!("invalid effect span [{start_sec}, {end_sec}]"));
+            }
+            let start_ms = (start_sec * 1000.0).round();
+            let end_ms = (end_sec * 1000.0).round();
+            if let Some(msg) = effect_blocked_msg(prev, start_ms, end_ms, &pill_ids) {
+                return err_exec(format!("The effect was NOT changed: {msg}"));
+            }
+            let mut merged_values = pill.member.values.clone();
+            if let Some(v) = args.get("values") {
+                let patch: HashMap<String, ShaderEffectValue> = match serde_json::from_value(v.clone()) {
+                    Ok(m) => m,
+                    Err(err) => return err_exec(format!("invalid `values`: {err}")),
+                };
+                for (k, val) in patch {
+                    merged_values.insert(k, val);
+                }
+            }
+            let stored_values = stored_shader_values(&definition.params, &merged_values);
+
+            let new_animate = if let Some(v) = args.get("animate") {
+                let patch: HashMap<String, Vec<ShaderEffectKeyframe>> =
+                    match serde_json::from_value(v.clone()) {
+                        Ok(m) => m,
+                        Err(err) => return err_exec(format!("invalid `animate`: {err}")),
+                    };
+                let mut merged = pill.member.animate.clone().unwrap_or_default();
+                for (k, track) in patch {
+                    if track.is_empty() {
+                        merged.remove(&k);
+                    } else {
+                        merged.insert(k, track);
+                    }
+                }
+                match stored_shader_animate(&definition.params, &merged) {
+                    Ok(a) => a,
+                    Err(e) => return err_exec(format!("The effect was NOT changed: {e}")),
+                }
+            } else {
+                pill.member.animate.clone()
+            };
+            let new_target = match args.get("target") {
+                Some(v) => match serde_json::from_value::<ShaderEffectTarget>(v.clone()) {
+                    Ok(t) => t,
+                    Err(err) => return err_exec(format!("invalid `target`: {err}")),
+                },
+                None => pill.member.target,
+            };
+
+            let mut next = doc.clone();
+            let moved = args.get("startSec").is_some() || args.get("endSec").is_some();
+            let (out_region_id, land_s, land_e) = if moved {
+                let mut template = pill.member.clone();
+                template.start_ms = start_ms;
+                template.end_ms = end_ms;
+                template.values = stored_values;
+                template.animate = new_animate;
+                template.target = new_target;
+                let parts = pills::region_fragments(
+                    &next.timeline.clips,
+                    &template,
+                    SpanBounds {
+                        start: start_sec,
+                        end: end_sec,
+                    },
+                );
+                if !next.timeline.clips.is_empty() && parts.is_empty() {
+                    return err_exec(format!(
+                        "The span {start_sec:.1}–{end_sec:.1} s covers no playable clip."
+                    ));
+                }
+                let ranges = next.shader_effect_ranges.get_or_insert_with(Vec::new);
+                ranges.retain(|r| !pill_ids.contains(&r.id));
+                if parts.is_empty() {
+                    let rid = template.id.clone();
+                    ranges.push(template);
+                    (rid, start_sec, end_sec)
+                } else {
+                    let rid = parts[0].id.clone();
+                    let ls = parts
+                        .iter()
+                        .map(|p| p.start_ms / 1000.0)
+                        .fold(f64::INFINITY, f64::min);
+                    let le = parts
+                        .iter()
+                        .map(|p| p.end_ms / 1000.0)
+                        .fold(0.0_f64, f64::max);
+                    ranges.extend(parts);
+                    (rid, ls, le)
+                }
+            } else {
+                let ranges = next.shader_effect_ranges.get_or_insert_with(Vec::new);
+                for r in ranges.iter_mut().filter(|r| pill_ids.contains(&r.id)) {
+                    r.values.clone_from(&stored_values);
+                    r.animate.clone_from(&new_animate);
+                    r.target = new_target;
+                }
+                (region_id.to_owned(), pill.start, pill.end)
+            };
+            if let Err(err) = validate_document(&next) {
+                return err_exec(format!("document validation failed: {err}"));
+            }
+            AgentToolExecution {
+                ok: true,
+                mutated: true,
+                result_json: json!({
+                    "ok": true,
+                    "effectRegionId": out_region_id,
+                    "effectId": definition.id,
+                    "startSec": (land_s * 1000.0).round() / 1000.0,
+                    "endSec": (land_e * 1000.0).round() / 1000.0,
+                    "cost": effect_cost_report(definition.cost.as_ref(), (land_e - land_s).max(0.0)),
+                })
+                .to_string(),
+                document: Some(next),
+            }
+        }
+
+        "setEffectDefinition" => {
+            let Some(effect_id) = args.get("effectId").and_then(Value::as_str) else {
+                return err_exec("missing `effectId` for setEffectDefinition");
+            };
+            let Some(existing) = doc
+                .shader_effects
+                .as_deref()
+                .unwrap_or(&[])
+                .iter()
+                .find(|e| e.id == effect_id)
+                .cloned()
+            else {
+                return err_exec(format!("Unknown effect: {effect_id}."));
+            };
+            let mut candidate = existing.clone();
+            if let Some(n) = args.get("name").and_then(Value::as_str) {
+                let t = n.trim();
+                if t.is_empty() {
+                    return err_exec("`name` cannot be empty");
+                }
+                candidate.name = t.to_owned();
+            }
+            if let Some(d) = args.get("description").and_then(Value::as_str) {
+                candidate.description = d.to_owned();
+            }
+            let code_changed = args.get("code").is_some();
+            if let Some(c) = args.get("code").and_then(Value::as_str) {
+                if let Err(e) = validate_wgsl_basic(c) {
+                    return err_exec(e);
+                }
+                candidate.code = c.to_owned();
+            }
+            let params_changed = args.get("params").is_some();
+            if let Some(p) = args.get("params") {
+                candidate.params = match serde_json::from_value(p.clone()) {
+                    Ok(v) => v,
+                    Err(err) => return err_exec(format!("invalid `params`: {err}")),
+                };
+            }
+            let image_changed = args.get("image").is_some();
+            if let Some(img_val) = args.get("image") {
+                candidate.image = match img_val {
+                    Value::Null => None,
+                    Value::String(path) if !path.trim().is_empty() => Some(ShaderEffectImage {
+                        path: path.clone(),
+                        width: 1,
+                        height: 1,
+                    }),
+                    Value::Object(_) => match serde_json::from_value(img_val.clone()) {
+                        Ok(img) => Some(img),
+                        Err(err) => return err_exec(format!("invalid `image`: {err}")),
+                    },
+                    _ => return err_exec("invalid `image` value"),
+                };
+            }
+            let recompile = code_changed || params_changed || image_changed;
+            let mut validated = false;
+            if recompile {
+                candidate.cost = None;
+                if let Some(checker) = shader_checker {
+                    let decls = shader_param_decls(&candidate.params);
+                    match checker(&candidate.code, &decls, candidate.image.is_some()) {
+                        Ok(cost) => {
+                            validated = true;
+                            candidate.cost = Some(cost);
+                        }
+                        Err(err) => return err_exec(format!("The effect does not compile:\n{err}")),
+                    }
+                }
+            }
+            let mut next = doc.clone();
+            if let Some(effects) = &mut next.shader_effects {
+                for e in effects.iter_mut() {
+                    if e.id == effect_id {
+                        *e = candidate.clone();
+                    }
+                }
+            }
+            for r in next
+                .shader_effect_ranges
+                .iter_mut()
+                .flatten()
+                .filter(|r| r.effect_id == effect_id)
+            {
+                r.values = stored_shader_values(&candidate.params, &r.values);
+                if let Some(anim) = r.animate.take() {
+                    let kept: HashMap<String, Vec<ShaderEffectKeyframe>> = anim
+                        .into_iter()
+                        .filter(|(k, _)| {
+                            let old_ty = existing
+                                .params
+                                .iter()
+                                .find(|p| p.name() == k)
+                                .map(std::mem::discriminant);
+                            let new_ty = candidate
+                                .params
+                                .iter()
+                                .find(|p| p.name() == k)
+                                .map(std::mem::discriminant);
+                            old_ty.is_some() && old_ty == new_ty
+                        })
+                        .collect();
+                    r.animate = stored_shader_animate(&candidate.params, &kept)
+                        .ok()
+                        .flatten();
+                }
+            }
+            if let Err(err) = validate_document(&next) {
+                return err_exec(format!("document validation failed: {err}"));
+            }
+            let matching: Vec<AxcutShaderEffectRange> = next
+                .shader_effect_ranges
+                .as_deref()
+                .unwrap_or(&[])
+                .iter()
+                .filter(|r| r.effect_id == effect_id)
+                .cloned()
+                .collect();
+            let region_count = pills::region_pills(&matching).len();
+            let mut payload = json!({
+                "ok": true,
+                "effectId": effect_id,
+                "regions": region_count,
+            });
+            if recompile {
+                payload["validated"] = json!(validated);
+            }
+            if let Some(cost) = &candidate.cost {
+                payload["cost"] = json!(cost);
+            }
+            AgentToolExecution {
+                ok: true,
+                mutated: true,
+                result_json: payload.to_string(),
                 document: Some(next),
             }
         }
@@ -1594,5 +2623,87 @@ data: [DONE]\n\n".to_string();
         assert!(!bad_exec.ok);
         assert!(!bad_exec.mutated);
         assert!(bad_exec.result_json.contains("covers no clip"));
+    }
+
+    #[test]
+    fn offmenu_shader_effect_agent_tools_end_to_end_and_scene_compilation() {
+        let doc = sample_doc();
+        let add = execute_agent_tool(
+            &doc,
+            "addEffect",
+            &json!({
+                "startSec": 1.0,
+                "endSec": 5.0,
+                "effect": {
+                    "name": "Neon Invert",
+                    "description": "Invert colors with strength control",
+                    "code": "fn effect(uv: vec2<f32>) -> vec4<f32> { let c = frame(uv); return vec4<f32>(mix(c.rgb, 1.0 - c.rgb, params.strength), c.a); }",
+                    "params": [{ "type": "number", "name": "strength", "label": "Strength", "default": 1.0, "min": 0.0, "max": 1.0 }]
+                },
+                "values": { "strength": 0.8 },
+                "target": "image"
+            })
+            .to_string(),
+            true,
+        );
+        assert!(add.ok, "addEffect failed: {}", add.result_json);
+        let add_val: Value = serde_json::from_str(&add.result_json).unwrap();
+        let effect_id = add_val["effectId"].as_str().unwrap().to_owned();
+        let region_id = add_val["effectRegionId"].as_str().unwrap().to_owned();
+        let doc = add.document.unwrap();
+
+        // Overlapping placement must be refused.
+        let overlap = execute_agent_tool(
+            &doc,
+            "addEffect",
+            &json!({ "startSec": 3.0, "endSec": 7.0, "effectId": effect_id }).to_string(),
+            true,
+        );
+        assert!(!overlap.ok);
+        assert!(overlap.result_json.contains("one effect runs at a time"));
+
+        // `getEffect` returns code + regions, and `build_scene_description` populates `Scene.shader_effects`.
+        let got = execute_agent_tool(&doc, "getEffect", &json!({ "effectId": effect_id }).to_string(), false);
+        assert!(got.ok);
+        assert!(got.result_json.contains("Neon Invert"));
+
+        let tuned = execute_agent_tool(
+            &doc,
+            "setEffect",
+            &json!({
+                "effectRegionId": region_id,
+                "values": { "strength": 0.6 },
+                "target": "both"
+            })
+            .to_string(),
+            true,
+        );
+        assert!(tuned.ok, "setEffect failed: {}", tuned.result_json);
+        let doc = tuned.document.unwrap();
+
+        let scene = build_scene_description(&doc, SceneOutput { width: 1280, height: 720, fps: Some(30.0) });
+        assert_eq!(scene.shader_effects.len(), 1);
+        assert_eq!(scene.shader_effects[0].target, crate::scene::ShaderEffectTarget::Both);
+        assert_eq!(
+            scene.shader_effects[0].values.get("strength"),
+            Some(&crate::scene::ShaderParamValue::Scalar(0.6))
+        );
+
+        let updated_def = execute_agent_tool(
+            &doc,
+            "setEffectDefinition",
+            &json!({ "effectId": effect_id, "name": "Cyber Invert" }).to_string(),
+            true,
+        );
+        assert!(updated_def.ok);
+        let doc = updated_def.document.unwrap();
+        assert_eq!(doc.shader_effects.as_ref().unwrap()[0].name, "Cyber Invert");
+
+        // `removeModifier` deletes the region and prunes the now-unused definition.
+        let removed = execute_agent_tool(&doc, "removeModifier", &json!({ "id": region_id }).to_string(), true);
+        assert!(removed.ok);
+        let doc = removed.document.unwrap();
+        assert!(doc.shader_effect_ranges.as_deref().unwrap_or(&[]).is_empty());
+        assert!(doc.shader_effects.as_deref().unwrap_or(&[]).is_empty());
     }
 }

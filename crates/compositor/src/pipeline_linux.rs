@@ -56,7 +56,7 @@ pub struct ClipSource {
 }
 
 /// Codec cible. Memes variantes que `pipeline_macos::ExportCodec`.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExportCodec {
     H264,
     H265,
@@ -307,8 +307,8 @@ impl VideoEncoder {
         Self::tune_openh264(ctx, name);
         // MP4 : header global dans l'extradata (pas par-paquet).
         (*ctx).flags |= AV_CODEC_FLAG_GLOBAL_HEADER as i32;
-        // `vk_shaders/yuv.wgsl` : BT.601 limité.
-        tag_export_color(ctx, AVColorSpace::AVCOL_SPC_SMPTE170M);
+        // `vk_shaders/yuv.wgsl` : BT.709 limité (parité macOS / Windows).
+        tag_export_color(ctx, AVColorSpace::AVCOL_SPC_BT709);
         if let Err(e) = averr(avcodec_open2(ctx, enc, ptr::null_mut()), "avcodec_open2(enc)") {
             avcodec_free_context(&mut ctx);
             return Err(e);
@@ -1238,6 +1238,8 @@ fn run_multi_inner(
     };
 
     // Le chemin materiel n'a ni ring ni file : il ne reste qu'a vider l'encodeur.
+    comp.set_timeline_time(None);
+    comp.set_scene(scene.clone());
     {
         let _p = crate::export_probe::scope(crate::export_probe::Stage::Finalize);
         if let Sink::Hardware { enc, mux, staging, pending, in_flight, .. } = &mut sink {
@@ -1521,8 +1523,8 @@ impl VaapiEncoder {
         // muxer recupere ce qu'il trouve — mais un lecteur qui se fie a
         // `codecpar` seul aurait de quoi echouer.
         (*me.ctx).flags |= AV_CODEC_FLAG_GLOBAL_HEADER as i32;
-        // La matrice des frames que `send_dmabuf` pose, celle de `yuv.wgsl`.
-        tag_export_color(me.ctx, AVColorSpace::AVCOL_SPC_SMPTE170M);
+        // La matrice des frames que `send_dmabuf` pose, celle de `yuv.wgsl` (BT.709 limité).
+        tag_export_color(me.ctx, AVColorSpace::AVCOL_SPC_BT709);
         // Avec la copie, les surfaces de SORTIE du VPP, pas celles du mapping :
         // c'est elles que l'encodeur recoit.
         let out_frames = if me.graph.is_null() {
@@ -1572,7 +1574,7 @@ impl VaapiEncoder {
         (*par).time_base = AVRational { num: 1, den: 1 };
         // L'etiquette que `send_dmabuf` pose sur chaque frame : la declarer ici
         // evite que `buffer` la voie changer « a la volee » des la premiere.
-        (*par).color_space = AVColorSpace::AVCOL_SPC_SMPTE170M;
+        (*par).color_space = AVColorSpace::AVCOL_SPC_BT709;
         (*par).color_range = AVColorRange::AVCOL_RANGE_MPEG;
         (*par).hw_frames_ctx = self.va_frames;
         let set = av_buffersrc_parameters_set(self.vpp_in, par);
@@ -1599,7 +1601,7 @@ impl VaapiEncoder {
         // et `send_dmabuf` etiquette l'entree de la meme facon : le VPP copie, il
         // ne convertit pas.
         let args = std::ffi::CString::new(format!(
-            "w={}:h={}:format=nv12:out_color_matrix=smpte170m:out_range=limited",
+            "w={}:h={}:format=nv12:out_color_matrix=bt709:out_range=limited",
             self.w, self.h
         ))
         .ok()?;
@@ -1719,7 +1721,7 @@ impl VaapiEncoder {
         // Meme etiquette que la sortie du VPP (cf. `build_vpp`) : il copie, il
         // ne convertit pas.
         (*dst).color_range = AVColorRange::AVCOL_RANGE_MPEG;
-        (*dst).colorspace = AVColorSpace::AVCOL_SPC_SMPTE170M;
+        (*dst).colorspace = AVColorSpace::AVCOL_SPC_BT709;
 
         // Le graphe prend les references de la frame qu'on lui donne : on lui
         // en donne une copie, `dst` reste a nous.
@@ -2217,7 +2219,7 @@ mod tests {
             (
                 AVColorPrimaries::AVCOL_PRI_BT709 as i32,
                 AVColorTransferCharacteristic::AVCOL_TRC_BT709 as i32,
-                AVColorSpace::AVCOL_SPC_SMPTE170M as i32,
+                AVColorSpace::AVCOL_SPC_BT709 as i32,
                 AVColorRange::AVCOL_RANGE_MPEG as i32,
             )
         );

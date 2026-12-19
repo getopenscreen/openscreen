@@ -7,8 +7,11 @@
 //!   `PersistedNativeSettings`, Recordings Manager & Diagnostics ZIP, and full dynamic localization.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::Instant;
 
 use adw::prelude::*;
@@ -32,7 +35,8 @@ use crate::capture::{
     append_recording_to_document, discover_pipewire_helper, probe_video_metadata,
     resolve_effective_recordings_dir, FinishedRecording,
 };
-use crate::gpu_surface::InteractivePreviewStage;
+use crate::compositor_bridge::{compute_preview_render_size, AsyncCompositorWorker};
+use crate::gpu_surface::{InteractivePreviewStage, PresentCompositedOutcome};
 use crate::i18n::{apply_gtk_locale_direction, LocaleCatalog, LocaleRegistry};
 use crate::icons::{brand_logo_image, lucide_image};
 use crate::secrets_linux::{LinuxPreferencesBundle, LinuxSecretServiceStore};
@@ -44,7 +48,8 @@ use crate::ui_state::{
     add_text_annotation_with_history, add_trim_with_history, add_zoom_with_history,
     apply_style_preset_to_doc, extract_style_preset_from_doc, rename_project_with_history,
     save_document_to_path, split_clip_with_history, timeline_span_duration_sec,
-    toggle_mute_recording_with_history, EditorMode, ExportDialogState, TimelineSelection,
+    toggle_mute_recording_with_history, EditorMode, ExportDialogState, InspectorFacet,
+    TimelineSelection,
 };
 use crate::video_player::AsyncVideoDecodeWorker;
 use crate::widgets::avatar_studio::{build_avatar_studio_dialog, AvatarStudioDeps};
@@ -219,6 +224,57 @@ impl Drop for ReentrancyGuard {
     }
 }
 
+thread_local! {
+    static COMPOSITOR_CLOCK_WAKERS: RefCell<HashMap<u64, std::rc::Weak<dyn Fn()>>> =
+        RefCell::new(HashMap::new());
+}
+static NEXT_COMPOSITOR_WAKER_ID: AtomicU64 = AtomicU64::new(1);
+
+fn register_compositor_frame_wake(starter: &VoidCallback) -> Arc<dyn Fn() + Send + Sync> {
+    let id = NEXT_COMPOSITOR_WAKER_ID.fetch_add(1, Ordering::Relaxed);
+    COMPOSITOR_CLOCK_WAKERS.with(|reg| {
+        reg.borrow_mut().insert(id, Rc::downgrade(starter));
+    });
+    let scheduled = Arc::new(AtomicBool::new(false));
+    Arc::new(move || {
+        if scheduled.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let flag = Arc::clone(&scheduled);
+        gtk4::glib::MainContext::default().invoke(move || {
+            flag.store(false, Ordering::Release);
+            let cb_opt = COMPOSITOR_CLOCK_WAKERS.with(|reg| {
+                let mut map = reg.borrow_mut();
+                match map.get(&id).and_then(|w| w.upgrade()) {
+                    Some(cb) => Some(cb),
+                    None => {
+                        map.remove(&id);
+                        None
+                    }
+                }
+            });
+            if let Some(cb) = cb_opt {
+                cb();
+            }
+        });
+    })
+}
+
+fn stage_preview_render_dims(
+    stage_slot: &Rc<RefCell<Option<Rc<InteractivePreviewStage>>>>,
+    doc: &AxcutDocument,
+) -> (u32, u32, u32, u32) {
+    let (scene_w, scene_h) =
+        crate::exporter::dimensions_for(doc, crate::ui_state::UiExportQuality::Source);
+    let (stage_w, stage_h, scale) = stage_slot
+        .borrow()
+        .as_ref()
+        .map(|s| (s.root.width(), s.root.height(), s.root.scale_factor()))
+        .unwrap_or((1280, 720, 1));
+    let (vp_w, vp_h) = compute_preview_render_size(stage_w, stage_h, scale, scene_w, scene_h);
+    (vp_w, vp_h, scene_w, scene_h)
+}
+
 fn is_text_input_focused(window: &adw::ApplicationWindow) -> bool {
     let Some(focus) = gtk4::prelude::GtkWindowExt::focus(window) else {
         return false;
@@ -253,6 +309,7 @@ pub struct OpenScreenAppWindow {
     pub settings: Rc<RefCell<PersistedNativeSettings>>,
     pub mcp_runtime: Rc<RefCell<McpRuntimeController>>,
     pub audio_worker: Rc<LiveAudioWorker>,
+    pub compositor_worker: Rc<AsyncCompositorWorker>,
     pub video_worker: Rc<AsyncVideoDecodeWorker>,
     pub perf: PerfTelemetry,
     pub scrubbing: Rc<RefCell<bool>>,
@@ -268,6 +325,7 @@ pub struct OpenScreenAppWindow {
     pub on_toggle_play: Rc<dyn Fn()>,
     export_active: Rc<Cell<bool>>,
     frame_clock_id: Rc<RefCell<Option<gtk4::TickCallbackId>>>,
+    _frame_clock_starter: VoidCallback,
     on_set_export_active: Rc<dyn Fn(bool)>,
     on_open_avatar_studio: Rc<dyn Fn()>,
     on_save_diagnostics: Rc<dyn Fn()>,
@@ -359,8 +417,19 @@ impl OpenScreenAppWindow {
         let perf = PerfTelemetry::from_env();
         let use_real_audio = !cfg!(test) && std::env::var("OPENSCREEN_HEADLESS_AUDIO").is_err();
         let audio_worker = Rc::new(LiveAudioWorker::spawn(doc.borrow().clone(), use_real_audio));
+        let compositor_worker = Rc::new(AsyncCompositorWorker::spawn(perf.clone()));
         let video_worker = Rc::new(AsyncVideoDecodeWorker::spawn(perf.clone()));
-        video_worker.sync_document(&doc.borrow(), 0.0);
+        {
+            let doc_b = doc.borrow();
+            if !doc_b.timeline.clips.is_empty() {
+                let (scene_w, scene_h) = crate::exporter::dimensions_for(
+                    &doc_b,
+                    crate::ui_state::UiExportQuality::Source,
+                );
+                let (vp_w, vp_h) = compute_preview_render_size(1280, 720, 1, scene_w, scene_h);
+                compositor_worker.sync_document(&doc_b, 0.0, vp_w, vp_h, scene_w, scene_h);
+            }
+        }
 
         let timeline_slot: Rc<RefCell<Option<Rc<V4TimelineWidget>>>> = Rc::new(RefCell::new(None));
         let inspector_slot: Rc<RefCell<Option<Rc<FloatingInspectorWidget>>>> =
@@ -395,6 +464,7 @@ impl OpenScreenAppWindow {
             let tick_slot = Rc::clone(&frame_clock_id);
             let export_flag = Rc::clone(&export_active);
             let aud_ref = Rc::clone(&audio_worker);
+            let comp_ref = Rc::clone(&compositor_worker);
             let vid_ref = Rc::clone(&video_worker);
             let doc_ref = Rc::clone(&doc);
             let stg_slot = Rc::clone(&stage_slot);
@@ -416,6 +486,7 @@ impl OpenScreenAppWindow {
                 let tick_slot_cb = Rc::clone(&tick_slot);
                 let export_cb = Rc::clone(&export_flag);
                 let aud_cb = Rc::clone(&aud_ref);
+                let comp_cb = Rc::clone(&comp_ref);
                 let vid_cb = Rc::clone(&vid_ref);
                 let doc_cb = Rc::clone(&doc_ref);
                 let stg_cb = Rc::clone(&stg_slot);
@@ -459,7 +530,23 @@ impl OpenScreenAppWindow {
 
                     if playing || scrubbing_moved {
                         last_disp_cb.set(Some(cur_sec));
-                        vid_cb.request_timeline_time(&doc_cb.borrow(), cur_sec, is_scrubbing);
+                        let doc_b = doc_cb.borrow();
+                        if comp_cb.is_available() {
+                            let (vp_w, vp_h, scene_w, scene_h) =
+                                stage_preview_render_dims(&stg_cb, &doc_b);
+                            comp_cb.request_frame(
+                                &doc_b,
+                                cur_sec,
+                                vp_w,
+                                vp_h,
+                                scene_w,
+                                scene_h,
+                                playing,
+                                is_scrubbing,
+                            );
+                        } else {
+                            vid_cb.request_timeline_time(&doc_b, cur_sec, is_scrubbing);
+                        }
                         if let Some(s) = stg_cb.borrow().as_ref() {
                             s.set_timeline_sec(cur_sec);
                         }
@@ -471,17 +558,38 @@ impl OpenScreenAppWindow {
                         }
                     }
 
-                    // Poll `has_pending_work()` BEFORE `latest_snapshot()` so Acquire/Release
-                    // ordering guarantees we never sleep past the final decoded frame.
-                    let decode_pending = vid_cb.has_pending_work();
-                    let (frame, cam, cur) = vid_cb.latest_snapshot();
-                    let frame_updated = stg_cb
-                        .borrow()
-                        .as_ref()
-                        .is_some_and(|s| s.update_decoded_frames(frame, cam, cur));
-                    if frame_updated {
-                        if let Some(i) = insp_cb.borrow().as_ref() {
-                            i.queue_webcam_crop_redraw();
+                    // Poll `has_pending_work()` BEFORE draining the latest frame so Acquire/Release
+                    // ordering guarantees we never park past the final composited/decoded frame.
+                    let mut comp_pending = comp_cb.has_pending_work();
+                    let vid_pending = vid_cb.has_pending_work();
+                    let mut frame_updated = false;
+
+                    if let Some(cframe) = comp_cb.take_latest_frame() {
+                        if let Some(s) = stg_cb.borrow().as_ref() {
+                            match s.present_composited_frame(cframe) {
+                                PresentCompositedOutcome::Updated => {
+                                    frame_updated = true;
+                                }
+                                PresentCompositedOutcome::DmabufRejected => {
+                                    comp_cb.disable_dmabuf();
+                                    comp_pending = true;
+                                }
+                                PresentCompositedOutcome::Unchanged => {}
+                            }
+                        }
+                    }
+
+                    if !comp_cb.is_available() || vid_pending {
+                        let (frame, cam, cur) = vid_cb.latest_snapshot();
+                        let aux_updated = stg_cb
+                            .borrow()
+                            .as_ref()
+                            .is_some_and(|s| s.update_decoded_frames(frame, cam, cur));
+                        if aux_updated {
+                            frame_updated = true;
+                            if let Some(i) = insp_cb.borrow().as_ref() {
+                                i.queue_webcam_crop_redraw();
+                            }
                         }
                     }
 
@@ -497,7 +605,7 @@ impl OpenScreenAppWindow {
                     let inputs = PreviewClockInputs {
                         playing,
                         scrubbing_moved,
-                        decode_pending,
+                        decode_pending: comp_pending || vid_pending,
                         export_active: false,
                     };
                     if inputs.should_continue() {
@@ -510,11 +618,15 @@ impl OpenScreenAppWindow {
                 *tick_slot.borrow_mut() = Some(id);
             })
         };
+        compositor_worker
+            .set_on_frame_ready(Some(register_compositor_frame_wake(&ensure_frame_clock)));
 
         let on_set_export_active: Rc<dyn Fn(bool)> = {
             let export_flag = Rc::clone(&export_active);
             let aud_ref = Rc::clone(&audio_worker);
+            let comp_ref = Rc::clone(&compositor_worker);
             let vid_ref = Rc::clone(&video_worker);
+            let stg_slot = Rc::clone(&stage_slot);
             let doc_ref = Rc::clone(&doc);
             let sec_ref = Rc::clone(&timeline_sec);
             let tl_slot = Rc::clone(&timeline_slot);
@@ -526,7 +638,11 @@ impl OpenScreenAppWindow {
                 export_flag.set(active);
                 if active {
                     let (cur_t, was_playing) = aud_ref.read_heard_state();
-                    let pause_t = if was_playing { cur_t } else { *sec_ref.borrow() };
+                    let pause_t = if was_playing {
+                        cur_t
+                    } else {
+                        *sec_ref.borrow()
+                    };
                     if was_playing {
                         *sec_ref.borrow_mut() = pause_t;
                         aud_ref.set_playing(false, pause_t);
@@ -535,15 +651,23 @@ impl OpenScreenAppWindow {
                             t.refresh(pause_t, false);
                         }
                     }
+                    comp_ref.set_export_paused(true);
                     vid_ref.set_export_paused(true);
                     stop_clk();
                 } else {
+                    comp_ref.set_export_paused(false);
                     vid_ref.set_export_paused(false);
                     let cur_sec = *sec_ref.borrow();
-                    let has_clips = !doc_ref.borrow().timeline.clips.is_empty();
-                    if has_clips {
+                    let doc_b = doc_ref.borrow();
+                    if !doc_b.timeline.clips.is_empty() {
                         last_disp.set(None);
-                        vid_ref.sync_document(&doc_ref.borrow(), cur_sec);
+                        if comp_ref.is_available() {
+                            let (vp_w, vp_h, scene_w, scene_h) =
+                                stage_preview_render_dims(&stg_slot, &doc_b);
+                            comp_ref.sync_document(&doc_b, cur_sec, vp_w, vp_h, scene_w, scene_h);
+                        } else {
+                            vid_ref.sync_document(&doc_b, cur_sec);
+                        }
                         start_clk();
                     }
                 }
@@ -559,6 +683,7 @@ impl OpenScreenAppWindow {
             let stg_slot = Rc::clone(&stage_slot);
             let tl_slot = Rc::clone(&timeline_slot);
             let aud_ref = Rc::clone(&audio_worker);
+            let comp_ref = Rc::clone(&compositor_worker);
             let vid_ref = Rc::clone(&video_worker);
             let doc_ref = Rc::clone(&doc);
             let start_clk = Rc::clone(&ensure_frame_clock);
@@ -571,17 +696,34 @@ impl OpenScreenAppWindow {
                 if is_scrub {
                     *scrub_ts.borrow_mut() = Some(t0);
                 }
-                let changed = last_disp
-                    .get()
-                    .is_none_or(|prev| (sec - prev).abs() > 1e-6);
+                let changed = last_disp.get().is_none_or(|prev| (sec - prev).abs() > 1e-6);
                 if changed && !export_flag.get() && !crate::exporter::is_export_active() {
                     last_disp.set(Some(sec));
-                    vid_ref.request_timeline_time(&doc_ref.borrow(), sec, is_scrub);
+                    let doc_b = doc_ref.borrow();
+                    if comp_ref.is_available() {
+                        let (vp_w, vp_h, scene_w, scene_h) =
+                            stage_preview_render_dims(&stg_slot, &doc_b);
+                        comp_ref.request_frame(
+                            &doc_b, sec, vp_w, vp_h, scene_w, scene_h, false, is_scrub,
+                        );
+                    } else {
+                        vid_ref.request_timeline_time(&doc_b, sec, is_scrub);
+                    }
                     start_clk();
                 }
                 if let Some(s) = stg_slot.borrow().as_ref() {
-                    let (frame, cam, cur) = vid_ref.latest_snapshot();
-                    s.update_decoded_frames(frame, cam, cur);
+                    if let Some(cframe) = comp_ref.take_latest_frame() {
+                        if matches!(
+                            s.present_composited_frame(cframe),
+                            PresentCompositedOutcome::DmabufRejected
+                        ) {
+                            comp_ref.disable_dmabuf();
+                            start_clk();
+                        }
+                    } else if !comp_ref.is_available() {
+                        let (frame, cam, cur) = vid_ref.latest_snapshot();
+                        s.update_decoded_frames(frame, cam, cur);
+                    }
                     s.set_timeline_sec(sec);
                 }
                 if let Some(t) = tl_slot.borrow().as_ref() {
@@ -608,6 +750,7 @@ impl OpenScreenAppWindow {
             let hist_ref = Rc::clone(&history);
             let sec_ref = Rc::clone(&timeline_sec);
             let aud_ref = Rc::clone(&audio_worker);
+            let comp_ref = Rc::clone(&compositor_worker);
             let vid_ref = Rc::clone(&video_worker);
             let doc_ref = Rc::clone(&doc);
             let perf_ref = perf.clone();
@@ -627,9 +770,16 @@ impl OpenScreenAppWindow {
                 aud_ref.update_document(&doc_snap);
                 last_disp.set(None);
                 if is_empty {
+                    comp_ref.clear();
                     vid_ref.clear();
                 } else {
-                    vid_ref.sync_document(&doc_snap, cur_sec);
+                    if comp_ref.is_available() {
+                        let (vp_w, vp_h, scene_w, scene_h) =
+                            stage_preview_render_dims(&stg_slot, &doc_snap);
+                        comp_ref.sync_document(&doc_snap, cur_sec, vp_w, vp_h, scene_w, scene_h);
+                    } else {
+                        vid_ref.sync_document(&doc_snap, cur_sec);
+                    }
                     start_clk();
                 }
                 if let Some(h) = hdr_slot.borrow().as_ref() {
@@ -724,7 +874,11 @@ impl OpenScreenAppWindow {
                 if next_play && (export_flag.get() || crate::exporter::is_export_active()) {
                     return;
                 }
-                let base_t = if was_playing { cur_t } else { *sec_ref.borrow() };
+                let base_t = if was_playing {
+                    cur_t
+                } else {
+                    *sec_ref.borrow()
+                };
                 aud_ref.set_playing(next_play, base_t);
                 last_play.set(next_play);
                 if let Some(t) = tl_slot.borrow().as_ref() {
@@ -923,6 +1077,7 @@ impl OpenScreenAppWindow {
             let hist_ref = Rc::clone(&history);
             let sec_ref = Rc::clone(&timeline_sec);
             let aud_ref = Rc::clone(&audio_worker);
+            let comp_ref = Rc::clone(&compositor_worker);
             let vid_ref = Rc::clone(&video_worker);
             let stg_slot = Rc::clone(&stage_slot);
             let insp_slot = Rc::clone(&inspector_slot);
@@ -931,42 +1086,45 @@ impl OpenScreenAppWindow {
             let cat_ref = Rc::clone(&catalog);
             let ch = Rc::clone(&on_doc_changed);
             let imp = Rc::clone(&do_import_video);
-            Rc::new(move |project_title: String, start_mode: NewProjectStartMode| {
-                aud_ref.set_playing(false, 0.0);
-                *sec_ref.borrow_mut() = 0.0;
-                *path_ref.borrow_mut() = None;
-                *hist_ref.borrow_mut() = CommandHistory::new(50);
-                vid_ref.clear();
-                if let Some(s) = stg_slot.borrow().as_ref() {
-                    s.clear_frames();
-                }
-                if let Some(i) = insp_slot.borrow().as_ref() {
-                    i.show_selection(None);
-                }
-                let title = if project_title.trim().is_empty() {
-                    cat_ref
-                        .borrow()
-                        .t_or("editor.newProjectDialog.defaultTitle", "Untitled Project")
-                } else {
-                    project_title.trim().to_string()
-                };
-                *doc_ref.borrow_mut() =
-                    create_empty_document(next_unique_id("proj"), title, now_iso8601());
-                ch();
-                *dirty_ref.borrow_mut() = false;
-                if let Some(h) = hdr_slot.borrow().as_ref() {
-                    h.apply_locale(&cat_ref.borrow(), false);
-                }
-                match start_mode {
-                    NewProjectStartMode::Empty => {}
-                    NewProjectStartMode::ImportMedia => imp(),
-                    NewProjectStartMode::ScreenRecording => {
-                        if let Some(h) = hdr_slot.borrow().as_ref() {
-                            h.mode_rec_btn.set_active(true);
+            Rc::new(
+                move |project_title: String, start_mode: NewProjectStartMode| {
+                    aud_ref.set_playing(false, 0.0);
+                    *sec_ref.borrow_mut() = 0.0;
+                    *path_ref.borrow_mut() = None;
+                    *hist_ref.borrow_mut() = CommandHistory::new(50);
+                    comp_ref.clear();
+                    vid_ref.clear();
+                    if let Some(s) = stg_slot.borrow().as_ref() {
+                        s.clear_frames();
+                    }
+                    if let Some(i) = insp_slot.borrow().as_ref() {
+                        i.show_selection(None);
+                    }
+                    let title = if project_title.trim().is_empty() {
+                        cat_ref
+                            .borrow()
+                            .t_or("editor.newProjectDialog.defaultTitle", "Untitled Project")
+                    } else {
+                        project_title.trim().to_string()
+                    };
+                    *doc_ref.borrow_mut() =
+                        create_empty_document(next_unique_id("proj"), title, now_iso8601());
+                    ch();
+                    *dirty_ref.borrow_mut() = false;
+                    if let Some(h) = hdr_slot.borrow().as_ref() {
+                        h.apply_locale(&cat_ref.borrow(), false);
+                    }
+                    match start_mode {
+                        NewProjectStartMode::Empty => {}
+                        NewProjectStartMode::ImportMedia => imp(),
+                        NewProjectStartMode::ScreenRecording => {
+                            if let Some(h) = hdr_slot.borrow().as_ref() {
+                                h.mode_rec_btn.set_active(true);
+                            }
                         }
                     }
-                }
-            })
+                },
+            )
         };
 
         let guard_unsaved: UnsavedGuard = {
@@ -1292,6 +1450,35 @@ impl OpenScreenAppWindow {
                 })
             },
         ));
+        stage.set_on_stage_drag_live({
+            let comp_ref = Rc::clone(&compositor_worker);
+            let doc_ref = Rc::clone(&doc);
+            let sec_ref = Rc::clone(&timeline_sec);
+            let stg_slot = Rc::clone(&stage_slot);
+            let export_flag = Rc::clone(&export_active);
+            let start_clk = Rc::clone(&ensure_frame_clock);
+            Rc::new(move || {
+                if export_flag.get() || crate::exporter::is_export_active() {
+                    return;
+                }
+                if comp_ref.is_available() {
+                    let doc_b = doc_ref.borrow();
+                    if !doc_b.timeline.clips.is_empty() {
+                        let (vp_w, vp_h, scene_w, scene_h) =
+                            stage_preview_render_dims(&stg_slot, &doc_b);
+                        comp_ref.sync_document(
+                            &doc_b,
+                            *sec_ref.borrow(),
+                            vp_w,
+                            vp_h,
+                            scene_w,
+                            scene_h,
+                        );
+                        start_clk();
+                    }
+                }
+            })
+        });
         *stage_slot.borrow_mut() = Some(Rc::clone(&stage));
 
         let inspector = Rc::new(FloatingInspectorWidget::new(InspectorDeps {
@@ -1303,7 +1490,26 @@ impl OpenScreenAppWindow {
             latest_webcam: Rc::clone(&stage.latest_webcam),
             on_tool: Rc::clone(&on_tool),
             transcript_pane,
-            on_facet_selected: Rc::new(|_facet| {}),
+            on_facet_selected: {
+                let vid_ref = Rc::clone(&video_worker);
+                let doc_ref = Rc::clone(&doc);
+                let sec_ref = Rc::clone(&timeline_sec);
+                let export_flag = Rc::clone(&export_active);
+                let start_clk = Rc::clone(&ensure_frame_clock);
+                Rc::new(move |facet| {
+                    if facet == InspectorFacet::Layout
+                        && !export_flag.get()
+                        && !crate::exporter::is_export_active()
+                    {
+                        let doc_b = doc_ref.borrow();
+                        let has_cam = doc_b.assets.iter().any(|a| a.camera_track.is_some());
+                        if has_cam {
+                            vid_ref.sync_document(&doc_b, *sec_ref.borrow());
+                            start_clk();
+                        }
+                    }
+                })
+            },
             on_clear_selection: {
                 let insp_slot = Rc::clone(&inspector_slot);
                 Rc::new(move || {
@@ -1332,7 +1538,9 @@ impl OpenScreenAppWindow {
                 on_scrub_state: {
                     let sc_ref = Rc::clone(&scrubbing);
                     let aud_ref = Rc::clone(&audio_worker);
+                    let comp_ref = Rc::clone(&compositor_worker);
                     let vid_ref = Rc::clone(&video_worker);
+                    let stg_slot = Rc::clone(&stage_slot);
                     let doc_ref = Rc::clone(&doc);
                     let sec_ref = Rc::clone(&timeline_sec);
                     let export_flag = Rc::clone(&export_active);
@@ -1349,7 +1557,16 @@ impl OpenScreenAppWindow {
                             // Settle onto the exact final frame after scrub release, then drop to 0 Hz.
                             let doc_b = doc_ref.borrow();
                             if !doc_b.timeline.clips.is_empty() {
-                                vid_ref.request_timeline_time(&doc_b, *sec_ref.borrow(), false);
+                                let cur_sec = *sec_ref.borrow();
+                                if comp_ref.is_available() {
+                                    let (vp_w, vp_h, scene_w, scene_h) =
+                                        stage_preview_render_dims(&stg_slot, &doc_b);
+                                    comp_ref.request_frame(
+                                        &doc_b, cur_sec, vp_w, vp_h, scene_w, scene_h, false, false,
+                                    );
+                                } else {
+                                    vid_ref.request_timeline_time(&doc_b, cur_sec, false);
+                                }
                                 start_clk();
                             }
                         }
@@ -1416,8 +1633,9 @@ impl OpenScreenAppWindow {
         empty_logo.set_halign(gtk4::Align::Center);
         empty_card.append(&empty_logo);
 
-        let empty_title =
-            gtk4::Label::new(Some(&cat_init.t_or("editor.emptyState.title", "No project open")));
+        let empty_title = gtk4::Label::new(Some(
+            &cat_init.t_or("editor.emptyState.title", "No project open"),
+        ));
         empty_title.add_css_class("title-2");
         empty_title.set_halign(gtk4::Align::Center);
         app_locale_reg.bind_label(&empty_title, "editor.emptyState.title", "No project open");
@@ -1441,10 +1659,9 @@ impl OpenScreenAppWindow {
         empty_btns.set_halign(gtk4::Align::Center);
         empty_btns.set_margin_top(6);
 
-        let empty_rec_btn = gtk4::Button::with_label(&cat_init.t_or(
-            "editor.emptyState.recordButton",
-            "Record your screen",
-        ));
+        let empty_rec_btn = gtk4::Button::with_label(
+            &cat_init.t_or("editor.emptyState.recordButton", "Record your screen"),
+        );
         empty_rec_btn.add_css_class("openscreen-export-btn");
         empty_rec_btn.set_height_request(38);
         app_locale_reg.bind_button(
@@ -1461,10 +1678,9 @@ impl OpenScreenAppWindow {
             });
         }
 
-        let empty_import_btn = gtk4::Button::with_label(&cat_init.t_or(
-            "editor.emptyState.importVideoButton",
-            "Import a video",
-        ));
+        let empty_import_btn = gtk4::Button::with_label(
+            &cat_init.t_or("editor.emptyState.importVideoButton", "Import a video"),
+        );
         empty_import_btn.add_css_class("openscreen-seg-btn");
         empty_import_btn.set_height_request(38);
         app_locale_reg.bind_button(
@@ -1477,10 +1693,9 @@ impl OpenScreenAppWindow {
             empty_import_btn.connect_clicked(move |_| imp());
         }
 
-        let empty_open_btn = gtk4::Button::with_label(&cat_init.t_or(
-            "editor.emptyState.loadProjectButton",
-            "Open project",
-        ));
+        let empty_open_btn = gtk4::Button::with_label(
+            &cat_init.t_or("editor.emptyState.loadProjectButton", "Open project"),
+        );
         empty_open_btn.add_css_class("openscreen-seg-btn");
         empty_open_btn.set_height_request(38);
         app_locale_reg.bind_button(
@@ -1968,10 +2183,9 @@ impl OpenScreenAppWindow {
                     return gtk4::glib::Propagation::Stop;
                 }
                 if let Some(kc) = gdk_key_to_keycode(keyval) {
-                    if let Some(action) =
-                        sc_ref
-                            .borrow()
-                            .match_key_code(kc, ctrl_down, shift_down, alt_down)
+                    if let Some(action) = sc_ref
+                        .borrow()
+                        .match_key_code(kc, ctrl_down, shift_down, alt_down)
                     {
                         let t = *sec_ref.borrow();
                         match action {
@@ -2198,6 +2412,7 @@ impl OpenScreenAppWindow {
             settings,
             mcp_runtime,
             audio_worker,
+            compositor_worker,
             video_worker,
             perf,
             scrubbing,
@@ -2213,6 +2428,7 @@ impl OpenScreenAppWindow {
             on_toggle_play: do_toggle_play,
             export_active,
             frame_clock_id,
+            _frame_clock_starter: ensure_frame_clock,
             on_set_export_active,
             on_open_avatar_studio: open_avatar_studio,
             on_save_diagnostics: do_save_diagnostics,
@@ -2469,7 +2685,7 @@ fn build_presets_overlay_card() -> gtk4::Box {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui_state::{InspectorFacet, V4TimelineModel};
+    use crate::ui_state::V4TimelineModel;
     use crate::widgets::hud::HudWindowWidget;
     use crate::widgets::timeline::snapshot_timeline;
     use openscreen_core::document::{AssetKind, AxcutAsset, AxcutClip, RegionOrigin};
@@ -2549,10 +2765,12 @@ mod tests {
         win.set_export_active(true);
         assert!(win.is_export_active());
         assert!(!win.audio_worker.read_heard_state().1);
+        assert!(win.compositor_worker.is_export_paused());
         assert!(win.video_worker.is_export_paused());
         assert!(!win.is_frame_clock_active());
         win.set_export_active(false);
         assert!(!win.is_export_active());
+        assert!(!win.compositor_worker.is_export_paused());
         assert!(!win.video_worker.is_export_paused());
 
         // Verify Snapshot rendering of V4Timeline
@@ -2572,7 +2790,7 @@ mod tests {
         hud.orient_btn.emit_clicked();
         assert!(hud.is_vertical());
         hud.camera_toggle_btn.set_active(true);
-        assert_eq!(hud.policy.borrow().camera_preview_dimensions(), (240, 180));
+        assert_eq!(hud.policy.borrow().camera_preview_dimensions(), (240, 135));
         hud.hide_btn.emit_clicked();
         assert_eq!(hud.policy.borrow().camera_preview_dimensions(), (1, 1));
         assert!(!hud.window.is_visible());

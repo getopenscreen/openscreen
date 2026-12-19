@@ -70,17 +70,118 @@ pub struct CompositorLiveSession {
     screen_decoder: Option<Decoder>,
     webcam_path: Option<String>,
     webcam_decoder: Option<Decoder>,
-    raw_cursor: Option<CursorTrack>,
-    loaded_cursor_screen: Option<String>,
-    loaded_cursor_show: bool,
-    loaded_cursor_smoothing: f32,
-    scene_cursor_show: bool,
-    scene_cursor_smoothing: f32,
+    cursor_state: PreviewCursorState,
     full_scene: Option<Scene>,
     synced_clip_idx: Option<usize>,
+    synced_clip_turned: bool,
     scene_synced: bool,
     has_composed_frame: bool,
     anim_time_override_sec: Option<f64>,
+}
+
+/// Resolve the cursor telemetry sidecar path for a screen recording, checking all 3 canonical
+/// naming conventions (`<video>.cursor.json`, `<stem>.cursor.json` via `with_extension`, and
+/// `<parent>/<stem>.cursor.json`) matching `openscreen_app::scene_assets`.
+fn resolve_cursor_sidecar_path(screen_file: &str) -> Option<String> {
+    let p = Path::new(screen_file);
+    let mut candidates = vec![
+        Path::new(&format!("{screen_file}.cursor.json")).to_path_buf(),
+        p.with_extension("cursor.json"),
+    ];
+    if let (Some(parent), Some(stem)) = (p.parent(), p.file_stem().and_then(|s| s.to_str())) {
+        candidates.push(parent.join(format!("{stem}.cursor.json")));
+    }
+    candidates
+        .into_iter()
+        .find(|cand| cand.is_file())
+        .map(|cand| cand.to_string_lossy().into_owned())
+}
+
+/// Shared SSOT cursor telemetry loader & smoother for both `CompositorLiveSession` and
+/// `AsyncVideoWorker`, mirroring Export (`compositor::timeline_walk::walk_timeline`):
+/// - Keeps cursor telemetry loaded even when `!scene.cursor.show` so Auto-Focus Zoom and
+///   9:16 `formatFollowCursor` keep following the pointer while only the rendered visual hides
+///   (`frame_geometry.rs:3477, 4129`).
+/// - Applies `raw.turned()` for 180° rotated clips (`clip_scene.screen_turned()`).
+/// - Smooths with `smoothed_with_breaks(smoothing, &breaks)` so trim/clip cut springs restart
+///   identically to Export (`timeline_walk.rs:769`).
+#[derive(Default)]
+struct PreviewCursorState {
+    loaded_screen: Option<String>,
+    raw_cursor: Option<CursorTrack>,
+    active_key: Option<(String, bool, Vec<u32>, u32)>,
+}
+
+impl PreviewCursorState {
+    fn sync_for_clip(
+        &mut self,
+        comp: &Compositor,
+        screen_file: &str,
+        full_scene: Option<&Scene>,
+        clip_index: usize,
+        clip_turned: bool,
+    ) {
+        let screen_changed = self.loaded_screen.as_deref() != Some(screen_file);
+        if screen_changed {
+            self.raw_cursor = resolve_cursor_sidecar_path(screen_file)
+                .and_then(|path| CursorTrack::load(&path, 0.0, 24.0 * 3600.0).ok());
+            self.loaded_screen = Some(screen_file.to_owned());
+            self.active_key = None;
+        }
+        let smoothing = full_scene.map(|s| s.cursor.smoothing).unwrap_or(0.0);
+        let breaks: Vec<f32> = full_scene
+            .and_then(|s| s.cursor_breaks(clip_index))
+            .map(|b| b.active_set().to_vec())
+            .unwrap_or_default();
+        let breaks_bits: Vec<u32> = breaks.iter().map(|b| b.to_bits()).collect();
+        let want_key = (
+            screen_file.to_owned(),
+            clip_turned,
+            breaks_bits,
+            smoothing.to_bits(),
+        );
+        if self.active_key.as_ref() != Some(&want_key) {
+            if let Some(ref raw) = self.raw_cursor {
+                let oriented = if clip_turned {
+                    raw.turned()
+                } else {
+                    raw.clone()
+                };
+                let track = oriented.smoothed_with_breaks(smoothing, &breaks);
+                comp.set_cursor(track);
+            } else {
+                comp.clear_cursor();
+            }
+            self.active_key = Some(want_key);
+        }
+    }
+}
+
+/// Build the canonical `Scene` and `Cfg` for Windows Live Preview, matching Export
+/// (`openscreen_app::native_export`) so `Preview == Export` by construction.
+fn build_preview_scene_and_cfg(
+    doc: &AxcutDocument,
+    width: u32,
+    height: u32,
+    fps: f64,
+) -> Result<(Scene, Cfg, u32)> {
+    let mut scene_desc = build_scene_description(
+        doc,
+        SceneOutput {
+            width,
+            height,
+            fps: Some(fps.max(1.0)),
+        },
+    );
+    resolve_scene_assets_for_document(doc, &mut scene_desc);
+    let json = serde_json::to_string(&scene_desc)?;
+    let scene = Scene::from_json(&json)?;
+    let mut cfg = Cfg::c8();
+    cfg.cursor = scene.cursor.show;
+    cfg.bg_blur = scene.effects.blur;
+    let full_mblur_n = if scene.effects.motion_blur > 0.01 { 8 } else { 1 };
+    cfg.mblur_n = full_mblur_n;
+    Ok((scene, cfg, full_mblur_n))
 }
 
 /// Resolve the active `Scene` clip index and source window `(clip_index, source_start_sec, source_end_sec)`
@@ -133,14 +234,10 @@ impl CompositorLiveSession {
             screen_decoder: None,
             webcam_path: None,
             webcam_decoder: None,
-            raw_cursor: None,
-            loaded_cursor_screen: None,
-            loaded_cursor_show: true,
-            loaded_cursor_smoothing: f32::NAN,
-            scene_cursor_show: true,
-            scene_cursor_smoothing: 0.0,
+            cursor_state: PreviewCursorState::default(),
             full_scene: None,
             synced_clip_idx: None,
+            synced_clip_turned: false,
             scene_synced: false,
             has_composed_frame: false,
             anim_time_override_sec: None,
@@ -199,31 +296,14 @@ impl CompositorLiveSession {
         let Some(comp) = self.compositor.as_ref() else {
             bail!("CompositorLiveSession compositor missing");
         };
-        let mut scene_desc = build_scene_description(
-            doc,
-            SceneOutput {
-                width: self.width,
-                height: self.height,
-                fps: Some(fps.max(1.0)),
-            },
-        );
-        resolve_scene_assets_for_document(doc, &mut scene_desc);
-        let json = serde_json::to_string(&scene_desc)?;
-        let scene = Scene::from_json(&json)?;
+        let (scene, cfg, _) = build_preview_scene_and_cfg(doc, self.width, self.height, fps)?;
         let mut lp = live_params_from_scene(&scene);
         lp.has_webcam = self.webcam_decoder.is_some();
-        self.cfg.cursor = scene.cursor.show;
-        self.scene_cursor_show = scene.cursor.show;
-        self.scene_cursor_smoothing = scene.cursor.smoothing;
-        self.cfg.bg_blur = scene.effects.blur;
-        self.cfg.mblur_n = if scene.effects.motion_blur > 0.01 {
-            8
-        } else {
-            1
-        };
+        self.cfg = cfg;
         comp.set_live_params(lp);
         self.full_scene = Some(scene);
         self.synced_clip_idx = None;
+        self.synced_clip_turned = false;
         self.scene_synced = true;
         Ok(())
     }
@@ -285,7 +365,9 @@ impl CompositorLiveSession {
         let (clip_idx, win_s0, win_s1) = scene_clip_window_from_position(pos.as_ref(), &clip);
         if self.synced_clip_idx != Some(clip_idx) {
             if let (Some(comp), Some(full)) = (self.compositor.as_ref(), self.full_scene.as_ref()) {
-                comp.set_scene(Some(full.for_clip_window(clip_idx, win_s0, win_s1)));
+                let clip_scene = full.for_clip_window(clip_idx, win_s0, win_s1);
+                self.synced_clip_turned = clip_scene.screen_turned();
+                comp.set_scene(Some(clip_scene));
                 self.synced_clip_idx = Some(clip_idx);
             }
         }
@@ -310,37 +392,14 @@ impl CompositorLiveSession {
             self.screen_path = Some(screen_file.clone());
         }
         if let Some(comp) = self.compositor.as_ref() {
-            let screen_changed = self.loaded_cursor_screen.as_deref() != Some(screen_file.as_str());
-            if screen_changed {
-                let cursor_path = format!("{screen_file}.cursor.json");
-                self.raw_cursor = if Path::new(&cursor_path).is_file() {
-                    CursorTrack::load(&cursor_path, 0.0, 24.0 * 3600.0).ok()
-                } else {
-                    None
-                };
-                self.loaded_cursor_screen = Some(screen_file.clone());
-                self.loaded_cursor_smoothing = f32::NAN;
-            }
-            let show_changed = self.loaded_cursor_show != self.scene_cursor_show;
-            let smooth_changed =
-                (self.loaded_cursor_smoothing - self.scene_cursor_smoothing).abs() > 1e-4
-                    || self.loaded_cursor_smoothing.is_nan();
-            if screen_changed || show_changed || smooth_changed {
-                if !self.scene_cursor_show {
-                    comp.clear_cursor();
-                } else if let Some(ref raw) = self.raw_cursor {
-                    let track = if self.scene_cursor_smoothing > 0.001 {
-                        raw.smoothed(self.scene_cursor_smoothing)
-                    } else {
-                        raw.clone()
-                    };
-                    comp.set_cursor(track);
-                } else {
-                    comp.clear_cursor();
-                }
-                self.loaded_cursor_show = self.scene_cursor_show;
-                self.loaded_cursor_smoothing = self.scene_cursor_smoothing;
-            }
+            let _ = comp.shader_fx_landed();
+            self.cursor_state.sync_for_clip(
+                comp,
+                &screen_file,
+                self.full_scene.as_ref(),
+                clip_idx,
+                self.synced_clip_turned,
+            );
         }
 
         let camera = openscreen_core::scene::clip_camera(asset, &clip);
@@ -2017,16 +2076,12 @@ impl AsyncVideoWorker {
             Nv12GopCache::MAX_SLOTS,
         );
         let mut stream_fps_map: HashMap<u64, f64> = HashMap::new();
-        let mut loaded_cursor_screen: Option<String> = None;
-        let mut raw_cursor: Option<CursorTrack> = None;
-        let mut loaded_cursor_show: bool = true;
-        let mut loaded_cursor_smoothing: f32 = f32::NAN;
-        let mut scene_cursor_show: bool = true;
-        let mut scene_cursor_smoothing: f32 = 0.0;
+        let mut cursor_state = PreviewCursorState::default();
         let mut gop_cache = GopGpuCache::new();
         let mut current_doc: Option<Arc<AxcutDocument>> = None;
         let mut full_scene: Option<Scene> = None;
         let mut synced_clip_idx: Option<usize> = None;
+        let mut synced_clip_turned: bool = false;
         let mut synced_scene_gen: u64 = u64::MAX;
         let mut last_gen: u64 = 0;
         let mut last_decoded_source_sec: f64 = -10.0;
@@ -2338,29 +2393,15 @@ impl AsyncVideoWorker {
             };
 
             if synced_scene_gen != req.scene_gen {
-                let mut scene_desc = build_scene_description(
-                    doc,
-                    SceneOutput {
-                        width: cur_w,
-                        height: cur_h,
-                        fps: Some(60.0),
-                    },
-                );
-                resolve_scene_assets_for_document(doc, &mut scene_desc);
-                match serde_json::to_string(&scene_desc)
-                    .map_err(anyhow::Error::from)
-                    .and_then(|json| Scene::from_json(&json))
-                {
-                    Ok(scene) => {
+                match build_preview_scene_and_cfg(doc, cur_w, cur_h, 60.0) {
+                    Ok((scene, next_cfg, next_mblur_n)) => {
                         let lp = live_params_from_scene(&scene);
-                        cfg.cursor = scene.cursor.show;
-                        scene_cursor_show = scene.cursor.show;
-                        scene_cursor_smoothing = scene.cursor.smoothing;
-                        cfg.bg_blur = scene.effects.blur;
-                        full_mblur_n = if scene.effects.motion_blur > 0.01 { 8 } else { 1 };
+                        cfg = next_cfg;
+                        full_mblur_n = next_mblur_n;
                         comp.set_live_params(lp);
                         full_scene = Some(scene);
                         synced_clip_idx = None;
+                        synced_clip_turned = false;
                         synced_scene_gen = req.scene_gen;
                     }
                     Err(err) => {
@@ -2420,7 +2461,9 @@ impl AsyncVideoWorker {
                 scene_clip_window_from_position(pos.as_ref(), &clip);
             if synced_clip_idx != Some(active_clip_idx) {
                 if let Some(ref full) = full_scene {
-                    comp.set_scene(Some(full.for_clip_window(active_clip_idx, win_s0, win_s1)));
+                    let clip_scene = full.for_clip_window(active_clip_idx, win_s0, win_s1);
+                    synced_clip_turned = clip_scene.screen_turned();
+                    comp.set_scene(Some(clip_scene));
                     synced_clip_idx = Some(active_clip_idx);
                 }
             }
@@ -2453,11 +2496,13 @@ impl AsyncVideoWorker {
             // L1 fast GPU composited cache hit (`< 0.15 ms`, zero FFmpeg decode, zero CPU spin!).
             // Never return a stale-mask cached frame while a webcam segmentation effect is active
             // without a fresh mask (prevents stale silhouettes & allows first-click paused update!).
+            let shader_fx_just_landed = comp.shader_fx_landed();
             let scene_has_webcam_effect = full_scene
                 .as_ref()
                 .and_then(|s| s.webcam_effect.as_ref())
                 .is_some_and(|e| matches!(e.mode.as_str(), "transparent" | "blur" | "custom"));
-            let allow_gop_hit = req.anim_override_sec.is_none()
+            let allow_gop_hit = !shader_fx_just_landed
+                && req.anim_override_sec.is_none()
                 && (!scene_has_webcam_effect || (comp.has_webcam_mask() && comp.segmentation_mask_fresh()));
             if allow_gop_hit {
                 if let Some(cached_tex) = gop_cache.get(clip_hash, frame_bucket) {
@@ -2482,38 +2527,13 @@ impl AsyncVideoWorker {
                 }
             }
 
-            let cursor_screen_changed =
-                loaded_cursor_screen.as_deref() != Some(screen_file.as_str());
-            if cursor_screen_changed {
-                let cursor_path = format!("{screen_file}.cursor.json");
-                raw_cursor = if Path::new(&cursor_path).is_file() {
-                    CursorTrack::load(&cursor_path, 0.0, 24.0 * 3600.0).ok()
-                } else {
-                    None
-                };
-                loaded_cursor_screen = Some(screen_file.clone());
-                loaded_cursor_smoothing = f32::NAN;
-            }
-            if cursor_screen_changed
-                || loaded_cursor_show != scene_cursor_show
-                || (loaded_cursor_smoothing - scene_cursor_smoothing).abs() > 1e-4
-                || loaded_cursor_smoothing.is_nan()
-            {
-                if !scene_cursor_show {
-                    comp.clear_cursor();
-                } else if let Some(ref raw) = raw_cursor {
-                    let track = if scene_cursor_smoothing > 0.001 {
-                        raw.smoothed(scene_cursor_smoothing)
-                    } else {
-                        raw.clone()
-                    };
-                    comp.set_cursor(track);
-                } else {
-                    comp.clear_cursor();
-                }
-                loaded_cursor_show = scene_cursor_show;
-                loaded_cursor_smoothing = scene_cursor_smoothing;
-            }
+            cursor_state.sync_for_clip(
+                comp,
+                &screen_file,
+                full_scene.as_ref(),
+                active_clip_idx,
+                synced_clip_turned,
+            );
 
             let screen_nv12_hit = screen_nv12_cache.contains(screen_hash, frame_bucket);
             let fast_keyframe = !screen_nv12_hit
@@ -3627,5 +3647,754 @@ mod tests {
 
         mailbox.stop();
         let _ = worker.join();
+    }
+
+    /// Create a synthetic NV12 D3D11 texture + `AVFrame` wrapper with rich asymmetric color/luma
+    /// content so zooms, 180° rotations, device frames, PiP, blur, and shaders produce unmistakable
+    /// pixel signatures on both hardware D3D11 and WARP CI.
+    fn make_synthetic_nv12_avframe(
+        dev: &ID3D11Device,
+        w: u32,
+        h: u32,
+        variant: u8,
+    ) -> (Box<AVFrame>, ID3D11Texture2D) {
+        use windows::Win32::Graphics::Direct3D11::D3D11_SUBRESOURCE_DATA;
+
+        let (w_us, h_us) = (w as usize, h as usize);
+        let y_len = w_us * h_us;
+        let uv_h = h_us / 2;
+        let mut data = vec![128u8; y_len + w_us * uv_h];
+        for y in 0..h_us {
+            for x in 0..w_us {
+                let luma = if variant == 0 {
+                    // Screen: 4 strongly distinct quadrants + diagonal stripe + bright bottom-right target
+                    let quad = match (x >= w_us / 2, y >= h_us / 2) {
+                        (false, false) => 42u8,
+                        (true, false) => 120u8,
+                        (false, true) => 176u8,
+                        (true, true) => 228u8,
+                    };
+                    if (x + y) % 16 < 3 {
+                        quad.saturating_sub(32).max(20)
+                    } else {
+                        quad
+                    }
+                } else {
+                    // Webcam: warm radial glow over dark backdrop
+                    let dx = (x as f32 / w as f32) - 0.5;
+                    let dy = (y as f32 / h as f32) - 0.5;
+                    let d = (dx * dx + dy * dy).sqrt();
+                    if d < 0.32 { 210u8 } else { 54u8 }
+                };
+                data[y * w_us + x] = luma;
+            }
+        }
+        for cy in 0..uv_h {
+            for cx in 0..(w_us / 2) {
+                let (u, v) = if variant == 0 {
+                    match (cx >= w_us / 4, cy >= uv_h / 2) {
+                        (false, false) => (195u8, 80u8),  // cool blue top-left
+                        (true, false) => (90u8, 195u8),   // warm red top-right
+                        (false, true) => (85u8, 90u8),    // green bottom-left
+                        (true, true) => (165u8, 185u8),   // magenta bottom-right
+                    }
+                } else {
+                    (96u8, 178u8) // warm portrait tint
+                };
+                let off = y_len + cy * w_us + cx * 2;
+                data[off] = u;
+                data[off + 1] = v;
+            }
+        }
+
+        let td = D3D11_TEXTURE2D_DESC {
+            Width: w,
+            Height: h,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_NV12,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let init = D3D11_SUBRESOURCE_DATA {
+            pSysMem: data.as_ptr().cast(),
+            SysMemPitch: w,
+            SysMemSlicePitch: 0,
+        };
+        unsafe {
+            let mut tex: Option<ID3D11Texture2D> = None;
+            dev.CreateTexture2D(&td, Some(&init), Some(&mut tex))
+                .expect("CreateTexture2D synthetic NV12");
+            let tex = tex.expect("synthetic NV12 texture");
+            let mut frame: Box<AVFrame> = Box::new(std::mem::zeroed());
+            frame.data[0] = tex.as_raw() as *mut u8;
+            frame.width = w as i32;
+            frame.height = h as i32;
+            frame.color_range = AVColorRange::AVCOL_RANGE_MPEG;
+            (frame, tex)
+        }
+    }
+
+    /// Read back a `DXGI_FORMAT_B8G8R8A8_UNORM` D3D11 texture into tightly-packed BGRA bytes.
+    fn readback_bgra_texture(
+        dev: &ID3D11Device,
+        ctx: &ID3D11DeviceContext,
+        src: &ID3D11Texture2D,
+        w: u32,
+        h: u32,
+    ) -> Vec<u8> {
+        use windows::Win32::Graphics::Direct3D11::{
+            D3D11_CPU_ACCESS_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_USAGE_STAGING,
+        };
+
+        let sd = D3D11_TEXTURE2D_DESC {
+            Width: w,
+            Height: h,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_STAGING,
+            BindFlags: 0,
+            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+            MiscFlags: 0,
+        };
+        unsafe {
+            let mut staging = None;
+            dev.CreateTexture2D(&sd, None, Some(&mut staging))
+                .expect("CreateTexture2D staging BGRA");
+            let staging = staging.expect("staging BGRA");
+            ctx.CopyResource(&staging, src);
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            ctx.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                .expect("Map staging BGRA");
+            let row_bytes = (w as usize) * 4;
+            let mut out = vec![0u8; row_bytes * (h as usize)];
+            let pitch = mapped.RowPitch as usize;
+            let base = mapped.pData as *const u8;
+            for y in 0..(h as usize) {
+                std::ptr::copy_nonoverlapping(
+                    base.add(y * pitch),
+                    out.as_mut_ptr().add(y * row_bytes),
+                    row_bytes,
+                );
+            }
+            ctx.Unmap(&staging, 0);
+            out
+        }
+    }
+
+    /// Compare Preview BGRA (`OutputSlot` via `blit_to`) vs Export RGBA (`readback_direct`).
+    fn pixel_diff_bgra_vs_rgba(preview_bgra: &[u8], export_rgba: &[u8]) -> (u8, f64) {
+        assert_eq!(preview_bgra.len(), export_rgba.len());
+        let mut max_diff = 0u8;
+        let mut sum_diff = 0u64;
+        let pixels = preview_bgra.len() / 4;
+        for i in 0..pixels {
+            let o = i * 4;
+            let dr = preview_bgra[o + 2].abs_diff(export_rgba[o]);
+            let dg = preview_bgra[o + 1].abs_diff(export_rgba[o + 1]);
+            let db = preview_bgra[o].abs_diff(export_rgba[o + 2]);
+            let d = dr.max(dg).max(db);
+            if d > max_diff {
+                max_diff = d;
+            }
+            sum_diff += (dr as u64) + (dg as u64) + (db as u64);
+        }
+        let mean = sum_diff as f64 / (pixels.max(1) as f64 * 3.0);
+        (max_diff, mean)
+    }
+
+    fn write_test_cursor_sidecar(video_path: &Path) -> std::path::PathBuf {
+        let sidecar = Path::new(&format!("{}.cursor.json", video_path.display())).to_path_buf();
+        // Smooth cursor sweep from top-left toward bottom-right with a click at t=1.15s.
+        let mut samples = Vec::new();
+        for i in 0..=40 {
+            let t_ms = (i as f64) * 50.0;
+            let u = (i as f64 / 40.0).clamp(0.0, 1.0);
+            let cx = 0.14 + 0.72 * u;
+            let cy = 0.16 + 0.68 * u;
+            let interaction = if i == 23 {
+                Some("click")
+            } else {
+                Some("move")
+            };
+            samples.push(serde_json::json!({
+                "timeMs": t_ms,
+                "cx": cx,
+                "cy": cy,
+                "cursorType": "arrow",
+                "interactionType": interaction
+            }));
+        }
+        let payload = serde_json::json!({ "samples": samples });
+        std::fs::write(&sidecar, serde_json::to_string(&payload).unwrap())
+            .expect("write temp cursor sidecar");
+        sidecar
+    }
+
+    /// P0-6 + P1 GPU regression:
+    /// 1. When `!cursorShow`, `PreviewCursorState` keeps cursor telemetry loaded (never calling
+    ///    `comp.clear_cursor()`), so Auto-Focus Zoom follows the pointer identically to Export while
+    ///    hiding only the rendered cursor glyph.
+    /// 2. On 180° rotated clips, `PreviewCursorState` applies `raw.turned()` + `smoothed_with_breaks`
+    ///    identically to Export (`timeline_walk.rs:763,769`).
+    #[test]
+    fn p0_6_hidden_cursor_keeps_auto_zoom_and_180_rotation_turns_cursor_parity() {
+        use openscreen_core::document::ZoomFocusMode;
+        use openscreen_core::store::next_unique_id;
+
+        let (dev, ctx, used_warp) = create_test_d3d11_device();
+        let backend = if used_warp { Backend::Cpu } else { Backend::Hardware };
+        let gpu = Gpu::from_existing(dev.clone(), ctx.clone(), backend).expect("Gpu::from_existing");
+        let (w, h) = (320u32, 180u32);
+        let (screen_frame, _screen_tex) = make_synthetic_nv12_avframe(&dev, w, h, 0);
+
+        let tmp_dir = std::env::temp_dir().join(format!("os_win_p06_{}", next_unique_id("c")));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let fake_video = tmp_dir.join("screen.mp4");
+        std::fs::write(&fake_video, b"stub").unwrap();
+        let _sidecar = write_test_cursor_sidecar(&fake_video);
+        let screen_str = fake_video.to_string_lossy().into_owned();
+
+        // --- Part A: Hidden cursor (`cursorShow = false`) with Auto-Focus Zoom ---
+        let mut doc = sample_bridge_doc();
+        doc.assets[0].original_path = screen_str.clone();
+        doc.zoom_ranges[0].depth = 3;
+        doc.zoom_ranges[0].focus = ZoomFocus { cx: 0.15, cy: 0.15 };
+        doc.zoom_ranges[0].focus_mode = Some(ZoomFocusMode::Auto);
+        doc.legacy_editor = Some(serde_json::json!({
+            "wallpaper": "#111827",
+            "padding": 0,
+            "borderRadius": 0,
+            "shadowIntensity": 0.0,
+            "motionBlurAmount": 0.0,
+            "cursorShow": false,
+            "cursorSmoothing": 0.3,
+            "cursorTheme": "default",
+            "cursorSize": 4.0
+        }));
+
+        let t_sec = 1.6_f32;
+        let (prev_scene, prev_cfg, _) =
+            build_preview_scene_and_cfg(&doc, w, h, 60.0).expect("build_preview_scene_and_cfg");
+        let prev_clip_scene = prev_scene.for_clip_window(0, 0.0, 5.0);
+        let prev_turned = prev_clip_scene.screen_turned();
+        let prev_comp = Compositor::new_sized(&gpu, w, h).expect("preview comp");
+        prev_comp.set_live_params(live_params_from_scene(&prev_scene));
+        prev_comp.set_scene(Some(prev_clip_scene));
+        let mut cursor_state = PreviewCursorState::default();
+        cursor_state.sync_for_clip(&prev_comp, &screen_str, Some(&prev_scene), 0, prev_turned);
+        prev_comp.set_has_webcam(false);
+        prev_comp.set_timeline_time(Some(t_sec));
+        prev_comp.set_programme_time(Some(t_sec));
+        prev_comp.set_cursor_time(Some(t_sec));
+        unsafe {
+            prev_comp
+                .compose_frame(&*screen_frame, &*screen_frame, t_sec * 60.0, &prev_cfg)
+                .expect("preview compose");
+        }
+        let slot = OutputSlot::new_shared(&dev, &dev, w, h).expect("OutputSlot");
+        unsafe {
+            prev_comp.blit_to(&slot.worker_rtv, 0.0, 0.0, w as f32, h as f32);
+        }
+        let prev_bgra = readback_bgra_texture(&dev, &ctx, &slot.worker_tex, w, h);
+
+        // Export reference compositor (`timeline_walk.rs` exact contract).
+        let exp_comp = Compositor::new_sized(&gpu, w, h).expect("export comp");
+        let exp_clip_scene = prev_scene.for_clip_window(0, 0.0, 5.0);
+        let exp_breaks: Vec<f32> = prev_scene
+            .cursor_breaks(0)
+            .map(|b| b.active_set().to_vec())
+            .unwrap_or_default();
+        let raw_track = CursorTrack::load(&format!("{screen_str}.cursor.json"), 0.0, 86400.0)
+            .expect("load cursor track");
+        exp_comp.set_live_params(live_params_from_scene(&prev_scene));
+        exp_comp.set_scene(Some(exp_clip_scene));
+        exp_comp.set_cursor(raw_track.smoothed_with_breaks(prev_scene.cursor.smoothing, &exp_breaks));
+        exp_comp.set_has_webcam(false);
+        exp_comp.set_timeline_time(Some(t_sec));
+        exp_comp.set_programme_time(Some(t_sec));
+        exp_comp.set_cursor_time(Some(t_sec));
+        unsafe {
+            exp_comp
+                .compose_frame(&*screen_frame, &*screen_frame, t_sec * 60.0, &prev_cfg)
+                .expect("export compose");
+        }
+        let (_, _, exp_rgba) = unsafe { exp_comp.readback_direct() }.expect("export readback");
+
+        let (max_d, mean_d) = pixel_diff_bgra_vs_rgba(&prev_bgra, &exp_rgba);
+        assert!(
+            max_d <= 1 && mean_d < 0.05,
+            "P0-6 hidden-cursor auto-zoom Preview MUST match Export (max_diff={max_d}, mean={mean_d:.4})"
+        );
+
+        // Prove clearing cursor breaks auto-zoom (confirms our fix actually changed framing!).
+        prev_comp.clear_cursor();
+        unsafe {
+            prev_comp
+                .compose_frame(&*screen_frame, &*screen_frame, t_sec * 60.0, &prev_cfg)
+                .expect("cleared compose");
+        }
+        let (_, _, broken_rgba) = unsafe { prev_comp.readback_direct() }.expect("broken readback");
+        let (_, broken_mean) = pixel_diff_bgra_vs_rgba(&prev_bgra, &broken_rgba);
+        assert!(
+            broken_mean > 5.0,
+            "hidden-cursor auto-zoom must follow cursor telemetry instead of falling back (diff vs cleared={broken_mean:.2})"
+        );
+
+        // --- Part B: 180° rotated clip cursor parity (`raw.turned()` + `smoothed_with_breaks`) ---
+        doc.zoom_ranges.clear();
+        doc.timeline.clips[0].rotation = Some(180);
+        doc.legacy_editor = Some(serde_json::json!({
+            "wallpaper": "#111827",
+            "padding": 10,
+            "borderRadius": 12,
+            "shadowIntensity": 0.4,
+            "motionBlurAmount": 0.0,
+            "cursorShow": true,
+            "cursorSmoothing": 0.3,
+            "cursorTheme": "default",
+            "cursorSize": 4.5,
+            "cursorModel3d": false
+        }));
+        let (rot_scene, rot_cfg, _) =
+            build_preview_scene_and_cfg(&doc, w, h, 60.0).expect("rot scene");
+        let rot_clip_scene = rot_scene.for_clip_window(0, 0.0, 5.0);
+        assert!(rot_clip_scene.screen_turned(), "180° clip must report screen_turned()");
+        prev_comp.set_live_params(live_params_from_scene(&rot_scene));
+        prev_comp.set_scene(Some(rot_clip_scene));
+        cursor_state.sync_for_clip(&prev_comp, &screen_str, Some(&rot_scene), 0, true);
+        prev_comp.set_timeline_time(Some(1.8));
+        prev_comp.set_programme_time(Some(1.8));
+        prev_comp.set_cursor_time(Some(1.8));
+        unsafe {
+            prev_comp
+                .compose_frame(&*screen_frame, &*screen_frame, 108.0, &rot_cfg)
+                .expect("rot preview compose");
+            prev_comp.blit_to(&slot.worker_rtv, 0.0, 0.0, w as f32, h as f32);
+        }
+        let rot_prev_bgra = readback_bgra_texture(&dev, &ctx, &slot.worker_tex, w, h);
+
+        let exp_rot_clip = rot_scene.for_clip_window(0, 0.0, 5.0);
+        let rot_breaks: Vec<f32> = rot_scene
+            .cursor_breaks(0)
+            .map(|b| b.active_set().to_vec())
+            .unwrap_or_default();
+        exp_comp.set_live_params(live_params_from_scene(&rot_scene));
+        exp_comp.set_scene(Some(exp_rot_clip));
+        exp_comp.set_cursor(
+            raw_track
+                .turned()
+                .smoothed_with_breaks(rot_scene.cursor.smoothing, &rot_breaks),
+        );
+        exp_comp.set_timeline_time(Some(1.8));
+        exp_comp.set_programme_time(Some(1.8));
+        exp_comp.set_cursor_time(Some(1.8));
+        unsafe {
+            exp_comp
+                .compose_frame(&*screen_frame, &*screen_frame, 108.0, &rot_cfg)
+                .expect("rot export compose");
+        }
+        let (_, _, rot_exp_rgba) = unsafe { exp_comp.readback_direct() }.expect("rot export readback");
+
+        let (rot_max, rot_mean) = pixel_diff_bgra_vs_rgba(&rot_prev_bgra, &rot_exp_rgba);
+        assert!(
+            rot_max <= 1 && rot_mean < 0.05,
+            "180° rotated clip cursor Preview MUST match Export (max_diff={rot_max}, mean={rot_mean:.4})"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    /// Windows CI SSOT Pixel-Diff Gate (`Preview == Export`):
+    /// Renders a kitchen-sink scene combining 3D Zoom `orbit`, 3D Cursor (`studio-ink` Mode 15/16),
+    /// Motion Blur (`mblur_n = 8`), Off-Menu `shader_effects`, Device Frame (`window` dark),
+    /// Webcam PiP, Text/Arrow/Blur Annotations, and Captions through `compositor_bridge` Preview
+    /// (`blit_to` -> shared BGRA `OutputSlot`) vs independent Export `Compositor` (`readback_direct`)
+    /// and asserts strict pixel parity.
+    #[test]
+    fn windows_ci_pixel_diff_kitchen_sink_preview_equals_export() {
+        use openscreen_core::captions::{write_caption_settings, CaptionSettings};
+        use openscreen_core::document::{
+            AnnotationStyle, AnnotationType, ArrowDirection, AxcutAnnotationRegion,
+            AxcutShaderEffect, AxcutShaderEffectRange, AxcutTranscript, AxcutTranscriptSegment,
+            AxcutWord, BlurColor, BlurData, BlurShape, BlurType, AxcutCameraTrack, FigureData,
+            FontStyleKind, FontWeightKind, Point2D, Rotation3DPreset, ShaderEffectParam,
+            ShaderEffectTarget, ShaderEffectValue, Size2D, TextAlignKind, TextDecorationKind,
+            TranscriptSegmentKind, ZoomFocusMode,
+        };
+        use openscreen_core::store::next_unique_id;
+
+        let default_ann_style = || AnnotationStyle {
+            color: "#ffffff".into(),
+            background_color: "rgba(15,23,42,0.75)".into(),
+            last_background_color: None,
+            font_size: 28.0,
+            font_family: "Inter".into(),
+            font_weight: FontWeightKind::Bold,
+            font_style: FontStyleKind::Normal,
+            text_decoration: TextDecorationKind::None,
+            text_align: TextAlignKind::Center,
+            text_animation: None,
+        };
+
+        let (dev, ctx, used_warp) = create_test_d3d11_device();
+        let backend = if used_warp { Backend::Cpu } else { Backend::Hardware };
+        let gpu = Gpu::from_existing(dev.clone(), ctx.clone(), backend).expect("Gpu::from_existing");
+        let (w, h) = (320u32, 180u32);
+        let (screen_frame, _screen_tex) = make_synthetic_nv12_avframe(&dev, w, h, 0);
+        let (webcam_frame, _webcam_tex) = make_synthetic_nv12_avframe(&dev, 160, 120, 1);
+
+        let tmp_dir = std::env::temp_dir().join(format!("os_win_ks_{}", next_unique_id("k")));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let fake_screen = tmp_dir.join("screen.mp4");
+        let fake_cam = tmp_dir.join("webcam.mp4");
+        std::fs::write(&fake_screen, b"stub").unwrap();
+        std::fs::write(&fake_cam, b"stub").unwrap();
+        let _sidecar = write_test_cursor_sidecar(&fake_screen);
+        let screen_str = fake_screen.to_string_lossy().into_owned();
+        let cam_str = fake_cam.to_string_lossy().into_owned();
+
+        let mut doc = sample_bridge_doc();
+        doc.assets[0].original_path = screen_str.clone();
+        doc.assets[0].camera_track = Some(AxcutCameraTrack {
+            source_path: cam_str,
+            width: Some(160),
+            height: Some(120),
+            ..AxcutCameraTrack::default()
+        });
+        // 1. 3D Zoom `orbit` + Auto-Follow
+        doc.zoom_ranges[0].depth = 2;
+        doc.zoom_ranges[0].focus_mode = Some(ZoomFocusMode::Auto);
+        doc.zoom_ranges[0].rotation_preset = Some(Rotation3DPreset::Orbit);
+
+        // 2. Annotations: Text + Arrow Figure + Privacy Mosaic Blur
+        doc.annotations.push(AxcutAnnotationRegion {
+            id: "ann_text".into(),
+            start_ms: 0.0,
+            end_ms: 4000.0,
+            clip_id: Some("c1".into()),
+            source_start_sec: Some(0.0),
+            source_end_sec: Some(4.0),
+            kind: AnnotationType::Text,
+            content: "SSOT Parity".into(),
+            text_content: Some("SSOT Parity".into()),
+            image_content: None,
+            space: Some("frame".into()),
+            position: Point2D { x: 8.0, y: 10.0 },
+            size: Size2D { width: 32.0, height: 14.0 },
+            style: default_ann_style(),
+            z_index: 1,
+            annotation_source: None,
+            figure_data: None,
+            blur_data: None,
+        });
+        doc.annotations.push(AxcutAnnotationRegion {
+            id: "ann_arrow".into(),
+            start_ms: 0.0,
+            end_ms: 4000.0,
+            clip_id: Some("c1".into()),
+            source_start_sec: Some(0.0),
+            source_end_sec: Some(4.0),
+            kind: AnnotationType::Figure,
+            content: String::new(),
+            text_content: None,
+            image_content: None,
+            space: Some("screen".into()),
+            position: Point2D { x: 20.0, y: 28.0 },
+            size: Size2D { width: 18.0, height: 14.0 },
+            style: default_ann_style(),
+            z_index: 2,
+            annotation_source: None,
+            figure_data: Some(FigureData {
+                arrow_direction: ArrowDirection::DownRight,
+                color: "#10b981".into(),
+                stroke_width: 4.0,
+            }),
+            blur_data: None,
+        });
+        doc.annotations.push(AxcutAnnotationRegion {
+            id: "ann_blur".into(),
+            start_ms: 0.0,
+            end_ms: 4000.0,
+            clip_id: Some("c1".into()),
+            source_start_sec: Some(0.0),
+            source_end_sec: Some(4.0),
+            kind: AnnotationType::Blur,
+            content: String::new(),
+            text_content: None,
+            image_content: None,
+            space: Some("screen".into()),
+            position: Point2D { x: 10.0, y: 55.0 },
+            size: Size2D { width: 22.0, height: 18.0 },
+            style: default_ann_style(),
+            z_index: 3,
+            annotation_source: None,
+            figure_data: None,
+            blur_data: Some(BlurData {
+                kind: BlurType::Mosaic,
+                shape: BlurShape::Rectangle,
+                color: BlurColor::Black,
+                intensity: 12.0,
+                block_size: 16.0,
+                freehand_points: None,
+            }),
+        });
+
+        // 3. Captions + Transcript cue active at t = 1.2s
+        doc.transcripts.push(AxcutTranscript {
+            asset_id: "a1".into(),
+            language: "en".into(),
+            source_dsl_path: None,
+            source_json_path: None,
+            segments: vec![AxcutTranscriptSegment {
+                id: "seg1".into(),
+                kind: TranscriptSegmentKind::Speech,
+                start_sec: 0.5,
+                end_sec: 2.5,
+                text: "Preview matches export".into(),
+                word_ids: vec!["w1".into(), "w2".into(), "w3".into()],
+            }],
+            words: vec![
+                AxcutWord {
+                    id: "w1".into(),
+                    fragment_of: None,
+                    segment_id: "seg1".into(),
+                    start_sec: 0.5,
+                    end_sec: 1.0,
+                    text: "Preview".into(),
+                    original_text: None,
+                    source: None,
+                    camera_requested: None,
+                    keep_voice: false,
+                },
+                AxcutWord {
+                    id: "w2".into(),
+                    fragment_of: None,
+                    segment_id: "seg1".into(),
+                    start_sec: 1.0,
+                    end_sec: 1.6,
+                    text: "matches".into(),
+                    original_text: None,
+                    source: None,
+                    camera_requested: None,
+                    keep_voice: false,
+                },
+                AxcutWord {
+                    id: "w3".into(),
+                    fragment_of: None,
+                    segment_id: "seg1".into(),
+                    start_sec: 1.6,
+                    end_sec: 2.4,
+                    text: "export".into(),
+                    original_text: None,
+                    source: None,
+                    camera_requested: None,
+                    keep_voice: false,
+                },
+            ],
+        });
+
+        // 4. Off-Menu Shader Effect (WGSL contract 1, warm tint shift)
+        const WGSL_TINT_SHIFT: &str = "fn effect(uv: vec2<f32>) -> vec4<f32> {\n    let c = frame(uv);\n    return vec4<f32>(min(c.r + params.boost, 1.0), c.g * 0.82, min(c.b + 0.12, 1.0), c.a);\n}\n";
+        doc.shader_effects = Some(vec![AxcutShaderEffect {
+            id: "fx_ssot".into(),
+            name: "Warm Shift".into(),
+            description: "Deterministic SSOT shader parity check".into(),
+            contract: openscreen_compositor::shader_fx::CONTRACT,
+            code: WGSL_TINT_SHIFT.into(),
+            params: vec![ShaderEffectParam::Number {
+                name: "boost".into(),
+                label: "Boost".into(),
+                default: 0.18,
+                min: 0.0,
+                max: 1.0,
+            }],
+            image: None,
+            origin: RegionOrigin::Agent,
+            cost: None,
+        }]);
+        let mut fx_vals = HashMap::new();
+        fx_vals.insert("boost".into(), ShaderEffectValue::Number(0.22));
+        doc.shader_effect_ranges = Some(vec![AxcutShaderEffectRange {
+            id: "fxr_1".into(),
+            start_ms: 500.0,
+            end_ms: 2500.0,
+            clip_id: Some("c1".into()),
+            source_start_sec: Some(0.5),
+            source_end_sec: Some(2.5),
+            effect_id: "fx_ssot".into(),
+            values: fx_vals,
+            animate: None,
+            target: ShaderEffectTarget::Image,
+        }]);
+
+        // 5. Device Frame + 3D Cursor (`studio-ink`) + Motion Blur + Webcam PiP
+        doc.legacy_editor = Some(serde_json::json!({
+            "wallpaper": "linear-gradient(135deg, #0f172a, #1e3a5f)",
+            "padding": 35,
+            "borderRadius": 20,
+            "shadowIntensity": 0.65,
+            "motionBlurAmount": 0.35,
+            "depthOfField": true,
+            "frame": "window",
+            "frameTheme": "dark",
+            "webcamLayoutPreset": "picture-in-picture",
+            "showWebcam": true,
+            "webcamAnchor": "bottom-right",
+            "webcamMaskShape": "square",
+            "webcamRoundness": 0.7,
+            "webcamSizePreset": 30,
+            "webcamShadowIntensity": 0.5,
+            "cursorShow": true,
+            "cursorTheme": "studio-ink",
+            "cursorModel3d": true,
+            "cursorSize": 4.0,
+            "cursorSmoothing": 0.3,
+            "cursorMotionBlur": 0.35,
+            "cursorClickImpact": true
+        }));
+        let cap = CaptionSettings {
+            enabled: true,
+            ..CaptionSettings::default()
+        };
+        write_caption_settings(&mut doc, &cap);
+
+        let t_sec = 1.2_f32;
+        let frame_idx = t_sec * 60.0;
+
+        // Build end-to-end through `compositor_bridge::build_preview_scene_and_cfg` (SSOT with Export!).
+        let (full_scene, cfg, full_mblur_n) =
+            build_preview_scene_and_cfg(&doc, w, h, 60.0).expect("build_preview_scene_and_cfg");
+        assert!(!full_scene.zoom_regions.is_empty(), "3D orbit zoom present");
+        assert!(full_scene.cursor.model3d, "3D cursor enabled");
+        assert!(!full_scene.annotations.is_empty(), "annotations + captions present");
+        assert!(
+            !full_scene.shader_effects.is_empty(),
+            "build_scene_description MUST emit live Off-Menu shader_effects from AxcutDocument"
+        );
+        assert_eq!(full_mblur_n, 8, "motion blur must enable 8-tap mblur_n");
+        assert_eq!(cfg.mblur_n, 8);
+
+        // Build Export `Scene` independently via `native_export`'s exact path.
+        let mut exp_desc = build_scene_description(
+            &doc,
+            SceneOutput {
+                width: w,
+                height: h,
+                fps: Some(60.0),
+            },
+        );
+        resolve_scene_assets_for_document(&doc, &mut exp_desc);
+        let exp_full_scene = Scene::from_json(&serde_json::to_string(&exp_desc).unwrap())
+            .expect("export Scene::from_json");
+        let mut exp_cfg = Cfg::c8();
+        exp_cfg.cursor = exp_full_scene.cursor.show;
+        exp_cfg.bg_blur = exp_full_scene.effects.blur;
+        exp_cfg.mblur_n = if exp_full_scene.effects.motion_blur > 0.01 { 8 } else { 1 };
+
+        // Preview Compositor (exact `compositor_bridge` pipeline: `live_params` + `PreviewCursorState`
+        // + `shader_fx_landed` + `compose_frame` + `blit_to` -> shared `OutputSlot`).
+        let prev_comp = Compositor::new_sized(&gpu, w, h).expect("preview comp");
+        let mut lp = live_params_from_scene(&full_scene);
+        lp.has_webcam = true;
+        prev_comp.set_live_params(lp);
+        let prev_clip = full_scene.for_clip_window(0, 0.0, 5.0);
+        let prev_turned = prev_clip.screen_turned();
+        prev_comp.set_scene(Some(prev_clip));
+        let mut cursor_state = PreviewCursorState::default();
+        cursor_state.sync_for_clip(&prev_comp, &screen_str, Some(&full_scene), 0, prev_turned);
+        let _ = prev_comp.shader_fx_landed();
+        prev_comp.set_has_webcam(true);
+        prev_comp.set_timeline_time(Some(t_sec));
+        prev_comp.set_programme_time(Some(t_sec));
+        prev_comp.set_cursor_time(Some(t_sec));
+        unsafe {
+            prev_comp
+                .compose_frame(&*screen_frame, &*webcam_frame, frame_idx, &cfg)
+                .expect("preview kitchen-sink compose");
+        }
+        let slot = OutputSlot::new_shared(&dev, &dev, w, h).expect("OutputSlot");
+        unsafe {
+            prev_comp.blit_to(&slot.worker_rtv, 0.0, 0.0, w as f32, h as f32);
+        }
+        let prev_bgra = readback_bgra_texture(&dev, &ctx, &slot.worker_tex, w, h);
+
+        // Independent Export Compositor (exact `native_export` + `timeline_walk` pipeline).
+        let exp_comp = Compositor::new_sized(&gpu, w, h).expect("export comp");
+        let mut exp_lp = live_params_from_scene(&exp_full_scene);
+        exp_lp.has_webcam = true;
+        exp_comp.set_live_params(exp_lp);
+        let exp_clip = exp_full_scene.for_clip_window(0, 0.0, 5.0);
+        exp_comp.set_scene(Some(exp_clip));
+        let raw_track = CursorTrack::load(&format!("{screen_str}.cursor.json"), 0.0, 86400.0)
+            .expect("load cursor sidecar");
+        let breaks: Vec<f32> = exp_full_scene
+            .cursor_breaks(0)
+            .map(|b| b.active_set().to_vec())
+            .unwrap_or_default();
+        exp_comp.set_cursor(raw_track.smoothed_with_breaks(exp_full_scene.cursor.smoothing, &breaks));
+        exp_comp.set_has_webcam(true);
+        exp_comp.set_timeline_time(Some(t_sec));
+        exp_comp.set_programme_time(Some(t_sec));
+        exp_comp.set_cursor_time(Some(t_sec));
+        unsafe {
+            exp_comp
+                .compose_frame(&*screen_frame, &*webcam_frame, frame_idx, &exp_cfg)
+                .expect("export kitchen-sink compose");
+        }
+        let (_, _, exp_rgba) = unsafe { exp_comp.readback_direct() }.expect("export readback");
+
+        // 1. Assert non-blank rendered image.
+        let non_dark = exp_rgba
+            .chunks_exact(4)
+            .filter(|px| px[0] > 30 || px[1] > 30 || px[2] > 30)
+            .count();
+        assert!(
+            non_dark > (w * h) as usize / 4,
+            "kitchen-sink render must produce vivid pixels (non_dark={non_dark})"
+        );
+
+        // 2. Assert strict pixel match: Windows Preview == Export!
+        let (max_diff, mean_diff) = pixel_diff_bgra_vs_rgba(&prev_bgra, &exp_rgba);
+        assert!(
+            max_diff <= 1 && mean_diff < 0.05,
+            "Windows Kitchen-Sink Preview MUST match Export pixel-for-pixel (max_diff={max_diff}, mean_diff={mean_diff:.4})"
+        );
+
+        // 3. Assert Off-Menu `shader_effects` visibly altered pixels compared to no-shader baseline!
+        let mut no_fx_doc = doc.clone();
+        no_fx_doc.shader_effects = None;
+        no_fx_doc.shader_effect_ranges = None;
+        let (no_fx_scene, no_fx_cfg, _) =
+            build_preview_scene_and_cfg(&no_fx_doc, w, h, 60.0).expect("no-fx scene");
+        assert!(no_fx_scene.shader_effects.is_empty());
+        exp_comp.set_scene(Some(no_fx_scene.for_clip_window(0, 0.0, 5.0)));
+        unsafe {
+            exp_comp
+                .compose_frame(&*screen_frame, &*webcam_frame, frame_idx, &no_fx_cfg)
+                .expect("no-fx compose");
+        }
+        let (_, _, no_fx_rgba) = unsafe { exp_comp.readback_direct() }.expect("no-fx readback");
+        let (_, fx_delta) = pixel_diff_bgra_vs_rgba(&prev_bgra, &no_fx_rgba);
+        assert!(
+            fx_delta > 8.0,
+            "Off-Menu shader_effects must visibly alter composed pixels in Preview & Export (delta={fx_delta:.2})"
+        );
+
+        eprintln!(
+            "[Win CI Pixel-Diff PASS] kitchen-sink Preview==Export max_diff={max_diff} mean_diff={mean_diff:.4} shader_fx_delta={fx_delta:.1}"
+        );
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

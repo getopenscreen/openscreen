@@ -6,10 +6,9 @@
 // Convertir avant la relecture divise le volume relu par 2,67 (8,3 Mo -> 3,1 Mo)
 // et fait disparaitre sws_scale.
 //
-// COEFFICIENTS. BT.601, plage limitee (Y 16-235, C 16-240) : c'est EXACTEMENT ce
-// que `sws_getContext(..., SWS_POINT, ...)` produit par defaut pour une sortie
-// YUV420P, et le but ici est d'accelerer la conversion, pas d'en changer le
-// resultat. Toute autre matrice deplacerait les couleurs du fichier exporte.
+// COEFFICIENTS. BT.709, plage limitee (Y 16-235, C 16-240) — parite exacte avec
+// `shaders.hlsl` (Windows) et `shaders.metal` (macOS).
+// `pipeline_linux.rs` etiquette la sortie en `AVCOL_SPC_BT709` + `AVCOL_RANGE_MPEG`.
 
 @group(0) @binding(0) var tex:  texture_2d<f32>;
 @group(0) @binding(1) var samp: sampler;
@@ -35,15 +34,15 @@ fn vs_fullscreen(@builtin(vertex_index) vid: u32) -> VsOut {
     return o;
 }
 
-fn luma601(c: vec3<f32>) -> f32 {
-    return dot(c, vec3<f32>(0.299, 0.587, 0.114));
+fn luma709(c: vec3<f32>) -> f32 {
+    return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
 }
 
 // Y pleine resolution. 16 + 219*Y', normalise sur 255 pour un R8Unorm.
 @fragment
 fn fs_y(i: VsOut) -> @location(0) vec4<f32> {
     let c = textureSample(tex, samp, i.uv).rgb;
-    let y = (16.0 + 219.0 * luma601(c)) / 255.0;
+    let y = (16.0 + 219.0 * luma709(c)) / 255.0;
     return vec4<f32>(y, 0.0, 0.0, 1.0);
 }
 
@@ -54,14 +53,16 @@ fn fs_y(i: VsOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_u(i: VsOut) -> @location(0) vec4<f32> {
     let c = textureSample(tex, samp, i.uv).rgb;
-    let u = (128.0 + 224.0 * (-0.168736 * c.r - 0.331264 * c.g + 0.5 * c.b)) / 255.0;
+    let yp = luma709(c);
+    let u = (128.0 + 224.0 * ((c.b - yp) / 1.8556)) / 255.0;
     return vec4<f32>(u, 0.0, 0.0, 1.0);
 }
 
 @fragment
 fn fs_v(i: VsOut) -> @location(0) vec4<f32> {
     let c = textureSample(tex, samp, i.uv).rgb;
-    let v = (128.0 + 224.0 * (0.5 * c.r - 0.418688 * c.g - 0.081312 * c.b)) / 255.0;
+    let yp = luma709(c);
+    let v = (128.0 + 224.0 * ((c.r - yp) / 1.5748)) / 255.0;
     return vec4<f32>(v, 0.0, 0.0, 1.0);
 }
 
@@ -77,7 +78,8 @@ fn fs_v(i: VsOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_uv(i: VsOut) -> @location(0) vec4<f32> {
     let c = textureSample(tex, samp, i.uv).rgb;
-    let u = (128.0 + 224.0 * (-0.168736 * c.r - 0.331264 * c.g + 0.5 * c.b)) / 255.0;
-    let v = (128.0 + 224.0 * (0.5 * c.r - 0.418688 * c.g - 0.081312 * c.b)) / 255.0;
+    let yp = luma709(c);
+    let u = (128.0 + 224.0 * ((c.b - yp) / 1.8556)) / 255.0;
+    let v = (128.0 + 224.0 * ((c.r - yp) / 1.5748)) / 255.0;
     return vec4<f32>(u, v, 0.0, 1.0);
 }

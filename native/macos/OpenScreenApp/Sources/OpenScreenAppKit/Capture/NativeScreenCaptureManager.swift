@@ -209,6 +209,8 @@ public struct CapturedSessionResult: Equatable, Sendable {
     public let videoURL: URL
     public let cursorURL: URL?
     public let webcamURL: URL?
+    public let webcamWidth: UInt32?
+    public let webcamHeight: UInt32?
     public let durationSec: Double
     public let width: UInt32
     public let height: UInt32
@@ -221,6 +223,8 @@ public struct CapturedSessionResult: Equatable, Sendable {
         videoURL: URL,
         cursorURL: URL? = nil,
         webcamURL: URL? = nil,
+        webcamWidth: UInt32? = nil,
+        webcamHeight: UInt32? = nil,
         durationSec: Double,
         width: UInt32,
         height: UInt32,
@@ -232,6 +236,8 @@ public struct CapturedSessionResult: Equatable, Sendable {
         self.videoURL = videoURL
         self.cursorURL = cursorURL
         self.webcamURL = webcamURL
+        self.webcamWidth = webcamWidth
+        self.webcamHeight = webcamHeight
         self.durationSec = durationSec
         self.width = width
         self.height = height
@@ -1839,11 +1845,21 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
             return nil
         }
 
+        let resolvedWebcamDims: (width: UInt32?, height: UInt32?)
+        if let webcamOutURL {
+            let wp = await probeRecordedVideo(url: webcamOutURL)
+            resolvedWebcamDims = (wp.width, wp.height)
+        } else {
+            resolvedWebcamDims = (nil, nil)
+        }
+
         let cursorURL = persistCursorSidecar(videoURL: outURL)
         let session = CapturedSessionResult(
             videoURL: outURL,
             cursorURL: cursorURL,
             webcamURL: webcamOutURL,
+            webcamWidth: resolvedWebcamDims.width,
+            webcamHeight: resolvedWebcamDims.height,
             durationSec: max(0.25, probed.durationSec ?? elapsedSeconds),
             width: probedWidth,
             height: probedHeight,
@@ -1916,19 +1932,70 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
         }
     }
 
+    private static let cachedSystemCursorFingerprints: [(data: Data, type: String)] = {
+        let pairs: [(NSCursor, String)] = [
+            (.pointingHand, "pointer"),
+            (.iBeam, "text"),
+            (.openHand, "grab"),
+            (.closedHand, "grabbing"),
+            (.crosshair, "crosshair"),
+            (.resizeLeftRight, "resize-ew"),
+            (.resizeUpDown, "resize-ns"),
+            (.operationNotAllowed, "not-allowed"),
+            (.arrow, "arrow"),
+        ]
+        return pairs.compactMap { cursor, kind in
+            guard let tiff = cursor.image.tiffRepresentation else { return nil }
+            return (tiff, kind)
+        }
+    }()
+
+    public static func resolveSemanticCursorType(for cursor: NSCursor?) -> String {
+        guard let cursor else { return "arrow" }
+        if cursor === NSCursor.pointingHand { return "pointer" }
+        if cursor === NSCursor.iBeam { return "text" }
+        if cursor === NSCursor.openHand { return "grab" }
+        if cursor === NSCursor.closedHand { return "grabbing" }
+        if cursor === NSCursor.crosshair { return "crosshair" }
+        if cursor === NSCursor.resizeLeftRight { return "resize-ew" }
+        if cursor === NSCursor.resizeUpDown { return "resize-ns" }
+        if cursor === NSCursor.operationNotAllowed { return "not-allowed" }
+        if cursor === NSCursor.arrow { return "arrow" }
+        if let tiff = cursor.image.tiffRepresentation {
+            for entry in cachedSystemCursorFingerprints where entry.data == tiff {
+                return entry.type
+            }
+        }
+        return "arrow"
+    }
+
+    public static func convertCocoaScreenPointToTopDown(
+        _ point: NSPoint,
+        primaryScreenHeight: CGFloat
+    ) -> NSPoint {
+        NSPoint(x: point.x, y: primaryScreenHeight - point.y)
+    }
+
     private func recordCursorSample(clicked: Bool) {
         guard isRecording, !isPaused else { return }
         let screenPoint = NSEvent.mouseLocation
-        let screenHeight = NSScreen.main?.frame.height ?? captureBounds.height
-        let topDownY = screenHeight - screenPoint.y
-        let nx = min(1.0, max(0.0, Double((screenPoint.x - captureBounds.minX) / max(1, captureBounds.width))))
-        let ny = min(1.0, max(0.0, Double((topDownY - captureBounds.minY) / max(1, captureBounds.height))))
+        // Cocoa `NSEvent.mouseLocation` is anchored at the bottom-left of the primary display
+        // (`NSScreen.screens.first`), NOT `NSScreen.main` (which shifts with the focused window).
+        let primaryHeight = NSScreen.screens.first?.frame.height
+            ?? NSScreen.main?.frame.height
+            ?? captureBounds.height
+        let topDown = Self.convertCocoaScreenPointToTopDown(screenPoint, primaryScreenHeight: primaryHeight)
+        let nx = min(1.0, max(0.0, Double((topDown.x - captureBounds.minX) / max(1, captureBounds.width))))
+        let ny = min(1.0, max(0.0, Double((topDown.y - captureBounds.minY) / max(1, captureBounds.height))))
+        let cursorType = Self.resolveSemanticCursorType(for: NSCursor.currentSystem)
         cursorSamples.append(
             RecordedCursorSample(
                 timeSec: currentRecordingElapsedSec(),
                 nx: nx,
                 ny: ny,
-                clicked: clicked
+                clicked: clicked,
+                visible: true,
+                cursorType: cursorType
             )
         )
     }
@@ -1944,8 +2011,9 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
                     timeMs: $0.timeSec * 1000.0,
                     cx: $0.nx,
                     cy: $0.ny,
-                    visible: true,
-                    interactionType: $0.clicked ? "click" : "move"
+                    visible: $0.visible,
+                    interactionType: $0.clicked ? "click" : "move",
+                    cursorType: $0.cursorType
                 )
             }
         )

@@ -9,7 +9,6 @@ use std::path::PathBuf;
 use openscreen_app::auto_zoom::plan_auto_zooms_from_cursor_json;
 use openscreen_app::chat_store::ChatSessionStore;
 use openscreen_app::mcp_runtime::McpRuntimeController;
-use openscreen_core::secrets::McpSettings;
 use openscreen_app::presets_store::StylePresetStore;
 use openscreen_app::recordings_store::{build_diagnostics_zip_from_snapshot, DiagnosticsSnapshot};
 use openscreen_app::settings_store::{
@@ -28,6 +27,7 @@ use openscreen_core::document::{
     WordSource,
 };
 use openscreen_core::export::ExportFormat;
+use openscreen_core::secrets::McpSettings;
 use openscreen_core::store::{next_unique_id, ProjectStore};
 
 use openscreen_linux::capture::{
@@ -186,28 +186,40 @@ fn s01_composition_wallpaper_frame_blur_and_real_assets() {
     assert!(resolve_wallpaper_path("/wallpapers/thumbs/wallpaper1.jpg").is_some());
     assert!(resolve_wallpaper_path("/wallpapers/thumbs/wallpaper18.jpg").is_some());
 
-    set_legacy_editor_field(&mut doc, "wallpaper", serde_json::json!("/wallpapers/wallpaper11.jpg"));
+    set_legacy_editor_field(
+        &mut doc,
+        "wallpaper",
+        serde_json::json!("/wallpapers/wallpaper11.jpg"),
+    );
     set_legacy_editor_field(&mut doc, "wallpaperMotion", serde_json::json!("aurora"));
-    set_legacy_editor_field(&mut doc, "backgroundBlur", serde_json::json!(25.0));
-    set_legacy_editor_field(&mut doc, "frameStyle", serde_json::json!("laptop"));
+    set_legacy_editor_field(&mut doc, "backgroundBlur", serde_json::json!(0.25));
+    set_legacy_editor_field(&mut doc, "frame", serde_json::json!("laptop"));
     set_legacy_editor_field(&mut doc, "padding", serde_json::json!(45.0));
     set_legacy_editor_field(&mut doc, "borderRadius", serde_json::json!(12.0));
 
     let le = doc.legacy_editor.as_ref().expect("legacy_editor");
     assert_eq!(le["wallpaper"], "/wallpapers/wallpaper11.jpg");
     assert_eq!(le["wallpaperMotion"], "aurora");
-    assert_eq!(le["backgroundBlur"], 25.0);
-    assert_eq!(le["frameStyle"], "laptop");
+    assert_eq!(le["backgroundBlur"], 0.25);
+    assert_eq!(le["frame"], "laptop");
 }
 
 #[test]
 fn s02_camera_layout_framing_and_cutout() {
     let mut doc = make_rich_doc();
-    set_legacy_editor_field(&mut doc, "webcamLayoutPreset", serde_json::json!("dual-frame"));
+    set_legacy_editor_field(
+        &mut doc,
+        "webcamLayoutPreset",
+        serde_json::json!("dual-frame"),
+    );
     set_legacy_editor_field(&mut doc, "webcamMirrored", serde_json::json!(true));
     set_legacy_editor_field(&mut doc, "webcamReactiveZoom", serde_json::json!(true));
     set_legacy_editor_field(&mut doc, "webcamSizePreset", serde_json::json!(28.0));
-    set_legacy_editor_field(&mut doc, "webcamBackgroundMode", serde_json::json!("transparent"));
+    set_legacy_editor_field(
+        &mut doc,
+        "webcamBackgroundMode",
+        serde_json::json!("transparent"),
+    );
 
     let le = doc.legacy_editor.as_ref().expect("legacy_editor");
     assert_eq!(le["webcamLayoutPreset"], "dual-frame");
@@ -222,11 +234,20 @@ fn s03_transcript_prose_seek_trim_edit_fillers_silences_and_captions() {
     assert_eq!(words.len(), 3);
 
     // Inline edit & revert
-    assert!(set_word_text(&mut doc, &words[0].asset_id, &words[0].word_id, "Hello"));
+    assert!(set_word_text(
+        &mut doc,
+        &words[0].asset_id,
+        &words[0].word_id,
+        "Hello"
+    ));
     let updated = build_transcript_words(&doc, "main");
     assert_eq!(updated[0].text, "Hello");
     assert!(updated[0].edited);
-    assert!(revert_word_text(&mut doc, &updated[0].asset_id, &updated[0].word_id));
+    assert!(revert_word_text(
+        &mut doc,
+        &updated[0].asset_id,
+        &updated[0].word_id
+    ));
     assert_eq!(build_transcript_words(&doc, "main")[0].text, "Welcome");
 
     // Non-destructive word trim toggle
@@ -253,7 +274,13 @@ fn s04_record_mode_pipewire_ndjson_camera_wayland_countdown_and_t001() {
         r#"{"event":"ready","timestampMs":10,"pipewireVersion":"1.2.7","cursorMetadataSupported":true,"cursorMode":"metadata","backend":"pipewire"}"#,
     )
     .expect("parse ready");
-    assert!(matches!(ready, PipeWireHelperEvent::Ready { cursor_metadata_supported: true, .. }));
+    assert!(matches!(
+        ready,
+        PipeWireHelperEvent::Ready {
+            cursor_metadata_supported: true,
+            ..
+        }
+    ));
     let sample = parse_helper_event_line(
         r#"{"event":"cursor-sample","timestampMs":1000,"x":400,"y":300,"width":24,"height":24,"visible":true}"#,
     )
@@ -280,11 +307,11 @@ fn s04_record_mode_pipewire_ndjson_camera_wayland_countdown_and_t001() {
     // 3. Wayland HUD hide / 1x1 camera preview reduction policy
     let mut policy = HudWaylandPolicy::new(DesktopSessionKind::Wayland);
     policy.camera_active = true;
-    assert_eq!(policy.camera_preview_dimensions(), (240, 180));
+    assert_eq!(policy.camera_preview_dimensions(), (240, 135));
     assert_eq!(policy.hide_bar(), HudWindowCommand::Hide);
     assert_eq!(policy.camera_preview_dimensions(), (1, 1));
     assert_eq!(policy.show_bar(), HudWindowCommand::ShowAndPresent);
-    assert_eq!(policy.camera_preview_dimensions(), (240, 180));
+    assert_eq!(policy.camera_preview_dimensions(), (240, 135));
 
     // 4. Real project save from recording + T-001 "Add to current project" append
     let store = ProjectStore::new(tmp.join("projects"));
@@ -330,8 +357,16 @@ fn s05_s06_timeline_regions_edit_clip_crop_and_undo_redo() {
     // S05: Add zoom, trim, annotation, split, and verify timeline span & undo/redo
     add_zoom_with_history(&mut hist, &mut doc, 1.5, 4.2, 2, 0.52, 0.48).unwrap();
     add_trim_with_history(&mut hist, &mut doc, 9.5, 10.5).unwrap();
-    add_text_annotation_with_history(&mut hist, &mut doc, 2.0, 5.0, "OpenScreen ISO Audit", 16.0, 12.0)
-        .unwrap();
+    add_text_annotation_with_history(
+        &mut hist,
+        &mut doc,
+        2.0,
+        5.0,
+        "OpenScreen ISO Audit",
+        16.0,
+        12.0,
+    )
+    .unwrap();
     let split = split_clip_with_history(&mut hist, &mut doc, 3.0).unwrap();
     assert!(split.is_some());
     assert_eq!(doc.timeline.clips.len(), 3);
@@ -369,18 +404,32 @@ fn s07_style_presets_crud_and_apply() {
     let tmp = make_temp_dir("s07_presets");
     let store = StylePresetStore::new(&tmp);
     let mut doc = make_rich_doc();
-    set_legacy_editor_field(&mut doc, "wallpaper", serde_json::json!("/wallpapers/wallpaper3.jpg"));
+    set_legacy_editor_field(
+        &mut doc,
+        "wallpaper",
+        serde_json::json!("/wallpapers/wallpaper3.jpg"),
+    );
     set_legacy_editor_field(&mut doc, "padding", serde_json::json!(32.0));
 
     let style = extract_style_preset_from_doc(&doc);
-    let created = store.create("L4 Custom Look", style.clone()).expect("create preset");
+    let created = store
+        .create("L4 Custom Look", style.clone())
+        .expect("create preset");
     assert!(store.list().iter().any(|p| p.id == created.id));
-    store.set_default_for_new(Some(&created.id)).expect("set default");
-    assert_eq!(store.default_preset_id().as_deref(), Some(created.id.as_str()));
+    store
+        .set_default_for_new(Some(&created.id))
+        .expect("set default");
+    assert_eq!(
+        store.default_preset_id().as_deref(),
+        Some(created.id.as_str())
+    );
 
     let mut fresh = make_rich_doc();
     apply_style_preset_to_doc(&mut fresh, &style);
-    assert_eq!(fresh.legacy_editor.as_ref().unwrap()["wallpaper"], "/wallpapers/wallpaper3.jpg");
+    assert_eq!(
+        fresh.legacy_editor.as_ref().unwrap()["wallpaper"],
+        "/wallpapers/wallpaper3.jpg"
+    );
 
     store.delete(&created.id).expect("delete user preset");
     assert!(!store.list().iter().any(|p| p.id == created.id));
@@ -390,7 +439,8 @@ fn s07_style_presets_crud_and_apply() {
 #[test]
 fn s08_s09_media_theme_18_locales_shortcuts_and_diagnostics_zip() {
     // S08: Fixture loads with media asset + clips spanning 12.0s
-    let fixture = PathBuf::from("/home/etienne/openscreen-oracle/fixture/evidence-project.openscreen");
+    let fixture =
+        PathBuf::from("/home/etienne/openscreen-oracle/fixture/evidence-project.openscreen");
     if fixture.is_file() {
         let raw = fs::read_to_string(&fixture).expect("read fixture");
         let parsed = parse_document_file(&raw).expect("parse fixture");
@@ -485,7 +535,11 @@ fn s10_s11_s12_ai_settings_live_mcp_chat_compaction_t002_and_export_plan() {
     let msgs: Vec<ChatMessage> = (0..12)
         .map(|i| ChatMessage {
             id: format!("m{i}"),
-            role: if i % 2 == 0 { ChatRole::User } else { ChatRole::Assistant },
+            role: if i % 2 == 0 {
+                ChatRole::User
+            } else {
+                ChatRole::Assistant
+            },
             content: format!("Edit turn {i} with detailed instructions."),
             created_at: "2026-12-13T00:00:00Z".into(),
             tool_calls: Vec::new(),
@@ -493,13 +547,24 @@ fn s10_s11_s12_ai_settings_live_mcp_chat_compaction_t002_and_export_plan() {
         })
         .collect();
     let split = compaction_split_index(&msgs).expect("compaction split");
-    let compacted = apply_compaction(&msgs, split, "Summary".into(), "2026-12-13T00:00:01Z".into());
+    let compacted = apply_compaction(
+        &msgs,
+        split,
+        "Summary".into(),
+        "2026-12-13T00:00:01Z".into(),
+    );
     assert!(compacted.len() < msgs.len());
 
     // S12: Audio mute/unmute, T-002 TTS/HeyGen providers, and Export MP4/GIF plan
-    assert!(TTS_PROVIDER_SPECS.iter().any(|&(id, _, _, _)| id == "heygen"));
-    assert!(TTS_PROVIDER_SPECS.iter().any(|&(id, _, _, _)| id == "elevenlabs"));
-    assert!(TTS_PROVIDER_SPECS.iter().any(|&(id, _, _, _)| id == "gemini"));
+    assert!(TTS_PROVIDER_SPECS
+        .iter()
+        .any(|&(id, _, _, _)| id == "heygen"));
+    assert!(TTS_PROVIDER_SPECS
+        .iter()
+        .any(|&(id, _, _, _)| id == "elevenlabs"));
+    assert!(TTS_PROVIDER_SPECS
+        .iter()
+        .any(|&(id, _, _, _)| id == "gemini"));
     assert!(TTS_PROVIDER_SPECS.iter().any(|&(id, _, _, _)| id == "fal"));
 
     let mut doc = make_rich_doc();
@@ -513,7 +578,9 @@ fn s10_s11_s12_ai_settings_live_mcp_chat_compaction_t002_and_export_plan() {
         quality: UiExportQuality::P1080,
         ..Default::default()
     };
-    let plan = exp.build_core_export_plan(&doc).expect("build MP4 export plan");
+    let plan = exp
+        .build_core_export_plan(&doc)
+        .expect("build MP4 export plan");
     assert_eq!(plan.scene.output.height, 1080);
     assert_eq!(plan.scene.clips.len(), 2);
 

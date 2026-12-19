@@ -20,7 +20,8 @@ use openscreen_core::audio_live::{
 };
 use openscreen_core::commands::{CommandHistory, CommandOutcome, DocumentCommand};
 use openscreen_core::document::{
-    AnnotationType, AxcutClip, AxcutClipCropRegion, AxcutDocument, AxcutWord, LayoutPreset, WordSource,
+    AnnotationType, AxcutClip, AxcutClipCropRegion, AxcutDocument, AxcutWord, LayoutPreset,
+    WordSource,
 };
 use openscreen_core::export::ExportFormat;
 use openscreen_core::scene::{build_scene_description, SceneDescription, SceneOutput};
@@ -239,7 +240,11 @@ impl V4TimelineModel {
         for tr in timeline_pills::trim_pills(doc) {
             let (x, w) = make_span_x(tr.start, tr.end);
             pills.push(TimelinePill {
-                id: tr.ids.first().cloned().unwrap_or_else(|| "trim".to_string()),
+                id: tr
+                    .ids
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| "trim".to_string()),
                 lane: TimelineTrackLane::Trim,
                 label: fmt_pill_time(tr.end - tr.start),
                 start_sec: tr.start,
@@ -274,7 +279,11 @@ impl V4TimelineModel {
         // Lane 4 (y = 204, h = 22): Audio tracks
         // Voice replacements are edited and restored from Transcript. They
         // participate in the mix, but have no independent timeline handles.
-        for tr in doc.audio_tracks.iter().filter(|t| !openscreen_core::audio_live::is_narration(t)) {
+        for tr in doc
+            .audio_tracks
+            .iter()
+            .filter(|t| !openscreen_core::audio_live::is_narration(t))
+        {
             let s = tr.start_ms / 1000.0;
             let e = tr.end_ms / 1000.0;
             let (x, w) = make_span_x(s, e);
@@ -315,7 +324,11 @@ impl V4TimelineModel {
         // Bottom Primary Clip Track (y = 240, h = 66, 3px gap inset) matching v2.5.0 02_editor_dark.png (y=796..861)
         for c in &doc.timeline.clips {
             let (raw_x, raw_w) = make_span_x(c.timeline_start_sec, c.timeline_end_sec);
-            let inset = if doc.timeline.clips.len() > 1 { 3.0 } else { 0.0 };
+            let inset = if doc.timeline.clips.len() > 1 {
+                3.0
+            } else {
+                0.0
+            };
             let x = raw_x + inset;
             let w = (raw_w - inset * 2.0).max(16.0);
             let dur = (c.timeline_end_sec - c.timeline_start_sec).max(0.0);
@@ -463,76 +476,128 @@ pub fn toggle_transcript_word_trim_via_app(
     app_toggle_trim_for_word(doc, word)
 }
 
-/// Apply a `StylePresetAppearance` directly into `doc.legacy_editor` so presets mutate the live scene.
+fn shadow_level_to_intensity(level: openscreen_app::style_types::ShadowLevelKind) -> f64 {
+    match level {
+        openscreen_app::style_types::ShadowLevelKind::None => 0.0,
+        openscreen_app::style_types::ShadowLevelKind::Light => 0.25,
+        openscreen_app::style_types::ShadowLevelKind::Medium => 0.5,
+        openscreen_app::style_types::ShadowLevelKind::Strong => 0.85,
+    }
+}
+
+fn shadow_intensity_to_level(intensity: f64) -> openscreen_app::style_types::ShadowLevelKind {
+    if intensity <= 0.05 {
+        openscreen_app::style_types::ShadowLevelKind::None
+    } else if intensity <= 0.37 {
+        openscreen_app::style_types::ShadowLevelKind::Light
+    } else if intensity <= 0.67 {
+        openscreen_app::style_types::ShadowLevelKind::Medium
+    } else {
+        openscreen_app::style_types::ShadowLevelKind::Strong
+    }
+}
+
+/// Apply a `StylePresetAppearance` directly into `doc.legacy_editor` using strictly canonical
+/// `openscreen_core::scene` keys and units (`0.0..1.0` blur/motionBlur, numeric `shadowIntensity`,
+/// `cursorSmoothing`, `cursorClickBounce`, `cursorModel3d`, `webcamBackgroundMode`).
 pub fn apply_style_preset_to_doc(doc: &mut AxcutDocument, style: &StylePresetAppearance) {
     let editor = doc
         .legacy_editor
         .get_or_insert_with(|| serde_json::json!({}));
     if let Some(obj) = editor.as_object_mut() {
+        obj.remove("wallpaperGradient");
         obj.insert("padding".into(), serde_json::json!(style.padding_pct));
         obj.insert("borderRadius".into(), serde_json::json!(style.roundness_px));
         obj.insert(
-            "shadowLevel".into(),
-            serde_json::json!(format!("{:?}", style.shadow_level).to_lowercase()),
+            "shadowIntensity".into(),
+            serde_json::json!(shadow_level_to_intensity(style.shadow_level)),
         );
-        obj.insert("aspectRatio".into(), serde_json::json!(style.aspect_ratio));
+        let ratio_str = if style.aspect_ratio.eq_ignore_ascii_case("auto") {
+            "auto".to_string()
+        } else {
+            style.aspect_ratio.clone()
+        };
+        obj.insert("aspectRatio".into(), serde_json::json!(ratio_str));
         obj.insert("wallpaper".into(), serde_json::json!(style.wallpaper_value));
         let frame_val = match style.frame_style {
-            openscreen_app::style_types::FrameStyleKind::Window => "window",
+            openscreen_app::style_types::FrameStyleKind::Window
+            | openscreen_app::style_types::FrameStyleKind::Browser => "window",
             openscreen_app::style_types::FrameStyleKind::Laptop => "laptop",
             openscreen_app::style_types::FrameStyleKind::Phone => "phone",
-            openscreen_app::style_types::FrameStyleKind::Browser => "monitor",
-            _ => "none",
+            openscreen_app::style_types::FrameStyleKind::None => "none",
         };
         obj.insert("frame".into(), serde_json::json!(frame_val));
-        obj.insert("frameStyle".into(), serde_json::json!(frame_val));
-        obj.insert(
-            "frameTheme".into(),
-            serde_json::json!(format!("{:?}", style.frame_theme).to_lowercase()),
-        );
-        obj.insert(
-            "wallpaperMotion".into(),
-            serde_json::json!(format!("{:?}", style.wallpaper_motion).to_lowercase()),
-        );
-        obj.insert(
-            "backgroundBlur".into(),
-            serde_json::json!(style.bg_blur_pct),
-        );
-        obj.insert("motionBlur".into(), serde_json::json!(style.motion_blur_pct));
-        obj.insert("motionBlurAmount".into(), serde_json::json!(style.motion_blur_pct));
-        let cam_preset_val = match style.cam_preset {
-            openscreen_app::style_types::CamLayoutPreset::DualFrame => "dual-frame",
-            openscreen_app::style_types::CamLayoutPreset::VerticalStack => "vertical-stack",
-            openscreen_app::style_types::CamLayoutPreset::CameraOnly => "camera-only",
-            openscreen_app::style_types::CamLayoutPreset::NoWebcam => "no-webcam",
-            _ => "picture-in-picture",
+        let frame_theme_val = match style.frame_theme {
+            openscreen_app::style_types::FrameThemeKind::Light => "light",
+            openscreen_app::style_types::FrameThemeKind::Dark => "dark",
         };
-        obj.insert("webcamLayoutPreset".into(), serde_json::json!(cam_preset_val));
-        obj.insert("showWebcam".into(), serde_json::json!(cam_preset_val != "no-webcam"));
+        obj.insert("frameTheme".into(), serde_json::json!(frame_theme_val));
+        let motion_val = match style.wallpaper_motion {
+            openscreen_app::style_types::WallpaperMotionKind::None => "none",
+            openscreen_app::style_types::WallpaperMotionKind::Drift => "drift",
+            openscreen_app::style_types::WallpaperMotionKind::Aurora => "aurora",
+            openscreen_app::style_types::WallpaperMotionKind::Waves => "waves",
+        };
+        obj.insert("wallpaperMotion".into(), serde_json::json!(motion_val));
+        let bg_blur_norm = (f64::from(style.bg_blur_pct) / 100.0).clamp(0.0, 1.0);
+        obj.insert("backgroundBlur".into(), serde_json::json!(bg_blur_norm));
+        let motion_blur_norm = (f64::from(style.motion_blur_pct) / 100.0).clamp(0.0, 1.0);
         obj.insert(
-            "cameraPreset".into(),
-            serde_json::json!(format!("{:?}", style.cam_preset).to_lowercase()),
+            "motionBlurAmount".into(),
+            serde_json::json!(motion_blur_norm),
+        );
+
+        let cam_preset_val = style.cam_preset.as_str();
+        obj.insert(
+            "webcamLayoutPreset".into(),
+            serde_json::json!(cam_preset_val),
+        );
+        obj.insert(
+            "showWebcam".into(),
+            serde_json::json!(cam_preset_val != "no-webcam"),
         );
         let cam_shape_val = match style.cam_shape {
             openscreen_app::style_types::CamMaskShape::Rectangle => "original",
-            _ => "square",
+            openscreen_app::style_types::CamMaskShape::Square => "square",
         };
         obj.insert("webcamMaskShape".into(), serde_json::json!(cam_shape_val));
         obj.insert(
-            "cameraShape".into(),
-            serde_json::json!(format!("{:?}", style.cam_shape).to_lowercase()),
+            "webcamAnchor".into(),
+            serde_json::json!(style.cam_anchor.as_str()),
         );
-        obj.insert("webcamSizePreset".into(), serde_json::json!(style.cam_size_pct));
-        obj.insert("cameraSize".into(), serde_json::json!(style.cam_size_pct));
         obj.insert(
-            "cameraBackgroundMode".into(),
-            serde_json::json!(format!("{:?}", style.cam_bg_mode).to_lowercase()),
+            "webcamSizePreset".into(),
+            serde_json::json!(style.cam_size_pct),
         );
-        obj.insert("cursorSize".into(), serde_json::json!(style.cursor_size));
+        obj.insert(
+            "webcamBackgroundMode".into(),
+            serde_json::json!(style.cam_bg_mode.as_str()),
+        );
+        obj.insert(
+            "webcamShadowIntensity".into(),
+            serde_json::json!(shadow_level_to_intensity(style.cam_shadow)),
+        );
+
+        let cursor_size_mult = if style.cursor_size > 10.0 {
+            (f64::from(style.cursor_size) / 50.0).clamp(1.5, 6.0)
+        } else {
+            f64::from(style.cursor_size).clamp(1.5, 6.0)
+        };
+        obj.insert("cursorSize".into(), serde_json::json!(cursor_size_mult));
         obj.insert("cursorTheme".into(), serde_json::json!(style.cursor_theme));
-        obj.insert("cursorSmooth".into(), serde_json::json!(style.cursor_smooth));
-        obj.insert("cursorClickBounce".into(), serde_json::json!(style.click_bounce));
-        obj.insert("cursorClickImpact".into(), serde_json::json!(style.click_impact));
+        obj.insert(
+            "cursorSmoothing".into(),
+            serde_json::json!(if style.cursor_smooth { 0.3 } else { 0.0 }),
+        );
+        obj.insert("cursorModel3d".into(), serde_json::json!(style.cursor_3d));
+        obj.insert(
+            "cursorClickBounce".into(),
+            serde_json::json!(if style.click_bounce { 1.0 } else { 0.0 }),
+        );
+        obj.insert(
+            "cursorClickImpact".into(),
+            serde_json::json!(style.click_impact),
+        );
     }
 }
 
@@ -573,14 +638,78 @@ pub fn extract_style_preset_from_doc(doc: &AxcutDocument) -> StylePresetAppearan
         if let Some(r) = obj.get("borderRadius").and_then(|v| v.as_f64()) {
             style.roundness_px = r as f32;
         }
+        if let Some(sh) = obj.get("shadowIntensity").and_then(|v| v.as_f64()) {
+            style.shadow_level = shadow_intensity_to_level(sh);
+        }
         if let Some(ar) = obj.get("aspectRatio").and_then(|v| v.as_str()) {
             style.aspect_ratio = ar.to_string();
         }
         if let Some(w) = obj.get("wallpaper").and_then(|v| v.as_str()) {
             style.wallpaper_value = w.to_string();
         }
+        if let Some(f) = obj
+            .get("frame")
+            .or_else(|| obj.get("frameStyle"))
+            .and_then(|v| v.as_str())
+        {
+            style.frame_style = match f {
+                "window" | "browser" => openscreen_app::style_types::FrameStyleKind::Window,
+                "laptop" => openscreen_app::style_types::FrameStyleKind::Laptop,
+                "phone" => openscreen_app::style_types::FrameStyleKind::Phone,
+                "monitor" => openscreen_app::style_types::FrameStyleKind::Browser,
+                _ => openscreen_app::style_types::FrameStyleKind::None,
+            };
+        }
+        if let Some(ft) = obj.get("frameTheme").and_then(|v| v.as_str()) {
+            style.frame_theme = if ft.eq_ignore_ascii_case("light") {
+                openscreen_app::style_types::FrameThemeKind::Light
+            } else {
+                openscreen_app::style_types::FrameThemeKind::Dark
+            };
+        }
+        if let Some(m) = obj.get("wallpaperMotion").and_then(|v| v.as_str()) {
+            style.wallpaper_motion = match m {
+                "drift" => openscreen_app::style_types::WallpaperMotionKind::Drift,
+                "aurora" => openscreen_app::style_types::WallpaperMotionKind::Aurora,
+                "waves" => openscreen_app::style_types::WallpaperMotionKind::Waves,
+                _ => openscreen_app::style_types::WallpaperMotionKind::None,
+            };
+        }
         if let Some(b) = obj.get("backgroundBlur").and_then(|v| v.as_f64()) {
-            style.bg_blur_pct = b as f32;
+            style.bg_blur_pct = if b > 1.0 {
+                b.clamp(0.0, 100.0) as f32
+            } else {
+                (b * 100.0).clamp(0.0, 100.0) as f32
+            };
+        }
+        if let Some(mb) = obj.get("motionBlurAmount").and_then(|v| v.as_f64()) {
+            style.motion_blur_pct = if mb > 1.0 {
+                mb.clamp(0.0, 100.0) as f32
+            } else {
+                (mb * 100.0).clamp(0.0, 100.0) as f32
+            };
+        }
+        if let Some(cp) = obj.get("webcamLayoutPreset").and_then(|v| v.as_str()) {
+            style.cam_preset = openscreen_app::style_types::CamLayoutPreset::from_key(cp);
+        }
+        if let Some(sh) = obj.get("webcamMaskShape").and_then(|v| v.as_str()) {
+            style.cam_shape = if sh == "original" {
+                openscreen_app::style_types::CamMaskShape::Rectangle
+            } else {
+                openscreen_app::style_types::CamMaskShape::Square
+            };
+        }
+        if let Some(anchor) = obj.get("webcamAnchor").and_then(|v| v.as_str()) {
+            style.cam_anchor = openscreen_app::style_types::CamAnchorKind::from_key(anchor);
+        }
+        if let Some(sz) = obj.get("webcamSizePreset").and_then(|v| v.as_f64()) {
+            style.cam_size_pct = sz as f32;
+        }
+        if let Some(mode) = obj.get("webcamBackgroundMode").and_then(|v| v.as_str()) {
+            style.cam_bg_mode = openscreen_app::style_types::CamBackgroundMode::from_key(mode);
+        }
+        if let Some(wsh) = obj.get("webcamShadowIntensity").and_then(|v| v.as_f64()) {
+            style.cam_shadow = shadow_intensity_to_level(wsh);
         }
         if let Some(cs) = obj.get("cursorSize").and_then(|v| v.as_f64()) {
             style.cursor_size = cs as f32;
@@ -588,10 +717,21 @@ pub fn extract_style_preset_from_doc(doc: &AxcutDocument) -> StylePresetAppearan
         if let Some(ct) = obj.get("cursorTheme").and_then(|v| v.as_str()) {
             style.cursor_theme = ct.to_string();
         }
-        if let Some(sm) = obj.get("cursorSmooth").and_then(|v| v.as_bool()) {
+        if let Some(sm) = obj.get("cursorSmoothing").and_then(|v| v.as_f64()) {
+            style.cursor_smooth = sm > 0.01;
+        } else if let Some(sm) = obj.get("cursorSmooth").and_then(|v| v.as_bool()) {
             style.cursor_smooth = sm;
         }
-        if let Some(cb) = obj.get("cursorClickBounce").and_then(|v| v.as_bool()) {
+        if let Some(c3d) = obj
+            .get("cursorModel3d")
+            .or_else(|| obj.get("cursor3d"))
+            .and_then(|v| v.as_bool())
+        {
+            style.cursor_3d = c3d;
+        }
+        if let Some(cb) = obj.get("cursorClickBounce").and_then(|v| v.as_f64()) {
+            style.click_bounce = cb > 0.01;
+        } else if let Some(cb) = obj.get("cursorClickBounce").and_then(|v| v.as_bool()) {
             style.click_bounce = cb;
         }
         if let Some(ci) = obj.get("cursorClickImpact").and_then(|v| v.as_bool()) {
@@ -671,12 +811,18 @@ pub fn apply_clip_edit_with_history(
     true
 }
 
-pub(crate) const FULL_FRAME: AxcutClipCropRegion =
-    AxcutClipCropRegion { x: 0.0, y: 0.0, width: 1.0, height: 1.0 };
+pub(crate) const FULL_FRAME: AxcutClipCropRegion = AxcutClipCropRegion {
+    x: 0.0,
+    y: 0.0,
+    width: 1.0,
+    height: 1.0,
+};
 
 /// Clip edits and handles are relative to the picture the user sees.
 pub(crate) fn display_crop(clip: &AxcutClip) -> AxcutClipCropRegion {
-    clip.crop_region.unwrap_or(FULL_FRAME).rotated(clip.rotation.unwrap_or_default())
+    clip.crop_region
+        .unwrap_or(FULL_FRAME)
+        .rotated(clip.rotation.unwrap_or_default())
 }
 
 /// The crop and rotation are applied atomically to the selected occurrence.
@@ -689,7 +835,12 @@ pub fn set_clip_crop_region(
     let Some(clip) = doc.timeline.clips.iter_mut().find(|c| c.id == clip_id) else {
         return false;
     };
-    let AxcutClipCropRegion { x, y, width, height } = display;
+    let AxcutClipCropRegion {
+        x,
+        y,
+        width,
+        height,
+    } = display;
     if ![x, y, width, height].iter().all(|n| n.is_finite()) || width <= 0.0 || height <= 0.0 {
         return false;
     }
@@ -716,10 +867,7 @@ pub fn toggle_word_cut_with_history(
             .retain(|tr| !(mid >= tr.start_sec && mid <= tr.end_sec));
         Ok(true)
     } else {
-        let asset_id = doc
-            .assets
-            .first()
-            .map(|a| a.id.clone());
+        let asset_id = doc.assets.first().map(|a| a.id.clone());
         history.apply(
             doc,
             DocumentCommand::TrimClip {
@@ -890,7 +1038,9 @@ pub fn markdown_to_pango_markup(md: &str) -> String {
                     2 => "medium",
                     _ => "small",
                 };
-                lines.push(format!("<span weight=\"bold\" size=\"{size}\">{esc}</span>"));
+                lines.push(format!(
+                    "<span weight=\"bold\" size=\"{size}\">{esc}</span>"
+                ));
             }
             MarkdownBlock::Bullet(text) => {
                 let esc = inline_markdown_to_pango(&text);
@@ -939,6 +1089,14 @@ pub enum UiExportQuality {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+pub enum UiVideoCodec {
+    #[default]
+    H264,
+    Hevc,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum UiGifSize {
     Small,
     #[default]
@@ -951,6 +1109,8 @@ pub enum UiGifSize {
 #[serde(rename_all = "camelCase")]
 pub struct ExportDialogState {
     pub format: ExportFormat,
+    #[serde(default)]
+    pub codec: UiVideoCodec,
     pub quality: UiExportQuality,
     pub fps: u32,
     #[serde(default = "default_gif_fps")]
@@ -976,6 +1136,7 @@ impl Default for ExportDialogState {
     fn default() -> Self {
         Self {
             format: ExportFormat::Mp4,
+            codec: UiVideoCodec::H264,
             quality: UiExportQuality::P1080,
             fps: 60,
             gif_fps: 20,
@@ -1019,7 +1180,11 @@ fn legacy_recording_mute(range: &openscreen_core::document::AxcutRange, duration
 pub fn is_recording_muted(doc: &AxcutDocument) -> bool {
     let duration = timeline_span_duration_sec(doc).max(1.0);
     openscreen_core::scene::recording_muted(doc)
-        || doc.timeline.mute_ranges.iter().any(|r| legacy_recording_mute(r, duration))
+        || doc
+            .timeline
+            .mute_ranges
+            .iter()
+            .any(|r| legacy_recording_mute(r, duration))
 }
 
 pub fn toggle_mute_recording_with_history(
@@ -1029,12 +1194,24 @@ pub fn toggle_mute_recording_with_history(
     let muted = !is_recording_muted(doc);
     let duration = timeline_span_duration_sec(doc).max(1.0);
     let before = doc.clone();
-    let editor = doc.legacy_editor.get_or_insert_with(|| serde_json::json!({}))
-        .as_object_mut().ok_or_else(|| anyhow::anyhow!("Invalid editor settings"))?;
+    let editor = doc
+        .legacy_editor
+        .get_or_insert_with(|| serde_json::json!({}))
+        .as_object_mut()
+        .ok_or_else(|| anyhow::anyhow!("Invalid editor settings"))?;
     editor.remove("muteRecording");
     editor.insert("recordingMuted".into(), muted.into());
-    doc.timeline.mute_ranges.retain(|r| !legacy_recording_mute(r, duration));
-    history.push_snapshot(if muted { "Mute recording" } else { "Unmute recording" }, before);
+    doc.timeline
+        .mute_ranges
+        .retain(|r| !legacy_recording_mute(r, duration));
+    history.push_snapshot(
+        if muted {
+            "Mute recording"
+        } else {
+            "Unmute recording"
+        },
+        before,
+    );
     Ok(muted)
 }
 
@@ -1235,7 +1412,11 @@ impl LinuxEditorState {
     }
 
     pub fn audio_plan(&self) -> AudioMixerPlan {
-        resolve_audio_mix(&self.doc, self.clock.timeline_sec, self.clock.mute_recording)
+        resolve_audio_mix(
+            &self.doc,
+            self.clock.timeline_sec,
+            self.clock.mute_recording,
+        )
     }
 
     pub fn chat_budget(&self) -> CompactionBudget {
@@ -1246,12 +1427,8 @@ impl LinuxEditorState {
         let Some(split) = compaction_split_index(&self.chat_messages) else {
             return false;
         };
-        self.chat_messages = apply_compaction(
-            &self.chat_messages,
-            split,
-            summary.into(),
-            now_iso8601(),
-        );
+        self.chat_messages =
+            apply_compaction(&self.chat_messages, split, summary.into(), now_iso8601());
         true
     }
 
@@ -1274,7 +1451,7 @@ impl LinuxEditorState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use openscreen_core::ai::{ModelTurnOutput, MockWireTransport};
+    use openscreen_core::ai::{MockWireTransport, ModelTurnOutput};
     use openscreen_core::document::{
         create_empty_document, AssetKind, AxcutAsset, AxcutClip, AxcutTranscript, AxcutZoomRegion,
         RegionOrigin, ZoomFocus,
@@ -1366,7 +1543,10 @@ mod tests {
         let mut doc = sample_doc();
         let mut upright = doc.timeline.clips[0].clone();
         upright.crop_region = Some(AxcutClipCropRegion {
-            x: 0.1, y: 0.2, width: 0.5, height: 0.3,
+            x: 0.1,
+            y: 0.2,
+            width: 0.5,
+            height: 0.3,
         });
         let mut turned = upright.clone();
         turned.id = "turned".into();
@@ -1379,7 +1559,11 @@ mod tests {
         assert_eq!(display_crop(&upright), upright.crop_region.unwrap());
 
         // The 2.5 editor moves a turned crop one step right and down.
-        let moved = AxcutClipCropRegion { x: 0.41, y: 0.51, ..shown };
+        let moved = AxcutClipCropRegion {
+            x: 0.41,
+            y: 0.51,
+            ..shown
+        };
         assert!(set_clip_crop_region(&mut doc, "turned", moved, true));
         let stored = doc.timeline.clips[0].crop_region.unwrap();
         assert!((stored.x - 0.09).abs() < 1e-9, "{stored:?}");
@@ -1392,7 +1576,12 @@ mod tests {
 
         // Toggling the orientation keeps the same pixels of the same source.
         let upright_view = reopened.rotated(180);
-        assert!(set_clip_crop_region(&mut doc, "turned", upright_view, false));
+        assert!(set_clip_crop_region(
+            &mut doc,
+            "turned",
+            upright_view,
+            false
+        ));
         assert_eq!(doc.timeline.clips[0].rotation, None);
         assert_eq!(doc.timeline.clips[0].crop_region.unwrap(), stored);
         assert!(set_clip_crop_region(&mut doc, "turned", FULL_FRAME, true));
@@ -1407,15 +1596,31 @@ mod tests {
         let mut doc = sample_doc();
         for lane in ["legacy", NARRATION, GENERATED_NARRATION] {
             doc.audio_tracks.push(AxcutAudioTrack {
-                id: lane.into(), track_id: Some(lane.into()), asset_id: "a1".into(),
-                clip_id: Some("c1".into()), source_start_sec: Some(0.), source_end_sec: Some(1.),
-                start_ms: 0., end_ms: 1000., kind: AudioTrackKind::Voiceover, duration_sec: 1.,
-                offset_ms: 0, gain_db: 0., loop_enabled: false, fade_in_ms: 0, fade_out_ms: 0,
-                end_overflow_ms: None, muted: false, label: lane.into(), origin: RegionOrigin::User,
+                id: lane.into(),
+                track_id: Some(lane.into()),
+                asset_id: "a1".into(),
+                clip_id: Some("c1".into()),
+                source_start_sec: Some(0.),
+                source_end_sec: Some(1.),
+                start_ms: 0.,
+                end_ms: 1000.,
+                kind: AudioTrackKind::Voiceover,
+                duration_sec: 1.,
+                offset_ms: 0,
+                gain_db: 0.,
+                loop_enabled: false,
+                fade_in_ms: 0,
+                fade_out_ms: 0,
+                end_overflow_ms: None,
+                muted: false,
+                label: lane.into(),
+                origin: RegionOrigin::User,
             });
         }
         let model = V4TimelineModel::build(&doc, 0., 1000., false, 1.);
-        let ids: Vec<_> = model.pills.iter()
+        let ids: Vec<_> = model
+            .pills
+            .iter()
             .filter(|p| p.lane == TimelineTrackLane::AudioTrack)
             .map(|p| p.id.as_str())
             .collect();
@@ -1440,10 +1645,17 @@ mod tests {
         clip.timeline_start_sec = 12.;
         clip.timeline_end_sec = 24.;
         doc.timeline.clips.push(clip);
-        doc.timeline.trim_ranges.push(openscreen_core::document::AxcutTrimRange {
-            id: "cut".into(), asset_id: "a1".into(), clip_id: Some("c1".into()),
-            start_sec: 2., end_sec: 3., reason: "test".into(), origin: RegionOrigin::User,
-        });
+        doc.timeline
+            .trim_ranges
+            .push(openscreen_core::document::AxcutTrimRange {
+                id: "cut".into(),
+                asset_id: "a1".into(),
+                clip_id: Some("c1".into()),
+                start_sec: 2.,
+                end_sec: 3.,
+                reason: "test".into(),
+                origin: RegionOrigin::User,
+            });
         let (media, time) = resolve_media_source_at(&doc, 5.).unwrap();
         assert_eq!((media.screen_path, time), (first, 5.));
         let (media, time) = resolve_media_source_at(&doc, 17.).unwrap();
@@ -1534,11 +1746,13 @@ mod tests {
 
         // Earlier GTK builds recorded a whole-ruler mute as a range.
         doc.legacy_editor = None;
-        doc.timeline.mute_ranges.push(openscreen_core::document::AxcutRange {
-            start_sec: 0.0,
-            end_sec: 12.0,
-            reason: "Mute recording".into(),
-        });
+        doc.timeline
+            .mute_ranges
+            .push(openscreen_core::document::AxcutRange {
+                start_sec: 0.0,
+                end_sec: 12.0,
+                reason: "Mute recording".into(),
+            });
         assert!(is_recording_muted(&doc));
         assert!(!toggle_mute_recording_with_history(&mut history, &mut doc).unwrap());
         assert_eq!(doc.timeline.mute_ranges, vec![local]);
@@ -1580,5 +1794,89 @@ mod tests {
             assert_eq!(part.clip_id.as_ref(), Some(&doc.timeline.clips[index].id));
             assert_eq!((part.start_ms, part.end_ms), (start, end));
         }
+    }
+
+    #[test]
+    fn style_preset_writes_canonical_core_keys_with_zero_dead_keys_and_unit_scalars() {
+        let mut doc = sample_doc();
+        set_legacy_editor_field(
+            &mut doc,
+            "wallpaperGradient",
+            serde_json::json!({ "angleDeg": 90.0, "stops": ["#000000", "#ffffff"] }),
+        );
+        let style = StylePresetAppearance {
+            wallpaper_value: "/wallpapers/wallpaper3.jpg".to_string(),
+            wallpaper_motion: openscreen_app::style_types::WallpaperMotionKind::Aurora,
+            bg_blur_pct: 50.0,
+            aspect_ratio: "Auto".to_string(),
+            frame_style: openscreen_app::style_types::FrameStyleKind::Browser,
+            frame_theme: openscreen_app::style_types::FrameThemeKind::Light,
+            shadow_level: openscreen_app::style_types::ShadowLevelKind::Strong,
+            padding_pct: 36.0,
+            roundness_px: 18.0,
+            motion_blur_pct: 40.0,
+            cam_preset: openscreen_app::style_types::CamLayoutPreset::DualFrame,
+            cam_shape: openscreen_app::style_types::CamMaskShape::Rectangle,
+            cam_anchor: openscreen_app::style_types::CamAnchorKind::TopLeft,
+            cam_size_pct: 28.0,
+            cam_bg_mode: openscreen_app::style_types::CamBackgroundMode::Transparent,
+            cam_shadow: openscreen_app::style_types::ShadowLevelKind::Light,
+            cursor_theme: "prism-glow".to_string(),
+            cursor_size: 3.2,
+            cursor_smooth: true,
+            cursor_3d: true,
+            click_bounce: true,
+            click_impact: true,
+        };
+        apply_style_preset_to_doc(&mut doc, &style);
+        let le = doc.legacy_editor.as_ref().unwrap().as_object().unwrap();
+
+        // Canonical keys & types
+        assert!(le.get("wallpaperGradient").is_none());
+        assert_eq!(le["aspectRatio"], "auto");
+        assert_eq!(le["frame"], "window");
+        assert_eq!(le["frameTheme"], "light");
+        assert_eq!(le["wallpaperMotion"], "aurora");
+        assert!((le["backgroundBlur"].as_f64().unwrap() - 0.5).abs() < 1e-6);
+        assert!((le["motionBlurAmount"].as_f64().unwrap() - 0.4).abs() < 1e-6);
+        assert!((le["shadowIntensity"].as_f64().unwrap() - 0.85).abs() < 1e-6);
+        assert_eq!(le["webcamLayoutPreset"], "dual-frame");
+        assert_eq!(le["webcamMaskShape"], "original");
+        assert_eq!(le["webcamAnchor"], "top-left");
+        assert_eq!(le["webcamBackgroundMode"], "transparent");
+        assert!((le["webcamShadowIntensity"].as_f64().unwrap() - 0.25).abs() < 1e-6);
+        assert_eq!(le["cursorTheme"], "prism-glow");
+        assert_eq!(le["cursorModel3d"], true);
+        assert!((le["cursorSmoothing"].as_f64().unwrap() - 0.3).abs() < 1e-6);
+        assert!((le["cursorClickBounce"].as_f64().unwrap() - 1.0).abs() < 1e-6);
+        assert_eq!(le["cursorClickImpact"], true);
+
+        // Zero dead/wrong keys
+        for dead in [
+            "shadowLevel",
+            "frameStyle",
+            "motionBlur",
+            "cameraPreset",
+            "cameraShape",
+            "cameraSize",
+            "cameraBackgroundMode",
+            "cursorSmooth",
+        ] {
+            assert!(
+                le.get(dead).is_none(),
+                "dead preset key `{dead}` must not be written"
+            );
+        }
+
+        // Round-trip extraction matches canonical values
+        let extracted = extract_style_preset_from_doc(&doc);
+        assert_eq!(extracted.shadow_level, style.shadow_level);
+        assert_eq!(extracted.cam_bg_mode, style.cam_bg_mode);
+        assert_eq!(extracted.cam_anchor, style.cam_anchor);
+        assert_eq!(extracted.cursor_3d, true);
+        assert_eq!(extracted.cursor_smooth, true);
+        assert_eq!(extracted.click_bounce, true);
+        assert!((extracted.bg_blur_pct - 50.0).abs() < 1e-4);
+        assert!((extracted.motion_blur_pct - 40.0).abs() < 1e-4);
     }
 }

@@ -28,6 +28,8 @@ pub mod narration_media;
 pub mod narration_clips;
 #[cfg(feature = "compositor-bridge")]
 pub mod native_export;
+#[cfg(feature = "compositor-bridge")]
+pub use openscreen_compositor;
 pub mod presets_store;
 pub mod recordings_store;
 pub mod scene_assets;

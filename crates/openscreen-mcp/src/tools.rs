@@ -353,6 +353,11 @@ pub trait McpSpeechBackend: Send + Sync {
 
 pub type ProjectSavedCallback = Arc<dyn Fn(&str) + Send + Sync>;
 pub type VideoExporter = fn(&AxcutDocument, &VideoExport) -> Result<Value>;
+pub type ShaderEffectChecker = fn(
+    &str,
+    &[openscreen_core::scene::ShaderParamDecl],
+    bool,
+) -> std::result::Result<openscreen_core::document::ShaderEffectCost, String>;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -375,6 +380,8 @@ impl VideoExport {
 pub struct McpCoreContext {
     pub store: ProjectStore,
     pub exporter: Option<VideoExporter>,
+    /// Optional compositor-backed WGSL shader validator (`shader_fx::check_for_agent`).
+    pub shader_checker: Option<ShaderEffectChecker>,
     /// Optional local lookup after ProjectStore has relinked saved media.
     pub media_probe: Option<fn(&mut AxcutDocument)>,
     pub mcp_edits_enabled: Arc<AtomicBool>,
@@ -391,6 +398,7 @@ impl McpCoreContext {
             require_checkpoint_for_closed: true,
             speech_backend: None,
             exporter: None,
+            shader_checker: None,
             media_probe: None,
             on_project_saved: None,
         }
@@ -634,19 +642,131 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
         },
         McpToolDefinition {
             name: "removeModifier",
-            description: "Remove a timeline trim, zoom region, or annotation by its modifier `id`.",
+            description: "Remove a timeline trim, zoom region, annotation, or shader effect range by its modifier `id` (pruning unused shader definitions).",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "projectId": { "type": "string" },
                     "id": { "type": "string" },
-                    "kind": { "type": "string", "enum": ["trim", "zoom", "annotation"] }
+                    "kind": { "type": "string", "enum": ["trim", "zoom", "annotation", "shaderEffect"] }
                 },
                 "required": ["projectId", "id"]
             }),
             annotations: McpToolAnnotations {
                 read_only_hint: false,
                 destructive_hint: true,
+                open_world_hint: false,
+            },
+        },
+        McpToolDefinition {
+            name: "addEffect",
+            description: "Place an Off-Menu runtime WGSL shader effect over `[startSec, endSec]`. Pass `effect` (`{ name, description, code, params?, image? }`) defining `fn effect(uv: vec2<f32>) -> vec4<f32>` to author a new shader effect, or `effectId` to reuse an existing project definition.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "projectId": { "type": "string" },
+                    "startSec": { "type": "number" },
+                    "endSec": { "type": "number" },
+                    "effectId": { "type": "string" },
+                    "effect": {
+                        "type": "object",
+                        "properties": {
+                            "name": { "type": "string" },
+                            "description": { "type": "string" },
+                            "code": { "type": "string" },
+                            "params": { "type": "array" },
+                            "image": { "type": ["string", "object"] }
+                        },
+                        "required": ["name", "code"]
+                    },
+                    "values": { "type": "object" },
+                    "animate": { "type": "object" },
+                    "target": { "type": "string", "enum": ["image", "text", "both"] }
+                },
+                "required": ["projectId", "startSec", "endSec"]
+            }),
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                open_world_hint: false,
+            },
+        },
+        McpToolDefinition {
+            name: "setEffect",
+            description: "Move, tune parameter values, keyframe-animate, or switch target on a placed shader effect region (`effectRegionId`).",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "projectId": { "type": "string" },
+                    "effectRegionId": { "type": "string" },
+                    "startSec": { "type": "number" },
+                    "endSec": { "type": "number" },
+                    "values": { "type": "object" },
+                    "animate": { "type": "object" },
+                    "target": { "type": "string", "enum": ["image", "text", "both"] }
+                },
+                "required": ["projectId", "effectRegionId"]
+            }),
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                open_world_hint: false,
+            },
+        },
+        McpToolDefinition {
+            name: "setEffectDefinition",
+            description: "Update a shader effect definition (`name`, `description`, WGSL `code`, `params`, or `image`) across all placed regions using `effectId`.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "projectId": { "type": "string" },
+                    "effectId": { "type": "string" },
+                    "name": { "type": "string" },
+                    "description": { "type": "string" },
+                    "code": { "type": "string" },
+                    "params": { "type": "array" },
+                    "image": { "type": ["string", "object", "null"] }
+                },
+                "required": ["projectId", "effectId"]
+            }),
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                open_world_hint: false,
+            },
+        },
+        McpToolDefinition {
+            name: "getEffect",
+            description: "Inspect a shader effect definition (including WGSL source `code`, `params`, `cost`) and all regions where it is placed.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "projectId": { "type": "string" },
+                    "effectId": { "type": "string" }
+                },
+                "required": ["projectId", "effectId"]
+            }),
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                open_world_hint: false,
+            },
+        },
+        McpToolDefinition {
+            name: "checkShaderEffect",
+            description: "Compile-check a custom WGSL Off-Menu shader (`fn effect(uv: vec2<f32>) -> vec4<f32>`) on the native GPU backend and return its cost tier without modifying any project.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "code": { "type": "string" },
+                    "params": { "type": "array" },
+                    "image": { "type": "boolean" }
+                },
+                "required": ["code"]
+            }),
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
                 open_world_hint: false,
             },
         },
@@ -1030,6 +1150,7 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
                 .as_deref()
                 .and_then(|pid| doc.assets.iter().find(|a| a.id == pid))
                 .or_else(|| doc.assets.first());
+            let (effects, effect_definitions) = openscreen_core::ai::shader_effect_summary_json(&doc);
             McpCallToolResult::ok_json(&json!({
                 "project": doc.project,
                 "schemaVersion": doc.schema_version,
@@ -1043,6 +1164,8 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
                         || doc.transcript.as_ref().is_some_and(|t| t.asset_id == a.id),
                 })).collect::<Vec<_>>(),
                 "primaryAssetId": primary.map(|a| &a.id),
+                "effects": effects,
+                "effectDefinitions": effect_definitions,
                 "counts": {
                     "clips": doc.timeline.clips.len(),
                     "trims": doc.timeline.trim_ranges.len(),
@@ -1319,6 +1442,7 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
             let kind = args.get("kind").and_then(Value::as_str);
             apply_project_mutation(ctx, name, project_id, true, |doc| {
                 let mut removed = false;
+                let mut removed_shader = false;
                 if matches!(kind, None | Some("trim")) {
                     removed |= pills::remove_trim_pill(doc, id);
                 }
@@ -1328,10 +1452,95 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
                 if matches!(kind, None | Some("annotation")) {
                     removed |= pills::remove_region_pill(&mut doc.annotations, id);
                 }
+                if matches!(kind, None | Some("shaderEffect")) {
+                    let hit = doc
+                        .shader_effect_ranges
+                        .as_mut()
+                        .is_some_and(|ranges| pills::remove_region_pill(ranges, id));
+                    if hit {
+                        openscreen_core::ai::prune_unused_shader_effects(doc);
+                        removed = true;
+                        removed_shader = true;
+                    }
+                }
                 if !removed {
                     bail!("modifier `{id}` not found");
                 }
-                Ok(json!({ "removed": id }))
+                if removed_shader {
+                    Ok(json!({ "removed": id, "kind": "shaderEffect" }))
+                } else {
+                    Ok(json!({ "removed": id }))
+                }
+            })
+        }
+
+        "checkShaderEffect" => {
+            let empty = openscreen_core::document::create_empty_document(
+                "shader_check",
+                "Shader Check",
+                "1970-01-01T00:00:00Z",
+            );
+            let args_json = serde_json::to_string(args)?;
+            let checker_fn = ctx.shader_checker;
+            let checker_ref: Option<&openscreen_core::ai::ShaderEffectChecker<'_>> =
+                checker_fn.as_ref().map(|f| f as &openscreen_core::ai::ShaderEffectChecker<'_>);
+            let exec = openscreen_core::ai::execute_agent_tool_with_checker(
+                &empty,
+                "checkShaderEffect",
+                &args_json,
+                false,
+                checker_ref,
+            );
+            let val: Value =
+                serde_json::from_str(&exec.result_json).unwrap_or_else(|_| json!({ "raw": exec.result_json }));
+            if exec.ok {
+                McpCallToolResult::ok_json(&val)
+            } else {
+                McpCallToolResult::err_json(&val)
+            }
+        }
+
+        "getEffect" => {
+            let project_id = require_str(args, "projectId")?;
+            let doc = ctx.read_project(project_id)?;
+            let args_json = serde_json::to_string(args)?;
+            let exec = openscreen_core::ai::execute_agent_tool(&doc, "getEffect", &args_json, false);
+            let val: Value =
+                serde_json::from_str(&exec.result_json).unwrap_or_else(|_| json!({ "raw": exec.result_json }));
+            if exec.ok {
+                McpCallToolResult::ok_json(&val)
+            } else {
+                McpCallToolResult::err_json(&val)
+            }
+        }
+
+        "addEffect" | "setEffect" | "setEffectDefinition" => {
+            let project_id = require_str(args, "projectId")?;
+            let args_json = serde_json::to_string(args)?;
+            let checker_fn = ctx.shader_checker;
+            apply_project_mutation(ctx, name, project_id, true, |doc| {
+                let checker_ref: Option<&openscreen_core::ai::ShaderEffectChecker<'_>> =
+                    checker_fn.as_ref().map(|f| f as &openscreen_core::ai::ShaderEffectChecker<'_>);
+                let exec = openscreen_core::ai::execute_agent_tool_with_checker(
+                    doc,
+                    name,
+                    &args_json,
+                    true,
+                    checker_ref,
+                );
+                let val: Value = serde_json::from_str(&exec.result_json)
+                    .unwrap_or_else(|_| json!({ "error": exec.result_json }));
+                if !exec.ok {
+                    let msg = val
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .unwrap_or("shader effect edit failed");
+                    bail!("{msg}");
+                }
+                if let Some(updated) = exec.document {
+                    *doc = updated;
+                }
+                Ok(val)
             })
         }
 
@@ -2231,6 +2440,88 @@ mod tests {
             "fal"
         );
         assert!(saved.layout_regions.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn offmenu_mcp_tools_add_get_set_definition_check_and_remove_shader_effect() {
+        let dir = std::env::temp_dir().join(format!(
+            "openscreen_mcp_offmenu_{}",
+            next_unique_id("t")
+        ));
+        let store = ProjectStore::new(&dir);
+        let mut doc = openscreen_core::document::create_empty_document(
+            "p_fx",
+            "Off-Menu FX",
+            "2026-12-19T00:00:00Z",
+        );
+        doc.timeline.clips.push(AxcutClip {
+            id: "c1".into(),
+            asset_id: "a1".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(10.0),
+            timeline_start_sec: 0.0,
+            timeline_end_sec: 10.0,
+            word_refs: Vec::new(),
+            origin: RegionOrigin::System,
+            reason: "Main".into(),
+            crop_region: None,
+            rotation: None,
+            inserted_speech: None,
+        });
+        store.save_project(doc).unwrap();
+        let mut ctx = McpCoreContext::new(ProjectStore::new(&dir), true);
+        ctx.require_checkpoint_for_closed = false;
+
+        let check = call_tool(
+            &ctx,
+            "checkShaderEffect",
+            &json!({ "code": "fn effect(uv: vec2<f32>) -> vec4<f32> { return frame(uv); }" }),
+        );
+        assert!(!check.is_error, "checkShaderEffect failed: {}", check.content[0].text);
+
+        let add = call_tool(
+            &ctx,
+            "addEffect",
+            &json!({
+                "projectId": "p_fx",
+                "startSec": 1.0,
+                "endSec": 5.0,
+                "effect": {
+                    "name": "Sepia",
+                    "description": "Warm sepia look",
+                    "code": "fn effect(uv: vec2<f32>) -> vec4<f32> { let c = frame(uv); return vec4<f32>(c.rgb * vec3<f32>(1.0, 0.9, 0.7), c.a); }"
+                }
+            }),
+        );
+        assert!(!add.is_error, "addEffect failed: {}", add.content[0].text);
+        let add_val: Value = serde_json::from_str(&add.content[0].text).unwrap();
+        let effect_id = add_val["effectId"].as_str().unwrap().to_owned();
+        let region_id = add_val["effectRegionId"].as_str().unwrap().to_owned();
+
+        let summary = call_tool(&ctx, "getProjectSummary", &json!({ "projectId": "p_fx" }));
+        assert!(!summary.is_error);
+        let summary_val: Value = serde_json::from_str(&summary.content[0].text).unwrap();
+        assert_eq!(summary_val["effects"].as_array().unwrap().len(), 1);
+        assert_eq!(summary_val["effectDefinitions"].as_array().unwrap().len(), 1);
+
+        let got = call_tool(
+            &ctx,
+            "getEffect",
+            &json!({ "projectId": "p_fx", "effectId": effect_id }),
+        );
+        assert!(!got.is_error);
+        assert!(got.content[0].text.contains("Sepia"));
+
+        let removed = call_tool(
+            &ctx,
+            "removeModifier",
+            &json!({ "projectId": "p_fx", "id": region_id, "kind": "shaderEffect" }),
+        );
+        assert!(!removed.is_error, "removeModifier failed: {}", removed.content[0].text);
+        let final_doc = store.get_project("p_fx").unwrap();
+        assert!(final_doc.shader_effect_ranges.as_deref().unwrap_or(&[]).is_empty());
+        assert!(final_doc.shader_effects.as_deref().unwrap_or(&[]).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

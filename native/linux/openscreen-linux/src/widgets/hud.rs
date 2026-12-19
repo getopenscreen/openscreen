@@ -24,11 +24,11 @@ use openscreen_app::settings_store::{
 };
 
 use crate::capture::{
-    discover_pipewire_helper, enumerate_linux_microphones, is_portal_cancelled_error,
-    resolve_effective_recordings_dir, unmute_linux_microphone, AudioCaptureConfig,
-    AudioInputDevice, CursorCaptureMode, FinishedRecording, LiveMicLevelMeter, MicCaptureConfig,
-    NativeLinuxRecordingRequest, PipeWireCaptureProcess, PipeWireHelperEvent, SystemAudioConfig,
-    VideoCaptureConfig, X11Source,
+    derive_webcam_output_path, discover_pipewire_helper, enumerate_linux_microphones,
+    is_portal_cancelled_error, resolve_effective_recordings_dir, unmute_linux_microphone,
+    AudioCaptureConfig, AudioInputDevice, CursorCaptureMode, FinishedRecording, LiveMicLevelMeter,
+    MicCaptureConfig, NativeLinuxRecordingRequest, PipeWireCaptureProcess, PipeWireHelperEvent,
+    SystemAudioConfig, VideoCaptureConfig, WebcamCaptureConfig, X11Source,
 };
 use crate::desktop::{detect_session_kind, DesktopSessionKind, HudWaylandPolicy, HudWindowCommand};
 use crate::i18n::{
@@ -54,8 +54,33 @@ pub struct HudOptions {
     pub on_quit: Rc<dyn Fn()>,
 }
 
-const CAMERA_BUBBLE_SIZES: [(i32, i32); 4] = [(180, 135), (240, 180), (320, 240), (400, 300)];
+const CAMERA_BUBBLE_SIZES: [(i32, i32); 4] = [(176, 99), (240, 135), (320, 180), (400, 225)];
 const DEFAULT_CAMERA_BUBBLE_SIZE_IDX: usize = 1;
+
+/// Canonical countdown overlay geometry (centered circular progress ring + safe outer margin
+/// so drop shadow and ring stroke are never clipped at window edges).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CountdownOverlayGeometry {
+    pub panel_w: i32,
+    pub panel_h: i32,
+    pub ring_center_x: f64,
+    pub ring_center_y: f64,
+    pub ring_radius: f64,
+    pub ring_line_width: f64,
+    pub outer_margin: f64,
+}
+
+impl CountdownOverlayGeometry {
+    pub const DEFAULT: Self = Self {
+        panel_w: 240,
+        panel_h: 256,
+        ring_center_x: 120.0,
+        ring_center_y: 110.0,
+        ring_radius: 74.0,
+        ring_line_width: 5.0,
+        outer_margin: 28.0,
+    };
+}
 
 fn camera_quality_to_index(raw: &str) -> u32 {
     match sanitize_camera_quality(raw).as_str() {
@@ -91,6 +116,9 @@ struct HudRuntimeState {
     capture: Option<PipeWireCaptureProcess>,
     countdown_active: bool,
     countdown_remaining: u8,
+    countdown_progress: f64,
+    popover_open: bool,
+    popover_poll_source: Option<glib::SourceId>,
     mic_meter: Option<LiveMicLevelMeter>,
     mic_level: f32,
     cam_stream: Option<LiveCameraPreviewStream>,
@@ -211,6 +239,9 @@ impl HudWindowWidget {
             capture: None,
             countdown_active: false,
             countdown_remaining: 0,
+            countdown_progress: 1.0,
+            popover_open: false,
+            popover_poll_source: None,
             mic_meter: None,
             mic_level: 0.0,
             cam_stream: None,
@@ -390,14 +421,16 @@ impl HudWindowWidget {
         settings_btn.set_tooltip_text(Some("Device settings"));
 
         let settings_popover = gtk4::Popover::new();
+        settings_popover.add_css_class("openscreen-hud-popover");
         settings_popover.set_position(gtk4::PositionType::Top);
         let pop_box = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
         pop_box.add_css_class("openscreen-popover-surface");
         pop_box.set_width_request(340);
 
         let pop_hdr = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-        let pop_title =
-            gtk4::Label::new(Some(&catalog.t_or("launch.deviceSettings.title", "Device settings")));
+        let pop_title = gtk4::Label::new(Some(
+            &catalog.t_or("launch.deviceSettings.title", "Device settings"),
+        ));
         pop_title.add_css_class("title-4");
         pop_title.set_xalign(0.0);
         pop_title.set_hexpand(true);
@@ -444,11 +477,8 @@ impl HudWindowWidget {
         hud_mic_muted_lbl.add_css_class("openscreen-badge-warn");
         hud_mic_muted_lbl.set_hexpand(true);
         hud_mic_muted_lbl.set_xalign(0.0);
-        let hud_mic_unmute_btn = gtk4::Button::with_label(if is_fr_init {
-            "Réactiver"
-        } else {
-            "Unmute"
-        });
+        let hud_mic_unmute_btn =
+            gtk4::Button::with_label(if is_fr_init { "Réactiver" } else { "Unmute" });
         hud_mic_unmute_btn.add_css_class("openscreen-rec-picker-btn");
         hud_mic_muted_row.append(&hud_mic_muted_lbl);
         hud_mic_muted_row.append(&hud_mic_unmute_btn);
@@ -502,9 +532,10 @@ impl HudWindowWidget {
             });
         }
         vu_row.append(&mic_vu_area);
-        let vu_hint = gtk4::Label::new(Some(
-            &catalog.t_or("launch.deviceSettings.micHint", "Live microphone input level"),
-        ));
+        let vu_hint = gtk4::Label::new(Some(&catalog.t_or(
+            "launch.deviceSettings.micHint",
+            "Live microphone input level",
+        )));
         vu_hint.add_css_class("caption");
         vu_hint.add_css_class("openscreen-muted");
         vu_hint.set_xalign(0.0);
@@ -536,7 +567,8 @@ impl HudWindowWidget {
                     let mut st = rt_ref.borrow_mut();
                     st.selected_camera = Some(c.path.clone());
                     if st.cam_stream.is_some() {
-                        st.cam_stream = Some(LiveCameraPreviewStream::start(c.path.clone(), 320, 180));
+                        st.cam_stream =
+                            Some(LiveCameraPreviewStream::start(c.path.clone(), 320, 180));
                     }
                 }
             });
@@ -572,7 +604,7 @@ impl HudWindowWidget {
         // 16:9 Live mirrored Camera preview inside Device Settings (hidden when no camera detected)
         let popover_cam_area = gtk4::DrawingArea::new();
         popover_cam_area.set_content_width(316);
-        popover_cam_area.set_content_height(136);
+        popover_cam_area.set_content_height(178);
         popover_cam_area.set_visible(!real_cams.is_empty());
         {
             let rt_ref = Rc::clone(&runtime);
@@ -584,7 +616,10 @@ impl HudWindowWidget {
 
         // 3s Countdown toggle + Auto-zoom toggle
         let countdown_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-        let countdown_lbl = gtk4::Label::new(Some(&format!("{} · 3 s", catalog.t_or("editor.rec.countdown", "Countdown"))));
+        let countdown_lbl = gtk4::Label::new(Some(&format!(
+            "{} · 3 s",
+            catalog.t_or("editor.rec.countdown", "Countdown")
+        )));
         countdown_lbl.set_hexpand(true);
         countdown_lbl.set_xalign(0.0);
         let countdown_switch = gtk4::Switch::new();
@@ -607,7 +642,9 @@ impl HudWindowWidget {
         pop_box.append(&countdown_row);
 
         let az_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-        let az_lbl = gtk4::Label::new(Some(&catalog.t_or("editor.rec.autoZoom", "Auto-zoom after recording")));
+        let az_lbl = gtk4::Label::new(Some(
+            &catalog.t_or("editor.rec.autoZoom", "Auto-zoom after recording"),
+        ));
         az_lbl.set_hexpand(true);
         az_lbl.set_wrap(true);
         az_lbl.set_xalign(0.0);
@@ -663,11 +700,7 @@ impl HudWindowWidget {
                 pop_ref.popdown();
                 if let Some(w) = win_weak.upgrade() {
                     let cat = LocaleCatalog::load_default(&rt_ref.borrow().locale);
-                    super::header_bar::present_update_check_dialog(
-                        &w,
-                        &cat,
-                        hud_install_channel,
-                    );
+                    super::header_bar::present_update_check_dialog(&w, &cat, hud_install_channel);
                 }
             });
         }
@@ -687,7 +720,8 @@ impl HudWindowWidget {
         settings_popover.set_child(Some(&pop_scroll));
         settings_btn.set_popover(Some(&settings_popover));
 
-        // Start/stop live Mic VU meter & V4L2 camera preview when popover opens/closes
+        // Start/stop live Mic VU meter & V4L2 camera preview when popover opens/closes.
+        // Tracks a single `popover_poll_source` so reopening never leaks duplicate 50 ms timers.
         {
             let rt_ref = Rc::clone(&runtime);
             let vu_ref = mic_vu_area.clone();
@@ -697,12 +731,16 @@ impl HudWindowWidget {
                 pop_scroll_ref.vadjustment().set_value(0.0);
                 {
                     let mut st = rt_ref.borrow_mut();
+                    st.popover_open = true;
+                    if let Some(old_id) = st.popover_poll_source.take() {
+                        old_id.remove();
+                    }
                     let m = st.selected_mic.clone();
                     let c = st.selected_camera.clone();
                     if st.mic_meter.is_none() {
                         st.mic_meter = Some(LiveMicLevelMeter::start(m));
                     }
-                    if st.cam_stream.is_none() {
+                    if st.cam_stream.is_none() && st.capture.is_none() {
                         if let Some(p) = c {
                             st.cam_stream = Some(LiveCameraPreviewStream::start(p, 320, 180));
                         }
@@ -711,10 +749,11 @@ impl HudWindowWidget {
                 let rt_poll = Rc::clone(&rt_ref);
                 let vu_poll = vu_ref.clone();
                 let cam_poll = cam_area_ref.clone();
-                glib::timeout_add_local(Duration::from_millis(50), move || {
+                let src_id = glib::timeout_add_local(Duration::from_millis(50), move || {
                     {
                         let mut st = rt_poll.borrow_mut();
-                        if st.mic_meter.is_none() && st.cam_stream.is_none() {
+                        if !st.popover_open || (st.mic_meter.is_none() && st.cam_stream.is_none()) {
+                            st.popover_poll_source = None;
                             return glib::ControlFlow::Break;
                         }
                         st.mic_level = st
@@ -727,6 +766,7 @@ impl HudWindowWidget {
                     cam_poll.queue_draw();
                     glib::ControlFlow::Continue
                 });
+                rt_ref.borrow_mut().popover_poll_source = Some(src_id);
             });
         }
         {
@@ -736,6 +776,10 @@ impl HudWindowWidget {
             settings_popover.connect_closed(move |_| {
                 {
                     let mut st = rt_ref.borrow_mut();
+                    st.popover_open = false;
+                    if let Some(id) = st.popover_poll_source.take() {
+                        id.remove();
+                    }
                     st.mic_meter = None;
                     st.mic_level = 0.0;
                     if !pol_ref.borrow().camera_active {
@@ -761,7 +805,9 @@ impl HudWindowWidget {
             "#08090d",
             "input-mouse-symbolic",
         )));
-        cursor_btn.set_tooltip_text(Some("Editable cursor (hide OS cursor & record cursor sidecar)"));
+        cursor_btn.set_tooltip_text(Some(
+            "Editable cursor (hide OS cursor & record cursor sidecar)",
+        ));
 
         // 7. Record / Stop + Live Timer Pill (exact 36x36 circle when idle)
         let record_btn = gtk4::Button::new();
@@ -769,7 +815,12 @@ impl HudWindowWidget {
         let rec_inner = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
         rec_inner.set_halign(gtk4::Align::Center);
         rec_inner.set_valign(gtk4::Align::Center);
-        let rec_icon = lucide_image(VectorIcon::RecordDot, 14, "#ef4444", "media-record-symbolic");
+        let rec_icon = lucide_image(
+            VectorIcon::RecordDot,
+            14,
+            "#ef4444",
+            "media-record-symbolic",
+        );
         let record_label = gtk4::Label::new(Some(""));
         record_label.add_css_class("monospace");
         record_label.set_visible(false);
@@ -988,9 +1039,8 @@ impl HudWindowWidget {
             });
         }
         {
-            let scroll_ctrl = gtk4::EventControllerScroll::new(
-                gtk4::EventControllerScrollFlags::VERTICAL,
-            );
+            let scroll_ctrl =
+                gtk4::EventControllerScroll::new(gtk4::EventControllerScrollFlags::VERTICAL);
             let scroll_y_ref = Rc::clone(&notes_mirror_scroll_y);
             let max_y_ref = Rc::clone(&notes_mirror_max_y);
             let canvas_ref = mirror_canvas.clone();
@@ -1299,6 +1349,7 @@ impl HudWindowWidget {
         lang_btn.set_tooltip_text(Some("Language"));
 
         let lang_popover = gtk4::Popover::new();
+        lang_popover.add_css_class("openscreen-hud-popover");
         lang_popover.set_position(gtk4::PositionType::Top);
         let lang_scroll = gtk4::ScrolledWindow::new();
         lang_scroll.set_min_content_width(210);
@@ -1451,7 +1502,8 @@ impl HudWindowWidget {
                     let mut st = rt_ref.borrow_mut();
                     let max_idx = CAMERA_BUBBLE_SIZES.len() - 1;
                     let next = if delta < 0 {
-                        st.camera_bubble_size_idx.saturating_sub(delta.unsigned_abs())
+                        st.camera_bubble_size_idx
+                            .saturating_sub(delta.unsigned_abs())
                     } else {
                         st.camera_bubble_size_idx
                             .saturating_add(delta as usize)
@@ -1502,18 +1554,38 @@ impl HudWindowWidget {
         }
         floating_camera_win.set_child(Some(&cam_overlay));
 
-        // Floating 3..2..1 Countdown Overlay (`Escape` cancels)
+        // Floating 3..2..1 Centered Countdown Overlay with animated circular progress ring (`Escape` cancels)
+        let cd_geom = CountdownOverlayGeometry::DEFAULT;
         let countdown_win = gtk4::Window::builder()
             .application(app)
             .title("Countdown")
             .decorated(false)
             .resizable(false)
+            .default_width(cd_geom.panel_w)
+            .default_height(cd_geom.panel_h)
             .build();
         countdown_win.add_css_class("openscreen-hud-window");
+        let countdown_ring_area = gtk4::DrawingArea::new();
+        countdown_ring_area.set_content_width(cd_geom.panel_w);
+        countdown_ring_area.set_content_height(cd_geom.panel_h);
+        {
+            let rt_ref = Rc::clone(&runtime);
+            let esc_hint = catalog.t_or("launch.countdownEscHint", "Esc to cancel");
+            countdown_ring_area.set_draw_func(move |_area, cr, w, h| {
+                let progress = rt_ref.borrow().countdown_progress;
+                draw_countdown_progress_ring(cr, w as f64, h as f64, progress, &esc_hint);
+            });
+        }
         let countdown_label = gtk4::Label::new(Some("3"));
         countdown_label.add_css_class("osd");
         countdown_label.add_css_class("openscreen-countdown-pill");
-        countdown_win.set_child(Some(&countdown_label));
+        countdown_label.set_halign(gtk4::Align::Center);
+        countdown_label.set_valign(gtk4::Align::Center);
+        countdown_label.set_margin_bottom(36);
+        let countdown_overlay = gtk4::Overlay::new();
+        countdown_overlay.set_child(Some(&countdown_ring_area));
+        countdown_overlay.add_overlay(&countdown_label);
+        countdown_win.set_child(Some(&countdown_overlay));
 
         let cd_key = gtk4::EventControllerKey::new();
         {
@@ -1526,6 +1598,11 @@ impl HudWindowWidget {
                     st.countdown_active = false;
                     if let Some(mut cap) = st.capture.take() {
                         cap.cancel_and_cleanup();
+                    }
+                    if st.camera_active && st.cam_stream.is_none() {
+                        if let Some(dev) = st.selected_camera.clone() {
+                            st.cam_stream = Some(LiveCameraPreviewStream::start(dev, 320, 180));
+                        }
                     }
                     cd_win_ref.set_visible(false);
                     notice_ref.set_text("Recording cancelled");
@@ -1765,7 +1842,11 @@ impl HudWindowWidget {
                 let on = btn.is_active();
                 rt_ref.borrow_mut().system_audio = on;
                 btn.set_child(Some(&lucide_image(
-                    if on { VectorIcon::Volume2 } else { VectorIcon::VolumeX },
+                    if on {
+                        VectorIcon::Volume2
+                    } else {
+                        VectorIcon::VolumeX
+                    },
                     16,
                     if on { "#10b981" } else { "#828c99" },
                     "audio-volume-high-symbolic",
@@ -1778,7 +1859,11 @@ impl HudWindowWidget {
                 let on = btn.is_active();
                 rt_ref.borrow_mut().mic_enabled = on;
                 btn.set_child(Some(&lucide_image(
-                    if on { VectorIcon::Mic } else { VectorIcon::MicOff },
+                    if on {
+                        VectorIcon::Mic
+                    } else {
+                        VectorIcon::MicOff
+                    },
                     16,
                     if on { "#10b981" } else { "#828c99" },
                     "audio-input-microphone-symbolic",
@@ -1822,7 +1907,11 @@ impl HudWindowWidget {
             camera_toggle_btn.connect_toggled(move |btn| {
                 let active = btn.is_active();
                 btn.set_child(Some(&lucide_image(
-                    if active { VectorIcon::Camera } else { VectorIcon::CameraOff },
+                    if active {
+                        VectorIcon::Camera
+                    } else {
+                        VectorIcon::CameraOff
+                    },
                     16,
                     if active { "#10b981" } else { "#828c99" },
                     "camera-web-symbolic",
@@ -1866,7 +1955,13 @@ impl HudWindowWidget {
                         if !pol_poll.borrow().camera_active {
                             return glib::ControlFlow::Break;
                         }
-                        if rt_poll.borrow().cam_stream.is_some() {
+                        let st = rt_poll.borrow();
+                        if st.cam_stream.is_some()
+                            || st
+                                .capture
+                                .as_ref()
+                                .is_some_and(PipeWireCaptureProcess::has_webcam_preview)
+                        {
                             area_poll.queue_draw();
                         }
                         glib::ControlFlow::Continue
@@ -1886,7 +1981,11 @@ impl HudWindowWidget {
                 let show = btn.is_active();
                 rt_ref.borrow_mut().camera_preview_visible = show;
                 btn.set_child(Some(&lucide_image(
-                    if show { VectorIcon::Eye } else { VectorIcon::EyeOff },
+                    if show {
+                        VectorIcon::Eye
+                    } else {
+                        VectorIcon::EyeOff
+                    },
                     16,
                     if show { "#10b981" } else { "#828c99" },
                     "view-reveal-symbolic",
@@ -1992,6 +2091,7 @@ impl HudWindowWidget {
             let notice_ref = status_notice.clone();
             let cd_win_ref = countdown_win.clone();
             let cd_lbl_ref = countdown_label.clone();
+            let cd_ring_ref = countdown_ring_area.clone();
             let toggle_cb = Rc::clone(&opts.on_toggle_record);
             let hud = window.downgrade();
 
@@ -2017,20 +2117,38 @@ impl HudWindowWidget {
                     .unwrap_or(0);
                 let out_path = rec_dir.join(format!("recording-{stamp}.mp4"));
 
-                let (sys_aud, mic_on, mic_dev, editable, use_cd) = {
-                    let st = rt_ref.borrow();
+                let (sys_aud, mic_on, mic_dev, editable, use_cd, cam_cfg) = {
+                    let cam_enabled = pol_ref.borrow().camera_active;
+                    let mut st = rt_ref.borrow_mut();
                     let resolved_mic = st
                         .selected_mic
                         .as_deref()
                         .map(str::trim)
                         .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
                         .map(ToOwned::to_owned);
+                    let webcam_cfg = if cam_enabled {
+                        st.selected_camera.clone().map(|device_path| {
+                            // Release standalone preview V4L2 handle before recording so the
+                            // webcam recorder opens `/dev/videoN` exclusively and tees live
+                            // 16:9 preview frames back to the floating bubble without `EBUSY`.
+                            st.cam_stream = None;
+                            WebcamCaptureConfig {
+                                device_path,
+                                output_path: derive_webcam_output_path(&out_path),
+                                quality: st.camera_quality.clone(),
+                                emit_preview_frames: true,
+                            }
+                        })
+                    } else {
+                        None
+                    };
                     (
                         st.system_audio,
                         st.mic_enabled,
                         resolved_mic,
                         st.editable_cursor,
                         st.countdown_enabled,
+                        webcam_cfg,
                     )
                 };
 
@@ -2090,7 +2208,7 @@ impl HudWindowWidget {
                 };
 
                 if let Some(helper) = discover_pipewire_helper() {
-                    match PipeWireCaptureProcess::spawn(&helper, &req) {
+                    match PipeWireCaptureProcess::spawn_with_webcam(&helper, &req, cam_cfg) {
                         Ok(proc) => {
                             rt_ref.borrow_mut().capture = Some(proc);
                             notice_ref.set_visible(false);
@@ -2099,6 +2217,15 @@ impl HudWindowWidget {
                             notice_ref.set_text(&format!("Capture failed: {err}"));
                             notice_ref.set_visible(true);
                             pol_ref.borrow_mut().recording = false;
+                            if pol_ref.borrow().camera_active {
+                                let mut st = rt_ref.borrow_mut();
+                                if st.cam_stream.is_none() {
+                                    if let Some(dev) = st.selected_camera.clone() {
+                                        st.cam_stream =
+                                            Some(LiveCameraPreviewStream::start(dev, 320, 180));
+                                    }
+                                }
+                            }
                             vis_fn(false, false);
                             return;
                         }
@@ -2113,8 +2240,10 @@ impl HudWindowWidget {
                     let mut st = rt_ref.borrow_mut();
                     st.countdown_active = true;
                     st.countdown_remaining = if use_cd { 3 } else { 0 };
+                    st.countdown_progress = 1.0;
                 }
                 cd_lbl_ref.set_text("3");
+                cd_ring_ref.queue_draw();
 
                 // Poll capture events, countdown ticks, and tabular MM:SS timer
                 let rt_poll = Rc::clone(&rt_ref);
@@ -2124,6 +2253,8 @@ impl HudWindowWidget {
                 let notice_poll = notice_ref.clone();
                 let cd_w = cd_win_ref.clone();
                 let cd_l = cd_lbl_ref.clone();
+                let cd_r = cd_ring_ref.clone();
+                let hud_ref = hud.clone();
                 let t_cb = Rc::clone(&toggle_cb);
                 let cd_ticks = Rc::new(RefCell::new(0u32));
 
@@ -2173,14 +2304,11 @@ impl HudWindowWidget {
                             notice_poll.set_visible(true);
                             let n_hide = notice_poll.clone();
                             let expected = cancel_txt.to_string();
-                            glib::timeout_add_local_once(
-                                Duration::from_millis(2600),
-                                move || {
-                                    if n_hide.text() == expected {
-                                        n_hide.set_visible(false);
-                                    }
-                                },
-                            );
+                            glib::timeout_add_local_once(Duration::from_millis(2600), move || {
+                                if n_hide.text() == expected {
+                                    n_hide.set_visible(false);
+                                }
+                            });
                         } else {
                             notice_poll.set_text(&format!("Recording error: {msg}"));
                             notice_poll.set_visible(true);
@@ -2210,14 +2338,11 @@ impl HudWindowWidget {
                             notice_poll.set_visible(true);
                             let n_hide = notice_poll.clone();
                             let expected = cancel_txt.to_string();
-                            glib::timeout_add_local_once(
-                                Duration::from_millis(2600),
-                                move || {
-                                    if n_hide.text() == expected {
-                                        n_hide.set_visible(false);
-                                    }
-                                },
-                            );
+                            glib::timeout_add_local_once(Duration::from_millis(2600), move || {
+                                if n_hide.text() == expected {
+                                    n_hide.set_visible(false);
+                                }
+                            });
                         } else if let Some(msg) = last_err {
                             notice_poll.set_text(&format!("Recording error: {msg}"));
                             notice_poll.set_visible(true);
@@ -2229,14 +2354,32 @@ impl HudWindowWidget {
                         if source_ready {
                             let mut ticks = cd_ticks.borrow_mut();
                             if use_cd && *ticks == 0 && st.countdown_remaining == 3 {
+                                st.countdown_progress = 1.0;
                                 cd_w.present();
+                                let cd_center = cd_w.downgrade();
+                                let hud_anchor = hud_ref.clone();
+                                glib::idle_add_local_once(move || {
+                                    if let Some(cw) = cd_center.upgrade() {
+                                        center_x11_window_on_monitor(
+                                            &cw,
+                                            hud_anchor.upgrade().as_ref(),
+                                        );
+                                    }
+                                });
                             }
                             *ticks += 1;
+                            if use_cd {
+                                st.countdown_progress =
+                                    (1.0 - f64::from(*ticks) / 10.0).clamp(0.0, 1.0);
+                                cd_r.queue_draw();
+                            }
                             if !use_cd || *ticks >= 10 {
                                 *ticks = 0;
                                 if st.countdown_remaining > 1 {
                                     st.countdown_remaining -= 1;
+                                    st.countdown_progress = 1.0;
                                     cd_l.set_text(&st.countdown_remaining.to_string());
+                                    cd_r.queue_draw();
                                 } else {
                                     st.countdown_active = false;
                                     cd_w.set_visible(false);
@@ -2293,11 +2436,7 @@ impl HudWindowWidget {
                     toggle_cb(false);
                     let (cap_opt, auto_zoom, add_to_proj) = {
                         let mut st = rt_ref.borrow_mut();
-                        (
-                            st.capture.take(),
-                            st.auto_zoom,
-                            st.add_to_current_project,
-                        )
+                        (st.capture.take(), st.auto_zoom, st.add_to_current_project)
                     };
                     if let Some(mut cap) = cap_opt {
                         notice_ref.set_text("Saving recording…");
@@ -2363,6 +2502,11 @@ impl HudWindowWidget {
                     st.countdown_active = false;
                     if let Some(mut cap) = st.capture.take() {
                         cap.cancel_and_cleanup();
+                    }
+                    if st.camera_active && st.cam_stream.is_none() {
+                        if let Some(dev) = st.selected_camera.clone() {
+                            st.cam_stream = Some(LiveCameraPreviewStream::start(dev, 320, 180));
+                        }
                     }
                 }
                 cd_w.set_visible(false);
@@ -2683,12 +2827,10 @@ fn clamp_x11_hud_window_to_monitor(win: &gtk4::Window) {
     {
         return;
     }
-    let Some(monitor) = display.monitor_at_surface(&surface).or_else(|| {
-        display
-            .monitors()
-            .item(0)
-            .and_downcast::<gdk::Monitor>()
-    }) else {
+    let Some(monitor) = display
+        .monitor_at_surface(&surface)
+        .or_else(|| display.monitors().item(0).and_downcast::<gdk::Monitor>())
+    else {
         return;
     };
 
@@ -2789,40 +2931,224 @@ fn make_hud_divider(vertical: bool) -> gtk4::Box {
     d
 }
 
+/// Compute the exact centered top-left origin `(x, y)` for a `(w, h)` floating overlay
+/// inside `monitor_rect` `(mx, my, mw, mh)` with safe clamping to the monitor bounds.
+pub fn center_rect_on_monitor(w: i32, h: i32, monitor_rect: (i32, i32, i32, i32)) -> (i32, i32) {
+    let (mx, my, mw, mh) = monitor_rect;
+    let cx = mx + ((mw - w) / 2).max(0);
+    let cy = my + ((mh - h) / 2).max(0);
+    (cx, cy)
+}
+
+#[cfg(target_os = "linux")]
+fn center_x11_window_on_monitor(win: &gtk4::Window, anchor_win: Option<&gtk4::Window>) {
+    use std::ffi::c_void;
+
+    if !win.is_mapped() {
+        return;
+    }
+    let Some(surface) = win.surface() else {
+        return;
+    };
+    let display = surface.display();
+    if !surface.type_().name().starts_with("GdkX11")
+        || !display.type_().name().starts_with("GdkX11")
+    {
+        return;
+    }
+    let anchor_surface = anchor_win.and_then(|w| w.surface());
+    let Some(monitor) = anchor_surface
+        .as_ref()
+        .and_then(|s| display.monitor_at_surface(s))
+        .or_else(|| display.monitor_at_surface(&surface))
+        .or_else(|| display.monitors().item(0).and_downcast::<gdk::Monitor>())
+    else {
+        return;
+    };
+
+    let scale = monitor.scale_factor().max(1);
+    let geom = monitor.geometry();
+    let mon_dev = (
+        geom.x() * scale,
+        geom.y() * scale,
+        geom.width() * scale,
+        geom.height() * scale,
+    );
+    let (_, nat_w, _, _) = win.measure(gtk4::Orientation::Horizontal, -1);
+    let (_, nat_h, _, _) = win.measure(gtk4::Orientation::Vertical, -1);
+    let w_dev = nat_w.max(CountdownOverlayGeometry::DEFAULT.panel_w) * scale;
+    let h_dev = nat_h.max(CountdownOverlayGeometry::DEFAULT.panel_h) * scale;
+    let (cx, cy) = center_rect_on_monitor(w_dev, h_dev, mon_dev);
+
+    type GdkX11DisplayGetXDisplayFn = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
+    type GdkX11SurfaceGetXidFn = unsafe extern "C" fn(*mut c_void) -> libc::c_ulong;
+    type XMoveWindowFn =
+        unsafe extern "C" fn(*mut c_void, libc::c_ulong, libc::c_int, libc::c_int) -> libc::c_int;
+    type XFlushFn = unsafe extern "C" fn(*mut c_void) -> libc::c_int;
+
+    unsafe {
+        let p_disp = libc::dlsym(libc::RTLD_DEFAULT, c"gdk_x11_display_get_xdisplay".as_ptr());
+        let p_xid = libc::dlsym(libc::RTLD_DEFAULT, c"gdk_x11_surface_get_xid".as_ptr());
+        let p_move = libc::dlsym(libc::RTLD_DEFAULT, c"XMoveWindow".as_ptr());
+        let p_flush = libc::dlsym(libc::RTLD_DEFAULT, c"XFlush".as_ptr());
+        if p_disp.is_null() || p_xid.is_null() || p_move.is_null() || p_flush.is_null() {
+            return;
+        }
+        let get_xdisplay: GdkX11DisplayGetXDisplayFn = std::mem::transmute(p_disp);
+        let get_xid: GdkX11SurfaceGetXidFn = std::mem::transmute(p_xid);
+        let move_window: XMoveWindowFn = std::mem::transmute(p_move);
+        let flush: XFlushFn = std::mem::transmute(p_flush);
+        let xdisplay = get_xdisplay(glib::object::ObjectType::as_ptr(&display).cast::<c_void>());
+        let xid = get_xid(glib::object::ObjectType::as_ptr(&surface).cast::<c_void>());
+        if !xdisplay.is_null() && xid != 0 {
+            move_window(xdisplay, xid, cx, cy);
+            flush(xdisplay);
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn center_x11_window_on_monitor(_win: &gtk4::Window, _anchor_win: Option<&gtk4::Window>) {}
+
+/// Compute uniform aspect-preserving cover transform `(scale, dx, dy)` so a `(src_w, src_h)`
+/// 16:9 camera feed fills `(dst_w, dst_h)` without horizontal/vertical squish.
+pub fn compute_cover_transform(dst_w: f64, dst_h: f64, src_w: f64, src_h: f64) -> (f64, f64, f64) {
+    let sw = src_w.max(1.0);
+    let sh = src_h.max(1.0);
+    let scale = (dst_w / sw).max(dst_h / sh);
+    let dx = (dst_w - sw * scale) * 0.5;
+    let dy = (dst_h - sh * scale) * 0.5;
+    (scale, dx, dy)
+}
+
+fn draw_countdown_progress_ring(
+    cr: &gtk4::cairo::Context,
+    w: f64,
+    h: f64,
+    progress: f64,
+    esc_hint: &str,
+) {
+    let geom = CountdownOverlayGeometry::DEFAULT;
+    let cx = w * 0.5;
+    let cy = geom.ring_center_y.min(h * 0.45);
+    let r = geom.ring_radius.min((w.min(h) * 0.5) - geom.outer_margin);
+    if r <= 8.0 {
+        return;
+    }
+
+    // Soft outer halo kept strictly inside `outer_margin` so edges never clip.
+    for (dr, alpha) in [(12.0, 0.10), (7.0, 0.18), (3.0, 0.28)] {
+        cr.set_source_rgba(0.0, 0.0, 0.0, alpha);
+        cr.arc(cx, cy + 3.0, r + dr, 0.0, std::f64::consts::TAU);
+        let _ = cr.fill();
+    }
+
+    // Dark translucent circular disc behind the countdown numeral.
+    cr.set_source_rgba(0.055, 0.067, 0.094, 0.90);
+    cr.arc(cx, cy, r, 0.0, std::f64::consts::TAU);
+    let _ = cr.fill();
+
+    // Subtle track ring.
+    cr.set_source_rgba(1.0, 1.0, 1.0, 0.14);
+    cr.set_line_width(geom.ring_line_width);
+    cr.arc(
+        cx,
+        cy,
+        r - geom.ring_line_width * 0.5,
+        0.0,
+        std::f64::consts::TAU,
+    );
+    let _ = cr.stroke();
+
+    // Animated emerald progress arc sweeping clockwise from 12 o'clock.
+    let frac = progress.clamp(0.0, 1.0);
+    if frac > 0.005 {
+        let start = -std::f64::consts::FRAC_PI_2;
+        let end = start + std::f64::consts::TAU * frac;
+        cr.set_source_rgba(0.063, 0.725, 0.506, 0.98);
+        cr.set_line_width(geom.ring_line_width);
+        cr.set_line_cap(gtk4::cairo::LineCap::Round);
+        cr.arc(cx, cy, r - geom.ring_line_width * 0.5, start, end);
+        let _ = cr.stroke();
+    }
+
+    // Compact rounded Esc cancel pill below the ring.
+    cr.select_font_face(
+        "Sans",
+        gtk4::cairo::FontSlant::Normal,
+        gtk4::cairo::FontWeight::Normal,
+    );
+    cr.set_font_size(11.5);
+    let (tw, th) = cr
+        .text_extents(esc_hint)
+        .map(|e| (e.width(), e.height()))
+        .unwrap_or((72.0, 11.0));
+    let pill_w = (tw + 20.0).min(w - 16.0);
+    let pill_h = 24.0;
+    let px = (w - pill_w) * 0.5;
+    let py = (cy + r + 14.0).min(h - pill_h - 6.0);
+    let pr = pill_h * 0.5;
+    let deg = std::f64::consts::PI / 180.0;
+    cr.new_sub_path();
+    cr.arc(px + pill_w - pr, py + pr, pr, -90.0 * deg, 0.0);
+    cr.arc(px + pill_w - pr, py + pill_h - pr, pr, 0.0, 90.0 * deg);
+    cr.arc(px + pr, py + pill_h - pr, pr, 90.0 * deg, 180.0 * deg);
+    cr.arc(px + pr, py + pr, pr, 180.0 * deg, 270.0 * deg);
+    cr.close_path();
+    cr.set_source_rgba(0.055, 0.067, 0.094, 0.84);
+    let _ = cr.fill_preserve();
+    cr.set_source_rgba(1.0, 1.0, 1.0, 0.16);
+    cr.set_line_width(1.0);
+    let _ = cr.stroke();
+
+    cr.set_source_rgba(0.86, 0.90, 0.95, 0.92);
+    cr.move_to(cx - tw * 0.5, py + (pill_h + th) * 0.5 - 1.0);
+    let _ = cr.show_text(esc_hint);
+}
+
 fn draw_live_camera_frame(cr: &gtk4::cairo::Context, w: f64, h: f64, st: &HudRuntimeState) {
     cr.set_source_rgb(0.08, 0.10, 0.13);
     cr.rectangle(0.0, 0.0, w, h);
     let _ = cr.fill();
 
-    if let Some(stream) = &st.cam_stream {
-        if let Some(frame) = stream.latest_frame() {
-            // Convert RGBA -> BGRA32 (Cairo ARGB32 native little-endian)
-            let fw = frame.width as i32;
-            let fh = frame.height as i32;
-            let stride = fw * 4;
-            let mut bgra = Vec::with_capacity(frame.rgba.len());
-            for px in frame.rgba.as_chunks::<4>().0 {
-                bgra.push(px[2]);
-                bgra.push(px[1]);
-                bgra.push(px[0]);
-                bgra.push(255);
-            }
-            if let Ok(surf) = gtk4::cairo::ImageSurface::create_for_data(
-                bgra,
-                gtk4::cairo::Format::ARgb32,
-                fw,
-                fh,
-                stride,
-            ) {
-                let sx = w / (fw.max(1) as f64);
-                let sy = h / (fh.max(1) as f64);
-                let _ = cr.save();
-                cr.scale(sx, sy);
-                let _ = cr.set_source_surface(&surf, 0.0, 0.0);
-                let _ = cr.paint();
-                let _ = cr.restore();
-                return;
-            }
+    let latest = st
+        .cam_stream
+        .as_ref()
+        .and_then(LiveCameraPreviewStream::latest_frame)
+        .or_else(|| {
+            st.capture
+                .as_ref()
+                .and_then(PipeWireCaptureProcess::latest_webcam_preview_frame)
+        });
+    if let Some(frame) = latest {
+        // Convert RGBA -> BGRA32 (Cairo ARGB32 native little-endian)
+        let fw = frame.width as i32;
+        let fh = frame.height as i32;
+        let stride = fw * 4;
+        let mut bgra = Vec::with_capacity(frame.rgba.len());
+        for px in frame.rgba.as_chunks::<4>().0 {
+            bgra.push(px[2]);
+            bgra.push(px[1]);
+            bgra.push(px[0]);
+            bgra.push(255);
+        }
+        if let Ok(surf) = gtk4::cairo::ImageSurface::create_for_data(
+            bgra,
+            gtk4::cairo::Format::ARgb32,
+            fw,
+            fh,
+            stride,
+        ) {
+            let (scale, dx, dy) = compute_cover_transform(w, h, fw.max(1) as f64, fh.max(1) as f64);
+            let _ = cr.save();
+            cr.rectangle(0.0, 0.0, w, h);
+            cr.clip();
+            cr.translate(dx, dy);
+            cr.scale(scale, scale);
+            let _ = cr.set_source_surface(&surf, 0.0, 0.0);
+            let _ = cr.paint();
+            let _ = cr.restore();
+            return;
         }
     }
 
@@ -2997,6 +3323,36 @@ mod tests {
         assert_eq!(camera_quality_from_index(0), "1080p");
         assert_eq!(camera_quality_from_index(1), "1440p");
         assert_eq!(camera_quality_from_index(2), "2160p");
-        assert_eq!(CAMERA_BUBBLE_SIZES[DEFAULT_CAMERA_BUBBLE_SIZE_IDX], (240, 180));
+        assert_eq!(
+            CAMERA_BUBBLE_SIZES[DEFAULT_CAMERA_BUBBLE_SIZE_IDX],
+            (240, 135)
+        );
+        for &(w, h) in &CAMERA_BUBBLE_SIZES {
+            let ar = f64::from(w) / f64::from(h);
+            assert!(
+                (ar - (16.0 / 9.0)).abs() < 0.01,
+                "camera bubble size {w}x{h} must preserve 16:9 aspect ratio"
+            );
+        }
+
+        // Cover-crop transform never squishes a 16:9 camera feed in any container shape.
+        let (s16, dx16, dy16) = compute_cover_transform(240.0, 135.0, 320.0, 180.0);
+        assert!((s16 - 0.75).abs() < 1e-6);
+        assert!(dx16.abs() < 1e-6 && dy16.abs() < 1e-6);
+        let (ssq, dxsq, dysq) = compute_cover_transform(180.0, 180.0, 320.0, 180.0);
+        assert!((ssq - 1.0).abs() < 1e-6);
+        assert!((dxsq - (-70.0)).abs() < 1e-6 && dysq.abs() < 1e-6);
+
+        // Countdown geometry keeps generous outer margin & centers cleanly on multi-monitor rects.
+        let geom = CountdownOverlayGeometry::DEFAULT;
+        assert!(geom.outer_margin >= 24.0);
+        assert!(geom.ring_center_x - geom.ring_radius >= geom.outer_margin);
+        assert!(
+            f64::from(geom.panel_w) - (geom.ring_center_x + geom.ring_radius) >= geom.outer_margin
+        );
+        assert_eq!(
+            center_rect_on_monitor(geom.panel_w, geom.panel_h, (1920, 0, 2560, 1440)),
+            (1920 + (2560 - 240) / 2, (1440 - 256) / 2)
+        );
     }
 }

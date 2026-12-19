@@ -5,6 +5,7 @@
 pub mod ai_client;
 pub mod audio;
 pub mod capture;
+pub mod compositor_bridge;
 pub mod desktop;
 pub mod exporter;
 pub mod gpu_surface;

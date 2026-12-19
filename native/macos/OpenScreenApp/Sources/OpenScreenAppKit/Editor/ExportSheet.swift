@@ -54,16 +54,24 @@ public enum NativeGifSizePreset: String, CaseIterable, Identifiable, Sendable {
     public var id: String { rawValue }
 
     public func resolvedDimensions(source: (width: UInt32, height: UInt32)) -> (width: UInt32, height: UInt32) {
-        let srcW = max(UInt32(2), source.width)
-        let srcH = max(UInt32(2), source.height)
+        resolvedDimensions(aspectRatio: "native", source: source)
+    }
+
+    public func resolvedDimensions(
+        aspectRatio: String,
+        source: (width: UInt32, height: UInt32)
+    ) -> (width: UInt32, height: UInt32) {
+        let base = NativeExportQuality.matchRecording.resolvedDimensions(aspectRatio: aspectRatio, source: source)
+        let srcW = max(UInt32(2), base.width)
+        let srcH = max(UInt32(2), base.height)
         let maxW: UInt32
         switch self {
         case .small: maxW = 640
         case .medium: maxW = 960
         case .large: maxW = 1280
-        case .original: return (srcW, srcH)
+        case .original: return (srcW & ~UInt32(1), srcH & ~UInt32(1))
         }
-        guard srcW > maxW else { return (srcW, srcH) }
+        guard srcW > maxW else { return (srcW & ~UInt32(1), srcH & ~UInt32(1)) }
         let ratio = Double(maxW) / Double(srcW)
         let scaledH = max(UInt32(2), UInt32((Double(srcH) * ratio).rounded()) & ~UInt32(1))
         return (maxW & ~UInt32(1), scaledH)
@@ -83,6 +91,96 @@ public enum NativeExportQuality: String, CaseIterable, Identifiable, Sendable {
         case .matchRecording, .p1080: return (1920, 1080)
         case .p2160: return (3840, 2160)
         case .p720: return (1280, 720)
+        }
+    }
+
+    public var coreQualityToken: String {
+        switch self {
+        case .matchRecording: return "source"
+        case .p2160: return "2160p"
+        case .p1080: return "1080p"
+        case .p720: return "720p"
+        }
+    }
+
+    /// Exact parity with `openscreen_core::scene::compute_export_dimensions` for aspect-ratio-aware
+    /// even pixel export dimensions across portrait (`9:16`, `4:5`), square (`1:1`), and widescreen.
+    public func resolvedDimensions(
+        aspectRatio: String,
+        source: (width: UInt32, height: UInt32)
+    ) -> (width: UInt32, height: UInt32) {
+        func evenFloor(_ v: Double) -> UInt32 {
+            UInt32(max(1, Int(floor(v / 2.0))) * 2)
+        }
+        let srcW = max(UInt32(2), source.width)
+        let srcH = max(UInt32(2), source.height)
+        let srcAR = Double(srcW) / Double(srcH)
+        let token = aspectRatio.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let parsedAR: Double = {
+            switch token {
+            case "", "auto", "native", "original": return srcAR
+            case "16:9": return 16.0 / 9.0
+            case "16:10": return 16.0 / 10.0
+            case "9:16": return 9.0 / 16.0
+            case "1:1": return 1.0
+            case "4:3": return 4.0 / 3.0
+            case "4:5": return 4.0 / 5.0
+            case "3:4": return 3.0 / 4.0
+            case "21:9": return 21.0 / 9.0
+            default:
+                let parts = token.split(separator: ":")
+                if parts.count == 2, let w = Double(parts[0]), let h = Double(parts[1]), w > 0, h > 0 {
+                    return w / h
+                }
+                return 16.0 / 9.0
+            }
+        }()
+        let ar = min(10.0, max(0.1, parsedAR))
+        func shortSideDims(_ shortSide: UInt32) -> (width: UInt32, height: UInt32) {
+            if ar >= 1.0 {
+                let h = evenFloor(Double(shortSide))
+                let w = evenFloor(Double(h) * ar)
+                return (max(16, w), max(16, h))
+            } else {
+                let w = evenFloor(Double(shortSide))
+                let h = evenFloor(Double(w) / ar)
+                return (max(16, w), max(16, h))
+            }
+        }
+        switch self {
+        case .p720: return shortSideDims(720)
+        case .p1080: return shortSideDims(1080)
+        case .p2160: return shortSideDims(2160)
+        case .matchRecording:
+            let longDim = Double(max(srcW, srcH))
+            if abs(ar - 1.0) < 1e-4 {
+                let base = max(UInt32(16), evenFloor(Double(min(srcW, srcH))))
+                return (base, base)
+            }
+            if ar > 1.0 {
+                let baseW = max(UInt32(16), evenFloor(longDim))
+                var w = baseW
+                while w >= 100 {
+                    let h = UInt32((Double(w) / ar).rounded())
+                    if h >= 2, h.isMultiple(of: 2), abs((Double(w) / Double(h)) - ar) < 0.0001 {
+                        return (w, h)
+                    }
+                    if w <= 100 { break }
+                    w -= 2
+                }
+                return (baseW, max(UInt32(16), evenFloor(Double(baseW) / ar)))
+            }
+            let baseH = max(UInt32(16), evenFloor(longDim))
+            var h = baseH
+            while h >= 100 {
+                let w = UInt32((Double(h) * ar).rounded())
+                if w >= 2, w.isMultiple(of: 2), abs((Double(w) / Double(h)) - ar) < 0.0001 {
+                    return (w, h)
+                }
+                if h <= 100 { break }
+                h -= 2
+            }
+            return (max(UInt32(16), evenFloor(Double(baseH) * ar)), baseH)
         }
     }
 }
@@ -140,9 +238,9 @@ public final class NativeExportCoordinator: ObservableObject {
         exportedURL = nil
         let dims: (width: UInt32, height: UInt32) = {
             if format == .gif {
-                return gifSizePreset.resolvedDimensions(source: controller.sourceDimensions)
+                return controller.resolvedGifExportDimensions(preset: gifSizePreset)
             }
-            return quality == .matchRecording ? controller.sourceDimensions : quality.dimensions
+            return controller.resolvedExportDimensions(quality: quality)
         }()
         let config = ExportConfigDTO(
             width: dims.width, height: dims.height,
@@ -374,7 +472,11 @@ public struct ExportSheetView: View {
             }
 
             if format == .mp4 {
-                // Quality row (`720p | 1080p | Source`)
+                // Quality row (`720p | 1080p | 4K | Source`) resolved from Rust SSOT `compute_export_dimensions`
+                let d720 = controller.resolvedExportDimensions(quality: .p720)
+                let d1080 = controller.resolvedExportDimensions(quality: .p1080)
+                let d2160 = controller.resolvedExportDimensions(quality: .p2160)
+                let dSource = controller.resolvedExportDimensions(quality: .matchRecording)
                 VStack(alignment: .leading, spacing: 8) {
                     Text(i18n.string("export.quality"))
                         .font(.system(size: 12.5, weight: .semibold))
@@ -385,7 +487,7 @@ public struct ExportSheetView: View {
                             icon: nil,
                             fallback: "",
                             title: "720p",
-                            subtitle: "1280 × 720",
+                            subtitle: "\(d720.width) × \(d720.height)",
                             active: quality == .p720,
                             height: 54,
                             palette: p
@@ -395,7 +497,7 @@ public struct ExportSheetView: View {
                             icon: nil,
                             fallback: "",
                             title: "1080p",
-                            subtitle: "1920 × 1080",
+                            subtitle: "\(d1080.width) × \(d1080.height)",
                             active: quality == .p1080,
                             height: 54,
                             palette: p
@@ -404,9 +506,19 @@ public struct ExportSheetView: View {
                         exportChoiceButton(
                             icon: nil,
                             fallback: "",
+                            title: "4K",
+                            subtitle: "\(d2160.width) × \(d2160.height)",
+                            active: quality == .p2160,
+                            height: 54,
+                            palette: p
+                        ) { quality = .p2160 }
+
+                        exportChoiceButton(
+                            icon: nil,
+                            fallback: "",
                             title: i18n.string("export.source"),
-                            subtitle: "\(controller.sourceDimensions.width) × \(controller.sourceDimensions.height)",
-                            active: quality == .matchRecording || quality == .p2160,
+                            subtitle: "\(dSource.width) × \(dSource.height)",
+                            active: quality == .matchRecording,
                             height: 54,
                             palette: p
                         ) { quality = .matchRecording }
@@ -421,7 +533,7 @@ public struct ExportSheetView: View {
 
                     HStack(spacing: 10) {
                         ForEach(NativeGifSizePreset.allCases) { preset in
-                            let dims = preset.resolvedDimensions(source: controller.sourceDimensions)
+                            let dims = controller.resolvedGifExportDimensions(preset: preset)
                             exportChoiceButton(
                                 icon: nil,
                                 fallback: "",

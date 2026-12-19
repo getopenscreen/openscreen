@@ -757,9 +757,27 @@ unsafe fn walk_timeline(
                     cursor_tracks.remove(index)
                 } else {
                     let raw = raw_cursor_tracks.entry(raw_key.clone()).or_insert_with(|| {
-                        let path = format!("{}.cursor.json", clip.screen);
-                        CursorTrack::load(&path, 0.0, 24.0 * 3600.0)
-                            .ok()
+                        let screen_path = std::path::Path::new(&clip.screen);
+                        let mut candidates = vec![format!("{}.cursor.json", clip.screen)];
+                        if let Some(stem) = screen_path.file_stem().and_then(|s| s.to_str()) {
+                            if let Some(parent) = screen_path.parent() {
+                                candidates.push(
+                                    parent
+                                        .join(format!("{stem}.cursor.json"))
+                                        .to_string_lossy()
+                                        .into_owned(),
+                                );
+                                candidates.push(
+                                    parent
+                                        .join("cursor.json")
+                                        .to_string_lossy()
+                                        .into_owned(),
+                                );
+                            }
+                        }
+                        candidates
+                            .into_iter()
+                            .find_map(|path| CursorTrack::load(&path, 0.0, 24.0 * 3600.0).ok())
                             .map(|raw| if turned { raw.turned() } else { raw })
                     });
                     raw.as_ref().map(|raw| {

@@ -283,9 +283,57 @@ pub fn headless_server(store: ProjectStore, allow_edits: bool) -> McpServer {
     #[cfg(feature = "compositor-bridge")]
     {
         server.ctx.exporter = Some(export_snapshot);
+        server.ctx.shader_checker = Some(check_shader_effect_native);
     }
     server.ctx.speech_backend = Some(narration_backend(config_dir, None));
     server
+}
+
+#[cfg(feature = "compositor-bridge")]
+pub fn check_shader_effect_native(
+    code: &str,
+    params: &[openscreen_core::scene::ShaderParamDecl],
+    has_image: bool,
+) -> std::result::Result<openscreen_core::document::ShaderEffectCost, String> {
+    let comp_params: Vec<openscreen_compositor::scene::ShaderParamDecl> = params
+        .iter()
+        .map(|p| openscreen_compositor::scene::ShaderParamDecl {
+            name: p.name.clone(),
+            ty: match p.ty {
+                openscreen_core::scene::ShaderParamType::Number => {
+                    openscreen_compositor::scene::ShaderParamType::Number
+                }
+                openscreen_core::scene::ShaderParamType::Toggle => {
+                    openscreen_compositor::scene::ShaderParamType::Toggle
+                }
+                openscreen_core::scene::ShaderParamType::Color => {
+                    openscreen_compositor::scene::ShaderParamType::Color
+                }
+                openscreen_core::scene::ShaderParamType::Point => {
+                    openscreen_compositor::scene::ShaderParamType::Point
+                }
+            },
+        })
+        .collect();
+    let report = openscreen_compositor::shader_fx::check_for_agent(code, &comp_params, has_image)?;
+    let tier = match report.tier {
+        openscreen_compositor::shader_fx::Tier::Light => {
+            openscreen_core::document::ShaderCostTier::Light
+        }
+        openscreen_compositor::shader_fx::Tier::Medium => {
+            openscreen_core::document::ShaderCostTier::Medium
+        }
+        openscreen_compositor::shader_fx::Tier::Heavy => {
+            openscreen_core::document::ShaderCostTier::Heavy
+        }
+        openscreen_compositor::shader_fx::Tier::VeryHeavy => {
+            openscreen_core::document::ShaderCostTier::VeryHeavy
+        }
+    };
+    Ok(openscreen_core::document::ShaderEffectCost {
+        tier,
+        frame_reads: report.frame_reads as f64,
+    })
 }
 
 /// The same renderer, cache and permission check used by native shells and MCP.
@@ -1439,6 +1487,7 @@ impl McpRuntimeController {
         #[cfg(feature = "compositor-bridge")]
         {
             srv.ctx.exporter = Some(export_snapshot);
+            srv.ctx.shader_checker = Some(check_shader_effect_native);
         }
         let mutated_slot = Arc::clone(&self.mutated_project_id);
         srv.ctx.on_project_saved = Some(Arc::new(move |pid: &str| {
@@ -1960,6 +2009,95 @@ mod tests {
         assert_eq!(a1_av.camera_track.as_ref().unwrap().source_path, "avatar_tl_c1.mp4");
         let tr1_av = reloaded_av.transcripts.iter().find(|t| t.asset_id == c1_out.asset_id).unwrap();
         assert_eq!(tr1_av.segments.len(), 2);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(feature = "compositor-bridge")]
+    #[test]
+    fn mcp_runtime_wires_native_shader_checker_for_offmenu_tools() {
+        let dir = std::env::temp_dir().join(format!(
+            "openscreen-mcp-fx-{}",
+            next_unique_id("t")
+        ));
+        let projects_dir = dir.join("projects");
+        fs::create_dir_all(&projects_dir).unwrap();
+        let mut doc = openscreen_core::document::create_empty_document(
+            "p_fx_native",
+            "Native FX MCP",
+            "2026-12-19T00:00:00Z",
+        );
+        doc.assets.push(
+            serde_json::from_value(json!({
+                "id": "a1",
+                "kind": "video",
+                "label": "take.mp4",
+                "originalPath": "/tmp/take.mp4",
+                "durationSec": 8.0,
+                "video": { "width": 1920, "height": 1080, "fps": 60.0 }
+            }))
+            .unwrap(),
+        );
+        doc.timeline.clips.push(
+            serde_json::from_value(json!({
+                "id": "c1",
+                "assetId": "a1",
+                "sourceStartSec": 0.0,
+                "sourceEndSec": 8.0,
+                "timelineStartSec": 0.0,
+                "timelineEndSec": 8.0,
+                "origin": "user"
+            }))
+            .unwrap(),
+        );
+        let store = ProjectStore::new(&projects_dir);
+        store.save_project(doc).unwrap();
+        let srv = headless_server(ProjectStore::new(&projects_dir), true);
+
+        // 1. Valid WGSL compiles natively via `shader_fx::check_for_agent` and returns cost tier.
+        let check_ok = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "checkShaderEffect",
+                "arguments": {
+                    "code": "fn effect(uv: vec2<f32>) -> vec4<f32> {\n    return frame(uv) * vec4<f32>(vec3<f32>(params.gain), 1.0);\n}\n",
+                    "params": [
+                        { "name": "gain", "label": "Gain", "type": "number", "default": 0.8, "min": 0.0, "max": 2.0 }
+                    ]
+                }
+            }
+        });
+        let resp_ok = srv.handle_json_str(&check_ok.to_string()).unwrap();
+        assert!(
+            !resp_ok.contains("\"isError\":true") && resp_ok.contains("light"),
+            "valid WGSL must pass native GPU compilation: {resp_ok}"
+        );
+
+        // 2. Invalid WGSL is rejected by native compiler before mutating any project!
+        let check_bad = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "addEffect",
+                "arguments": {
+                    "projectId": "p_fx_native",
+                    "name": "Broken",
+                    "startSec": 1.0,
+                    "endSec": 3.0,
+                    "code": "fn effect(uv: vec2<f32>) -> vec4<f32> { return nonexistent_fn(uv); }"
+                }
+            }
+        });
+        let resp_bad = srv.handle_json_str(&check_bad.to_string()).unwrap();
+        assert!(
+            resp_bad.contains("\"isError\":true"),
+            "invalid WGSL must be rejected by native compiler: {resp_bad}"
+        );
+        let unchanged = store.get_project("p_fx_native").unwrap();
+        assert!(unchanged.shader_effects.as_deref().unwrap_or(&[]).is_empty());
 
         let _ = fs::remove_dir_all(&dir);
     }

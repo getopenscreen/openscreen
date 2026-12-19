@@ -12,8 +12,10 @@
 //! l'autre au seek) et l'export (qui les rend dans l'ordre) d'accord.
 
 use crate::frame_geometry::FootageQuad;
+#[cfg(test)]
+use crate::scene::ShaderEffectTarget;
 use crate::scene::{
-    SceneShaderEffect, ShaderEffectTarget, ShaderKeyframe, ShaderParamDecl, ShaderParamType, ShaderParamValue,
+    SceneShaderEffect, ShaderKeyframe, ShaderParamDecl, ShaderParamType, ShaderParamValue,
 };
 use std::hash::{Hash, Hasher};
 
@@ -1797,5 +1799,36 @@ mod tests {
         let code = "fn effect(uv: vec2<f32>) -> vec4<f32> {\n    let n = fx_hash(vec2<u32>(uv * ctx.resolution));\n    let d = distance(uv, params.at) * ctx.aspect + fx_px(4.0) + n * 0.0;\n    return mix(frame(uv), params.tint, params.on * params.a * ctx.clicks[0].w * d);\n}\n";
         compile_metal(&device, code, &every_type, false).expect("chaque type de paramètre");
         check_for_agent(VIGNETTE, &[decl("strength", ShaderParamType::Number)], false).expect("check_for_agent");
+    }
+
+    /// Cross-platform WGSL syntax & type validation for the Linux Vulkan/wgpu shaders so edits
+    /// to `vk_shaders/yuv.wgsl` (BT.709 matrix) and `vk_shaders/layer.wgsl` (Mode 4 fallback
+    /// cursor) are verified on Windows/macOS before Linux CI runs.
+    #[test]
+    fn linux_wgsl_shaders_parse_and_validate_cleanly() {
+        let validate = |label: &str, src: &str| {
+            let module = naga::front::wgsl::parse_str(src)
+                .unwrap_or_else(|e| panic!("{label} WGSL parse error:\n{}", e.emit_to_string(src)));
+            let mut validator = naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::all(),
+            );
+            validator
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("{label} WGSL validation error: {e:?}"));
+        };
+        let yuv = include_str!("vk_shaders/yuv.wgsl");
+        assert!(yuv.contains("0.2126"), "yuv.wgsl must use BT.709 luma coefficients");
+        validate("vk_shaders/yuv.wgsl", yuv);
+
+        let layer = include_str!("vk_shaders/layer.wgsl");
+        validate(
+            "vk_shaders/layer.wgsl (flat)",
+            &format!("const LAYER_MODELS: bool = false;\n{layer}"),
+        );
+        validate(
+            "vk_shaders/layer.wgsl (models)",
+            &format!("const LAYER_MODELS: bool = true;\n{layer}"),
+        );
     }
 }

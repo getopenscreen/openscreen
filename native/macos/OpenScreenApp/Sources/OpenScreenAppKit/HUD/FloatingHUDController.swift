@@ -497,8 +497,10 @@ public final class FloatingHUDController: ObservableObject {
     private var lastMeasuredHorizontalSize: CGSize?
     private var lastMeasuredVerticalSize: CGSize?
     private var latestMeasuredBar: HUDMeasuredBar?
+    private var latestMeasuredPopoverSize: CGSize?
     private var contentResizeCancellables = Set<AnyCancellable>()
     private var pendingSizeSyncTask: Task<Void, Never>?
+    private var pendingPopoverSizeSyncTask: Task<Void, Never>?
 
     private var boundCapture: NativeScreenCaptureManager = .shared
     private var boundWebcam: WebcamCaptureManager = .shared
@@ -523,11 +525,14 @@ public final class FloatingHUDController: ObservableObject {
     }
 
     public var excludedWindowNumbers: [UInt32] {
-        [panel?.windowNumber, popoverPanel?.windowNumber]
-            .compactMap { num -> UInt32? in
-                guard let num, num > 0 else { return nil }
-                return UInt32(num)
-            }
+        var ids: [UInt32] = []
+        if let num = panel?.windowNumber, num > 0 {
+            ids.append(UInt32(num))
+        }
+        if let popNum = popoverPanel?.windowNumber, popNum > 0 {
+            ids.append(UInt32(popNum))
+        }
+        return ids
     }
 
     public func show(
@@ -864,40 +869,81 @@ public final class FloatingHUDController: ObservableObject {
     }
 
     func updatePopoverSizeIfNeeded(_ measured: CGSize) {
-        guard let popPanel = popoverPanel,
-              let hudPanel = panel,
-              activePopover != .none,
+        guard activePopover != .none,
               measured.width >= 40,
               measured.height >= 40 else {
             return
         }
+        latestMeasuredPopoverSize = measured
+        // Apply popover frame updates outside SwiftUI's in-flight `onPreferenceChange` layout
+        // transaction so `NSGlassEffectView` and AppKit's window shadow silhouette stay 100%
+        // aligned (prevents a stale 9pt rectangular shadow shelf above the rounded glass rim).
+        schedulePopoverSizeSync()
+    }
+
+    private func schedulePopoverSizeSync() {
+        pendingPopoverSizeSyncTask?.cancel()
+        pendingPopoverSizeSyncTask = Task { @MainActor [weak self] in
+            await Task.yield()
+            guard !Task.isCancelled, let self else { return }
+            self.syncPopoverSizeToFittingContent()
+        }
+    }
+
+    private func measureIntrinsicPopoverSize(
+        of hostingView: NSHostingView<FloatingHUDPopoverContentView>,
+        fixedWidth: CGFloat
+    ) -> CGSize {
+        let prevOptions = hostingView.sizingOptions
+        hostingView.frame = NSRect(x: 0, y: 0, width: fixedWidth, height: 1000)
+        hostingView.sizingOptions = [.intrinsicContentSize]
+        hostingView.invalidateIntrinsicContentSize()
+        hostingView.layoutSubtreeIfNeeded()
+        let fit = hostingView.fittingSize
+        let intrinsic = hostingView.intrinsicContentSize
+        hostingView.sizingOptions = prevOptions
+        let resolvedH = fit.height >= 40 ? fit.height : intrinsic.height
+        return CGSize(width: fixedWidth, height: resolvedH)
+    }
+
+    public func syncPopoverSizeToFittingContent() {
+        guard let popPanel = popoverPanel,
+              let hudPanel = panel,
+              let popoverHostingView,
+              activePopover != .none else {
+            return
+        }
+        let fallback = Self.defaultPopoverSize(for: activePopover)
+        let measured = latestMeasuredPopoverSize
+            ?? measureIntrinsicPopoverSize(of: popoverHostingView, fixedWidth: fallback.width)
+        guard measured.height >= 40 else { return }
         let visibleFrame = activeVisibleFrame(for: hudPanel)
         let maxHeight = max(120, visibleFrame.height - 24)
         let target = CGSize(
-            width: ceil(measured.width),
+            width: fallback.width,
             height: min(ceil(measured.height), maxHeight)
         )
-        guard abs(target.width - popPanel.frame.width) > 0.5
-            || abs(target.height - popPanel.frame.height) > 0.5 else {
-            return
-        }
-        let nextFrame = HUDPanelGeometry.popoverFrame(
-            anchorFrame: hudPanel.frame,
-            popoverSize: target,
-            isVertical: isVertical,
-            visibleFrame: visibleFrame
-        )
-        popPanel.setFrame(nextFrame, display: true)
-        if let popoverHostingView {
-            OpenScreenFloatingGlassHost.syncPanelRootView(
-                popPanel.contentView,
-                wrapping: popoverHostingView,
-                size: nextFrame.size,
-                cornerRadius: Self.popoverCornerRadius(for: activePopover)
+        let sizeChanged = abs(target.width - popPanel.frame.width) > 0.5
+            || abs(target.height - popPanel.frame.height) > 0.5
+        if sizeChanged {
+            let nextFrame = HUDPanelGeometry.popoverFrame(
+                anchorFrame: hudPanel.frame,
+                popoverSize: target,
+                isVertical: isVertical,
+                visibleFrame: visibleFrame
             )
+            popPanel.setFrame(nextFrame, display: true)
         }
-        popPanel.displayIfNeeded()
-        popPanel.invalidateShadow()
+        OpenScreenFloatingGlassHost.syncPanelRootView(
+            popPanel.contentView,
+            wrapping: popoverHostingView,
+            size: popPanel.frame.size,
+            cornerRadius: Self.popoverCornerRadius(for: activePopover)
+        )
+        if sizeChanged {
+            popPanel.displayIfNeeded()
+            popPanel.invalidateShadow()
+        }
     }
 
     func repositionActivePopoverIfNeeded() {
@@ -918,6 +964,7 @@ public final class FloatingHUDController: ObservableObject {
             || abs(nextFrame.width - popPanel.frame.width) > 0.5
             || abs(nextFrame.height - popPanel.frame.height) > 0.5 {
             popPanel.setFrame(nextFrame, display: true)
+            popPanel.invalidateShadow()
         }
     }
 
@@ -934,10 +981,9 @@ public final class FloatingHUDController: ObservableObject {
         )
         let hosting = NSHostingView(rootView: content)
         hosting.sizingOptions = []
-        hosting.layoutSubtreeIfNeeded()
 
         let fallback = Self.defaultPopoverSize(for: kind)
-        let measured = hosting.fittingSize
+        let measured = measureIntrinsicPopoverSize(of: hosting, fixedWidth: fallback.width)
         let visibleFrame = activeVisibleFrame(for: hudPanel)
         let maxHeight = max(120, visibleFrame.height - 24)
         let resolvedSize = CGSize(
@@ -972,10 +1018,12 @@ public final class FloatingHUDController: ObservableObject {
                 self?.dismissActivePopover()
             }
         }
+        let cornerRadius = Self.popoverCornerRadius(for: kind)
         popPanel.contentView = OpenScreenFloatingGlassHost.makePanelRootView(
             wrapping: hosting,
             size: popFrame.size,
-            cornerRadius: Self.popoverCornerRadius(for: kind),
+            cornerRadius: cornerRadius,
+            tintColor: OpenScreenFloatingGlassHost.defaultFloatingPopoverTint,
             opaqueFill: Self.popoverOpaqueFill,
             opaqueBorder: Self.popoverOpaqueBorder
         )
@@ -984,18 +1032,24 @@ public final class FloatingHUDController: ObservableObject {
             popPanel.contentView,
             wrapping: hosting,
             size: popFrame.size,
-            cornerRadius: Self.popoverCornerRadius(for: kind)
+            cornerRadius: cornerRadius
         )
         hudPanel.addChildWindow(popPanel, ordered: .above)
         popPanel.orderFrontRegardless()
         popPanel.makeKey()
+        popPanel.displayIfNeeded()
         popPanel.invalidateShadow()
 
+        self.latestMeasuredPopoverSize = nil
         self.popoverHostingView = hosting
         self.popoverPanel = popPanel
+        schedulePopoverSizeSync()
     }
 
     private func closePopoverPanel() {
+        pendingPopoverSizeSyncTask?.cancel()
+        pendingPopoverSizeSyncTask = nil
+        latestMeasuredPopoverSize = nil
         guard let popPanel = popoverPanel else { return }
         if let hosting = popoverHostingView {
             OpenScreenFloatingGlassHost.detachContentView(hosting, from: popPanel.contentView)
@@ -1019,14 +1073,23 @@ public final class FloatingHUDController: ObservableObject {
             panel.invalidateShadow()
         }
         if let popoverPanel, let popoverHostingView, activePopover != .none {
+            let cornerRadius = Self.popoverCornerRadius(for: activePopover)
             OpenScreenFloatingGlassHost.detachContentView(popoverHostingView, from: popoverPanel.contentView)
             popoverPanel.contentView = OpenScreenFloatingGlassHost.makePanelRootView(
                 wrapping: popoverHostingView,
                 size: popoverPanel.frame.size,
-                cornerRadius: Self.popoverCornerRadius(for: activePopover),
+                cornerRadius: cornerRadius,
+                tintColor: OpenScreenFloatingGlassHost.defaultFloatingPopoverTint,
                 opaqueFill: Self.popoverOpaqueFill,
                 opaqueBorder: Self.popoverOpaqueBorder
             )
+            OpenScreenFloatingGlassHost.syncPanelRootView(
+                popoverPanel.contentView,
+                wrapping: popoverHostingView,
+                size: popoverPanel.frame.size,
+                cornerRadius: cornerRadius
+            )
+            popoverPanel.displayIfNeeded()
             popoverPanel.invalidateShadow()
         }
     }
@@ -1154,10 +1217,10 @@ public final class FloatingHUDController: ObservableObject {
         }
     }
 
-    private static func popoverCornerRadius(for kind: HUDPopoverKind) -> CGFloat {
+    public static func popoverCornerRadius(for kind: HUDPopoverKind) -> CGFloat {
         switch kind {
         case .deviceSettings:
-            return 15
+            return 16
         case .language:
             return 14
         case .none:
@@ -2024,8 +2087,12 @@ private struct FloatingHUDPopoverContentView: View {
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
                             .fill(Color.black.opacity(0.78))
                         if webcam.isRunning {
-                            CameraPreviewLayerView(session: webcam.captureSession, mirrored: true)
-                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            CameraPreviewLayerView(
+                                session: webcam.captureSession,
+                                mirrored: true,
+                                cornerRadius: 10
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                         } else {
                             VStack(spacing: 4) {
                                 Image(systemName: "video.slash")
@@ -2162,7 +2229,7 @@ private struct FloatingHUDPopoverContentView: View {
                     }
                 }
             }
-            .frame(height: 290)
+            .frame(maxHeight: 290)
         }
         .padding(8)
         .frame(width: 224)
@@ -2174,6 +2241,18 @@ private struct FloatingHUDPopoverContentView: View {
 /// the floating `.nonactivatingPanel` HUD updates `NSCursor` reliably even when another app is frontmost.
 private final class HUDPanelCursorTrackingNSView: NSView {
     private var trackingArea: NSTrackingArea?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.clear.cgColor
+        layer?.isOpaque = false
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
@@ -2238,6 +2317,18 @@ private final class HUDActiveAlwaysCursorNSView: NSView {
         }
     }
     private var trackingArea: NSTrackingArea?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.clear.cgColor
+        layer?.isOpaque = false
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 

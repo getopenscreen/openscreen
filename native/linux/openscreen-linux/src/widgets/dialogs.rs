@@ -39,8 +39,8 @@ use openscreen_app::mcp_runtime::{
     McpRuntimeController,
 };
 use openscreen_app::recordings_store::{
-    build_diagnostics_zip_from_snapshot, default_recordings_dir, format_bytes_human,
-    move_to_trash, scan_managed_recordings, DiagnosticsSnapshot, ManagedRecordingBundle,
+    build_diagnostics_zip_from_snapshot, default_recordings_dir, format_bytes_human, move_to_trash,
+    scan_managed_recordings, DiagnosticsSnapshot, ManagedRecordingBundle,
 };
 use openscreen_app::settings_store::{
     self, default_stt_models_dir, delete_whisper_model_by_index, download_whisper_model_by_index,
@@ -73,7 +73,8 @@ use crate::secrets_linux::{LinuxPreferencesBundle, LinuxSecretServiceStore};
 use crate::theme::{apply_interactive_cursors, build_help_popover_button, mark_custom_cursor};
 use crate::ui_state::{
     apply_clip_edit_with_history, display_crop, remove_legacy_editor_field,
-    set_legacy_editor_field, ExportDialogState, UiExportQuality, UiGifSize, FULL_FRAME,
+    set_legacy_editor_field, ExportDialogState, UiExportQuality, UiGifSize, UiVideoCodec,
+    FULL_FRAME,
 };
 use crate::video_player::{AsyncVideoDecodeWorker, DecodedFrame};
 
@@ -185,7 +186,8 @@ pub const LINUX_WHISPER_MODELS: &[WhisperCatalogEntry] = &[
         target_filename: "ggml-large-v3-turbo-q5_0.bin",
         size_label: "574 MB",
         shared_index: None,
-        download_url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
+        download_url:
+            "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
         approximate_bytes: 574_000_000,
     },
 ];
@@ -563,7 +565,9 @@ pub fn build_export_dialog_with_export_hook(
 
     // --- MP4 Options Page ---
     let mp4_page = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
-    let qual_lbl = gtk4::Label::new(Some(&catalog.t_or("editor.exportDialog.quality", "Quality")));
+    let qual_lbl = gtk4::Label::new(Some(
+        &catalog.t_or("editor.exportDialog.quality", "Quality"),
+    ));
     qual_lbl.add_css_class("heading");
     qual_lbl.set_xalign(0.0);
     mp4_page.append(&qual_lbl);
@@ -624,14 +628,41 @@ pub fn build_export_dialog_with_export_hook(
     fps_row.append(&f30);
     fps_row.append(&f60);
     mp4_page.append(&fps_row);
+
+    let hevc_available = crate::exporter::hevc_export_supported();
+    let codec_h264 = gtk4::ToggleButton::with_label("H.264");
+    let codec_hevc = gtk4::ToggleButton::with_label("HEVC (H.265)");
+    for b in [&codec_h264, &codec_hevc] {
+        b.add_css_class("openscreen-seg-btn");
+        b.set_hexpand(true);
+        b.set_height_request(34);
+    }
+    codec_hevc.set_group(Some(&codec_h264));
+    if hevc_available && export_state.borrow().codec == UiVideoCodec::Hevc {
+        codec_hevc.set_active(true);
+    } else {
+        codec_h264.set_active(true);
+    }
+    if hevc_available {
+        let codec_lbl = gtk4::Label::new(Some(&catalog.t_or(
+            "editor.exportDialog.codec",
+            if fr { "Codec vidéo" } else { "Video codec" },
+        )));
+        codec_lbl.add_css_class("heading");
+        codec_lbl.set_xalign(0.0);
+        mp4_page.append(&codec_lbl);
+        let codec_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+        codec_row.append(&codec_h264);
+        codec_row.append(&codec_hevc);
+        mp4_page.append(&codec_row);
+    }
     options_stack.add_named(&mp4_page, Some("mp4"));
 
     // --- GIF Options Page (`Frame rate`: 15/20/25/30, `Size`: Small/Medium/Large/Original, `Loop GIF`) ---
     let gif_page = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
-    let gif_fps_lbl = gtk4::Label::new(Some(&catalog.t_or(
-        "settings.gifSettings.frameRate",
-        "GIF frame rate",
-    )));
+    let gif_fps_lbl = gtk4::Label::new(Some(
+        &catalog.t_or("settings.gifSettings.frameRate", "GIF frame rate"),
+    ));
     gif_fps_lbl.add_css_class("heading");
     gif_fps_lbl.set_xalign(0.0);
     gif_page.append(&gif_fps_lbl);
@@ -661,10 +692,8 @@ pub fn build_export_dialog_with_export_hook(
     gif_fps_row.append(&gf30);
     gif_page.append(&gif_fps_row);
 
-    let gif_size_lbl = gtk4::Label::new(Some(&catalog.t_or(
-        "settings.gifSettings.size",
-        "GIF size",
-    )));
+    let gif_size_lbl =
+        gtk4::Label::new(Some(&catalog.t_or("settings.gifSettings.size", "GIF size")));
     gif_size_lbl.add_css_class("heading");
     gif_size_lbl.set_xalign(0.0);
     gif_page.append(&gif_size_lbl);
@@ -674,9 +703,18 @@ pub fn build_export_dialog_with_export_hook(
         format!("{w} × {h}")
     };
     let gif_size_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-    let gs_small = make_option_card(if fr { "Petit" } else { "Small" }, &gif_dims(UiGifSize::Small));
-    let gs_med = make_option_card(if fr { "Moyen" } else { "Medium" }, &gif_dims(UiGifSize::Medium));
-    let gs_large = make_option_card(if fr { "Grand" } else { "Large" }, &gif_dims(UiGifSize::Large));
+    let gs_small = make_option_card(
+        if fr { "Petit" } else { "Small" },
+        &gif_dims(UiGifSize::Small),
+    );
+    let gs_med = make_option_card(
+        if fr { "Moyen" } else { "Medium" },
+        &gif_dims(UiGifSize::Medium),
+    );
+    let gs_large = make_option_card(
+        if fr { "Grand" } else { "Large" },
+        &gif_dims(UiGifSize::Large),
+    );
     let gs_orig = make_option_card(
         &catalog.t_or("settings.effects.formatOriginal", "Original"),
         &gif_dims(UiGifSize::Original),
@@ -697,7 +735,9 @@ pub fn build_export_dialog_with_export_hook(
     gif_page.append(&gif_size_row);
 
     let loop_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-    let loop_lbl = gtk4::Label::new(Some(&catalog.t_or("editor.exportDialog.loopGif", "Loop GIF")));
+    let loop_lbl = gtk4::Label::new(Some(
+        &catalog.t_or("editor.exportDialog.loopGif", "Loop GIF"),
+    ));
     loop_lbl.add_css_class("heading");
     loop_lbl.set_hexpand(true);
     loop_lbl.set_xalign(0.0);
@@ -729,10 +769,8 @@ pub fn build_export_dialog_with_export_hook(
             .with_extension(extension)
             .to_string_lossy(),
     );
-    let browse_btn = gtk4::Button::with_label(&catalog.t_or(
-        "editor.openProjectDialog.browseFiles",
-        "Browse…",
-    ));
+    let browse_btn =
+        gtk4::Button::with_label(&catalog.t_or("editor.openProjectDialog.browseFiles", "Browse…"));
     browse_btn.add_css_class("openscreen-seg-btn");
     {
         let dest_ref = destination.clone();
@@ -745,7 +783,13 @@ pub fn build_export_dialog_with_export_hook(
             let initial_name = current_path
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| if is_gif { "export.gif".into() } else { "export.mp4".into() });
+                .unwrap_or_else(|| {
+                    if is_gif {
+                        "export.gif".into()
+                    } else {
+                        "export.mp4".into()
+                    }
+                });
             let filter = gtk4::FileFilter::new();
             if is_gif {
                 filter.set_name(Some("GIF"));
@@ -755,7 +799,11 @@ pub fn build_export_dialog_with_export_hook(
                 filter.add_pattern("*.mp4");
             }
             let saver = gtk4::FileDialog::builder()
-                .title(if is_gif { &save_title_gif } else { &save_title_mp4 })
+                .title(if is_gif {
+                    &save_title_gif
+                } else {
+                    &save_title_mp4
+                })
                 .initial_name(&initial_name)
                 .default_filter(&filter)
                 .build();
@@ -819,7 +867,10 @@ pub fn build_export_dialog_with_export_hook(
         let lp = Rc::clone(&last_exported_path);
         reveal_btn.connect_clicked(move |_| {
             if let Some(ref p) = *lp.borrow() {
-                let target = p.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(p);
+                let target = p
+                    .parent()
+                    .filter(|d| !d.as_os_str().is_empty())
+                    .unwrap_or(p);
                 open_path_with_xdg(target);
             }
         });
@@ -933,6 +984,8 @@ pub fn build_export_dialog_with_export_hook(
         let st_ref = Rc::clone(&export_state);
         let doc_ref = Rc::clone(&doc);
         let gif_ref = gif_btn.clone();
+        let hevc_ref = codec_hevc.clone();
+        let confirmed_overwrite: Rc<RefCell<Option<PathBuf>>> = Rc::new(RefCell::new(None));
         let q720_ref = q720.clone();
         let qsrc_ref = qsrc.clone();
         let sum_ref = summary_label.clone();
@@ -956,6 +1009,11 @@ pub fn build_export_dialog_with_export_hook(
                     ExportFormat::Gif
                 } else {
                     ExportFormat::Mp4
+                };
+                st.codec = if hevc_available && hevc_ref.is_active() {
+                    UiVideoCodec::Hevc
+                } else {
+                    UiVideoCodec::H264
                 };
                 st.quality = if q720_ref.is_active() {
                     UiExportQuality::P720
@@ -992,15 +1050,26 @@ pub fn build_export_dialog_with_export_hook(
                 st.gif_loop = gif_loop_sw.is_active();
                 let out = PathBuf::from(destination.text().trim())
                     .with_extension(if gif_ref.is_active() { "gif" } else { "mp4" });
-                if out.is_file() || out.as_os_str().is_empty() {
+                if out.as_os_str().is_empty() {
                     sum_ref.set_visible(true);
                     sum_ref.set_text(if fr {
-                        "Choisissez un chemin de sortie inutilisé pour ne pas écraser votre fichier."
+                        "Choisissez un fichier de sortie valide."
                     } else {
-                        "Choose an unused output path to keep your existing file."
+                        "Choose a valid output file path."
                     });
                     return;
                 }
+                if out.is_file() && confirmed_overwrite.borrow().as_ref() != Some(&out) {
+                    *confirmed_overwrite.borrow_mut() = Some(out);
+                    sum_ref.set_visible(true);
+                    sum_ref.set_text(if fr {
+                        "Ce fichier existe déjà — cliquez à nouveau sur Exporter pour l'écraser."
+                    } else {
+                        "File already exists — click Export again to overwrite it."
+                    });
+                    return;
+                }
+                *confirmed_overwrite.borrow_mut() = None;
                 st.output_path = out.to_string_lossy().to_string();
                 st.exporting = true;
                 st.progress_pct = 0;
@@ -1274,7 +1343,10 @@ pub fn build_edit_clip_dialog(deps: EditClipDialogDeps, catalog: &LocaleCatalog)
             .or_else(|| clip.and_then(|c| c.source_end_sec))
             .unwrap_or(12.0)
             .max(0.2);
-        let clip_start = clip.map(|c| c.source_start_sec).unwrap_or(0.0).clamp(0.0, orig_dur);
+        let clip_start = clip
+            .map(|c| c.source_start_sec)
+            .unwrap_or(0.0)
+            .clamp(0.0, orig_dur);
         let clip_end = clip
             .and_then(|c| c.source_end_sec)
             .unwrap_or(orig_dur)
@@ -1401,7 +1473,9 @@ pub fn build_edit_clip_dialog(deps: EditClipDialogDeps, catalog: &LocaleCatalog)
             if *cid == clip_id {
                 b.set_active(true);
             }
-            clip_picker_buttons.borrow_mut().push((cid.clone(), b.clone()));
+            clip_picker_buttons
+                .borrow_mut()
+                .push((cid.clone(), b.clone()));
             clip_row.append(&b);
         }
         body_box.append(&clip_row);
@@ -1435,7 +1509,14 @@ pub fn build_edit_clip_dialog(deps: EditClipDialogDeps, catalog: &LocaleCatalog)
             let (vx, vy, vw, vh) = viewport_rect(wf, hf, (sw, sh));
 
             if let Some(frame) = frame_rc.borrow().as_ref() {
-                paint_clip_frame(cr, frame, (vx, vy, vw, vh), aspect, FULL_FRAME, rotation.get());
+                paint_clip_frame(
+                    cr,
+                    frame,
+                    (vx, vy, vw, vh),
+                    aspect,
+                    FULL_FRAME,
+                    rotation.get(),
+                );
             } else {
                 cr.set_source_rgb(0.08, 0.10, 0.14);
                 cr.rectangle(vx, vy, vw, vh);
@@ -1520,11 +1601,7 @@ pub fn build_edit_clip_dialog(deps: EditClipDialogDeps, catalog: &LocaleCatalog)
     play_inner.append(&play_lbl);
     play_btn.set_child(Some(&play_inner));
 
-    let playhead_lbl = gtk4::Label::new(Some(&format!(
-        "{} / {}",
-        fmt_t(init_ts),
-        fmt_t(orig_dur)
-    )));
+    let playhead_lbl = gtk4::Label::new(Some(&format!("{} / {}", fmt_t(init_ts), fmt_t(orig_dur))));
     playhead_lbl.add_css_class("caption");
     playhead_lbl.add_css_class("monospace");
     playhead_lbl.set_hexpand(true);
@@ -1546,7 +1623,10 @@ pub fn build_edit_clip_dialog(deps: EditClipDialogDeps, catalog: &LocaleCatalog)
     let (ts0, te0) = trim_state.get();
     let (orig_box, orig_val_lbl) = make_stat(
         fmt_t(orig_dur),
-        &catalog.t_or("editor.editClipDialog.originalDuration", "Original duration"),
+        &catalog.t_or(
+            "editor.editClipDialog.originalDuration",
+            "Original duration",
+        ),
     );
     let (range_box, range_val_lbl) = make_stat(
         format!("{}–{}", fmt_t(ts0), fmt_t(te0)),
@@ -2455,7 +2535,10 @@ pub struct AiSettingsDialogDeps {
 }
 
 /// V3 4-Tab AI Settings Dialog (`MCP` | `Chat AI` | `Transcription` | `Voice & Lip-Sync`).
-pub fn build_ai_settings_dialog(deps: AiSettingsDialogDeps, catalog: &LocaleCatalog) -> adw::Dialog {
+pub fn build_ai_settings_dialog(
+    deps: AiSettingsDialogDeps,
+    catalog: &LocaleCatalog,
+) -> adw::Dialog {
     let vault = deps.vault;
     let settings = deps.settings;
     let _legacy_bundle = deps.legacy_bundle;
@@ -2521,10 +2604,9 @@ pub fn build_ai_settings_dialog(deps: AiSettingsDialogDeps, catalog: &LocaleCata
     tabs_bar.add_css_class("openscreen-mode-pill");
     let tab_mcp = gtk4::ToggleButton::with_label("MCP");
     let tab_chat = gtk4::ToggleButton::with_label(if fr { "Chat IA" } else { "Chat AI" });
-    let tab_trans = gtk4::ToggleButton::with_label(&catalog.t_or(
-        "editor.transcriptionSettings.title",
-        "Transcription",
-    ));
+    let tab_trans = gtk4::ToggleButton::with_label(
+        &catalog.t_or("editor.transcriptionSettings.title", "Transcription"),
+    );
     let tab_voice = gtk4::ToggleButton::with_label(if fr {
         "Voix & Lip-Sync"
     } else {
@@ -2681,16 +2763,10 @@ pub fn build_ai_settings_dialog(deps: AiSettingsDialogDeps, catalog: &LocaleCata
     let tok_actions = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     let reveal_tok_btn = gtk4::ToggleButton::with_label(if fr { "Afficher" } else { "Reveal" });
     reveal_tok_btn.add_css_class("openscreen-seg-btn");
-    let copy_tok_btn = gtk4::Button::with_label(if fr {
-        "Copier le jeton"
-    } else {
-        "Copy token"
-    });
+    let copy_tok_btn = gtk4::Button::with_label(if fr { "Copier le jeton" } else { "Copy token" });
     copy_tok_btn.add_css_class("openscreen-seg-btn");
-    let regen_tok_btn = gtk4::Button::with_label(&catalog.t_or(
-        "editor.mcpServer.regenerate",
-        "Regenerate token",
-    ));
+    let regen_tok_btn =
+        gtk4::Button::with_label(&catalog.t_or("editor.mcpServer.regenerate", "Regenerate token"));
     regen_tok_btn.add_css_class("openscreen-seg-btn");
     tok_actions.append(&reveal_tok_btn);
     tok_actions.append(&copy_tok_btn);
@@ -2937,10 +3013,9 @@ pub fn build_ai_settings_dialog(deps: AiSettingsDialogDeps, catalog: &LocaleCata
     ed_title.add_css_class("heading");
     ed_title.set_xalign(0.0);
 
-    let key_lbl = gtk4::Label::new(Some(&catalog.t_or(
-        "editor.providerSettings.apiKeyLabel",
-        "API key",
-    )));
+    let key_lbl = gtk4::Label::new(Some(
+        &catalog.t_or("editor.providerSettings.apiKeyLabel", "API key"),
+    ));
     key_lbl.add_css_class("caption");
     key_lbl.set_xalign(0.0);
     let key_entry = gtk4::PasswordEntry::new();
@@ -2952,10 +3027,9 @@ pub fn build_ai_settings_dialog(deps: AiSettingsDialogDeps, catalog: &LocaleCata
     }));
 
     // Curated Model picker + Refresh models button + custom Model ID input
-    let mod_lbl = gtk4::Label::new(Some(&catalog.t_or(
-        "editor.providerSettings.modelLabel",
-        "Model",
-    )));
+    let mod_lbl = gtk4::Label::new(Some(
+        &catalog.t_or("editor.providerSettings.modelLabel", "Model"),
+    ));
     mod_lbl.add_css_class("caption");
     mod_lbl.set_xalign(0.0);
 
@@ -2983,10 +3057,9 @@ pub fn build_ai_settings_dialog(deps: AiSettingsDialogDeps, catalog: &LocaleCata
     let model_entry = gtk4::Entry::new();
     model_entry.set_placeholder_text(Some("Model ID"));
 
-    let url_lbl = gtk4::Label::new(Some(&catalog.t_or(
-        "editor.providerSettings.baseUrlLabel",
-        "Base URL",
-    )));
+    let url_lbl = gtk4::Label::new(Some(
+        &catalog.t_or("editor.providerSettings.baseUrlLabel", "Base URL"),
+    ));
     url_lbl.add_css_class("caption");
     url_lbl.set_xalign(0.0);
     let base_url_entry = gtk4::Entry::new();
@@ -3025,16 +3098,20 @@ pub fn build_ai_settings_dialog(deps: AiSettingsDialogDeps, catalog: &LocaleCata
     allow_edits_lbl.set_hexpand(true);
     allow_edits_lbl.set_xalign(0.0);
     let allow_edits_sw = gtk4::Switch::new();
-    allow_edits_sw.set_active(settings.borrow().llm_config.allow_agent_edits.unwrap_or(true));
+    allow_edits_sw.set_active(
+        settings
+            .borrow()
+            .llm_config
+            .allow_agent_edits
+            .unwrap_or(true),
+    );
     allow_edits_row.append(&allow_edits_lbl);
     allow_edits_row.append(&allow_edits_sw);
 
     // Action row: [Save & use] [Test Connection] [Clear Key]
     let save_key_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-    let save_key_btn = gtk4::Button::with_label(&catalog.t_or(
-        "editor.providerSettings.saveAndUse",
-        "Save & use",
-    ));
+    let save_key_btn =
+        gtk4::Button::with_label(&catalog.t_or("editor.providerSettings.saveAndUse", "Save & use"));
     save_key_btn.add_css_class("openscreen-export-btn");
 
     let test_conn_btn = gtk4::Button::with_label(if fr {
@@ -3044,11 +3121,7 @@ pub fn build_ai_settings_dialog(deps: AiSettingsDialogDeps, catalog: &LocaleCata
     });
     test_conn_btn.add_css_class("openscreen-seg-btn");
 
-    let clear_key_btn = gtk4::Button::with_label(if fr {
-        "Effacer la clé"
-    } else {
-        "Clear Key"
-    });
+    let clear_key_btn = gtk4::Button::with_label(if fr { "Effacer la clé" } else { "Clear Key" });
     clear_key_btn.add_css_class("openscreen-danger-btn");
 
     save_key_row.append(&save_key_btn);
@@ -3098,10 +3171,7 @@ pub fn build_ai_settings_dialog(deps: AiSettingsDialogDeps, catalog: &LocaleCata
                 list.push("default-model".to_string());
             }
             let refs: Vec<&str> = list.iter().map(String::as_str).collect();
-            let pos = list
-                .iter()
-                .position(|m| m == trimmed)
-                .unwrap_or(0) as u32;
+            let pos = list.iter().position(|m| m == trimmed).unwrap_or(0) as u32;
             let prev = sync_ref.replace(true);
             dd_ref.set_model(Some(&gtk4::StringList::new(&refs)));
             dd_ref.set_selected(pos);
@@ -3322,11 +3392,8 @@ pub fn build_ai_settings_dialog(deps: AiSettingsDialogDeps, catalog: &LocaleCata
             let (tx, rx) = mpsc::channel::<Vec<String>>();
             let pid_w = pid.clone();
             std::thread::spawn(move || {
-                let models = list_provider_models(
-                    &pid_w,
-                    base_override.as_deref(),
-                    api_key.as_deref(),
-                );
+                let models =
+                    list_provider_models(&pid_w, base_override.as_deref(), api_key.as_deref());
                 let _ = tx.send(models);
             });
 
@@ -3462,17 +3529,14 @@ pub fn build_ai_settings_dialog(deps: AiSettingsDialogDeps, catalog: &LocaleCata
                 });
                 return;
             }
-            let cfg = match HttpsTransportConfig::for_provider(
-                &pid,
-                api_key,
-                base_override.as_deref(),
-            ) {
-                Ok(c) => c,
-                Err(err) => {
-                    st_ref.set_text(&format!("Config error: {err:#}"));
-                    return;
-                }
-            };
+            let cfg =
+                match HttpsTransportConfig::for_provider(&pid, api_key, base_override.as_deref()) {
+                    Ok(c) => c,
+                    Err(err) => {
+                        st_ref.set_text(&format!("Config error: {err:#}"));
+                        return;
+                    }
+                };
             let model_id = {
                 let m = m_ref.text().trim().to_string();
                 if m.is_empty() {
@@ -3505,13 +3569,14 @@ pub fn build_ai_settings_dialog(deps: AiSettingsDialogDeps, catalog: &LocaleCata
                     reasoning_effort: None,
                     max_turns: 1,
                 };
-                let outcome = match run_agent_loop(&doc_snap, &[], "Reply OK.", &loop_cfg, &mut transport) {
-                    Ok(out) => {
-                        let snippet: String = out.answer.trim().chars().take(48).collect();
-                        Ok(format!("✓ Connected {pid_w}: {snippet}"))
-                    }
-                    Err(err) => Err(format!("✗ Connection failed: {err:#}")),
-                };
+                let outcome =
+                    match run_agent_loop(&doc_snap, &[], "Reply OK.", &loop_cfg, &mut transport) {
+                        Ok(out) => {
+                            let snippet: String = out.answer.trim().chars().take(48).collect();
+                            Ok(format!("✓ Connected {pid_w}: {snippet}"))
+                        }
+                        Err(err) => Err(format!("✗ Connection failed: {err:#}")),
+                    };
                 let _ = tx.send(outcome);
             });
 
@@ -3574,10 +3639,9 @@ pub fn build_ai_settings_dialog(deps: AiSettingsDialogDeps, catalog: &LocaleCata
     // TAB 3: Transcription (`dlg.settings.stt` - P0 Whisper Model Manager)
     // =========================================================================
     let trans_box = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
-    let tr_hdr = gtk4::Label::new(Some(&catalog.t_or(
-        "editor.transcriptionSettings.title",
-        "Transcription",
-    )));
+    let tr_hdr = gtk4::Label::new(Some(
+        &catalog.t_or("editor.transcriptionSettings.title", "Transcription"),
+    ));
     tr_hdr.add_css_class("title-4");
     tr_hdr.set_xalign(0.0);
     trans_box.append(&tr_hdr);
@@ -3700,10 +3764,8 @@ pub fn build_ai_settings_dialog(deps: AiSettingsDialogDeps, catalog: &LocaleCata
 
                 let info = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
                 info.set_hexpand(true);
-                let title_l = gtk4::Label::new(Some(&format!(
-                    "{} ({})",
-                    entry.display_name, entry.id
-                )));
+                let title_l =
+                    gtk4::Label::new(Some(&format!("{} ({})", entry.display_name, entry.id)));
                 title_l.add_css_class("heading");
                 title_l.set_xalign(0.0);
 
@@ -3732,8 +3794,7 @@ pub fn build_ai_settings_dialog(deps: AiSettingsDialogDeps, catalog: &LocaleCata
                 row.append(&info);
 
                 if is_active {
-                    let active_badge =
-                        gtk4::Label::new(Some(if fr { "Actif" } else { "Active" }));
+                    let active_badge = gtk4::Label::new(Some(if fr { "Actif" } else { "Active" }));
                     active_badge.add_css_class("openscreen-badge-accent");
                     active_badge.set_valign(gtk4::Align::Center);
                     row.append(&active_badge);
@@ -3769,8 +3830,7 @@ pub fn build_ai_settings_dialog(deps: AiSettingsDialogDeps, catalog: &LocaleCata
                 }
 
                 if installed.is_some() {
-                    let del_btn =
-                        gtk4::Button::with_label(if fr { "Supprimer" } else { "Delete" });
+                    let del_btn = gtk4::Button::with_label(if fr { "Supprimer" } else { "Delete" });
                     del_btn.add_css_class("openscreen-danger-btn");
                     del_btn.set_valign(gtk4::Align::Center);
                     del_btn.set_sensitive(!is_busy);
@@ -3803,11 +3863,8 @@ pub fn build_ai_settings_dialog(deps: AiSettingsDialogDeps, catalog: &LocaleCata
                     }
                     row.append(&del_btn);
                 } else {
-                    let dl_btn = gtk4::Button::with_label(if fr {
-                        "Télécharger"
-                    } else {
-                        "Download"
-                    });
+                    let dl_btn =
+                        gtk4::Button::with_label(if fr { "Télécharger" } else { "Download" });
                     dl_btn.add_css_class("openscreen-seg-btn");
                     dl_btn.set_valign(gtk4::Align::Center);
                     dl_btn.set_sensitive(!is_busy);
@@ -4189,10 +4246,8 @@ pub fn build_ai_settings_dialog(deps: AiSettingsDialogDeps, catalog: &LocaleCata
 
     // Save + Clear fal.ai Key + Reset Cloned Voice action row
     let fal_save_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-    let fal_save_btn = gtk4::Button::with_label(&catalog.t_or(
-        "editor.providerSettings.save",
-        "Save",
-    ));
+    let fal_save_btn =
+        gtk4::Button::with_label(&catalog.t_or("editor.providerSettings.save", "Save"));
     fal_save_btn.add_css_class("openscreen-export-btn");
 
     let fal_clear_key_btn = gtk4::Button::with_label(if fr {
@@ -4236,7 +4291,9 @@ pub fn build_ai_settings_dialog(deps: AiSettingsDialogDeps, catalog: &LocaleCata
     let av_ready = profile.has_voice_sample() && profile.has_video_sample();
     let av_status = gtk4::Label::new(Some(match (av_ready, fr) {
         (true, true) => "Référence vidéo et vocale enregistrée sur cet ordinateur.",
-        (false, true) => "Enregistrez un court extrait de 10 s pour activer la synchronisation labiale.",
+        (false, true) => {
+            "Enregistrez un court extrait de 10 s pour activer la synchronisation labiale."
+        }
         (true, false) => "Video & voice reference saved on this computer.",
         (false, false) => "Record a short 10 s reference clip to enable lip-sync generation.",
     }));
@@ -4756,10 +4813,9 @@ pub fn build_shortcuts_dialog(
 
     // Footer: Reset to defaults | Cancel | Save
     let footer = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-    let reset_btn = gtk4::Button::with_label(&catalog.t_or(
-        "common.actions.resetToDefault",
-        "Reset to defaults",
-    ));
+    let reset_btn = gtk4::Button::with_label(
+        &catalog.t_or("common.actions.resetToDefault", "Reset to defaults"),
+    );
     reset_btn.add_css_class("flat");
     let spacer = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
     spacer.set_hexpand(true);
@@ -4935,10 +4991,9 @@ pub fn build_recordings_manager_dialog(
     let f_spacer = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
     f_spacer.set_hexpand(true);
 
-    let diag_btn = gtk4::Button::with_label(&catalog.t_or(
-        "common.actions.saveDiagnostics",
-        "Save Diagnostics",
-    ));
+    let diag_btn = gtk4::Button::with_label(
+        &catalog.t_or("common.actions.saveDiagnostics", "Save Diagnostics"),
+    );
     diag_btn.add_css_class("openscreen-seg-btn");
     let close_btn = gtk4::Button::with_label(&catalog.t_or("common.actions.close", "Close"));
     close_btn.add_css_class("openscreen-seg-btn");
@@ -5043,9 +5098,7 @@ pub fn build_recordings_manager_dialog(
                 };
                 let detail = if sidecar_count > 0 {
                     if fr {
-                        format!(
-                            "Inclut {sidecar_count} fichier(s) associés (webcam / curseur)."
-                        )
+                        format!("Inclut {sidecar_count} fichier(s) associés (webcam / curseur).")
                     } else {
                         format!("Includes {sidecar_count} associated sidecar file(s) (webcam / cursor).")
                     }
@@ -5256,7 +5309,10 @@ pub fn build_recordings_manager_dialog(
                     {
                         let p = bundle.primary_path.clone();
                         rev_b.connect_clicked(move |_| {
-                            let target = p.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(&p);
+                            let target = p
+                                .parent()
+                                .filter(|d| !d.as_os_str().is_empty())
+                                .unwrap_or(&p);
                             open_path_with_xdg(target);
                         });
                     }
@@ -5274,7 +5330,10 @@ pub fn build_recordings_manager_dialog(
                         let target_bundle = bundle.clone();
                         let conf = Rc::clone(&confirm_del);
                         trash_b.connect_clicked(move |btn| {
-                            conf(btn.upcast_ref::<gtk4::Widget>(), vec![target_bundle.clone()]);
+                            conf(
+                                btn.upcast_ref::<gtk4::Widget>(),
+                                vec![target_bundle.clone()],
+                            );
                         });
                     }
                     row.append(&trash_b);
@@ -5303,27 +5362,23 @@ pub fn build_recordings_manager_dialog(
             let cfg_c = cfg_dir.clone();
             let rb_c = Rc::clone(&rb);
             let st_c = st_l.clone();
-            chooser.select_folder(
-                parent.as_ref(),
-                gtk4::gio::Cancellable::NONE,
-                move |res| {
-                    if let Some(path) = res.ok().and_then(|f| f.path()) {
-                        let path_str = path.to_string_lossy().to_string();
-                        {
-                            let mut s = s_c.borrow_mut();
-                            s.recordings_dir = Some(path_str.clone());
-                            s.recording_prefs.recordings_dir = Some(path_str.clone());
-                            let _ = save_persisted_settings(&cfg_c, &s);
-                        }
-                        st_c.set_text(&if fr {
-                            format!("Dossier des enregistrements : {path_str}")
-                        } else {
-                            format!("Recordings folder changed to {path_str}")
-                        });
-                        rb_c();
+            chooser.select_folder(parent.as_ref(), gtk4::gio::Cancellable::NONE, move |res| {
+                if let Some(path) = res.ok().and_then(|f| f.path()) {
+                    let path_str = path.to_string_lossy().to_string();
+                    {
+                        let mut s = s_c.borrow_mut();
+                        s.recordings_dir = Some(path_str.clone());
+                        s.recording_prefs.recordings_dir = Some(path_str.clone());
+                        let _ = save_persisted_settings(&cfg_c, &s);
                     }
-                },
-            );
+                    st_c.set_text(&if fr {
+                        format!("Dossier des enregistrements : {path_str}")
+                    } else {
+                        format!("Recordings folder changed to {path_str}")
+                    });
+                    rb_c();
+                }
+            });
         });
     }
 
@@ -5406,8 +5461,8 @@ pub fn build_recordings_manager_dialog(
                     .map(|b| b.primary_path.clone())
                     .collect();
                 let mut sel = sel_ref.borrow_mut();
-                let all_selected = !deletable.is_empty()
-                    && deletable.iter().all(|p| sel.contains(p));
+                let all_selected =
+                    !deletable.is_empty() && deletable.iter().all(|p| sel.contains(p));
                 sel.clear();
                 if !all_selected {
                     for p in deletable {
@@ -5577,7 +5632,10 @@ mod tests {
     fn whisper_catalog_covers_all_five_models_detects_install_and_deletes() {
         assert_eq!(LINUX_WHISPER_MODELS.len(), 5);
         let ids: Vec<&str> = LINUX_WHISPER_MODELS.iter().map(|m| m.id).collect();
-        assert_eq!(ids, vec!["tiny", "base", "small", "medium", "large-v3-turbo"]);
+        assert_eq!(
+            ids,
+            vec!["tiny", "base", "small", "medium", "large-v3-turbo"]
+        );
 
         let cfg = std::env::temp_dir().join(format!("os_stt_cat_{}", next_unique_id("w")));
         let ggml_dir = default_stt_models_dir(&cfg).join("whisper-ggml");

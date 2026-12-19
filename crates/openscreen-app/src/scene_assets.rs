@@ -168,19 +168,23 @@ pub fn build_click_sound_for_document(doc: &AxcutDocument, gain_db: f32) -> Scen
     }
 }
 
-/// Populate `scene_desc.click_sound` and apply `cursorAsArrow` overrides from `doc.legacy_editor`
-/// after resolving bundled scene assets (`CHK-3`).
+/// Populate `scene_desc.click_sound` and apply `cursorAsArrow` / `cursorAlwaysArrow` overrides
+/// from `doc.legacy_editor` (including v2.5 nested `legacyEditor.cursor.*`) after resolving bundled
+/// scene assets (`CHK-3`).
 pub fn resolve_scene_assets_for_document(doc: &AxcutDocument, scene_desc: &mut SceneDescription) {
     resolve_scene_assets_in_place(scene_desc);
 
     let legacy = doc.legacy_editor.as_ref().and_then(|v| v.as_object());
+    let legacy_cursor = legacy.and_then(|m| m.get("cursor")).and_then(|v| v.as_object());
     let click_sound_on = legacy
         .and_then(|m| m.get("cursorClickSound"))
+        .or_else(|| legacy_cursor.and_then(|c| c.get("clickSound")))
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
     if scene_desc.cursor.show && click_sound_on {
         let gain_db = legacy
             .and_then(|m| m.get("cursorClickSoundGainDb"))
+            .or_else(|| legacy_cursor.and_then(|c| c.get("clickSoundGainDb")))
             .and_then(|v| v.as_f64())
             .unwrap_or(0.0) as f32;
         scene_desc.click_sound = build_click_sound_for_document(doc, gain_db);
@@ -188,7 +192,28 @@ pub fn resolve_scene_assets_for_document(doc: &AxcutDocument, scene_desc: &mut S
         scene_desc.click_sound = SceneClickSound::default();
     }
 
-    if let Some(arr) = legacy.and_then(|m| m.get("cursorAsArrow")).and_then(|v| v.as_array()) {
+    let always_arrow = legacy
+        .and_then(|m| m.get("cursorAlwaysArrow"))
+        .or_else(|| legacy_cursor.and_then(|c| c.get("alwaysArrow")))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if always_arrow {
+        if let Some(arrow_sprite) = scene_desc.cursor.cursor_sprites.get("arrow").cloned() {
+            let keys: Vec<String> = scene_desc.cursor.cursor_sprites.keys().cloned().collect();
+            for key in keys {
+                if key != "arrow" {
+                    scene_desc
+                        .cursor
+                        .cursor_sprites
+                        .insert(key, arrow_sprite.clone());
+                }
+            }
+        }
+    } else if let Some(arr) = legacy
+        .and_then(|m| m.get("cursorAsArrow"))
+        .or_else(|| legacy_cursor.and_then(|c| c.get("asArrow")))
+        .and_then(|v| v.as_array())
+    {
         if let Some(arrow_sprite) = scene_desc.cursor.cursor_sprites.get("arrow").cloned() {
             for item in arr {
                 if let Some(shape) = item.as_str() {
@@ -205,8 +230,9 @@ pub fn resolve_scene_assets_for_document(doc: &AxcutDocument, scene_desc: &mut S
     }
 }
 
-/// Resolve wallpaper, clip paths, cursor sprites, and selfie-segmentation ONNX model paths
-/// in-place before passing a [`SceneDescription`] to a platform compositor backend.
+/// Resolve wallpaper, clip paths, cursor sprites (including `sculpt`/`glass` metadata backfill),
+/// annotation images, shader effect images, and selfie-segmentation ONNX model paths in-place
+/// before passing a [`SceneDescription`] to a platform compositor backend.
 pub fn resolve_scene_assets_in_place(scene_desc: &mut SceneDescription) {
     if let SceneBackground::Image { ref mut path, .. } = scene_desc.background {
         *path = resolve_scene_asset_path(path);
@@ -217,8 +243,23 @@ pub fn resolve_scene_assets_in_place(scene_desc: &mut SceneDescription) {
             clip.webcam_path = resolve_scene_asset_path(&clip.webcam_path);
         }
     }
+    for ann in &mut scene_desc.annotations {
+        if let Some(ref mut path) = ann.image_path {
+            if !path.is_empty() && !path.starts_with("data:") {
+                *path = resolve_scene_asset_path(path);
+            }
+        }
+    }
+    for fx in &mut scene_desc.shader_effects {
+        if let Some(ref mut path) = fx.image {
+            if !path.is_empty() && !path.starts_with("data:") {
+                *path = resolve_scene_asset_path(path);
+            }
+        }
+    }
+    let catalog = resolve_cursor_sprite_entries(&scene_desc.cursor.theme);
     if scene_desc.cursor.cursor_sprites.is_empty() {
-        for entry in resolve_cursor_sprite_entries(&scene_desc.cursor.theme) {
+        for entry in catalog {
             scene_desc.cursor.cursor_sprites.insert(
                 entry.state.to_owned(),
                 SceneCursorSprite {
@@ -231,8 +272,18 @@ pub fn resolve_scene_assets_in_place(scene_desc: &mut SceneDescription) {
             );
         }
     } else {
-        for sprite in scene_desc.cursor.cursor_sprites.values_mut() {
+        for (state, sprite) in scene_desc.cursor.cursor_sprites.iter_mut() {
             sprite.path = resolve_scene_asset_path(&sprite.path);
+            if sprite.sculpt.is_none() || sprite.glass.is_none() {
+                if let Some(entry) = catalog.iter().find(|e| e.state == state.as_str()) {
+                    if sprite.sculpt.is_none() {
+                        sprite.sculpt = entry.sculpt.clone();
+                    }
+                    if sprite.glass.is_none() {
+                        sprite.glass = entry.glass.clone();
+                    }
+                }
+            }
         }
     }
     if let Some(eff) = scene_desc.webcam_effect.as_mut() {
@@ -370,5 +421,65 @@ mod tests {
         assert!(scene.click_sound.hits.is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_scene_assets_honors_cursor_always_arrow_v25_nested_cursor_and_sculpt_backfill() {
+        let mut doc = create_empty_document("sa2", "Cursor P0", "2026-12-19T00:00:00Z");
+        doc.legacy_editor = Some(serde_json::json!({
+            "cursorTheme": "glass-lens",
+            "cursorAlwaysArrow": true,
+            "cursor": {
+                "clickSound": true,
+                "clickSoundGainDb": -4.0
+            }
+        }));
+        let mut scene = build_scene_description(
+            &doc,
+            SceneOutput {
+                width: 1920,
+                height: 1080,
+                fps: Some(60.0),
+            },
+        );
+        // Pre-populate arrow sprite WITHOUT sculpt/glass metadata to verify backfill.
+        scene.cursor.cursor_sprites.insert(
+            "arrow".into(),
+            SceneCursorSprite {
+                path: "cursors/default/arrow.png".into(),
+                hotspot_x: 0.2,
+                hotspot_y: 0.1,
+                sculpt: None,
+                glass: None,
+            },
+        );
+        // Also insert a relative shader image path and annotation image path.
+        scene.shader_effects.push(openscreen_core::scene::SceneShaderEffect {
+            clip_index: Some(0),
+            start_sec: 0.0,
+            end_sec: 5.0,
+            programme_start_sec: Some(0.0),
+            programme_end_sec: Some(5.0),
+            target: openscreen_core::scene::ShaderEffectTarget::Image,
+            contract: 1,
+            code: "fn effect(uv: vec2<f32>) -> vec4<f32> { return image(uv); }".into(),
+            params: vec![],
+            values: Default::default(),
+            animate: Default::default(),
+            image: Some("cursors/default/arrow.png".into()),
+        });
+
+        resolve_scene_assets_for_document(&doc, &mut scene);
+
+        // cursorAlwaysArrow collapses sprite catalog to arrow-only while preserving arrow metadata.
+        assert_eq!(scene.cursor.cursor_sprites.len(), 1);
+        let arrow = scene.cursor.cursor_sprites.get("arrow").expect("arrow sprite");
+        assert!(Path::new(&arrow.path).is_file(), "arrow path should resolve: {}", arrow.path);
+        assert!(arrow.sculpt.is_some(), "sculpt metadata must backfill on pre-populated sprite");
+        assert!(arrow.glass.is_some(), "glass metadata must backfill for glass-lens theme");
+
+        // Relative shader effect image path resolved to an existing bundled file.
+        let fx_img = scene.shader_effects[0].image.as_deref().expect("fx image");
+        assert!(Path::new(fx_img).is_file(), "shader image path should resolve: {fx_img}");
     }
 }

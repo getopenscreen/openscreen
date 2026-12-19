@@ -3014,7 +3014,7 @@ impl Compositor {
             // Géométrie du tilt, calculée UNE fois : l'ombre et l'écran doivent porter exactement le
             // même quadrilatère. Deux calculs séparés, c'est une ombre qui se décolle dès qu'un des
             // deux change.
-            let tilt = g.screen_tilt(s_px);
+            let render_tilt = g.screen_render_tilt(s_px);
             let quad_center_px =
                 [(s_dst[0] + s_dst[2] * 0.5) * self.rw(), (s_dst[1] + s_dst[3] * 0.5) * self.rh()];
             // L'ombre suit la silhouette réellement affichée : le rect arrondi quand l'écran est
@@ -3073,7 +3073,7 @@ impl Compositor {
             // Sous le chrome de fenetre, la remontee de son contour interieur au-dessus de l'ecran :
             // l'arrondi du haut se fait par le cadre (`screen_top_lift_px`). 0 sans fenetre.
             let top_lift = g.screen_top_lift_px(render_px);
-            if let Some(quad) = tilt {
+            if let Some((quad, plane_px)) = render_tilt {
                 // Écran incliné (angle fixe) ou vu par la caméra réelle : warp inverse du mode 8 dans
                 // la bbox du quad projeté (`tilted_screen_cb`, partagé). Les coins arrondis y sont
                 // rendus dans le repère DU PLAN : sans eux le plan a des arêtes de couteau qui
@@ -3085,7 +3085,7 @@ impl Compositor {
                 self.draw_video(
                     &crate::frame_geometry::tilted_screen_cb(
                         &quad,
-                        s_px,
+                        plane_px,
                         quad_center_px,
                         [su0, sv0, su0 + 2.0 * hu, sv0 + 2.0 * hv],
                         g.focus_plane,
@@ -4967,5 +4967,82 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn rotation_90_and_270_visibly_rotates_screen_corners_on_gpu() {
+        let Ok(gpu) = crate::d3d::Gpu::create_auto(false) else {
+            eprintln!("pas de device D3D11 — test sauté");
+            return;
+        };
+        // 64x64 NV12 frame: top half white (Y=235), bottom half black (Y=16).
+        let (w, h) = (64usize, 64usize);
+        let mut data = vec![128u8; w * h * 3 / 2];
+        for y in 0..h {
+            let luma = if y < h / 2 { 235 } else { 16 };
+            for x in 0..w {
+                data[y * w + x] = luma;
+            }
+        }
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: w as u32,
+            Height: h as u32,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_NV12,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let init = D3D11_SUBRESOURCE_DATA {
+            pSysMem: data.as_ptr().cast(),
+            SysMemPitch: w as u32,
+            SysMemSlicePitch: 0,
+        };
+        let (screen, _tex) = unsafe {
+            let mut tex: Option<ID3D11Texture2D> = None;
+            gpu.device.CreateTexture2D(&desc, Some(&init), Some(&mut tex)).expect("NV12");
+            let tex = tex.expect("NV12");
+            let mut frame: Box<AVFrame> = Box::new(std::mem::zeroed());
+            frame.data[0] = tex.as_raw() as *mut u8;
+            frame.width = w as i32;
+            frame.height = h as i32;
+            (frame, tex)
+        };
+        let render = |rot: i32| -> (u8, u8) {
+            let json = serde_json::json!({
+                "clips": [],
+                "layout": {
+                    "preset": "screen-only",
+                    "webcamSize": 1.0,
+                    "webcamShape": "circle",
+                    "webcamMirror": false,
+                    "webcamReactiveZoom": false
+                },
+                "effects": { "padding": 0.0, "blur": false, "shadow": 0.0, "roundnessFrac": 0.0, "motionBlur": 0.0 },
+                "background": { "kind": "color", "color": "#000000" },
+                "zoomRegions": [],
+                "cursor": { "show": false, "size": 1.0, "smoothing": 0.0, "motionBlur": 0.0, "clickBounce": 1.0, "clipToBounds": false, "theme": "default" },
+                "output": { "width": 128, "height": 128, "fps": 60 },
+                "rotationByClip": [rot]
+            });
+            let comp = Compositor::new_sized(&gpu, 128, 128).expect("comp");
+            let scene = Scene::from_json(&json.to_string()).expect("scene");
+            comp.set_live_params(live_params_from_scene(&scene));
+            comp.set_scene(Some(scene));
+            unsafe { comp.compose_frame(&*screen, &*screen, 0.0, &fx_cfg()) }.expect("compose");
+            let (rw, rh, rgba) = unsafe { comp.readback_direct() }.expect("readback");
+            let sample_luma = |x: u32, y: u32| rgba[((y * rw + x) * 4) as usize];
+            // Sample left-middle and right-middle of the 128x128 square output.
+            (sample_luma(rw / 4, rh / 2), sample_luma(rw * 3 / 4, rh / 2))
+        };
+        // 90 deg CW: top white half rotates to the RIGHT half; bottom black half rotates to the LEFT.
+        let (left90, right90) = render(90);
+        assert!(left90 < 20 && right90 > 235, "90 deg CW expected left=black right=white, got ({left90}, {right90})");
+        // 270 deg CW: top white half rotates to the LEFT half; bottom black half rotates to the RIGHT.
+        let (left270, right270) = render(270);
+        assert!(left270 > 235 && right270 < 20, "270 deg CW expected left=white right=black, got ({left270}, {right270})");
     }
 }

@@ -576,7 +576,7 @@ fn recordings_scan_diagnostics_zip_and_phase3_controls() {
     state.apply_panel_action(InspectorControlAction::SetCamCustomBg("C:/bg/studio.png".into()));
     let leg = state.doc.legacy_editor.as_ref().unwrap();
     assert_eq!(
-        leg.get("cameraBackgroundImage").and_then(|v| v.as_str()),
+        leg.get("webcamWallpaper").and_then(|v| v.as_str()),
         Some("C:/bg/studio.png")
     );
     assert_eq!(
@@ -597,4 +597,416 @@ fn recordings_scan_diagnostics_zip_and_phase3_controls() {
     let json = serde_json::to_string(&cfg).unwrap();
     assert!(json.contains("\"sourceType\":\"window\""));
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn p0_1_output_gain_unification_label_linear_load_and_undo() {
+    use openscreen_win::ui_model::{compute_editor_layout, InspectorFacet};
+
+    let mut state = EditorPilotState::new(create_demo_project_document(), ThemeMode::Dark, "en");
+    state.facet = InspectorFacet::Audio;
+
+    // Canonical SSOT mapping: 0% -> -12.0 dB, 100% -> 0.0 dB, 150% -> +6.0 dB, 200% -> +12.0 dB
+    for (pct, expected_db, expected_label) in [
+        (0.0_f32, -12.0_f32, "-12.0 dB"),
+        (100.0_f32, 0.0_f32, "0.0 dB"),
+        (150.0_f32, 6.0_f32, "+6.0 dB"),
+        (200.0_f32, 12.0_f32, "+12.0 dB"),
+    ] {
+        state.apply_panel_action(InspectorControlAction::SetOutputGain(pct));
+        assert!((state.output_gain_db() - expected_db).abs() < 1e-4);
+        assert!(
+            (state.output_gain_linear() - 10.0_f32.powf(expected_db / 20.0)).abs() < 1e-4,
+            "linear gain mismatch at {pct}%"
+        );
+        let stored_db = state
+            .doc
+            .legacy_editor
+            .as_ref()
+            .and_then(|v| v.get("audioGainDb"))
+            .and_then(|v| v.as_f64())
+            .expect("audioGainDb stored");
+        assert!((stored_db as f32 - expected_db).abs() < 1e-4);
+        let lay = compute_editor_layout(&state, 1280.0, 800.0);
+        let gain_ctrl = lay
+            .inspector_controls
+            .iter()
+            .find(|c| c.id == "aud.gain")
+            .expect("aud.gain control");
+        assert_eq!(gain_ctrl.value_label, expected_label);
+    }
+
+    // Fresh load MUST restore persisted `audioGainDb` instead of hardcoding 100%.
+    let mut doc_with_gain = create_demo_project_document();
+    doc_with_gain.legacy_editor = Some(serde_json::json!({ "audioGainDb": -6.0 }));
+    let loaded = EditorPilotState::new(doc_with_gain, ThemeMode::Dark, "en");
+    assert!((loaded.output_gain_pct - 50.0).abs() < 1e-4);
+    assert!((loaded.output_gain_db() - (-6.0)).abs() < 1e-4);
+    assert!((loaded.output_gain_linear() - 10.0_f32.powf(-6.0 / 20.0)).abs() < 1e-4);
+
+    // Legacy `outputGainDb` alias also restores cleanly on load & mixer init.
+    let mut doc_alias = create_demo_project_document();
+    doc_alias.legacy_editor = Some(serde_json::json!({ "outputGainDb": 9.0 }));
+    let loaded_alias = EditorPilotState::new(doc_alias.clone(), ThemeMode::Dark, "en");
+    assert!((loaded_alias.output_gain_db() - 9.0).abs() < 1e-4);
+    let mixer = SharedAudioMixerState::new(doc_alias, 48_000);
+    assert!((mixer.output_gain_linear - 10.0_f32.powf(9.0 / 20.0)).abs() < 1e-4);
+
+    // Undo reverts gain back to previous value (and 100% / 0 dB when key absent).
+    let mut undo_state =
+        EditorPilotState::new(create_demo_project_document(), ThemeMode::Dark, "en");
+    undo_state.apply_panel_action(InspectorControlAction::SetOutputGain(175.0));
+    assert!((undo_state.output_gain_db() - 9.0).abs() < 1e-4);
+    assert!(undo_state.undo().is_some());
+    assert!((undo_state.output_gain_pct - 100.0).abs() < 1e-4);
+    assert!(undo_state.output_gain_db().abs() < 1e-4);
+
+    // SSOT single-application guarantee: setting `audioGainDb = +6.0` on `doc` AND syncing
+    // `mixer.output_gain_linear = state.output_gain_linear()` must apply `+6 dB` ONCE (`1.995x`),
+    // NEVER double-applying `audio_live` + `output_gain_linear` (`+12 dB = 3.98x`).
+    let mut gain_state =
+        EditorPilotState::new(create_demo_project_document(), ThemeMode::Dark, "en");
+    let mut m_zero = SharedAudioMixerState::new(gain_state.doc.clone(), 48_000);
+    m_zero.synthesize_test_tone = true;
+    m_zero.clock.playing = true;
+    let mut buf0 = vec![0.0_f32; 960 * 2];
+    let snap0 = m_zero.render_block(&mut buf0);
+
+    gain_state.apply_panel_action(InspectorControlAction::SetOutputGain(150.0)); // +6.0 dB
+    let mut m_six = SharedAudioMixerState::new(gain_state.doc.clone(), 48_000);
+    m_six.output_gain_linear = gain_state.output_gain_linear();
+    m_six.synthesize_test_tone = true;
+    m_six.clock.playing = true;
+    let mut buf6 = vec![0.0_f32; 960 * 2];
+    let snap6 = m_six.render_block(&mut buf6);
+    let expected_ratio = 10.0_f32.powf(6.0 / 20.0);
+    assert!(
+        (snap6.peak_level / snap0.peak_level - expected_ratio).abs() < 0.03,
+        "expected single +6 dB ratio ({expected_ratio:.3}x), got {:.3}x (peak0={}, peak6={})",
+        snap6.peak_level / snap0.peak_level,
+        snap0.peak_level,
+        snap6.peak_level
+    );
+}
+
+#[test]
+fn p0_3_style_preset_persists_all_fields_including_3d_cursor_theme() {
+    use openscreen_win::presets_store::{StylePresetAppearance, StylePresetEntry};
+    use openscreen_win::ui_model::{
+        CamAnchorKind, CamBackgroundMode, CamLayoutPreset, CamMaskShape, FrameStyleKind,
+        FrameThemeKind, ShadowLevelKind, WallpaperMotionKind,
+    };
+
+    let mut state = EditorPilotState::new(create_demo_project_document(), ThemeMode::Dark, "en");
+    // Pre-populate a stale wallpaperGradient to verify style presets clear it too.
+    state.apply_panel_action(InspectorControlAction::SelectGradientPreset(0));
+    assert!(
+        state
+            .doc
+            .legacy_editor
+            .as_ref()
+            .and_then(|v| v.get("wallpaperGradient"))
+            .is_some()
+    );
+
+    let preset = StylePresetEntry {
+        id: "preset_3d_studio".into(),
+        name: "3D Studio Full".into(),
+        builtin: false,
+        default_for_new: false,
+        appearance: StylePresetAppearance {
+            wallpaper_value: "/wallpapers/wallpaper7.jpg".into(),
+            wallpaper_motion: WallpaperMotionKind::Aurora,
+            bg_blur_pct: 40.0,
+            aspect_ratio: "9:16".into(),
+            frame_style: FrameStyleKind::Laptop,
+            frame_theme: FrameThemeKind::Light,
+            shadow_level: ShadowLevelKind::Strong,
+            padding_pct: 28.0,
+            roundness_px: 24.0,
+            motion_blur_pct: 45.0,
+            cam_preset: CamLayoutPreset::DualFrame,
+            cam_shape: CamMaskShape::Rectangle,
+            cam_anchor: CamAnchorKind::TopLeft,
+            cam_size_pct: 32.0,
+            cam_bg_mode: CamBackgroundMode::Blur,
+            cam_shadow: ShadowLevelKind::Light,
+            cursor_theme: "studio-ink".into(),
+            cursor_size: 225.0,
+            cursor_smooth: false,
+            cursor_3d: true,
+            click_bounce: false,
+            click_impact: true,
+        },
+    };
+    state.style_presets.push(preset);
+    state.apply_panel_action(InspectorControlAction::ApplyStylePresetById(
+        "preset_3d_studio".into(),
+    ));
+
+    let leg = state
+        .doc
+        .legacy_editor
+        .as_ref()
+        .and_then(|v| v.as_object())
+        .expect("legacy_editor object");
+    assert!(leg.get("wallpaperGradient").is_none());
+    assert_eq!(leg.get("wallpaper").and_then(|v| v.as_str()), Some("/wallpapers/wallpaper7.jpg"));
+    assert_eq!(leg.get("wallpaperMotion").and_then(|v| v.as_str()), Some("aurora"));
+    assert!((leg.get("backgroundBlur").and_then(|v| v.as_f64()).unwrap() - 0.40).abs() < 1e-4);
+    assert_eq!(leg.get("aspectRatio").and_then(|v| v.as_str()), Some("9:16"));
+    assert_eq!(leg.get("frame").and_then(|v| v.as_str()), Some("laptop"));
+    assert_eq!(leg.get("frameTheme").and_then(|v| v.as_str()), Some("light"));
+    assert!((leg.get("shadowIntensity").and_then(|v| v.as_f64()).unwrap() - 0.95).abs() < 1e-4);
+    assert!((leg.get("padding").and_then(|v| v.as_f64()).unwrap() - 28.0).abs() < 1e-4);
+    assert!((leg.get("borderRadius").and_then(|v| v.as_f64()).unwrap() - 24.0).abs() < 1e-4);
+    assert!((leg.get("motionBlurAmount").and_then(|v| v.as_f64()).unwrap() - 0.45).abs() < 1e-4);
+    assert_eq!(leg.get("webcamLayoutPreset").and_then(|v| v.as_str()), Some("dual-frame"));
+    assert_eq!(leg.get("showWebcam").and_then(|v| v.as_bool()), Some(true));
+    assert_eq!(leg.get("webcamMaskShape").and_then(|v| v.as_str()), Some("rectangle"));
+    assert_eq!(leg.get("webcamAnchor").and_then(|v| v.as_str()), Some("top-left"));
+    assert!((leg.get("webcamSizePreset").and_then(|v| v.as_f64()).unwrap() - 32.0).abs() < 1e-4);
+    assert_eq!(leg.get("webcamBackgroundMode").and_then(|v| v.as_str()), Some("blur"));
+    assert!((leg.get("webcamShadowIntensity").and_then(|v| v.as_f64()).unwrap() - 0.25).abs() < 1e-4);
+    assert_eq!(leg.get("cursorTheme").and_then(|v| v.as_str()), Some("studio-ink"));
+    assert!((leg.get("cursorSize").and_then(|v| v.as_f64()).unwrap() - 4.5).abs() < 1e-4);
+    assert!((leg.get("cursorSmoothing").and_then(|v| v.as_f64()).unwrap() - 0.0).abs() < 1e-4);
+    assert_eq!(leg.get("cursorModel3d").and_then(|v| v.as_bool()), Some(true));
+    assert!((leg.get("cursorClickBounce").and_then(|v| v.as_f64()).unwrap() - 0.0).abs() < 1e-4);
+    assert_eq!(leg.get("cursorClickImpact").and_then(|v| v.as_bool()), Some(true));
+
+    // Verify full save -> reload round-trip preserves ALL 20+ fields cleanly.
+    let reloaded = EditorPilotState::new(state.doc.clone(), ThemeMode::Dark, "en");
+    assert_eq!(reloaded.wallpaper_motion, WallpaperMotionKind::Aurora);
+    assert_eq!(reloaded.shadow_level, ShadowLevelKind::Strong);
+    assert!((reloaded.motion_blur_pct - 45.0).abs() < 1e-3);
+    assert_eq!(reloaded.cam_layout_preset, CamLayoutPreset::DualFrame);
+    assert_eq!(reloaded.cam_mask_shape, CamMaskShape::Rectangle);
+    assert_eq!(reloaded.cam_anchor, CamAnchorKind::TopLeft);
+    assert_eq!(reloaded.cam_bg_mode, CamBackgroundMode::Blur);
+    assert_eq!(reloaded.cursor_theme, "studio-ink");
+    assert!((reloaded.cursor_size_pct - 225.0).abs() < 1e-3);
+    assert!(!reloaded.cursor_smoothing);
+    assert!(reloaded.cursor_3d);
+    assert!(!reloaded.cursor_click_bounce);
+    assert!(reloaded.click_impact);
+}
+
+#[test]
+fn p0_5_studio_preset_clears_prior_wallpaper_gradient() {
+    let mut state = EditorPilotState::new(create_demo_project_document(), ThemeMode::Dark, "en");
+    state.apply_panel_action(InspectorControlAction::SelectGradientPreset(1));
+    assert!(
+        state
+            .doc
+            .legacy_editor
+            .as_ref()
+            .and_then(|v| v.get("wallpaperGradient"))
+            .is_some(),
+        "precondition: gradient preset sets wallpaperGradient"
+    );
+
+    state.apply_panel_action(InspectorControlAction::ApplyStudioPreset(0));
+    let leg = state
+        .doc
+        .legacy_editor
+        .as_ref()
+        .and_then(|v| v.as_object())
+        .expect("legacy_editor object");
+    assert!(
+        leg.get("wallpaperGradient").is_none(),
+        "ApplyStudioPreset MUST clear stale wallpaperGradient so it never overrides the preset"
+    );
+    let scene = build_scene_description(
+        &state.doc,
+        SceneOutput {
+            width: 1280,
+            height: 720,
+            fps: Some(60.0),
+        },
+    );
+    assert_ne!(
+        serde_json::to_string(&scene.background).unwrap().contains("gradient"),
+        !state.wallpaper_value.contains("gradient"),
+        "Scene background must reflect studio preset wallpaper, not stale gradient"
+    );
+}
+
+#[test]
+fn p1_cursor_smoothing_bounce_click_sound_and_as_arrow_persist_across_load_and_undo() {
+    let mut state = EditorPilotState::new(create_demo_project_document(), ThemeMode::Dark, "en");
+    assert!(state.cursor_smoothing);
+    assert!(state.cursor_click_bounce);
+    assert!(!state.cursor_click_sound);
+    assert!(state.cursor_as_arrow.is_empty());
+
+    state.apply_panel_action(InspectorControlAction::ToggleCursorSmooth);
+    state.apply_panel_action(InspectorControlAction::ToggleClickBounce);
+    state.apply_panel_action(InspectorControlAction::ToggleCursorClickSound);
+    state.apply_panel_action(InspectorControlAction::SetCursorClickVolumeDb(-9.0));
+    state.apply_panel_action(InspectorControlAction::ToggleCursorType("text".into()));
+    state.apply_panel_action(InspectorControlAction::ToggleCursorType("pointer".into()));
+
+    assert!(!state.cursor_smoothing);
+    assert!(!state.cursor_click_bounce);
+    assert!(state.cursor_click_sound);
+    assert!((state.cursor_click_volume_db - (-9.0)).abs() < 1e-4);
+    assert_eq!(state.cursor_as_arrow, vec!["text".to_string(), "pointer".to_string()]);
+
+    // Fresh reload MUST read persisted cursorSmoothing/cursorClickBounce (not hardcoded true!).
+    let reloaded = EditorPilotState::new(state.doc.clone(), ThemeMode::Dark, "en");
+    assert!(!reloaded.cursor_smoothing);
+    assert!(!reloaded.cursor_click_bounce);
+    assert!(reloaded.cursor_click_sound);
+    assert!((reloaded.cursor_click_volume_db - (-9.0)).abs() < 1e-4);
+    assert_eq!(reloaded.cursor_as_arrow, vec!["text".to_string(), "pointer".to_string()]);
+
+    // Undo step-by-step restores every single cursor field via `sync_cached_fields_from_doc`.
+    assert!(state.undo().is_some());
+    assert_eq!(state.cursor_as_arrow, vec!["text".to_string()]);
+    assert!(state.undo().is_some());
+    assert!(state.cursor_as_arrow.is_empty());
+    assert!(state.undo().is_some());
+    assert!((state.cursor_click_volume_db - 0.0).abs() < 1e-4);
+    assert!(state.undo().is_some());
+    assert!(!state.cursor_click_sound);
+    assert!(state.undo().is_some());
+    assert!(state.cursor_click_bounce);
+    assert!(state.undo().is_some());
+    assert!(state.cursor_smoothing);
+}
+
+#[test]
+fn p1_wasapi_loudness_gain_scales_primary_and_voiceover_not_music() {
+    use openscreen_core::document::{AssetKind, AudioTrackKind, AxcutAsset, AxcutAudioTrack};
+    use openscreen_win::audio_wasapi::DecodedAssetPcm;
+    use std::sync::Arc;
+
+    let mut doc = create_demo_project_document();
+    let primary_id = doc.timeline.clips[0].asset_id.clone();
+    doc.assets.push(AxcutAsset {
+        id: "vo_asset".into(),
+        kind: AssetKind::Audio,
+        label: "VO".into(),
+        original_path: "vo.wav".into(),
+        proxy_path: None,
+        waveform_path: None,
+        duration_sec: Some(5.0),
+        size_bytes: None,
+        video: None,
+        audio: None,
+        transcription_failure: None,
+        camera_track: None,
+    });
+    doc.assets.push(AxcutAsset {
+        id: "mus_asset".into(),
+        kind: AssetKind::Audio,
+        label: "Music".into(),
+        original_path: "music.wav".into(),
+        proxy_path: None,
+        waveform_path: None,
+        duration_sec: Some(5.0),
+        size_bytes: None,
+        video: None,
+        audio: None,
+        transcription_failure: None,
+        camera_track: None,
+    });
+    doc.audio_tracks.push(AxcutAudioTrack {
+        id: "tr_vo".into(),
+        track_id: None,
+        start_ms: 0.0,
+        end_ms: 4000.0,
+        clip_id: None,
+        source_start_sec: Some(0.0),
+        source_end_sec: Some(4.0),
+        asset_id: "vo_asset".into(),
+        kind: AudioTrackKind::Voiceover,
+        gain_db: 0.0,
+        fade_in_ms: 0,
+        fade_out_ms: 0,
+        muted: false,
+        offset_ms: 0,
+        duration_sec: 4.0,
+        loop_enabled: false,
+        end_overflow_ms: None,
+        label: "VO".into(),
+        origin: openscreen_core::document::RegionOrigin::User,
+    });
+    doc.audio_tracks.push(AxcutAudioTrack {
+        id: "tr_mus".into(),
+        track_id: None,
+        start_ms: 0.0,
+        end_ms: 4000.0,
+        clip_id: None,
+        source_start_sec: Some(0.0),
+        source_end_sec: Some(4.0),
+        asset_id: "mus_asset".into(),
+        kind: AudioTrackKind::Music,
+        gain_db: 0.0,
+        fade_in_ms: 0,
+        fade_out_ms: 0,
+        muted: false,
+        offset_ms: 0,
+        duration_sec: 4.0,
+        loop_enabled: false,
+        end_overflow_ms: None,
+        label: "Music".into(),
+        origin: openscreen_core::document::RegionOrigin::User,
+    });
+
+    let const_pcm = Arc::new(DecodedAssetPcm::from_mono(vec![0.1_f32; 48_000], 48_000));
+
+    // 1. Primary clip scales with `asset_loudness_gain`.
+    let mut mixer_primary = SharedAudioMixerState::new(doc.clone(), 48_000);
+    mixer_primary.clock.playing = true;
+    mixer_primary.asset_pcm.insert(primary_id.clone(), Arc::clone(&const_pcm));
+    let mut buf1 = vec![0.0_f32; 480 * 2];
+    let s1 = mixer_primary.render_block(&mut buf1);
+    mixer_primary.clock.timeline_sec = 0.0;
+    mixer_primary.asset_loudness_gain.insert(primary_id.clone(), 2.0);
+    let mut buf2 = vec![0.0_f32; 480 * 2];
+    let s2 = mixer_primary.render_block(&mut buf2);
+    assert!(
+        (s2.peak_level - s1.peak_level * 2.0).abs() < 1e-3,
+        "primary loudness gain 2x expected {} got {}",
+        s1.peak_level * 2.0,
+        s2.peak_level
+    );
+
+    // 2. Voiceover track scales with `asset_loudness_gain`.
+    let mut mixer_vo = SharedAudioMixerState::new(doc.clone(), 48_000);
+    mixer_vo.clock.playing = true;
+    mixer_vo.clock.mute_recording = true;
+    mixer_vo.asset_pcm.insert("vo_asset".into(), Arc::clone(&const_pcm));
+    let mut bv1 = vec![0.0_f32; 480 * 2];
+    let sv1 = mixer_vo.render_block(&mut bv1);
+    mixer_vo.clock.timeline_sec = 0.0;
+    mixer_vo.asset_loudness_gain.insert("vo_asset".into(), 2.0);
+    let mut bv2 = vec![0.0_f32; 480 * 2];
+    let sv2 = mixer_vo.render_block(&mut bv2);
+    assert!(
+        (sv2.peak_level - sv1.peak_level * 2.0).abs() < 1e-3,
+        "voiceover loudness gain 2x expected {} got {}",
+        sv1.peak_level * 2.0,
+        sv2.peak_level
+    );
+
+    // 3. Music track ignores `asset_loudness_gain` (matching Export `audio.rs:2216`).
+    let mut mixer_mus = SharedAudioMixerState::new(doc, 48_000);
+    mixer_mus.clock.playing = true;
+    mixer_mus.clock.mute_recording = true;
+    mixer_mus.asset_pcm.insert("mus_asset".into(), Arc::clone(&const_pcm));
+    let mut bm1 = vec![0.0_f32; 480 * 2];
+    let sm1 = mixer_mus.render_block(&mut bm1);
+    mixer_mus.clock.timeline_sec = 0.0;
+    mixer_mus.asset_loudness_gain.insert("mus_asset".into(), 2.0);
+    let mut bm2 = vec![0.0_f32; 480 * 2];
+    let sm2 = mixer_mus.render_block(&mut bm2);
+    assert!(
+        (sm2.peak_level - sm1.peak_level).abs() < 1e-4,
+        "music track must NOT apply voice loudness gain (before={}, after={})",
+        sm1.peak_level,
+        sm2.peak_level
+    );
 }

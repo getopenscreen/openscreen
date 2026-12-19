@@ -298,7 +298,16 @@ public final class AppDocumentController: ObservableObject {
     public let perfTelemetry: OpenScreenPerfTelemetry
     public let clockStore = PlaybackClockStore()
     public private(set) var playbackClock: OpenScreenPlaybackClock
-    private var coreDocument: OpenScreenDocument?
+    private var coreDocument: OpenScreenDocument? {
+        didSet {
+            coreDocumentRevision &+= 1
+        }
+    }
+    /// Monotonic revision bumped whenever `coreDocument` is rebuilt or mutated in place,
+    /// allowing `NativePreviewCompositor` to sync Rust `Scene` state strictly on change.
+    public private(set) var coreDocumentRevision: UInt64 = 0
+    /// Authoritative Rust `openscreen-core` document handle for SSOT preview & export helpers.
+    public var currentCoreDocument: OpenScreenDocument? { coreDocument }
     private var commandHistory = OpenScreenCommandHistory()
 
     private var isHydratingComposition = false
@@ -557,6 +566,7 @@ public final class AppDocumentController: ObservableObject {
            let data = json.data(using: .utf8),
            let decoded = try? JSONDecoder().decode(AxcutDocumentModel.self, from: data) {
             self.coreDocument = loaded
+            self.coreDocumentRevision &+= 1
             self.document = decoded
             self.currentProjectURL = URL(fileURLWithPath: mostRecent.filePath)
             hydrateCompositionFromLegacyEditor()
@@ -730,6 +740,39 @@ public final class AppDocumentController: ObservableObject {
         return NativeExportQuality.p1080.dimensions
     }
 
+    public func resolvedExportDimensions(quality: NativeExportQuality) -> (width: UInt32, height: UInt32) {
+        if let coreDocument,
+           let dims = try? coreDocument.computeExportDimensions(
+               quality: quality.coreQualityToken,
+               aspectRatioOverride: composition.aspectRatio
+           ),
+           dims.width >= 16,
+           dims.height >= 16 {
+            return dims
+        }
+        return quality.resolvedDimensions(
+            aspectRatio: composition.aspectRatio,
+            source: sourceDimensions
+        )
+    }
+
+    public func resolvedGifExportDimensions(preset: NativeGifSizePreset) -> (width: UInt32, height: UInt32) {
+        let base = resolvedExportDimensions(quality: .matchRecording)
+        let srcW = max(UInt32(2), base.width)
+        let srcH = max(UInt32(2), base.height)
+        let maxW: UInt32
+        switch preset {
+        case .small: maxW = 640
+        case .medium: maxW = 960
+        case .large: maxW = 1280
+        case .original: return (srcW & ~UInt32(1), srcH & ~UInt32(1))
+        }
+        guard srcW > maxW else { return (srcW & ~UInt32(1), srcH & ~UInt32(1)) }
+        let ratio = Double(maxW) / Double(srcW)
+        let scaledH = max(UInt32(2), UInt32((Double(srcH) * ratio).rounded()) & ~UInt32(1))
+        return (maxW & ~UInt32(1), scaledH)
+    }
+
     func makeSnapshot() throws -> String {
         let data = try JSONEncoder().encode(document)
         return String(decoding: data, as: UTF8.self)
@@ -741,6 +784,7 @@ public final class AppDocumentController: ObservableObject {
             let data = try JSONEncoder().encode(document)
             guard let json = String(data: data, encoding: .utf8) else { return }
             coreDocument = try OpenScreenDocument(json: json)
+            onPreviewNeedsRender?()
         } catch {
             lastError = error.localizedDescription
         }
@@ -751,6 +795,7 @@ public final class AppDocumentController: ObservableObject {
         do {
             let json = try coreDocument.toJSON()
             guard let data = json.data(using: .utf8) else { return }
+            coreDocumentRevision &+= 1
             document = try JSONDecoder().decode(AxcutDocumentModel.self, from: data)
             hydrateCompositionFromLegacyEditor()
             syncAudioAssetsToEngine()
@@ -895,12 +940,18 @@ public final class AppDocumentController: ObservableObject {
             case .solid: return comp.backgroundColorHex
             case .gradient:
                 if comp.wallpaperValue.contains("gradient") { return comp.wallpaperValue }
-                return "linear-gradient(135deg, #0a0d12 0%, #192030 100%)"
+                let presetGradients = [
+                    "linear-gradient(135deg, #0a0d12 0%, #192030 100%)",
+                    "linear-gradient(135deg, #0f172a 0%, #1e3a8a 100%)",
+                    "linear-gradient(135deg, #064e3b 0%, #0f172a 100%)",
+                    "linear-gradient(135deg, #3b0764 0%, #0a0d12 100%)",
+                ]
+                let idx = max(0, min(presetGradients.count - 1, comp.backgroundGradientIndex))
+                return presetGradients[idx]
             case .image: return comp.wallpaperValue
             }
         }()
         legacy["wallpaper"] = .string(bgVal)
-        legacy["backgroundGradientIndex"] = .int(Int64(comp.backgroundGradientIndex))
         legacy["wallpaperMotion"] = .string(comp.backgroundMotion.rawValue)
         legacy["backgroundBlur"] = .double(comp.backgroundBlur)
         legacy["aspectRatio"] = .string(comp.aspectRatio)
@@ -920,24 +971,26 @@ public final class AppDocumentController: ObservableObject {
         let anchorKebab: String = {
             switch comp.webcamAnchor {
             case "TopLeft": return "top-left"
-            case "Top": return "top"
+            case "TopCenter", "Top": return "top"
             case "TopRight": return "top-right"
-            case "Left": return "left"
-            case "Right": return "right"
+            case "MiddleLeft", "Left": return "left"
+            case "Center": return "center"
+            case "MiddleRight", "Right": return "right"
             case "BottomLeft": return "bottom-left"
-            case "Bottom": return "bottom"
+            case "BottomCenter", "Bottom": return "bottom"
             default: return "bottom-right"
             }
         }()
         legacy["webcamAnchor"] = .string(anchorKebab)
-        let shapeStr: String = {
+        let (shapeStr, roundnessVal): (String, Double) = {
             switch comp.webcamShape {
-            case .circle: return "circle"
-            case .rounded: return "rounded"
-            case .square: return "square"
+            case .circle: return ("circle", 1.0)
+            case .rounded: return ("rounded", 0.40)
+            case .square: return ("square", 0.0)
             }
         }()
         legacy["webcamMaskShape"] = .string(shapeStr)
+        legacy["webcamRoundness"] = .double(roundnessVal)
         let camBgNorm: String = {
             switch comp.webcamBackgroundMode.lowercased() {
             case "transparent", "cutout": return "transparent"
@@ -989,8 +1042,10 @@ public final class AppDocumentController: ObservableObject {
         legacy["cursorAsArrow"] = .array(comp.cursorAsArrow.map { .string($0) })
 
         legacy["recordingMuted"] = .bool(muteRecording)
-        let gainDb = outputGain <= 0.001 ? -60.0 : 20.0 * log10(Double(outputGain))
-        legacy["audioGainDb"] = .double(abs(gainDb) < 0.05 ? 0.0 : gainDb)
+        legacy["voiceEnhance"] = .bool(comp.voiceEnhance)
+        let rawGainDb = outputGain <= 0.001 ? -60.0 : 20.0 * log10(Double(outputGain))
+        let clampedGainDb = outputGain <= 0.001 ? -60.0 : min(12.0, max(-12.0, rawGainDb))
+        legacy["audioGainDb"] = .double(abs(clampedGainDb) < 0.05 ? 0.0 : clampedGainDb)
 
         if document.legacyEditor != legacy {
             document.legacyEditor = legacy
@@ -1020,12 +1075,22 @@ public final class AppDocumentController: ObservableObject {
                 next.backgroundColorHex = wp
             } else if wp.contains("gradient") {
                 next.backgroundKind = .gradient
+                let lowerWp = wp.lowercased()
+                if lowerWp.contains("#1e3a8a") {
+                    next.backgroundGradientIndex = 1
+                } else if lowerWp.contains("#064e3b") {
+                    next.backgroundGradientIndex = 2
+                } else if lowerWp.contains("#3b0764") {
+                    next.backgroundGradientIndex = 3
+                } else {
+                    next.backgroundGradientIndex = 0
+                }
             } else {
                 next.backgroundKind = .image
             }
         }
         if let gradIdx = num("backgroundGradientIndex") {
-            next.backgroundGradientIndex = max(0, Int(gradIdx))
+            next.backgroundGradientIndex = max(0, min(3, Int(gradIdx)))
         }
         if case let .string(motion) = legacy["wallpaperMotion"],
            let parsedMotion = BackgroundMotion(rawValue: motion.lowercased()) {
@@ -1057,17 +1122,35 @@ public final class AppDocumentController: ObservableObject {
         } else if case let .bool(showWebcam) = legacy["showWebcam"], !showWebcam {
             next.layoutPreset = .noWebcam
         }
-        if case let .bool(mirrored) = legacy["webcamMirrored"] { next.webcamMirror = mirrored }
+        if case let .bool(mirrored) = legacy["webcamMirrored"] ?? legacy["webcamMirror"] {
+            next.webcamMirror = mirrored
+        }
         if case let .bool(reactive) = legacy["webcamReactiveZoom"] { next.webcamReactiveZoom = reactive }
         if let sz = num("webcamSizePreset") {
             next.webcamSize = max(0.12, min(0.45, sz / 100.0))
         }
+        let legacyRoundness = num("webcamRoundness")
         if case let .string(shape) = legacy["webcamMaskShape"] {
             switch shape.lowercased() {
-            case "square": next.webcamShape = .square
-            case "circle": next.webcamShape = .circle
-            default: next.webcamShape = .rounded
+            case "circle":
+                next.webcamShape = .circle
+            case "square":
+                if let r = legacyRoundness, r >= 0.95 {
+                    next.webcamShape = .circle
+                } else {
+                    next.webcamShape = .square
+                }
+            default:
+                if let r = legacyRoundness, r >= 0.95 {
+                    next.webcamShape = .circle
+                } else if let r = legacyRoundness, r <= 0.05 {
+                    next.webcamShape = .square
+                } else {
+                    next.webcamShape = .rounded
+                }
             }
+        } else if let r = legacyRoundness {
+            next.webcamShape = r >= 0.95 ? .circle : (r <= 0.05 ? .square : .rounded)
         }
         if case let .string(camBg) = legacy["webcamBackgroundMode"] {
             switch camBg.lowercased() {
@@ -1090,12 +1173,13 @@ public final class AppDocumentController: ObservableObject {
         if case let .string(anchor) = legacy["webcamAnchor"] {
             switch anchor.lowercased() {
             case "top-left", "topleft": next.webcamAnchor = "TopLeft"
-            case "top": next.webcamAnchor = "Top"
+            case "top", "top-center", "topcenter": next.webcamAnchor = "TopCenter"
             case "top-right", "topright": next.webcamAnchor = "TopRight"
-            case "left": next.webcamAnchor = "Left"
-            case "right": next.webcamAnchor = "Right"
+            case "left", "middle-left", "middleleft": next.webcamAnchor = "MiddleLeft"
+            case "center", "middle-center", "middlecenter": next.webcamAnchor = "Center"
+            case "right", "middle-right", "middleright": next.webcamAnchor = "MiddleRight"
             case "bottom-left", "bottomleft": next.webcamAnchor = "BottomLeft"
-            case "bottom": next.webcamAnchor = "Bottom"
+            case "bottom", "bottom-center", "bottomcenter": next.webcamAnchor = "BottomCenter"
             default: next.webcamAnchor = "BottomRight"
             }
         }
@@ -1147,6 +1231,9 @@ public final class AppDocumentController: ObservableObject {
                 return nil
             }
         }
+        if case let .bool(ve) = legacy["voiceEnhance"] {
+            next.voiceEnhance = ve
+        }
         composition = next
 
         if case let .bool(rm) = legacy["recordingMuted"] {
@@ -1157,7 +1244,8 @@ public final class AppDocumentController: ObservableObject {
             muteRecording = false
         }
         if let gdb = num("audioGainDb") ?? num("outputGainDb") {
-            outputGain = gdb <= -59.5 ? 0.0 : Float(min(2.0, max(0.0, pow(10.0, gdb / 20.0))))
+            let clampedDb = min(12.0, max(-12.0, gdb))
+            outputGain = gdb <= -59.5 ? 0.0 : Float(min(4.0, max(0.0, pow(10.0, clampedDb / 20.0))))
         } else {
             outputGain = 1.0
         }
@@ -1549,7 +1637,8 @@ public final class AppDocumentController: ObservableObject {
                 loopEnabled: loopEnabled,
                 clock: playbackClock,
                 initialPlan: latestAudioPlan,
-                masterGain: outputGain
+                masterGain: outputGain <= 0.001 ? 0.0 : 1.0,
+                transportRate: playbackRate
             )
         } else {
             LiveAudioEngine.shared.pauseMasterPlayback(at: timelineSec, clock: playbackClock)
@@ -1723,8 +1812,9 @@ public final class AppDocumentController: ObservableObject {
             if !isScrubbing {
                 LiveAudioEngine.shared.applyMixerPlan(
                     plan,
-                    masterGain: outputGain,
-                    playing: playing
+                    masterGain: outputGain <= 0.001 ? 0.0 : 1.0,
+                    playing: playing,
+                    transportRate: playbackRate
                 )
             }
         } else {
@@ -1758,7 +1848,10 @@ public final class AppDocumentController: ObservableObject {
             "cx": 0.5,
             "cy": 0.5,
         ]
-        if let clipId = document.timeline.clips.first?.id {
+        let targetClipId = document.timeline.clips.first(where: {
+            start >= $0.timelineStartSec && start <= $0.timelineEndSec
+        })?.id ?? document.timeline.clips.first?.id
+        if let clipId = targetClipId {
             payload["clipId"] = clipId
         }
         if let outcome = applyCoreCommand(payload), let createdId = outcome.createdId {
@@ -1918,7 +2011,14 @@ public final class AppDocumentController: ObservableObject {
                     video: AxcutAssetVideoModel(codec: "h264", width: session.width, height: session.height, fps: session.fps),
                     audio: AxcutAssetAudioModel(codec: "aac", sampleRate: 48_000, channels: 2),
                     cameraTrack: session.webcamURL.map {
-                        AxcutCameraTrackModel(sourcePath: $0.path, startMs: 0, offsetMs: 0, visible: true, width: 1280, height: 720)
+                        AxcutCameraTrackModel(
+                            sourcePath: $0.path,
+                            startMs: 0,
+                            offsetMs: 0,
+                            visible: true,
+                            width: session.webcamWidth ?? 1280,
+                            height: session.webcamHeight ?? 720
+                        )
                     }
                 )
             )
@@ -1975,7 +2075,14 @@ public final class AppDocumentController: ObservableObject {
                     video: AxcutAssetVideoModel(codec: "h264", width: session.width, height: session.height, fps: session.fps),
                     audio: AxcutAssetAudioModel(codec: "aac", sampleRate: 48_000, channels: 2),
                     cameraTrack: session.webcamURL.map {
-                        AxcutCameraTrackModel(sourcePath: $0.path, startMs: 0, offsetMs: 0, visible: true, width: 1280, height: 720)
+                        AxcutCameraTrackModel(
+                            sourcePath: $0.path,
+                            startMs: 0,
+                            offsetMs: 0,
+                            visible: true,
+                            width: session.webcamWidth ?? 1280,
+                            height: session.webcamHeight ?? 720
+                        )
                     }
                 )
             )
@@ -2165,19 +2272,33 @@ public final class AppDocumentController: ObservableObject {
     }
 
     public func applyStudioPreset(_ spec: StudioPresetSpecDTO) {
-        composition.wallpaperValue = spec.wallpaper
-        switch spec.bgTab {
-        case "Gradient": composition.backgroundKind = .gradient
-        case "Color":
-            composition.backgroundKind = .solid
-            composition.backgroundColorHex = spec.wallpaper
-        default: composition.backgroundKind = .image
+        mutateComposition { comp in
+            comp.wallpaperValue = spec.wallpaper
+            switch spec.bgTab {
+            case "Gradient": comp.backgroundKind = .gradient
+            case "Color":
+                comp.backgroundKind = .solid
+                comp.backgroundColorHex = spec.wallpaper
+            default: comp.backgroundKind = .image
+            }
+            comp.padding = Double(spec.paddingPct)
+            comp.cornerRadius = Double(spec.roundnessPx)
+            comp.shadowLevel = spec.shadow
+            switch spec.shadow {
+            case "None": comp.shadowIntensity = 0.0
+            case "Light": comp.shadowIntensity = 0.3
+            case "Strong": comp.shadowIntensity = 0.9
+            default: comp.shadowIntensity = 0.6
+            }
+            switch spec.frame {
+            case "Window": comp.framePreset = comp.frameTheme == "Light" ? .windowLight : .windowDark
+            case "Browser", "Monitor": comp.framePreset = .monitor
+            case "Laptop": comp.framePreset = .laptop
+            case "Phone": comp.framePreset = .phone
+            default: comp.framePreset = .none
+            }
+            comp.aspectRatio = spec.ratio
         }
-        composition.padding = Double(spec.paddingPct)
-        composition.cornerRadius = Double(spec.roundnessPx)
-        composition.shadowLevel = spec.shadow
-        composition.aspectRatio = spec.ratio
-        dirty = true
     }
 
     public func addSpeedRange(at startSec: Double? = nil, durationSec: Double = 2.0, speed: Double = 1.5) {
@@ -2621,6 +2742,15 @@ public final class AppDocumentController: ObservableObject {
                 doc.audioTracks[idx].startMs = clampedStart
                 doc.audioTracks[idx].endMs = origEnd
                 doc.audioTracks[idx].offsetMs = updatedOffsetMs
+                let srcStartSec = Double(updatedOffsetMs) / 1000.0
+                doc.audioTracks[idx].sourceStartSec = srcStartSec
+                if existing.loopEnabled {
+                    doc.audioTracks[idx].sourceEndSec = nil
+                } else {
+                    let spanSec = max(0.0, (origEnd - clampedStart) / 1000.0)
+                    let maxEnd = assetDurMs > 0 ? (assetDurMs / 1000.0) : (srcStartSec + spanSec)
+                    doc.audioTracks[idx].sourceEndSec = min(maxEnd, srcStartSec + spanSec)
+                }
             }
         } else {
             let minEnd = origStart + minDurMs
@@ -2634,6 +2764,15 @@ public final class AppDocumentController: ObservableObject {
                 guard doc.audioTracks.indices.contains(idx) else { return }
                 doc.audioTracks[idx].startMs = origStart
                 doc.audioTracks[idx].endMs = clampedEnd
+                let srcStartSec = Double(doc.audioTracks[idx].offsetMs) / 1000.0
+                if existing.loopEnabled {
+                    doc.audioTracks[idx].sourceEndSec = nil
+                } else {
+                    let spanSec = max(0.0, (clampedEnd - origStart) / 1000.0)
+                    let maxEndSec = assetDurMs > 0 ? (assetDurMs / 1000.0) : (srcStartSec + spanSec)
+                    doc.audioTracks[idx].sourceStartSec = srcStartSec
+                    doc.audioTracks[idx].sourceEndSec = min(maxEndSec, srcStartSec + spanSec)
+                }
             }
         }
         refreshAudioMix()

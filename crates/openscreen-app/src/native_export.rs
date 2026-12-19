@@ -145,6 +145,72 @@ pub struct NativeExportOutcome {
     pub used_cpu_fallback: bool,
 }
 
+/// Resolved native export format, container extension, codec, and GIF dither toggle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResolvedExportFormat {
+    pub is_gif: bool,
+    pub ext: &'static str,
+    pub codec: ExportCodec,
+    pub gif_dither: bool,
+}
+
+/// Resolve container (`mp4` / `mov` / `gif`), codec (`H264` / `H265` HEVC), and GIF dither flag
+/// from `format`, destination `out_path` extension, and optional `doc.legacy_editor` settings
+/// (`exportCodec`, `gifDither`), keeping [`NativeExportRequest`] 100% backwards-compatible.
+pub fn resolve_export_format_options(
+    format: &str,
+    out_path: &Path,
+    doc: &AxcutDocument,
+) -> ResolvedExportFormat {
+    let lower = format.trim().to_ascii_lowercase();
+    let legacy = doc.legacy_editor.as_ref().and_then(|v| v.as_object());
+    let is_gif = lower == "gif"
+        || lower.starts_with("gif-")
+        || lower.starts_with("gif:")
+        || out_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("gif"));
+    if is_gif {
+        let gif_dither = if lower.contains("nodither") || lower.contains("no-dither") {
+            false
+        } else {
+            legacy
+                .and_then(|m| m.get("gifDither"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true)
+        };
+        return ResolvedExportFormat {
+            is_gif: true,
+            ext: "gif",
+            codec: ExportCodec::H264,
+            gif_dither,
+        };
+    }
+    let is_mov = lower == "mov"
+        || lower.starts_with("mov-")
+        || lower.starts_with("mov:")
+        || out_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("mov"));
+    let legacy_hevc = legacy
+        .and_then(|m| m.get("exportCodec"))
+        .and_then(|v| v.as_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case("hevc") || s.eq_ignore_ascii_case("h265"));
+    let wants_hevc = lower.contains("hevc") || lower.contains("h265") || legacy_hevc;
+    ResolvedExportFormat {
+        is_gif: false,
+        ext: if is_mov { "mov" } else { "mp4" },
+        codec: if wants_hevc {
+            ExportCodec::H265
+        } else {
+            ExportCodec::H264
+        },
+        gif_dither: true,
+    }
+}
+
 /// Full native export options matching v2.5.0 MP4 & GIF contracts (`EXP-6`, `EXP-8`, `EXP-9`).
 pub struct NativeExportRequest<'a> {
     pub doc: &'a AxcutDocument,
@@ -290,8 +356,9 @@ pub fn export_project_native_cancellable(
     comp.set_scene(Some(scene));
 
     // Write to an atomic `.partial` sibling so Cancel/Error NEVER corrupts an existing destination file (`EXP-5`).
-    let is_gif = req.format.eq_ignore_ascii_case("gif");
-    let ext = if is_gif { "gif" } else { "mp4" };
+    let resolved_fmt = resolve_export_format_options(req.format, req.out_path, req.doc);
+    let is_gif = resolved_fmt.is_gif;
+    let ext = resolved_fmt.ext;
     let effective_fps = if is_gif {
         req.fps.clamp(5, 30)
     } else {
@@ -332,7 +399,7 @@ pub fn export_project_native_cancellable(
                 height: Some(norm_h),
                 fps: Some(effective_fps),
                 loop_count: Some(if req.gif_loop { 0 } else { 1 }),
-                dither: true,
+                dither: resolved_fmt.gif_dither,
             };
             export_gif_cancellable(
                 &clips,
@@ -356,7 +423,7 @@ pub fn export_project_native_cancellable(
                 width: norm_w,
                 height: norm_h,
                 fps: Some(effective_fps),
-                codec: ExportCodec::H264,
+                codec: resolved_fmt.codec,
                 bit_rate: Some(bitrate as i64),
             };
             run_composited_multi_cancellable(
@@ -522,5 +589,242 @@ mod tests {
             assert!(is_native_export_active());
         }
         assert!(!is_native_export_active());
+    }
+
+    #[test]
+    fn resolve_export_format_options_wires_hevc_mov_and_gif_dither() {
+        let mut doc = openscreen_core::document::create_empty_document(
+            "fmt",
+            "Format Test",
+            "2026-12-19T00:00:00Z",
+        );
+
+        let mp4 = resolve_export_format_options("mp4", Path::new("out.mp4"), &doc);
+        assert!(!mp4.is_gif && mp4.ext == "mp4" && mp4.codec == ExportCodec::H264);
+
+        let mov = resolve_export_format_options("mov", Path::new("out.mov"), &doc);
+        assert!(!mov.is_gif && mov.ext == "mov" && mov.codec == ExportCodec::H264);
+
+        let mov_hevc = resolve_export_format_options("mov-hevc", Path::new("out.mov"), &doc);
+        assert!(!mov_hevc.is_gif && mov_hevc.ext == "mov" && mov_hevc.codec == ExportCodec::H265);
+
+        let mp4_h265 = resolve_export_format_options("h265", Path::new("out.mp4"), &doc);
+        assert!(!mp4_h265.is_gif && mp4_h265.ext == "mp4" && mp4_h265.codec == ExportCodec::H265);
+
+        let gif_def = resolve_export_format_options("gif", Path::new("out.gif"), &doc);
+        assert!(gif_def.is_gif && gif_def.ext == "gif" && gif_def.gif_dither);
+
+        let gif_nodither =
+            resolve_export_format_options("gif-nodither", Path::new("out.gif"), &doc);
+        assert!(gif_nodither.is_gif && !gif_nodither.gif_dither);
+
+        // legacy_editor overrides (`exportCodec: "hevc"`, `gifDither: false`)
+        doc.legacy_editor = Some(serde_json::json!({
+            "exportCodec": "hevc",
+            "gifDither": false
+        }));
+        let from_legacy_mp4 = resolve_export_format_options("mp4", Path::new("out.mp4"), &doc);
+        assert_eq!(from_legacy_mp4.codec, ExportCodec::H265);
+        let from_legacy_mov = resolve_export_format_options("", Path::new("clip.MOV"), &doc);
+        assert_eq!(from_legacy_mov.ext, "mov");
+        assert_eq!(from_legacy_mov.codec, ExportCodec::H265);
+        let from_legacy_gif = resolve_export_format_options("gif", Path::new("out.gif"), &doc);
+        assert!(from_legacy_gif.is_gif && !from_legacy_gif.gif_dither);
+    }
+
+    #[test]
+    fn offmenu_shader_effect_created_by_agent_renders_identically_in_preview_and_export() {
+        let dir = std::env::temp_dir().join(format!(
+            "openscreen-offmenu-gpu-{}",
+            openscreen_core::store::next_unique_id("t")
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Write a tiny 64x64 24-bit solid mid-gray BMP (BGR = 128, 128, 128) with zero extra deps.
+        let bmp_path = dir.join("clip.bmp");
+        {
+            let (w, h) = (64u32, 64u32);
+            let pixel_bytes = w * h * 3;
+            let file_size = 54 + pixel_bytes;
+            let mut bmp = Vec::with_capacity(file_size as usize);
+            bmp.extend_from_slice(b"BM");
+            bmp.extend_from_slice(&file_size.to_le_bytes());
+            bmp.extend_from_slice(&0u32.to_le_bytes());
+            bmp.extend_from_slice(&54u32.to_le_bytes());
+            bmp.extend_from_slice(&40u32.to_le_bytes());
+            bmp.extend_from_slice(&(w as i32).to_le_bytes());
+            bmp.extend_from_slice(&(h as i32).to_le_bytes());
+            bmp.extend_from_slice(&1u16.to_le_bytes());
+            bmp.extend_from_slice(&24u16.to_le_bytes());
+            bmp.extend_from_slice(&0u32.to_le_bytes());
+            bmp.extend_from_slice(&pixel_bytes.to_le_bytes());
+            bmp.extend_from_slice(&2835i32.to_le_bytes());
+            bmp.extend_from_slice(&2835i32.to_le_bytes());
+            bmp.extend_from_slice(&0u32.to_le_bytes());
+            bmp.extend_from_slice(&0u32.to_le_bytes());
+            bmp.resize(file_size as usize, 128u8);
+            std::fs::write(&bmp_path, &bmp).unwrap();
+        }
+
+        let mut doc = openscreen_core::document::create_empty_document(
+            "offmenu_gpu",
+            "Off-Menu GPU Parity",
+            "2026-12-19T00:00:00Z",
+        );
+        doc.assets.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "a1",
+                "kind": "video",
+                "label": "clip.bmp",
+                "originalPath": bmp_path.to_string_lossy().into_owned(),
+                "durationSec": 2.0,
+                "video": { "width": 64, "height": 64, "fps": 30.0 }
+            }))
+            .unwrap(),
+        );
+        doc.timeline.clips.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "c1",
+                "assetId": "a1",
+                "sourceStartSec": 0.0,
+                "sourceEndSec": 2.0,
+                "timelineStartSec": 0.0,
+                "timelineEndSec": 2.0,
+                "origin": "user"
+            }))
+            .unwrap(),
+        );
+        doc.legacy_editor = Some(serde_json::json!({
+            "wallpaper": "#101010",
+            "padding": 0,
+            "shadowIntensity": 0,
+            "borderRadius": 0,
+            "cursorShow": false
+        }));
+
+        let gpu = match Gpu::create_auto(false) {
+            Ok(g) => g,
+            Err(_) => {
+                let _ = std::fs::remove_dir_all(&dir);
+                return;
+            }
+        };
+
+        let render_export_frame0 = |d: &AxcutDocument| -> Vec<u8> {
+            let mut scene_desc = build_scene_description(
+                d,
+                SceneOutput {
+                    width: 128,
+                    height: 128,
+                    fps: Some(30.0),
+                },
+            );
+            resolve_scene_assets_for_document(d, &mut scene_desc);
+            let scene = Scene::from_json(&serde_json::to_string(&scene_desc).unwrap()).unwrap();
+            let comp = Compositor::new_sized(&gpu, 128, 128).unwrap();
+            let mut lp = live_params_from_scene(&scene);
+            lp.has_webcam = false;
+            comp.set_live_params(lp);
+            comp.set_scene(Some(scene));
+            let mut cfg = Cfg::c8();
+            cfg.mblur_n = 1;
+            let clips = vec![ClipSource {
+                screen: bmp_path.to_string_lossy().into_owned(),
+                webcam: String::new(),
+                source_start_sec: 0.0,
+                source_end_sec: 2.0,
+                webcam_offset_sec: 0.0,
+                has_audio: false,
+            }];
+            let frames = unsafe {
+                openscreen_compositor::timeline_walk::render_frames(
+                    &clips, &gpu, &comp, &cfg, 30, &[0],
+                )
+            }
+            .unwrap();
+            assert_eq!(frames.len(), 1);
+            frames[0].rgba.clone()
+        };
+
+        let baseline = render_export_frame0(&doc);
+
+        // Agent creates a custom Off-Menu WGSL shader via in-app tool + native GPU compiler check!
+        let add_args = serde_json::json!({
+            "startSec": 0.0,
+            "endSec": 2.0,
+            "effect": {
+                "name": "Neon Lime Tint",
+                "target": "image",
+                "code": "fn effect(uv: vec2<f32>) -> vec4<f32> {\n    let c = frame(uv);\n    return mix(c, vec4<f32>(0.0, 1.0, 0.0, 1.0), params.strength);\n}\n",
+                "params": [
+                    { "name": "strength", "label": "Strength", "type": "number", "default": 1.0, "min": 0.0, "max": 1.0 }
+                ]
+            }
+        });
+        let add_res = openscreen_core::ai::execute_agent_tool_with_checker(
+            &doc,
+            "addEffect",
+            &add_args.to_string(),
+            true,
+            Some(&crate::mcp_runtime::check_shader_effect_native),
+        );
+        assert!(add_res.ok, "addEffect failed: {}", add_res.result_json);
+        let mutated_doc = add_res.document.expect("mutated doc");
+
+        let with_fx_export = render_export_frame0(&mutated_doc);
+        assert_eq!(baseline.len(), with_fx_export.len());
+        let center_idx = (64 * 128 + 64) * 4;
+        assert!(
+            baseline[center_idx].abs_diff(baseline[center_idx + 1]) < 10,
+            "baseline center should be neutral gray: {:?}",
+            &baseline[center_idx..center_idx + 4]
+        );
+        assert!(
+            with_fx_export[center_idx] < 10
+                && with_fx_export[center_idx + 1] > 245
+                && with_fx_export[center_idx + 2] < 10,
+            "Off-Menu shader must visibly tint GPU pixels bright green: {:?}",
+            &with_fx_export[center_idx..center_idx + 4]
+        );
+
+        // Verify Preview path produces bit-for-bit identical GPU pixels as Export path!
+        #[cfg(windows)]
+        {
+            let mut scene_desc = build_scene_description(
+                &mutated_doc,
+                SceneOutput {
+                    width: 128,
+                    height: 128,
+                    fps: Some(30.0),
+                },
+            );
+            resolve_scene_assets_for_document(&mutated_doc, &mut scene_desc);
+            let scene = Scene::from_json(&serde_json::to_string(&scene_desc).unwrap()).unwrap();
+            let comp = Compositor::new_sized(&gpu, 128, 128).unwrap();
+            let mut lp = live_params_from_scene(&scene);
+            lp.has_webcam = false;
+            comp.set_live_params(lp);
+            comp.set_scene(Some(scene));
+            comp.set_timeline_time(Some(0.0));
+            comp.set_programme_time(Some(0.0));
+            let mut cfg = Cfg::c8();
+            cfg.mblur_n = 1;
+            let mut dec = unsafe {
+                openscreen_compositor::pipeline::Decoder::open(
+                    bmp_path.to_string_lossy().as_ref(),
+                    &gpu,
+                )
+            }
+            .unwrap();
+            let sf = unsafe { dec.seek_to(0.0) }.unwrap();
+            assert!(!sf.is_null());
+            unsafe { comp.compose_frame(sf, sf, 0.0, &cfg) }.unwrap();
+            let (_, _, with_fx_preview) = unsafe { comp.readback_direct() }.unwrap();
+            assert_eq!(
+                with_fx_preview, with_fx_export,
+                "Off-Menu shader Preview GPU pixels must match Export GPU pixels bit-for-bit"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

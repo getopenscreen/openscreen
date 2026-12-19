@@ -45,8 +45,6 @@ public final class ZeroCopyPreviewPlayer: ObservableObject, @unchecked Sendable 
     // Persistent zero-copy hardware reader (accessed EXCLUSIVELY on `decodeQueue`)
     private var readerSession: ZeroCopyAssetReaderSession?
     private var cachedReaderOpenCount: Int = 0
-    // Latest-wins paused-only still conversion handoff (synchronized under `lock`)
-    private var pendingPausedStill: (buffer: CVPixelBuffer, targetSec: Double, loadGeneration: UInt64)?
     private var frameDecodedHandler: (() -> Void)?
 
     @Published public var previewFrameImage: NSImage?
@@ -141,7 +139,6 @@ public final class ZeroCopyPreviewPlayer: ObservableObject, @unchecked Sendable 
         playbackSeekInFlight = false
         playbackSeekGeneration &+= 1
         playbackSeekTargetSec = -1
-        pendingPausedStill = nil
         cachedReaderOpenCount = 0
         coordinator.resetForNewAsset()
         let loadGen = coordinator.loadGeneration
@@ -436,23 +433,8 @@ public final class ZeroCopyPreviewPlayer: ObservableObject, @unchecked Sendable 
             scrubbing: scrubbing,
             hostTime: t0
         )
-        let loadGen = coordinator.loadGeneration
-        let targetSecForStill = coordinator.targetSec
         let perf = perfTelemetry
-        let hasStillWork: Bool
-        if generatePausedStillImages, let stillBuffer = outcome.stillSourceFrame {
-            pendingPausedStill = (stillBuffer, targetSecForStill, loadGen)
-            hasStillWork = true
-        } else {
-            hasStillWork = false
-        }
         lock.unlock()
-
-        if hasStillWork {
-            decodeQueue.async { [weak self] in
-                self?.drainPendingPausedStill()
-            }
-        }
 
         if outcome.shouldStartWorker {
             decodeQueue.async { [weak self] in
@@ -569,16 +551,8 @@ public final class ZeroCopyPreviewPlayer: ObservableObject, @unchecked Sendable 
             actualSec: decoded.ptsSec,
             for: request
         )
-        let targetSecForStill = coordinator.targetSec
         lock.unlock()
 
-        if generatePausedStillImages && commit.shouldPublishPausedStill {
-            publishPausedStill(
-                from: decoded.buffer,
-                targetSec: targetSecForStill,
-                loadGeneration: request.loadGeneration
-            )
-        }
         if commit.acceptedForDisplay {
             decodedCb?()
         }
@@ -591,46 +565,6 @@ public final class ZeroCopyPreviewPlayer: ObservableObject, @unchecked Sendable 
             backend: "videotoolbox"
         )
         return decoded.buffer
-    }
-
-    private func drainPendingPausedStill() {
-        lock.lock()
-        let job = pendingPausedStill
-        pendingPausedStill = nil
-        lock.unlock()
-        guard let job else { return }
-        publishPausedStill(
-            from: job.buffer,
-            targetSec: job.targetSec,
-            loadGeneration: job.loadGeneration
-        )
-    }
-
-    /// Converts a settled paused `CVPixelBuffer` into an `NSImage` for the static SwiftUI stage.
-    /// Invoked strictly off-main-thread ONLY once when paused/settled (NEVER during live playback or scrubbing).
-    private func publishPausedStill(
-        from pixelBuffer: CVPixelBuffer,
-        targetSec: Double,
-        loadGeneration loadGen: UInt64
-    ) {
-        lock.lock()
-        let stillValid = (coordinator.loadGeneration == loadGen && !coordinator.isScrubbing)
-        lock.unlock()
-        guard stillValid, let cgImage = Self.makePausedCGImage(from: pixelBuffer) else { return }
-
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            self.lock.lock()
-            let accepted = !self.coordinator.isScrubbing
-                && self.coordinator.markPausedStillPublished(forTargetSec: targetSec, loadGeneration: loadGen)
-            self.lock.unlock()
-            if accepted {
-                self.previewFrameImage = NSImage(
-                    cgImage: cgImage,
-                    size: NSSize(width: cgImage.width, height: cgImage.height)
-                )
-            }
-        }
     }
 
     private static func resolveActualSeconds(
@@ -647,43 +581,6 @@ public final class ZeroCopyPreviewPlayer: ObservableObject, @unchecked Sendable 
             if s.isFinite && s >= 0 { return s }
         }
         return defaultSec
-    }
-
-    /// Builds a paused-only `CGImage` directly from a settled `kCVPixelFormatType_32BGRA` buffer.
-    /// Never called on the live Metal playback or scrubbing paths.
-    private static func makePausedCGImage(from pixelBuffer: CVPixelBuffer) -> CGImage? {
-        guard CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_32BGRA else {
-            return nil
-        }
-        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
-        let width = CVPixelBufferGetWidth(pixelBuffer)
-        let height = CVPixelBufferGetHeight(pixelBuffer)
-        let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
-        guard width > 0, height > 0, bytesPerRow >= width * 4,
-              let base = CVPixelBufferGetBaseAddress(pixelBuffer) else {
-            CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly)
-            return nil
-        }
-        let pixelData = Data(bytes: base, count: bytesPerRow * height)
-        CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly)
-
-        guard let provider = CGDataProvider(data: pixelData as CFData) else { return nil }
-        let bitmapInfo = CGBitmapInfo(
-            rawValue: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.noneSkipFirst.rawValue
-        )
-        return CGImage(
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bitsPerPixel: 32,
-            bytesPerRow: bytesPerRow,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: bitmapInfo,
-            provider: provider,
-            decode: nil,
-            shouldInterpolate: true,
-            intent: .defaultIntent
-        )
     }
 }
 
@@ -1528,9 +1425,10 @@ public enum MetalSceneParamsBuilder {
     }
 }
 
-/// NSViewRepresentable hosting `MetalZeroCopyHostView` (`CAMetalLayer`, single `MTLDevice`),
-/// strictly driven by `LiveAudioEngine`'s `os_clock_*` 1.00x single master clock and instrumented
-/// with `os_perf_*` (`OPENSCREEN_PERF_LOG`).
+/// NSViewRepresentable hosting `MetalZeroCopyHostView` (`CAMetalLayer`, single `MTLDevice`)
+/// backed directly by `NativePreviewCompositor` (`compositor_macos::Compositor` SSOT via
+/// `os_mac_preview_*`), strictly driven by `LiveAudioEngine`'s `os_clock_*` 1.00x single master
+/// clock and instrumented with `os_perf_*` (`OPENSCREEN_PERF_LOG`).
 public struct MetalZeroCopyCanvasRepresentable: NSViewRepresentable {
     @ObservedObject var controller: AppDocumentController
     @ObservedObject var previewPlayer: ZeroCopyPreviewPlayer
@@ -1539,8 +1437,9 @@ public struct MetalZeroCopyCanvasRepresentable: NSViewRepresentable {
     @ObservedObject var webcamSegmenter: WebcamSegmentationController
     @ObservedObject var services: AppServicesStore
     @Binding var viewportRect: OsViewportRect
+    @Binding var footageQuad: PreviewFootageQuad
 
-    public final class Coordinator {
+    public final class Coordinator: @unchecked Sendable {
         struct LayoutSignature: Equatable {
             let boundsWidth: Int
             let boundsHeight: Int
@@ -1560,6 +1459,18 @@ public struct MetalZeroCopyCanvasRepresentable: NSViewRepresentable {
 
         var lastLayoutSignature: LayoutSignature?
         var exportObserver: NSObjectProtocol?
+        var previewCompositor: NativePreviewCompositor?
+        var lastSyncedCoreRevision: UInt64 = 0
+        var lastCompositorWidth: UInt32 = 0
+        var lastCompositorHeight: UInt32 = 0
+        var lastCompositorFps: Double = 0
+        var lastScrubbingState: Bool = false
+        var lastFootageQuad: PreviewFootageQuad = .invalid
+        var onFootageQuadChanged: (@MainActor (PreviewFootageQuad) -> Void)?
+        var animStartHostTime: CFTimeInterval = CACurrentMediaTime()
+        var asyncPollScheduled: Bool = false
+        var asyncPollAttempts: Int = 0
+        var shaderEffectsSettled: Bool = true
 
         public init() {}
 
@@ -1582,7 +1493,8 @@ public struct MetalZeroCopyCanvasRepresentable: NSViewRepresentable {
         webcam: WebcamCaptureManager,
         webcamSegmenter: WebcamSegmentationController = WebcamSegmentationController(),
         services: AppServicesStore = .shared,
-        viewportRect: Binding<OsViewportRect>
+        viewportRect: Binding<OsViewportRect>,
+        footageQuad: Binding<PreviewFootageQuad> = .constant(.invalid)
     ) {
         self.controller = controller
         self.previewPlayer = previewPlayer
@@ -1591,6 +1503,56 @@ public struct MetalZeroCopyCanvasRepresentable: NSViewRepresentable {
         self.webcamSegmenter = webcamSegmenter
         self.services = services
         self._viewportRect = viewportRect
+        self._footageQuad = footageQuad
+    }
+
+    /// Computes the centered logical stage card rectangle matching Rust SSOT export aspect ratio.
+    static func fittedStageRect(
+        in hostSize: CGSize,
+        exportDimensions: (width: UInt32, height: UInt32)
+    ) -> CGRect {
+        let availW = max(1, hostSize.width)
+        let availH = max(1, hostSize.height)
+        let ar = max(
+            0.1,
+            min(
+                10.0,
+                CGFloat(max(UInt32(2), exportDimensions.width))
+                    / CGFloat(max(UInt32(2), exportDimensions.height))
+            )
+        )
+        let w = min(availW, availH * ar)
+        let h = w / ar
+        return CGRect(
+            x: (availW - w) * 0.5,
+            y: (availH - h) * 0.5,
+            width: w,
+            height: h
+        )
+    }
+
+    /// Computes even pixel render dimensions for `compositor_macos::Compositor`, matching the
+    /// fitted stage aspect ratio and capped to 1920px long edge so Retina preview stays 60–120fps.
+    private static func targetCompositorPixelSize(
+        stageRect: CGRect,
+        backingScale: CGFloat
+    ) -> (width: UInt32, height: UInt32) {
+        guard stageRect.width >= 2, stageRect.height >= 2 else {
+            return (640, 360)
+        }
+        let scale = max(1.0, backingScale)
+        var w = max(64.0, (stageRect.width * scale).rounded())
+        var h = max(64.0, (stageRect.height * scale).rounded())
+        let maxEdge: CGFloat = 1920.0
+        let longEdge = max(w, h)
+        if longEdge > maxEdge {
+            let factor = maxEdge / longEdge
+            w = (w * factor).rounded()
+            h = (h * factor).rounded()
+        }
+        let evenW = max(UInt32(64), UInt32(w) & ~UInt32(1))
+        let evenH = max(UInt32(64), UInt32(h) & ~UInt32(1))
+        return (evenW, evenH)
     }
 
     @MainActor
@@ -1612,35 +1574,67 @@ public struct MetalZeroCopyCanvasRepresentable: NSViewRepresentable {
         host.isContinuousDisplayLinkEnabled = controller.playing || controller.isScrubbing || animatedBg
     }
 
+    @MainActor
+    private static func scheduleShaderSettlePoll(
+        host: MetalZeroCopyHostView,
+        controller: AppDocumentController,
+        coordinator: Coordinator
+    ) {
+        guard !coordinator.shaderEffectsSettled,
+              !coordinator.asyncPollScheduled,
+              coordinator.asyncPollAttempts < 40 else {
+            return
+        }
+        coordinator.asyncPollScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.10) { [weak host, weak controller, weak coordinator] in
+            MainActor.assumeIsolated {
+                guard let host, let controller, let coordinator else { return }
+                coordinator.asyncPollScheduled = false
+                guard !NativeExportCoordinator.isAnyExportActive,
+                      let comp = coordinator.previewCompositor else { return }
+                if comp.pollAsyncUpdates() {
+                    coordinator.asyncPollAttempts = 0
+                    coordinator.shaderEffectsSettled = true
+                    host.requestSingleFrameRender()
+                } else if !controller.playing,
+                          !(controller.document.shaderEffects?.isEmpty ?? true),
+                          coordinator.asyncPollAttempts < 40 {
+                    coordinator.asyncPollAttempts += 1
+                    Self.scheduleShaderSettlePoll(host: host, controller: controller, coordinator: coordinator)
+                } else {
+                    coordinator.shaderEffectsSettled = true
+                }
+            }
+        }
+    }
+
     public func makeNSView(context: Context) -> MetalZeroCopyHostView {
         let host = MetalZeroCopyHostView(frame: .zero)
         let ctrl = controller
         let screenPlayer = previewPlayer
         let camPlayer = cameraPlayer
-        let segmenter = webcamSegmenter
-        let svc = services
-        screenPlayer.perfTelemetry = ctrl.perfTelemetry
-        segmenter.onMaskReady = { [weak host] mask, width, height in
-            guard let host else { return }
-            host.updateWebcamMask(mask, width: width, height: height)
-            // Schedule a clean single vsync render if idle; never race CADisplayLink off-vsync (`MAC-P1-1`).
-            DispatchQueue.main.async { [weak host] in
-                host?.requestSingleFrameRender()
-            }
+        let coord = context.coordinator
+        coord.onFootageQuadChanged = { quad in
+            self.footageQuad = quad
         }
+        screenPlayer.perfTelemetry = ctrl.perfTelemetry
+
         host.stageViewport = { [weak ctrl] size in
             MainActor.assumeIsolated {
                 guard let ctrl else {
                     return OsViewportRect(x: 0, y: 0, width: Float(size.width), height: Float(size.height), scale: 1)
                 }
-                var effectiveComp = ctrl.composition
-                effectiveComp.layoutPreset = ctrl.activeLayoutPreset(at: ctrl.timelineSec)
-                return PreviewStageLayout(
-                    size: size,
-                    composition: effectiveComp,
-                    clip: ctrl.previewClip,
-                    hasCamera: ctrl.previewClip?.camera != nil
-                ).viewport
+                let stage = Self.fittedStageRect(
+                    in: size,
+                    exportDimensions: ctrl.resolvedExportDimensions(quality: .p1080)
+                )
+                return OsViewportRect(
+                    x: Float(stage.minX),
+                    y: Float(stage.minY),
+                    width: Float(stage.width),
+                    height: Float(stage.height),
+                    scale: 1
+                )
             }
         }
         host.onViewportChanged = { rect in
@@ -1651,8 +1645,9 @@ public struct MetalZeroCopyCanvasRepresentable: NSViewRepresentable {
                 }
             }
         }
-        let presentFrame: @MainActor () -> Void = { [weak host, weak ctrl] in
-            guard let host, let ctrl else { return }
+
+        let presentFrame: @MainActor () -> Void = { [weak host, weak ctrl, weak coord] in
+            guard let host, let ctrl, let coord else { return }
             let tickStart = CACurrentMediaTime()
             guard !NativeExportCoordinator.isAnyExportActive else { return }
 
@@ -1661,12 +1656,17 @@ public struct MetalZeroCopyCanvasRepresentable: NSViewRepresentable {
                 ctrl.syncFromMasterClock()
             }
 
-            // 2. Non-blocking VideoToolbox zero-copy frame acquisition (screen & webcam on parallel queues)
+            // 2. Non-blocking VideoToolbox zero-copy NV12 frame acquisition (screen & webcam on parallel queues)
             guard let clip = ctrl.previewClip else {
                 screenPlayer.loadIfNeeded(path: nil)
                 camPlayer.loadIfNeeded(path: nil)
-                segmenter.clearIfNeeded()
                 host.clearSceneBuffers()
+                if coord.lastFootageQuad != .invalid {
+                    coord.lastFootageQuad = .invalid
+                    Task { @MainActor [weak coord] in
+                        coord?.onFootageQuadChanged?(.invalid)
+                    }
+                }
                 return
             }
             screenPlayer.loadIfNeeded(path: clip.path)
@@ -1686,34 +1686,97 @@ public struct MetalZeroCopyCanvasRepresentable: NSViewRepresentable {
             camPlayer.syncPlaybackTransport(playing: playing, sourceSec: camSec, rate: effectiveRate)
             let webcamBuffer = clip.camera == nil ? nil : camPlayer.copyPixelBuffer(
                 atSourceSec: camSec, playing: playing, scrubbing: ctrl.isScrubbing)
-            let onnxAvailable = svc.onnxSegmentationAvailable
-            let params = MetalSceneParamsBuilder.build(
-                from: ctrl,
-                stageSize: host.bounds.size,
-                onnxAvailable: onnxAvailable
-            )
-            if params.webcamBgMode != 0,
-               params.webcamRectNorm.z > 0.001,
-               let camPath = clip.camera,
-               let webcamBuffer {
-                let actualCamSec = camPlayer.lastDisplayedSourceSec >= 0
-                    ? camPlayer.lastDisplayedSourceSec
-                    : camSec
-                segmenter.submit(
-                    pixelBuffer: webcamBuffer,
-                    cameraPath: camPath,
-                    sourceSec: actualCamSec,
-                    playing: playing,
-                    producePausedImage: false,
-                    configDir: svc.configDir
-                )
-            } else {
-                segmenter.clearIfNeeded()
-                host.clearWebcamMask()
-            }
-            host.submitZeroCopyScene(screenBuffer: screenBuffer, webcamBuffer: webcamBuffer, params: params)
 
-            // 3. Record frame timing into `OPENSCREEN_PERF_LOG` (`os_perf_record_ui_frame`)
+            // 3. Compose frame through `compositor_macos::Compositor` SSOT on the shared Metal queue
+            let exportDims = ctrl.resolvedExportDimensions(quality: .p1080)
+            let stageRect = Self.fittedStageRect(in: host.bounds.size, exportDimensions: exportDims)
+            let backingScale = host.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+            let targetSize = Self.targetCompositorPixelSize(stageRect: stageRect, backingScale: backingScale)
+
+            if coord.previewCompositor == nil,
+               let device = host.sharedContext.device,
+               let queue = host.sharedContext.commandQueue {
+                if let created = try? NativePreviewCompositor(
+                    device: device,
+                    commandQueue: queue,
+                    width: targetSize.width,
+                    height: targetSize.height
+                ) {
+                    created.setMaskReadyHandler { [weak host] in
+                        DispatchQueue.main.async { [weak host] in
+                            guard let host, !host.isExportSuspended else { return }
+                            host.requestSingleFrameRender()
+                        }
+                    }
+                    coord.previewCompositor = created
+                    coord.lastCompositorWidth = targetSize.width
+                    coord.lastCompositorHeight = targetSize.height
+                    coord.lastSyncedCoreRevision = 0
+                }
+            }
+
+            if let compositor = coord.previewCompositor {
+                if coord.lastCompositorWidth != targetSize.width || coord.lastCompositorHeight != targetSize.height {
+                    if (try? compositor.resize(width: targetSize.width, height: targetSize.height)) != nil {
+                        coord.lastCompositorWidth = targetSize.width
+                        coord.lastCompositorHeight = targetSize.height
+                    }
+                }
+                if coord.lastScrubbingState != ctrl.isScrubbing {
+                    compositor.setScrubbing(ctrl.isScrubbing)
+                    coord.lastScrubbingState = ctrl.isScrubbing
+                }
+                let clipFps = max(15.0, min(120.0, clip.sourceVideo?.fps ?? 60.0))
+                if ctrl.currentCoreDocument == nil {
+                    ctrl.syncCoreDocumentFromModel()
+                }
+                if let coreDoc = ctrl.currentCoreDocument,
+                   coord.lastSyncedCoreRevision != ctrl.coreDocumentRevision
+                    || abs(coord.lastCompositorFps - clipFps) > 0.01 {
+                    if (try? compositor.syncDocument(coreDoc, fps: clipFps)) != nil {
+                        coord.lastSyncedCoreRevision = ctrl.coreDocumentRevision
+                        coord.lastCompositorFps = clipFps
+                        coord.asyncPollAttempts = 0
+                        coord.shaderEffectsSettled = (ctrl.document.shaderEffects?.isEmpty ?? true)
+                    }
+                }
+
+                if compositor.pollAsyncUpdates() {
+                    coord.shaderEffectsSettled = true
+                    coord.asyncPollAttempts = 0
+                }
+                let activeLayout = ctrl.activeLayoutPreset(at: ctrl.timelineSec)
+                let effectiveScreen = screenBuffer ?? (activeLayout == .cameraOnly ? webcamBuffer : nil)
+                let animOverride: Double? = (!playing && ctrl.composition.backgroundMotion != .none)
+                    ? max(0.0, tickStart - coord.animStartHostTime)
+                    : nil
+
+                if let quad = try? compositor.compose(
+                    screenBuffer: effectiveScreen,
+                    webcamBuffer: webcamBuffer,
+                    timelineSec: ctrl.timelineSec,
+                    sourceSecOverride: clip.heldFrame,
+                    animSecOverride: animOverride
+                ) {
+                    let rtTexture = compositor.retainCompositedTexture()
+                    host.submitCompositedTexture(
+                        rtTexture,
+                        stageRect: stageRect,
+                        stageCornerRadiusPx: 16
+                    )
+                    if coord.lastFootageQuad != quad {
+                        coord.lastFootageQuad = quad
+                        Task { @MainActor [weak coord] in
+                            coord?.onFootageQuadChanged?(quad)
+                        }
+                    }
+                }
+                if !playing && !coord.shaderEffectsSettled && !(ctrl.document.shaderEffects?.isEmpty ?? true) {
+                    Self.scheduleShaderSettlePoll(host: host, controller: ctrl, coordinator: coord)
+                }
+            }
+
+            // 4. Record frame timing into `OPENSCREEN_PERF_LOG` (`os_perf_record_ui_frame`)
             let frameMs = (CACurrentMediaTime() - tickStart) * 1000.0
             let mouseToPresentMs: Double
             if ctrl.isScrubbing, let scrubStart = ctrl.lastScrubInputHostTime {
@@ -1787,6 +1850,9 @@ public struct MetalZeroCopyCanvasRepresentable: NSViewRepresentable {
 
     public func updateNSView(_ nsView: MetalZeroCopyHostView, context: Context) {
         previewPlayer.perfTelemetry = controller.perfTelemetry
+        context.coordinator.onFootageQuadChanged = { quad in
+            self.footageQuad = quad
+        }
         Self.syncHostPacing(
             host: nsView,
             controller: controller,
@@ -1832,8 +1898,8 @@ public struct MetalPreviewContainerView: View {
     public var onImportVideo: () -> Void
     public var onOpenProject: () -> Void
 
-    // Screen decodes native zero-CSC NV12 (420v) on its own queue; webcam decodes 32BGRA on a parallel queue
-    // so dual-stream scrub latency is max(screen, cam) and ONNX segmentation stays zero-conversion (`MAC-P0-2`).
+    // Both screen and webcam decode native zero-CSC NV12 (420v) on parallel hardware queues so
+    // `compositor_macos::Compositor` samples both streams directly in VRAM via `CVMetalTextureCache`.
     @StateObject private var previewPlayer = ZeroCopyPreviewPlayer(
         pixelFormat: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
         maxCacheFrames: 150,
@@ -1841,13 +1907,14 @@ public struct MetalPreviewContainerView: View {
         generatePausedStillImages: false
     )
     @StateObject private var cameraPlayer = ZeroCopyPreviewPlayer(
-        pixelFormat: kCVPixelFormatType_32BGRA,
+        pixelFormat: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
         maxCacheFrames: 150,
         queueLabel: "com.getopenscreen.video.hwdecode.webcam",
         generatePausedStillImages: false
     )
     @StateObject private var webcamSegmenter = WebcamSegmentationController()
     @State private var viewportRect = OsViewportRect(x: 0, y: 0, width: 640, height: 360, scale: 1)
+    @State private var footageQuad: PreviewFootageQuad = .invalid
     @State private var reticleDragStart: (id: String, cx: Double, cy: Double)?
     @State private var annotationDragStart: (id: String, x: Double, y: Double, w: Double, h: Double)?
     @State private var annotationResizeStart: (id: String, x: Double, y: Double, w: Double, h: Double)?
@@ -1862,7 +1929,6 @@ public struct MetalPreviewContainerView: View {
 
     @State private var liveLayoutPreset: LayoutPresetModel?
     @State private var liveClipStageKey: LiveClipStageKey?
-    @State private var activeCaptionText: String?
     @State private var activeAnnotationIds: [String] = []
     @State private var hasSyncedPlayheadOverlays: Bool = false
 
@@ -1902,10 +1968,6 @@ public struct MetalPreviewContainerView: View {
         if liveClipStageKey != nextClipKey {
             liveClipStageKey = nextClipKey
         }
-        let nextCaption = controller.previewPlan?.caption(at: sec)
-        if activeCaptionText != nextCaption {
-            activeCaptionText = nextCaption
-        }
         let nextAnnIds = controller.activeAnnotations(at: sec).map(\.id)
         if activeAnnotationIds != nextAnnIds {
             activeAnnotationIds = nextAnnIds
@@ -1934,6 +1996,21 @@ public struct MetalPreviewContainerView: View {
                 clip: controller.previewClip,
                 hasCamera: hasCamera
             )
+            let stageRect = MetalZeroCopyCanvasRepresentable.fittedStageRect(
+                in: geo.size,
+                exportDimensions: controller.resolvedExportDimensions(quality: .p1080)
+            )
+            let activeScreenRect: CGRect = {
+                if let norm = footageQuad.boundingRectNorm {
+                    return CGRect(
+                        x: stageRect.minX + norm.minX * stageRect.width,
+                        y: stageRect.minY + norm.minY * stageRect.height,
+                        width: max(1, norm.width * stageRect.width),
+                        height: max(1, norm.height * stageRect.height)
+                    )
+                }
+                return layout.screen
+            }()
             let activeAnnotations: [AxcutAnnotationRegionModel] = {
                 if !hasSyncedPlayheadOverlays {
                     return controller.activeAnnotations(at: controller.timelineSec)
@@ -1942,18 +2019,15 @@ public struct MetalPreviewContainerView: View {
                 let byId = Dictionary(uniqueKeysWithValues: controller.document.annotations.map { ($0.id, $0) })
                 return activeAnnotationIds.compactMap { byId[$0] }
             }()
-            let resolvedCaption: String? = hasSyncedPlayheadOverlays
-                ? activeCaptionText
-                : controller.previewPlan?.caption(at: controller.timelineSec)
             ZStack(alignment: .topLeading) {
                 if controller.isEmptyProject {
                     emptyStageCTAView
                         .frame(width: geo.size.width, height: geo.size.height)
                 } else {
-                    // Static wallpaper/gradient/solid card behind always-on pure zero-copy Metal stage (`MAC-P0-4`).
-                    // Zero `cursorSample(at:)`, zero CPU `makePausedCGImage` copies, zero dual video trees!
-                    stageBackdropView(in: geo.size, layout: layout)
-
+                    // Single pure zero-copy Metal SSOT stage (`compositor_macos::Compositor` -> `CAMetalLayer`).
+                    // Wallpaper, 3D zoom/camera tilt, 3D cursor, device frames, webcam cutout/blur,
+                    // annotations, privacy blur/mosaic, Off-Menu shaders, and CoreText captions all
+                    // render identically to Export directly inside Rust Metal.
                     MetalZeroCopyCanvasRepresentable(
                         controller: controller,
                         previewPlayer: previewPlayer,
@@ -1961,79 +2035,24 @@ public struct MetalPreviewContainerView: View {
                         webcam: webcam,
                         webcamSegmenter: webcamSegmenter,
                         services: services,
-                        viewportRect: $viewportRect
+                        viewportRect: $viewportRect,
+                        footageQuad: $footageQuad
                     )
                     .frame(width: geo.size.width, height: geo.size.height)
 
-                    // Device frame chrome layered cleanly around screen rect
-                    if controller.composition.framePreset != .none && layout.screenVisible {
-                        DeviceFrameChromeOverlay(
-                            preset: controller.composition.framePreset,
-                            theme: controller.composition.frameTheme,
-                            cornerRadius: CGFloat(max(0, min(28, controller.composition.cornerRadius))),
-                            screenRect: layout.screen
-                        )
-                        .allowsHitTesting(false)
-                    }
-
-                    if let plan = controller.previewPlan, let words = resolvedCaption {
-                        let style = plan.style
-                        let isTop = style.anchorV.lowercased() == "top"
-                        let hAlign: HorizontalAlignment = {
-                            switch style.anchorH.lowercased() {
-                            case "left": return .leading
-                            case "right": return .trailing
-                            default: return .center
-                            }
-                        }()
-                        let textAlign: TextAlignment = {
-                            switch style.anchorH.lowercased() {
-                            case "left": return .leading
-                            case "right": return .trailing
-                            default: return .center
-                            }
-                        }()
-                        let boxAlignment = Alignment(
-                            horizontal: hAlign,
-                            vertical: isTop ? .top : .bottom
-                        )
-                        let fontSizePx = max(11, geo.size.height * style.fontSize / 1080.0)
-                        let captionFont: Font = {
-                            let weight: Font.Weight = style.fontWeight.lowercased() == "bold" ? .bold : .regular
-                            if style.fontFamily.isEmpty || style.fontFamily.caseInsensitiveCompare("Inter") == .orderedSame || style.fontFamily.caseInsensitiveCompare("SF Pro") == .orderedSame {
-                                return .system(size: fontSizePx, weight: weight)
-                            }
-                            return .custom(style.fontFamily, size: fontSizePx).weight(weight)
-                        }()
-                        let hInsetPx = max(12, geo.size.width * CGFloat(max(0, min(25, style.insetX)) / 100.0))
-                        let vInsetPx = max(12, geo.size.height * CGFloat(max(0, min(50, style.insetY)) / 100.0))
-                        Text(words)
-                            .font(captionFont)
-                            .multilineTextAlignment(textAlign)
-                            .foregroundStyle(Color(hex: style.color))
-                            .padding(.horizontal, 12).padding(.vertical, 5)
-                            .background(
-                                Color(hex: style.backgroundColor).opacity(style.backgroundEnabled ? style.backgroundOpacity : 0),
-                                in: RoundedRectangle(cornerRadius: 6)
-                            )
-                            .padding(.horizontal, hInsetPx)
-                            .padding(isTop ? .top : .bottom, vInsetPx)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: boxAlignment)
-                            .allowsHitTesting(false)
-                    }
-
-                    // Interactive Overlay Handles aligned to screen rect (ALWAYS above live Metal canvas!)
+                    // Transient interactive gizmos ONLY (zoom focus framing box + invisible annotation
+                    // hit/selection/resize handles) aligned to `footageQuad` above the live Metal layer.
                     ZStack(alignment: .topLeading) {
                         if case .zoom = controller.selection, let zoom = selectedOrActiveZoom, layout.screenVisible {
-                            zoomFocusFramingOverlay(zoom, screenSize: layout.screen.size)
+                            zoomFocusFramingOverlay(zoom, screenSize: activeScreenRect.size)
                         }
                         ForEach(activeAnnotations) { ann in
-                            annotationOverlayView(ann, screenSize: layout.screen.size)
+                            annotationOverlayView(ann, screenSize: activeScreenRect.size)
                         }
                     }
-                    .frame(width: max(1, layout.screen.width), height: max(1, layout.screen.height))
+                    .frame(width: max(1, activeScreenRect.width), height: max(1, activeScreenRect.height))
                     .coordinateSpace(name: "previewAnnotationsStage")
-                    .offset(x: layout.screen.minX, y: layout.screen.minY)
+                    .offset(x: activeScreenRect.minX, y: activeScreenRect.minY)
                 }
             }
             .contentShape(Rectangle())
@@ -2057,6 +2076,7 @@ public struct MetalPreviewContainerView: View {
                     previewPlayer.loadIfNeeded(path: nil)
                     cameraPlayer.loadIfNeeded(path: nil)
                     webcamSegmenter.clearIfNeeded()
+                    footageQuad = .invalid
                 }
             }
             .onChange(of: controller.composition.webcamBackgroundMode) { newMode in
@@ -2065,68 +2085,6 @@ public struct MetalPreviewContainerView: View {
                 }
             }
         }
-    }
-
-    /// Lightweight static backdrop card (Wallpaper / Gradient / Solid + screen drop-shadow plate)
-    /// layered behind the always-on zero-copy `MetalZeroCopyHostView`. Never reads `timelineSec`,
-    /// never calls `cursorSample(at:)`, and never copies CPU `NSImage` video stills (`MAC-P0-4`).
-    private func stageBackdropView(
-        in size: CGSize,
-        layout: PreviewStageLayout
-    ) -> some View {
-        let comp = controller.composition
-        let canvasW = layout.canvas.width
-        let canvasH = layout.canvas.height
-        let videoW = layout.screen.width
-        let videoH = layout.screen.height
-        let radius = CGFloat(max(0, min(28, comp.cornerRadius)))
-
-        return ZStack {
-            Color.clear
-            ZStack(alignment: .topLeading) {
-                // 1. Wallpaper / Gradient / Solid backdrop filling `PreviewFrame` (`r=16`)
-                Group {
-                    if comp.backgroundKind == .image,
-                       let wpImg = WallpaperAssetLoader.shared.image(for: comp.wallpaperValue, thumbnail: false) {
-                        Image(nsImage: wpImg)
-                            .resizable()
-                            .scaledToFill()
-                    } else if comp.backgroundKind == .solid {
-                        Color(hex: comp.backgroundColorHex)
-                    } else {
-                        let (c1, c2): (Color, Color) = {
-                            switch comp.backgroundGradientIndex % 4 {
-                            case 1: return (Color(hex: "#0f172a"), Color(hex: "#1e3a8a"))
-                            case 2: return (Color(hex: "#064e3b"), Color(hex: "#0f172a"))
-                            case 3: return (Color(hex: "#3b0764"), Color(hex: "#0a0d12"))
-                            default: return (Color(hex: "#0a0d12"), Color(hex: "#192030"))
-                            }
-                        }()
-                        LinearGradient(colors: [c1, c2], startPoint: .topLeading, endPoint: .bottomTrailing)
-                    }
-                }
-                .frame(width: canvasW, height: canvasH)
-                .clipped()
-                .blur(radius: comp.backgroundKind == .solid ? 0 : CGFloat(comp.backgroundBlur) * 16.0)
-
-                // 2. Subtle dark screen backing & drop-shadow plate behind transparent Metal layer
-                if layout.screenVisible && !controller.document.assets.isEmpty {
-                    RoundedRectangle(cornerRadius: radius)
-                        .fill(Color(hex: "#11141c"))
-                        .frame(width: videoW, height: videoH)
-                        .shadow(
-                            color: Color.black.opacity(min(0.65, max(0.0, comp.shadowIntensity * 0.85))),
-                            radius: 18 * CGFloat(max(0.0, comp.shadowIntensity)),
-                            y: 8 * CGFloat(max(0.0, comp.shadowIntensity))
-                        )
-                        .offset(x: layout.screenOrigin.x, y: layout.screenOrigin.y)
-                }
-            }
-            .frame(width: canvasW, height: canvasH)
-            .clipShape(RoundedRectangle(cornerRadius: 16))
-            .shadow(color: Color.black.opacity(0.42), radius: 22, y: 10)
-        }
-        .frame(width: size.width, height: size.height)
     }
 
     private var emptyStageCTAView: some View {
@@ -2271,6 +2229,9 @@ public struct MetalPreviewContainerView: View {
         .position(x: cx, y: cy)
     }
 
+    /// Interactive hit target, selection outline, and resize handles for an active annotation.
+    /// The annotation visual itself (text, arrow, privacy blur/mosaic, image) is rendered strictly
+    /// by `compositor_macos::Compositor` (SSOT) so preview and export never diverge or double-draw.
     private func annotationOverlayView(_ ann: AxcutAnnotationRegionModel, screenSize: CGSize) -> some View {
         let w = max(1, screenSize.width)
         let h = max(1, screenSize.height)
@@ -2279,142 +2240,51 @@ public struct MetalPreviewContainerView: View {
         let centerX = CGFloat(ann.position.x / 100.0) * w + boxW * 0.5
         let centerY = CGFloat(ann.position.y / 100.0) * h + boxH * 0.5
         let isSelected = controller.selection == .annotation(id: ann.id)
-
-        let plateFill: Color = {
-            let bg = ann.style.backgroundColor.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if bg.isEmpty || bg == "none" || bg == "transparent" { return .clear }
-            if bg.contains("255,255,255") || bg == "#ffffff" || bg == "light" { return Color.white.opacity(0.88) }
-            return Color(hex: "#0a0d12").opacity(0.76)
-        }()
-
-        let textAlign: TextAlignment = {
-            switch (ann.style.textAlign ?? "center").lowercased() {
-            case "left": return .leading
-            case "right": return .trailing
-            default: return .center
-            }
-        }()
-
-        let arrowAngle: Double = {
-            switch (ann.figureData?.arrowDirection ?? "right").lowercased() {
-            case "up": return -90
-            case "down": return 90
-            case "left": return 180
-            case "up-right": return -45
-            case "up-left": return -135
-            case "down-right": return 45
-            case "down-left": return 135
-            default: return 0
-            }
-        }()
-
         let isDragging = annotationDragStart?.id == ann.id
+
         return ZStack(alignment: .topLeading) {
-            Group {
-                switch ann.type {
-                case .text:
-                    let baseFont = Font.system(
-                        size: max(11, CGFloat(ann.style.fontSize) * 0.55),
-                        weight: (ann.style.fontWeight ?? "bold") == "bold" ? .bold : .regular
-                    )
-                    Text(ann.textContent ?? ann.content)
-                        .font((ann.style.fontStyle ?? "normal") == "italic" ? baseFont.italic() : baseFont)
-                        .multilineTextAlignment(textAlign)
-                        .foregroundStyle(Color(hex: ann.style.color))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .frame(width: boxW, height: boxH)
-                        .background(plateFill, in: RoundedRectangle(cornerRadius: 8))
-                case .figure:
-                    let stroke = max(2, CGFloat(ann.figureData?.strokeWidth ?? 4))
-                    Image(systemName: "arrow.right")
-                        .font(.system(size: max(18, min(boxW, boxH) * 0.55), weight: stroke >= 6 ? .heavy : .bold))
-                        .foregroundStyle(Color(hex: ann.figureData?.color ?? "#10b981"))
-                        .rotationEffect(.degrees(arrowAngle))
-                        .frame(width: boxW, height: boxH)
-                case .blur:
-                    let isOval = (ann.blurData?.shape ?? "rectangle").lowercased() == "oval"
-                    let isMosaic = (ann.blurData?.type ?? "mosaic").lowercased() == "mosaic"
-                    ZStack {
-                        if isMosaic {
-                            Canvas { ctx, sz in
-                                let step = max(6, CGFloat(ann.blurData?.blockSize ?? 14) * 0.7)
-                                var y: CGFloat = 0
-                                var row = 0
-                                while y < sz.height {
-                                    var x: CGFloat = 0
-                                    var col = 0
-                                    while x < sz.width {
-                                        let shade = ((row + col) % 2 == 0) ? 0.24 : 0.36
-                                        ctx.fill(Path(CGRect(x: x, y: y, width: step, height: step)), with: .color(.white.opacity(shade)))
-                                        x += step
-                                        col += 1
-                                    }
-                                    y += step
-                                    row += 1
-                                }
+            Color.clear
+                .frame(width: boxW, height: boxH)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8)
+                        .stroke(
+                            isSelected ? Color.yellow : (isDragging ? Color.white.opacity(0.55) : Color.clear),
+                            lineWidth: isSelected ? 2 : 1.25
+                        )
+                )
+                .contentShape(Rectangle())
+                .osGrabCursor(active: isDragging)
+                .gesture(
+                    DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                        .onChanged { value in
+                            controller.selection = .annotation(id: ann.id)
+                            guard abs(value.translation.width) > 2 || abs(value.translation.height) > 2
+                                || annotationDragStart?.id == ann.id else {
+                                return
                             }
-                            .background(Color.black.opacity(0.65))
-                        } else {
-                            Color.black.opacity(0.45)
-                                .background(.ultraThinMaterial)
+                            let start: (x: Double, y: Double, w: Double, h: Double)
+                            if let existing = annotationDragStart, existing.id == ann.id {
+                                start = (existing.x, existing.y, existing.w, existing.h)
+                            } else {
+                                controller.beginCompositionDragUndo()
+                                annotationDragStart = (ann.id, ann.position.x, ann.position.y, ann.size.width, ann.size.height)
+                                start = (ann.position.x, ann.position.y, ann.size.width, ann.size.height)
+                            }
+                            let maxX = max(0.0, 100.0 - start.w)
+                            let maxY = max(0.0, 100.0 - start.h)
+                            let nx = min(maxX, max(0.0, start.x + Double(value.translation.width / w) * 100.0))
+                            let ny = min(maxY, max(0.0, start.y + Double(value.translation.height / h) * 100.0))
+                            controller.updateAnnotationRegion(id: ann.id, recordUndo: false) { region in
+                                region.position = Point2DModel(x: nx, y: ny)
+                            }
                         }
-                    }
-                    .frame(width: boxW, height: boxH)
-                    .clipShape(isOval ? AnyShape(Ellipse()) : AnyShape(RoundedRectangle(cornerRadius: 8)))
-                case .image:
-                    if let path = ann.imageContent, !path.isEmpty, let nsImg = NSImage(contentsOfFile: path) {
-                        Image(nsImage: nsImg)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(width: boxW, height: boxH)
-                    } else {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 8).fill(Color.black.opacity(0.45))
-                            Image(systemName: "photo")
-                                .foregroundStyle(.white)
+                        .onEnded { _ in
+                            if annotationDragStart != nil {
+                                controller.commitCompositionDragUndo()
+                                annotationDragStart = nil
+                            }
                         }
-                        .frame(width: boxW, height: boxH)
-                    }
-                }
-            }
-            .overlay(
-                RoundedRectangle(cornerRadius: 8)
-                    .stroke(isSelected ? Color.yellow : Color.clear, lineWidth: 2)
-            )
-            .contentShape(Rectangle())
-            .osGrabCursor(active: isDragging)
-            .gesture(
-                DragGesture(minimumDistance: 0, coordinateSpace: .global)
-                    .onChanged { value in
-                        controller.selection = .annotation(id: ann.id)
-                        guard abs(value.translation.width) > 2 || abs(value.translation.height) > 2
-                            || annotationDragStart?.id == ann.id else {
-                            return
-                        }
-                        let start: (x: Double, y: Double, w: Double, h: Double)
-                        if let existing = annotationDragStart, existing.id == ann.id {
-                            start = (existing.x, existing.y, existing.w, existing.h)
-                        } else {
-                            controller.beginCompositionDragUndo()
-                            annotationDragStart = (ann.id, ann.position.x, ann.position.y, ann.size.width, ann.size.height)
-                            start = (ann.position.x, ann.position.y, ann.size.width, ann.size.height)
-                        }
-                        let maxX = max(0.0, 100.0 - start.w)
-                        let maxY = max(0.0, 100.0 - start.h)
-                        let nx = min(maxX, max(0.0, start.x + Double(value.translation.width / w) * 100.0))
-                        let ny = min(maxY, max(0.0, start.y + Double(value.translation.height / h) * 100.0))
-                        controller.updateAnnotationRegion(id: ann.id, recordUndo: false) { region in
-                            region.position = Point2DModel(x: nx, y: ny)
-                        }
-                    }
-                    .onEnded { _ in
-                        if annotationDragStart != nil {
-                            controller.commitCompositionDragUndo()
-                            annotationDragStart = nil
-                        }
-                    }
-            )
+                )
 
             if isSelected {
                 annotationResizeHandle(ann, leftEdge: true, topEdge: true, screenWidth: w, screenHeight: h)

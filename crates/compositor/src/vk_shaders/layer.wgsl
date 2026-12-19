@@ -2500,6 +2500,28 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
     } else if layer.mode < 1.5 {
         // Mode 1 — couleur pleine.
         rgb = layer.color.rgb;
+    } else if layer.mode > 3.5 && layer.mode < 4.5 {
+        // Mode 4 — curseur de repli (dot + ring SDF, parite HLSL/MSL quand aucun PNG n'est charge).
+        if i.pout.x < layer.fx.x || i.pout.x > layer.fx.x + layer.fx.z
+            || i.pout.y < layer.fx.y || i.pout.y > layer.fx.y + layer.fx.w
+        {
+            return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+        }
+        let p = i.local - layer.quad_px * 0.5;
+        let big_r = min(layer.quad_px.x, layer.quad_px.y) * 0.5;
+        let r = length(p);
+        let aa = 1.5;
+        let dot_r = big_r * 0.34;
+        let ring_r = big_r * 0.72;
+        let ring_w = big_r * 0.09;
+        let ddot = 1.0 - smoothstep(dot_r - aa, dot_r + aa, r);
+        let ring = smoothstep(ring_r - ring_w - aa, ring_r - ring_w, r)
+            * (1.0 - smoothstep(ring_r + ring_w, ring_r + ring_w + aa, r));
+        let halo = (1.0 - smoothstep(dot_r + aa, dot_r + aa + 2.5, r)) * (1.0 - ddot);
+        var a = clamp(ddot + ring, 0.0, 1.0) * layer.color.a;
+        let c = layer.color.rgb * (ddot + ring);
+        a = clamp(a + halo * 0.35 * layer.color.a, 0.0, 1.0);
+        return vec4<f32>(c * a, a);
     } else if layer.mode > 4.5 && layer.mode < 5.5 {
         // Mode 5 -- gradient lineaire jusqu'a 4 stops : noeuds `rgb + position` dans color,
         // src_prev, dst_prev, src (cf. `ramp4`), le long de la direction fx.xy (sin, -cos de

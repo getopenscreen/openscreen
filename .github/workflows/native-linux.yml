@@ -19,6 +19,7 @@ on:
       - "scripts/fetch-onnxruntime.mjs"
       - "scripts/stage-whisper-stt.sh"
       - "scripts/verify-native-interactions.mjs"
+      - "scripts/verify-ssot-architecture.mjs"
       - "crates/compositor/**"
       - "crates/Cargo.lock"
       - "electron/native/pipewire-capture/**"
@@ -42,6 +43,7 @@ on:
       - "scripts/fetch-onnxruntime.mjs"
       - "scripts/stage-whisper-stt.sh"
       - "scripts/verify-native-interactions.mjs"
+      - "scripts/verify-ssot-architecture.mjs"
       - "crates/compositor/**"
       - "crates/Cargo.lock"
       - "electron/native/pipewire-capture/**"
@@ -69,6 +71,11 @@ jobs:
       - name: Verify native interaction invariants
         run: node scripts/verify-native-interactions.mjs --platform=linux
 
+      - name: Verify SSOT preview & shader architecture invariants
+        run: |
+          node scripts/verify-ssot-architecture.mjs --platform=core --strict
+          node scripts/verify-ssot-architecture.mjs --platform=linux --strict
+
       - name: Install GTK4, Libadwaita, pkg-config, Xvfb, and packaging validators
         run: |
           sudo apt-get update
@@ -76,7 +83,7 @@ jobs:
             libgtk-4-dev \
             libadwaita-1-dev \
             libavformat-dev libavcodec-dev libavutil-dev libavfilter-dev libswscale-dev libswresample-dev \
-            libclang-dev patchelf ffmpeg libvulkan1 libgomp1 libpulse0 libasound2t64 \
+            libclang-dev patchelf ffmpeg libvulkan1 mesa-vulkan-drivers libgomp1 libpulse0 libasound2t64 \
             pkg-config \
             xvfb xauth dbus-x11 \
             desktop-file-utils \

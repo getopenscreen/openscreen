@@ -14,6 +14,7 @@ on:
       - "src/assets/openscreen-mark.png"
       - "src/i18n/locales/**"
       - "scripts/verify-native-interactions.mjs"
+      - "scripts/verify-ssot-architecture.mjs"
       - ".github/workflows/native-macos.yml"
   push:
     branches:
@@ -65,6 +66,10 @@ jobs:
           node-version-file: .nvmrc
       - name: Verify native interaction invariants
         run: node scripts/verify-native-interactions.mjs --platform=macos
+      - name: Verify SSOT preview & shader architecture invariants
+        run: |
+          node scripts/verify-ssot-architecture.mjs --platform=core --strict
+          node scripts/verify-ssot-architecture.mjs --platform=macos --strict
       - uses: actions/cache@v6
         with:
           path: crates/thirdparty/ffmpeg-n8.1.2-macos64-lgpl-shared

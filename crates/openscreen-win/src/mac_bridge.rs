@@ -226,7 +226,11 @@ fn step(
         return Ok(json!({"clipId":id}));
     }
     if let Some(path) = input["importVideo"].as_str() {
-        return openscreen_app::media_probe::import_recording(doc, std::path::Path::new(path), None);
+        return openscreen_app::media_probe::import_recording(
+            doc,
+            std::path::Path::new(path),
+            None,
+        );
     }
     if let Some(request) = input.get("captions") {
         use openscreen_core::captions::{
@@ -1037,6 +1041,824 @@ pub unsafe extern "C" fn os_mac_segmenter_segment_bgra(
     })())
 }
 
+/// # Safety
+/// Caller retains a live `OsDocument` and writable output slots for the duration of this call.
+#[no_mangle]
+pub unsafe extern "C" fn os_mac_compute_export_dimensions(
+    doc: *const OsDocument,
+    quality: *const c_char,
+    aspect_ratio_override: *const c_char,
+    out_width: *mut u32,
+    out_height: *mut u32,
+) -> OsStatus {
+    status((|| {
+        let doc = unsafe { doc.as_ref() }.context("Missing document")?.doc();
+        let out_w = unsafe { out_width.as_mut() }.context("Missing out_width")?;
+        let out_h = unsafe { out_height.as_mut() }.context("Missing out_height")?;
+        let quality_str = if quality.is_null() {
+            "1080p"
+        } else {
+            unsafe { std::ffi::CStr::from_ptr(quality) }.to_str()?
+        };
+        let ar_override = if aspect_ratio_override.is_null() {
+            None
+        } else {
+            let s = unsafe { std::ffi::CStr::from_ptr(aspect_ratio_override) }
+                .to_str()?
+                .trim();
+            (!s.is_empty()).then_some(s)
+        };
+        let (w, h) =
+            openscreen_core::scene::compute_export_dimensions(doc, quality_str, ar_override);
+        *out_w = w;
+        *out_h = h;
+        Ok(())
+    })())
+}
+
+/// Projected screen footage quad returned by `os_mac_preview_compose` in normalized `[0..1]`
+/// canvas coordinates (`TL, TR, BR, BL`) so transient interactive gizmos stay aligned even under
+/// 3D zoom tilt (`left`, `right`, `orbit`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct OsMacFootageQuad {
+    pub valid: bool,
+    pub projective: bool,
+    pub corners: [f32; 8],
+}
+
+#[cfg(feature = "compositor-bridge")]
+mod preview_support {
+    use std::path::Path;
+
+    use anyhow::Result;
+    use openscreen_compositor::{
+        compositor_macos::Compositor, config::Cfg, cursor::CursorTrack, ffi::AVColorSpace,
+        scene::Scene,
+    };
+    use openscreen_core::{
+        document::{AxcutClip, AxcutDocument},
+        scene::{build_scene_description, SceneOutput},
+        timeline::NativePosition,
+    };
+
+    pub(crate) fn resolve_cursor_sidecar_path(screen_file: &str) -> Option<String> {
+        let p = Path::new(screen_file);
+        let mut candidates = vec![
+            Path::new(&format!("{screen_file}.cursor.json")).to_path_buf(),
+            p.with_extension("cursor.json"),
+        ];
+        if let (Some(parent), Some(stem)) = (p.parent(), p.file_stem().and_then(|s| s.to_str())) {
+            candidates.push(parent.join(format!("{stem}.cursor.json")));
+        }
+        candidates
+            .into_iter()
+            .find(|cand| cand.is_file())
+            .map(|cand| cand.to_string_lossy().into_owned())
+    }
+
+    #[derive(Default)]
+    pub(crate) struct PreviewCursorState {
+        loaded_screen: Option<String>,
+        raw_cursor: Option<CursorTrack>,
+        active_key: Option<(String, bool, Vec<u32>, u32)>,
+    }
+
+    impl PreviewCursorState {
+        pub(crate) fn has_cursor(&self) -> bool {
+            self.raw_cursor.is_some()
+        }
+
+        pub(crate) fn sync_for_clip(
+            &mut self,
+            comp: &Compositor,
+            screen_file: &str,
+            full_scene: Option<&Scene>,
+            clip_index: usize,
+            clip_turned: bool,
+        ) {
+            let screen_changed = self.loaded_screen.as_deref() != Some(screen_file);
+            if screen_changed {
+                self.raw_cursor = resolve_cursor_sidecar_path(screen_file)
+                    .and_then(|path| CursorTrack::load(&path, 0.0, 24.0 * 3600.0).ok());
+                self.loaded_screen = Some(screen_file.to_owned());
+                self.active_key = None;
+            }
+            let smoothing = full_scene.map(|s| s.cursor.smoothing).unwrap_or(0.0);
+            let breaks: Vec<f32> = full_scene
+                .and_then(|s| s.cursor_breaks(clip_index))
+                .map(|b| b.active_set().to_vec())
+                .unwrap_or_default();
+            let breaks_bits: Vec<u32> = breaks.iter().map(|b| b.to_bits()).collect();
+            let want_key = (
+                screen_file.to_owned(),
+                clip_turned,
+                breaks_bits,
+                smoothing.to_bits(),
+            );
+            if self.active_key.as_ref() != Some(&want_key) {
+                if let Some(ref raw) = self.raw_cursor {
+                    let oriented = if clip_turned {
+                        raw.turned()
+                    } else {
+                        raw.clone()
+                    };
+                    let track = oriented.smoothed_with_breaks(smoothing, &breaks);
+                    comp.set_cursor(track);
+                } else {
+                    comp.clear_cursor();
+                }
+                self.active_key = Some(want_key);
+            }
+        }
+    }
+
+    pub(crate) fn build_preview_scene_and_cfg(
+        doc: &AxcutDocument,
+        width: u32,
+        height: u32,
+        fps: f64,
+    ) -> Result<(Scene, Cfg, u32)> {
+        let mut scene_desc = build_scene_description(
+            doc,
+            SceneOutput {
+                width,
+                height,
+                fps: Some(fps.max(1.0)),
+            },
+        );
+        openscreen_app::scene_assets::resolve_scene_assets_for_document(doc, &mut scene_desc);
+        let json = serde_json::to_string(&scene_desc)?;
+        let scene = Scene::from_json(&json)?;
+        let mut cfg = Cfg::c8();
+        cfg.cursor = scene.cursor.show;
+        cfg.bg_blur = scene.effects.blur;
+        let full_mblur_n = if scene.effects.motion_blur > 0.01 {
+            8
+        } else {
+            1
+        };
+        cfg.mblur_n = full_mblur_n;
+        Ok((scene, cfg, full_mblur_n))
+    }
+
+    pub(crate) fn scene_clip_window_from_position(
+        pos: Option<&NativePosition>,
+        fallback_clip: &AxcutClip,
+    ) -> (usize, f64, f64) {
+        if let Some(p) = pos {
+            let s0 = p.clip.source_start_sec;
+            let s1 = p
+                .clip
+                .source_end_sec
+                .unwrap_or(s0 + (p.clip.timeline_end_sec - p.clip.timeline_start_sec).max(0.1));
+            return (p.clip_index, s0, s1);
+        }
+        let s0 = fallback_clip.source_start_sec;
+        let s1 = fallback_clip.source_end_sec.unwrap_or(
+            s0 + (fallback_clip.timeline_end_sec - fallback_clip.timeline_start_sec).max(0.1),
+        );
+        (0, s0, s1)
+    }
+
+    pub(crate) fn map_colorspace(code: u32) -> AVColorSpace::Type {
+        match code {
+            1 => AVColorSpace::AVCOL_SPC_SMPTE170M,
+            2 => AVColorSpace::AVCOL_SPC_BT2020_NCL,
+            _ => AVColorSpace::AVCOL_SPC_BT709,
+        }
+    }
+}
+
+/// Zero-copy macOS live preview session backed directly by `compositor_macos::Compositor`
+/// sharing Swift's `MTLDevice` + `MTLCommandQueue` (`Gpu::from_existing`) so Preview == Export
+/// by construction with zero CPU copies and zero `waitUntilCompleted`.
+pub struct MacPreview {
+    #[cfg(feature = "compositor-bridge")]
+    compositor: Option<openscreen_compositor::compositor_macos::Compositor>,
+    #[cfg(feature = "compositor-bridge")]
+    width: u32,
+    #[cfg(feature = "compositor-bridge")]
+    height: u32,
+    #[cfg(feature = "compositor-bridge")]
+    fps: f64,
+    #[cfg(feature = "compositor-bridge")]
+    cfg: openscreen_compositor::config::Cfg,
+    #[cfg(feature = "compositor-bridge")]
+    full_mblur_n: u32,
+    #[cfg(feature = "compositor-bridge")]
+    scrubbing: bool,
+    #[cfg(feature = "compositor-bridge")]
+    last_doc: Option<openscreen_core::document::AxcutDocument>,
+    #[cfg(feature = "compositor-bridge")]
+    full_scene: Option<openscreen_compositor::scene::Scene>,
+    #[cfg(feature = "compositor-bridge")]
+    synced_clip_idx: Option<usize>,
+    #[cfg(feature = "compositor-bridge")]
+    synced_clip_turned: bool,
+    #[cfg(feature = "compositor-bridge")]
+    cursor_state: preview_support::PreviewCursorState,
+    #[cfg(feature = "compositor-bridge")]
+    screen_frame: *mut openscreen_compositor::ffi::AVFrame,
+    #[cfg(feature = "compositor-bridge")]
+    webcam_frame: *mut openscreen_compositor::ffi::AVFrame,
+    #[cfg(not(feature = "compositor-bridge"))]
+    _private: (),
+}
+
+impl Drop for MacPreview {
+    fn drop(&mut self) {
+        #[cfg(feature = "compositor-bridge")]
+        {
+            if let Some(comp) = self.compositor.as_ref() {
+                comp.set_segmentation_mask_ready_callback(None);
+                comp.disable_segmentation();
+            }
+            unsafe {
+                if !self.screen_frame.is_null() {
+                    (*self.screen_frame).data[3] = std::ptr::null_mut();
+                    (*self.screen_frame).format = -1;
+                    openscreen_compositor::ffi::av_frame_free(&mut self.screen_frame);
+                }
+                if !self.webcam_frame.is_null() {
+                    (*self.webcam_frame).data[3] = std::ptr::null_mut();
+                    (*self.webcam_frame).format = -1;
+                    openscreen_compositor::ffi::av_frame_free(&mut self.webcam_frame);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(feature = "compositor-bridge")]
+impl MacPreview {
+    fn rebuild_scene_from_last_doc(&mut self) -> Result<()> {
+        let Some(ref doc) = self.last_doc else {
+            return Ok(());
+        };
+        let Some(comp) = self.compositor.as_ref() else {
+            anyhow::bail!("MacPreview compositor missing");
+        };
+        let (scene, cfg, full_mblur_n) =
+            preview_support::build_preview_scene_and_cfg(doc, self.width, self.height, self.fps)?;
+        let lp = openscreen_compositor::frame_geometry::live_params_from_scene(&scene);
+        comp.set_live_params(lp);
+        self.cfg = cfg;
+        self.full_mblur_n = full_mblur_n;
+        self.full_scene = Some(scene);
+        self.synced_clip_idx = None;
+        self.synced_clip_turned = false;
+        Ok(())
+    }
+}
+
+/// Create a zero-copy macOS SSOT preview compositor bound to Swift's existing `MTLDevice` and
+/// `MTLCommandQueue` via `Gpu::from_existing`.
+///
+/// # Safety
+/// `mtl_device_ptr` must be a valid `id<MTLDevice>`, `mtl_queue_ptr` a valid `id<MTLCommandQueue>`
+/// from that device, and `out_handle` writable storage. Destroy with `os_mac_preview_destroy`.
+#[no_mangle]
+pub unsafe extern "C" fn os_mac_preview_create(
+    mtl_device_ptr: *mut c_void,
+    mtl_queue_ptr: *mut c_void,
+    width: u32,
+    height: u32,
+    out_handle: *mut *mut MacPreview,
+) -> OsStatus {
+    status((|| {
+        let out_slot = unsafe { out_handle.as_mut() }.context("Missing preview output pointer")?;
+        *out_slot = std::ptr::null_mut();
+
+        #[cfg(feature = "compositor-bridge")]
+        {
+            use openscreen_compositor::{
+                compositor_macos::Compositor,
+                config::Cfg,
+                d3d::Gpu,
+                ffi::{av_frame_alloc, av_frame_free},
+            };
+
+            let _ = openscreen_app::scene_assets::ensure_onnx_runtime_env();
+            let gpu = unsafe { Gpu::from_existing(mtl_device_ptr, mtl_queue_ptr)? };
+            let (norm_w, norm_h) = Compositor::normalize_render_size(width.max(2), height.max(2));
+            let compositor = Compositor::new_sized(&gpu, norm_w, norm_h)?;
+            compositor.set_shader_fx_blocking(false);
+
+            let screen_frame = unsafe { av_frame_alloc() };
+            let webcam_frame = unsafe { av_frame_alloc() };
+            if screen_frame.is_null() || webcam_frame.is_null() {
+                unsafe {
+                    let mut sf = screen_frame;
+                    let mut wf = webcam_frame;
+                    if !sf.is_null() {
+                        av_frame_free(&mut sf);
+                    }
+                    if !wf.is_null() {
+                        av_frame_free(&mut wf);
+                    }
+                }
+                anyhow::bail!("av_frame_alloc failed for MacPreview");
+            }
+
+            *out_slot = Box::into_raw(Box::new(MacPreview {
+                compositor: Some(compositor),
+                width: norm_w,
+                height: norm_h,
+                fps: 60.0,
+                cfg: Cfg::c8(),
+                full_mblur_n: 1,
+                scrubbing: false,
+                last_doc: None,
+                full_scene: None,
+                synced_clip_idx: None,
+                synced_clip_turned: false,
+                cursor_state: preview_support::PreviewCursorState::default(),
+                screen_frame,
+                webcam_frame,
+            }));
+            Ok(())
+        }
+
+        #[cfg(not(feature = "compositor-bridge"))]
+        {
+            let _ = (mtl_device_ptr, mtl_queue_ptr, width, height);
+            anyhow::bail!("macOS SSOT live preview requires the compositor-bridge feature")
+        }
+    })())
+}
+
+/// Destroy a `MacPreview` created by `os_mac_preview_create`. Null is a safe no-op.
+///
+/// # Safety
+/// `handle` must be null or a live, no-longer-used handle returned by `os_mac_preview_create`.
+#[no_mangle]
+pub unsafe extern "C" fn os_mac_preview_destroy(handle: *mut MacPreview) {
+    if !handle.is_null() {
+        drop(unsafe { Box::from_raw(handle) });
+    }
+}
+
+/// Resize the compositor's Metal render targets in-place (reusing compiled MSL pipelines).
+///
+/// # Safety
+/// `handle` must be a live handle returned by `os_mac_preview_create`.
+#[no_mangle]
+pub unsafe extern "C" fn os_mac_preview_resize(
+    handle: *mut MacPreview,
+    width: u32,
+    height: u32,
+) -> OsStatus {
+    status((|| {
+        let preview = unsafe { handle.as_mut() }.context("Missing preview handle")?;
+        #[cfg(feature = "compositor-bridge")]
+        {
+            use openscreen_compositor::compositor_macos::Compositor;
+            let (norm_w, norm_h) = Compositor::normalize_render_size(width.max(2), height.max(2));
+            if norm_w == preview.width && norm_h == preview.height {
+                return Ok(());
+            }
+            let comp = preview
+                .compositor
+                .take()
+                .context("MacPreview compositor missing during resize")?;
+            let resized = comp.resized(norm_w, norm_h)?;
+            preview.compositor = Some(resized);
+            preview.width = norm_w;
+            preview.height = norm_h;
+            preview.rebuild_scene_from_last_doc()?;
+            Ok(())
+        }
+        #[cfg(not(feature = "compositor-bridge"))]
+        {
+            let _ = (preview, width, height);
+            anyhow::bail!("macOS SSOT live preview requires the compositor-bridge feature")
+        }
+    })())
+}
+
+/// Sync the latest `AxcutDocument` into the SSOT `compositor_macos::Compositor` using the exact
+/// same `build_scene_description` + `resolve_scene_assets_for_document` + `Scene::from_json` +
+/// `live_params_from_scene` path used by Export.
+///
+/// # Safety
+/// `handle` and `doc` must be valid live pointers for the duration of this call.
+#[no_mangle]
+pub unsafe extern "C" fn os_mac_preview_sync_document(
+    handle: *mut MacPreview,
+    doc: *const OsDocument,
+    fps: f64,
+) -> OsStatus {
+    status((|| {
+        let preview = unsafe { handle.as_mut() }.context("Missing preview handle")?;
+        let doc = unsafe { doc.as_ref() }.context("Missing document")?.doc();
+        #[cfg(feature = "compositor-bridge")]
+        {
+            preview.fps = if fps.is_finite() && fps >= 1.0 {
+                fps
+            } else {
+                60.0
+            };
+            preview.last_doc = Some(doc.clone());
+            preview.rebuild_scene_from_last_doc()?;
+            Ok(())
+        }
+        #[cfg(not(feature = "compositor-bridge"))]
+        {
+            let _ = (preview, doc, fps);
+            anyhow::bail!("macOS SSOT live preview requires the compositor-bridge feature")
+        }
+    })())
+}
+
+/// Toggle scrub mode (disables multi-tap motion blur and throttles ONNX segmentation to 10 Hz
+/// while scrubbing, then triggers an immediate refine on settle).
+///
+/// # Safety
+/// `handle` must be null or a live `MacPreview` pointer.
+#[no_mangle]
+pub unsafe extern "C" fn os_mac_preview_set_scrubbing(handle: *mut MacPreview, scrubbing: bool) {
+    #[cfg(feature = "compositor-bridge")]
+    if let Some(preview) = unsafe { handle.as_mut() } {
+        preview.scrubbing = scrubbing;
+        if let Some(comp) = preview.compositor.as_ref() {
+            comp.set_segmentation_scrubbing(scrubbing);
+        }
+    }
+    #[cfg(not(feature = "compositor-bridge"))]
+    let _ = (handle, scrubbing);
+}
+
+/// Switch shader-FX compilation and ONNX webcam segmentation between live async mode (`false`)
+/// and deterministic synchronous mode (`true`, used by CI `Preview == Export` pixel-parity tests).
+///
+/// # Safety
+/// `handle` must be null or a live `MacPreview` pointer.
+#[no_mangle]
+pub unsafe extern "C" fn os_mac_preview_set_deterministic(
+    handle: *mut MacPreview,
+    deterministic: bool,
+) {
+    #[cfg(feature = "compositor-bridge")]
+    if let Some(preview) = unsafe { handle.as_ref() } {
+        if let Some(comp) = preview.compositor.as_ref() {
+            comp.set_shader_fx_blocking(deterministic);
+            comp.set_segmentation_deterministic(deterministic);
+        }
+    }
+    #[cfg(not(feature = "compositor-bridge"))]
+    let _ = (handle, deterministic);
+}
+
+/// Register (or clear when `callback` is null) a wakeup callback fired from the background ONNX
+/// segmentation worker when a fresh webcam mask lands so paused preview recomposes immediately.
+///
+/// # Safety
+/// `handle` must be null or a live `MacPreview`. When `callback` is non-null, `context` must
+/// remain valid until cleared with a null callback or until `os_mac_preview_destroy` returns.
+#[no_mangle]
+pub unsafe extern "C" fn os_mac_preview_set_mask_ready_callback(
+    handle: *mut MacPreview,
+    context: *mut c_void,
+    callback: Option<extern "C" fn(*mut c_void)>,
+) {
+    #[cfg(feature = "compositor-bridge")]
+    if let Some(preview) = unsafe { handle.as_ref() } {
+        if let Some(comp) = preview.compositor.as_ref() {
+            if let Some(cb) = callback {
+                #[derive(Clone, Copy)]
+                struct SendCtx(*mut c_void);
+                unsafe impl Send for SendCtx {}
+                unsafe impl Sync for SendCtx {}
+
+                let ctx = SendCtx(context);
+                comp.set_segmentation_mask_ready_callback(Some(std::sync::Arc::new(move || {
+                    let c = ctx;
+                    cb(c.0);
+                })));
+            } else {
+                comp.set_segmentation_mask_ready_callback(None);
+            }
+        }
+    }
+    #[cfg(not(feature = "compositor-bridge"))]
+    let _ = (handle, context, callback);
+}
+
+/// Poll edge-triggered asynchronous Off-Menu shader compilation completion; returns `true`
+/// when a newly compiled shader pipeline just landed and requires recomposing a paused frame.
+/// (ONNX webcam segmentation wakes preview directly via `os_mac_preview_set_mask_ready_callback`.)
+///
+/// # Safety
+/// `handle` must be null or a live `MacPreview`.
+#[no_mangle]
+pub unsafe extern "C" fn os_mac_preview_poll_async_updates(handle: *mut MacPreview) -> bool {
+    #[cfg(feature = "compositor-bridge")]
+    if let Some(preview) = unsafe { handle.as_ref() } {
+        if let Some(comp) = preview.compositor.as_ref() {
+            return comp.shader_fx_landed();
+        }
+    }
+    #[cfg(not(feature = "compositor-bridge"))]
+    let _ = handle;
+    false
+}
+
+/// Compose one live preview frame directly inside `compositor_macos::Compositor` from zero-copy
+/// VideoToolbox NV12 (`420v`/`420f`/`P010`) `CVPixelBufferRef`s, updating `self.rt` on the shared
+/// `MTLCommandQueue` with zero CPU copies and zero `waitUntilCompleted`.
+///
+/// # Safety
+/// `handle` must be live. Non-null `CVPixelBufferRef` pointers must remain retained by the caller
+/// until this call returns. `out_quad` may be null.
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn os_mac_preview_compose(
+    handle: *mut MacPreview,
+    screen_pixel_buffer: *mut c_void,
+    screen_width: u32,
+    screen_height: u32,
+    screen_colorspace: u32,
+    webcam_pixel_buffer: *mut c_void,
+    webcam_width: u32,
+    webcam_height: u32,
+    webcam_colorspace: u32,
+    timeline_sec: f64,
+    source_sec_override: f64,
+    anim_sec_override: f64,
+    out_quad: *mut OsMacFootageQuad,
+) -> OsStatus {
+    status((|| {
+        let preview = unsafe { handle.as_mut() }.context("Missing preview handle")?;
+        if let Some(q) = unsafe { out_quad.as_mut() } {
+            *q = OsMacFootageQuad::default();
+        }
+
+        #[cfg(feature = "compositor-bridge")]
+        {
+            use openscreen_compositor::ffi::{AVFrame, AVPixelFormat};
+            use openscreen_core::{
+                audio_live::project_doc_raw_to_programme_sec, scene::resolve_visible_clips,
+                timeline::resolve_native_position,
+            };
+
+            let comp = preview
+                .compositor
+                .as_ref()
+                .context("MacPreview compositor missing")?;
+            let _ = comp.shader_fx_landed();
+
+            let mut resolved_source_sec =
+                if source_sec_override.is_finite() && source_sec_override >= 0.0 {
+                    source_sec_override
+                } else {
+                    timeline_sec.max(0.0)
+                };
+            let mut programme_sec = if anim_sec_override.is_finite() && anim_sec_override >= 0.0 {
+                anim_sec_override
+            } else {
+                timeline_sec.max(0.0)
+            };
+
+            if let Some(ref doc) = preview.last_doc {
+                let visible = resolve_visible_clips(doc);
+                let pos = resolve_native_position(timeline_sec, &visible, &doc.timeline.clips);
+                if let Some(clip) = pos
+                    .as_ref()
+                    .map(|p| &p.clip)
+                    .or_else(|| doc.timeline.clips.first())
+                {
+                    let (clip_idx, win_s0, win_s1) =
+                        preview_support::scene_clip_window_from_position(pos.as_ref(), clip);
+                    if preview.synced_clip_idx != Some(clip_idx) {
+                        if let Some(full) = preview.full_scene.as_ref() {
+                            let clip_scene = full.for_clip_window(clip_idx, win_s0, win_s1);
+                            preview.synced_clip_turned = clip_scene.screen_turned();
+                            comp.set_scene(Some(clip_scene));
+                            preview.synced_clip_idx = Some(clip_idx);
+                        }
+                    }
+                    if let Some(asset) = doc.assets.iter().find(|a| a.id == clip.asset_id) {
+                        let screen_file = openscreen_app::scene_assets::resolve_scene_asset_path(
+                            &asset.original_path,
+                        );
+                        preview.cursor_state.sync_for_clip(
+                            comp,
+                            &screen_file,
+                            preview.full_scene.as_ref(),
+                            clip_idx,
+                            preview.synced_clip_turned,
+                        );
+                    }
+                }
+                if !(source_sec_override.is_finite() && source_sec_override >= 0.0) {
+                    if let Some(ref p) = pos {
+                        resolved_source_sec = p.source_time_sec;
+                    }
+                }
+                if !(anim_sec_override.is_finite() && anim_sec_override >= 0.0) {
+                    programme_sec = project_doc_raw_to_programme_sec(doc, timeline_sec);
+                }
+            }
+
+            comp.set_timeline_time(Some(resolved_source_sec as f32));
+            if preview.cursor_state.has_cursor() {
+                comp.set_cursor_time(Some(resolved_source_sec as f32));
+            } else {
+                comp.set_cursor_time(None);
+            }
+            comp.set_programme_time(Some(programme_sec as f32));
+            comp.set_has_webcam(!webcam_pixel_buffer.is_null());
+
+            let mut eff_cfg = preview.cfg.clone();
+            eff_cfg.mblur_n = if preview.scrubbing {
+                1
+            } else {
+                preview.full_mblur_n
+            };
+
+            let sf_ptr: *const AVFrame = if screen_pixel_buffer.is_null() {
+                std::ptr::null()
+            } else {
+                unsafe {
+                    (*preview.screen_frame).format = AVPixelFormat::AV_PIX_FMT_VIDEOTOOLBOX as i32;
+                    (*preview.screen_frame).data[3] = screen_pixel_buffer.cast::<u8>();
+                    (*preview.screen_frame).width = screen_width as i32;
+                    (*preview.screen_frame).height = screen_height as i32;
+                    (*preview.screen_frame).colorspace =
+                        preview_support::map_colorspace(screen_colorspace);
+                }
+                preview.screen_frame.cast_const()
+            };
+
+            let wf_ptr: *const AVFrame = if webcam_pixel_buffer.is_null() {
+                std::ptr::null()
+            } else {
+                unsafe {
+                    (*preview.webcam_frame).format = AVPixelFormat::AV_PIX_FMT_VIDEOTOOLBOX as i32;
+                    (*preview.webcam_frame).data[3] = webcam_pixel_buffer.cast::<u8>();
+                    (*preview.webcam_frame).width = webcam_width as i32;
+                    (*preview.webcam_frame).height = webcam_height as i32;
+                    (*preview.webcam_frame).colorspace =
+                        preview_support::map_colorspace(webcam_colorspace);
+                }
+                preview.webcam_frame.cast_const()
+            };
+
+            let frame_idx = (programme_sec * preview.fps.max(1.0)).round().max(0.0) as f32;
+            let compose_res = unsafe { comp.compose_frame(sf_ptr, wf_ptr, frame_idx, &eff_cfg) };
+            // Never retain borrowed Swift CVPixelBuffer pointers past the synchronous call.
+            unsafe {
+                (*preview.screen_frame).data[3] = std::ptr::null_mut();
+                (*preview.webcam_frame).data[3] = std::ptr::null_mut();
+            }
+            comp.flush_texture_cache();
+            compose_res?;
+
+            if let (Some(q), Some(fq)) = (unsafe { out_quad.as_mut() }, comp.footage_quad()) {
+                q.valid = true;
+                q.projective = fq.projective;
+                q.corners = [
+                    fq.corners[0][0],
+                    fq.corners[0][1],
+                    fq.corners[1][0],
+                    fq.corners[1][1],
+                    fq.corners[2][0],
+                    fq.corners[2][1],
+                    fq.corners[3][0],
+                    fq.corners[3][1],
+                ];
+            }
+            Ok(())
+        }
+
+        #[cfg(not(feature = "compositor-bridge"))]
+        {
+            let _ = (
+                preview,
+                screen_pixel_buffer,
+                screen_width,
+                screen_height,
+                screen_colorspace,
+                webcam_pixel_buffer,
+                webcam_width,
+                webcam_height,
+                webcam_colorspace,
+                timeline_sec,
+                source_sec_override,
+                anim_sec_override,
+            );
+            anyhow::bail!("macOS SSOT live preview requires the compositor-bridge feature")
+        }
+    })())
+}
+
+/// Returns a `+1` retained `id<MTLTexture>` pointer (`RGBA8Unorm`, `StorageMode::Private`) to the
+/// composited render target from `Compositor::rt_texture_ptr()` for zero-copy VRAM->VRAM
+/// `CAMetalLayer` presentation on the shared `MTLCommandQueue`.
+///
+/// # Safety
+/// `handle` must be null or a live `MacPreview`. When non-null, the caller owns the `+1` retain
+/// count (adopt with `Unmanaged<MTLTexture>.fromOpaque(ptr).takeRetainedValue()` in Swift).
+#[no_mangle]
+pub unsafe extern "C" fn os_mac_preview_rt_texture_ptr(handle: *const MacPreview) -> *mut c_void {
+    #[cfg(feature = "compositor-bridge")]
+    if let Some(preview) = unsafe { handle.as_ref() } {
+        if let Some(comp) = preview.compositor.as_ref() {
+            return comp.rt_texture_ptr();
+        }
+    }
+    #[cfg(not(feature = "compositor-bridge"))]
+    let _ = handle;
+    std::ptr::null_mut()
+}
+
+/// Query the normalized even `(width, height)` of the preview compositor's Metal render target.
+///
+/// # Safety
+/// `handle` may be null; non-null output pointers must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn os_mac_preview_render_size(
+    handle: *const MacPreview,
+    out_width: *mut u32,
+    out_height: *mut u32,
+) {
+    #[cfg(feature = "compositor-bridge")]
+    let (w, h) = unsafe { handle.as_ref() }
+        .and_then(|p| p.compositor.as_ref().map(|c| c.render_size()))
+        .unwrap_or((0, 0));
+    #[cfg(not(feature = "compositor-bridge"))]
+    let (w, h) = {
+        let _ = handle;
+        (0, 0)
+    };
+    if let Some(slot) = unsafe { out_width.as_mut() } {
+        *slot = w;
+    }
+    if let Some(slot) = unsafe { out_height.as_mut() } {
+        *slot = h;
+    }
+}
+
+/// Test-only RGBA8 CPU readback strictly for CI `Preview == Export` pixel-parity verification.
+/// Never called on the live preview path. Free the returned buffer with `os_mac_preview_free_bytes`.
+///
+/// # Safety
+/// `handle` and all output pointers must be valid for the duration of this call.
+#[no_mangle]
+pub unsafe extern "C" fn os_mac_preview_readback_rgba(
+    handle: *const MacPreview,
+    out_width: *mut u32,
+    out_height: *mut u32,
+    out_ptr: *mut *mut u8,
+    out_len: *mut usize,
+) -> OsStatus {
+    status((|| {
+        let preview = unsafe { handle.as_ref() }.context("Missing preview handle")?;
+        let out_w = unsafe { out_width.as_mut() }.context("Missing out_width")?;
+        let out_h = unsafe { out_height.as_mut() }.context("Missing out_height")?;
+        let ptr_slot = unsafe { out_ptr.as_mut() }.context("Missing out_ptr")?;
+        let len_slot = unsafe { out_len.as_mut() }.context("Missing out_len")?;
+        *out_w = 0;
+        *out_h = 0;
+        *ptr_slot = std::ptr::null_mut();
+        *len_slot = 0;
+
+        #[cfg(feature = "compositor-bridge")]
+        {
+            let comp = preview
+                .compositor
+                .as_ref()
+                .context("MacPreview compositor missing")?;
+            let (w, h, rgba) = unsafe { comp.readback_direct()? };
+            let boxed: Box<[u8]> = rgba.into_boxed_slice();
+            let len = boxed.len();
+            let raw = Box::into_raw(boxed).cast::<u8>();
+            *out_w = w;
+            *out_h = h;
+            *ptr_slot = raw;
+            *len_slot = len;
+            Ok(())
+        }
+        #[cfg(not(feature = "compositor-bridge"))]
+        {
+            let _ = preview;
+            anyhow::bail!("macOS SSOT live preview requires the compositor-bridge feature")
+        }
+    })())
+}
+
+/// Free a byte buffer returned by `os_mac_preview_readback_rgba`.
+///
+/// # Safety
+/// `(ptr, len)` must be an exact pair returned by `os_mac_preview_readback_rgba`, or null/0.
+#[no_mangle]
+pub unsafe extern "C" fn os_mac_preview_free_bytes(ptr: *mut u8, len: usize) {
+    if !ptr.is_null() && len > 0 {
+        drop(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(ptr, len)) });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1188,7 +2010,11 @@ mod tests {
         for y in 0..2 {
             let row = &mut bgra[y * stride..y * stride + 16];
             for x in 0..4 {
-                let (b, g, r) = if x < 2 { (10u8, 20u8, 240u8) } else { (230u8, 40u8, 15u8) };
+                let (b, g, r) = if x < 2 {
+                    (10u8, 20u8, 240u8)
+                } else {
+                    (230u8, 40u8, 15u8)
+                };
                 row[x * 4] = b;
                 row[x * 4 + 1] = g;
                 row[x * 4 + 2] = r;
@@ -1202,7 +2028,10 @@ mod tests {
         assert_eq!((rgb[0], rgb[1], rgb[2]), (240, 20, 10));
         // Right edge pixel of first row should be near (R=15, G=40, B=230)
         let right_i = (SEGMENTATION_MASK_WIDTH as usize - 1) * 3;
-        assert_eq!((rgb[right_i], rgb[right_i + 1], rgb[right_i + 2]), (15, 40, 230));
+        assert_eq!(
+            (rgb[right_i], rgb[right_i + 1], rgb[right_i + 2]),
+            (15, 40, 230)
+        );
 
         // Reject invalid dimensions / truncated buffer / undersized stride
         assert!(bgra_to_model_rgb(&bgra, 0, 2, stride, &mut rgb).is_err());
@@ -1266,10 +2095,8 @@ mod tests {
             let (w, h) = (640u32, 360u32);
             let stride = (w as usize) * 4 + 16;
             let bgra = vec![128u8; stride * (h as usize)];
-            let mut mask = vec![
-                0x5Au8;
-                (SEGMENTATION_MASK_WIDTH * SEGMENTATION_MASK_HEIGHT) as usize
-            ];
+            let mut mask =
+                vec![0x5Au8; (SEGMENTATION_MASK_WIDTH * SEGMENTATION_MASK_HEIGHT) as usize];
 
             // Undersized mask output is cleanly rejected.
             let bad = os_mac_segmenter_segment_bgra(
@@ -1294,7 +2121,11 @@ mod tests {
                 mask.as_mut_ptr(),
                 mask.len(),
             );
-            assert_eq!(ok.code, OsStatusCode::Ok, "os_mac_segmenter_segment_bgra failed");
+            assert_eq!(
+                ok.code,
+                OsStatusCode::Ok,
+                "os_mac_segmenter_segment_bgra failed"
+            );
             openscreen_core::ffi_abi::os_str_free(ok.message);
 
             let fg_pixels = mask.iter().filter(|&&v| v > 128).count();

@@ -184,50 +184,137 @@ public final class SourceSelectorWindowController {
     }
 }
 
+/// Pure geometry helper for the centered, transparent, click-through `3 -> 2 -> 1` countdown panel.
+public enum CountdownOverlayGeometry {
+    public static let ringDiameter: CGFloat = 164
+    public static let ringLineWidth: CGFloat = 5
+    public static let outerMargin: CGFloat = 32
+    public static let hintSpacing: CGFloat = 14
+    public static let hintHeight: CGFloat = 30
+    public static let panelSize = CGSize(width: 260, height: 272)
+
+    /// Centers the countdown panel strictly on the target display's exact midpoint (`midX`, `midY`).
+    public static func centeredPanelFrame(
+        on displayFrame: CGRect,
+        panelSize: CGSize = Self.panelSize
+    ) -> CGRect {
+        CGRect(
+            x: round(displayFrame.midX - panelSize.width * 0.5),
+            y: round(displayFrame.midY - panelSize.height * 0.5),
+            width: panelSize.width,
+            height: panelSize.height
+        )
+    }
+
+    /// Ring bounds (in panel-local top-left coordinates), guaranteed strictly inside panel bounds
+    /// with generous margin (`>= 16pt` on all 4 sides) so stroke & shadow never clip.
+    public static func ringBoundsInPanel(panelSize: CGSize = Self.panelSize) -> CGRect {
+        let halfStroke = ringLineWidth * 0.5
+        return CGRect(
+            x: (panelSize.width - ringDiameter) * 0.5 - halfStroke,
+            y: outerMargin - halfStroke,
+            width: ringDiameter + ringLineWidth,
+            height: ringDiameter + ringLineWidth
+        )
+    }
+
+    @MainActor
+    public static func resolveTargetScreen(
+        displayID: CGDirectDisplayID? = nil,
+        hudScreen: NSScreen? = nil
+    ) -> NSScreen? {
+        if let displayID {
+            let screenNumberKey = NSDeviceDescriptionKey("NSScreenNumber")
+            if let matched = NSScreen.screens.first(where: {
+                ($0.deviceDescription[screenNumberKey] as? NSNumber)?.uint32Value == displayID
+            }) {
+                return matched
+            }
+        }
+        return hudScreen ?? NSScreen.main ?? NSScreen.screens.first
+    }
+}
+
 /// Floating click-through 3 -> 2 -> 1 countdown overlay (`Escape` cancels; excluded via SCContentFilter, never sharingType=.none).
 @MainActor
 public final class CountdownOverlayController {
     public static let shared = CountdownOverlayController()
-    private var window: NSWindow?
+    public private(set) var panel: NSPanel?
     private var timer: Timer?
-    private var escapeMonitor: Any?
+    private var globalEscapeMonitor: Any?
+    private var localEscapeMonitor: Any?
 
     public var excludedWindowNumber: UInt32? {
-        guard let num = window?.windowNumber, num > 0 else { return nil }
+        guard let num = panel?.windowNumber, num > 0 else { return nil }
         return UInt32(num)
     }
 
-    public func startCountdown(seconds: Int = 3, onComplete: @escaping () -> Void) {
+    public func startCountdown(
+        seconds: Int = 3,
+        targetDisplayID: CGDirectDisplayID? = nil,
+        onComplete: @escaping () -> Void
+    ) {
         cancel()
         guard seconds > 0 else {
             onComplete()
             return
         }
 
-        let state = CountdownModel(remaining: seconds)
-        let hosting = NSHostingController(rootView: CountdownOverlayView(model: state))
-        let screenFrame = NSScreen.main?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let win = NSWindow(
-            contentRect: screenFrame,
-            styleMask: [.borderless],
+        let state = CountdownModel(total: seconds, remaining: seconds)
+        let isFrench = LocalizationManager.shared.currentLocale.hasPrefix("fr")
+        let cancelHint = isFrench ? "Échap pour annuler" : "Press Esc to cancel"
+
+        let targetScreen = CountdownOverlayGeometry.resolveTargetScreen(
+            displayID: targetDisplayID ?? NativeScreenCaptureManager.shared.selectedSource?.displayID,
+            hudScreen: FloatingHUDController.shared.panel?.screen
+        )
+        let displayFrame = targetScreen?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let panelFrame = CountdownOverlayGeometry.centeredPanelFrame(on: displayFrame)
+
+        let countdownPanel = NSPanel(
+            contentRect: panelFrame,
+            styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
-        win.level = .screenSaver
-        win.isOpaque = false
-        win.backgroundColor = .clear
-        win.ignoresMouseEvents = true
-        win.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        win.contentViewController = hosting
-        win.orderFrontRegardless()
-        self.window = win
+        countdownPanel.level = .screenSaver
+        countdownPanel.isOpaque = false
+        countdownPanel.backgroundColor = .clear
+        countdownPanel.hasShadow = false
+        countdownPanel.ignoresMouseEvents = true
+        countdownPanel.hidesOnDeactivate = false
+        countdownPanel.appearance = NSAppearance(named: .darkAqua)
+        countdownPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
 
-        escapeMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] ev in
+        let hosting = NSHostingView(
+            rootView: CountdownOverlayView(model: state, cancelHint: cancelHint)
+        )
+        hosting.sizingOptions = []
+        hosting.frame = NSRect(origin: .zero, size: panelFrame.size)
+        hosting.autoresizingMask = [.width, .height]
+        hosting.wantsLayer = true
+        hosting.layer?.backgroundColor = NSColor.clear.cgColor
+        hosting.layer?.isOpaque = false
+        countdownPanel.contentView = hosting
+        countdownPanel.setFrame(panelFrame, display: true)
+        countdownPanel.orderFrontRegardless()
+        self.panel = countdownPanel
+
+        globalEscapeMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] ev in
             if ev.keyCode == 53 { // Escape
                 Task { @MainActor [weak self] in
                     self?.cancel()
                 }
             }
+        }
+        localEscapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] ev -> NSEvent? in
+            if ev.keyCode == 53 {
+                MainActor.assumeIsolated {
+                    self?.cancel()
+                }
+                return nil
+            }
+            return ev
         }
 
         timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
@@ -246,41 +333,90 @@ public final class CountdownOverlayController {
     public func cancel() {
         timer?.invalidate()
         timer = nil
-        if let escapeMonitor {
-            NSEvent.removeMonitor(escapeMonitor)
-            self.escapeMonitor = nil
+        if let globalEscapeMonitor {
+            NSEvent.removeMonitor(globalEscapeMonitor)
+            self.globalEscapeMonitor = nil
         }
-        window?.orderOut(nil)
-        window = nil
+        if let localEscapeMonitor {
+            NSEvent.removeMonitor(localEscapeMonitor)
+            self.localEscapeMonitor = nil
+        }
+        panel?.orderOut(nil)
+        panel = nil
     }
 }
 
 @MainActor
 private final class CountdownModel: ObservableObject {
+    let total: Int
     @Published var remaining: Int
-    init(remaining: Int) { self.remaining = remaining }
+    init(total: Int, remaining: Int) {
+        self.total = max(1, total)
+        self.remaining = remaining
+    }
 }
 
 private struct CountdownOverlayView: View {
     @ObservedObject var model: CountdownModel
+    let cancelHint: String
+    @State private var ringProgress: CGFloat = 1.0
 
     var body: some View {
-        VStack(spacing: 12) {
-            Text("\(model.remaining)")
-                .font(.system(size: 86, weight: .bold, design: .rounded))
-                .foregroundStyle(.white)
-                .frame(width: 164, height: 164)
-                .background(Color(hex: "#14171c").opacity(0.88), in: Circle())
-                .overlay(Circle().stroke(Color(hex: "#10b981"), lineWidth: 4))
-                .shadow(color: .black.opacity(0.45), radius: 24)
-            Text("Press Esc to cancel")
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(.white.opacity(0.9))
+        let diameter = CountdownOverlayGeometry.ringDiameter
+        let lineWidth = CountdownOverlayGeometry.ringLineWidth
+        let pad = CountdownOverlayGeometry.outerMargin
+
+        VStack(spacing: CountdownOverlayGeometry.hintSpacing) {
+            ZStack {
+                Circle()
+                    .fill(Color(hex: "#10141b").opacity(0.86))
+                Circle()
+                    .stroke(Color.white.opacity(0.14), lineWidth: lineWidth)
+                Circle()
+                    .trim(from: 0, to: ringProgress)
+                    .stroke(
+                        Color(hex: "#10b981"),
+                        style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
+                    )
+                    .rotationEffect(.degrees(-90))
+                Text("\(model.remaining)")
+                    .font(.system(size: 82, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(.white)
+            }
+            .frame(width: diameter, height: diameter)
+            .shadow(color: .black.opacity(0.45), radius: 14, y: 4)
+
+            Text(cancelHint)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(.white.opacity(0.92))
                 .padding(.horizontal, 12)
-                .padding(.vertical, 5)
-                .background(Color(hex: "#14171c").opacity(0.8), in: Capsule())
+                .frame(height: CountdownOverlayGeometry.hintHeight)
+                .background(Color(hex: "#10141b").opacity(0.84), in: Capsule(style: .continuous))
+                .overlay(Capsule(style: .continuous).stroke(Color.white.opacity(0.14), lineWidth: 1))
+                .shadow(color: .black.opacity(0.32), radius: 8, y: 2)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.vertical, pad)
+        .padding(.horizontal, pad)
+        .frame(
+            width: CountdownOverlayGeometry.panelSize.width,
+            height: CountdownOverlayGeometry.panelSize.height
+        )
+        .background(Color.clear)
+        .preferredColorScheme(.dark)
+        .onAppear {
+            animateTickRing()
+        }
+        .onChange(of: model.remaining) { _ in
+            animateTickRing()
+        }
+    }
+
+    private func animateTickRing() {
+        ringProgress = 1.0
+        withAnimation(.linear(duration: 0.96)) {
+            ringProgress = 0.0
+        }
     }
 }
 
@@ -344,6 +480,7 @@ public final class FloatingCameraPreviewController: ObservableObject {
             p.contentViewController?.preferredContentSize = newFrame.size
             p.contentViewController?.view.frame = NSRect(origin: .zero, size: newFrame.size)
             p.setFrame(newFrame, display: true, animate: true)
+            p.invalidateShadow()
         }
     }
 
@@ -539,7 +676,11 @@ private struct FloatingCameraBubbleView: View {
         ZStack(alignment: .bottom) {
             Group {
                 if webcam.isRunning {
-                    CameraPreviewLayerView(session: webcam.captureSession, mirrored: controller.mirrored)
+                    CameraPreviewLayerView(
+                        session: webcam.captureSession,
+                        mirrored: controller.mirrored,
+                        isCircle: true
+                    )
                 } else {
                     ZStack {
                         Color(hex: "#14171c")

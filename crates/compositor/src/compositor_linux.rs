@@ -254,6 +254,7 @@ struct YuvTargets {
 /// perceptible en 16 ms, et c'est le seul levier mesure qui divise le cout par
 /// deux sans toucher au modele.
 const SEGMENTATION_HZ: u32 = 30;
+const SEGMENTATION_SCRUB_HZ: u32 = 10;
 
 /// Cible RGBA + buffer de staging pour extraire la frame webcam a la resolution
 /// du modele. Pendant wgpu de `compositor_windows::SegCapture`.
@@ -476,6 +477,8 @@ pub struct Compositor {
     seg_failed: RefCell<bool>,
     /// Optional wakeup callback invoked by `SegmentationWorker` when a new mask arrives.
     seg_mask_ready_cb: RefCell<Option<std::sync::Arc<dyn Fn() + Send + Sync>>>,
+    seg_scrubbing: std::cell::Cell<bool>,
+    seg_mask_fresh: std::cell::Cell<bool>,
 
     /// Layout des effets shader : les quatre bindings du prélude (`shader_fx::PRELUDE_V1`).
     shader_fx_bgl: wgpu::BindGroupLayout,
@@ -887,6 +890,8 @@ impl Compositor {
             seg_scratch: RefCell::new(Vec::new()),
             seg_failed: RefCell::new(false),
             seg_mask_ready_cb: RefCell::new(None),
+            seg_scrubbing: std::cell::Cell::new(false),
+            seg_mask_fresh: std::cell::Cell::new(false),
             shader_fx_bgl,
             shader_fx_layout,
             shader_fx: RefCell::new(std::collections::HashMap::new()),
@@ -2501,6 +2506,7 @@ impl Compositor {
                 crate::segmentation::MODEL_WIDTH,
                 crate::segmentation::MODEL_HEIGHT,
             )?;
+            self.seg_mask_fresh.set(true);
         }
 
         // La cadence horloge est le bon reglage en preview et le mauvais a
@@ -2544,11 +2550,13 @@ impl Compositor {
                             crate::segmentation::MODEL_WIDTH,
                             crate::segmentation::MODEL_HEIGHT,
                         )?;
+                        self.seg_mask_fresh.set(true);
                     }
                     Err(e) => eprintln!("[segmentation] frame skipped: {e}"),
                 }
             }
         } else if let Some(w) = self.seg_worker.borrow().as_ref() {
+            self.seg_mask_fresh.set(false);
             w.submit(&scratch);
         }
         Ok(())
@@ -2598,6 +2606,7 @@ impl Compositor {
         *self.webcam_mask.borrow_mut() = None;
         self.seg_rate.borrow_mut().reset();
         *self.seg_failed.borrow_mut() = false;
+        self.seg_mask_fresh.set(false);
     }
 
     pub fn set_segmentation_mask_ready_callback(
@@ -2607,12 +2616,29 @@ impl Compositor {
         *self.seg_mask_ready_cb.borrow_mut() = cb;
     }
 
+    pub fn set_segmentation_scrubbing(&self, scrubbing: bool) {
+        let prev = self.seg_scrubbing.replace(scrubbing);
+        let mut rate = self.seg_rate.borrow_mut();
+        rate.set_hz(if scrubbing {
+            SEGMENTATION_SCRUB_HZ
+        } else {
+            SEGMENTATION_HZ
+        });
+        if prev && !scrubbing {
+            rate.reset();
+        }
+    }
+
     pub fn has_segmentation_worker(&self) -> bool {
         self.seg_worker.borrow().is_some() || self.seg_sync.borrow().is_some()
     }
 
     pub fn has_webcam_mask(&self) -> bool {
         self.webcam_mask.borrow().is_some()
+    }
+
+    pub fn segmentation_mask_fresh(&self) -> bool {
+        self.seg_mask_fresh.get()
     }
 
     /// Bascule la segmentation en mode reproductible, pour l'export.
@@ -2779,7 +2805,7 @@ impl Compositor {
         // change. `regions` fait toute la trigo (partagee avec macOS/Windows) ; ici
         // on ne fait que l'empaqueter.
         let s_px = [g.s_dst[2] * rw, g.s_dst[3] * rh];
-        let tilt = g.screen_tilt(s_px);
+        let render_tilt = g.screen_render_tilt(s_px);
         let quad_center_px = [
             (g.s_dst[0] + g.s_dst[2] * 0.5) * rw,
             (g.s_dst[1] + g.s_dst[3] * 0.5) * rh,
@@ -2821,7 +2847,7 @@ impl Compositor {
         let top_lift = g.screen_top_lift_px([rw, rh]);
         // The screen texture's source rect: a turned clip samples it with reversed bounds.
         let src_uv = g.screen_src(g.cut);
-        let screen_layer = match tilt.as_ref() {
+        let screen_layer = match render_tilt.as_ref() {
             None => {
                 // Sous le masque d'un layout en bloc, rogne au slot (`mask_flat_screen`).
                 let (dst, src, quad_px, radius_px) =
@@ -2840,9 +2866,9 @@ impl Compositor {
                 }
             }
             // Mode 8, partage avec Windows et macOS (`tilted_screen_cb`).
-            Some(quad) => tilted_screen_cb(
+            Some((quad, plane_px)) => tilted_screen_cb(
                 quad,
-                s_px,
+                *plane_px,
                 quad_center_px,
                 src_uv,
                 g.focus_plane,
@@ -2952,11 +2978,12 @@ impl Compositor {
         // Le fond de la frame d'avant, s'il est celui qu'on demande (`BackgroundKey`) : la passe 1
         // le recopie au lieu de le redessiner.
         let bg_desc = scene_ref.as_ref().map(|s| &s.background);
+        let bg_blur = scene_ref.as_ref().map(|s| s.effects.blur).unwrap_or(cfg.bg_blur);
         let bg_cached = self
             .bg_cache
             .borrow()
             .as_ref()
-            .is_some_and(|c| c.key.matches(bg_desc, cfg.bg_blur, lp.bg_color, [rw, rh]));
+            .is_some_and(|c| c.key.matches(bg_desc, bg_blur, lp.bg_color, [rw, rh]));
         let bg_wanted = bg_layer.is_some();
 
         // Fond (gradient mode 5 OU image mode 6), dessine dans la passe de fond.
@@ -3557,18 +3584,44 @@ impl Compositor {
                 .as_ref()
                 .map(|s| s.cursor.cursor_sprites.clone())
                 .unwrap_or_default();
-            let sprite = plan
+            let loaded_sprite = plan
                 .cursor_type
                 .as_deref()
                 .and_then(|t| sprites.get(t))
-                .or_else(|| sprites.get("arrow"))?;
-            // Charge (ou recupere du cache) le sprite.
-            let (tex, iw, ih) = match self.cached_image(&sprite.path) {
-                Ok(v) => v,
-                Err(e) => {
-                    eprintln!("[cursor] sprite \"{}\": {e:#}", sprite.path);
-                    return None;
+                .or_else(|| sprites.get("arrow"))
+                .and_then(|sprite| match self.cached_image(&sprite.path) {
+                    Ok(v) => Some((sprite, v)),
+                    Err(e) => {
+                        eprintln!("[cursor] sprite \"{}\": {e:#}", sprite.path);
+                        None
+                    }
+                });
+            // Parity with Windows/macOS: when bundled cursor PNGs are absent or fail to load,
+            // fall back to Mode 4 procedural dot+ring so the cursor is never invisible.
+            let Some((sprite, (tex, iw, ih))) = loaded_sprite else {
+                for placement in placements {
+                    let center = placement.upright_center();
+                    let w = plan.size_px / rw.max(1.0);
+                    let h = plan.size_px / rh.max(1.0);
+                    let dst = [center[0] - w * 0.5, center[1] - h * 0.5, w, h];
+                    let cb = LayerCB {
+                        dst,
+                        quad_px: [plan.size_px, plan.size_px],
+                        mode: 4.0,
+                        color: [1.0, 1.0, 1.0, plan.alpha],
+                        fx: plan.clip,
+                        ..Default::default()
+                    };
+                    binds.push(self.make_bind(&cb, None, &dummy));
+                    grow(dst);
                 }
+                return (!binds.is_empty()).then_some(CursorDraw {
+                    _tex: Vec::new(),
+                    binds,
+                    bounds,
+                    impacts,
+                    glass: false,
+                });
             };
             // Ratio preserve : le sprite tient dans un carre de `size_px` de cote.
             let ar = iw as f32 / ih.max(1) as f32;
@@ -3900,12 +3953,12 @@ impl Compositor {
                 }
             }
             // Blur du fond (avant l'ecran), si active par la scene/l'inspector.
-            self.blur_bg(&mut encoder, cfg.bg_blur);
+            self.blur_bg(&mut encoder, bg_blur);
             // Pas de cache pour un fond anime, ni pour un fond qui n'a pas pu se charger : la frame
             // suivante reessaie.
             let key = (bg_draw.is_some() == bg_wanted)
                 .then(|| {
-                    crate::frame_geometry::BackgroundKey::of(bg_desc, cfg.bg_blur, lp.bg_color, [rw, rh])
+                    crate::frame_geometry::BackgroundKey::of(bg_desc, bg_blur, lp.bg_color, [rw, rh])
                 })
                 .flatten();
             if let Some(key) = key {
@@ -7844,6 +7897,34 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn copy_rt_to_dmabuf_matches_readback_direct() {
+        let Some(gpu) = gpu() else { return };
+        let (w, h) = (128u32, 96u32);
+        let comp = Compositor::new_sized(gpu, w, h).expect("compositor");
+        let (bpr, total) = comp.rt_dmabuf_layout();
+        assert_eq!(bpr, (w * 4).div_ceil(256) * 256);
+        assert_eq!(total, u64::from(bpr) * u64::from(h));
+        let Some(staging) = comp.create_exportable_staging(total) else {
+            eprintln!("device Vulkan sans export dmabuf — test copy_rt_to_dmabuf saute");
+            return;
+        };
+        let screen = FakeFrame::new(gpu, 64, 64, |x, _| if x < 32 { Y_WHITE } else { Y_BLACK });
+        unsafe { comp.compose_frame(screen.as_ptr(), std::ptr::null(), 0.0, &fx_cfg()) }
+            .expect("compose");
+        let idx = unsafe { comp.copy_rt_to_dmabuf(&staging) }.expect("copy_rt_to_dmabuf");
+        comp.wait_submission(idx);
+        let raw_dmabuf = staging.read_back().expect("read_back");
+        let (rw, rh, direct) = unsafe { comp.readback_direct() }.expect("readback_direct");
+        assert_eq!((rw, rh), (w, h));
+        let row_bytes = (w * 4) as usize;
+        for y in 0..h as usize {
+            let dma_row = &raw_dmabuf[y * bpr as usize..y * bpr as usize + row_bytes];
+            let cpu_row = &direct[y * row_bytes..(y + 1) * row_bytes];
+            assert_eq!(dma_row, cpu_row, "dmabuf row {y} diverged from readback_direct");
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -8120,6 +8201,61 @@ impl Compositor {
     /// atterri.
     pub fn wait_submission(&self, idx: wgpu::SubmissionIndex) {
         self.gpu.device.poll(wgpu::Maintain::WaitForSubmissionIndex(idx));
+    }
+
+    /// Layout `(bytes_per_row, total_bytes)` required for an [`ExportableStaging`] buffer
+    /// receiving the composited RGBA8 render target (`self.rt`) via [`Self::copy_rt_to_dmabuf`].
+    ///
+    /// Pixels are `wgpu::TextureFormat::Rgba8Unorm` (premultiplied `[R, G, B, A]` little-endian,
+    /// corresponding to `DRM_FORMAT_ABGR8888` / `AB24` with `DRM_FORMAT_MOD_LINEAR`).
+    pub fn rt_dmabuf_layout(&self) -> (u32, u64) {
+        let total = u64::from(self.readback_bpr) * u64::from(self.render_h);
+        (self.readback_bpr, total)
+    }
+
+    /// Copies the composited RGBA8 render target (`self.rt`) GPU-to-GPU into an exportable
+    /// DMA-BUF `staging` buffer with zero CPU mapping.
+    ///
+    /// Non-blocking: returns the `wgpu::SubmissionIndex` so the caller can wait with
+    /// [`Self::wait_submission`] before handing the DMA-BUF fd to GTK4/GSK.
+    ///
+    /// # Safety
+    /// `staging` must remain alive and not be concurrently read by the consumer until the
+    /// returned submission completes.
+    pub unsafe fn copy_rt_to_dmabuf(
+        &self,
+        staging: &ExportableStaging,
+    ) -> Result<wgpu::SubmissionIndex> {
+        let (bpr, total) = self.rt_dmabuf_layout();
+        if staging.size < total {
+            anyhow::bail!("staging de {} octets pour {total} attendus", staging.size);
+        }
+        let mut encoder = self
+            .gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("rt-dmabuf") });
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.rt,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: staging.buffer(),
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(bpr),
+                    rows_per_image: Some(self.render_h),
+                },
+            },
+            wgpu::Extent3d {
+                width: self.render_w,
+                height: self.render_h,
+                depth_or_array_layers: 1,
+            },
+        );
+        Ok(self.gpu.context.submit(std::iter::once(encoder.finish())))
     }
 
     /// La geometrie NV12 courante, pour decrire le dmabuf au consommateur.

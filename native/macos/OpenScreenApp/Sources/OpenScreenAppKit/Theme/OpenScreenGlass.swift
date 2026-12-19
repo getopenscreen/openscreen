@@ -74,10 +74,25 @@ public struct VisualEffectBackdropView: NSViewRepresentable {
 public final class ContinuousVisualEffectNSView: NSVisualEffectView {
     var targetCornerRadius: CGFloat = 0
     var isCapsuleShape: Bool = false
+    private var lastMaskRadius: CGFloat = -1
 
     public override func layout() {
         super.layout()
         applyContinuousCornerMaskIfNeeded()
+    }
+
+    private static func makeStretchableMaskImage(cornerRadius: CGFloat) -> NSImage {
+        let r = max(1, ceil(cornerRadius))
+        let edge = 2 * r + 1
+        let size = NSSize(width: edge, height: edge)
+        let image = NSImage(size: size, flipped: false) { rect in
+            NSColor.black.setFill()
+            NSBezierPath(roundedRect: rect, xRadius: cornerRadius, yRadius: cornerRadius).fill()
+            return true
+        }
+        image.capInsets = NSEdgeInsets(top: r, left: r, bottom: r, right: r)
+        image.resizingMode = .stretch
+        return image
     }
 
     func applyContinuousCornerMaskIfNeeded() {
@@ -98,6 +113,15 @@ public final class ContinuousVisualEffectNSView: NSVisualEffectView {
         if layer.masksToBounds != shouldMask {
             layer.masksToBounds = shouldMask
         }
+        if shouldMask {
+            if abs(lastMaskRadius - resolvedRadius) > 0.25 {
+                lastMaskRadius = resolvedRadius
+                maskImage = Self.makeStretchableMaskImage(cornerRadius: resolvedRadius)
+            }
+        } else if lastMaskRadius > 0 || maskImage != nil {
+            lastMaskRadius = 0
+            maskImage = nil
+        }
     }
 }
 
@@ -105,7 +129,7 @@ public final class ContinuousVisualEffectNSView: NSVisualEffectView {
 private final class NonInteractiveTintBorderView: NSView {
     private let tintFillColor: NSColor
     private let rimBorderColor: NSColor
-    private let targetCornerRadius: CGFloat
+    private var targetCornerRadius: CGFloat
 
     init(frame: NSRect, cornerRadius: CGFloat, tintColor: NSColor, borderColor: NSColor) {
         self.targetCornerRadius = cornerRadius
@@ -131,6 +155,13 @@ private final class NonInteractiveTintBorderView: NSView {
         applyLayerStyle()
     }
 
+    func updateCornerRadius(_ cornerRadius: CGFloat) {
+        if targetCornerRadius != cornerRadius {
+            targetCornerRadius = cornerRadius
+        }
+        applyLayerStyle()
+    }
+
     private func applyLayerStyle() {
         guard let layer else { return }
         layer.backgroundColor = tintFillColor.cgColor
@@ -146,7 +177,7 @@ private final class NonInteractiveTintBorderView: NSView {
 private final class OpaqueFloatingPanelBackdropView: NSView {
     private let fillColor: NSColor
     private let borderColor: NSColor
-    private let targetCornerRadius: CGFloat
+    private var targetCornerRadius: CGFloat
     private let borderWidth: CGFloat
 
     init(
@@ -176,6 +207,13 @@ private final class OpaqueFloatingPanelBackdropView: NSView {
         applyLayerStyle()
     }
 
+    func updateCornerRadius(_ cornerRadius: CGFloat) {
+        if targetCornerRadius != cornerRadius {
+            targetCornerRadius = cornerRadius
+        }
+        applyLayerStyle()
+    }
+
     private func applyLayerStyle() {
         guard let layer else { return }
         layer.backgroundColor = fillColor.cgColor
@@ -190,12 +228,30 @@ private final class OpaqueFloatingPanelBackdropView: NSView {
 /// Pure-native AppKit root-view factory for tight-sized floating `NSPanel` chrome (HUD bar & popovers):
 /// - Reduce Transparency / Increase Contrast: opaque solid surface with `.continuous` squircle corners + 1.5pt border.
 /// - macOS 26+ (Tahoe / SDK 26+): native AppKit `NSGlassEffectView` directly as `panel.contentView` with
-///   `contentView` hosting the transparent SwiftUI `NSHostingView` (single unified backdrop — eliminates SwiftUI
-///   `.glassEffect()` partial dirty-rect vertical seams on hover).
+///   `contentView` hosting the transparent, corner-masked SwiftUI `NSHostingView` (single unified continuous
+///   squircle backdrop — zero double border, zero corner bleed, zero rectangular shadow halo).
 /// - macOS 13–15: `ContinuousVisualEffectNSView(.hudWindow, .behindWindow, .active)` with smoked tint + rim border.
 @MainActor
 public enum OpenScreenFloatingGlassHost {
     public static let defaultFloatingHudTint = NSColor(srgbRed: 0.06, green: 0.08, blue: 0.12, alpha: 0.62)
+    public static let defaultFloatingPopoverTint = NSColor(srgbRed: 0.06, green: 0.08, blue: 0.12, alpha: 0.54)
+
+    /// Ensures the embedded SwiftUI `NSHostingView` has a 100% transparent layer masked to the
+    /// exact continuous squircle corner radius so child subviews (AppKit tracking views, camera
+    /// preview layers, hover backgrounds) never bleed past the glass rim or poison WindowServer's
+    /// rounded window shadow silhouette.
+    private static func configureEmbeddedHostingLayer(_ embeddedView: NSView, cornerRadius: CGFloat) {
+        if !embeddedView.wantsLayer {
+            embeddedView.wantsLayer = true
+        }
+        if let layer = embeddedView.layer {
+            layer.backgroundColor = NSColor.clear.cgColor
+            layer.isOpaque = false
+            layer.cornerRadius = cornerRadius
+            layer.cornerCurve = .continuous
+            layer.masksToBounds = cornerRadius > 0
+        }
+    }
 
     /// Detaches an embedded content view from an existing floating glass root view before rebuilding.
     public static func detachContentView(_ contentView: NSView, from rootView: NSView?) {
@@ -210,9 +266,9 @@ public enum OpenScreenFloatingGlassHost {
     }
 
     /// Synchronizes an existing floating glass root view + embedded `NSHostingView` after
-    /// `panel.setFrame(...)` changes dimensions (e.g. Camera Eye, Recording controls, or Update
-    /// pill appearing/disappearing) so `NSGlassEffectView` / `NSVisualEffectView` never clips
-    /// its trailing rounded corner or caches stale backing-surface geometry.
+    /// `panel.setFrame(...)` changes dimensions (e.g. Camera Eye, Recording controls, Update
+    /// pill, or Device Settings popover layout) so `NSGlassEffectView` / `NSVisualEffectView`
+    /// never clips its rounded corners or caches stale backing-surface geometry.
     public static func syncPanelRootView(
         _ rootView: NSView?,
         wrapping embeddedView: NSView,
@@ -227,10 +283,20 @@ public enum OpenScreenFloatingGlassHost {
         if embeddedView.frame != bounds {
             embeddedView.frame = bounds
         }
+        configureEmbeddedHostingLayer(embeddedView, cornerRadius: cornerRadius)
         #if compiler(>=6.2)
         if #available(macOS 26.0, *), let glassView = rootView as? NSGlassEffectView {
+            if !glassView.wantsLayer {
+                glassView.wantsLayer = true
+            }
             glassView.cornerRadius = cornerRadius
-            glassView.layer?.cornerCurve = .continuous
+            if let layer = glassView.layer {
+                layer.backgroundColor = NSColor.clear.cgColor
+                layer.isOpaque = false
+                layer.cornerRadius = cornerRadius
+                layer.cornerCurve = .continuous
+                layer.masksToBounds = cornerRadius > 0
+            }
             if glassView.contentView !== embeddedView {
                 glassView.contentView = embeddedView
             }
@@ -240,9 +306,15 @@ public enum OpenScreenFloatingGlassHost {
             vfx.targetCornerRadius = cornerRadius
             vfx.applyContinuousCornerMaskIfNeeded()
         }
+        if let opaqueView = rootView as? OpaqueFloatingPanelBackdropView {
+            opaqueView.updateCornerRadius(cornerRadius)
+        }
         for subview in rootView.subviews where subview !== embeddedView {
             if subview.frame != bounds {
                 subview.frame = bounds
+            }
+            if let tintBorder = subview as? NonInteractiveTintBorderView {
+                tintBorder.updateCornerRadius(cornerRadius)
             }
         }
         rootView.needsLayout = true
@@ -264,6 +336,7 @@ public enum OpenScreenFloatingGlassHost {
         let bounds = NSRect(origin: .zero, size: size)
         embeddedView.frame = bounds
         embeddedView.autoresizingMask = [.width, .height]
+        configureEmbeddedHostingLayer(embeddedView, cornerRadius: cornerRadius)
 
         let reduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
         let increaseContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
@@ -293,10 +366,17 @@ public enum OpenScreenFloatingGlassHost {
         if #available(macOS 26.0, *) {
             let glassView = NSGlassEffectView(frame: bounds)
             glassView.autoresizingMask = [.width, .height]
+            glassView.wantsLayer = true
             glassView.style = .regular
             glassView.cornerRadius = cornerRadius
             glassView.tintColor = tintColor
-            glassView.layer?.cornerCurve = .continuous
+            if let layer = glassView.layer {
+                layer.backgroundColor = NSColor.clear.cgColor
+                layer.isOpaque = false
+                layer.cornerRadius = cornerRadius
+                layer.cornerCurve = .continuous
+                layer.masksToBounds = cornerRadius > 0
+            }
             glassView.contentView = embeddedView
             return glassView
         }
@@ -316,7 +396,7 @@ public enum OpenScreenFloatingGlassHost {
             frame: bounds,
             cornerRadius: cornerRadius,
             tintColor: tintColor,
-            borderColor: NSColor.white.withAlphaComponent(0.18)
+            borderColor: NSColor.white.withAlphaComponent(0.14)
         )
         vfx.addSubview(tintOverlay)
         vfx.addSubview(embeddedView)

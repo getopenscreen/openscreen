@@ -1687,4 +1687,129 @@ final class InteractionBehaviorTests: XCTestCase {
             host.layoutSubtreeIfNeeded()
         }
     }
+
+    func testCountdownOverlayCentersOnDisplayIsTransparentAndUnclipped() throws {
+        _ = NSApplication.shared
+
+        // 1) Pure geometry: centered strictly on display midpoint (never bottom-left origin)
+        let displays = [
+            CGRect(x: 0, y: 0, width: 1440, height: 900),
+            CGRect(x: 0, y: 0, width: 1920, height: 1080),
+            CGRect(x: 1920, y: 120, width: 2560, height: 1440),
+        ]
+        for display in displays {
+            let frame = CountdownOverlayGeometry.centeredPanelFrame(on: display)
+            XCTAssertEqual(frame.size, CountdownOverlayGeometry.panelSize)
+            XCTAssertEqual(frame.midX, display.midX, accuracy: 1.0, "Countdown must center horizontally on display \(display)")
+            XCTAssertEqual(frame.midY, display.midY, accuracy: 1.0, "Countdown must center vertically on display \(display)")
+            XCTAssertGreaterThan(frame.minX, display.minX + 100, "Countdown must never sit at bottom-left origin")
+            XCTAssertGreaterThan(frame.minY, display.minY + 100, "Countdown must never sit at bottom-left origin")
+        }
+
+        // 2) Ring bounds (including full stroke width) fit strictly inside panel bounds with >= 16pt margin on all 4 sides
+        let panelBounds = CGRect(origin: .zero, size: CountdownOverlayGeometry.panelSize)
+        let ringBounds = CountdownOverlayGeometry.ringBoundsInPanel()
+        XCTAssertTrue(panelBounds.contains(ringBounds), "Countdown ring must stay strictly inside panel bounds")
+        XCTAssertGreaterThanOrEqual(ringBounds.minX, 16.0, "Left ring margin must be >= 16pt")
+        XCTAssertGreaterThanOrEqual(panelBounds.maxX - ringBounds.maxX, 16.0, "Right ring margin must be >= 16pt")
+        XCTAssertGreaterThanOrEqual(ringBounds.minY, 16.0, "Top ring margin must be >= 16pt")
+        XCTAssertGreaterThanOrEqual(panelBounds.maxY - ringBounds.maxY, 16.0, "Bottom ring margin must be >= 16pt")
+
+        // 3) Live panel verification: transparent borderless click-through NSPanel centered on display
+        let countdown = CountdownOverlayController.shared
+        var completed = false
+        countdown.startCountdown(seconds: 3) {
+            completed = true
+        }
+        countdown.panel?.isReleasedWhenClosed = false
+        countdown.panel?.alphaValue = 0
+        defer { countdown.cancel() }
+
+        let livePanel = try XCTUnwrap(countdown.panel)
+        XCTAssertFalse(livePanel.isOpaque, "Countdown panel must be non-opaque")
+        XCTAssertEqual(livePanel.backgroundColor, .clear, "Countdown panel background must be clear")
+        XCTAssertFalse(livePanel.hasShadow, "Countdown panel must disable rectangular window shadow")
+        XCTAssertTrue(livePanel.ignoresMouseEvents, "Countdown panel must remain click-through")
+        XCTAssertEqual(livePanel.frame.size, CountdownOverlayGeometry.panelSize)
+
+        let expectedDisplay = CountdownOverlayGeometry.resolveTargetScreen(
+            displayID: NativeScreenCaptureManager.shared.selectedSource?.displayID,
+            hudScreen: FloatingHUDController.shared.panel?.screen
+        )?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        XCTAssertEqual(livePanel.frame.midX, expectedDisplay.midX, accuracy: 2.0)
+        XCTAssertEqual(livePanel.frame.midY, expectedDisplay.midY, accuracy: 2.0)
+        XCTAssertNotEqual(livePanel.frame.origin, expectedDisplay.origin)
+        XCTAssertEqual(livePanel.contentView?.layer?.isOpaque, false)
+
+        countdown.cancel()
+        XCTAssertNil(countdown.panel)
+        XCTAssertFalse(completed)
+    }
+
+    func testHUDPopoverContourUsesSingleContinuousMaskAndSyncedBounds() throws {
+        _ = NSApplication.shared
+
+        // 1) Pure root-view host contract: embedded view & root stay masked to continuous cornerRadius across resizes
+        let embedded = NSView(frame: NSRect(x: 0, y: 0, width: 360, height: 420))
+        let radius = FloatingHUDController.popoverCornerRadius(for: .deviceSettings)
+        let root = OpenScreenFloatingGlassHost.makePanelRootView(
+            wrapping: embedded,
+            size: CGSize(width: 360, height: 420),
+            cornerRadius: radius,
+            tintColor: OpenScreenFloatingGlassHost.defaultFloatingPopoverTint,
+            opaqueFill: NSColor(srgbRed: 0.1, green: 0.12, blue: 0.15, alpha: 1.0),
+            opaqueBorder: NSColor.white.withAlphaComponent(0.14)
+        )
+        XCTAssertTrue(embedded.wantsLayer)
+        XCTAssertEqual(embedded.layer?.cornerRadius, radius)
+        XCTAssertEqual(embedded.layer?.cornerCurve, .continuous)
+        XCTAssertEqual(embedded.layer?.masksToBounds, true)
+        XCTAssertEqual(embedded.layer?.isOpaque, false)
+        XCTAssertEqual(root.frame.size, CGSize(width: 360, height: 420))
+
+        // Resize via syncPanelRootView and confirm root + embedded frames and continuous mask stay locked
+        let nextRadius = FloatingHUDController.popoverCornerRadius(for: .language)
+        OpenScreenFloatingGlassHost.syncPanelRootView(
+            root,
+            wrapping: embedded,
+            size: CGSize(width: 224, height: 330),
+            cornerRadius: nextRadius
+        )
+        XCTAssertEqual(root.frame.size, CGSize(width: 224, height: 330))
+        XCTAssertEqual(embedded.frame.size, CGSize(width: 224, height: 330))
+        XCTAssertEqual(embedded.layer?.cornerRadius, nextRadius)
+        XCTAssertEqual(embedded.layer?.cornerCurve, .continuous)
+        XCTAssertEqual(embedded.layer?.masksToBounds, true)
+
+        // 2) Live Device Settings popover panel check (non-opaque, clear bg, exact synced root bounds)
+        let configDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("os3-hud-popover-contour-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: configDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: configDir) }
+
+        let hud = FloatingHUDController()
+        let capture = NativeScreenCaptureManager()
+        let webcam = WebcamCaptureManager()
+        let i18n = LocalizationManager(locale: "en")
+        let services = AppServicesStore(configDir: configDir, secretStore: InMemorySecretStore())
+
+        hud.show(capture: capture, webcam: webcam, i18n: i18n, services: services)
+        hud.panel?.isReleasedWhenClosed = false
+        hud.panel?.alphaValue = 0
+        defer { hud.hide() }
+
+        hud.togglePopover(.deviceSettings)
+        hud.popoverPanel?.isReleasedWhenClosed = false
+        hud.popoverPanel?.alphaValue = 0
+        let popPanel = try XCTUnwrap(hud.popoverPanel)
+        XCTAssertFalse(popPanel.isOpaque)
+        XCTAssertEqual(popPanel.backgroundColor, .clear)
+        let popRoot = try XCTUnwrap(popPanel.contentView)
+        XCTAssertEqual(popRoot.frame.size.width, popPanel.frame.size.width, accuracy: 0.5)
+        XCTAssertEqual(popRoot.frame.size.height, popPanel.frame.size.height, accuracy: 0.5)
+
+        hud.syncPopoverSizeToFittingContent()
+        XCTAssertEqual(popRoot.frame.size.width, popPanel.frame.size.width, accuracy: 0.5)
+        XCTAssertEqual(popRoot.frame.size.height, popPanel.frame.size.height, accuracy: 0.5)
+    }
 }

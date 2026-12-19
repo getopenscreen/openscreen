@@ -145,6 +145,50 @@ impl Gpu {
     pub fn probe() -> Option<Backend> {
         probe()
     }
+
+    /// Wrap an existing `id<MTLDevice>` and `id<MTLCommandQueue>` owned by a native host
+    /// (e.g. Swift's `SharedMetalContext`) so live preview composition and `CAMetalLayer`
+    /// presentation share one zero-copy Metal device and queue.
+    ///
+    /// Both pointers are retained via `objc_retain` before transferring ownership to
+    /// `metal::Device` / `metal::CommandQueue` (whose `Drop` sends `release`), so the caller
+    /// keeps its own references untouched.
+    ///
+    /// # Safety
+    /// `device_ptr` must be a valid non-null `id<MTLDevice>`, and `queue_ptr` must be a valid
+    /// non-null `id<MTLCommandQueue>` created from that device.
+    pub unsafe fn from_existing(
+        device_ptr: *mut std::ffi::c_void,
+        queue_ptr: *mut std::ffi::c_void,
+    ) -> Result<Gpu> {
+        use metal::foreign_types::ForeignType;
+        extern "C" {
+            fn objc_retain(obj: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+        }
+        if device_ptr.is_null() {
+            return Err(anyhow!("Gpu::from_existing: device_ptr is null"));
+        }
+        if queue_ptr.is_null() {
+            return Err(anyhow!("Gpu::from_existing: queue_ptr is null"));
+        }
+        let retained_dev = objc_retain(device_ptr);
+        if retained_dev.is_null() {
+            return Err(anyhow!("Gpu::from_existing: objc_retain(device_ptr) returned null"));
+        }
+        let retained_queue = objc_retain(queue_ptr);
+        if retained_queue.is_null() {
+            let _dev = metal::Device::from_ptr(retained_dev as *mut metal::MTLDevice);
+            return Err(anyhow!("Gpu::from_existing: objc_retain(queue_ptr) returned null"));
+        }
+        let device = metal::Device::from_ptr(retained_dev as *mut metal::MTLDevice);
+        let context = metal::CommandQueue::from_ptr(retained_queue as *mut metal::MTLCommandQueue);
+        Ok(Gpu {
+            device,
+            context,
+            backend: Backend::Hardware,
+            feature_level: 0,
+        })
+    }
 }
 
 /// Message d'échec ACTIONNABLE (symétrie d'API avec `d3d_windows::diagnose`).

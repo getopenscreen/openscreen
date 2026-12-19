@@ -832,6 +832,11 @@ pub fn resolve_audio_mix(
         }
     }
 
+    let master_gain = crate::scene::audio_gain_linear(doc);
+    for t in &mut tracks {
+        t.gain *= master_gain;
+    }
+
     AudioMixerPlan {
         timeline_sec,
         source_time_sec: pos.as_ref().map(|p| p.source_time_sec),
@@ -839,7 +844,7 @@ pub fn resolve_audio_mix(
         primary_asset_id: pos.as_ref().map(|p| p.clip.asset_id.clone()),
         playback_rate,
         primary_muted,
-        primary_gain: if primary_muted { 0.0 } else { 1.0 },
+        primary_gain: if primary_muted { 0.0 } else { master_gain },
         tracks,
     }
 }
@@ -891,16 +896,16 @@ fn evaluate_audio_track(
         .source_start_sec
         .unwrap_or_else(|| track.offset_ms as f64 / 1000.0)
         .max(0.0);
-    let source_end = if track.duration_sec > 0.0 {
-        track.duration_sec
-    } else {
-        base_src + playback_span_sec
-    };
+    let source_end = track
+        .source_end_sec
+        .filter(|e| e.is_finite() && *e > base_src)
+        .or_else(|| (track.duration_sec > 0.0).then_some(track.duration_sec))
+        .unwrap_or(base_src + playback_span_sec);
     let window_len = (source_end - base_src).max(0.0);
     let source_time_sec = if track.loop_enabled && window_len > 1e-6 {
         base_src + (local_sec % window_len)
     } else {
-        if local_sec >= window_len && track.duration_sec > 0.0 {
+        if local_sec >= window_len && (track.source_end_sec.is_some() || track.duration_sec > 0.0) {
             return None;
         }
         (base_src + local_sec).clamp(base_src, source_end.max(base_src))
@@ -1275,5 +1280,57 @@ mod tests {
         let (t2, playing2) = atomic.read_heard_state();
         assert!(playing2);
         assert!(t2 >= t1);
+    }
+
+    #[test]
+    fn resolve_audio_mix_honors_audio_gain_db_and_clamps_to_export_bounds() {
+        let mut doc = create_empty_document("gain_db", "Gain Test", "2026-12-19T00:00:00Z");
+        doc.timeline.clips.push(AxcutClip {
+            id: "c1".into(),
+            asset_id: "a1".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(10.0),
+            timeline_start_sec: 0.0,
+            timeline_end_sec: 10.0,
+            word_refs: Vec::new(),
+            origin: RegionOrigin::System,
+            reason: "primary".into(),
+            crop_region: None,
+            rotation: None,
+            inserted_speech: None,
+        });
+        doc.audio_tracks.push(AxcutAudioTrack {
+            id: "bgm".into(),
+            track_id: None,
+            start_ms: 0.0,
+            end_ms: 10_000.0,
+            clip_id: None,
+            source_start_sec: Some(0.0),
+            source_end_sec: Some(10.0),
+            asset_id: "aud1".into(),
+            kind: AudioTrackKind::Music,
+            duration_sec: 10.0,
+            offset_ms: 0,
+            gain_db: 0.0,
+            loop_enabled: false,
+            fade_in_ms: 0,
+            fade_out_ms: 0,
+            muted: false,
+            label: "BGM".into(),
+            end_overflow_ms: None,
+            origin: RegionOrigin::User,
+        });
+
+        doc.legacy_editor = Some(serde_json::json!({ "audioGainDb": -6.0 }));
+        let quiet = resolve_audio_mix(&doc, 2.0, false);
+        let want_quiet = 10.0_f32.powf(-6.0 / 20.0);
+        assert!((quiet.primary_gain - want_quiet).abs() < 1e-4);
+        assert!((quiet.tracks[0].gain - want_quiet).abs() < 1e-4);
+
+        doc.legacy_editor = Some(serde_json::json!({ "audioGainDb": 99.0 }));
+        let clamped = resolve_audio_mix(&doc, 2.0, false);
+        let want_max = 10.0_f32.powf(12.0 / 20.0);
+        assert!((clamped.primary_gain - want_max).abs() < 1e-4);
+        assert!((clamped.tracks[0].gain - want_max).abs() < 1e-4);
     }
 }

@@ -94,8 +94,7 @@ pub enum DesktopSessionKind {
 
 pub fn detect_session_kind() -> DesktopSessionKind {
     let session_type = std::env::var("XDG_SESSION_TYPE").unwrap_or_default();
-    if session_type.eq_ignore_ascii_case("wayland")
-        || std::env::var_os("WAYLAND_DISPLAY").is_some()
+    if session_type.eq_ignore_ascii_case("wayland") || std::env::var_os("WAYLAND_DISPLAY").is_some()
     {
         DesktopSessionKind::Wayland
     } else if session_type.eq_ignore_ascii_case("x11") || std::env::var_os("DISPLAY").is_some() {
@@ -155,7 +154,7 @@ impl HudWaylandPolicy {
         if self.camera_collapsed || !self.hud_visible {
             return (1, 1);
         }
-        (240, 180)
+        (240, 135)
     }
 }
 
@@ -695,7 +694,11 @@ pub async fn emit_tray_layout_updated(
     StatusNotifierItemService::new_title(&sni_ctx).await?;
     StatusNotifierItemService::new_status(
         &sni_ctx,
-        if recording { "NeedsAttention" } else { "Active" },
+        if recording {
+            "NeedsAttention"
+        } else {
+            "Active"
+        },
     )
     .await?;
     Ok(())
@@ -826,7 +829,7 @@ mod tests {
     fn hud_wayland_policy_hides_instead_of_minimizing_and_shrinks_camera_1x1() {
         let mut policy = HudWaylandPolicy::new(DesktopSessionKind::Wayland);
         policy.camera_active = true;
-        assert_eq!(policy.camera_preview_dimensions(), (240, 180));
+        assert_eq!(policy.camera_preview_dimensions(), (240, 135));
 
         let cmd = policy.hide_bar();
         assert_eq!(cmd, HudWindowCommand::Hide);
@@ -836,7 +839,7 @@ mod tests {
         let show = policy.show_bar();
         assert_eq!(show, HudWindowCommand::ShowAndPresent);
         assert!(policy.hud_visible);
-        assert_eq!(policy.camera_preview_dimensions(), (240, 180));
+        assert_eq!(policy.camera_preview_dimensions(), (240, 135));
 
         assert_eq!(default_openscreen_shortcuts().len(), 2);
 
@@ -880,18 +883,27 @@ mod tests {
                 "Quit",
             ]
         );
-        assert_eq!(tray_menu_action_for_id(&st, MENU_ID_OPEN), Some(TrayAction::Open));
+        assert_eq!(
+            tray_menu_action_for_id(&st, MENU_ID_OPEN),
+            Some(TrayAction::Open)
+        );
         assert_eq!(tray_menu_action_for_id(&st, MENU_ID_UPDATE_NOW), None);
         assert_eq!(
             tray_menu_action_for_id(&st, MENU_ID_CHECK_UPDATES),
             Some(TrayAction::CheckUpdates)
         );
-        assert_eq!(tray_menu_action_for_id(&st, MENU_ID_ABOUT), Some(TrayAction::About));
+        assert_eq!(
+            tray_menu_action_for_id(&st, MENU_ID_ABOUT),
+            Some(TrayAction::About)
+        );
         assert_eq!(
             tray_menu_action_for_id(&st, MENU_ID_SAVE_DIAGNOSTICS),
             Some(TrayAction::SaveDiagnostics)
         );
-        assert_eq!(tray_menu_action_for_id(&st, MENU_ID_QUIT), Some(TrayAction::Quit));
+        assert_eq!(
+            tray_menu_action_for_id(&st, MENU_ID_QUIT),
+            Some(TrayAction::Quit)
+        );
         assert_eq!(tray_menu_action_for_id(&st, MENU_ID_STOP_RECORDING), None);
 
         // 2. Idle + update ready

@@ -562,6 +562,9 @@ private final class WebcamFileWriter: @unchecked Sendable {
     private var outputURL: URL?
     private var startedSession = false
     private var paused = false
+    private var pauseStartedAt: CMTime?
+    private var totalPausedDuration: CMTime = .zero
+    private var lastAppendedPTS: CMTime?
 
     func start(outputURL: URL, width: Int, height: Int) throws {
         try? FileManager.default.removeItem(at: outputURL)
@@ -587,13 +590,72 @@ private final class WebcamFileWriter: @unchecked Sendable {
         self.outputURL = outputURL
         self.startedSession = false
         self.paused = false
+        self.pauseStartedAt = nil
+        self.totalPausedDuration = .zero
+        self.lastAppendedPTS = nil
         lock.unlock()
     }
 
-    func setPaused(_ p: Bool) {
+    func setPaused(_ shouldPause: Bool) {
+        let now = CMClockGetTime(CMClockGetHostTimeClock())
         lock.lock()
-        paused = p
+        if shouldPause {
+            if !paused {
+                paused = true
+                pauseStartedAt = now
+            }
+        } else if paused {
+            if let started = pauseStartedAt, now.isValid, now.isNumeric, started.isValid, started.isNumeric {
+                let delta = CMTimeSubtract(now, started)
+                if CMTimeCompare(delta, .zero) > 0 {
+                    totalPausedDuration = CMTimeAdd(totalPausedDuration, delta)
+                }
+            }
+            paused = false
+            pauseStartedAt = nil
+        }
         lock.unlock()
+    }
+
+    private func retimedSampleBuffer(_ sampleBuffer: CMSampleBuffer, offset: CMTime) -> CMSampleBuffer? {
+        guard offset.isValid, offset.isNumeric, CMTimeCompare(offset, .zero) > 0 else {
+            return sampleBuffer
+        }
+        var count: CMItemCount = 0
+        guard CMSampleBufferGetSampleTimingInfoArray(
+            sampleBuffer,
+            entryCount: 0,
+            arrayToFill: nil,
+            entriesNeededOut: &count
+        ) == noErr, count > 0 else {
+            return nil
+        }
+        var timings = Array(repeating: CMSampleTimingInfo(), count: count)
+        guard CMSampleBufferGetSampleTimingInfoArray(
+            sampleBuffer,
+            entryCount: count,
+            arrayToFill: &timings,
+            entriesNeededOut: &count
+        ) == noErr else {
+            return nil
+        }
+        for idx in 0..<timings.count {
+            if timings[idx].presentationTimeStamp.isValid && timings[idx].presentationTimeStamp.isNumeric {
+                timings[idx].presentationTimeStamp = CMTimeSubtract(timings[idx].presentationTimeStamp, offset)
+            }
+            if timings[idx].decodeTimeStamp.isValid && timings[idx].decodeTimeStamp.isNumeric {
+                timings[idx].decodeTimeStamp = CMTimeSubtract(timings[idx].decodeTimeStamp, offset)
+            }
+        }
+        var copy: CMSampleBuffer?
+        let status = CMSampleBufferCreateCopyWithNewTiming(
+            allocator: kCFAllocatorDefault,
+            sampleBuffer: sampleBuffer,
+            sampleTimingEntryCount: timings.count,
+            sampleTimingArray: &timings,
+            sampleBufferOut: &copy
+        )
+        return status == noErr ? copy : nil
     }
 
     func append(sampleBuffer: CMSampleBuffer) {
@@ -603,14 +665,28 @@ private final class WebcamFileWriter: @unchecked Sendable {
             lock.unlock()
             return
         }
+        let pauseOffset = totalPausedDuration
+        guard let adjusted = retimedSampleBuffer(sampleBuffer, offset: pauseOffset) else {
+            lock.unlock()
+            return
+        }
+        let pts = CMSampleBufferGetPresentationTimeStamp(adjusted)
+        guard pts.isValid, pts.isNumeric else {
+            lock.unlock()
+            return
+        }
+        if let prev = lastAppendedPTS, CMTimeCompare(pts, prev) <= 0 {
+            lock.unlock()
+            return
+        }
         if !startedSession {
-            let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
             writer.startSession(atSourceTime: pts)
             startedSession = true
         }
+        lastAppendedPTS = pts
         lock.unlock()
         if input.isReadyForMoreMediaData {
-            input.append(sampleBuffer)
+            input.append(adjusted)
         }
     }
 
@@ -625,6 +701,9 @@ private final class WebcamFileWriter: @unchecked Sendable {
         outputURL = nil
         startedSession = false
         paused = false
+        pauseStartedAt = nil
+        totalPausedDuration = .zero
+        lastAppendedPTS = nil
         lock.unlock()
 
         guard let w, let url else { return nil }
@@ -666,14 +745,23 @@ private final class CameraPreviewHostView: NSView {
     var mirrored: Bool = true {
         didSet { applyMirroring() }
     }
+    var cornerRadius: CGFloat? {
+        didSet { applyCornerMask() }
+    }
+    var isCircle: Bool = false {
+        didSet { applyCornerMask() }
+    }
 
-    init(session: AVCaptureSession, mirrored: Bool) {
+    init(session: AVCaptureSession, mirrored: Bool, cornerRadius: CGFloat? = nil, isCircle: Bool = false) {
         self.previewLayer = AVCaptureVideoPreviewLayer(session: session)
         self.mirrored = mirrored
+        self.cornerRadius = cornerRadius
+        self.isCircle = isCircle
         super.init(frame: .zero)
         wantsLayer = true
         previewLayer.videoGravity = .resizeAspectFill
         layer = previewLayer
+        applyCornerMask()
     }
 
     @available(*, unavailable)
@@ -686,8 +774,21 @@ private final class CameraPreviewHostView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         previewLayer.frame = bounds
+        applyCornerMask()
         CATransaction.commit()
         applyMirroring()
+    }
+
+    func applyCornerMask() {
+        let resolvedRadius: CGFloat
+        if isCircle {
+            resolvedRadius = min(bounds.width, bounds.height) * 0.5
+        } else {
+            resolvedRadius = cornerRadius ?? 0
+        }
+        previewLayer.cornerRadius = resolvedRadius
+        previewLayer.cornerCurve = isCircle ? .circular : .continuous
+        previewLayer.masksToBounds = resolvedRadius > 0
     }
 
     func applyMirroring() {
@@ -701,14 +802,28 @@ private final class CameraPreviewHostView: NSView {
 public struct CameraPreviewLayerView: NSViewRepresentable {
     public let session: AVCaptureSession
     public let mirrored: Bool
+    public let cornerRadius: CGFloat?
+    public let isCircle: Bool
 
-    public init(session: AVCaptureSession, mirrored: Bool = true) {
+    public init(
+        session: AVCaptureSession,
+        mirrored: Bool = true,
+        cornerRadius: CGFloat? = nil,
+        isCircle: Bool = false
+    ) {
         self.session = session
         self.mirrored = mirrored
+        self.cornerRadius = cornerRadius
+        self.isCircle = isCircle
     }
 
     public func makeNSView(context: Context) -> NSView {
-        CameraPreviewHostView(session: session, mirrored: mirrored)
+        CameraPreviewHostView(
+            session: session,
+            mirrored: mirrored,
+            cornerRadius: cornerRadius,
+            isCircle: isCircle
+        )
     }
 
     public func updateNSView(_ nsView: NSView, context: Context) {
@@ -717,7 +832,10 @@ public struct CameraPreviewLayerView: NSViewRepresentable {
             host.previewLayer.session = session
         }
         host.mirrored = mirrored
+        host.cornerRadius = cornerRadius
+        host.isCircle = isCircle
         host.needsLayout = true
+        host.applyCornerMask()
         host.applyMirroring()
     }
 }

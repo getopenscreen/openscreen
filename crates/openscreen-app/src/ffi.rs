@@ -1029,6 +1029,50 @@ pub unsafe extern "C" fn os_app_resolve_scene_assets_json(
     write_json_out(&scene, out_scene_json)
 }
 
+/// Document-aware variant of [`os_app_resolve_scene_assets_json`] that also populates
+/// `click_sound`, `cursorAsArrow` / `cursorAlwaysArrow` overrides, and v2.5 nested cursor settings.
+///
+/// # Safety
+/// `doc_json_ptr`, `scene_json_ptr`, and `out_scene_json` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_resolve_scene_assets_for_doc_json(
+    doc_json_ptr: *const c_char,
+    doc_json_len: usize,
+    scene_json_ptr: *const c_char,
+    scene_json_len: usize,
+    out_scene_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if out_scene_json.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null out_scene_json");
+    }
+    let Some(doc_raw) = (unsafe { optional_utf8(doc_json_ptr, doc_json_len) }) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid document JSON");
+    };
+    let doc: openscreen_core::document::AxcutDocument = match serde_json::from_str(doc_raw) {
+        Ok(d) => d,
+        Err(err) => {
+            return OsStatus::err(
+                OsStatusCode::ValidationError,
+                format!("invalid AxcutDocument JSON: {err}"),
+            )
+        }
+    };
+    let Some(scene_raw) = (unsafe { optional_utf8(scene_json_ptr, scene_json_len) }) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid scene JSON");
+    };
+    let mut scene: SceneDescription = match serde_json::from_str(scene_raw) {
+        Ok(s) => s,
+        Err(err) => {
+            return OsStatus::err(
+                OsStatusCode::ValidationError,
+                format!("invalid SceneDescription JSON: {err}"),
+            )
+        }
+    };
+    crate::scene_assets::resolve_scene_assets_for_document(&doc, &mut scene);
+    write_json_out(&scene, out_scene_json)
+}
+
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CursorThemeCatalogEntry {
@@ -1397,6 +1441,49 @@ mod tests {
                 )
                 .code,
                 OsStatusCode::InvalidArgument
+            );
+        }
+    }
+
+    #[test]
+    fn ffi_resolve_scene_assets_for_doc_json_applies_cursor_always_arrow_and_sprites() {
+        let mut doc = openscreen_core::document::create_empty_document(
+            "ffi_doc",
+            "FFI Scene Assets",
+            "2026-12-19T00:00:00Z",
+        );
+        doc.legacy_editor = Some(serde_json::json!({
+            "cursorTheme": "studio-ink",
+            "cursorAlwaysArrow": true
+        }));
+        let scene = openscreen_core::scene::build_scene_description(
+            &doc,
+            openscreen_core::scene::SceneOutput {
+                width: 1280,
+                height: 720,
+                fps: Some(60.0),
+            },
+        );
+        let doc_json = serde_json::to_string(&doc).unwrap();
+        let scene_json = serde_json::to_string(&scene).unwrap();
+        unsafe {
+            let mut out = OsOwnedStr::empty();
+            let status = os_app_resolve_scene_assets_for_doc_json(
+                doc_json.as_ptr() as *const c_char,
+                doc_json.len(),
+                scene_json.as_ptr() as *const c_char,
+                scene_json.len(),
+                &mut out,
+            );
+            assert_eq!(status.code, OsStatusCode::Ok);
+            let resolved_raw = take_owned_str(out);
+            let resolved: SceneDescription = serde_json::from_str(&resolved_raw).unwrap();
+            let arrow = resolved.cursor.cursor_sprites.get("arrow").expect("arrow sprite");
+            assert!(Path::new(&arrow.path).is_file(), "missing {}", arrow.path);
+            assert!(arrow.sculpt.is_some());
+            assert!(
+                resolved.cursor.cursor_sprites.values().all(|s| s == arrow),
+                "cursorAlwaysArrow must map every cursor state to the arrow sprite"
             );
         }
     }

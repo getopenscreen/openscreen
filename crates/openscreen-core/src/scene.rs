@@ -12,10 +12,12 @@ use crate::captions::{
     caption_cues_to_scene_annotations, read_caption_settings,
 };
 use crate::document::{
-    AnnotationType, ArrowDirection, AudioTrackKind, AxcutAnnotationRegion, AxcutAsset, AxcutClip,
-    AxcutDocument, BlurColor, BlurShape, BlurType, FontStyleKind, FontWeightKind,
-    InsertedSpeechMode, LayoutPreset, Rotation3DPreset, TextAlignKind,
-    TextAnimationKind, TextDecorationKind, ZoomFocusMode,
+    AnnotationType, ArrowDirection, AudioTrackKind, AxcutAnnotationRegion, AxcutAsset,
+    AxcutAudioTrack, AxcutClip, AxcutDocument, AxcutShaderEffect, AxcutShaderEffectRange,
+    BlurColor, BlurShape, BlurType, FontStyleKind, FontWeightKind, InsertedSpeechMode,
+    LayoutPreset, Rotation3DPreset, ShaderEffectEase, ShaderEffectKeyframe, ShaderEffectNamedEase,
+    ShaderEffectParam, ShaderEffectTarget as DocShaderEffectTarget, ShaderEffectValue,
+    TextAlignKind, TextAnimationKind, TextDecorationKind, ZoomFocusMode,
 };
 use crate::layout_regions::{
     is_webcam_block_layout, legacy_camera_envelopes, materialize_layouts, parse_layout_preset,
@@ -23,8 +25,8 @@ use crate::layout_regions::{
 };
 use crate::store::next_unique_id;
 use crate::timeline::{
-    project_regions_to_source, resolve_playback_segments, segment_raw_span_sec, subtract_interval,
-    Interval,
+    pills, project_raw_timeline_sec_to_playback, project_regions_to_source,
+    resolve_playback_segments, segment_raw_span_sec, subtract_interval, Interval, SpeedSpan,
 };
 
 /// Shared fallback for projects without a stored wallpaper (including v2.5).
@@ -689,6 +691,28 @@ pub fn recording_muted(doc: &AxcutDocument) -> bool {
         .unwrap_or(false)
 }
 
+/// Canonical master output gain in dB (`audioGainDb` / `outputGainDb`), clamped to `-12..=+12 dB`
+/// matching Export `compositor::audio::finish_audio` (`AUDIO_GAIN_DB_LIMIT`).
+pub fn audio_gain_db(doc: &AxcutDocument) -> f32 {
+    doc.legacy_editor
+        .as_ref()
+        .and_then(|m| m.get("audioGainDb").or_else(|| m.get("outputGainDb")))
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite())
+        .map(|v| (v as f32).clamp(-12.0, 12.0))
+        .unwrap_or(0.0)
+}
+
+/// Linear master output gain (`10^(audio_gain_db(doc) / 20)`), SSOT shared across Preview & Export.
+pub fn audio_gain_linear(doc: &AxcutDocument) -> f32 {
+    let db = audio_gain_db(doc);
+    if db.abs() < 1e-6 {
+        1.0
+    } else {
+        10.0_f32.powf(db / 20.0)
+    }
+}
+
 /// Build the native multiclip stream (`buildNativeClipList` in `src/native/sceneDescription.ts`).
 pub fn build_native_clip_list(doc: &AxcutDocument) -> Vec<SceneClip> {
     let assets: HashMap<&str, &AxcutAsset> =
@@ -753,14 +777,38 @@ fn parse_background_value(
             })
             .filter(|v| v.len() >= 2)
             .unwrap_or_else(|| vec!["#ff6b5b".to_owned(), "#3b82f6".to_owned()]);
+        let offsets = grad
+            .get("offsets")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_f64().filter(|f| f.is_finite()).map(|f| (f as f32).clamp(0.0, 1.0)))
+                    .collect::<Vec<_>>()
+            })
+            .filter(|v| v.len() == stops.len())
+            .unwrap_or_default();
         return SceneBackground::Gradient {
             angle_deg,
             stops,
-            offsets: Vec::new(),
+            offsets,
             motion,
         };
     }
     let trimmed = wallpaper.trim();
+    if let Some(inner) = trimmed
+        .strip_prefix("radial-gradient(")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        let (stops, offsets) = parse_css_hex_stops(inner);
+        if stops.len() >= 2 {
+            return SceneBackground::Gradient {
+                angle_deg: 135.0,
+                stops,
+                offsets,
+                motion,
+            };
+        }
+    }
     if let Some(inner) = trimmed
         .strip_prefix("linear-gradient(")
         .and_then(|s| s.strip_suffix(')'))
@@ -859,6 +907,57 @@ fn parse_background_value(
             motion,
         }
     }
+}
+
+fn parse_css_hex_stops(inner: &str) -> (Vec<String>, Vec<f32>) {
+    let mut stops: Vec<String> = Vec::new();
+    let mut parsed_offsets: Vec<f32> = Vec::new();
+    for raw_part in inner.split(',') {
+        let part = raw_part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let mut ws = part.split_whitespace();
+        let Some(tok) = ws.next() else {
+            continue;
+        };
+        let Some(hex_body) = tok.strip_prefix('#') else {
+            continue;
+        };
+        let expanded = if hex_body.len() == 3 && hex_body.chars().all(|c| c.is_ascii_hexdigit()) {
+            let mut out = String::with_capacity(7);
+            out.push('#');
+            for ch in hex_body.chars() {
+                out.push(ch);
+                out.push(ch);
+            }
+            Some(out)
+        } else if (hex_body.len() == 6 || hex_body.len() == 8)
+            && hex_body.chars().all(|c| c.is_ascii_hexdigit())
+        {
+            Some(tok.to_owned())
+        } else {
+            None
+        };
+        if let Some(hex) = expanded {
+            stops.push(hex);
+            if let Some(off_tok) = ws.next() {
+                if let Some(pct_str) = off_tok.strip_suffix('%') {
+                    if let Ok(pct) = pct_str.trim().parse::<f32>() {
+                        if pct.is_finite() {
+                            parsed_offsets.push((pct / 100.0).clamp(0.0, 1.0));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let offsets = if parsed_offsets.len() == stops.len() {
+        parsed_offsets
+    } else {
+        Vec::new()
+    };
+    (stops, offsets)
 }
 
 fn parse_webcam_crop(val: Option<&Value>) -> Option<SceneCrop> {
@@ -1087,7 +1186,10 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
         .and_then(Value::as_f64)
         .unwrap_or(0.5) as f32;
     let webcam_wallpaper = legacy
-        .and_then(|m| m.get("webcamWallpaper"))
+        .and_then(|m| {
+            m.get("webcamWallpaper")
+                .or_else(|| m.get("cameraBackgroundImage"))
+        })
         .and_then(Value::as_str);
     let webcam_effect = if matches!(webcam_bg_mode, "transparent" | "blur" | "custom") {
         Some(SceneWebcamEffect {
@@ -1129,43 +1231,65 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
         motion,
     );
 
+    let legacy_cursor = legacy.and_then(|m| m.get("cursor")).and_then(Value::as_object);
     let cursor_show = legacy
         .and_then(|m| m.get("cursorShow"))
+        .or_else(|| legacy_cursor.and_then(|c| c.get("show")))
         .and_then(Value::as_bool)
         .unwrap_or(true);
     let cursor_auto_hide = legacy
         .and_then(|m| m.get("cursorAutoHide"))
+        .or_else(|| legacy_cursor.and_then(|c| c.get("autoHide")))
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let cursor_size = legacy
         .and_then(|m| m.get("cursorSize"))
+        .or_else(|| legacy_cursor.and_then(|c| c.get("size")))
         .and_then(Value::as_f64)
         .unwrap_or(3.6) as f32;
     let cursor_smoothing = legacy
         .and_then(|m| m.get("cursorSmoothing"))
+        .or_else(|| legacy_cursor.and_then(|c| c.get("smoothing")))
         .and_then(Value::as_f64)
         .unwrap_or(0.3) as f32;
     let cursor_motion_blur = legacy
         .and_then(|m| m.get("cursorMotionBlur"))
+        .or_else(|| legacy_cursor.and_then(|c| c.get("motionBlur")))
         .and_then(Value::as_f64)
         .unwrap_or(0.35) as f32;
     let cursor_click_bounce = legacy
         .and_then(|m| m.get("cursorClickBounce"))
-        .and_then(Value::as_f64)
+        .or_else(|| legacy_cursor.and_then(|c| c.get("clickBounce")))
+        .and_then(|v| {
+            v.as_f64()
+                .or_else(|| v.as_bool().map(|b| if b { 1.0 } else { 0.0 }))
+        })
         .unwrap_or(1.0) as f32;
     let cursor_model3d = legacy
-        .and_then(|m| m.get("cursorModel3d"))
+        .and_then(|m| m.get("cursorModel3d").or_else(|| m.get("cursor3d")))
+        .or_else(|| legacy_cursor.and_then(|c| c.get("model3d").or_else(|| c.get("cursor3d"))))
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let cursor_click_impact = legacy
         .and_then(|m| m.get("cursorClickImpact"))
+        .or_else(|| legacy_cursor.and_then(|c| c.get("clickImpact")))
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let cursor_theme = legacy
         .and_then(|m| m.get("cursorTheme"))
+        .or_else(|| legacy_cursor.and_then(|c| c.get("theme")))
         .and_then(Value::as_str)
         .unwrap_or("default")
         .to_owned();
+
+    let auto_focus_all = legacy
+        .and_then(|m| m.get("autoFocusAll"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let depth_of_field = legacy
+        .and_then(|m| m.get("depthOfField"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
 
     let mut proj_seq = 0usize;
     let zoom_regions: Vec<SceneZoomRegion> = project_regions_to_source(
@@ -1188,10 +1312,14 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
             scale: effective_zoom_scale(z.depth, z.custom_scale) as f32,
             focus_x: z.focus.cx as f32,
             focus_y: z.focus.cy as f32,
-            focus_mode: z.focus_mode.map(|fm| match fm {
-                ZoomFocusMode::Manual => "manual".to_owned(),
-                ZoomFocusMode::Auto => "auto".to_owned(),
-            }),
+            focus_mode: if auto_focus_all {
+                Some("auto".to_owned())
+            } else {
+                z.focus_mode.map(|fm| match fm {
+                    ZoomFocusMode::Manual => "manual".to_owned(),
+                    ZoomFocusMode::Auto => "auto".to_owned(),
+                })
+            },
             rotation: z.rotation_preset.map(|rp| match rp {
                 Rotation3DPreset::Left => "left".to_owned(),
                 Rotation3DPreset::Right => "right".to_owned(),
@@ -1346,34 +1474,10 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
         .iter()
         .map(|a| (a.id.as_str(), a))
         .collect();
-    let mut audio_tracks: Vec<SceneAudioTrack> = doc
-        .audio_tracks
-        .iter()
-        .filter(|t| !t.muted && crate::audio_live::plays_continuously(t))
-        .filter_map(|t| {
-            let asset = assets_by_id.get(t.asset_id.as_str())?;
-            let prog_start = crate::audio_live::project_doc_raw_to_programme_sec(
-                doc,
-                (t.start_ms / 1000.0).max(0.0),
-            );
-            Some(SceneAudioTrack {
-                path: asset.original_path.clone(),
-                start_sec: prog_start.max(0.0),
-                gain_db: t.gain_db as f32,
-                trim_start_sec: t.source_start_sec.unwrap_or(0.0).max(0.0),
-                trim_end_sec: t.source_end_sec,
-                playback_rate: None,
-                fade_in_sec: (t.fade_in_ms as f64 / 1000.0).max(0.0),
-                fade_out_sec: (t.fade_out_ms as f64 / 1000.0).max(0.0),
-                kind: match t.kind {
-                    AudioTrackKind::Voiceover => SceneAudioTrackKind::Voiceover,
-                    AudioTrackKind::Music => SceneAudioTrackKind::Music,
-                },
-            })
-        })
-        .collect();
     let kept = crate::timeline::kept_raw_spans(&doc.timeline.clips, &doc.timeline.trim_ranges);
     let speeds = crate::audio_live::doc_speed_spans(doc);
+    let mut audio_tracks: Vec<SceneAudioTrack> =
+        build_continuous_audio_tracks(doc, &assets_by_id, &kept, &speeds);
     for piece in crate::audio_live::voiceover_pieces(doc, &kept, &speeds) {
         let Some(asset) = assets_by_id.get(piece.track.asset_id.as_str()) else { continue };
         audio_tracks.push(SceneAudioTrack {
@@ -1851,7 +1955,7 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
             motion_blur,
             frame,
             frame_theme,
-            depth_of_field: true,
+            depth_of_field,
         },
         background,
         zoom_regions,
@@ -1882,9 +1986,449 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
         crop_by_clip,
         rotation_by_clip,
         webcam_effect,
-        shader_effects: Vec::new(),
+        shader_effects: build_scene_shader_effects(doc, &visible, &speeds),
         output,
     }
+}
+
+/// Collapse continuous (music / looped voiceover) tracks into deduplicated pills, honor
+/// `offset_ms`, `source_start_sec`, `source_end_sec`, `end_ms` (+ `end_overflow_ms`), removed
+/// trim head, and expand `loop_enabled` into tiled programme slices matching TS
+/// `sceneDescription.ts:945-1072`. Every emitted entry carries a concrete `trim_end_sec`.
+fn build_continuous_audio_tracks(
+    doc: &AxcutDocument,
+    assets_by_id: &HashMap<&str, &AxcutAsset>,
+    kept: &[Interval],
+    speeds: &[SpeedSpan],
+) -> Vec<SceneAudioTrack> {
+    let mut collapsed: Vec<AxcutAudioTrack> = Vec::new();
+    let mut group_idx: HashMap<String, usize> = HashMap::new();
+    for t in doc
+        .audio_tracks
+        .iter()
+        .filter(|t| !t.muted && crate::audio_live::plays_continuously(t))
+    {
+        if let Some(tid) = t.track_id.as_deref().filter(|s| !s.is_empty()) {
+            if let Some(&idx) = group_idx.get(tid) {
+                let entry = &mut collapsed[idx];
+                if t.start_ms < entry.start_ms {
+                    entry.start_ms = t.start_ms;
+                    entry.offset_ms = t.offset_ms;
+                    if t.source_start_sec.is_some() {
+                        entry.source_start_sec = t.source_start_sec;
+                    }
+                    entry.fade_in_ms = t.fade_in_ms;
+                }
+                if t.end_ms > entry.end_ms {
+                    entry.end_ms = t.end_ms;
+                    if t.source_end_sec.is_some() {
+                        entry.source_end_sec = t.source_end_sec;
+                    }
+                    entry.end_overflow_ms = t.end_overflow_ms;
+                    entry.fade_out_ms = t.fade_out_ms;
+                }
+                entry.loop_enabled = entry.loop_enabled || t.loop_enabled;
+                continue;
+            }
+            group_idx.insert(tid.to_owned(), collapsed.len());
+        }
+        collapsed.push(t.clone());
+    }
+
+    let mut out = Vec::new();
+    for t in &collapsed {
+        let Some(asset) = assets_by_id.get(t.asset_id.as_str()) else {
+            continue;
+        };
+        let raw_start = (t.start_ms / 1000.0).max(0.0);
+        let raw_end = (t.end_ms / 1000.0).max(raw_start);
+        let overflow_sec = if t.kind == AudioTrackKind::Music {
+            t.end_overflow_ms.unwrap_or(0) as f64 / 1000.0
+        } else {
+            0.0
+        };
+        let prog_start = project_raw_timeline_sec_to_playback(
+            &doc.timeline.clips,
+            &doc.timeline.trim_ranges,
+            raw_start,
+            speeds,
+        )
+        .max(0.0);
+        let span_sec = if doc.timeline.clips.is_empty() {
+            (raw_end - raw_start) + overflow_sec
+        } else {
+            (project_raw_timeline_sec_to_playback(
+                &doc.timeline.clips,
+                &doc.timeline.trim_ranges,
+                raw_end,
+                &[],
+            ) - project_raw_timeline_sec_to_playback(
+                &doc.timeline.clips,
+                &doc.timeline.trim_ranges,
+                raw_start,
+                &[],
+            ))
+            .max(0.0)
+                + overflow_sec
+        };
+        if span_sec <= 1e-6 {
+            continue;
+        }
+        let offset_sec = t
+            .source_start_sec
+            .unwrap_or_else(|| (t.offset_ms as f64 / 1000.0).max(0.0))
+            .max(0.0);
+        let explicit_end = t
+            .source_end_sec
+            .filter(|e| e.is_finite() && *e > offset_sec);
+        let asset_dur = asset
+            .duration_sec
+            .filter(|d| d.is_finite() && *d > offset_sec)
+            .or_else(|| (t.duration_sec.is_finite() && t.duration_sec > offset_sec).then_some(t.duration_sec));
+        let source_end_bound = match (explicit_end, asset_dur) {
+            (Some(e), Some(d)) => Some(e.min(d)),
+            (Some(e), None) => Some(e),
+            (None, Some(d)) => Some(d),
+            (None, None) => None,
+        };
+        let window_sec = source_end_bound
+            .map(|e| (e - offset_sec).max(0.0))
+            .unwrap_or(span_sec);
+        if window_sec <= 1e-6 {
+            continue;
+        }
+        // If the track's head sits inside a cut, advance past the removed head (matching TS #1522).
+        let head_sec = if kept.is_empty() {
+            0.0
+        } else {
+            let in_kept = kept
+                .iter()
+                .any(|k| raw_start >= k.start_sec && raw_start < k.end_sec);
+            if in_kept {
+                0.0
+            } else {
+                kept.iter()
+                    .find(|k| k.start_sec >= raw_start)
+                    .map(|k| (k.start_sec - raw_start).max(0.0))
+                    .unwrap_or(0.0)
+            }
+        };
+        let kind = match t.kind {
+            AudioTrackKind::Voiceover => SceneAudioTrackKind::Voiceover,
+            AudioTrackKind::Music => SceneAudioTrackKind::Music,
+        };
+        let fade_in_sec = (t.fade_in_ms as f64 / 1000.0).max(0.0);
+        let fade_out_sec = (t.fade_out_ms as f64 / 1000.0).max(0.0);
+
+        if !t.loop_enabled {
+            let from_sec = offset_sec + head_sec;
+            let left_sec = if source_end_bound.is_some() {
+                window_sec - head_sec
+            } else {
+                window_sec
+            };
+            if left_sec <= 1e-6 {
+                continue;
+            }
+            let play_len = left_sec.min(span_sec);
+            out.push(SceneAudioTrack {
+                path: asset.original_path.clone(),
+                start_sec: prog_start,
+                gain_db: t.gain_db as f32,
+                trim_start_sec: from_sec,
+                trim_end_sec: Some(from_sec + play_len),
+                playback_rate: None,
+                fade_in_sec,
+                fade_out_sec,
+                kind,
+            });
+        } else {
+            let mut played = 0.0_f64;
+            let mut slices = 0usize;
+            while played + 1e-6 < span_sec && slices < 1000 {
+                let phase_sec = if slices == 0 {
+                    head_sec % window_sec
+                } else {
+                    0.0
+                };
+                let this_sec = (window_sec - phase_sec).min(span_sec - played);
+                if this_sec <= 1e-6 {
+                    break;
+                }
+                let is_first = slices == 0;
+                let is_last = played + this_sec >= span_sec - 1e-6;
+                out.push(SceneAudioTrack {
+                    path: asset.original_path.clone(),
+                    start_sec: prog_start + played,
+                    gain_db: t.gain_db as f32,
+                    trim_start_sec: offset_sec + phase_sec,
+                    trim_end_sec: Some(offset_sec + phase_sec + this_sec),
+                    playback_rate: None,
+                    fade_in_sec: if is_first { fade_in_sec } else { 0.0 },
+                    fade_out_sec: if is_last { fade_out_sec } else { 0.0 },
+                    kind,
+                });
+                played += this_sec;
+                slices += 1;
+            }
+        }
+    }
+    out
+}
+
+fn parse_hex_rgba_f32(hex: &str) -> Option<Vec<f32>> {
+    let body = hex.strip_prefix('#')?;
+    if !(body.len() == 6 || body.len() == 8) || !body.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let ch = |i: usize| u8::from_str_radix(&body[i * 2..i * 2 + 2], 16).ok().map(|b| b as f32 / 255.0);
+    let r = ch(0)?;
+    let g = ch(1)?;
+    let b = ch(2)?;
+    let a = if body.len() == 8 { ch(3)? } else { 1.0 };
+    Some(vec![r, g, b, a])
+}
+
+/// Pack a document shader parameter value into the native compositor uniform representation
+/// (`Scalar(f32)` for number/toggle, `Vector([x, y])` for point, `Vector([r, g, b, a])` for color),
+/// falling back to the parameter's clamped default when absent or mismatched.
+pub fn native_shader_effect_value(
+    param: &ShaderEffectParam,
+    value: Option<&ShaderEffectValue>,
+) -> ShaderParamValue {
+    match param {
+        ShaderEffectParam::Number { default, min, max, .. } => {
+            let v = match value {
+                Some(ShaderEffectValue::Number(n)) if n.is_finite() => n.clamp(*min, *max),
+                _ => default.clamp(*min, *max),
+            };
+            ShaderParamValue::Scalar(v as f32)
+        }
+        ShaderEffectParam::Toggle { default, .. } => {
+            let b = match value {
+                Some(ShaderEffectValue::Toggle(flag)) => *flag,
+                _ => *default,
+            };
+            ShaderParamValue::Scalar(if b { 1.0 } else { 0.0 })
+        }
+        ShaderEffectParam::Color { default, .. } => {
+            let rgba = match value {
+                Some(ShaderEffectValue::Color(hex)) => parse_hex_rgba_f32(hex),
+                _ => None,
+            }
+            .or_else(|| parse_hex_rgba_f32(default))
+            .unwrap_or_else(|| vec![1.0, 1.0, 1.0, 1.0]);
+            ShaderParamValue::Vector(rgba)
+        }
+        ShaderEffectParam::Point { default, .. } => {
+            let (x, y) = match value {
+                Some(ShaderEffectValue::Point(pt)) if pt.x.is_finite() && pt.y.is_finite() => {
+                    (pt.x.clamp(0.0, 1.0), pt.y.clamp(0.0, 1.0))
+                }
+                _ => (default.x.clamp(0.0, 1.0), default.y.clamp(0.0, 1.0)),
+            };
+            ShaderParamValue::Vector(vec![x as f32, y as f32])
+        }
+    }
+}
+
+/// Convert a document shader keyframe list into time-sorted compositor [`ShaderKeyframe`]s
+/// matching `src/lib/ai-edition/shaderEffects.ts#nativeShaderEffectTrack`.
+pub fn native_shader_effect_track(
+    param: &ShaderEffectParam,
+    track: &[ShaderEffectKeyframe],
+) -> Vec<ShaderKeyframe> {
+    let mut sorted: Vec<&ShaderEffectKeyframe> = track
+        .iter()
+        .filter(|kf| kf.at_sec.is_finite())
+        .collect();
+    sorted.sort_by(|a, b| a.at_sec.total_cmp(&b.at_sec));
+    sorted
+        .into_iter()
+        .map(|kf| {
+            let value = native_shader_effect_value(param, Some(&kf.value));
+            let is_toggle = matches!(param, ShaderEffectParam::Toggle { .. });
+            let mut bezier = None;
+            let mut spring = None;
+            let mut hold = is_toggle;
+            if !is_toggle {
+                match &kf.ease {
+                    Some(ShaderEffectEase::Named(ShaderEffectNamedEase::Hold)) => {
+                        hold = true;
+                    }
+                    Some(ShaderEffectEase::Named(ShaderEffectNamedEase::Linear)) => {
+                        bezier = Some([0.0, 0.0, 1.0, 1.0]);
+                    }
+                    Some(ShaderEffectEase::Named(ShaderEffectNamedEase::EaseIn)) => {
+                        bezier = Some([0.42, 0.0, 1.0, 1.0]);
+                    }
+                    Some(ShaderEffectEase::Named(ShaderEffectNamedEase::EaseOut)) => {
+                        bezier = Some([0.0, 0.0, 0.58, 1.0]);
+                    }
+                    Some(ShaderEffectEase::Named(ShaderEffectNamedEase::EaseInOut)) => {
+                        bezier = Some([0.42, 0.0, 0.58, 1.0]);
+                    }
+                    Some(ShaderEffectEase::Bezier([x1, y1, x2, y2])) => {
+                        bezier = Some([*x1 as f32, *y1 as f32, *x2 as f32, *y2 as f32]);
+                    }
+                    Some(ShaderEffectEase::Spring { spring: cfg }) => {
+                        spring = Some(cfg.bounce as f32);
+                    }
+                    None => {}
+                }
+            }
+            ShaderKeyframe {
+                at_sec: kf.at_sec as f32,
+                value,
+                bezier,
+                spring,
+                hold,
+            }
+        })
+        .collect()
+}
+
+fn read_doc_shader_effects(doc: &AxcutDocument) -> (Vec<AxcutShaderEffect>, Vec<AxcutShaderEffectRange>) {
+    let effects = doc
+        .shader_effects
+        .clone()
+        .or_else(|| {
+            doc.legacy_editor
+                .as_ref()
+                .and_then(|v| v.get("shaderEffects"))
+                .and_then(|v| serde_json::from_value::<Vec<AxcutShaderEffect>>(v.clone()).ok())
+        })
+        .unwrap_or_default();
+    let ranges = doc
+        .shader_effect_ranges
+        .clone()
+        .or_else(|| {
+            doc.legacy_editor
+                .as_ref()
+                .and_then(|v| v.get("shaderEffectRanges"))
+                .and_then(|v| serde_json::from_value::<Vec<AxcutShaderEffectRange>>(v.clone()).ok())
+        })
+        .unwrap_or_default();
+    (effects, ranges)
+}
+
+fn build_scene_shader_effects(
+    doc: &AxcutDocument,
+    visible: &[AxcutClip],
+    speeds: &[SpeedSpan],
+) -> Vec<SceneShaderEffect> {
+    let (effects, ranges) = read_doc_shader_effects(doc);
+    if effects.is_empty() || ranges.is_empty() {
+        return Vec::new();
+    }
+    let effects_by_id: HashMap<&str, &AxcutShaderEffect> =
+        effects.iter().map(|e| (e.id.as_str(), e)).collect();
+
+    let mut pill_span_by_id: HashMap<String, (f64, f64)> = HashMap::new();
+    for pill in pills::region_pills(&ranges) {
+        let prog_start = if doc.timeline.clips.is_empty() {
+            pill.start.max(0.0)
+        } else {
+            project_raw_timeline_sec_to_playback(
+                &doc.timeline.clips,
+                &doc.timeline.trim_ranges,
+                pill.start,
+                speeds,
+            )
+        };
+        let prog_end = if doc.timeline.clips.is_empty() {
+            pill.end.max(prog_start)
+        } else {
+            project_raw_timeline_sec_to_playback(
+                &doc.timeline.clips,
+                &doc.timeline.trim_ranges,
+                pill.end,
+                speeds,
+            )
+            .max(prog_start)
+        };
+        for id in pill.ids {
+            pill_span_by_id.insert(id, (prog_start, prog_end));
+        }
+    }
+
+    let mut fx_seq = 0usize;
+    let projected = project_regions_to_source(
+        &ranges,
+        visible,
+        &doc.timeline.clips,
+        &mut || {
+            fx_seq += 1;
+            format!("fxr_proj_{fx_seq}")
+        },
+    );
+
+    let mut out = Vec::with_capacity(projected.len());
+    for proj in projected {
+        let range = &proj.region;
+        let Some(effect) = effects_by_id.get(range.effect_id.as_str()) else {
+            continue;
+        };
+        let start_sec = proj.start_ms / 1000.0;
+        let end_sec = proj.end_ms / 1000.0;
+        let (prog_start, prog_end) = pill_span_by_id
+            .get(&range.id)
+            .copied()
+            .unwrap_or((start_sec, end_sec));
+        let params: Vec<ShaderParamDecl> = effect
+            .params
+            .iter()
+            .map(|p| ShaderParamDecl {
+                name: p.name().to_owned(),
+                ty: match p {
+                    ShaderEffectParam::Number { .. } => ShaderParamType::Number,
+                    ShaderEffectParam::Toggle { .. } => ShaderParamType::Toggle,
+                    ShaderEffectParam::Color { .. } => ShaderParamType::Color,
+                    ShaderEffectParam::Point { .. } => ShaderParamType::Point,
+                },
+            })
+            .collect();
+        let values: HashMap<String, ShaderParamValue> = effect
+            .params
+            .iter()
+            .map(|p| {
+                (
+                    p.name().to_owned(),
+                    native_shader_effect_value(p, range.values.get(p.name())),
+                )
+            })
+            .collect();
+        let mut animate: HashMap<String, Vec<ShaderKeyframe>> = HashMap::new();
+        if let Some(anim_map) = &range.animate {
+            for p in &effect.params {
+                if let Some(track) = anim_map.get(p.name()) {
+                    let converted = native_shader_effect_track(p, track);
+                    if !converted.is_empty() {
+                        animate.insert(p.name().to_owned(), converted);
+                    }
+                }
+            }
+        }
+        out.push(SceneShaderEffect {
+            clip_index: proj.clip_index,
+            start_sec,
+            end_sec,
+            programme_start_sec: Some(prog_start),
+            programme_end_sec: Some(prog_end),
+            target: match range.target {
+                DocShaderEffectTarget::Image => ShaderEffectTarget::Image,
+                DocShaderEffectTarget::Text => ShaderEffectTarget::Text,
+                DocShaderEffectTarget::Both => ShaderEffectTarget::Both,
+            },
+            contract: effect.contract.max(1),
+            code: effect.code.clone(),
+            params,
+            values,
+            animate,
+            image: effect.image.as_ref().map(|img| img.path.clone()),
+        });
+    }
+    out
 }
 
 fn parse_webcam_crop_pan(val: Option<&Value>) -> Option<SceneCrop> {
@@ -1971,7 +2515,8 @@ fn build_scene_annotation(
                 TextAlignKind::Right => "right",
             }
             .to_owned(),
-            vertical_align: None,
+            vertical_align: (ann.annotation_source.as_deref() == Some("auto-caption"))
+                .then(|| "bottom".to_owned()),
             animation: ann.style.text_animation.map(|a| {
                 match a {
                     TextAnimationKind::None => "none",
@@ -1985,55 +2530,77 @@ fn build_scene_annotation(
                 .to_owned()
             }),
         }),
-        image_path: (ann.kind == AnnotationType::Image)
-            .then(|| ann.image_content.clone().unwrap_or_else(|| ann.content.clone())),
+        image_path: (ann.kind == AnnotationType::Image).then(|| {
+            ann.image_content
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(ann.content.as_str())
+                .to_owned()
+        }),
         figure: if ann.kind == AnnotationType::Figure {
-            ann.figure_data.as_ref().map(|fg| SceneAnnotationFigure {
-                direction: match fg.arrow_direction {
-                    ArrowDirection::Up => "up",
-                    ArrowDirection::Down => "down",
-                    ArrowDirection::Left => "left",
-                    ArrowDirection::Right => "right",
-                    ArrowDirection::UpRight => "up-right",
-                    ArrowDirection::UpLeft => "up-left",
-                    ArrowDirection::DownRight => "down-right",
-                    ArrowDirection::DownLeft => "down-left",
-                }
-                .to_owned(),
-                color: fg.color.clone(),
-                stroke_width: fg.stroke_width as f32,
+            Some(match ann.figure_data.as_ref() {
+                Some(fg) => SceneAnnotationFigure {
+                    direction: match fg.arrow_direction {
+                        ArrowDirection::Up => "up",
+                        ArrowDirection::Down => "down",
+                        ArrowDirection::Left => "left",
+                        ArrowDirection::Right => "right",
+                        ArrowDirection::UpRight => "up-right",
+                        ArrowDirection::UpLeft => "up-left",
+                        ArrowDirection::DownRight => "down-right",
+                        ArrowDirection::DownLeft => "down-left",
+                    }
+                    .to_owned(),
+                    color: fg.color.clone(),
+                    stroke_width: fg.stroke_width as f32,
+                },
+                None => SceneAnnotationFigure {
+                    direction: "right".to_owned(),
+                    color: "#34B27B".to_owned(),
+                    stroke_width: 4.0,
+                },
             })
         } else {
             None
         },
         blur: if ann.kind == AnnotationType::Blur {
-            ann.blur_data.as_ref().map(|bd| SceneAnnotationBlur {
-                style: match bd.kind {
-                    BlurType::Blur => "blur",
-                    BlurType::Mosaic => "mosaic",
-                }
-                .to_owned(),
-                shape: match bd.shape {
-                    BlurShape::Rectangle => "rectangle",
-                    BlurShape::Oval => "oval",
-                    BlurShape::Freehand => "freehand",
-                }
-                .to_owned(),
-                color: match bd.color {
-                    BlurColor::White => "white",
-                    BlurColor::Black => "black",
-                }
-                .to_owned(),
-                intensity: bd.intensity as f32,
-                block_size: bd.block_size as f32,
-                freehand_points: bd.freehand_points.as_ref().map(|pts| {
-                    pts.iter()
-                        .map(|p| SceneAnnotationPoint {
-                            x: p.x as f32,
-                            y: p.y as f32,
-                        })
-                        .collect()
-                }),
+            Some(match ann.blur_data.as_ref() {
+                Some(bd) => SceneAnnotationBlur {
+                    style: match bd.kind {
+                        BlurType::Blur => "blur",
+                        BlurType::Mosaic => "mosaic",
+                    }
+                    .to_owned(),
+                    shape: match bd.shape {
+                        BlurShape::Rectangle => "rectangle",
+                        BlurShape::Oval => "oval",
+                        BlurShape::Freehand => "freehand",
+                    }
+                    .to_owned(),
+                    color: match bd.color {
+                        BlurColor::White => "white",
+                        BlurColor::Black => "black",
+                    }
+                    .to_owned(),
+                    intensity: bd.intensity as f32,
+                    block_size: bd.block_size as f32,
+                    freehand_points: bd.freehand_points.as_ref().map(|pts| {
+                        pts.iter()
+                            .map(|p| SceneAnnotationPoint {
+                                x: (p.x as f32 / 100.0).clamp(0.0, 1.0),
+                                y: (p.y as f32 / 100.0).clamp(0.0, 1.0),
+                            })
+                            .collect()
+                    }),
+                },
+                None => SceneAnnotationBlur {
+                    style: "mosaic".to_owned(),
+                    shape: "rectangle".to_owned(),
+                    color: "white".to_owned(),
+                    intensity: 12.0,
+                    block_size: 12.0,
+                    freehand_points: None,
+                },
             })
         } else {
             None
@@ -2311,7 +2878,7 @@ pub fn compute_auto_aspect_ratio(doc: &AxcutDocument) -> f32 {
         .and_then(Value::as_f64)
         .map(|p| {
             let pf = p as f32;
-            if pf <= 1.0 { pf * 100.0 } else { pf }
+            if pf > 0.0 && pf < 1.0 { pf * 100.0 } else { pf }
         })
         .unwrap_or(50.0)
         .clamp(0.0, 100.0);
@@ -3662,5 +4229,325 @@ mod tests {
             "Switching back to Recorded must restore original clip mic audio"
         );
         assert!(scene_rec.audio_tracks.is_empty());
+    }
+
+    #[test]
+    fn ssot_core_p0_depth_of_field_auto_focus_cursor_v25_radial_freehand_and_audio_tracks() {
+        use crate::document::{
+            AnnotationStyle, AnnotationType, AudioTrackKind, AxcutAnnotationRegion, AxcutAsset,
+            AxcutAssetVideo, AxcutAudioTrack, AxcutClip, AxcutShaderEffect,
+            AxcutShaderEffectRange, AxcutZoomRegion, BlurColor, BlurData, BlurShape, BlurType,
+            Point2D, RegionOrigin, ShaderEffectEase, ShaderEffectKeyframe, ShaderEffectNamedEase,
+            ShaderEffectParam, ShaderEffectTarget as DocShaderTarget, ShaderEffectValue, Size2D,
+            ZoomFocus, ZoomFocusMode, ZoomSource,
+        };
+        let mut doc = create_empty_document("ssot_p0", "SSOT P0", "2026-12-19T00:00:00Z");
+        doc.assets.push(AxcutAsset {
+            id: "vid1".into(),
+            kind: crate::document::AssetKind::Video,
+            label: "screen.mp4".into(),
+            original_path: "screen.mp4".into(),
+            proxy_path: None,
+            waveform_path: None,
+            duration_sec: Some(12.0),
+            size_bytes: None,
+            video: Some(AxcutAssetVideo {
+                codec: "h264".into(),
+                width: 1920,
+                height: 1080,
+                fps: 30.0,
+            }),
+            audio: None,
+            transcription_failure: None,
+            camera_track: None,
+        });
+        doc.assets.push(AxcutAsset {
+            id: "bgm1".into(),
+            kind: crate::document::AssetKind::Audio,
+            label: "loop.wav".into(),
+            original_path: "loop.wav".into(),
+            proxy_path: None,
+            waveform_path: None,
+            duration_sec: Some(4.0),
+            size_bytes: None,
+            video: None,
+            audio: None,
+            transcription_failure: None,
+            camera_track: None,
+        });
+        doc.timeline.clips.push(AxcutClip {
+            id: "c1".into(),
+            asset_id: "vid1".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(12.0),
+            timeline_start_sec: 0.0,
+            timeline_end_sec: 12.0,
+            word_refs: Vec::new(),
+            origin: RegionOrigin::System,
+            reason: "Main".into(),
+            crop_region: None,
+            rotation: None,
+            inserted_speech: None,
+        });
+        doc.zoom_ranges.push(AxcutZoomRegion {
+            id: "z1".into(),
+            start_ms: 1000.0,
+            end_ms: 4000.0,
+            clip_id: Some("c1".into()),
+            source_start_sec: Some(1.0),
+            source_end_sec: Some(4.0),
+            depth: 3,
+            focus: ZoomFocus { cx: 0.5, cy: 0.5 },
+            focus_mode: Some(ZoomFocusMode::Manual),
+            rotation_preset: None,
+            custom_scale: None,
+            source: Some(ZoomSource::Manual),
+            hide_cursor: None,
+        });
+        // Two multi-clip fragments sharing `track_id` + looping 3s music window over 9s pill with `source_end_sec: None`.
+        doc.audio_tracks.push(AxcutAudioTrack {
+            id: "bgm_a".into(),
+            track_id: Some("grp_bgm".into()),
+            start_ms: 0.0,
+            end_ms: 5000.0,
+            clip_id: Some("c1".into()),
+            source_start_sec: None,
+            source_end_sec: None,
+            asset_id: "bgm1".into(),
+            kind: AudioTrackKind::Music,
+            duration_sec: 4.0,
+            offset_ms: 1000,
+            gain_db: -3.0,
+            loop_enabled: true,
+            fade_in_ms: 250,
+            fade_out_ms: 0,
+            muted: false,
+            label: "BGM".into(),
+            end_overflow_ms: None,
+            origin: RegionOrigin::User,
+        });
+        doc.audio_tracks.push(AxcutAudioTrack {
+            id: "bgm_b".into(),
+            track_id: Some("grp_bgm".into()),
+            start_ms: 5000.0,
+            end_ms: 9000.0,
+            clip_id: Some("c1".into()),
+            source_start_sec: None,
+            source_end_sec: None,
+            asset_id: "bgm1".into(),
+            kind: AudioTrackKind::Music,
+            duration_sec: 4.0,
+            offset_ms: 1000,
+            gain_db: -3.0,
+            loop_enabled: true,
+            fade_in_ms: 0,
+            fade_out_ms: 400,
+            muted: false,
+            label: "BGM".into(),
+            end_overflow_ms: None,
+            origin: RegionOrigin::User,
+        });
+        // Figure with `figure_data: None`, Blur with `freehand_points` in 0..100, and auto-caption.
+        doc.annotations.push(AxcutAnnotationRegion {
+            id: "fig1".into(),
+            start_ms: 0.0,
+            end_ms: 2000.0,
+            clip_id: Some("c1".into()),
+            source_start_sec: Some(0.0),
+            source_end_sec: Some(2.0),
+            kind: AnnotationType::Figure,
+            content: String::new(),
+            text_content: None,
+            image_content: None,
+            space: None,
+            position: Point2D { x: 10.0, y: 10.0 },
+            size: Size2D { width: 20.0, height: 20.0 },
+            style: AnnotationStyle {
+                color: "#ffffff".into(),
+                background_color: "transparent".into(),
+                last_background_color: None,
+                font_size: 24.0,
+                font_family: "Inter".into(),
+                font_weight: Default::default(),
+                font_style: Default::default(),
+                text_decoration: Default::default(),
+                text_align: Default::default(),
+                text_animation: None,
+            },
+            z_index: 1,
+            annotation_source: None,
+            figure_data: None,
+            blur_data: None,
+        });
+        doc.annotations.push(AxcutAnnotationRegion {
+            id: "blur1".into(),
+            start_ms: 0.0,
+            end_ms: 2000.0,
+            clip_id: Some("c1".into()),
+            source_start_sec: Some(0.0),
+            source_end_sec: Some(2.0),
+            kind: AnnotationType::Blur,
+            content: String::new(),
+            text_content: None,
+            image_content: None,
+            space: None,
+            position: Point2D { x: 10.0, y: 10.0 },
+            size: Size2D { width: 20.0, height: 20.0 },
+            style: doc.annotations[0].style.clone(),
+            z_index: 2,
+            annotation_source: None,
+            figure_data: None,
+            blur_data: Some(BlurData {
+                kind: BlurType::Blur,
+                shape: BlurShape::Freehand,
+                color: BlurColor::Black,
+                intensity: 16.0,
+                block_size: 8.0,
+                freehand_points: Some(vec![
+                    Point2D { x: 25.0, y: 50.0 },
+                    Point2D { x: 75.0, y: 80.0 },
+                ]),
+            }),
+        });
+        doc.annotations.push(AxcutAnnotationRegion {
+            id: "cap1".into(),
+            start_ms: 0.0,
+            end_ms: 2000.0,
+            clip_id: Some("c1".into()),
+            source_start_sec: Some(0.0),
+            source_end_sec: Some(2.0),
+            kind: AnnotationType::Text,
+            content: "Auto subtitle".into(),
+            text_content: None,
+            image_content: None,
+            space: Some("frame".into()),
+            position: Point2D { x: 10.0, y: 80.0 },
+            size: Size2D { width: 80.0, height: 15.0 },
+            style: doc.annotations[0].style.clone(),
+            z_index: 3,
+            annotation_source: Some("auto-caption".into()),
+            figure_data: None,
+            blur_data: None,
+        });
+        // Off-Menu shader effect + animated keyframe.
+        doc.shader_effects = Some(vec![AxcutShaderEffect {
+            id: "fx_tint".into(),
+            name: "Tint".into(),
+            description: "Warm tint".into(),
+            contract: 1,
+            code: "fn effect(uv: vec2<f32>) -> vec4<f32> { return mix(frame(uv), params.tint, params.amount); }".into(),
+            params: vec![
+                ShaderEffectParam::Number {
+                    name: "amount".into(),
+                    label: "Amount".into(),
+                    default: 0.5,
+                    min: 0.0,
+                    max: 1.0,
+                },
+                ShaderEffectParam::Color {
+                    name: "tint".into(),
+                    label: "Tint".into(),
+                    default: "#ff0000".into(),
+                },
+            ],
+            image: None,
+            origin: RegionOrigin::Agent,
+            cost: None,
+        }]);
+        let mut fx_vals = HashMap::new();
+        fx_vals.insert("amount".into(), ShaderEffectValue::Number(0.75));
+        let mut fx_anim = HashMap::new();
+        fx_anim.insert(
+            "amount".into(),
+            vec![
+                ShaderEffectKeyframe {
+                    at_sec: 0.0,
+                    value: ShaderEffectValue::Number(0.0),
+                    ease: Some(ShaderEffectEase::Named(ShaderEffectNamedEase::EaseOut)),
+                },
+                ShaderEffectKeyframe {
+                    at_sec: 2.0,
+                    value: ShaderEffectValue::Number(1.0),
+                    ease: None,
+                },
+            ],
+        );
+        doc.shader_effect_ranges = Some(vec![AxcutShaderEffectRange {
+            id: "fxr_1".into(),
+            start_ms: 1000.0,
+            end_ms: 4000.0,
+            clip_id: Some("c1".into()),
+            source_start_sec: Some(1.0),
+            source_end_sec: Some(4.0),
+            effect_id: "fx_tint".into(),
+            values: fx_vals,
+            animate: Some(fx_anim),
+            target: DocShaderTarget::Both,
+        }]);
+        doc.legacy_editor = Some(serde_json::json!({
+            "depthOfField": false,
+            "autoFocusAll": true,
+            "padding": 1,
+            "wallpaper": "radial-gradient(circle at center, #112233 0%, #445566 100%)",
+            "cursor": {
+                "model3d": true,
+                "clickBounce": true,
+                "theme": "prism-glow",
+                "size": 4.2
+            }
+        }));
+
+        let scene = build_scene_description(
+            &doc,
+            SceneOutput { width: 1920, height: 1080, fps: Some(30.0) },
+        );
+        assert!(!scene.effects.depth_of_field, "depthOfField=false must be honored");
+        assert_eq!(scene.zoom_regions[0].focus_mode.as_deref(), Some("auto"), "autoFocusAll must override manual");
+        assert!(scene.cursor.model3d, "v2.5 nested cursor.model3d must be read");
+        assert_eq!(scene.cursor.theme, "prism-glow");
+        assert!((scene.cursor.click_bounce - 1.0).abs() < 1e-6);
+        assert!((scene.cursor.size - 4.2).abs() < 1e-6);
+
+        match &scene.background {
+            SceneBackground::Gradient { stops, offsets, .. } => {
+                assert_eq!(stops, &vec!["#112233".to_owned(), "#445566".to_owned()]);
+                assert_eq!(offsets, &vec![0.0_f32, 1.0_f32]);
+            }
+            other => panic!("expected radial-gradient to parse as Gradient, got {other:?}"),
+        }
+
+        // 9s span over 3s window (4.0s asset - 1.0s offset) -> 3 tiled slices with edge-only fades & concrete trim_end_sec.
+        assert_eq!(scene.audio_tracks.len(), 3, "looping music must tile into 3 slices");
+        assert!((scene.audio_tracks[0].trim_start_sec - 1.0).abs() < 1e-6);
+        assert_eq!(scene.audio_tracks[0].trim_end_sec, Some(4.0));
+        assert!((scene.audio_tracks[0].fade_in_sec - 0.25).abs() < 1e-6);
+        assert_eq!(scene.audio_tracks[0].fade_out_sec, 0.0);
+        assert_eq!(scene.audio_tracks[1].fade_in_sec, 0.0);
+        assert_eq!(scene.audio_tracks[1].fade_out_sec, 0.0);
+        assert_eq!(scene.audio_tracks[2].fade_in_sec, 0.0);
+        assert!((scene.audio_tracks[2].fade_out_sec - 0.4).abs() < 1e-6);
+
+        // Annotations: figure fallback, freehand_points normalized, auto-caption bottom aligned.
+        assert!(scene.annotations[0].figure.is_some());
+        let pts = scene.annotations[1].blur.as_ref().unwrap().freehand_points.as_ref().unwrap();
+        assert!((pts[0].x - 0.25).abs() < 1e-6 && (pts[0].y - 0.50).abs() < 1e-6);
+        assert_eq!(scene.annotations[2].text.as_ref().unwrap().vertical_align.as_deref(), Some("bottom"));
+
+        // Off-Menu shader effects compiled cleanly into SceneDescription.shader_effects.
+        assert_eq!(scene.shader_effects.len(), 1);
+        let fx = &scene.shader_effects[0];
+        assert_eq!(fx.target, ShaderEffectTarget::Both);
+        assert_eq!(fx.clip_index, Some(0));
+        assert!((fx.start_sec - 1.0).abs() < 1e-6 && (fx.end_sec - 4.0).abs() < 1e-6);
+        assert_eq!(fx.values.get("amount"), Some(&ShaderParamValue::Scalar(0.75)));
+        assert_eq!(fx.values.get("tint"), Some(&ShaderParamValue::Vector(vec![1.0, 0.0, 0.0, 1.0])));
+        assert_eq!(fx.animate.get("amount").map(Vec::len), Some(2));
+        assert_eq!(fx.animate["amount"][0].bezier, Some([0.0, 0.0, 0.58, 1.0]));
+
+        // `padding: 1` must be 1% (not 100%).
+        let ar_1 = compute_auto_aspect_ratio(&doc);
+        doc.legacy_editor.as_mut().unwrap()["padding"] = serde_json::json!(100);
+        let ar_100 = compute_auto_aspect_ratio(&doc);
+        assert!((ar_1 - ar_100).abs() > 0.05, "padding=1 must not behave like padding=100 ({ar_1} vs {ar_100})");
     }
 }

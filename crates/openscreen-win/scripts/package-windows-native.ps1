@@ -4,11 +4,14 @@
 .DESCRIPTION
     Compiles openscreen-win.exe, openscreen-cli.exe, and openscreen-mcp.exe in
     crates/ (--release by default), stages release/windows-native/ with the 18
-    i18n locales from src/i18n/locales/, runs strict Electron/Chromium absence
-    checks, runs smoke verification against the staged binaries when -Smoke is
-    set, and produces a portable .zip archive. Run npm run build:native:win
-    and npm run fetch:ffmpeg first. Supply -SpeechRuntimeDir with a matching
-    x64 Whisper and ONNX runtime for a build with local transcription.
+    i18n locales from src/i18n/locales/ and required public/ assets (wallpapers,
+    2D/3D cursor packs, bundled fonts, MediaPipe selfie-segmentation ONNX model,
+    and click SFX WAVs matching scripts/package-windows-preview.mjs), runs strict
+    Electron/Chromium absence checks, runs smoke verification against the staged
+    binaries when -Smoke is set, and produces a portable .zip archive. Run
+    npm run build:native:win and npm run fetch:ffmpeg first. Supply
+    -SpeechRuntimeDir with a matching x64 Whisper and ONNX runtime for a build
+    with local transcription.
 #>
 [CmdletBinding()]
 param(
@@ -58,6 +61,43 @@ $ExpectedLocales = @(
     "ar", "cs", "de", "en", "es", "fa", "fr", "it",
     "ja-JP", "ko-KR", "nl", "pl", "pt-BR", "ru", "tr", "vi", "zh-CN", "zh-TW"
 )
+$BundledFonts = @("Caveat", "IBMPlexMono", "Inter", "Lora", "Oswald", "Vazirmatn")
+$CursorThemes = @(
+    "default", "glass-lens", "pixel-candy", "pop-coral",
+    "prism-glow", "star-sprout", "studio-ink"
+)
+$DefaultExtraCursorShapes = @(
+    "app-starting", "closed-hand", "crosshair", "help", "move", "not-allowed",
+    "open-hand", "resize-ew", "resize-nesw", "resize-ns", "resize-nwse",
+    "text", "up-arrow", "wait"
+)
+$PublicAssetMappings = @()
+for ($i = 1; $i -le 18; $i++) {
+    $PublicAssetMappings += [ordered]@{ Rel = "public/wallpapers/wallpaper$i.jpg"; Src = Join-Path $RepoRoot "public\wallpapers\wallpaper$i.jpg" }
+    $PublicAssetMappings += [ordered]@{ Rel = "public/wallpapers/thumbs/wallpaper$i.jpg"; Src = Join-Path $RepoRoot "public\wallpapers\thumbs\wallpaper$i.jpg" }
+}
+foreach ($font in $BundledFonts) {
+    foreach ($suffix in @("Regular.ttf", "Bold.ttf", "OFL.txt")) {
+        $PublicAssetMappings += [ordered]@{ Rel = "public/fonts/$font-$suffix"; Src = Join-Path $RepoRoot "public\fonts\$font-$suffix" }
+    }
+}
+$GeistOflSrc = Join-Path $RepoRoot "src\assets\fonts\OFL.txt"
+if (Test-Path -LiteralPath $GeistOflSrc -PathType Leaf) {
+    $PublicAssetMappings += [ordered]@{ Rel = "public/fonts/Geist-OFL.txt"; Src = $GeistOflSrc }
+}
+foreach ($theme in $CursorThemes) {
+    $PublicAssetMappings += [ordered]@{ Rel = "public/cursors/$theme/arrow.png"; Src = Join-Path $RepoRoot "public\cursors\$theme\arrow.png" }
+    $PublicAssetMappings += [ordered]@{ Rel = "public/cursors/$theme/pointer.png"; Src = Join-Path $RepoRoot "public\cursors\$theme\pointer.png" }
+}
+foreach ($shape in $DefaultExtraCursorShapes) {
+    $PublicAssetMappings += [ordered]@{ Rel = "public/cursors/default/$shape.png"; Src = Join-Path $RepoRoot "public\cursors\default\$shape.png" }
+}
+$PublicAssetMappings += [ordered]@{
+    Rel = "public/mediapipe/selfie_segmentation/selfie_segmentation_landscape.onnx"
+    Src = Join-Path $RepoRoot "public\mediapipe\selfie_segmentation\selfie_segmentation_landscape.onnx"
+}
+$PublicAssetMappings += [ordered]@{ Rel = "public/sounds/click-down.wav"; Src = Join-Path $RepoRoot "public\sounds\click-down.wav" }
+$PublicAssetMappings += [ordered]@{ Rel = "public/sounds/click-up.wav"; Src = Join-Path $RepoRoot "public\sounds\click-up.wav" }
 
 if (-not $SkipBuild) {
     Write-Host "[package-windows-native] Building ($Profile): openscreen-win, openscreen-cli, openscreen-mcp"
@@ -77,7 +117,8 @@ if (-not $SkipBuild) {
     }
 }
 
-$TargetDir = Join-Path $CratesDir "target\$Profile"
+$CargoTargetRoot = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $CratesDir "target" }
+$TargetDir = Join-Path $CargoTargetRoot $Profile
 if (-not (Test-Path $TargetDir)) {
     throw "Cargo target directory not found: $TargetDir"
 }
@@ -92,6 +133,11 @@ foreach ($bin in $Binaries) {
         throw "Missing $src. Run npm run build:native:win and npm run fetch:ffmpeg and check the speech runtime if selected."
     }
     $Sources[$bin] = $src
+}
+foreach ($asset in $PublicAssetMappings) {
+    if (-not (Test-Path -LiteralPath $asset.Src -PathType Leaf)) {
+        throw "Missing required public asset '$($asset.Rel)': $($asset.Src)"
+    }
 }
 
 if (Test-Path -LiteralPath $StageDir) {
@@ -117,6 +163,15 @@ foreach ($loc in $ExpectedLocales) {
     if (-not (Test-Path $locDir)) {
         throw "Missing expected locale directory in bundle: $locDir"
     }
+}
+
+foreach ($asset in $PublicAssetMappings) {
+    $destPath = Join-Path $StageDir ($asset.Rel.Replace('/', '\'))
+    $destDir = Split-Path -Parent $destPath
+    if (-not (Test-Path -LiteralPath $destDir)) {
+        New-Item -ItemType Directory -Force -Path $destDir | Out-Null
+    }
+    Copy-Item -LiteralPath $asset.Src -Destination $destPath -Force
 }
 
 $LicenseSrc = Join-Path $RepoRoot "LICENSE"
@@ -166,6 +221,7 @@ $Manifest = [ordered]@{
     electronFree = $true
     speechRuntime = [bool]$SpeechRuntimeDir
     localesCount = $ExpectedLocales.Count
+    publicAssetsCount = $PublicAssetMappings.Count
     binaries = $ManifestItems
 }
 $Manifest | ConvertTo-Json -Depth 4 | Set-Content -Path (Join-Path $StageDir "bundle-manifest.json") -Encoding UTF8
@@ -215,6 +271,11 @@ try {
     foreach ($bin in $Binaries) {
         if (-not ($entries -contains $bin)) {
             throw "Zip archive missing required binary '$bin': $ArchivePath"
+        }
+    }
+    foreach ($asset in $PublicAssetMappings) {
+        if (-not ($entries -contains $asset.Rel)) {
+            throw "Zip archive missing required public asset '$($asset.Rel)': $ArchivePath"
         }
     }
     foreach ($entry in $entries) {

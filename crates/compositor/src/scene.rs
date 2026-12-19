@@ -816,6 +816,8 @@ pub struct SceneCrop {
 pub struct SceneAudio {
     #[serde(default)]
     pub gain_db: f32,
+    #[serde(default)]
+    pub voice_enhance: bool,
 }
 
 /// One imported audio track (issue #350) mixed over the assembled programme —
@@ -1074,9 +1076,9 @@ impl Scene {
 
     /// Whether clips `a` and `b` read one cursor track: the same file, turned the same way.
     fn same_cursor_track(&self, a: usize, b: usize) -> bool {
-        let turned = |i: usize| self.rotation_by_clip.get(i) == Some(&180);
+        let rot = |i: usize| self.rotation_by_clip.get(i).copied().unwrap_or(0) % 360;
         self.clips[a].screen_path == self.clips[b].screen_path
-            && turned(a) == turned(b)
+            && rot(a) == rot(b)
     }
 
     /// The smoothed cursor tracks the chains on clip `clip_index`'s track need, and the one it
@@ -1136,9 +1138,19 @@ impl Scene {
         Ok(serde_json::from_str(json)?)
     }
 
+    /// Normalized clockwise rotation in degrees (`0`, `90`, `180`, or `270`) of the active clip.
+    pub fn screen_rotation_deg(&self) -> u16 {
+        match self.rotation_by_clip.get(self.active_clip_index).copied().unwrap_or(0) % 360 {
+            90 => 90,
+            180 => 180,
+            270 => 270,
+            _ => 0,
+        }
+    }
+
     /// Whether the clip being composed is turned by 180°.
     pub fn screen_turned(&self) -> bool {
-        self.rotation_by_clip.get(self.active_clip_index) == Some(&180)
+        self.screen_rotation_deg() == 180
     }
 
     /// Copie de scène limitée aux régions du clip actif. `clipIndex` est l'identité fiable

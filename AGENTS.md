@@ -23,6 +23,48 @@ OpenScreen is a free, open-source screen recorder and video editor (Electron + R
 - Don't optimize for line count. A dense one-liner that hides control flow is worse than the explicit version.
 - Match the surrounding code's idiom rather than introducing a new pattern next to it.
 
+## Non-Negotiable Native V3 Architecture Invariants (SSOT Preview == Export, Zero-Copy, Off-Menu Shaders)
+
+Every OpenScreen V3 native shell (macOS SwiftUI/Metal, Windows Win32/DirectComposition, Linux GTK4/Libadwaita) **MUST render Live Preview from the exact same `crates/compositor` GPU engine that renders Export**. Never fork visual effects into parallel 2D Swift/Metal/Cairo/D2D preview approximations.
+
+### 1. Single Source of Truth (`Preview == Export`) & Zero-Copy Bridges
+
+- **Shared Core & Compositor (`crates/openscreen-core/src/scene.rs`, `crates/openscreen-app/src/scene_assets.rs`, `crates/compositor/`)**:
+  - One canonical `AxcutDocument -> SceneDescription -> Compositor::compose_frame` pipeline owns 100% of rendered pixels: 3D zoom (`left`/`right`/`orbit` + `depthOfField`), spring/bezier easing & auto-follow-cursor, zoom & cursor motion blur, 3D/sculpted/glass-lens cursors + click ripples/recoil, 3D device frames, animated wallpapers, ONNX webcam AI cutout/blur/custom backgrounds, privacy blur/mosaic, captions, and runtime Off-Menu `shader_effects`.
+  - `crates/openscreen-core/src/scene.rs` MUST NEVER hardcode `shader_effects: Vec::new()` or `depth_of_field: true`.
+- **macOS (`crates/openscreen-win/src/mac_bridge.rs` → `native/macos/OpenScreenCoreBridge/` → `CAMetalLayer`)**:
+  - Main live preview MUST route through `os_mac_preview_*` (`compositor_macos::Compositor` sharing Swift's `MTLDevice` + `MTLCommandQueue` via `Gpu::from_existing`), blitting `rt_texture_ptr()` zero-copy VRAM→VRAM in a single thin fullscreen textured quad.
+  - `native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Preview/` and `OpenScreenCoreBridge/` MUST NOT call CPU-copy preview APIs (`AVAssetImageGenerator`, `copyCGImage`, `makePausedCGImage`) and MUST NOT duplicate multi-pass video-compositing MSL shaders (wallpapers, 3D zoom, 3D cursor, webcam blur, annotations) outside the thin fullscreen `rt` blit pass.
+- **Windows (`crates/openscreen-win/src/compositor_bridge.rs` → D3D11 / DirectComposition)**:
+  - Main live preview MUST route through `openscreen_compositor::Compositor` into zero-copy D3D11 shared textures (`AsyncVideoWorker` + `Nv12GopCache`).
+  - `compositor_bridge.rs` MUST NOT call `comp.clear_cursor()` when `!cursorShow` (cursor telemetry stays loaded for Auto-Focus Zoom and 9:16 Follow-Cursor while only the rendered cursor visual is hidden).
+  - `crates/openscreen-win/scripts/package-windows-native.ps1` MUST stage bundled `public/` assets (`wallpapers/`, `cursors/`, `fonts/`, `sounds/`, `mediapipe/`) matching CI packaging.
+- **Linux (`native/linux/openscreen-linux/src/compositor_bridge.rs` → `src/gpu_surface.rs`)**:
+  - Main live preview MUST route through `openscreen_compositor::Compositor` (re-exported via `openscreen_app::openscreen_compositor`, `--locked` safe) with zero-copy Vulkan `ExportableStaging` DMA-BUF → `gdk::DmabufTextureBuilder` (`DRM_FORMAT_ABGR8888`, `DRM_FORMAT_MOD_LINEAR`, premultiplied) and `readback_direct()` → `gdk::MemoryTexture` fallback on `llvmpipe`/Xvfb hosts (still 100% SSOT pixels).
+  - `gpu_surface.rs` (`StageGpuPaintable`) and `compositor_bridge.rs` MUST NOT spawn `ffmpeg` CLI subprocesses or draw Cairo cursor sprites / annotations / device-frame chrome in main preview — `overlay_canvas` draws transient interactive gizmos ONLY (zoom reticle, selection box, PiP drag outline).
+  - Linux UI writers (`widgets/inspector.rs`, `ui_state.rs`) MUST normalize `backgroundBlur` and `motionBlurAmount` to canonical `0.0..1.0` (never raw `0..100` percentages).
+
+### 2. Off-Menu Runtime `shader_effects` & UI-to-Core Schema Parity
+
+- Agent-authored WGSL `shader_effects` (via MCP or in-app AI agent tools) MUST compile cleanly into `SceneDescription.shader_effects` and execute identically in Live Preview and Export across macOS (Metal), Windows (D3D11), and Linux (Vulkan/wgpu).
+- Every `doc.legacy_editor` effect key and `Document` enum (`BlurType`, `TextAnimationKind`) written by any native frontend MUST match Core's canonical schema in `crates/openscreen-core/src/{scene,document,captions,audio_live}.rs` and `crates/openscreen-app/src/scene_assets.rs` — dead/misnamed keys or invalid serde literals (e.g. `shadowLevel`, `cameraBackgroundMode`, `cursorSmooth`, Blur `"smooth"`, TextAnimation `"slide"`) fail CI immediately.
+
+### 3. Mandatory CI Enforcement Gates
+
+Run these gates locally before opening or updating any native PR (all three run automatically in `.github/workflows/native-{macos,windows,linux}.yml`):
+
+1. **SSOT Architecture & Schema Gate (`< 1s`)**:
+   - `node scripts/verify-ssot-architecture.mjs --platform=all --strict` (also supports `--platform=core|macos|windows|linux` and `--json`).
+   - Enforces `core-offmenu-shader-effects-live`, `{macos,linux,windows}-preview-uses-compositor-ssot`, `ui-schema-read-coverage`, and `pixel-parity-tests-present`.
+2. **Native Interaction Linter Gate (`< 1s`)**:
+   - `node scripts/verify-native-interactions.mjs --platform=all --strict`
+   - Enforces hit-testing, pointer cursor styling, layout, and interaction invariants across SwiftUI/AppKit, GTK4, and Win32/Direct2D.
+3. **3-OS `Preview == Export` Pixel-Diff CI Gate**:
+   - Every native platform CI job executes a real registered pixel-parity test rendering a multi-effect scene (3D Zoom, 3D Cursor, Motion Blur, Off-Menu `shader_effects`, Device Frame, Webcam PiP, Annotations, Captions) through both Live Preview and Export:
+     - **macOS**: `swift test` in `native/macos/OpenScreenApp` (`Preview == Export` via `os_mac_preview_*` + `compositor_macos`).
+     - **Windows**: `cargo test --locked -p openscreen-win --features compositor-bridge` (`compositor_bridge` vs `Compositor` export).
+     - **Linux**: `xvfb-run ... cargo test --locked --manifest-path native/linux/openscreen-linux/Cargo.toml` with `mesa-vulkan-drivers` (`lavapipe` `compositor_bridge` vs `Compositor` export).
+
 ## Project layout
 
 - `src/` — React app: UI, editor components, timeline, i18n, captioning/cursor/exporter libs

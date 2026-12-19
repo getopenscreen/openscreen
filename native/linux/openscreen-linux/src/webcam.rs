@@ -51,7 +51,10 @@ pub enum WebcamBackend {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WebcamPreviewMode {
-    Visible { width: i32, height: i32 },
+    Visible {
+        width: i32,
+        height: i32,
+    },
     /// On Wayland, collapsing/hiding a live camera preview shrinks its surface to `1x1`
     /// instead of tearing down or exclusively reclaiming the V4L2/PipeWire camera mid-session.
     WaylandMinimized1x1,
@@ -90,7 +93,7 @@ impl WebcamPreviewState {
         } else {
             WebcamPreviewMode::Visible {
                 width: 240,
-                height: 180,
+                height: 135,
             }
         };
     }
@@ -100,7 +103,7 @@ impl WebcamPreviewState {
         self.mode = if enabled {
             WebcamPreviewMode::Visible {
                 width: 240,
-                height: 180,
+                height: 135,
             }
         } else {
             WebcamPreviewMode::Hidden
@@ -160,15 +163,7 @@ impl LiveCameraPreviewStream {
                     "-i",
                 ])
                 .arg(&device_path)
-                .args([
-                    "-vf",
-                    &vf,
-                    "-pix_fmt",
-                    "rgba",
-                    "-f",
-                    "rawvideo",
-                    "pipe:1",
-                ])
+                .args(["-vf", &vf, "-pix_fmt", "rgba", "-f", "rawvideo", "pipe:1"])
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
@@ -297,7 +292,10 @@ pub fn enumerate_v4l2_devices() -> Vec<WebcamDevice> {
         })
         .collect();
     paths.sort();
-    paths.into_iter().filter_map(|p| probe_v4l2_device(&p)).collect()
+    paths
+        .into_iter()
+        .filter_map(|p| probe_v4l2_device(&p))
+        .collect()
 }
 
 /// Request access to the PipeWire Camera portal (`org.freedesktop.portal.Camera`).
@@ -327,14 +325,14 @@ mod tests {
         assert_eq!(cam.surface_dimensions(), (0, 0));
 
         cam.set_enabled(true);
-        assert_eq!(cam.surface_dimensions(), (240, 180));
+        assert_eq!(cam.surface_dimensions(), (240, 135));
 
         cam.set_minimized(true);
         assert_eq!(cam.mode, WebcamPreviewMode::WaylandMinimized1x1);
         assert_eq!(cam.surface_dimensions(), (1, 1));
 
         cam.set_minimized(false);
-        assert_eq!(cam.surface_dimensions(), (240, 180));
+        assert_eq!(cam.surface_dimensions(), (240, 135));
 
         // Enumerating /dev/video* never panics even in containers without video devices.
         let _devices = enumerate_v4l2_devices();

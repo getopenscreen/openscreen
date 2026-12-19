@@ -38,7 +38,7 @@ private final class MasterClockPublisherState: @unchecked Sendable {
     func start(atTimelineSec startSec: Double, durationSec dur: Double, rate r: Double, loopEnabled loop: Bool, clock newClock: OpenScreenPlaybackClock) {
         let now = CACurrentMediaTime()
         let clampedStart = max(0, dur > 0 ? min(startSec, dur) : startSec)
-        let safeRate = max(0.1, min(8.0, r))
+        let safeRate = max(0.1, min(16.0, r))
         lock.lock()
         clock = newClock
         playing = true
@@ -58,7 +58,7 @@ private final class MasterClockPublisherState: @unchecked Sendable {
 
     func update(rate r: Double, durationSec dur: Double, loopEnabled loop: Bool) {
         let now = CACurrentMediaTime()
-        let safeRate = max(0.1, min(8.0, r))
+        let safeRate = max(0.1, min(16.0, r))
         lock.lock()
         if playing {
             let current = anchorTimelineSec + (now - anchorHostSec) * rate
@@ -188,10 +188,15 @@ public final class LiveAudioEngine: ObservableObject {
         var startSourceSec: Double
         var startHostSec: Double
         var rate: Double
+        var fileDurationSec: Double
         var active: Bool
 
         func estimatedSourceSec(at hostSec: Double) -> Double {
             startSourceSec + max(0.0, hostSec - startHostSec) * rate
+        }
+
+        func reachedFileEnd(at hostSec: Double) -> Bool {
+            fileDurationSec > 0.05 && estimatedSourceSec(at: hostSec) >= fileDurationSec - 0.02
         }
     }
 
@@ -325,11 +330,12 @@ public final class LiveAudioEngine: ObservableObject {
         loopEnabled: Bool = false,
         clock: OpenScreenPlaybackClock,
         initialPlan: AudioMixerPlanDTO? = nil,
-        masterGain: Float = 1.0
+        masterGain: Float = 1.0,
+        transportRate: Double = 1.0
     ) {
         masterState.start(atTimelineSec: startSec, durationSec: durationSec, rate: rate, loopEnabled: loopEnabled, clock: clock)
         if let plan = initialPlan {
-            applyMixerPlan(plan, masterGain: masterGain, playing: true)
+            applyMixerPlan(plan, masterGain: masterGain, playing: true, transportRate: transportRate)
         } else {
             schedulePrimaryAudio(atSourceSec: startSec, rate: rate, assetURL: primaryAudioURL)
         }
@@ -338,7 +344,12 @@ public final class LiveAudioEngine: ObservableObject {
 
     public func updateMasterRateAndLoop(rate: Double, durationSec: Double, loopEnabled: Bool) {
         masterState.update(rate: rate, durationSec: durationSec, loopEnabled: loopEnabled)
-        primaryTimePitch.rate = Float(max(0.25, min(4.0, rate)))
+        if rate > 4.0 {
+            primaryPlayer.stop()
+            primarySchedule = nil
+        } else {
+            primaryTimePitch.rate = Float(max(0.25, min(4.0, rate)))
+        }
     }
 
     public func seekMasterClock(to sec: Double, clock: OpenScreenPlaybackClock) {
@@ -372,10 +383,16 @@ public final class LiveAudioEngine: ObservableObject {
             primarySchedule = nil
             return
         }
+        guard rate <= 4.0 else {
+            primaryPlayer.stop()
+            primarySchedule = nil
+            return
+        }
         startEngineIfNeeded()
         guard engine.isRunning else { return }
         primaryPlayer.stop()
         let sr = file.processingFormat.sampleRate
+        let fileDurSec = sr > 0 ? (Double(file.length) / sr) : 0.0
         let startFrame = AVAudioFramePosition(max(0, sourceSec * sr))
         guard startFrame < file.length else {
             primarySchedule = nil
@@ -391,6 +408,7 @@ public final class LiveAudioEngine: ObservableObject {
             startSourceSec: sourceSec,
             startHostSec: CACurrentMediaTime(),
             rate: safeRate,
+            fileDurationSec: fileDurSec,
             active: true
         )
     }
@@ -419,6 +437,11 @@ public final class LiveAudioEngine: ObservableObject {
     ) {
         let pair = ensureAuxiliaryPair(for: trackId)
         pair.player.volume = volume
+        guard rate <= 4.0 else {
+            pair.player.stop()
+            auxiliarySchedules.removeValue(forKey: trackId)
+            return
+        }
         let safeRate = max(0.25, min(4.0, rate))
         pair.pitch.rate = Float(safeRate)
         guard let file = audioFile(for: assetURL) else {
@@ -430,7 +453,15 @@ public final class LiveAudioEngine: ObservableObject {
         guard engine.isRunning else { return }
         pair.player.stop()
         let sr = file.processingFormat.sampleRate
-        let startFrame = AVAudioFramePosition(max(0, sourceSec * sr))
+        let fileDurSec = sr > 0 ? (Double(file.length) / sr) : 0.0
+        let wrappedSourceSec: Double = {
+            guard fileDurSec > 1e-3 else { return max(0.0, sourceSec) }
+            if sourceSec >= fileDurSec {
+                return sourceSec.truncatingRemainder(dividingBy: fileDurSec)
+            }
+            return max(0.0, sourceSec)
+        }()
+        let startFrame = AVAudioFramePosition(max(0, wrappedSourceSec * sr))
         guard startFrame < file.length else {
             auxiliarySchedules.removeValue(forKey: trackId)
             return
@@ -440,9 +471,10 @@ public final class LiveAudioEngine: ObservableObject {
         pair.player.play()
         auxiliarySchedules[trackId] = ScheduledPlaybackState(
             assetURL: assetURL,
-            startSourceSec: sourceSec,
+            startSourceSec: wrappedSourceSec,
             startHostSec: CACurrentMediaTime(),
             rate: safeRate,
+            fileDurationSec: fileDurSec,
             active: true
         )
     }
@@ -472,11 +504,19 @@ public final class LiveAudioEngine: ObservableObject {
     /// Applies the exact gains, mute gates, clip switches, fade envelopes, and playback rates returned
     /// by `os_audio_resolve_mix_json` (`AudioMixerPlanDTO`), scheduling both the active primary clip
     /// and every active auxiliary/voiceover/narration/music track at their exact source timestamps.
-    public func applyMixerPlan(_ plan: AudioMixerPlanDTO, masterGain: Float = 1.0, playing: Bool? = nil) {
+    public func applyMixerPlan(
+        _ plan: AudioMixerPlanDTO,
+        masterGain: Float = 1.0,
+        playing: Bool? = nil,
+        transportRate: Double = 1.0
+    ) {
         let isPlaying = playing ?? masterState.isCurrentlyPlaying()
         let now = CACurrentMediaTime()
+        let safeTransportRate = max(0.1, min(16.0, transportRate))
         currentPlan = plan
-        let nextPrimaryGain: Float = plan.primaryMuted ? 0.0 : (plan.primaryGain * masterGain)
+        let effectivePrimaryRate = max(0.1, min(16.0, plan.playbackRate * safeTransportRate))
+        let shuttleSilent = effectivePrimaryRate > 4.0
+        let nextPrimaryGain: Float = (plan.primaryMuted || shuttleSilent) ? 0.0 : (plan.primaryGain * masterGain)
         if primaryMutedApplied != plan.primaryMuted {
             primaryMutedApplied = plan.primaryMuted
         }
@@ -484,18 +524,19 @@ public final class LiveAudioEngine: ObservableObject {
             primaryGainApplied = nextPrimaryGain
         }
         primaryPlayer.volume = nextPrimaryGain
-        let primaryRate = max(0.25, min(4.0, plan.playbackRate))
+        let primaryRate = max(0.25, min(4.0, effectivePrimaryRate))
         primaryTimePitch.rate = Float(primaryRate)
         if activePrimaryAssetId != plan.primaryAssetId {
             activePrimaryAssetId = plan.primaryAssetId
         }
 
         let primaryURL: URL? = plan.primaryAssetId.flatMap { documentAssetURLs[$0] } ?? primaryAudioURL
-        if isPlaying, !plan.primaryMuted, let srcSec = plan.sourceTimeSec, let primaryURL {
+        if isPlaying, !plan.primaryMuted, !shuttleSilent, let srcSec = plan.sourceTimeSec, let primaryURL {
             let needsReschedule: Bool = {
                 guard let sched = primarySchedule, sched.active else { return true }
                 if sched.assetURL != primaryURL { return true }
                 if abs(sched.rate - primaryRate) > 0.01 { return true }
+                if sched.reachedFileEnd(at: now) { return true }
                 return abs(sched.estimatedSourceSec(at: now) - srcSec) > 0.16
             }()
             if needsReschedule {
@@ -509,20 +550,23 @@ public final class LiveAudioEngine: ObservableObject {
         var nextStates: [String: AudioTrackRuntimeState] = [:]
         var nextActiveAuxIds: Set<String> = []
         for track in plan.tracks {
-            let effGain: Float = track.muted ? 0.0 : (track.gain * masterGain)
-            let trackRate = max(0.25, min(4.0, track.playbackRate))
+            let effTrackRate = max(0.1, min(16.0, track.playbackRate * safeTransportRate))
+            let trackShuttleSilent = effTrackRate > 4.0
+            let effGain: Float = (track.muted || trackShuttleSilent) ? 0.0 : (track.gain * masterGain)
+            let clampedTrackRate = max(0.25, min(4.0, effTrackRate))
             let resolvedURL = documentAssetURLs[track.assetId] ?? loadedAssetURLs[track.trackId]
 
             if let pair = auxiliaryNodes[track.trackId] {
                 pair.player.volume = effGain
-                pair.pitch.rate = Float(trackRate)
+                pair.pitch.rate = Float(clampedTrackRate)
             }
-            if isPlaying, !track.muted, let url = resolvedURL {
+            if isPlaying, !track.muted, !trackShuttleSilent, let url = resolvedURL {
                 nextActiveAuxIds.insert(track.trackId)
                 let needsReschedule: Bool = {
                     guard let sched = auxiliarySchedules[track.trackId], sched.active else { return true }
                     if sched.assetURL != url { return true }
-                    if abs(sched.rate - trackRate) > 0.01 { return true }
+                    if abs(sched.rate - clampedTrackRate) > 0.01 { return true }
+                    if sched.reachedFileEnd(at: now) { return true }
                     return abs(sched.estimatedSourceSec(at: now) - track.sourceTimeSec) > 0.16
                 }()
                 if needsReschedule {
@@ -530,7 +574,7 @@ public final class LiveAudioEngine: ObservableObject {
                         trackId: track.trackId,
                         assetURL: url,
                         sourceSec: track.sourceTimeSec,
-                        rate: trackRate,
+                        rate: clampedTrackRate,
                         volume: effGain
                     )
                 }
@@ -545,7 +589,7 @@ public final class LiveAudioEngine: ObservableObject {
                 effectiveGain: effGain,
                 muted: track.muted,
                 sourceTimeSec: track.sourceTimeSec,
-                playbackRate: track.playbackRate
+                playbackRate: effTrackRate
             )
         }
 

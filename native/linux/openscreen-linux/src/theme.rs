@@ -92,12 +92,14 @@ pub fn connect_high_contrast_changed<F: Fn(AccessibilityPrefs) + 'static>(
         return None;
     }
     let style_manager = adw::StyleManager::default();
-    Some(style_manager.connect_notify_local(Some("high-contrast"), move |sm, _| {
-        on_change(AccessibilityPrefs {
-            reduce_transparency: false,
-            high_contrast: sm.is_high_contrast(),
-        });
-    }))
+    Some(
+        style_manager.connect_notify_local(Some("high-contrast"), move |sm, _| {
+            on_change(AccessibilityPrefs {
+                reduce_transparency: false,
+                high_contrast: sm.is_high_contrast(),
+            });
+        }),
+    )
 }
 
 fn reload_live_theme_css(mode: ThemeMode, high_contrast: bool) {
@@ -214,11 +216,7 @@ impl ThemeTokensGtkExt for ThemeTokens {
 
         // Subtle tonal elevation on Libadwaita panels/popovers/modals (100% solid opaque).
         let panel_border_w = if opaque { "1.5px" } else { "1px" };
-        let panel_border_color = if opaque {
-            fg.as_str()
-        } else {
-            border.as_str()
-        };
+        let panel_border_color = if opaque { fg.as_str() } else { border.as_str() };
         let panel_shadow = if opaque {
             "none"
         } else if is_dark {
@@ -345,6 +343,23 @@ popover > contents {{
     border-radius: {r_popover}px;
     box-shadow: {panel_shadow};
     color: {fg};
+}}
+popover.openscreen-hud-popover > contents {{
+    background-color: {osd_popover_bg};
+    border: {osd_border_w} solid {osd_border_color};
+    border-radius: {r_popover}px;
+    box-shadow: {osd_popover_shadow};
+    color: #e6e9ef;
+    padding: 0;
+}}
+popover.openscreen-hud-popover .openscreen-popover-surface {{
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+    color: #e6e9ef;
+    padding: 12px;
 }}
 .openscreen-header {{
     background-color: {bg};
@@ -1014,15 +1029,15 @@ window.osd.openscreen-camera-bubble,
 }}
 .openscreen-countdown-pill,
 .osd.openscreen-countdown-pill {{
-    background-color: {countdown_bg};
-    background-image: {osd_bg_image};
-    border: 2px solid {hud_brand};
-    border-radius: 28px;
-    box-shadow: {osd_shadow};
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
     color: #ffffff;
     font-size: 64px;
     font-weight: 800;
-    padding: 24px 48px;
+    padding: 0;
 }}
 .openscreen-popover-surface {{
     background-color: {osd_popover_bg};
@@ -1185,11 +1200,7 @@ pub fn set_interactive_cursor<W: IsA<gtk4::Widget>>(widget: &W) {
 /// insensitive, updating automatically on `notify::sensitive`.
 pub fn set_text_cursor<W: IsA<gtk4::Widget>>(widget: &W) {
     let w: &gtk4::Widget = widget.as_ref();
-    w.set_cursor_from_name(Some(if w.is_sensitive() {
-        "text"
-    } else {
-        "default"
-    }));
+    w.set_cursor_from_name(Some(if w.is_sensitive() { "text" } else { "default" }));
     if !w.has_css_class(MANAGED_TEXT_CLASS) {
         w.add_css_class(MANAGED_TEXT_CLASS);
         w.connect_notify_local(Some("sensitive"), |target, _| {

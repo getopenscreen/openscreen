@@ -219,7 +219,7 @@ public enum OpenScreenAppServices {
         return URL(fileURLWithPath: consumeOwnedString(owned), isDirectory: true)
     }
 
-    // MARK: Theme, Locales, Icons & Curated Presets
+    // MARK: Theme, Design Profile, Locales, Icons & Curated Presets
 
     public static func themeTokensJSON(darkMode: Bool) throws -> String {
         var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
@@ -231,6 +231,44 @@ public enum OpenScreenAppServices {
         let json = try themeTokensJSON(darkMode: darkMode)
         guard let data = json.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
         return try bridgeDecoder.decode(ThemeTokensDTO.self, from: data)
+    }
+
+    public static func designProfileJSON(
+        platform: String = "macos",
+        darkMode: Bool,
+        reduceTransparency: Bool = false,
+        highContrast: Bool = false
+    ) throws -> String {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try platform.withCString { ptr in
+            try checkStatus(
+                os_app_design_profile_json(
+                    ptr,
+                    platform.utf8.count,
+                    darkMode,
+                    reduceTransparency,
+                    highContrast,
+                    &owned
+                )
+            )
+        }
+        return consumeOwnedString(owned)
+    }
+
+    public static func designProfile(
+        platform: String = "macos",
+        darkMode: Bool,
+        reduceTransparency: Bool = false,
+        highContrast: Bool = false
+    ) throws -> DesignProfileDTO {
+        let json = try designProfileJSON(
+            platform: platform,
+            darkMode: darkMode,
+            reduceTransparency: reduceTransparency,
+            highContrast: highContrast
+        )
+        guard let data = json.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
+        return try bridgeDecoder.decode(DesignProfileDTO.self, from: data)
     }
 
     public static func supportedLocales() throws -> [String] {
@@ -701,5 +739,272 @@ public extension OpenScreenDocument {
         var added: Int = 0
         try checkStatus(os_app_transcript_cut_silences(handle, minGapSec, &added))
         return added
+    }
+}
+
+// MARK: - Pure-Native OS DesignProfile DTOs (`os_app_design_profile_json`)
+
+public enum InkPolarityDTO: String, Codable, Equatable, Hashable, Sendable {
+    case lightOnDark
+    case darkOnLight
+    case opaqueDarkInk
+}
+
+public struct AccessibilityPrefsDTO: Codable, Equatable, Hashable, Sendable {
+    public let reduceTransparency: Bool
+    public let highContrast: Bool
+
+    public init(reduceTransparency: Bool = false, highContrast: Bool = false) {
+        self.reduceTransparency = reduceTransparency
+        self.highContrast = highContrast
+    }
+
+    public var prefersOpaque: Bool {
+        reduceTransparency || highContrast
+    }
+}
+
+public struct CornerRadiusScaleDTO: Codable, Equatable, Sendable {
+    public let window: Float
+    public let panel: Float
+    public let popover: Float
+    public let hudBar: Float
+    public let hudPad: Float
+    public let hudButton: Float
+    public let control: Float
+    public let timelineClip: Float
+    public let timelineRegion: Float
+    public let tooltip: Float
+    public let badge: Float
+
+    public init(
+        window: Float,
+        panel: Float,
+        popover: Float,
+        hudBar: Float,
+        hudPad: Float,
+        hudButton: Float,
+        control: Float,
+        timelineClip: Float,
+        timelineRegion: Float,
+        tooltip: Float,
+        badge: Float
+    ) {
+        self.window = window
+        self.panel = panel
+        self.popover = popover
+        self.hudBar = hudBar
+        self.hudPad = hudPad
+        self.hudButton = hudButton
+        self.control = control
+        self.timelineClip = timelineClip
+        self.timelineRegion = timelineRegion
+        self.tooltip = tooltip
+        self.badge = badge
+    }
+
+    public static func concentricInner(outer: Float, pad: Float, minRadius: Float) -> Float {
+        max(0.0, max(minRadius, outer - pad))
+    }
+
+    public static let macosFallback = CornerRadiusScaleDTO(
+        window: 16.0,
+        panel: 16.0,
+        popover: 14.0,
+        hudBar: 17.0,
+        hudPad: 7.0,
+        hudButton: 10.0,
+        control: 8.0,
+        timelineClip: 12.0,
+        timelineRegion: 8.0,
+        tooltip: 8.0,
+        badge: 9999.0
+    )
+}
+
+public struct TintedGlassSpecDTO: Codable, Equatable, Sendable {
+    public let fillTopAlpha: Float
+    public let fillBotAlpha: Float
+    public let sheenTopAlpha: Float
+    public let sheenStop: Float
+    public let rimTopAlpha: Float
+    public let rimBotAlpha: Float
+    public let selectedFillTopAlpha: Float
+    public let selectedFillBotAlpha: Float
+    public let selectedRimWidth: Float
+    public let glowAlpha: Float
+    public let inkPolarity: InkPolarityDTO
+    public let opaqueFallback: Bool
+
+    public init(
+        fillTopAlpha: Float,
+        fillBotAlpha: Float,
+        sheenTopAlpha: Float,
+        sheenStop: Float,
+        rimTopAlpha: Float,
+        rimBotAlpha: Float,
+        selectedFillTopAlpha: Float,
+        selectedFillBotAlpha: Float,
+        selectedRimWidth: Float,
+        glowAlpha: Float,
+        inkPolarity: InkPolarityDTO,
+        opaqueFallback: Bool
+    ) {
+        self.fillTopAlpha = fillTopAlpha
+        self.fillBotAlpha = fillBotAlpha
+        self.sheenTopAlpha = sheenTopAlpha
+        self.sheenStop = sheenStop
+        self.rimTopAlpha = rimTopAlpha
+        self.rimBotAlpha = rimBotAlpha
+        self.selectedFillTopAlpha = selectedFillTopAlpha
+        self.selectedFillBotAlpha = selectedFillBotAlpha
+        self.selectedRimWidth = selectedRimWidth
+        self.glowAlpha = glowAlpha
+        self.inkPolarity = inkPolarity
+        self.opaqueFallback = opaqueFallback
+    }
+
+    public var baseRimWidth: Float {
+        opaqueFallback ? 1.5 : 1.0
+    }
+
+    public static let opaqueFallbackSpec = TintedGlassSpecDTO(
+        fillTopAlpha: 1.0,
+        fillBotAlpha: 1.0,
+        sheenTopAlpha: 0.0,
+        sheenStop: 0.0,
+        rimTopAlpha: 1.0,
+        rimBotAlpha: 1.0,
+        selectedFillTopAlpha: 1.0,
+        selectedFillBotAlpha: 1.0,
+        selectedRimWidth: 2.0,
+        glowAlpha: 0.0,
+        inkPolarity: .opaqueDarkInk,
+        opaqueFallback: true
+    )
+
+    public static func smokedFallback(darkMode: Bool, prefs: AccessibilityPrefsDTO) -> TintedGlassSpecDTO {
+        if prefs.prefersOpaque {
+            return .opaqueFallbackSpec
+        }
+        if darkMode {
+            return TintedGlassSpecDTO(
+                fillTopAlpha: 0.25,
+                fillBotAlpha: 0.16,
+                sheenTopAlpha: 0.20,
+                sheenStop: 0.42,
+                rimTopAlpha: 0.68,
+                rimBotAlpha: 0.28,
+                selectedFillTopAlpha: 0.38,
+                selectedFillBotAlpha: 0.28,
+                selectedRimWidth: 1.75,
+                glowAlpha: 0.35,
+                inkPolarity: .lightOnDark,
+                opaqueFallback: false
+            )
+        }
+        return TintedGlassSpecDTO(
+            fillTopAlpha: 0.20,
+            fillBotAlpha: 0.12,
+            sheenTopAlpha: 0.65,
+            sheenStop: 0.42,
+            rimTopAlpha: 0.55,
+            rimBotAlpha: 0.32,
+            selectedFillTopAlpha: 0.30,
+            selectedFillBotAlpha: 0.22,
+            selectedRimWidth: 1.75,
+            glowAlpha: 0.22,
+            inkPolarity: .darkOnLight,
+            opaqueFallback: false
+        )
+    }
+
+    public static func gemstoneFallback(darkMode: Bool, prefs: AccessibilityPrefsDTO) -> TintedGlassSpecDTO {
+        if prefs.prefersOpaque {
+            return .opaqueFallbackSpec
+        }
+        if darkMode {
+            return TintedGlassSpecDTO(
+                fillTopAlpha: 0.80,
+                fillBotAlpha: 0.68,
+                sheenTopAlpha: 0.28,
+                sheenStop: 0.42,
+                rimTopAlpha: 0.48,
+                rimBotAlpha: 0.12,
+                selectedFillTopAlpha: 0.90,
+                selectedFillBotAlpha: 0.80,
+                selectedRimWidth: 2.0,
+                glowAlpha: 0.30,
+                inkPolarity: .opaqueDarkInk,
+                opaqueFallback: false
+            )
+        }
+        return TintedGlassSpecDTO(
+            fillTopAlpha: 0.88,
+            fillBotAlpha: 0.78,
+            sheenTopAlpha: 0.38,
+            sheenStop: 0.42,
+            rimTopAlpha: 0.55,
+            rimBotAlpha: 0.18,
+            selectedFillTopAlpha: 0.96,
+            selectedFillBotAlpha: 0.88,
+            selectedRimWidth: 2.0,
+            glowAlpha: 0.14,
+            inkPolarity: .opaqueDarkInk,
+            opaqueFallback: false
+        )
+    }
+}
+
+public struct DesignProfileDTO: Codable, Equatable, Sendable {
+    public let platform: String
+    public let darkMode: Bool
+    public let accessibility: AccessibilityPrefsDTO
+    public let radii: CornerRadiusScaleDTO
+    public let smokedPill: TintedGlassSpecDTO
+    public let gemstonePill: TintedGlassSpecDTO
+    public let chromeUsesOsMaterial: Bool
+    public let preferredWindowBackdrop: String
+
+    public init(
+        platform: String,
+        darkMode: Bool,
+        accessibility: AccessibilityPrefsDTO,
+        radii: CornerRadiusScaleDTO,
+        smokedPill: TintedGlassSpecDTO,
+        gemstonePill: TintedGlassSpecDTO,
+        chromeUsesOsMaterial: Bool,
+        preferredWindowBackdrop: String
+    ) {
+        self.platform = platform
+        self.darkMode = darkMode
+        self.accessibility = accessibility
+        self.radii = radii
+        self.smokedPill = smokedPill
+        self.gemstonePill = gemstonePill
+        self.chromeUsesOsMaterial = chromeUsesOsMaterial
+        self.preferredWindowBackdrop = preferredWindowBackdrop
+    }
+
+    public static func macosFallback(
+        darkMode: Bool,
+        reduceTransparency: Bool = false,
+        highContrast: Bool = false
+    ) -> DesignProfileDTO {
+        let prefs = AccessibilityPrefsDTO(
+            reduceTransparency: reduceTransparency,
+            highContrast: highContrast
+        )
+        let opaque = prefs.prefersOpaque
+        return DesignProfileDTO(
+            platform: "macos",
+            darkMode: darkMode,
+            accessibility: prefs,
+            radii: .macosFallback,
+            smokedPill: .smokedFallback(darkMode: darkMode, prefs: prefs),
+            gemstonePill: .gemstoneFallback(darkMode: darkMode, prefs: prefs),
+            chromeUsesOsMaterial: !opaque,
+            preferredWindowBackdrop: opaque ? "solid" : "hudWindow"
+        )
     }
 }

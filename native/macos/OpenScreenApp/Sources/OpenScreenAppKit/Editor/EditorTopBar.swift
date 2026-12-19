@@ -64,17 +64,144 @@ public struct EditorTopBar: View {
         return max(74, ceil(widest) + 24)
     }
 
+    private var topBarLeadingInset: CGFloat {
+        if #available(macOS 26, *) {
+            return 90
+        }
+        return 82
+    }
+
+    private var topBarTrailingInset: CGFloat {
+        if #available(macOS 26, *) {
+            return 24
+        }
+        return 20
+    }
+
     public var body: some View {
         let p = services.palette
-        let tabWidth = Self.modeTabWidth(i18n)
+        let snapshot = EditorTopBarSnapshot(
+            mode: controller.mode,
+            chatOpen: controller.chatOpen,
+            projectTitle: controller.document.project.title,
+            dirty: controller.dirty,
+            canUndo: controller.canUndo,
+            canRedo: controller.canRedo,
+            isEmptyProject: controller.isEmptyProject,
+            openMenu: openMenu,
+            palette: p,
+            locale: i18n.currentLocale,
+            isManagedChannel: updater.isManagedChannel,
+            preparedUpdateVersion: updater.preparedUpdate?.version,
+            isRecordingOrSaving: capture.isRecording || capture.isSaving,
+            isEditingTitle: isEditingTitle,
+            draftTitle: draftTitle,
+            leadingInset: topBarLeadingInset,
+            trailingInset: topBarTrailingInset
+        )
+        EditorTopBarContentView(
+            snapshot: snapshot,
+            i18n: i18n,
+            draftTitle: $draftTitle,
+            onSelectMode: { mode in
+                openMenu = .none
+                controller.mode = mode
+            },
+            onToggleChat: {
+                openMenu = .none
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    controller.chatOpen.toggle()
+                }
+            },
+            onToggleWordmark: {
+                openMenu = (openMenu == .wordmark) ? .none : .wordmark
+            },
+            onStartEditingTitle: {
+                draftTitle = controller.document.project.title
+                isEditingTitle = true
+            },
+            onCommitTitle: {
+                let trimmed = draftTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    controller.mutate { $0.project.title = trimmed }
+                }
+                isEditingTitle = false
+            },
+            onCancelTitle: {
+                isEditingTitle = false
+            },
+            onUndo: { controller.undo() },
+            onRedo: { controller.redo() },
+            onTogglePresets: {
+                openMenu = (openMenu == .presets) ? .none : .presets
+            },
+            onInstallUpdate: {
+                openMenu = .none
+                Task { @MainActor in
+                    await updater.installPreparedUpdate(i18n: i18n)
+                }
+            },
+            onExport: {
+                guard !controller.isEmptyProject else { return }
+                openMenu = .none
+                onOpenExport()
+            }
+        )
+        .equatable()
+    }
+}
+
+/// Non-`timelineSec` value snapshot isolating `EditorTopBar` from 60Hz playback ticks.
+private struct EditorTopBarSnapshot: Equatable, Sendable {
+    let mode: EditorMode
+    let chatOpen: Bool
+    let projectTitle: String
+    let dirty: Bool
+    let canUndo: Bool
+    let canRedo: Bool
+    let isEmptyProject: Bool
+    let openMenu: TopBarMenuKind
+    let palette: ResolvedThemePalette
+    let locale: String
+    let isManagedChannel: Bool
+    let preparedUpdateVersion: String?
+    let isRecordingOrSaving: Bool
+    let isEditingTitle: Bool
+    let draftTitle: String
+    let leadingInset: CGFloat
+    let trailingInset: CGFloat
+}
+
+private struct EditorTopBarContentView: View, Equatable {
+    let snapshot: EditorTopBarSnapshot
+    let i18n: LocalizationManager
+    @Binding var draftTitle: String
+    let onSelectMode: @MainActor (EditorMode) -> Void
+    let onToggleChat: @MainActor () -> Void
+    let onToggleWordmark: @MainActor () -> Void
+    let onStartEditingTitle: @MainActor () -> Void
+    let onCommitTitle: @MainActor () -> Void
+    let onCancelTitle: @MainActor () -> Void
+    let onUndo: @MainActor () -> Void
+    let onRedo: @MainActor () -> Void
+    let onTogglePresets: @MainActor () -> Void
+    let onInstallUpdate: @MainActor () -> Void
+    let onExport: @MainActor () -> Void
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.snapshot == rhs.snapshot
+    }
+
+    var body: some View {
+        let p = snapshot.palette
+        let tabWidth = EditorTopBar.modeTabWidth(i18n)
         ZStack {
-            // Truly centered 3-equal-column Mode Switch (`Media | Edit | Record`, h=36, r=11)
+            // Truly centered 3-equal-column Mode Switch (`Media | Edit | Record`, h=36, r=11, concentric 11/3/8)
             HStack(spacing: 2) {
                 ForEach(EditorMode.allCases, id: \.self) { m in
-                    let active = controller.mode == m
+                    let active = snapshot.mode == m
                     Button {
-                        openMenu = .none
-                        controller.mode = m
+                        onSelectMode(m)
                     } label: {
                         Text(i18n.modeLabel(m))
                             .font(.system(size: 13, weight: active ? .semibold : .medium))
@@ -84,31 +211,28 @@ public struct EditorTopBar: View {
                             .contentShape(Rectangle())
                             .background(
                                 active ? p.surfaceHi : Color.clear,
-                                in: RoundedRectangle(cornerRadius: 8)
+                                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
                             )
                     }
                     .buttonStyle(.plain)
                 }
             }
             .padding(3)
-            .background(p.fg.opacity(0.06), in: RoundedRectangle(cornerRadius: 11))
+            .background(p.fg.opacity(0.06), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
 
             HStack(spacing: 0) {
-                // Fixed-width lead slot (`47px`, x=18..65) so wordmark locks to exact x across modes
+                // Fixed-width lead slot so wordmark locks to exact x across modes
                 HStack(spacing: 10) {
                     Button {
-                        openMenu = .none
-                        withAnimation(.easeInOut(duration: 0.16)) {
-                            controller.chatOpen.toggle()
-                        }
+                        onToggleChat()
                     } label: {
                         LucideIconView("panel-left", size: 17, strokeWidth: 2.0, fallback: "sidebar.left")
-                            .foregroundStyle(controller.chatOpen ? p.brand : p.muted)
+                            .foregroundStyle(snapshot.chatOpen ? p.brand : p.muted)
                             .frame(width: 32, height: 32)
                             .contentShape(Rectangle())
                             .background(
-                                controller.chatOpen ? p.accentSoft : Color.clear,
-                                in: RoundedRectangle(cornerRadius: 8)
+                                snapshot.chatOpen ? p.accentSoft : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
                             )
                     }
                     .buttonStyle(.plain)
@@ -119,12 +243,12 @@ public struct EditorTopBar: View {
                         .frame(width: 1, height: 18)
                 }
                 .frame(width: 44, alignment: .leading)
-                .opacity(controller.mode == .edit ? 1 : 0)
-                .allowsHitTesting(controller.mode == .edit)
+                .opacity(snapshot.mode == .edit ? 1 : 0)
+                .allowsHitTesting(snapshot.mode == .edit)
 
                 // Wordmark App Menu Trigger (`03_wordmark_menu.png`)
                 Button {
-                    openMenu = (openMenu == .wordmark) ? .none : .wordmark
+                    onToggleWordmark()
                 } label: {
                     HStack(spacing: 8) {
                         OpenScreenBrandMark(size: 24)
@@ -137,47 +261,46 @@ public struct EditorTopBar: View {
                     .padding(.horizontal, 8)
                     .frame(height: 34)
                     .contentShape(Rectangle())
-                    .background(openMenu == .wordmark ? p.fg.opacity(0.07) : Color.clear, in: RoundedRectangle(cornerRadius: 9))
+                    .background(
+                        snapshot.openMenu == .wordmark ? p.fg.opacity(0.07) : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    )
                 }
                 .buttonStyle(.plain)
                 .padding(.leading, 2)
 
                 // Inline Project Title (plain text until clicked) + 7px save dot
                 HStack(spacing: 7) {
-                    if isEditingTitle {
-                        TextField(i18n.string("topbar.projectTitle"), text: $draftTitle, onCommit: {
-                            let trimmed = draftTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-                            if !trimmed.isEmpty {
-                                controller.mutate { $0.project.title = trimmed }
+                    if snapshot.isEditingTitle {
+                        TextField(i18n.string("topbar.projectTitle"), text: $draftTitle)
+                            .onSubmit {
+                                onCommitTitle()
                             }
-                            isEditingTitle = false
-                        })
-                        .onExitCommand {
-                            isEditingTitle = false
-                        }
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(p.fg2)
-                        .frame(width: 148)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 3)
-                        .background(p.surface2, in: RoundedRectangle(cornerRadius: 6))
+                            .onExitCommand {
+                                onCancelTitle()
+                            }
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(p.fg2)
+                            .frame(width: 148)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                            .background(p.surface2, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                     } else {
-                        Text(controller.document.project.title)
+                        Text(snapshot.projectTitle)
                             .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(p.fg2)
                             .lineLimit(1)
                             .truncationMode(.tail)
                             .onTapGesture {
-                                draftTitle = controller.document.project.title
-                                isEditingTitle = true
+                                onStartEditingTitle()
                             }
                     }
 
                     Circle()
-                        .fill(controller.dirty ? p.warn : p.brand)
+                        .fill(snapshot.dirty ? p.warn : p.brand)
                         .frame(width: 7, height: 7)
-                        .help(controller.dirty ? i18n.string("topbar.unsaved") : i18n.string("topbar.saved"))
+                        .help(snapshot.dirty ? i18n.string("topbar.unsaved") : i18n.string("topbar.saved"))
                 }
                 .frame(maxWidth: 205, alignment: .leading)
                 .padding(.leading, 16)
@@ -187,32 +310,32 @@ public struct EditorTopBar: View {
                 // Right cluster: Undo, Redo, Presets popover, solid mint Export CTA
                 HStack(spacing: 8) {
                     Button {
-                        controller.undo()
+                        onUndo()
                     } label: {
                         LucideIconView("undo-2", size: 16, strokeWidth: 2.0, fallback: "arrow.uturn.backward")
-                            .foregroundStyle(controller.canUndo ? p.fg2 : p.muted.opacity(0.55))
+                            .foregroundStyle(snapshot.canUndo ? p.fg2 : p.muted.opacity(0.55))
                             .frame(width: 32, height: 32)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .disabled(!controller.canUndo)
+                    .disabled(!snapshot.canUndo)
                     .help(i18n.string("topbar.undo"))
 
                     Button {
-                        controller.redo()
+                        onRedo()
                     } label: {
                         LucideIconView("redo-2", size: 16, strokeWidth: 2.0, fallback: "arrow.uturn.forward")
-                            .foregroundStyle(controller.canRedo ? p.fg2 : p.muted.opacity(0.55))
+                            .foregroundStyle(snapshot.canRedo ? p.fg2 : p.muted.opacity(0.55))
                             .frame(width: 32, height: 32)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .disabled(!controller.canRedo)
+                    .disabled(!snapshot.canRedo)
                     .help(i18n.string("topbar.redo"))
 
                     // Presets Popover trigger (`04_presets_menu.png`)
                     Button {
-                        openMenu = (openMenu == .presets) ? .none : .presets
+                        onTogglePresets()
                     } label: {
                         HStack(spacing: 6) {
                             LucideIconView("swatch-book", size: 15, strokeWidth: 2.0, fallback: "swatchpalette")
@@ -223,26 +346,25 @@ public struct EditorTopBar: View {
                         .padding(.horizontal, 10)
                         .frame(height: 32)
                         .contentShape(Rectangle())
-                        .background(openMenu == .presets ? p.fg.opacity(0.08) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
+                        .background(
+                            snapshot.openMenu == .presets ? p.fg.opacity(0.08) : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        )
                     }
                     .buttonStyle(.plain)
 
                     // Blue self-update pill just before Export when an update is available/ready (`manual-e2e-checklist.md:987`)
-                    if !updater.isManagedChannel,
-                       let prepared = updater.preparedUpdate,
-                       !capture.isRecording,
-                       !capture.isSaving {
+                    if !snapshot.isManagedChannel,
+                       let preparedVersion = snapshot.preparedUpdateVersion,
+                       !snapshot.isRecordingOrSaving {
                         Button {
-                            openMenu = .none
-                            Task { @MainActor in
-                                await updater.installPreparedUpdate(i18n: i18n)
-                            }
+                            onInstallUpdate()
                         } label: {
                             HStack(spacing: 5) {
                                 LucideIconView("download", size: 14, strokeWidth: 2.2, fallback: "arrow.down.circle.fill")
-                                Text(i18n.currentLocale.hasPrefix("fr")
-                                    ? "Maj v\(prepared.version)"
-                                    : "Update v\(prepared.version)")
+                                Text(snapshot.locale.hasPrefix("fr")
+                                    ? "Maj v\(preparedVersion)"
+                                    : "Update v\(preparedVersion)")
                                     .font(.system(size: 12.5, weight: .semibold))
                                     .lineLimit(1)
                             }
@@ -250,19 +372,20 @@ public struct EditorTopBar: View {
                             .padding(.horizontal, 11)
                             .frame(height: 32)
                             .contentShape(Rectangle())
-                            .background(Color(red: 0x25 / 255.0, green: 0x63 / 255.0, blue: 0xeb / 255.0), in: RoundedRectangle(cornerRadius: 9))
+                            .background(
+                                Color(red: 0x25 / 255.0, green: 0x63 / 255.0, blue: 0xeb / 255.0),
+                                in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            )
                         }
                         .buttonStyle(.plain)
-                        .help(i18n.currentLocale.hasPrefix("fr")
-                            ? "Installer OpenScreen v\(prepared.version)"
-                            : "Install OpenScreen v\(prepared.version)")
+                        .help(snapshot.locale.hasPrefix("fr")
+                            ? "Installer OpenScreen v\(preparedVersion)"
+                            : "Install OpenScreen v\(preparedVersion)")
                     }
 
                     // Sole solid mint CTA: Export (disabled when project has no clips)
                     Button {
-                        guard !controller.isEmptyProject else { return }
-                        openMenu = .none
-                        onOpenExport()
+                        onExport()
                     } label: {
                         HStack(spacing: 6) {
                             LucideIconView("download", size: 15, strokeWidth: 2.2, fallback: "square.and.arrow.up")
@@ -270,25 +393,25 @@ public struct EditorTopBar: View {
                                 .font(.system(size: 13, weight: .semibold))
                                 .lineLimit(1)
                         }
-                        .foregroundStyle(controller.isEmptyProject ? p.muted : p.accentOn)
+                        .foregroundStyle(snapshot.isEmptyProject ? p.muted : p.accentOn)
                         .padding(.horizontal, 14)
                         .frame(minWidth: 93, minHeight: 32, maxHeight: 32)
                         .contentShape(Rectangle())
                         .background(
-                            controller.isEmptyProject ? p.surface2 : p.brand,
-                            in: RoundedRectangle(cornerRadius: 9)
+                            snapshot.isEmptyProject ? p.surface2 : p.brand,
+                            in: RoundedRectangle(cornerRadius: 9, style: .continuous)
                         )
                         .overlay(
-                            RoundedRectangle(cornerRadius: 9)
-                                .stroke(controller.isEmptyProject ? p.border : Color.clear, lineWidth: 1)
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .stroke(snapshot.isEmptyProject ? p.border : Color.clear, lineWidth: 1)
                         )
                     }
                     .buttonStyle(.plain)
-                    .disabled(controller.isEmptyProject)
+                    .disabled(snapshot.isEmptyProject)
                 }
             }
-            .padding(.leading, 76)
-            .padding(.trailing, 20)
+            .padding(.leading, snapshot.leadingInset)
+            .padding(.trailing, snapshot.trailingInset)
         }
         .frame(height: 58)
         .background(p.bg)
@@ -362,7 +485,7 @@ public struct WordmarkAppMenuView: View {
         visibleItemCount()
     }
 
-    @ObservedObject var controller: AppDocumentController
+    let controller: AppDocumentController
     @ObservedObject var i18n: LocalizationManager
     @ObservedObject var services: AppServicesStore
     @ObservedObject var updater: NativeUpdateController = .shared
@@ -539,7 +662,10 @@ public struct WordmarkAppMenuView: View {
                 }
                 .padding(.horizontal, 10)
                 .frame(height: 34)
-                .background(highlightedIndex == rowIndex(of: .language) ? p.fg.opacity(0.08) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
+                .background(
+                    highlightedIndex == rowIndex(of: .language) ? p.fg.opacity(0.08) : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                )
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -597,7 +723,10 @@ public struct WordmarkAppMenuView: View {
                 }
                 .padding(.horizontal, 10)
                 .frame(height: 34)
-                .background(highlightedIndex == rowIndex(of: .about) ? p.fg.opacity(0.08) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
+                .background(
+                    highlightedIndex == rowIndex(of: .about) ? p.fg.opacity(0.08) : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                )
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -611,9 +740,15 @@ public struct WordmarkAppMenuView: View {
         }
         .padding(8)
         .frame(width: 288)
-        .background(p.surface, in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(p.border, lineWidth: 1))
-        .shadow(color: .black.opacity(p.isDark ? 0.45 : 0.14), radius: 20, y: 8)
+        .openScreenGlassSurface(
+            .popoverChrome,
+            cornerRadius: 14,
+            isDark: p.isDark,
+            solidFill: p.surface,
+            solidBorder: p.border,
+            shadowRadius: 20,
+            shadowY: 8
+        )
         .onChange(of: activateHighlightNonce) { _ in
             if items.indices.contains(highlightedIndex) {
                 triggerItem(items[highlightedIndex])
@@ -633,7 +768,10 @@ public struct WordmarkAppMenuView: View {
             }
             .padding(.horizontal, 10)
             .frame(height: 34)
-            .background(highlightedIndex == index ? p.fg.opacity(0.08) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
+            .background(
+                highlightedIndex == index ? p.fg.opacity(0.08) : Color.clear,
+                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+            )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

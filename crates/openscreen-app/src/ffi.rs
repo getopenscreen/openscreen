@@ -32,7 +32,10 @@ use crate::settings_store::{
 };
 use crate::shortcuts_store::{ShortcutActionId, ShortcutBinding, ShortcutMap};
 use crate::style_types::STUDIO_PRESETS;
-use crate::theme::{resolve_locale_bundle, ThemeMode, ThemeTokens, SUPPORTED_LOCALES};
+use crate::theme::{
+    design_profile_for, parse_design_platform, resolve_locale_bundle, AccessibilityPrefs,
+    ThemeMode, ThemeTokens, SUPPORTED_LOCALES,
+};
 use crate::transcript_ops::{
     build_transcript_words, cut_fillers, cut_silences, revert_word_text, set_word_text,
     toggle_trim_span,
@@ -125,6 +128,48 @@ pub unsafe extern "C" fn os_app_theme_tokens_json(
         ThemeMode::Light
     };
     write_json_out(&ThemeTokens::for_mode(mode), out_json)
+}
+
+/// Return the native OS [`crate::theme::DesignProfile`] JSON for `platform` (`"macos"`,
+/// `"windows"`, or `"linux"`), dark/light mode, and OS accessibility flags
+/// (`reduce_transparency`, `high_contrast`).
+///
+/// # Safety
+/// `platform_ptr` must be valid for `platform_len` UTF-8 bytes; `out_json` must be a valid
+/// non-null pointer.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_design_profile_json(
+    platform_ptr: *const c_char,
+    platform_len: usize,
+    dark_mode: bool,
+    reduce_transparency: bool,
+    high_contrast: bool,
+    out_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if out_json.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null out_json");
+    }
+    let Some(platform_raw) = (unsafe { optional_utf8(platform_ptr, platform_len) }) else {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "missing or invalid platform",
+        );
+    };
+    let Some(platform) = parse_design_platform(platform_raw) else {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            format!("unknown platform: {platform_raw}"),
+        );
+    };
+    let profile = design_profile_for(
+        platform,
+        dark_mode,
+        AccessibilityPrefs {
+            reduce_transparency,
+            high_contrast,
+        },
+    );
+    write_json_out(&profile, out_json)
 }
 
 /// Return the JSON array of 18 supported locale codes.
@@ -1104,6 +1149,9 @@ mod tests {
             assert_eq!(os_app_theme_tokens_json(true, &mut out).code, OsStatusCode::Ok);
             let theme_json = take_owned_str(out);
             assert!(theme_json.contains("\"mode\":\"dark\""));
+            assert!(theme_json.contains("\"audioPill\":"));
+            assert!(theme_json.contains("\"layoutPill\":"));
+            assert!(theme_json.contains("\"aiViolet\":"));
 
             // Lucide icon lookup
             let icon = "sparkles";
@@ -1237,5 +1285,119 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn ffi_design_profile_json_roundtrip_and_error_guards() {
+        use crate::theme::{DesignPlatform, DesignProfile, InkPolarity};
+
+        unsafe {
+            // macOS dark normal
+            let plat = "macos";
+            let mut out = OsOwnedStr::empty();
+            assert_eq!(
+                os_app_design_profile_json(
+                    plat.as_ptr() as *const c_char,
+                    plat.len(),
+                    true,
+                    false,
+                    false,
+                    &mut out,
+                )
+                .code,
+                OsStatusCode::Ok
+            );
+            let json = take_owned_str(out);
+            let profile: DesignProfile = serde_json::from_str(&json).expect("valid DesignProfile");
+            assert_eq!(profile.platform, DesignPlatform::Macos);
+            assert!(profile.dark_mode);
+            assert!(profile.chrome_uses_os_material);
+            assert_eq!(profile.preferred_window_backdrop, "hudWindow");
+            assert_eq!(profile.smoked_pill.ink_polarity, InkPolarity::LightOnDark);
+            assert!(!profile.smoked_pill.opaque_fallback);
+
+            // Windows light with reduce_transparency -> opaque fallback
+            let win = "windows";
+            let mut win_out = OsOwnedStr::empty();
+            assert_eq!(
+                os_app_design_profile_json(
+                    win.as_ptr() as *const c_char,
+                    win.len(),
+                    false,
+                    true,
+                    false,
+                    &mut win_out,
+                )
+                .code,
+                OsStatusCode::Ok
+            );
+            let win_json = take_owned_str(win_out);
+            let win_profile: DesignProfile =
+                serde_json::from_str(&win_json).expect("valid Windows DesignProfile");
+            assert_eq!(win_profile.platform, DesignPlatform::Windows);
+            assert!(!win_profile.dark_mode);
+            assert!(win_profile.smoked_pill.opaque_fallback);
+            assert_eq!(win_profile.smoked_pill.fill_top_alpha, 1.0);
+            assert_eq!(
+                win_profile.smoked_pill.ink_polarity,
+                InkPolarity::OpaqueDarkInk
+            );
+            assert_eq!(win_profile.preferred_window_backdrop, "solid");
+
+            // Linux dark normal
+            let lin = "linux";
+            let mut lin_out = OsOwnedStr::empty();
+            assert_eq!(
+                os_app_design_profile_json(
+                    lin.as_ptr() as *const c_char,
+                    lin.len(),
+                    true,
+                    false,
+                    false,
+                    &mut lin_out,
+                )
+                .code,
+                OsStatusCode::Ok
+            );
+            let lin_json = take_owned_str(lin_out);
+            let lin_profile: DesignProfile =
+                serde_json::from_str(&lin_json).expect("valid Linux DesignProfile");
+            assert_eq!(lin_profile.platform, DesignPlatform::Linux);
+            assert!(!lin_profile.chrome_uses_os_material);
+            assert_eq!(lin_profile.preferred_window_backdrop, "tonal");
+
+            // Error guards: null out_json, null platform, unknown platform
+            assert_eq!(
+                os_app_design_profile_json(
+                    plat.as_ptr() as *const c_char,
+                    plat.len(),
+                    true,
+                    false,
+                    false,
+                    std::ptr::null_mut(),
+                )
+                .code,
+                OsStatusCode::InvalidArgument
+            );
+            let mut err_out = OsOwnedStr::empty();
+            assert_eq!(
+                os_app_design_profile_json(std::ptr::null(), 0, true, false, false, &mut err_out)
+                    .code,
+                OsStatusCode::InvalidArgument
+            );
+            let bad = "solaris";
+            assert_eq!(
+                os_app_design_profile_json(
+                    bad.as_ptr() as *const c_char,
+                    bad.len(),
+                    true,
+                    false,
+                    false,
+                    &mut err_out,
+                )
+                .code,
+                OsStatusCode::InvalidArgument
+            );
+        }
     }
 }

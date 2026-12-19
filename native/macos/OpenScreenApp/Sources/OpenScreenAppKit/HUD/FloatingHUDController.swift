@@ -160,8 +160,11 @@ public final class FloatingHUDController: ObservableObject {
                 services: services
             )
             let hosting = NSHostingController(rootView: content)
+            hosting.sizingOptions = []
             let screenFrame = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
             let initial = HUDPanelGeometry.initialFrame(isVertical: isVertical, visibleFrame: screenFrame)
+            hosting.preferredContentSize = initial.size
+            hosting.view.frame = NSRect(origin: .zero, size: initial.size)
 
             let hudPanel = FloatingHUDPanel(
                 contentRect: initial,
@@ -174,6 +177,7 @@ public final class FloatingHUDController: ObservableObject {
             hudPanel.backgroundColor = .clear
             hudPanel.hasShadow = false
             hudPanel.isMovableByWindowBackground = false
+            hudPanel.appearance = NSAppearance(named: .darkAqua)
             hudPanel.onCancelOperation = { [weak self] in
                 Task { @MainActor in
                     self?.dismissActivePopover()
@@ -183,6 +187,7 @@ public final class FloatingHUDController: ObservableObject {
             // instead pass `windowNumber` to `SCContentFilter(excludingWindows:)`.
             hudPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
             hudPanel.contentViewController = hosting
+            hudPanel.setFrame(initial, display: false)
             hudPanel.ignoresMouseEvents = true
             self.panel = hudPanel
         }
@@ -230,6 +235,8 @@ public final class FloatingHUDController: ObservableObject {
                 toVertical: isVertical,
                 visibleFrame: visibleFrame
             )
+            panel.contentViewController?.preferredContentSize = nextFrame.size
+            panel.contentViewController?.view.frame = NSRect(origin: .zero, size: nextFrame.size)
             panel.setFrame(nextFrame, display: true)
             updateClickThroughState()
         }
@@ -496,43 +503,47 @@ public struct FloatingHUDView: View {
             Color.clear
 
             if hud.isVertical {
-                HStack(alignment: .center, spacing: 10) {
-                    Spacer(minLength: 0)
+                OpenScreenGlassContainer(spacing: 10) {
+                    HStack(alignment: .center, spacing: 10) {
+                        Spacer(minLength: 0)
 
-                    if hud.activePopover == .deviceSettings {
-                        deviceSettingsCard
-                            .transition(.opacity.combined(with: .move(edge: .trailing)))
-                    } else if hud.activePopover == .language {
-                        languagePopoverCard
-                            .transition(.opacity.combined(with: .move(edge: .trailing)))
-                    } else if let tip = hoveredTooltip, !tip.isEmpty {
-                        hudTooltipPill(tip)
-                            .allowsHitTesting(false)
+                        if hud.activePopover == .deviceSettings {
+                            deviceSettingsCard
+                                .transition(.opacity.combined(with: .move(edge: .trailing)))
+                        } else if hud.activePopover == .language {
+                            languagePopoverCard
+                                .transition(.opacity.combined(with: .move(edge: .trailing)))
+                        } else if let tip = hoveredTooltip, !tip.isEmpty {
+                            hudTooltipPill(tip)
+                                .allowsHitTesting(false)
+                        }
+
+                        hudBar
+                            .padding(.trailing, 16)
                     }
-
-                    hudBar
-                        .padding(.trailing, 16)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
             } else {
-                VStack(spacing: 10) {
-                    Spacer(minLength: 0)
+                OpenScreenGlassContainer(spacing: 10) {
+                    VStack(spacing: 10) {
+                        Spacer(minLength: 0)
 
-                    if hud.activePopover == .deviceSettings {
-                        deviceSettingsCard
-                            .transition(.opacity.combined(with: .move(edge: .bottom)))
-                    } else if hud.activePopover == .language {
-                        languagePopoverCard
-                            .transition(.opacity.combined(with: .move(edge: .bottom)))
-                    } else if let tip = hoveredTooltip, !tip.isEmpty {
-                        hudTooltipPill(tip)
-                            .allowsHitTesting(false)
+                        if hud.activePopover == .deviceSettings {
+                            deviceSettingsCard
+                                .transition(.opacity.combined(with: .move(edge: .bottom)))
+                        } else if hud.activePopover == .language {
+                            languagePopoverCard
+                                .transition(.opacity.combined(with: .move(edge: .bottom)))
+                        } else if let tip = hoveredTooltip, !tip.isEmpty {
+                            hudTooltipPill(tip)
+                                .allowsHitTesting(false)
+                        }
+
+                        hudBar
+                            .padding(.bottom, 20)
                     }
-
-                    hudBar
-                        .padding(.bottom, 20)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
             }
         }
         .frame(width: panelSize.width, height: panelSize.height)
@@ -545,9 +556,16 @@ public struct FloatingHUDView: View {
             .foregroundStyle(Color(hex: "#f3f5f8"))
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
-            .background(popoverBg, in: Capsule())
-            .overlay(Capsule().stroke(Color.white.opacity(0.12), lineWidth: 1))
-            .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
+            .openScreenGlassSurface(
+                .floatingHud,
+                cornerRadius: 999,
+                isCapsule: true,
+                isDark: true,
+                solidFill: popoverBg,
+                solidBorder: Color.white.opacity(0.12),
+                shadowRadius: 8,
+                shadowY: 3
+            )
     }
 
     private func trackTooltip(_ text: String) -> (Bool) -> Void {
@@ -700,8 +718,8 @@ public struct FloatingHUDView: View {
             }
             .padding(.horizontal, 4)
             .padding(.vertical, 2)
-            .background(Color.white.opacity(0.03), in: RoundedRectangle(cornerRadius: 11))
-            .overlay(RoundedRectangle(cornerRadius: 11).stroke(Color.white.opacity(0.07), lineWidth: 1))
+            .background(Color.white.opacity(0.03), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(Color.white.opacity(0.07), lineWidth: 1))
             .opacity(locked ? 0.5 : 1.0)
 
             // Editable Cursor toggle (solid mint #10b981 pill with filled dark arrow cursor)
@@ -715,7 +733,7 @@ public struct FloatingHUDView: View {
                     .frame(width: 34, height: 34)
                     .background(
                         capture.captureEditableCursor ? mint : Color.clear,
-                        in: RoundedRectangle(cornerRadius: 10)
+                        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
                     )
                     .contentShape(Rectangle())
             }
@@ -866,7 +884,7 @@ public struct FloatingHUDView: View {
                     .frame(minWidth: 34, minHeight: 34)
                     .background(
                         Color(red: 0x25 / 255.0, green: 0x63 / 255.0, blue: 0xeb / 255.0),
-                        in: RoundedRectangle(cornerRadius: 10)
+                        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
                     )
                     .contentShape(Rectangle())
                 }
@@ -892,7 +910,7 @@ public struct FloatingHUDView: View {
                 .frame(minWidth: 34, minHeight: 34)
                 .background(
                     hud.activePopover == .language ? Color.white.opacity(0.10) : Color.clear,
-                    in: RoundedRectangle(cornerRadius: 10)
+                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
                 )
                 .contentShape(Rectangle())
             }
@@ -927,12 +945,15 @@ public struct FloatingHUDView: View {
         .padding(.leading, hud.isVertical ? 7 : 13)
         .padding(.trailing, hud.isVertical ? 7 : 10)
         .padding(.vertical, hud.isVertical ? 9 : 7)
-        .background(barBg, in: RoundedRectangle(cornerRadius: 17))
-        .overlay(
-            RoundedRectangle(cornerRadius: 17)
-                .stroke(barBorder, lineWidth: 1)
+        .openScreenGlassSurface(
+            .floatingHud,
+            cornerRadius: 17,
+            isDark: true,
+            solidFill: barBg,
+            solidBorder: barBorder,
+            shadowRadius: 18,
+            shadowY: 8
         )
-        .shadow(color: .black.opacity(0.45), radius: 18, y: 8)
     }
 
     private var hudDivider: some View {
@@ -1186,9 +1207,15 @@ public struct FloatingHUDView: View {
         }
         .padding(14)
         .frame(width: 360)
-        .background(popoverBg, in: RoundedRectangle(cornerRadius: 15))
-        .overlay(RoundedRectangle(cornerRadius: 15).stroke(Color.white.opacity(0.10), lineWidth: 1))
-        .shadow(color: .black.opacity(0.5), radius: 22, y: 10)
+        .openScreenGlassSurface(
+            .floatingHud,
+            cornerRadius: 15,
+            isDark: true,
+            solidFill: popoverBg,
+            solidBorder: Color.white.opacity(0.10),
+            shadowRadius: 22,
+            shadowY: 10
+        )
     }
 
     // MARK: - Language Popover (18 locales from `openscreen-app`)
@@ -1234,9 +1261,15 @@ public struct FloatingHUDView: View {
         }
         .padding(8)
         .frame(width: 224)
-        .background(popoverBg, in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.white.opacity(0.10), lineWidth: 1))
-        .shadow(color: .black.opacity(0.5), radius: 20, y: 8)
+        .openScreenGlassSurface(
+            .floatingHud,
+            cornerRadius: 14,
+            isDark: true,
+            solidFill: popoverBg,
+            solidBorder: Color.white.opacity(0.10),
+            shadowRadius: 20,
+            shadowY: 8
+        )
     }
 
     private func formatElapsed(_ sec: TimeInterval) -> String {
@@ -1279,7 +1312,7 @@ private struct HUDHoverIconButton: View {
                 hovered
                     ? (dangerHover ? Color(hex: "#f87171").opacity(0.16) : Color.white.opacity(0.08))
                     : Color.clear,
-                in: RoundedRectangle(cornerRadius: 10)
+                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
             )
             .contentShape(Rectangle())
         }

@@ -101,133 +101,91 @@ public struct FloatingInspectorView: View {
 
     public var body: some View {
         let p = services.palette
-        HStack(alignment: .top, spacing: 10) {
-            if controller.inspectorOpen {
-                VStack(spacing: 0) {
-                    if let selection = controller.selection, !showingNarration {
-                        selectionHeader(selection, palette: p)
-                        Rectangle().fill(p.borderSoft).frame(height: 1)
-                        ScrollViewReader { proxy in
-                            ScrollView {
-                                VStack(alignment: .leading, spacing: 14) {
-                                    Color.clear.frame(height: 1).id("selection_top_anchor")
-                                    selectionInspectorBody(selection, palette: p)
-                                }
-                                .padding(16)
-                            }
-                            .onChange(of: controller.selection) { _ in
-                                proxy.scrollTo("selection_top_anchor", anchor: .top)
-                            }
-                        }
+        let railSnapshot = FloatingFacetRailSnapshot(
+            inspectorOpen: controller.inspectorOpen,
+            hasSelection: controller.selection != nil,
+            selectedFacet: controller.selectedFacet,
+            showCursorFacet: controller.hasRecordedCursor || controller.composition.editableCursorEnabled,
+            clips: controller.document.timeline.clips,
+            showClipPickerMenu: showClipPickerMenu,
+            palette: p,
+            locale: i18n.currentLocale
+        )
+        let cardKey = InspectorGlassCardKey(
+            selection: controller.selection,
+            selectedFacet: controller.selectedFacet,
+            showCaptionsSubpane: showCaptionsSubpane,
+            composition: controller.composition,
+            outputGain: controller.outputGain,
+            muteRecording: controller.muteRecording,
+            hasRecordedCursor: controller.hasRecordedCursor,
+            hasRecordedClicks: controller.hasRecordedClicks,
+            recordedCursorTypes: controller.recordedCursorTypes,
+            sourceAspectSummary: controller.sourceAspectSummary,
+            recordingFillMode: controller.recordingFillMode,
+            previewClipCamera: controller.previewClip?.camera,
+            totalDurationSec: controller.totalDurationSec,
+            timeline: controller.document.timeline,
+            annotations: controller.document.annotations,
+            zoomRanges: controller.document.zoomRanges,
+            audioTracks: controller.document.audioTracks,
+            layoutRegions: controller.document.layoutRegions,
+            assets: controller.document.assets,
+            legacyEditor: controller.document.legacyEditor,
+            transcriptsEmpty: controller.document.transcripts.isEmpty,
+            panelWidth: panelWidth,
+            scrollToBottom: scrollToBottom,
+            palette: p,
+            locale: i18n.currentLocale,
+            onnxSegmentationAvailable: services.onnxSegmentationAvailable,
+            hasWebcamCropThumb: webcamCropThumb != nil,
+            camBgCustomTab: camBgCustomTab
+        )
+
+        OpenScreenGlassContainer(spacing: 10) {
+            HStack(alignment: .top, spacing: 10) {
+                if controller.inspectorOpen {
+                    if showingNarration {
+                        // Transcript/Narration text editor stays 100% opaque solid for dense reading & live word sync.
+                        inspectorCardInner(palette: p)
+                            .background(p.surface1, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(p.border, lineWidth: 1))
+                            .shadow(color: .black.opacity(p.isDark ? 0.35 : 0.08), radius: 14, y: 6)
                     } else {
-                        facetHeader(palette: p)
-                        Rectangle().fill(p.borderSoft).frame(height: 1)
-                        if showingNarration {
-                            facetBody(.transcript, palette: p).padding(.top, 6)
-                        } else if isCompactAutoHeightPane {
-                            VStack(alignment: .leading, spacing: 14) {
-                                facetBody(controller.selectedFacet, palette: p)
-                            }
-                            .padding(16)
+                        EquatableInspectorGlassCard(
+                            key: cardKey,
+                            isDark: p.isDark,
+                            solidFill: p.surface1,
+                            solidBorder: p.border
+                        ) {
+                            inspectorCardInner(palette: p)
+                        }
+                        .equatable()
+                    }
+                }
+
+                // Floating 52px Right Facet Rail (exact concentric geometry: r=16, pad=6, 40x40 buttons r=10)
+                FloatingFacetRailView(
+                    snapshot: railSnapshot,
+                    i18n: i18n,
+                    showClipPickerMenu: $showClipPickerMenu,
+                    onSelectFacet: { facet in
+                        let active = controller.inspectorOpen
+                            && controller.selection == nil
+                            && (controller.selectedFacet == facet || (facet == .effects && controller.selectedFacet == .background))
+                        if active {
+                            controller.inspectorOpen = false
                         } else {
-                            ScrollViewReader { proxy in
-                                ScrollView {
-                                    VStack(alignment: .leading, spacing: 14) {
-                                        Color.clear.frame(height: 1).id("inspector_top_anchor")
-                                        facetBody(controller.selectedFacet, palette: p)
-                                        Color.clear.frame(height: 1).id("inspector_bottom_anchor")
-                                    }
-                                    .padding(.leading, 22)
-                                    .padding(.trailing, 34)
-                                    .padding(.top, 16)
-                                    .padding(.bottom, 16)
-                                }
-                                .onAppear {
-                                    if scrollToBottom {
-                                        DispatchQueue.main.async {
-                                            proxy.scrollTo("inspector_bottom_anchor", anchor: .bottom)
-                                        }
-                                    }
-                                }
-                                .onChange(of: controller.selectedFacet) { _ in
-                                    proxy.scrollTo("inspector_top_anchor", anchor: .top)
-                                }
-                                .onChange(of: showCaptionsSubpane) { _ in
-                                    proxy.scrollTo("inspector_top_anchor", anchor: .top)
-                                }
-                            }
+                            controller.selection = nil
+                            controller.selectedFacet = facet
+                            if facet != .transcript { showCaptionsSubpane = false }
+                            controller.inspectorOpen = true
                         }
-                    }
-                }
-                .frame(width: panelWidth ?? (showingNarration ? 434 : p.inspectorW), alignment: .top)
-                .frame(maxHeight: showingNarration ? .infinity : (isCompactAutoHeightPane ? nil : 409), alignment: .top)
-                .background(p.surface1, in: RoundedRectangle(cornerRadius: 16))
-                .overlay(RoundedRectangle(cornerRadius: 16).stroke(p.border, lineWidth: 1))
-                .shadow(color: .black.opacity(p.isDark ? 0.35 : 0.08), radius: 14, y: 6)
+                    },
+                    onEditClip: onEditClip
+                )
+                .equatable()
             }
-
-            // Floating 52px Right Facet Rail (`x=1366..1418, y=77..339`, 6 buttons, NO separate Captions rail button)
-            VStack(spacing: 4) {
-                railButton(icon: "sliders-horizontal", fallback: "slider.horizontal.3", facet: .effects, help: i18n.string("facet.effects"), palette: p)
-                railButton(icon: "camera", fallback: "camera.viewfinder", facet: .layout, help: i18n.string("facet.layout"), palette: p)
-                railButton(icon: "audio-lines", fallback: "waveform", facet: .audio, help: i18n.string("facet.audio"), palette: p)
-                if controller.hasRecordedCursor || controller.composition.editableCursorEnabled {
-                    railButton(icon: "mouse-pointer-2", fallback: "cursorarrow", facet: .cursor, help: i18n.string("facet.cursor"), palette: p)
-                }
-                railButton(icon: "file-text", fallback: "doc.text", facet: .transcript, help: i18n.string("facet.transcript"), palette: p)
-
-                Button {
-                    let clips = controller.document.timeline.clips
-                    if clips.count > 1 {
-                        showClipPickerMenu.toggle()
-                    } else if let first = clips.first {
-                        onEditClip(first.id)
-                    }
-                } label: {
-                    LucideIconView("pencil", size: 17, strokeWidth: 2.0, fallback: "pencil")
-                        .foregroundStyle(p.muted)
-                        .frame(width: 38, height: 38)
-                        .background(Color.clear, in: RoundedRectangle(cornerRadius: 10))
-                }
-                .buttonStyle(.plain)
-                .disabled(controller.document.timeline.clips.isEmpty)
-                .help(i18n.string("inspector.editClip"))
-                .popover(isPresented: $showClipPickerMenu, arrowEdge: .leading) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(i18n.string("inspector.pickClip"))
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(p.muted)
-                        ForEach(Array(controller.document.timeline.clips.enumerated()), id: \.element.id) { idx, clip in
-                            Button {
-                                showClipPickerMenu = false
-                                onEditClip(clip.id)
-                            } label: {
-                                HStack {
-                                    Text("\(i18n.string("inspector.clip")) \(idx + 1)")
-                                        .font(.system(size: 12.5, weight: .semibold))
-                                        .foregroundStyle(p.fg)
-                                    Spacer()
-                                    Text(String(format: "%.1fs–%.1fs", clip.timelineStartSec, clip.timelineEndSec))
-                                        .font(.system(size: 11, design: .monospaced))
-                                        .foregroundStyle(p.muted)
-                                }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 5)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(10)
-                    .frame(width: 210)
-                    .background(p.surface1)
-                }
-            }
-            .padding(7)
-            .frame(width: p.railW)
-            .background(p.surface1, in: RoundedRectangle(cornerRadius: 14))
-            .overlay(RoundedRectangle(cornerRadius: 14).stroke(p.border, lineWidth: 1))
-            .shadow(color: .black.opacity(p.isDark ? 0.35 : 0.08), radius: 14, y: 6)
         }
         .padding(.top, 19)
         .padding(.trailing, 20)
@@ -236,6 +194,68 @@ public struct FloatingInspectorView: View {
             webcamCropThumb = nil
             loadWebcamCropThumbIfNeeded()
         }
+    }
+
+    @ViewBuilder
+    private func inspectorCardInner(palette p: ResolvedThemePalette) -> some View {
+        VStack(spacing: 0) {
+            if let selection = controller.selection, !showingNarration {
+                selectionHeader(selection, palette: p)
+                Rectangle().fill(p.borderSoft).frame(height: 1)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 14) {
+                            Color.clear.frame(height: 1).id("selection_top_anchor")
+                            selectionInspectorBody(selection, palette: p)
+                        }
+                        .padding(16)
+                    }
+                    .onChange(of: controller.selection) { _ in
+                        proxy.scrollTo("selection_top_anchor", anchor: .top)
+                    }
+                }
+            } else {
+                facetHeader(palette: p)
+                Rectangle().fill(p.borderSoft).frame(height: 1)
+                if showingNarration {
+                    facetBody(.transcript, palette: p).padding(.top, 6)
+                } else if isCompactAutoHeightPane {
+                    VStack(alignment: .leading, spacing: 14) {
+                        facetBody(controller.selectedFacet, palette: p)
+                    }
+                    .padding(16)
+                } else {
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 14) {
+                                Color.clear.frame(height: 1).id("inspector_top_anchor")
+                                facetBody(controller.selectedFacet, palette: p)
+                                Color.clear.frame(height: 1).id("inspector_bottom_anchor")
+                            }
+                            .padding(.leading, 22)
+                            .padding(.trailing, 34)
+                            .padding(.top, 16)
+                            .padding(.bottom, 16)
+                        }
+                        .onAppear {
+                            if scrollToBottom {
+                                DispatchQueue.main.async {
+                                    proxy.scrollTo("inspector_bottom_anchor", anchor: .bottom)
+                                }
+                            }
+                        }
+                        .onChange(of: controller.selectedFacet) { _ in
+                            proxy.scrollTo("inspector_top_anchor", anchor: .top)
+                        }
+                        .onChange(of: showCaptionsSubpane) { _ in
+                            proxy.scrollTo("inspector_top_anchor", anchor: .top)
+                        }
+                    }
+                }
+            }
+        }
+        .frame(width: panelWidth ?? (showingNarration ? 434 : p.inspectorW), alignment: .top)
+        .frame(maxHeight: showingNarration ? .infinity : (isCompactAutoHeightPane ? nil : 409), alignment: .top)
     }
 
     private func loadWebcamCropThumbIfNeeded() {
@@ -254,27 +274,6 @@ public struct FloatingInspectorView: View {
                 }
             }
         }
-    }
-
-    private func railButton(icon: String, fallback: String, facet: InspectorFacet, help: String, palette p: ResolvedThemePalette) -> some View {
-        let active = controller.inspectorOpen && controller.selection == nil && (controller.selectedFacet == facet || (facet == .effects && controller.selectedFacet == .background))
-        return Button {
-            if active {
-                controller.inspectorOpen = false
-            } else {
-                controller.selection = nil
-                controller.selectedFacet = facet
-                if facet != .transcript { showCaptionsSubpane = false }
-                controller.inspectorOpen = true
-            }
-        } label: {
-            LucideIconView(icon, size: 17, strokeWidth: 2.0, fallback: fallback)
-                .foregroundStyle(active ? p.brand : p.muted)
-                .frame(width: 38, height: 38)
-                .background(active ? p.accentSoft : Color.clear, in: RoundedRectangle(cornerRadius: 10))
-        }
-        .buttonStyle(.plain)
-        .help(help)
     }
 
     private func facetHeader(palette p: ResolvedThemePalette) -> some View {
@@ -2778,5 +2777,198 @@ public struct CropCornerBracketsOverlay: View {
             .stroke(Color.white, style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
         }
         .allowsHitTesting(false)
+    }
+}
+
+/// Non-`timelineSec` value snapshot isolating the floating Inspector glass card from 60Hz playback ticks.
+private struct InspectorGlassCardKey: Equatable, Sendable {
+    let selection: TimelineSelection?
+    let selectedFacet: InspectorFacet
+    let showCaptionsSubpane: Bool
+    let composition: EditorCompositionSettings
+    let outputGain: Float
+    let muteRecording: Bool
+    let hasRecordedCursor: Bool
+    let hasRecordedClicks: Bool
+    let recordedCursorTypes: [String]
+    let sourceAspectSummary: String?
+    let recordingFillMode: RecordingFillMode
+    let previewClipCamera: String?
+    let totalDurationSec: Double
+    let timeline: AxcutTimelineModel
+    let annotations: [AxcutAnnotationRegionModel]
+    let zoomRanges: [AxcutZoomRegionModel]
+    let audioTracks: [AxcutAudioTrackModel]
+    let layoutRegions: [LayoutRegionModel]?
+    let assets: [AxcutAssetModel]
+    let legacyEditor: [String: AnyCodableValue]?
+    let transcriptsEmpty: Bool
+    let panelWidth: CGFloat?
+    let scrollToBottom: Bool
+    let palette: ResolvedThemePalette
+    let locale: String
+    let onnxSegmentationAvailable: Bool
+    let hasWebcamCropThumb: Bool
+    let camBgCustomTab: BackgroundKind
+}
+
+private struct EquatableInspectorGlassCard<Content: View>: View, Equatable {
+    let key: InspectorGlassCardKey
+    let isDark: Bool
+    let solidFill: Color
+    let solidBorder: Color
+    let content: @MainActor () -> Content
+
+    init(
+        key: InspectorGlassCardKey,
+        isDark: Bool,
+        solidFill: Color,
+        solidBorder: Color,
+        @ViewBuilder content: @escaping @MainActor () -> Content
+    ) {
+        self.key = key
+        self.isDark = isDark
+        self.solidFill = solidFill
+        self.solidBorder = solidBorder
+        self.content = content
+    }
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.key == rhs.key
+            && lhs.isDark == rhs.isDark
+            && lhs.solidFill == rhs.solidFill
+            && lhs.solidBorder == rhs.solidBorder
+    }
+
+    var body: some View {
+        content()
+            .openScreenGlassSurface(
+                .popoverChrome,
+                cornerRadius: 16,
+                isDark: isDark,
+                solidFill: solidFill,
+                solidBorder: solidBorder,
+                shadowRadius: 14,
+                shadowY: 6
+            )
+    }
+}
+
+/// Non-`timelineSec` value snapshot isolating the 52px Facet Rail from 60Hz playback ticks.
+private struct FloatingFacetRailSnapshot: Equatable, Sendable {
+    let inspectorOpen: Bool
+    let hasSelection: Bool
+    let selectedFacet: InspectorFacet
+    let showCursorFacet: Bool
+    let clips: [AxcutClipModel]
+    let showClipPickerMenu: Bool
+    let palette: ResolvedThemePalette
+    let locale: String
+}
+
+private struct FloatingFacetRailView: View, Equatable {
+    let snapshot: FloatingFacetRailSnapshot
+    let i18n: LocalizationManager
+    @Binding var showClipPickerMenu: Bool
+    let onSelectFacet: @MainActor (InspectorFacet) -> Void
+    let onEditClip: @MainActor (String) -> Void
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.snapshot == rhs.snapshot
+    }
+
+    var body: some View {
+        let p = snapshot.palette
+        VStack(spacing: 4) {
+            railButton(icon: "sliders-horizontal", fallback: "slider.horizontal.3", facet: .effects, help: i18n.string("facet.effects"), palette: p)
+            railButton(icon: "camera", fallback: "camera.viewfinder", facet: .layout, help: i18n.string("facet.layout"), palette: p)
+            railButton(icon: "audio-lines", fallback: "waveform", facet: .audio, help: i18n.string("facet.audio"), palette: p)
+            if snapshot.showCursorFacet {
+                railButton(icon: "mouse-pointer-2", fallback: "cursorarrow", facet: .cursor, help: i18n.string("facet.cursor"), palette: p)
+            }
+            railButton(icon: "file-text", fallback: "doc.text", facet: .transcript, help: i18n.string("facet.transcript"), palette: p)
+
+            Button {
+                if snapshot.clips.count > 1 {
+                    showClipPickerMenu.toggle()
+                } else if let first = snapshot.clips.first {
+                    onEditClip(first.id)
+                }
+            } label: {
+                LucideIconView("pencil", size: 17, strokeWidth: 2.0, fallback: "pencil")
+                    .foregroundStyle(p.muted)
+                    .frame(width: 40, height: 40)
+                    .background(Color.clear, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .disabled(snapshot.clips.isEmpty)
+            .help(i18n.string("inspector.editClip"))
+            .popover(isPresented: $showClipPickerMenu, arrowEdge: .leading) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(i18n.string("inspector.pickClip"))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(p.muted)
+                    ForEach(Array(snapshot.clips.enumerated()), id: \.element.id) { idx, clip in
+                        Button {
+                            showClipPickerMenu = false
+                            onEditClip(clip.id)
+                        } label: {
+                            HStack {
+                                Text("\(i18n.string("inspector.clip")) \(idx + 1)")
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundStyle(p.fg)
+                                Spacer()
+                                Text(String(format: "%.1fs–%.1fs", clip.timelineStartSec, clip.timelineEndSec))
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(p.muted)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(10)
+                .frame(width: 210)
+                .openScreenNativePopoverBackground(solidFill: p.surface1)
+            }
+        }
+        .padding(6)
+        .frame(width: p.railW)
+        .openScreenGlassSurface(
+            .popoverChrome,
+            cornerRadius: 16,
+            isDark: p.isDark,
+            solidFill: p.surface1,
+            solidBorder: p.border,
+            shadowRadius: 14,
+            shadowY: 6
+        )
+    }
+
+    private func railButton(
+        icon: String,
+        fallback: String,
+        facet: InspectorFacet,
+        help: String,
+        palette p: ResolvedThemePalette
+    ) -> some View {
+        let active = snapshot.inspectorOpen
+            && !snapshot.hasSelection
+            && (snapshot.selectedFacet == facet || (facet == .effects && snapshot.selectedFacet == .background))
+        return Button {
+            onSelectFacet(facet)
+        } label: {
+            LucideIconView(icon, size: 17, strokeWidth: 2.0, fallback: fallback)
+                .foregroundStyle(active ? p.brand : p.muted)
+                .frame(width: 40, height: 40)
+                .background(
+                    active ? p.accentSoft : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                )
+        }
+        .buttonStyle(.plain)
+        .help(help)
     }
 }

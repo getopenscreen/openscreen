@@ -48,13 +48,26 @@ public struct ResolvedThemePalette: Equatable, Sendable {
     public let warnSoft: Color
     public let audioPill: Color
     public let layoutPill: Color
+    public let aiViolet: Color
     public let topbarH: CGFloat
     public let railW: CGFloat
     public let inspectorW: CGFloat
     public let chatW: CGFloat
     public let bottomH: CGFloat
 
+    private struct ThemeSemanticPillExtrasDTO: Decodable {
+        let audioPill: RgbaColorDTO?
+        let layoutPill: RgbaColorDTO?
+        let aiViolet: RgbaColorDTO?
+    }
+
     public static func loadFromRust(darkMode: Bool) -> ResolvedThemePalette {
+        if let rawJSON = try? OpenScreenAppServices.themeTokensJSON(darkMode: darkMode),
+           let data = rawJSON.data(using: .utf8),
+           let dto = try? JSONDecoder().decode(ThemeTokensDTO.self, from: data) {
+            let extras = try? JSONDecoder().decode(ThemeSemanticPillExtrasDTO.self, from: data)
+            return ResolvedThemePalette(dto: dto, pillExtras: extras)
+        }
         if let dto = try? OpenScreenAppServices.themeTokens(darkMode: darkMode) {
             return ResolvedThemePalette(dto: dto)
         }
@@ -62,6 +75,10 @@ public struct ResolvedThemePalette: Equatable, Sendable {
     }
 
     public init(dto: ThemeTokensDTO) {
+        self.init(dto: dto, pillExtras: nil)
+    }
+
+    private init(dto: ThemeTokensDTO, pillExtras: ThemeSemanticPillExtrasDTO?) {
         let dark = dto.mode == "dark"
         self.isDark = dark
         self.bg = Color(rgba: dto.bg)
@@ -94,12 +111,18 @@ public struct ResolvedThemePalette: Equatable, Sendable {
         self.dangerSoft = Color(rgba: dto.dangerSoft)
         self.warn = Color(rgba: dto.warn)
         self.warnSoft = Color(rgba: dto.warnSoft)
-        self.audioPill = dark
-            ? Color(red: 0xf4 / 255.0, green: 0x72 / 255.0, blue: 0xb6 / 255.0)
-            : Color(red: 0xec / 255.0, green: 0x48 / 255.0, blue: 0x99 / 255.0)
-        self.layoutPill = dark
-            ? Color(red: 0xa8 / 255.0, green: 0x55 / 255.0, blue: 0xf7 / 255.0)
-            : Color(red: 0x93 / 255.0, green: 0x33 / 255.0, blue: 0xea / 255.0)
+        self.audioPill = pillExtras?.audioPill.map { Color(rgba: $0) }
+            ?? (dark
+                ? Color(red: 0xf4 / 255.0, green: 0x72 / 255.0, blue: 0xb6 / 255.0)
+                : Color(red: 0xec / 255.0, green: 0x48 / 255.0, blue: 0x99 / 255.0))
+        self.layoutPill = pillExtras?.layoutPill.map { Color(rgba: $0) }
+            ?? (dark
+                ? Color(red: 0xa8 / 255.0, green: 0x55 / 255.0, blue: 0xf7 / 255.0)
+                : Color(red: 0x93 / 255.0, green: 0x33 / 255.0, blue: 0xea / 255.0))
+        self.aiViolet = pillExtras?.aiViolet.map { Color(rgba: $0) }
+            ?? (dark
+                ? Color(red: 0x93 / 255.0, green: 0x61 / 255.0, blue: 0xe3 / 255.0)
+                : Color(red: 0x7c / 255.0, green: 0x3a / 255.0, blue: 0xed / 255.0))
         self.topbarH = CGFloat(dto.topbarH)
         self.railW = CGFloat(dto.railW)
         self.inspectorW = CGFloat(dto.inspectorW)
@@ -141,6 +164,7 @@ public struct ResolvedThemePalette: Equatable, Sendable {
         warnSoft: Color(hex: "#fbbf24").opacity(0.16),
         audioPill: Color(hex: "#f472b6"),
         layoutPill: Color(hex: "#a855f7"),
+        aiViolet: Color(hex: "#9361e3"),
         topbarH: 58,
         railW: 52,
         inspectorW: 316,
@@ -182,6 +206,7 @@ public struct ResolvedThemePalette: Equatable, Sendable {
         warnSoft: Color(hex: "#f59e0b").opacity(0.14),
         audioPill: Color(hex: "#ec4899"),
         layoutPill: Color(hex: "#9333ea"),
+        aiViolet: Color(hex: "#7c3aed"),
         topbarH: 58,
         railW: 52,
         inspectorW: 316,
@@ -196,7 +221,7 @@ public struct ResolvedThemePalette: Equatable, Sendable {
         muted: Color, meta: Color, brand: Color, brandLo: Color, accentOn: Color,
         accentSoft: Color, accentBorder: Color, playhead: Color, zoom: Color, annotation: Color,
         speed: Color, danger: Color, dangerSoft: Color, warn: Color, warnSoft: Color,
-        audioPill: Color, layoutPill: Color, topbarH: CGFloat, railW: CGFloat, inspectorW: CGFloat,
+        audioPill: Color, layoutPill: Color, aiViolet: Color? = nil, topbarH: CGFloat, railW: CGFloat, inspectorW: CGFloat,
         chatW: CGFloat, bottomH: CGFloat
     ) {
         self.isDark = isDark
@@ -232,11 +257,68 @@ public struct ResolvedThemePalette: Equatable, Sendable {
         self.warnSoft = warnSoft
         self.audioPill = audioPill
         self.layoutPill = layoutPill
+        self.aiViolet = aiViolet ?? (isDark ? Color(hex: "#9361e3") : Color(hex: "#7c3aed"))
         self.topbarH = topbarH
         self.railW = railW
         self.inspectorW = inspectorW
         self.chatW = chatW
         self.bottomH = bottomH
+    }
+}
+
+/// Thread-safe cache for Rust `os_app_design_profile_json("macos", ...)` across the 8 possible
+/// `(darkMode, reduceTransparency, highContrast)` combinations (zero per-frame FFI/JSON churn).
+public final class OpenScreenDesignProfileCache: @unchecked Sendable {
+    public static let shared = OpenScreenDesignProfileCache()
+
+    private struct CacheKey: Hashable {
+        let darkMode: Bool
+        let reduceTransparency: Bool
+        let highContrast: Bool
+    }
+
+    private let lock = NSLock()
+    private var cache: [CacheKey: DesignProfileDTO] = [:]
+
+    private init() {}
+
+    public func resolve(
+        darkMode: Bool,
+        reduceTransparency: Bool = false,
+        highContrast: Bool = false
+    ) -> DesignProfileDTO {
+        let key = CacheKey(
+            darkMode: darkMode,
+            reduceTransparency: reduceTransparency,
+            highContrast: highContrast
+        )
+        lock.lock()
+        if let hit = cache[key] {
+            lock.unlock()
+            return hit
+        }
+        lock.unlock()
+
+        let resolved: DesignProfileDTO
+        if let fromRust = try? OpenScreenAppServices.designProfile(
+            platform: "macos",
+            darkMode: darkMode,
+            reduceTransparency: reduceTransparency,
+            highContrast: highContrast
+        ) {
+            resolved = fromRust
+        } else {
+            resolved = DesignProfileDTO.macosFallback(
+                darkMode: darkMode,
+                reduceTransparency: reduceTransparency,
+                highContrast: highContrast
+            )
+        }
+
+        lock.lock()
+        cache[key] = resolved
+        lock.unlock()
+        return resolved
     }
 }
 

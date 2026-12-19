@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import Combine
 import CoreTransferable
 import Foundation
 import OpenScreenCoreBridge
@@ -1779,6 +1780,7 @@ public final class EditorMainWindowController: NSObject, NSWindowDelegate {
     public let controller = AppDocumentController()
     public private(set) var window: NSWindow?
     public var onHandoffToHudRecord: ((Bool) -> Void)?
+    private var themeCancellable: AnyCancellable?
 
     public var isVisible: Bool {
         window?.isVisible ?? false
@@ -1802,6 +1804,7 @@ public final class EditorMainWindowController: NSObject, NSWindowDelegate {
                         onHandoffToHudRecord: onHandoffToHudRecord
                     )
                 )
+                hv.sizingOptions = []
                 if #available(macOS 13.3, *) {
                     hv.safeAreaRegions = []
                 }
@@ -1821,6 +1824,18 @@ public final class EditorMainWindowController: NSObject, NSWindowDelegate {
         win.title = "OpenScreen Studio"
         win.titleVisibility = .hidden
         win.titlebarAppearsTransparent = true
+        win.titlebarSeparatorStyle = .none
+        // Attach a clean native unified NSToolbar so macOS 26+ (Tahoe) grants genuine native
+        // ~26pt continuous window corners and vertically centered traffic lights while staying
+        // 100% native on macOS 13–15.
+        let toolbar = NSToolbar(identifier: NSToolbar.Identifier("OpenScreenEditorToolbar"))
+        toolbar.displayMode = .iconOnly
+        toolbar.allowsUserCustomization = false
+        toolbar.autosavesConfiguration = false
+        win.toolbar = toolbar
+        win.toolbarStyle = .unified
+        win.isMovableByWindowBackground = false
+        win.appearance = NSAppearance(named: AppServicesStore.shared.darkMode ? .darkAqua : .aqua)
         win.minSize = NSSize(width: 1120, height: 740)
         win.center()
         win.delegate = self
@@ -1834,6 +1849,7 @@ public final class EditorMainWindowController: NSObject, NSWindowDelegate {
                 onHandoffToHudRecord: onHandoffToHudRecord
             )
         )
+        hv.sizingOptions = []
         if #available(macOS 13.3, *) {
             hv.safeAreaRegions = []
         }
@@ -1841,6 +1857,11 @@ public final class EditorMainWindowController: NSObject, NSWindowDelegate {
         win.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         self.window = win
+        self.themeCancellable = AppServicesStore.shared.$darkMode.sink { [weak win] isDark in
+            Task { @MainActor [weak win] in
+                win?.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+            }
+        }
     }
 
     public func hide() {

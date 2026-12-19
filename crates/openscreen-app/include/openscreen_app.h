@@ -22,6 +22,13 @@ struct OsStatus os_app_default_recordings_dir(
 struct OsStatus os_app_theme_tokens_json(
     bool dark_mode,
     struct OsOwnedStr *out_json);
+struct OsStatus os_app_design_profile_json(
+    const char *platform_ptr,
+    size_t platform_len,
+    bool dark_mode,
+    bool reduce_transparency,
+    bool high_contrast,
+    struct OsOwnedStr *out_json);
 struct OsStatus os_app_supported_locales_json(struct OsOwnedStr *out_json);
 struct OsStatus os_app_locale_bundle_json(
     const char *locales_dir_ptr,

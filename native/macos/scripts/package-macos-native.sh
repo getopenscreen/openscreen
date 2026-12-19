@@ -120,6 +120,33 @@ fi
 
 printf 'APPL????' > "${CONTENTS_DIR}/PkgInfo"
 
+# Record the active macOS SDK / Xcode build metadata just like Xcode-built .app bundles so
+# macOS 26+ (Tahoe) recognizes native SDK 26 linkage while LSMinimumSystemVersion stays 13.0.
+MACOS_SDK_VERSION="$(xcrun --sdk macosx --show-sdk-version 2>/dev/null || true)"
+MACOS_SDK_BUILD="$(xcrun --sdk macosx --show-sdk-build-version 2>/dev/null || true)"
+XCODE_BUILD="$(xcodebuild -version 2>/dev/null | awk '/^Build version / { print $3; exit }' || true)"
+
+DT_SDK_PLIST_ENTRIES=""
+if [[ -n "${MACOS_SDK_VERSION}" ]]; then
+  DT_SDK_PLIST_ENTRIES+="  <key>DTPlatformName</key>
+  <string>macosx</string>
+  <key>DTPlatformVersion</key>
+  <string>${MACOS_SDK_VERSION}</string>
+  <key>DTSDKName</key>
+  <string>macosx${MACOS_SDK_VERSION}</string>
+"
+fi
+if [[ -n "${MACOS_SDK_BUILD}" ]]; then
+  DT_SDK_PLIST_ENTRIES+="  <key>DTSDKBuild</key>
+  <string>${MACOS_SDK_BUILD}</string>
+"
+fi
+if [[ -n "${XCODE_BUILD}" ]]; then
+  DT_SDK_PLIST_ENTRIES+="  <key>DTXcodeBuild</key>
+  <string>${XCODE_BUILD}</string>
+"
+fi
+
 cat > "${CONTENTS_DIR}/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -149,7 +176,7 @@ cat > "${CONTENTS_DIR}/Info.plist" <<PLIST
   <string>$VERSION</string>
   <key>LSMinimumSystemVersion</key>
   <string>13.0</string>
-  <key>NSHighResolutionCapable</key>
+${DT_SDK_PLIST_ENTRIES}  <key>NSHighResolutionCapable</key>
   <true/>
   <key>NSAudioCaptureUsageDescription</key>
   <string>OpenScreen needs audio capture permission to record system audio.</string>

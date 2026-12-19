@@ -36,8 +36,33 @@ public struct V4TimelineView: View {
     @State private var clipShift: CGFloat = 0
     @State private var layoutDrag: LayoutRegionDragState?
 
-    private let trackInsetLeft: CGFloat = 22
-    private let trackInsetRight: CGFloat = 20
+    private var trackInsetLeft: CGFloat {
+        if #available(macOS 26, *) {
+            return 24
+        }
+        return 22
+    }
+
+    private var trackInsetRight: CGFloat {
+        if #available(macOS 26, *) {
+            return 24
+        }
+        return 20
+    }
+
+    private func navigatorBottomPadding(isCompact: Bool) -> CGFloat {
+        if #available(macOS 26, *) {
+            return isCompact ? 10 : 12
+        }
+        return isCompact ? 6 : 8
+    }
+
+    private var mediaClipsBottomPadding: CGFloat {
+        if #available(macOS 26, *) {
+            return 16
+        }
+        return 10
+    }
 
     public init(controller: AppDocumentController, i18n: LocalizationManager, services: AppServicesStore = .shared) {
         self.controller = controller
@@ -151,7 +176,7 @@ public struct V4TimelineView: View {
 
                             navigatorBar(palette: p)
                                 .padding(.leading, trackInsetLeft)
-                                .padding(.bottom, isCompact ? 6 : 8)
+                                .padding(.bottom, navigatorBottomPadding(isCompact: isCompact))
                         } else {
                             Spacer(minLength: 4)
                             clipsLane(height: clipH, palette: p)
@@ -163,7 +188,7 @@ public struct V4TimelineView: View {
                                     resignTextFocus()
                                     controller.selection = nil
                                 }
-                                .padding(.bottom, 10)
+                                .padding(.bottom, mediaClipsBottomPadding)
                         }
                     }
                     .frame(width: geo.size.width, height: geo.size.height, alignment: .bottomLeading)
@@ -311,7 +336,7 @@ public struct V4TimelineView: View {
                         }
                         .padding(12)
                         .frame(width: 210)
-                        .background(p.surface1)
+                        .openScreenNativePopoverBackground(solidFill: p.surface1)
                     }
 
                     Rectangle().fill(p.border).frame(width: 1, height: 18).padding(.horizontal, 4)
@@ -661,7 +686,7 @@ public struct V4TimelineView: View {
         }
         .padding(12)
         .frame(width: 254)
-        .background(p.surface1)
+        .openScreenNativePopoverBackground(solidFill: p.surface1)
     }
 
     private func changeLayoutPopoverContent(palette p: ResolvedThemePalette, isFrench: Bool) -> some View {
@@ -732,7 +757,7 @@ public struct V4TimelineView: View {
         }
         .padding(12)
         .frame(width: 244)
-        .background(p.surface1)
+        .openScreenNativePopoverBackground(solidFill: p.surface1)
     }
 
     private func timelineZoomControls(palette p: ResolvedThemePalette, isFrench: Bool) -> some View {

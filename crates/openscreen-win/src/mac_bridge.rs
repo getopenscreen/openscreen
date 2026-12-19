@@ -500,13 +500,11 @@ mod export {
                     width: cfg.width,
                     height: cfg.height,
                     fps: cfg.fps.round() as u32,
-                    quality_tier: if matches!(
-                        cfg.quality,
-                        ExportQuality::High | ExportQuality::Master
-                    ) {
-                        "high"
-                    } else {
-                        "balanced"
+                    quality_tier: match cfg.quality {
+                        ExportQuality::Draft => "draft",
+                        ExportQuality::Balanced => "balanced",
+                        ExportQuality::High => "high",
+                        ExportQuality::Master => "master",
                     },
                     gif_loop: loop_gif,
                     mute_recording: cfg.mute_recording,

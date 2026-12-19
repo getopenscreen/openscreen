@@ -65,17 +65,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
     HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HTTRANSPARENT, ICONINFO, ICON_BIG, ICON_SMALL,
     IDC_ARROW, IDC_HAND, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE,
     IDC_SIZEWE, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR, MA_NOACTIVATE, MF_SEPARATOR,
-    MF_STRING, MSG, MWMO_INPUTAVAILABLE, NCCALCSIZE_PARAMS, PM_REMOVE, QS_ALLINPUT, SM_CXICON,
+    MF_STRING, MINMAXINFO, MSG, MWMO_INPUTAVAILABLE, NCCALCSIZE_PARAMS, PM_REMOVE, QS_ALLINPUT, SM_CXICON,
     SM_CXPADDEDBORDER, SM_CXSCREEN, SM_CXSIZEFRAME, SM_CXSMICON, SM_CYICON, SM_CYSCREEN,
     SM_CYSMICON, SPI_GETWORKAREA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED,
     SW_SHOWNORMAL, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
     WINDOWPLACEMENT, WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE,
     WM_CONTEXTMENU, WM_DESTROY, WM_DPICHANGED, WM_DROPFILES,
-    WM_EXITSIZEMOVE, WM_GETOBJECT, WM_HOTKEY, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
+    WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_GETOBJECT, WM_HOTKEY, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
     WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOVE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE,
-    WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NULL, WM_PAINT, WM_QUIT, WM_RBUTTONUP, WM_SETCURSOR,
+    WM_NCHITTEST, WM_NULL, WM_PAINT, WM_QUIT, WM_RBUTTONUP, WM_SETCURSOR,
     WM_SETICON, WM_SETTINGCHANGE, WM_SIZE, WM_THEMECHANGED, WM_VSCROLL, WNDCLASSEXW,
     WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_EX_TRANSPARENT, WS_OVERLAPPEDWINDOW, WS_POPUP,
@@ -507,7 +507,7 @@ impl CharSuppressor {
     }
 }
 
-fn clamp_hud_window_to_monitor(hwnd: HWND, hud: &mut HudPilotState) {
+fn hud_monitor_work_area(hwnd: HWND) -> (f32, crate::ui_model::RectF) {
     let scale = (window_dpi(hwnd) / 96.0).max(1.0);
     let work = unsafe {
         let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
@@ -533,21 +533,34 @@ fn clamp_hud_window_to_monitor(hwnd: HWND, hud: &mut HudPilotState) {
             }
         }
     };
+    (scale, work)
+}
+
+fn sync_hud_window_pos(hwnd: HWND, hud: &HudPilotState, scale: f32) {
+    let px_x = (hud.bounds.x * scale).round() as i32;
+    let px_y = (hud.bounds.y * scale).round() as i32;
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            px_x,
+            px_y,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+}
+
+fn clamp_hud_window_to_monitor(hwnd: HWND, hud: &mut HudPilotState) {
+    let (scale, work) = hud_monitor_work_area(hwnd);
     let (dx, dy) = hud.clamp_bar_to_work_area(work, 8.0);
-    if dx.abs() > 0.01 || dy.abs() > 0.01 {
-        let px_x = (hud.bounds.x * scale).round() as i32;
-        let px_y = (hud.bounds.y * scale).round() as i32;
-        unsafe {
-            let _ = SetWindowPos(
-                hwnd,
-                None,
-                px_x,
-                px_y,
-                0,
-                0,
-                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-            );
-        }
+    let moved = dx.abs() > 0.01 || dy.abs() > 0.01;
+    let prev_bx = hud.bounds.x;
+    let prev_by = hud.bounds.y;
+    hud.reanchor_canvas_in_work_area(work);
+    if moved || (hud.bounds.x - prev_bx).abs() > 0.01 || (hud.bounds.y - prev_by).abs() > 0.01 {
+        sync_hud_window_pos(hwnd, hud, scale);
     }
 }
 
@@ -869,6 +882,7 @@ struct EditorWindowCtx {
     uia_deferred: bool,
     needs_render: bool,
     hud_needs_paint: bool,
+    hud_drag: Option<(f32, f32)>,
     hud_last_timer_paint: Instant,
     cached_layout: Option<(u32, u32, i32, crate::ui_model::EditorLayout)>,
     layout_dirty: bool,
@@ -2132,6 +2146,7 @@ impl Win32PilotSession {
             uia_deferred: false,
             needs_render: true,
             hud_needs_paint: true,
+            hud_drag: None,
             hud_last_timer_paint: Instant::now(),
             cached_layout: Some((client_w, client_h, (scale * 960.0).round() as i32, init_layout)),
             layout_dirty: false,
@@ -2381,6 +2396,7 @@ impl Win32PilotSession {
                 self.ctx.state.export_running = false;
                 self.ctx.state.export_cancel_pending = false;
                 self.ctx.state.export_phase = ExportPhase::Done;
+                self.ctx.state.focused_input = None;
                 self.ctx.state.export_error_message = None;
                 self.ctx.state.export_elapsed_sec = job.elapsed_sec;
                 self.ctx.state.export_video_duration_s = job.video_duration_s;
@@ -4095,6 +4111,21 @@ fn finish_active_drag(ctx: &mut EditorWindowCtx, hwnd: HWND, release_capture: bo
                 ctx.state.dirty = true;
                 ctx.state.scene_dirty = true;
             }
+        } else if let ActiveDrag::PreviewAnnotation { orig_doc, .. } = drag {
+            let orig = *orig_doc;
+            if ctx.state.doc != orig {
+                ctx.state.history.push_snapshot("Edit annotation", orig);
+                ctx.state.dirty = true;
+                ctx.state.scene_dirty = true;
+            }
+        } else if let ActiveDrag::PreviewWebcamPip { orig_anchor, .. } = drag {
+            if let Some((label, orig_doc)) = ctx.drag_undo_snapshot.take() {
+                if ctx.state.cam_anchor != orig_anchor && ctx.state.doc != orig_doc {
+                    ctx.state.history.push_snapshot(label, orig_doc);
+                    ctx.state.dirty = true;
+                    ctx.state.scene_dirty = true;
+                }
+            }
         } else if let ActiveDrag::TranscriptProseSelect {
             anchor_word_id,
             anchor_word_sec,
@@ -4286,6 +4317,13 @@ unsafe extern "system" fn editor_wnd_proc(
                     }
                     return res;
                 }
+            }
+            WM_GETMINMAXINFO if lparam.0 != 0 => {
+                let scale = (window_dpi(hwnd) / 96.0).max(1.0);
+                let mmi = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
+                mmi.ptMinTrackSize.x = (960.0 * scale).round() as i32;
+                mmi.ptMinTrackSize.y = (640.0 * scale).round() as i32;
+                return LRESULT(0);
             }
             WM_CLOSE => {
                 narration_mic::cancel(ctx);
@@ -6127,6 +6165,49 @@ unsafe extern "system" fn editor_wnd_proc(
                         }
                         ctx.layout_dirty = true;
                         ctx.needs_render = true;
+                        if let Some((hx, hy)) = ctx.state.hover_point {
+                            let layout = ensure_cached_layout(ctx, hwnd).clone();
+                            let next_cur = resolve_editor_cursor(&ctx.state, &layout, hx, hy);
+                            ctx.current_cursor = next_cur;
+                            apply_native_cursor(next_cur);
+                        }
+                        return LRESULT(0);
+                    }
+                    if let Some(ActiveDrag::PreviewAnnotation { orig_doc, .. }) =
+                        ctx.state.active_drag.take()
+                    {
+                        ctx.state.doc = *orig_doc;
+                        ctx.state.sync_cached_fields_from_doc();
+                        ctx.state.scene_dirty = true;
+                        unsafe {
+                            let _ = ReleaseCapture();
+                        }
+                        ctx.layout_dirty = true;
+                        ctx.needs_render = true;
+                        if let Some((hx, hy)) = ctx.state.hover_point {
+                            let layout = ensure_cached_layout(ctx, hwnd).clone();
+                            let next_cur = resolve_editor_cursor(&ctx.state, &layout, hx, hy);
+                            ctx.current_cursor = next_cur;
+                            apply_native_cursor(next_cur);
+                        }
+                        return LRESULT(0);
+                    }
+                    if let Some(ActiveDrag::PreviewWebcamPip { orig_anchor, .. }) =
+                        ctx.state.active_drag.take()
+                    {
+                        ctx.drag_undo_snapshot = None;
+                        ctx.state.apply_panel_action(InspectorControlAction::SetCamAnchor(orig_anchor));
+                        unsafe {
+                            let _ = ReleaseCapture();
+                        }
+                        ctx.layout_dirty = true;
+                        ctx.needs_render = true;
+                        if let Some((hx, hy)) = ctx.state.hover_point {
+                            let layout = ensure_cached_layout(ctx, hwnd).clone();
+                            let next_cur = resolve_editor_cursor(&ctx.state, &layout, hx, hy);
+                            ctx.current_cursor = next_cur;
+                            apply_native_cursor(next_cur);
+                        }
                         return LRESULT(0);
                     }
                     if ctx.rec_countdown_pending.is_some() {
@@ -6173,6 +6254,11 @@ unsafe extern "system" fn editor_wnd_proc(
                     }
                     if ctx.state.help_popover_open {
                         ctx.state.help_popover_open = false;
+                        ctx.needs_render = true;
+                        return LRESULT(0);
+                    }
+                    if ctx.state.dialog == ActiveDialog::Settings && ctx.state.settings_sync_help_open {
+                        ctx.state.settings_sync_help_open = false;
                         ctx.needs_render = true;
                         return LRESULT(0);
                     }
@@ -6665,6 +6751,43 @@ unsafe extern "system" fn editor_wnd_proc(
                                 ctx.state.scene_dirty = true;
                             }
                         }
+                        ActiveDrag::PreviewAnnotation {
+                            ref id,
+                            handle,
+                            anchor_x,
+                            anchor_y,
+                            orig_rect,
+                            viewport_rect,
+                            ..
+                        } => {
+                            let dx = (x - anchor_x) / viewport_rect.width.max(1.0);
+                            let dy = (y - anchor_y) / viewport_rect.height.max(1.0);
+                            let aspect =
+                                (viewport_rect.width / viewport_rect.height.max(1.0)).max(0.1);
+                            let [nx, ny, nw, nh] = crate::ui_model::apply_crop_drag(
+                                orig_rect, handle, dx, dy, None, aspect,
+                            );
+                            if let Some(ann) =
+                                ctx.state.doc.annotations.iter_mut().find(|a| a.id == *id)
+                            {
+                                ann.position.x = (nx * 100.0) as f64;
+                                ann.position.y = (ny * 100.0) as f64;
+                                ann.size.width = (nw * 100.0) as f64;
+                                ann.size.height = (nh * 100.0) as f64;
+                                ctx.state.dirty = true;
+                                ctx.state.scene_dirty = true;
+                                ctx.layout_dirty = true;
+                            }
+                        }
+                        ActiveDrag::PreviewWebcamPip { viewport_rect, .. } => {
+                            let next = crate::ui_model::nearest_cam_anchor(viewport_rect, x, y);
+                            if next != ctx.state.cam_anchor {
+                                ctx.state.apply_panel_action(
+                                    InspectorControlAction::SetCamAnchor(next),
+                                );
+                                ctx.layout_dirty = true;
+                            }
+                        }
                         ActiveDrag::MediaScroll { grab_y } => {
                             ctx.state.media_scroll_y = layout.media_grid.drag(y, grab_y);
                             ctx.layout_dirty = true;
@@ -7009,18 +7132,23 @@ unsafe extern "system" fn editor_wnd_proc(
                 return LRESULT(0);
             }
             WM_LBUTTONUP => {
+                let (x, y) = logical_coords(hwnd, lparam);
+                ctx.state.hover_point = Some((x, y));
                 if std::mem::take(&mut ctx.state.narration.dragging) {
                     ctx.state.narration.follow = true;
                     ctx.layout_dirty = true;
                     ctx.needs_render = true;
                     unsafe { let _ = ReleaseCapture(); }
+                    let layout = ensure_cached_layout(ctx, hwnd).clone();
+                    let next_cur = resolve_editor_cursor(&ctx.state, &layout, x, y);
+                    ctx.current_cursor = next_cur;
+                    apply_native_cursor(next_cur);
                     return LRESULT(0);
                 }
                 if let Some((_, original)) = ctx.drag_undo_snapshot.as_ref() {
-                    let (x, y) = logical_coords(hwnd, lparam);
                     crate::pill_ops::activate_body_on_release(&mut ctx.state, original, x, y);
                 }
-                finish_active_drag(ctx, hwnd, true, Some(logical_coords(hwnd, lparam).0));
+                finish_active_drag(ctx, hwnd, true, Some(x));
                 return LRESULT(0);
             }
             WM_RBUTTONUP => {
@@ -7447,10 +7575,29 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
         && layout.pills.iter().any(|p| pill_resize_edge_hit(p.rect, p.kind, x, y).is_some());
     if !resizing_pill && narration_input::click(ctx,&layout,x,y,false) { return LRESULT(0); }
 
-    // Non-blocking dismiss for inspector `?` help popover: clicking outside closes it
+    // Dismiss Settings Sync Mode `?` popover when clicking outside of it and its `?` toggle button.
+    if ctx.state.dialog == ActiveDialog::Settings && ctx.state.settings_sync_help_open {
+        if let Some(dialog_rect) = layout.dialog_panel {
+            let anchor = layout
+                .dialog_controls
+                .iter()
+                .find(|c| c.id == "dlg.set.tts.syncHelp")
+                .map(|c| c.rect);
+            let pop_r = crate::ui_model::settings_sync_help_popover_rect(dialog_rect, anchor);
+            if !pop_r.contains(x, y) && !anchor.is_some_and(|r| r.contains(x, y)) {
+                ctx.state.settings_sync_help_open = false;
+                ctx.needs_render = true;
+            }
+        }
+    }
+
+    // Inspector `?` help popover: clicking inside absorbs the click; clicking outside closes it
     // and passes the click straight through to the underlying control.
     if ctx.state.help_popover_open {
         let help_r = crate::ui_model::inspector_help_popover_rect(layout.inspector);
+        if help_r.contains(x, y) && !layout.inspector_help_btn.contains(x, y) {
+            return LRESULT(0);
+        }
         if !help_r.contains(x, y) && !layout.inspector_help_btn.contains(x, y) {
             ctx.state.help_popover_open = false;
         }
@@ -7792,6 +7939,58 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
                 }
             }
         }
+        if !started_direct_drag
+            && ctx.state.mode == EditorWorkspaceMode::Edit
+            && !layout.track_viewport.contains(x, y)
+            && !layout.inspector.contains(x, y)
+            && !layout.rail.contains(x, y)
+            && !layout.topbar.contains(x, y)
+            && !layout.timeline_dock.contains(x, y)
+        {
+            let vp_rect = crate::ui_model::RectF {
+                x: layout.viewport.x,
+                y: layout.viewport.y,
+                width: layout.viewport.width,
+                height: layout.viewport.height,
+            };
+            if let Some((ann_id, handle)) = crate::ui_model::hit_test_preview_annotation(
+                &layout.overlays,
+                ctx.state.selected_id.as_deref(),
+                x,
+                y,
+            ) {
+                if let Some(ann) = ctx.state.doc.annotations.iter().find(|a| a.id == ann_id) {
+                    let orig_rect = [
+                        (ann.position.x as f32 / 100.0).clamp(0.0, 0.96),
+                        (ann.position.y as f32 / 100.0).clamp(0.0, 0.96),
+                        (ann.size.width as f32 / 100.0).clamp(0.04, 1.0),
+                        (ann.size.height as f32 / 100.0).clamp(0.04, 1.0),
+                    ];
+                    let orig_doc = Box::new(ctx.state.doc.clone());
+                    ctx.state.selected_id = Some(ann_id.clone());
+                    ctx.state.inspector_open = true;
+                    ctx.state.active_drag = Some(ActiveDrag::PreviewAnnotation {
+                        id: ann_id,
+                        handle,
+                        anchor_x: x,
+                        anchor_y: y,
+                        orig_rect,
+                        viewport_rect: vp_rect,
+                        orig_doc,
+                    });
+                    unsafe { SetCapture(hwnd) };
+                    started_direct_drag = true;
+                }
+            } else if layout.webcam_pip_preview_rect.is_some_and(|r| r.contains(x, y)) {
+                ctx.drag_undo_snapshot = Some(("Move camera", ctx.state.doc.clone()));
+                ctx.state.active_drag = Some(ActiveDrag::PreviewWebcamPip {
+                    viewport_rect: vp_rect,
+                    orig_anchor: ctx.state.cam_anchor,
+                });
+                unsafe { SetCapture(hwnd) };
+                started_direct_drag = true;
+            }
+        }
         if !started_direct_drag {
             if let Some(index) = ctx.state.begin_inspector_slider_drag(&layout, x, y) {
                 ctx.drag_undo_snapshot = Some(("Adjust setting", ctx.state.doc.clone()));
@@ -7905,10 +8104,14 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
                         .map(|_| (s.id.clone(), s.start_sec))
                 }) {
                     ctx.state.active_drag = Some(ActiveDrag::LayoutBoundary {
-                        segment_id: seg_id,
+                        segment_id: seg_id.clone(),
                         orig_start_sec,
                         orig_doc: Box::new(ctx.state.doc.clone()),
                     });
+                    ctx.state.selected_id = Some(seg_id);
+                    ctx.state.inspector_open = true;
+                    ctx.layout_dirty = true;
+                    ctx.needs_render = true;
                     unsafe { SetCapture(hwnd) };
                     started_direct_drag = true;
                 } else if let Some(pill) = layout
@@ -7945,8 +8148,12 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
                         if let Some(drag) = crate::pill_ops::begin_pointer(&ctx.state.doc, pill, x, y, layout.rtl, alt) {
                             ctx.drag_undo_snapshot = Some(("Edit timeline region", ctx.state.doc.clone()));
                             ctx.state.active_drag = Some(drag);
-                            // Do not dispatch TimelinePill on press as well. Opening
-                            // the inspector here moves the timeline under the pointer.
+                            // Select the dragged pill immediately (`WIN-03`) so the open Inspector
+                            // switches to its matching card and live-updates readouts during drag.
+                            ctx.state.selected_id = Some(pill.id.clone());
+                            ctx.state.inspector_open = true;
+                            ctx.layout_dirty = true;
+                            ctx.needs_render = true;
                             started_direct_drag = true;
                             unsafe { SetCapture(hwnd) };
                         }
@@ -8630,6 +8837,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     if ctx.state.export_is_busy() {
                         return;
                     }
+                    ctx.state.focused_input = None;
                     let fmt = ctx.state.export_format.clone();
                     let default_name = openscreen_core::export::sanitize_export_filename(
                         &ctx.state.doc.project.title,
@@ -8685,7 +8893,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                             &ctx.state.doc,
                             fps as f64,
                         );
-                        let quality = ctx.state.export_quality.clone();
+                        let quality = ctx.state.export_quality.to_ascii_lowercase();
                         let gif_loop = ctx.state.export_gif_loop;
                         let mute_recording = ctx.state.mute_recording;
                         let doc_clone = ctx.state.doc.clone();
@@ -10560,6 +10768,37 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         }
                     }
                 }
+                TimelineToolKind::SplitClip => {
+                    let at = ctx.state.timeline_sec;
+                    let target_id = ctx
+                        .state
+                        .doc
+                        .timeline
+                        .clips
+                        .iter()
+                        .find(|c| at > c.timeline_start_sec + 0.15 && at < c.timeline_end_sec - 0.15)
+                        .map(|c| c.id.clone());
+                    if let Some(clip_id) = target_id {
+                        match ctx.state.apply_command(DocumentCommand::SplitClip {
+                            clip_id,
+                            at_timeline_sec: at,
+                        }) {
+                            Ok(outcome) => {
+                                if let Some(new_id) = outcome.created_id {
+                                    ctx.state.selected_id = Some(new_id);
+                                    ctx.state.inspector_open = true;
+                                }
+                                ctx.gpu.reset_compositor_session();
+                                sync_audio_settings_to_mixer(&ctx.state, &ctx.audio);
+                                spawn_decode_audio_for_doc_opts(&ctx.state.doc, &ctx.audio, false);
+                                ctx.uia_deferred = true;
+                            }
+                            Err(err) => {
+                                eprintln!("[win_shell] SplitClip failed: {err:#}");
+                            }
+                        }
+                    }
+                }
                 TimelineToolKind::AddAnnotation => {
                     match ctx.state.apply_command(DocumentCommand::AddAnnotation {
                         kind: AnnotationType::Text,
@@ -10808,6 +11047,31 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     }
                 });
             }
+        }
+        UiControlHit::TimelineZoomOut => {
+            let dur = raw_timeline_duration_sec(&ctx.state.doc).max(1.0);
+            ctx.state.timeline_zoom = (ctx.state.timeline_zoom / 1.35).clamp(1.0, 12.0);
+            let vis_span = dur / (ctx.state.timeline_zoom as f64);
+            let max_s = (dur - vis_span).max(0.0) as f32;
+            ctx.state.timeline_scroll_x = ctx.state.timeline_scroll_x.clamp(0.0, max_s);
+            ctx.layout_dirty = true;
+            ctx.needs_render = true;
+        }
+        UiControlHit::TimelineZoomFit => {
+            ctx.state.timeline_zoom = 1.0;
+            ctx.state.timeline_scroll_x = 0.0;
+            ctx.layout_dirty = true;
+            ctx.needs_render = true;
+        }
+        UiControlHit::TimelineZoomIn => {
+            let dur = raw_timeline_duration_sec(&ctx.state.doc).max(1.0);
+            ctx.state.timeline_zoom = (ctx.state.timeline_zoom * 1.35).clamp(1.0, 12.0);
+            let vis_span = dur / (ctx.state.timeline_zoom as f64);
+            let max_s = (dur - vis_span).max(0.0) as f32;
+            let centered = (ctx.state.timeline_sec - vis_span * 0.5).max(0.0) as f32;
+            ctx.state.timeline_scroll_x = centered.clamp(0.0, max_s);
+            ctx.layout_dirty = true;
+            ctx.needs_render = true;
         }
         UiControlHit::PlayPause => {
             toggle_play_pause(ctx);
@@ -12923,13 +13187,25 @@ fn execute_hud_action(hwnd: HWND, ctx: &mut EditorWindowCtx, act: HudHitAction) 
     }
     match act {
         HudHitAction::DragBar => unsafe {
-            let _ = ReleaseCapture();
-            let _ = SendMessageW(hwnd, WM_NCLBUTTONDOWN, WPARAM(HTCAPTION as usize), LPARAM(0));
+            let scale = (window_dpi(hwnd) / 96.0).max(1.0);
+            let mut pt = POINT::default();
+            if GetCursorPos(&mut pt).is_ok() {
+                let sx = pt.x as f32 / scale;
+                let sy = pt.y as f32 / scale;
+                ctx.hud_drag = Some((sx - ctx.hud.bar_rect.x, sy - ctx.hud.bar_rect.y));
+                if ctx.hud.open_popover != HudPopoverKind::None {
+                    ctx.hud.open_popover = HudPopoverKind::None;
+                    sync_hud_popover(ctx);
+                }
+                let _ = SetCapture(hwnd);
+                apply_native_cursor(NativeCursorKind::GrabMove);
+                ctx.hud_needs_paint = true;
+            }
         },
         HudHitAction::ToggleLayout => {
-            ctx.hud.vertical_layout = !ctx.hud.vertical_layout;
-            ctx.hud.recompute_layout();
-            clamp_hud_window_to_monitor(hwnd, &mut ctx.hud);
+            let (scale, work) = hud_monitor_work_area(hwnd);
+            ctx.hud.toggle_orientation_in_place(work, 8.0);
+            sync_hud_window_pos(hwnd, &ctx.hud, scale);
             sync_hud_popover(ctx);
             ctx.hud_needs_paint = true;
         }
@@ -13299,20 +13575,40 @@ unsafe extern "system" fn hud_wnd_proc(
                 }
             }
             WM_SETCURSOR if (lparam.0 & 0xffff) as u32 == HTCLIENT => {
-                let mut pt = POINT::default();
-                let kind = if unsafe { GetCursorPos(&mut pt) }.is_ok() {
-                    unsafe {
-                        let _ = ScreenToClient(hwnd, &mut pt);
-                    }
-                    let scale = window_dpi(hwnd) / 96.0;
-                    resolve_hud_cursor(&ctx.hud, pt.x as f32 / scale, pt.y as f32 / scale)
+                let kind = if ctx.hud_drag.is_some() {
+                    NativeCursorKind::GrabMove
                 } else {
-                    NativeCursorKind::Arrow
+                    let mut pt = POINT::default();
+                    if unsafe { GetCursorPos(&mut pt) }.is_ok() {
+                        unsafe {
+                            let _ = ScreenToClient(hwnd, &mut pt);
+                        }
+                        let scale = window_dpi(hwnd) / 96.0;
+                        resolve_hud_cursor(&ctx.hud, pt.x as f32 / scale, pt.y as f32 / scale)
+                    } else {
+                        NativeCursorKind::Arrow
+                    }
                 };
                 apply_native_cursor(kind);
                 return LRESULT(1);
             }
             WM_MOUSEMOVE => {
+                if let Some((off_x, off_y)) = ctx.hud_drag {
+                    let mut pt = POINT::default();
+                    if unsafe { GetCursorPos(&mut pt) }.is_ok() {
+                        let (scale, work) = hud_monitor_work_area(hwnd);
+                        let sx = pt.x as f32 / scale;
+                        let sy = pt.y as f32 / scale;
+                        ctx.hud.move_bar_to_screen(sx - off_x, sy - off_y, work, 4.0);
+                        sync_hud_window_pos(hwnd, &ctx.hud, scale);
+                        if ctx.cam_preview.visible && ctx.cam_preview.custom_pos.is_none() {
+                            reposition_floating_camera_preview(ctx, false);
+                        }
+                        ctx.hud_needs_paint = true;
+                    }
+                    apply_native_cursor(NativeCursorKind::GrabMove);
+                    return LRESULT(0);
+                }
                 let (lx, ly) = logical_coords(hwnd, lparam);
                 apply_native_cursor(resolve_hud_cursor(&ctx.hud, lx, ly));
                 let (next_hov, next_rect) = match ctx
@@ -13327,6 +13623,35 @@ unsafe extern "system" fn hud_wnd_proc(
                     ctx.hud.hover_rect = next_rect;
                     ctx.hud_needs_paint = true;
                 }
+                return LRESULT(0);
+            }
+            WM_LBUTTONUP if ctx.hud_drag.take().is_some() => {
+                unsafe {
+                    let _ = ReleaseCapture();
+                }
+                let (lx, ly) = logical_coords(hwnd, lparam);
+                apply_native_cursor(resolve_hud_cursor(&ctx.hud, lx, ly));
+                ctx.hud_needs_paint = true;
+                return LRESULT(0);
+            }
+            WM_CAPTURECHANGED | WM_CANCELMODE if ctx.hud_drag.take().is_some() => {
+                if msg == WM_CANCELMODE {
+                    unsafe {
+                        let _ = ReleaseCapture();
+                    }
+                }
+                let mut pt = POINT::default();
+                let kind = if unsafe { GetCursorPos(&mut pt) }.is_ok() {
+                    unsafe {
+                        let _ = ScreenToClient(hwnd, &mut pt);
+                    }
+                    let scale = window_dpi(hwnd) / 96.0;
+                    resolve_hud_cursor(&ctx.hud, pt.x as f32 / scale, pt.y as f32 / scale)
+                } else {
+                    NativeCursorKind::Arrow
+                };
+                apply_native_cursor(kind);
+                ctx.hud_needs_paint = true;
                 return LRESULT(0);
             }
             WM_MOUSEWHEEL if ctx.hud.open_popover != HudPopoverKind::None => {
@@ -13390,10 +13715,12 @@ unsafe extern "system" fn hud_wnd_proc(
             WM_MOVE => {
                 let hud_scale = window_dpi(hwnd) / 96.0;
                 let mut rc = RECT::default();
-                if unsafe { GetWindowRect(hwnd, &mut rc) }.is_ok() {
+                if ctx.hud_drag.is_none() && unsafe { GetWindowRect(hwnd, &mut rc) }.is_ok() {
                     let dx = (rc.left as f32 / hud_scale) - ctx.hud.bounds.x;
                     let dy = (rc.top as f32 / hud_scale) - ctx.hud.bounds.y;
-                    ctx.hud.translate_by(dx, dy);
+                    if dx.abs() >= 1.0 || dy.abs() >= 1.0 {
+                        ctx.hud.translate_by(dx, dy);
+                    }
                 }
                 if ctx.cam_preview.visible && ctx.cam_preview.custom_pos.is_none() {
                     reposition_floating_camera_preview(ctx, false);

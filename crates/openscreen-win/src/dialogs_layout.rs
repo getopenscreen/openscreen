@@ -109,6 +109,14 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
             };
             let ix = panel.x + 28.0;
             let iw = panel.width - 56.0;
+            let body_top = panel.y + 84.0;
+            let body_rect = RectF {
+                x: panel.x + 1.0,
+                y: body_top,
+                width: panel.width - 2.0,
+                height: (panel.height - 84.0 - 66.0).max(120.0),
+            };
+            let mut body_ctrls = Vec::new();
             if !is_busy {
                 ctrls.push(PanelControl {
                     id: "dlg.closeX".into(),
@@ -139,7 +147,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
             .iter()
             .enumerate()
             {
-                ctrls.push(PanelControl {
+                body_ctrls.push(PanelControl {
                     id: format!("dlg.fmt.{fmt}"),
                     rect: RectF {
                         x: ix + (i as f32) * (fw + 10.0),
@@ -165,7 +173,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
 
             if is_gif {
                 // Row 2 (GIF): 2×2 non-upscaling Size preset grid (`Original`/`Large`/`Medium`/`Small`)
-                ctrls.push(PanelControl {
+                body_ctrls.push(PanelControl {
                     id: "dlg.gifSize.hdr".into(),
                     rect: RectF { x: ix, y, width: iw, height: 18.0 },
                     kind: PanelControlKind::SectionHeader,
@@ -188,7 +196,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                 for (i, &(preset, cw, ch)) in choices.iter().enumerate() {
                     let col = i % 2;
                     let row = i / 2;
-                    ctrls.push(PanelControl {
+                    body_ctrls.push(PanelControl {
                         id: format!("dlg.gifSize.{}", preset.id()),
                         rect: RectF {
                             x: ix + (col as f32) * (gw + 10.0),
@@ -214,7 +222,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                 y += (size_rows as f32) * 56.0 + 4.0;
             } else {
                 // Row 2 (MP4): Quality (exact v2.5.0 label `"Quality"`, y=207, cards y=230..282)
-                ctrls.push(PanelControl {
+                body_ctrls.push(PanelControl {
                     id: "dlg.q.hdr".into(),
                     rect: RectF { x: ix, y, width: iw, height: 18.0 },
                     kind: PanelControlKind::SectionHeader,
@@ -234,7 +242,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                 ];
                 let qw = (iw - 20.0) / 3.0;
                 for (i, (q, dims)) in quality_opts.iter().enumerate() {
-                    ctrls.push(PanelControl {
+                    body_ctrls.push(PanelControl {
                         id: format!("dlg.q.{q}"),
                         rect: RectF {
                             x: ix + (i as f32) * (qw + 10.0),
@@ -260,7 +268,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
             }
 
             // Row 3: Frame rate (`24 | 30 | 60` for MP4, `15 | 20 | 25 | 30` for GIF)
-            ctrls.push(PanelControl {
+            body_ctrls.push(PanelControl {
                 id: "dlg.fps.hdr".into(),
                 rect: RectF { x: ix, y, width: iw, height: 18.0 },
                 kind: PanelControlKind::SectionHeader,
@@ -281,7 +289,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
             let n_fps = fps_opts.len() as f32;
             let fpw = (iw - (n_fps - 1.0) * 10.0) / n_fps;
             for (i, &fps) in fps_opts.iter().enumerate() {
-                ctrls.push(PanelControl {
+                body_ctrls.push(PanelControl {
                     id: format!("dlg.fps.{fps}"),
                     rect: RectF {
                         x: ix + (i as f32) * (fpw + 10.0),
@@ -325,7 +333,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                     picked_preset.label(),
                     if state.export_gif_loop { "Loop on" } else { "Loop off" }
                 );
-                ctrls.push(PanelControl {
+                body_ctrls.push(PanelControl {
                     id: "dlg.gifLoop".into(),
                     rect: RectF { x: ix, y, width: iw, height: 34.0 },
                     kind: PanelControlKind::ToggleRow,
@@ -350,7 +358,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                 let btn_y = status_top_y + 52.0;
                 let reveal=state.tr("editor.exportDialog.showInFolder", "Show in folder");
                 let reveal_w=(crate::ui_model::button_label_width(reveal)+20.).clamp(132.,iw.max(300.)*0.6);
-                ctrls.push(PanelControl {
+                body_ctrls.push(PanelControl {
                     id: "dlg.exportReveal".into(),
                     rect: RectF { x: ix + 16.0, y: btn_y, width: reveal_w, height: 30.0 },
                     kind: PanelControlKind::PillButton,
@@ -362,7 +370,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                     visual: ControlVisual::Default,
                     action: InspectorControlAction::RevealExportFile,
                 });
-                ctrls.push(PanelControl {
+                body_ctrls.push(PanelControl {
                     id: "dlg.exportOpen".into(),
                     rect: RectF { x: ix + 26.0 + reveal_w, y: btn_y, width: 92.0, height: 30.0 },
                     kind: PanelControlKind::PillButton,
@@ -379,7 +387,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                     let star = format!("★ {}",state.tr("common.actions.starOnGithub","Star on GitHub"));
                     let star_w = (crate::ui_model::button_label_width(&star)+20.).clamp(148.,iw.max(300.)*0.58);
                     let dismiss=state.tr("editor.exportDialog.starPromptNoThanks","No thanks");
-                    ctrls.push(PanelControl {
+                    body_ctrls.push(PanelControl {
                         id: "dlg.exportStar".into(),
                         rect: RectF { x: ix + 16.0, y: star_y + 34.0, width: star_w, height: 28.0 },
                         kind: PanelControlKind::ActionButton,
@@ -391,7 +399,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                         visual: ControlVisual::Default,
                         action: InspectorControlAction::ExportStarOnGithub,
                     });
-                    ctrls.push(PanelControl {
+                    body_ctrls.push(PanelControl {
                         id: "dlg.exportStarDismiss".into(),
                         rect: RectF { x: ix + 26.0 + star_w, y: star_y + 34.0, width: (crate::ui_model::button_label_width(dismiss)+20.).clamp(96.,(iw-star_w-36.).max(96.)), height: 28.0 },
                         kind: PanelControlKind::PillButton,
@@ -405,6 +413,16 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                     });
                 }
             }
+
+            let content_h = (status_top_y + phase_extra_h - body_top + 6.0).max(0.0);
+            let max_scroll = (content_h - body_rect.height).max(0.0);
+            let scroll = state.dialog_scroll_y.clamp(0.0, max_scroll);
+            if scroll > 0.0 {
+                for c in &mut body_ctrls {
+                    c.rect.y -= scroll;
+                }
+            }
+            ctrls.extend(body_ctrls);
 
             // Footer bottom-right: anchored to `panel.y + panel.height - 58.0`
             // (exact `panel.y + 334.0` when `panel.height == 392.0` for `20_dialog_export.png`!)
@@ -480,11 +498,11 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                     InspectorControlAction::DialogConfirmExport
                 },
             });
-            DialogLayoutResult::simple(Some(panel), ctrls)
+            DialogLayoutResult::scrollable(panel, body_rect, content_h, ctrls)
         }
         ActiveDialog::Settings => {
-            let pw = 696.0_f32.min((w - 40.0).max(560.0));
-            let ph = 660.0_f32.min((h - 40.0).max(500.0));
+            let pw = 696.0_f32.min((w - 40.0).max(480.0));
+            let ph = 660.0_f32.min((h - 40.0).max(440.0));
             let panel = RectF {
                 x: ((w - pw) * 0.5).round(),
                 y: ((h - ph) * 0.5).round().max(16.0),
@@ -1379,9 +1397,10 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                         let is_sync_lipsync =
                             crate::settings_store::fal_video_model_endpoint(eff_video_model).1;
                         if is_sync_lipsync {
+                            let sync_lbl_w = (lbl_w - 26.0).max(60.0);
                             body_ctrls.push(PanelControl {
                                 id: "dlg.set.tts.syncLbl".into(),
-                                rect: RectF { x: ix, y, width: lbl_w, height: 30.0 },
+                                rect: RectF { x: ix, y, width: sync_lbl_w, height: 30.0 },
                                 kind: PanelControlKind::SectionHeader,
                                 label: tr("Sync Mode", "Si la voix dépasse").into(),
                                 value_label: String::new(),
@@ -1390,6 +1409,25 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                                 swatch_colors: None,
                                 visual: ControlVisual::Default,
                                 action: InspectorControlAction::None,
+                            });
+                            body_ctrls.push(PanelControl {
+                                id: "dlg.set.tts.syncHelp".into(),
+                                rect: RectF {
+                                    x: ix + sync_lbl_w + 2.0,
+                                    y: y + 4.0,
+                                    width: 22.0,
+                                    height: 22.0,
+                                },
+                                kind: PanelControlKind::PillButton,
+                                label: String::new(),
+                                value_label: String::new(),
+                                active: state.settings_sync_help_open,
+                                slider_frac: 0.0,
+                                swatch_colors: None,
+                                visual: ControlVisual::GhostIconButton(
+                                    crate::lucide_data::VectorIcon::HelpCircle,
+                                ),
+                                action: InspectorControlAction::ToggleSettingsSyncHelp,
                             });
                             for (si, &(mode_id, mode_lbl)) in
                                 crate::settings_store::FAL_LIPSYNC_MODES.iter().enumerate()
@@ -2257,7 +2295,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
         ActiveDialog::EditClip => {
             // Exact v2.5.0 `18_edit_clip_open.png`: 720×824 centered modal at y=52
             let panel_w = 720.0_f32.min((w - 40.0).max(520.0));
-            let panel_h = 824.0_f32.min((h - 32.0).max(540.0));
+            let panel_h = 824.0_f32.min((h - 32.0).max(460.0));
             let panel = RectF {
                 x: ((w - panel_w) * 0.5).round(),
                 y: 52.0_f32.min((h - panel_h - 12.0).max(12.0)).round(),
@@ -2981,7 +3019,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
             // F7-1..F7-3: Draft state, fixed/configurable conflict banner + Swap, full FIXED_SHORTCUTS, per-row Reset.
             let active_sc = state.shortcuts_draft.as_ref().unwrap_or(&state.shortcuts);
             let panel_w = 420.0_f32.min((w - 40.0).max(360.0));
-            let panel_h = 764.0_f32.min((h - 32.0).max(520.0));
+            let panel_h = 764.0_f32.min((h - 32.0).max(420.0));
             let panel = RectF {
                 x: ((w - panel_w) * 0.5).round(),
                 y: 66.0_f32.min((h - panel_h - 12.0).max(12.0)).round(),
@@ -3205,11 +3243,13 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
         ActiveDialog::About => {
             // F11-2: Real About dialog with CARGO_PKG_VERSION, Windows/arch, GPU backend, MIT copyright,
             // clickable website & GitHub links, and Copy button.
+            let pw = 460.0_f32.min((w - 40.0).max(320.0));
+            let ph = 320.0_f32.min((h - 40.0).max(260.0));
             let panel = RectF {
-                x: ((w - 460.0) * 0.5).round(),
-                y: ((h - 320.0) * 0.5).round(),
-                width: 460.0,
-                height: 320.0,
+                x: ((w - pw) * 0.5).round(),
+                y: ((h - ph) * 0.5).round().max(16.0),
+                width: pw,
+                height: ph,
             };
             let ix = panel.x + 24.0;
             let iw = panel.width - 48.0;
@@ -3594,11 +3634,13 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
         }
         ActiveDialog::UnsavedChanges => {
             // CHK-1 & F5-1: Unsaved/busy confirmation modal
+            let pw = 460.0_f32.min((w - 40.0).max(320.0));
+            let ph = 216.0_f32.min((h - 40.0).max(180.0));
             let panel = RectF {
-                x: ((w - 460.0) * 0.5).round(),
-                y: ((h - 216.0) * 0.5).round(),
-                width: 460.0,
-                height: 216.0,
+                x: ((w - pw) * 0.5).round(),
+                y: ((h - ph) * 0.5).round().max(16.0),
+                width: pw,
+                height: ph,
             };
             let ix = panel.x + 24.0;
             let iw = panel.width - 48.0;
@@ -3902,11 +3944,13 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
         }
         ActiveDialog::NewProject => {
             // F5-3: New Project modal with project title input + Import Media / Screen Recording starting points
+            let pw = 460.0_f32.min((w - 40.0).max(320.0));
+            let ph = 270.0_f32.min((h - 40.0).max(220.0));
             let panel = RectF {
-                x: ((w - 460.0) * 0.5).round(),
-                y: ((h - 270.0) * 0.5).round(),
-                width: 460.0,
-                height: 270.0,
+                x: ((w - pw) * 0.5).round(),
+                y: ((h - ph) * 0.5).round().max(16.0),
+                width: pw,
+                height: ph,
             };
             let ix = panel.x + 24.0;
             let iw = panel.width - 48.0;
@@ -4204,8 +4248,8 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
             // live clip preview + selected speech cue editor + interactive drag/drop clip timeline
             // with dynamically duration-sized speech pills and visual Idle Loop bands.
             let is_fr = state.locale.to_ascii_lowercase().starts_with("fr");
-            let panel_w = (w - 44.0).clamp(840.0, 1480.0).min((w - 16.0).max(600.0));
-            let panel_h = (h - 40.0).clamp(600.0, 960.0).min((h - 16.0).max(520.0));
+            let panel_w = (w - 44.0).clamp(600.0, 1480.0).min((w - 16.0).max(520.0));
+            let panel_h = (h - 40.0).clamp(480.0, 960.0).min((h - 16.0).max(440.0));
             let panel = RectF {
                 x: ((w - panel_w) * 0.5).round(),
                 y: ((h - panel_h) * 0.5).round(),

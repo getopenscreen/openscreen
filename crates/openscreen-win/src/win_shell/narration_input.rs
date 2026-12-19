@@ -145,8 +145,12 @@ pub(super) fn click(
         return inside;
     }
     if !inside {
+        let was_active = ctx.state.narration.focused || ctx.state.narration.generation_open;
         ctx.state.narration.blur();
         ctx.state.narration.generation_open = false;
+        if was_active {
+            redraw(ctx);
+        }
         return false;
     }
     if let Some(InspectorControlAction::Narration(

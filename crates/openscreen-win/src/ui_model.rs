@@ -421,7 +421,7 @@ pub fn pill_expanded_hit(rect: RectF, kind: TimelinePillKind, px: f32, py: f32) 
 
 /// Circular edit-clip badge (`30×30`, inset `8px`) matching `.tlClipEdit` in `EditorShellV4.module.css`.
 pub fn clip_edit_badge_rect(pill_rect: RectF) -> Option<RectF> {
-    if pill_rect.width <= 46.0 {
+    if pill_rect.width <= 40.0 {
         return None;
     }
     Some(RectF {
@@ -434,7 +434,7 @@ pub fn clip_edit_badge_rect(pill_rect: RectF) -> Option<RectF> {
 
 /// Circular delete-clip (`Trash2`) badge (`30×30`, top-right inset `8px`) shown on the selected clip card.
 pub fn clip_delete_badge_rect(pill_rect: RectF, selected: bool) -> Option<RectF> {
-    if !selected || pill_rect.width < 96.0 {
+    if !selected || pill_rect.width < 76.0 {
         return None;
     }
     Some(RectF {
@@ -629,6 +629,7 @@ pub use openscreen_app::style_types::{
 pub enum TimelineToolKind {
     AutoEnhance,
     AddTrim,
+    SplitClip,
     AddAnnotation,
     AddAudio,
     AddSpeed,
@@ -1045,6 +1046,7 @@ pub enum InspectorControlAction {
     SelectFalVideoModel(String),
     SelectFalVideoResolution(String),
     SelectFalLipsyncMode(String),
+    ToggleSettingsSyncHelp,
     SelectAvatarModel(String),
     SelectAvatarResolution(String),
     AvatarStartGuidedCapture,
@@ -1436,6 +1438,9 @@ pub struct EditorLayout {
     pub timeline_dock: RectF,
     pub timeline_toolbar_rect: RectF,
     pub timeline_tools: Vec<(TimelineToolKind, RectF)>,
+    pub timeline_zoom_out_btn: RectF,
+    pub timeline_zoom_fit_btn: RectF,
+    pub timeline_zoom_in_btn: RectF,
     pub transport_play_btn: RectF,
     pub transport_timecode_rect: RectF,
     pub scrub_track: RectF,
@@ -1474,6 +1479,7 @@ pub struct EditorLayout {
     pub avatar_studio_cue_rects: Vec<(usize, RectF)>,
     pub webcam_framing_box_rect: Option<RectF>,
     pub webcam_framing_crop_rect: Option<RectF>,
+    pub webcam_pip_preview_rect: Option<RectF>,
     pub zoom_focus_box_rect: Option<RectF>,
     pub chat_summarize_btn: RectF,
     pub chat_settings_btn: RectF,
@@ -1647,6 +1653,9 @@ pub struct HudPilotState {
     pub close_btn: RectF,
     pub available_update_version: Option<String>,
     pub update_btn: RectF,
+    /// When `true`, `recompute_layout` anchors the pill to its user-dragged / pivoted screen
+    /// position rather than re-centering at the bottom of `bounds`.
+    pub bar_pinned: bool,
     /// Live Windows OS accessibility preferences (`EnableTransparency` / `SPI_GETHIGHCONTRAST`).
     pub accessibility: AccessibilityPrefs,
 }
@@ -1731,6 +1740,7 @@ impl HudPilotState {
             close_btn: zero,
             available_update_version: None,
             update_btn: zero,
+            bar_pinned: false,
             accessibility: AccessibilityPrefs::default(),
         };
         hud.recompute_layout();
@@ -1748,6 +1758,13 @@ impl HudPilotState {
         }
         self.bounds.x += dx;
         self.bounds.y += dy;
+        self.translate_contents_by(dx, dy);
+    }
+
+    fn translate_contents_by(&mut self, dx: f32, dy: f32) {
+        if dx.abs() <= 0.01 && dy.abs() <= 0.01 {
+            return;
+        }
         self.bar_rect.x += dx;
         self.bar_rect.y += dy;
         for d in &mut self.dividers {
@@ -1797,6 +1814,79 @@ impl HudPilotState {
         }
     }
 
+    /// Keep the transparent reserve canvas (`bounds`) strictly inside `work` while keeping
+    /// `bar_rect` (and all buttons) at their exact screen coordinates so dragging to the top
+    /// or side edges leaves full on-screen reserve for auto-flipped popovers and tooltips.
+    pub fn reanchor_canvas_in_work_area(&mut self, work: RectF) {
+        let cw = HUD_CANVAS_W.min(work.width.max(320.0));
+        let ch = HUD_CANVAS_H.min(work.height.max(240.0));
+        self.bounds.width = cw;
+        self.bounds.height = ch;
+
+        let min_bx = work.x;
+        let max_bx = (work.x + work.width - cw).max(min_bx);
+        let ideal_bx = (self.bar_rect.x + self.bar_rect.width * 0.5 - cw * 0.5).clamp(min_bx, max_bx);
+        let contain_min_bx = (self.bar_rect.x + self.bar_rect.width + 4.0 - cw).max(min_bx);
+        let contain_max_bx = (self.bar_rect.x - 4.0).min(max_bx).max(contain_min_bx);
+        self.bounds.x = ideal_bx.clamp(contain_min_bx, contain_max_bx).round();
+
+        let min_by = work.y;
+        let max_by = (work.y + work.height - ch).max(min_by);
+        // Prefer placing canvas above bar when bar sits in lower half, below bar when in upper half.
+        let bar_mid_y = self.bar_rect.y + self.bar_rect.height * 0.5;
+        let work_mid_y = work.y + work.height * 0.5;
+        let ideal_by = if bar_mid_y <= work_mid_y {
+            (self.bar_rect.y - 8.0).clamp(min_by, max_by)
+        } else {
+            (self.bar_rect.y + self.bar_rect.height + 20.0 - ch).clamp(min_by, max_by)
+        };
+        let contain_min_by = (self.bar_rect.y + self.bar_rect.height + 4.0 - ch).max(min_by);
+        let contain_max_by = (self.bar_rect.y - 4.0).min(max_by).max(contain_min_by);
+        self.bounds.y = ideal_by.clamp(contain_min_by, contain_max_by).round();
+    }
+
+    /// Move the HUD pill bar directly to `(target_bar_x, target_bar_y)` in screen DIPs,
+    /// clamping strictly inside `work` (all the way to the top edge with `margin`) and
+    /// keeping the transparent reserve window inside `work`.
+    pub fn move_bar_to_screen(
+        &mut self,
+        target_bar_x: f32,
+        target_bar_y: f32,
+        work: RectF,
+        margin: f32,
+    ) {
+        let min_x = work.x + margin;
+        let max_x = (work.x + work.width - margin - self.bar_rect.width).max(min_x);
+        let clamped_x = target_bar_x.clamp(min_x, max_x).round();
+
+        let min_y = work.y + margin;
+        let max_y = (work.y + work.height - margin - self.bar_rect.height).max(min_y);
+        let clamped_y = target_bar_y.clamp(min_y, max_y).round();
+
+        let dx = clamped_x - self.bar_rect.x;
+        let dy = clamped_y - self.bar_rect.y;
+        self.bar_pinned = true;
+        self.translate_contents_by(dx, dy);
+        self.reanchor_canvas_in_work_area(work);
+    }
+
+    /// Pivot Horizontal ↔ Vertical IN PLACE around the orientation toggle button, clamping the
+    /// resulting pill cleanly inside `work` (no teleport, no off-screen clipping at 720p!).
+    pub fn toggle_orientation_in_place(&mut self, work: RectF, margin: f32) {
+        let pivot_x = self.layout_toggle_btn.x + self.layout_toggle_btn.width * 0.5;
+        let pivot_y = self.layout_toggle_btn.y + self.layout_toggle_btn.height * 0.5;
+        self.bounds.width = HUD_CANVAS_W.min(work.width.max(320.0));
+        self.bounds.height = HUD_CANVAS_H.min(work.height.max(240.0));
+        self.vertical_layout = !self.vertical_layout;
+        self.bar_pinned = false;
+        self.recompute_layout();
+        let new_pivot_x = self.layout_toggle_btn.x + self.layout_toggle_btn.width * 0.5;
+        let new_pivot_y = self.layout_toggle_btn.y + self.layout_toggle_btn.height * 0.5;
+        let target_x = self.bar_rect.x + (pivot_x - new_pivot_x);
+        let target_y = self.bar_rect.y + (pivot_y - new_pivot_y);
+        self.move_bar_to_screen(target_x, target_y, work, margin);
+    }
+
     /// Clamp the visible HUD pill (`bar_rect`) strictly inside `work` with `margin` DIPs,
     /// translating the whole HUD canvas (`bounds` + all child rects) and returning `(dx, dy)`.
     pub fn clamp_bar_to_work_area(&mut self, work: RectF, margin: f32) -> (f32, f32) {
@@ -1822,6 +1912,7 @@ impl HudPilotState {
     /// Horizontal Recording (`Stop+timer` pill + Pause/Restart/Cancel + Notes), and Vertical H↔V.
     pub fn recompute_layout(&mut self) {
         let zero = RectF { x: 0.0, y: 0.0, width: 0.0, height: 0.0 };
+        let prev_bar = self.bar_rect;
         self.dividers.clear();
         let active_take = self.recording || self.saving;
         let show_cam_eye = self.camera_enabled && !self.saving;
@@ -1841,8 +1932,14 @@ impl HudPilotState {
             let upd_extra = if show_update { 108.0 } else { 0.0 };
             let bar_w = 666.0 + src_extra + cam_extra + rec_extra + upd_extra;
             let bar_h = 54.0;
-            let bx = (self.bounds.x + (self.bounds.width - bar_w) * 0.5).round();
-            let by = (self.bounds.y + self.bounds.height - 20.0 - bar_h).round();
+            let (bx, by) = if self.bar_pinned && prev_bar.width > 0.0 {
+                (prev_bar.x.round(), prev_bar.y.round())
+            } else {
+                (
+                    (self.bounds.x + (self.bounds.width - bar_w) * 0.5).round(),
+                    (self.bounds.y + self.bounds.height - 20.0 - bar_h).round(),
+                )
+            };
             self.bar_rect = RectF { x: bx, y: by, width: bar_w, height: bar_h };
 
             let div_y = by + (bar_h - 20.0) * 0.5;
@@ -1915,91 +2012,120 @@ impl HudPilotState {
                 self.close_btn = RectF { x: bx + 622.0 + uox, y: by + 10.0, width: 34.0, height: 34.0 };
             }
         } else {
-            // Vertical HUD pill layout (`54px` idle / `86px` recording, anchored bottom-center)
+            // Vertical HUD pill layout (`54px` idle / `86px` recording); compact vertical rhythm on
+            // short 720p / high-DPI work areas so `close_btn` NEVER overflows `bar_rect` or screen!
             let bar_w = if active_take { 86.0 } else { 54.0 };
             let cam_extra = if show_cam_eye { 34.0 } else { 0.0 };
             let rec_extra = if active_take { 68.0 } else { 0.0 };
             let upd_extra = if show_update { 35.0 } else { 0.0 };
-            let bar_h = (520.0_f32 + cam_extra + rec_extra + upd_extra).min(self.bounds.height - 28.0);
-            let bx = (self.bounds.x + (self.bounds.width - bar_w) * 0.5).round();
-            let by = (self.bounds.y + self.bounds.height - 20.0 - bar_h)
-                .max(self.bounds.y + 8.0)
-                .round();
+            let nominal_h = 533.0_f32 + cam_extra + rec_extra + upd_extra;
+            let max_bar_h = (self.bounds.height - 20.0).max(320.0);
+            let scale_v = (max_bar_h / nominal_h).clamp(0.72, 1.0);
+            let sv = |v: f32| (v * scale_v).round().max(1.0);
+            let bar_h = (nominal_h * scale_v).round().min(max_bar_h);
+            let (bx, by) = if self.bar_pinned && prev_bar.width > 0.0 {
+                (prev_bar.x.round(), prev_bar.y.round())
+            } else {
+                (
+                    (self.bounds.x + (self.bounds.width - bar_w) * 0.5).round(),
+                    (self.bounds.y + self.bounds.height - 20.0 - bar_h)
+                        .max(self.bounds.y + 8.0)
+                        .round(),
+                )
+            };
             self.bar_rect = RectF { x: bx, y: by, width: bar_w, height: bar_h };
 
             let cx_btn = |bw: f32| bx + (bar_w - bw) * 0.5;
-            let mut cy = by + 9.0;
-            self.drag_btn = RectF { x: cx_btn(34.0), y: cy, width: 34.0, height: 22.0 };
-            cy += 26.0;
+            let mut cy = by + sv(9.0);
+            self.drag_btn = RectF { x: cx_btn(34.0), y: cy, width: 34.0, height: sv(22.0) };
+            cy += sv(26.0);
             self.dividers.push(RectF { x: cx_btn(22.0), y: cy, width: 22.0, height: 1.0 });
-            cy += 6.0;
-            self.layout_toggle_btn = RectF { x: cx_btn(34.0), y: cy, width: 34.0, height: 32.0 };
-            cy += 36.0;
-            self.source_btn = RectF { x: cx_btn(34.0), y: cy, width: 34.0, height: 32.0 };
-            cy += 36.0;
+            cy += sv(6.0);
+            self.layout_toggle_btn = RectF { x: cx_btn(34.0), y: cy, width: 34.0, height: sv(32.0) };
+            cy += sv(36.0);
+            self.source_btn = RectF { x: cx_btn(34.0), y: cy, width: 34.0, height: sv(32.0) };
+            cy += sv(36.0);
             self.dividers.push(RectF { x: cx_btn(22.0), y: cy, width: 22.0, height: 1.0 });
-            cy += 6.0;
-            self.sys_audio_btn = RectF { x: cx_btn(34.0), y: cy, width: 34.0, height: 32.0 };
-            cy += 36.0;
+            cy += sv(6.0);
+            self.sys_audio_btn = RectF { x: cx_btn(34.0), y: cy, width: 34.0, height: sv(32.0) };
+            cy += sv(36.0);
 
             let dg_y = cy;
-            let dg_h = 104.0 + cam_extra;
+            let dg_btn_h = sv(30.0);
+            let dg_step = sv(32.0);
+            let dg_count = if show_cam_eye { 4.0 } else { 3.0 };
+            let dg_h = sv(6.0) + dg_step * (dg_count - 1.0) + dg_btn_h;
             self.device_group_rect = RectF { x: cx_btn(38.0), y: dg_y, width: 38.0, height: dg_h };
-            self.mic_btn = RectF { x: cx_btn(32.0), y: dg_y + 3.0, width: 32.0, height: 30.0 };
-            self.camera_btn = RectF { x: cx_btn(32.0), y: dg_y + 35.0, width: 32.0, height: 30.0 };
+            self.mic_btn = RectF { x: cx_btn(32.0), y: dg_y + sv(3.0), width: 32.0, height: dg_btn_h };
+            self.camera_btn =
+                RectF { x: cx_btn(32.0), y: dg_y + sv(3.0) + dg_step, width: 32.0, height: dg_btn_h };
             if show_cam_eye {
-                self.camera_preview_btn = RectF { x: cx_btn(32.0), y: dg_y + 67.0, width: 32.0, height: 30.0 };
-                self.device_settings_btn = RectF { x: cx_btn(32.0), y: dg_y + 99.0, width: 32.0, height: 30.0 };
+                self.camera_preview_btn = RectF {
+                    x: cx_btn(32.0),
+                    y: dg_y + sv(3.0) + dg_step * 2.0,
+                    width: 32.0,
+                    height: dg_btn_h,
+                };
+                self.device_settings_btn = RectF {
+                    x: cx_btn(32.0),
+                    y: dg_y + sv(3.0) + dg_step * 3.0,
+                    width: 32.0,
+                    height: dg_btn_h,
+                };
             } else {
                 self.camera_preview_btn = zero;
-                self.device_settings_btn = RectF { x: cx_btn(32.0), y: dg_y + 67.0, width: 32.0, height: 30.0 };
+                self.device_settings_btn = RectF {
+                    x: cx_btn(32.0),
+                    y: dg_y + sv(3.0) + dg_step * 2.0,
+                    width: 32.0,
+                    height: dg_btn_h,
+                };
             }
-            cy += dg_h + 5.0;
-            self.cursor_btn = RectF { x: cx_btn(34.0), y: cy, width: 34.0, height: 32.0 };
-            cy += 37.0;
+            cy += dg_h + sv(5.0);
+            self.cursor_btn = RectF { x: cx_btn(34.0), y: cy, width: 34.0, height: sv(32.0) };
+            cy += sv(37.0);
             self.dividers.push(RectF { x: cx_btn(22.0), y: cy, width: 22.0, height: 1.0 });
-            cy += 6.0;
+            cy += sv(6.0);
 
             if active_take {
-                self.record_btn = RectF { x: cx_btn(74.0), y: cy, width: 74.0, height: 32.0 };
-                cy += 36.0;
+                self.record_btn = RectF { x: cx_btn(74.0), y: cy, width: 74.0, height: sv(32.0) };
+                cy += sv(36.0);
                 self.studio_btn = zero;
-                self.pause_btn = RectF { x: cx_btn(32.0), y: cy, width: 32.0, height: 30.0 };
-                cy += 33.0;
-                self.restart_btn = RectF { x: cx_btn(32.0), y: cy, width: 32.0, height: 30.0 };
-                cy += 33.0;
-                self.cancel_btn = RectF { x: cx_btn(32.0), y: cy, width: 32.0, height: 30.0 };
-                cy += 34.0;
+                self.pause_btn = RectF { x: cx_btn(32.0), y: cy, width: 32.0, height: sv(30.0) };
+                cy += sv(33.0);
+                self.restart_btn = RectF { x: cx_btn(32.0), y: cy, width: 32.0, height: sv(30.0) };
+                cy += sv(33.0);
+                self.cancel_btn = RectF { x: cx_btn(32.0), y: cy, width: 32.0, height: sv(30.0) };
+                cy += sv(34.0);
             } else {
-                self.record_btn = RectF { x: cx_btn(34.0), y: cy, width: 34.0, height: 34.0 };
-                cy += 38.0;
-                self.studio_btn = RectF { x: cx_btn(34.0), y: cy, width: 34.0, height: 32.0 };
-                cy += 36.0;
+                self.record_btn = RectF { x: cx_btn(34.0), y: cy, width: 34.0, height: sv(34.0) };
+                cy += sv(38.0);
+                self.studio_btn = RectF { x: cx_btn(34.0), y: cy, width: 34.0, height: sv(32.0) };
+                cy += sv(36.0);
                 self.pause_btn = zero;
                 self.restart_btn = zero;
                 self.cancel_btn = zero;
             }
-            self.notes_btn = RectF { x: cx_btn(34.0), y: cy, width: 34.0, height: 30.0 };
-            cy += 35.0;
+            self.notes_btn = RectF { x: cx_btn(34.0), y: cy, width: 34.0, height: sv(30.0) };
+            cy += sv(35.0);
             self.dividers.push(RectF { x: cx_btn(22.0), y: cy, width: 22.0, height: 1.0 });
-            cy += 6.0;
+            cy += sv(6.0);
             if show_update {
-                self.update_btn = RectF { x: cx_btn(34.0), y: cy, width: 34.0, height: 30.0 };
-                cy += 35.0;
+                self.update_btn = RectF { x: cx_btn(34.0), y: cy, width: 34.0, height: sv(30.0) };
+                cy += sv(35.0);
             } else {
                 self.update_btn = zero;
             }
-            self.locale_btn = RectF { x: cx_btn(34.0), y: cy, width: 34.0, height: 30.0 };
-            cy += 35.0;
+            self.locale_btn = RectF { x: cx_btn(34.0), y: cy, width: 34.0, height: sv(30.0) };
+            cy += sv(35.0);
             self.dividers.push(RectF { x: cx_btn(22.0), y: cy, width: 22.0, height: 1.0 });
-            cy += 6.0;
-            self.hide_btn = RectF { x: cx_btn(32.0), y: cy, width: 32.0, height: 28.0 };
-            cy += 31.0;
-            self.close_btn = RectF { x: cx_btn(32.0), y: cy, width: 32.0, height: 28.0 };
-            cy += 35.0;
+            cy += sv(6.0);
+            self.hide_btn = RectF { x: cx_btn(32.0), y: cy, width: 32.0, height: sv(28.0) };
+            cy += sv(31.0);
+            self.close_btn = RectF { x: cx_btn(32.0), y: cy, width: 32.0, height: sv(28.0) };
+            cy += sv(35.0);
             // Tight-fit bar_rect height to exact vertical stack
-            let exact_h = (cy - by).min(self.bounds.height - 24.0);
-            self.bar_rect.height = exact_h;
+            self.bar_rect.height = (cy - by).round();
         }
     }
 
@@ -2041,11 +2167,17 @@ impl HudPilotState {
                 (x, y)
             } else {
                 let x = safe_clamp_pos(
-                    bounds.x + (bounds.width - pw) * 0.5,
+                    bar.x + (bar.width - pw) * 0.5,
                     bounds.x + 8.0,
                     bounds.x + bounds.width - pw - 8.0,
                 );
-                let y = (bar.y - 8.0 - h).max(bounds.y + 8.0);
+                let space_above = (bar.y - 8.0) - (bounds.y + 8.0);
+                let space_below = (bounds.y + bounds.height - 8.0) - (bar.y + bar.height + 8.0);
+                let y = if space_above >= h || space_above >= space_below {
+                    (bar.y - 8.0 - h).max(bounds.y + 8.0)
+                } else {
+                    (bar.y + bar.height + 8.0).min((bounds.y + bounds.height - h - 8.0).max(bounds.y + 8.0))
+                };
                 (x, y)
             };
             RectF { x: px.round(), y: py.round(), width: pw, height: h.round() }
@@ -2556,6 +2688,8 @@ impl HudPilotState {
                 &self.active_locale,
                 self.available_update_version.as_deref().unwrap_or(""),
             ),
+            HudHitAction::PopoverItem(HudPopoverAction::RefreshSources) => "Refresh".into(),
+            HudHitAction::PopoverItem(HudPopoverAction::Close) => "Close".into(),
             HudHitAction::PopoverItem(_) => return None,
         };
         Some(s)
@@ -2972,6 +3106,19 @@ pub enum ActiveDrag {
     ZoomFocus {
         id: String,
         viewport_rect: RectF,
+    },
+    PreviewAnnotation {
+        id: String,
+        handle: CropHandleKind,
+        anchor_x: f32,
+        anchor_y: f32,
+        orig_rect: [f32; 4],
+        viewport_rect: RectF,
+        orig_doc: Box<AxcutDocument>,
+    },
+    PreviewWebcamPip {
+        viewport_rect: RectF,
+        orig_anchor: CamAnchorKind,
     },
     MediaScroll { grab_y: f32 },
     MediaCardDrag {
@@ -3649,6 +3796,7 @@ pub struct EditorPilotState {
     pub app_menu_lang_scroll: f32,
     pub app_menu_focus_idx: Option<usize>,
     pub help_popover_open: bool,
+    pub settings_sync_help_open: bool,
     pub captions_customize_open: bool,
     pub transcript_prose_selected_ids: Vec<String>,
     pub transcript_selection_anchor_id: Option<String>,
@@ -4320,6 +4468,7 @@ impl EditorPilotState {
             app_menu_lang_scroll: 0.0,
             app_menu_focus_idx: None,
             help_popover_open: false,
+            settings_sync_help_open: false,
             captions_customize_open: false,
             transcript_prose_selected_ids: Vec::new(),
             narration: Default::default(),
@@ -7184,7 +7333,6 @@ impl EditorPilotState {
             || self.add_audio_popover_open
             || self.layout_change_popover_open
             || self.clip_picker_open
-            || (self.dialog != ActiveDialog::None && self.dialog != ActiveDialog::Settings)
     }
 
     /// Format a source asset's read-only transcript into wrapped preview lines for the Media detail drawer.
@@ -7904,8 +8052,10 @@ impl EditorPilotState {
             "mov" => ExportFormat::Mov,
             _ => ExportFormat::Mp4,
         };
-        let quality = match self.export_quality.as_str() {
-            "720p" => ExportQuality::Balanced,
+        let quality = match self.export_quality.to_ascii_lowercase().as_str() {
+            "480p" | "draft" => ExportQuality::Draft,
+            "720p" | "balanced" => ExportQuality::Balanced,
+            "source" | "master" => ExportQuality::Master,
             _ => ExportQuality::High,
         };
         build_export_plan(
@@ -8994,6 +9144,9 @@ impl EditorPilotState {
                 self.fal_lipsync_mode =
                     crate::settings_store::fal_normalize_lipsync_mode(&mode).to_owned();
             }
+            InspectorControlAction::ToggleSettingsSyncHelp => {
+                self.settings_sync_help_open = !self.settings_sync_help_open;
+            }
             InspectorControlAction::SelectAvatarModel(mid) => {
                 self.avatar_profile.avatar_model =
                     crate::settings_store::fal_normalize_avatar_model(&mid).to_owned();
@@ -9625,6 +9778,7 @@ impl EditorPilotState {
                 self.dialog = ActiveDialog::None;
                 self.dialog_scroll_y = 0.0;
                 self.settings_provider_detail_open = false;
+                self.settings_sync_help_open = false;
                 self.capturing_shortcut = None;
                 self.focused_input = None;
             }
@@ -9715,6 +9869,7 @@ impl EditorPilotState {
                 self.settings_tab = tab;
                 self.dialog_scroll_y = 0.0;
                 self.settings_provider_detail_open = false;
+                self.settings_sync_help_open = false;
                 self.settings_status_line.clear();
                 self.focused_input = None;
                 self.open_dropdown = None;
@@ -11602,6 +11757,9 @@ pub enum UiControlHit {
     RecNewRecording,
     RecCancel,
     TimelineTool(TimelineToolKind),
+    TimelineZoomOut,
+    TimelineZoomFit,
+    TimelineZoomIn,
     PlayPause,
     ScrubToSec(f64),
     TimelinePill { id: String, kind: TimelinePillKind },
@@ -12013,73 +12171,6 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
     // ── TopBar (57px, matching EditorTopBar.tsx + EditorShellV4.module.css) ──
     let top_btn_y = (tokens.topbar_h - 32.0) * 0.5;
     let show_chat_toggle = state.mode == EditorWorkspaceMode::Edit;
-    let chat_toggle_btn = if !show_chat_toggle {
-        RectF {
-            x: 0.0,
-            y: 0.0,
-            width: 0.0,
-            height: 0.0,
-        }
-    } else if rtl {
-        RectF {
-            x: w - 50.0,
-            y: top_btn_y,
-            width: 32.0,
-            height: 32.0,
-        }
-    } else {
-        RectF {
-            x: 18.0,
-            y: top_btn_y,
-            width: 32.0,
-            height: 32.0,
-        }
-    };
-    let brand_menu_btn = if rtl {
-        RectF {
-            x: w - 226.0,
-            y: top_btn_y,
-            width: 154.0,
-            height: 32.0,
-        }
-    } else {
-        RectF {
-            x: 72.0,
-            y: top_btn_y,
-            width: 154.0,
-            height: 32.0,
-        }
-    };
-    let compact = w < 1040.0;
-    let project_w = if w < 900.0 { 68.0 } else if w < 1240.0 { 130.0 } else { 180.0 };
-    let presets_w = if compact { 32.0 } else if rtl || state.locale.starts_with("fr") {
-        112.0
-    } else {
-        88.0
-    };
-    let export_w = if compact { 40.0 } else if state.locale.starts_with("fr") {
-        104.0
-    } else {
-        93.0
-    };
-    let project_badge_rect = if rtl {
-        RectF {
-            x: w - 250.0 - project_w,
-            y: top_btn_y + 1.0,
-            width: project_w,
-            height: 30.0,
-        }
-    } else {
-        RectF {
-            x: 250.0,
-            y: top_btn_y + 1.0,
-            width: project_w,
-            height: 30.0,
-        }
-    };
-
-    // Right action cluster matching Electron EditorTopBar.tsx: Undo, Redo, Presets, Export
-    // plus Windows 11 WCO caption buttons (46px each -> 138px reserve + 18px right gutter).
     let hidden_rect = RectF {
         x: 0.0,
         y: 0.0,
@@ -12105,17 +12196,182 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
     let show_topbar_update = (state.available_update_url.is_some()
         || state.available_update_version.is_some())
         && state.install_channel.offers_update_check(false);
-    let topbar_update_w = if show_topbar_update {
-        if w < 1200.0 {
-            32.0
-        } else if state.locale.starts_with("fr") {
-            156.0
-        } else {
-            134.0
+
+    // Target mode-switcher width for localized labels (EN >= 76px/tab, FR ~114px/tab).
+    let widest = state
+        .mode_labels()
+        .map(|text| button_label_width(text) + 22.0)
+        .into_iter()
+        .fold(76.0_f32, f32::max);
+    let ideal_switch_w = 3.0 * widest + 10.0;
+
+    let base_project_w = if w < 900.0 {
+        68.0
+    } else if w < 1240.0 {
+        130.0
+    } else {
+        180.0
+    };
+    let full_presets_w = if rtl || state.locale.starts_with("fr") {
+        112.0
+    } else {
+        88.0
+    };
+    let full_export_w = if state.locale.starts_with("fr") {
+        104.0
+    } else {
+        93.0
+    };
+    let full_update_w = if !show_topbar_update {
+        0.0
+    } else if w < 1200.0 {
+        32.0
+    } else if state.locale.starts_with("fr") {
+        156.0
+    } else {
+        134.0
+    };
+
+    // Keep w >= 1320 (including 1360/1440/1920 reference widths) at exact legacy coordinates.
+    // Below 1320px, progressively shrink project badge -> tighten gaps -> compact right pills
+    // so Media|Edit|Record never overlaps left or right clusters in EN, FR, or RTL.
+    let mut chat_inset = 18.0_f32;
+    let mut brand_inset = 72.0_f32;
+    let mut brand_w = 154.0_f32;
+    let mut proj_inset = 250.0_f32;
+    let mut right_gutter = 18.0_f32;
+    let mut r_gap = 14.0_f32;
+    let mut upd_gap = 10.0_f32;
+    let mut switch_margin = 14.0_f32;
+    let mut presets_w = if w < 1040.0 { 32.0 } else { full_presets_w };
+    let mut export_w = if w < 1040.0 { 40.0 } else { full_export_w };
+    let mut topbar_update_w = full_update_w;
+    let mut project_w = base_project_w;
+
+    let calc_right_cluster_w = |ew: f32, uw: f32, pw: f32, rg: f32, ug: f32| -> f32 {
+        let mut total = ew + rg + pw + rg + 32.0 + rg + 32.0;
+        if show_topbar_update {
+            total = ew + ug + uw + ug + pw + rg + 32.0 + rg + 32.0;
+        }
+        total
+    };
+    let avail_for_switch = |p_in: f32, p_w: f32, r_g: f32, rc_w: f32, s_m: f32| -> f32 {
+        (w - cap_reserve - r_g - rc_w - s_m) - (p_in + p_w + s_m)
+    };
+
+    if w < 1320.0 {
+        let rc0 = calc_right_cluster_w(export_w, topbar_update_w, presets_w, r_gap, upd_gap);
+        if avail_for_switch(proj_inset, project_w, right_gutter, rc0, switch_margin) < ideal_switch_w {
+            // Step A: tighten outer gutters & gaps while keeping full text labels
+            chat_inset = 12.0;
+            brand_inset = 52.0;
+            brand_w = 146.0;
+            proj_inset = 206.0;
+            right_gutter = 12.0;
+            r_gap = 8.0;
+            upd_gap = 6.0;
+            switch_margin = 10.0;
+            // Start with full labels at 1024+ if they fit once project badge shrinks
+            if w >= 1024.0 {
+                presets_w = full_presets_w;
+                export_w = full_export_w;
+            }
+            let min_proj_w = 64.0_f32;
+            let rc1 = calc_right_cluster_w(export_w, topbar_update_w, presets_w, r_gap, upd_gap);
+            let budget1 = (w - cap_reserve - right_gutter - rc1 - switch_margin)
+                - (proj_inset + switch_margin)
+                - ideal_switch_w;
+            if budget1 >= min_proj_w {
+                project_w = budget1.min(base_project_w);
+            } else {
+                // Step B: compact update pill to icon-only if shown
+                if show_topbar_update && topbar_update_w > 32.0 {
+                    topbar_update_w = 32.0;
+                }
+                let rc2 = calc_right_cluster_w(export_w, topbar_update_w, presets_w, r_gap, upd_gap);
+                let budget2 = (w - cap_reserve - right_gutter - rc2 - switch_margin)
+                    - (proj_inset + switch_margin)
+                    - ideal_switch_w;
+                if budget2 >= min_proj_w {
+                    project_w = budget2.min(base_project_w);
+                } else {
+                    // Step C: compact Presets to icon-only (tooltip active)
+                    presets_w = 32.0;
+                    let rc3 =
+                        calc_right_cluster_w(export_w, topbar_update_w, presets_w, r_gap, upd_gap);
+                    let budget3 = (w - cap_reserve - right_gutter - rc3 - switch_margin)
+                        - (proj_inset + switch_margin)
+                        - ideal_switch_w;
+                    if budget3 >= min_proj_w {
+                        project_w = budget3.min(base_project_w);
+                    } else {
+                        // Step D: compact Export to icon-only (tooltip active)
+                        export_w = 40.0;
+                        let rc4 = calc_right_cluster_w(
+                            export_w,
+                            topbar_update_w,
+                            presets_w,
+                            r_gap,
+                            upd_gap,
+                        );
+                        let budget4 = (w - cap_reserve - right_gutter - rc4 - switch_margin)
+                            - (proj_inset + switch_margin)
+                            - ideal_switch_w;
+                        project_w = budget4.clamp(48.0, base_project_w);
+                    }
+                }
+            }
+        }
+    }
+
+    let chat_toggle_btn = if !show_chat_toggle {
+        hidden_rect
+    } else if rtl {
+        RectF {
+            x: w - chat_inset - 32.0,
+            y: top_btn_y,
+            width: 32.0,
+            height: 32.0,
         }
     } else {
-        0.0
+        RectF {
+            x: chat_inset,
+            y: top_btn_y,
+            width: 32.0,
+            height: 32.0,
+        }
     };
+    let brand_menu_btn = if rtl {
+        RectF {
+            x: w - brand_inset - brand_w,
+            y: top_btn_y,
+            width: brand_w,
+            height: 32.0,
+        }
+    } else {
+        RectF {
+            x: brand_inset,
+            y: top_btn_y,
+            width: brand_w,
+            height: 32.0,
+        }
+    };
+    let project_badge_rect = if rtl {
+        RectF {
+            x: w - proj_inset - project_w,
+            y: top_btn_y + 1.0,
+            width: project_w,
+            height: 30.0,
+        }
+    } else {
+        RectF {
+            x: proj_inset,
+            y: top_btn_y + 1.0,
+            width: project_w,
+            height: 30.0,
+        }
+    };
+
     let (
         export_btn,
         topbar_update_btn,
@@ -12126,18 +12382,18 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         redo_btn,
         undo_btn,
     ) = if rtl {
-        let x0 = cap_reserve + 18.0;
+        let x0 = cap_reserve + right_gutter;
         let (upd_btn, p_x) = if show_topbar_update {
-            let ux = x0 + export_w + 10.0;
+            let ux = x0 + export_w + upd_gap;
             (
                 RectF { x: ux, y: top_btn_y, width: topbar_update_w, height: 32.0 },
-                ux + topbar_update_w + 10.0,
+                ux + topbar_update_w + upd_gap,
             )
         } else {
-            (hidden_rect, x0 + export_w + 14.0)
+            (hidden_rect, x0 + export_w + r_gap)
         };
-        let r_x = p_x + presets_w + 14.0;
-        let u_x = r_x + 32.0 + 14.0;
+        let r_x = p_x + presets_w + r_gap;
+        let u_x = r_x + 32.0 + r_gap;
         (
             RectF { x: x0, y: top_btn_y, width: export_w, height: 32.0 },
             upd_btn,
@@ -12149,19 +12405,19 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
             RectF { x: u_x, y: top_btn_y, width: 32.0, height: 32.0 },
         )
     } else {
-        let xr = w - cap_reserve - 18.0;
+        let xr = w - cap_reserve - right_gutter;
         let exp_x = xr - export_w;
         let (upd_btn, pre_x) = if show_topbar_update {
-            let ux = exp_x - 10.0 - topbar_update_w;
+            let ux = exp_x - upd_gap - topbar_update_w;
             (
                 RectF { x: ux, y: top_btn_y, width: topbar_update_w, height: 32.0 },
-                ux - 10.0 - presets_w,
+                ux - upd_gap - presets_w,
             )
         } else {
-            (hidden_rect, exp_x - 14.0 - presets_w)
+            (hidden_rect, exp_x - r_gap - presets_w)
         };
-        let redo_x = pre_x - 14.0 - 32.0;
-        let undo_x = redo_x - 14.0 - 32.0;
+        let redo_x = pre_x - r_gap - 32.0;
+        let undo_x = redo_x - r_gap - 32.0;
         (
             RectF { x: exp_x, y: top_btn_y, width: export_w, height: 32.0 },
             upd_btn,
@@ -12176,19 +12432,17 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
 
     // Size tabs for their localized labels. Drawing, hit testing and UIA share these bounds.
     let left_edge = if rtl {
-        undo_btn.x + undo_btn.width + 14.0
+        undo_btn.x + undo_btn.width + switch_margin
     } else {
-        project_badge_rect.x + project_badge_rect.width + 14.0
+        project_badge_rect.x + project_badge_rect.width + switch_margin
     };
     let right_edge = if rtl {
-        project_badge_rect.x - 14.0
+        project_badge_rect.x - switch_margin
     } else {
-        undo_btn.x - 14.0
+        undo_btn.x - switch_margin
     };
     // Keep the three hit targets identical, even when the window forces
     // the whole switcher to shrink or to fall back to icons.
-    let widest = state.mode_labels().map(|text| button_label_width(text) + 22.0)
-        .into_iter().fold(76.0_f32, f32::max);
     let tab_w = widest.min((right_edge - left_edge - 10.0).max(0.0) / 3.0);
     let switch_w = 3.0 * tab_w + 10.0;
     let switch_x = (left_edge + right_edge - switch_w) * 0.5;
@@ -12663,7 +12917,7 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
     if show_right_inspector && effective_inspector_w > 0.0 && inspector_content_height > 0.0 {
         let natural_h = insp_header_h + inspector_content_height + 10.0;
         if natural_h < inspector.height {
-            inspector.height = natural_h.max(160.0);
+            inspector.height = natural_h.max(160.0_f32.min(inspector.height));
             inspector_body_rect.height = (inspector.height - insp_header_h - 10.0).max(0.0);
         }
     }
@@ -12811,8 +13065,9 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
     ) = if let Some(asset) = media_selected_asset {
         let dp_w = 296.0_f32.min((stage.width - 40.0).max(240.0));
         let dp_x = stage.x + stage.width - dp_w - 16.0;
-        let dp_y = stage.y + 20.0;
-        let dp_h = (stage.height - 40.0).max(260.0);
+        let dp_pad = if stage.height < 360.0 { 10.0 } else { 20.0 };
+        let dp_y = stage.y + dp_pad;
+        let dp_h = (stage.height - dp_pad * 2.0).max(160.0_f32.min((stage.height - 16.0).max(80.0)));
         let dp = RectF { x: dp_x, y: dp_y, width: dp_w, height: dp_h };
         let in_timeline = state.doc.timeline.clips.iter().any(|c| c.asset_id == asset.id);
         let mut dctrls = Vec::new();
@@ -12964,15 +13219,18 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
     };
 
     // ── Rec Stage Controls (exact v2.5.0 RecStage.tsx 08_mode_record.png + T-001) ─
-    let rec_card_w = 360.0_f32.min(stage.width * 0.38);
-    let rec_card_h = (stage.height - 143.0).clamp(480.0, 700.0);
+    let rec_card_w = 360.0_f32.min((stage.width * 0.42).max(260.0));
+    let rec_card_top_pad = if stage.height < 560.0 { 12.0 } else { 25.0 };
+    let rec_footer_gap = if stage.height < 560.0 { 10.0 } else { 15.0 };
+    let rec_max_h = (stage.height - rec_card_top_pad - rec_footer_gap - 64.0).max(220.0);
+    let rec_card_h = (stage.height - 143.0).clamp(rec_max_h.min(480.0), rec_max_h.min(700.0));
     let rec_settings_card = RectF {
         x: if rtl {
             stage.x + 30.0
         } else {
             stage.x + stage.width - rec_card_w - 30.0
         },
-        y: stage.y + 25.0,
+        y: stage.y + rec_card_top_pad,
         width: rec_card_w,
         height: rec_card_h,
     };
@@ -13000,7 +13258,8 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
     let cancel_w = (button_label_width(state.tr("editor.rec.cancel", "Cancel")) + 24.).max(82.);
     let start_w = (button_label_width(state.tr("editor.rec.startRecording", "Start recording")) + 40.).max(176.);
     let rec_footer_x = stage.x + (stage.width - cancel_w - 10. - start_w) * 0.5;
-    let rec_footer_y = rec_settings_card.y + rec_settings_card.height + 15.0;
+    let rec_footer_y = (rec_settings_card.y + rec_settings_card.height + rec_footer_gap)
+        .min((stage.y + stage.height - 58.0).max(rec_settings_card.y + rec_settings_card.height + 6.0));
     let rec_cancel_btn = RectF {
         x: rec_footer_x,
         y: rec_footer_y + 4.0,
@@ -13016,7 +13275,7 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
     // T-001 additive `Add to current project` button cleanly housed inside bottom of settings card
     let rec_add_to_project_btn = RectF {
         x: rec_settings_card.x + 18.0,
-        y: rec_settings_card.y + rec_settings_card.height - 52.0,
+        y: rec_settings_card.y + rec_settings_card.height - 48.0,
         width: (rec_settings_card.width - 36.0).max(140.0),
         height: 34.0,
     };
@@ -13029,12 +13288,14 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         height: if bottom_h > 0.0 { 48.0 } else { 0.0 },
     };
 
-    // Left timeline tool strip (exact 9 Lucide icons + 2 dividers; ClearTimeline hidden when 0 regions `CHK-6`)
+    // Left timeline tool strip (AutoEnhance | AddTrim, SplitClip, AddAnnotation, AddAudio, AddSpeed, AddZoom, AutoFocusAll, ChangeLayout | ClearTimeline)
     let mut timeline_tools = Vec::new();
-    if state.mode == EditorWorkspaceMode::Edit {
+    let mut tools_end_extent = 16.0_f32;
+    if state.mode == EditorWorkspaceMode::Edit && bottom_h > 0.0 {
         let mut tools = vec![
             TimelineToolKind::AutoEnhance,
             TimelineToolKind::AddTrim,
+            TimelineToolKind::SplitClip,
             TimelineToolKind::AddAnnotation,
             TimelineToolKind::AddAudio,
             TimelineToolKind::AddSpeed,
@@ -13045,36 +13306,95 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         if state.has_clearable_timeline_regions() {
             tools.push(TimelineToolKind::ClearTimeline);
         }
+        let compact_tl = w < 1120.0;
+        let btn_sz = if compact_tl { 30.0_f32 } else { 32.0_f32 };
+        let start_x = if compact_tl { 12.0_f32 } else { 16.0_f32 };
+        let group_start = if compact_tl { 50.0_f32 } else { 64.0_f32 };
+        let step_x = if compact_tl { 32.0_f32 } else { 36.0_f32 };
+        let clear_gap = if compact_tl { 10.0_f32 } else { 14.0_f32 };
+        let btn_y = timeline_dock.y + (48.0 - btn_sz) * 0.5;
         for (i, kind) in tools.iter().enumerate() {
             let offset_x = if i == 0 {
-                16.0
-            } else if i <= 7 {
-                68.0 + ((i - 1) as f32) * 38.0
+                start_x
+            } else if *kind == TimelineToolKind::ClearTimeline {
+                group_start + ((i - 2) as f32) * step_x + btn_sz + clear_gap
             } else {
-                350.0
+                group_start + ((i - 1) as f32) * step_x
             };
-            let tx = if rtl { w - 32.0 - offset_x } else { offset_x };
+            tools_end_extent = tools_end_extent.max(offset_x + btn_sz);
+            let tx = if rtl { w - btn_sz - offset_x } else { offset_x };
             timeline_tools.push((
                 *kind,
                 RectF {
                     x: tx,
-                    y: timeline_dock.y + 8.0,
-                    width: 32.0,
-                    height: 32.0,
+                    y: btn_y,
+                    width: btn_sz,
+                    height: btn_sz,
                 },
             ));
         }
     }
 
-    // Center transport cluster (34px white circular Play/Pause + tabular timecode)
+    // Right-side timeline zoom controls (`-` | `1.0×` | `+`)
+    let (timeline_zoom_out_btn, timeline_zoom_fit_btn, timeline_zoom_in_btn, zoom_cluster_edge) =
+        if state.mode == EditorWorkspaceMode::Edit && bottom_h > 0.0 {
+            let zy = timeline_dock.y + 11.0;
+            let zh = 26.0;
+            let btn_w = 26.0;
+            let fit_w = 44.0;
+            let gap = 4.0;
+            if rtl {
+                let x_out = 16.0;
+                let x_fit = x_out + btn_w + gap;
+                let x_in = x_fit + fit_w + gap;
+                (
+                    RectF { x: x_out, y: zy, width: btn_w, height: zh },
+                    RectF { x: x_fit, y: zy, width: fit_w, height: zh },
+                    RectF { x: x_in, y: zy, width: btn_w, height: zh },
+                    x_in + btn_w,
+                )
+            } else {
+                let x_in = w - 16.0 - btn_w;
+                let x_fit = x_in - gap - fit_w;
+                let x_out = x_fit - gap - btn_w;
+                (
+                    RectF { x: x_out, y: zy, width: btn_w, height: zh },
+                    RectF { x: x_fit, y: zy, width: fit_w, height: zh },
+                    RectF { x: x_in, y: zy, width: btn_w, height: zh },
+                    x_out,
+                )
+            }
+        } else {
+            (hidden_rect, hidden_rect, hidden_rect, if rtl { 16.0 } else { w - 16.0 })
+        };
+
+    // Center transport cluster (34px white circular Play/Pause + tabular timecode) clamped clear of tools & zoom
+    let transport_cluster_w = 181.0_f32; // 34px play + 15px gap + 132px timecode
+    let ideal_play_x = w * 0.5 - 75.0;
+    let (min_play_x, max_play_x) = if rtl {
+        (
+            zoom_cluster_edge + 10.0,
+            (w - tools_end_extent - 10.0 - transport_cluster_w).max(zoom_cluster_edge + 10.0),
+        )
+    } else {
+        (
+            tools_end_extent + 10.0,
+            (zoom_cluster_edge - 10.0 - transport_cluster_w).max(tools_end_extent + 10.0),
+        )
+    };
+    let play_x = if ideal_play_x >= min_play_x && ideal_play_x <= max_play_x {
+        ideal_play_x
+    } else {
+        safe_clamp_pos(ideal_play_x, min_play_x, max_play_x)
+    };
     let transport_play_btn = RectF {
-        x: w * 0.5 - 75.0,
+        x: play_x,
         y: timeline_dock.y + 7.5,
         width: 34.0,
         height: 34.0,
     };
     let transport_timecode_rect = RectF {
-        x: w * 0.5 - 26.0,
+        x: play_x + 49.0,
         y: timeline_dock.y + 10.0,
         width: 132.0,
         height: 28.0,
@@ -14494,6 +14814,12 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         None
     };
 
+    let webcam_pip_preview_rect = if state.mode == EditorWorkspaceMode::Edit && state.dialog == ActiveDialog::None {
+        compute_preview_webcam_pip_rect(state, viewport)
+    } else {
+        None
+    };
+
     EditorLayout {
         width: w,
         height: h,
@@ -14550,6 +14876,9 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         timeline_dock,
         timeline_toolbar_rect,
         timeline_tools,
+        timeline_zoom_out_btn,
+        timeline_zoom_fit_btn,
+        timeline_zoom_in_btn,
         transport_play_btn,
         transport_timecode_rect,
         scrub_track,
@@ -14588,6 +14917,7 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         avatar_studio_cue_rects,
         webcam_framing_box_rect,
         webcam_framing_crop_rect,
+        webcam_pip_preview_rect,
         zoom_focus_box_rect,
         chat_summarize_btn,
         chat_settings_btn,
@@ -14918,29 +15248,199 @@ pub fn inspector_help_popover_rect(inspector: RectF) -> RectF {
     }
 }
 
-pub fn is_dialog_control_clipped(ctrl_id: &str, body_rect: Option<RectF>, px: f32, py: f32) -> bool {
-    let is_fixed = ctrl_id == "dlg.closeX"
+pub fn settings_sync_help_popover_rect(dialog_panel: RectF, anchor_btn: Option<RectF>) -> RectF {
+    let pop_w = 340.0_f32.min((dialog_panel.width - 32.0).max(200.0));
+    let pop_h = 128.0_f32;
+    let (ax, ay, ah) = anchor_btn.map_or(
+        (dialog_panel.x + 28.0, dialog_panel.y + 160.0, 24.0),
+        |r| (r.x, r.y, r.height),
+    );
+    let x = safe_clamp_pos(
+        ax - 12.0,
+        dialog_panel.x + 16.0,
+        dialog_panel.x + dialog_panel.width - pop_w - 16.0,
+    );
+    let below_y = ay + ah + 6.0;
+    let max_y = dialog_panel.y + dialog_panel.height - pop_h - 16.0;
+    let y = if below_y <= max_y {
+        below_y
+    } else {
+        (ay - pop_h - 6.0).max(dialog_panel.y + 52.0)
+    };
+    RectF {
+        x,
+        y,
+        width: pop_w,
+        height: pop_h,
+    }
+}
+
+/// Computes the exact on-stage rectangle of the Picture-in-Picture webcam bubble when active,
+/// matching `win_gpu.rs` preview rendering so direct preview PiP dragging stays pixel-aligned.
+pub fn compute_preview_webcam_pip_rect(
+    state: &EditorPilotState,
+    viewport: ViewportRect,
+) -> Option<RectF> {
+    if state.cam_layout_preset != CamLayoutPreset::PictureInPicture || !state.cam_pip_enabled {
+        return None;
+    }
+    if viewport.width < 80.0 || viewport.height < 60.0 {
+        return None;
+    }
+    let pad_frac = (state.padding_pct / 100.0).clamp(0.0, 0.35);
+    let win_w = (viewport.width * (1.0 - pad_frac * 2.0)).max(80.0);
+    let win_h = (viewport.height * (1.0 - pad_frac * 2.0)).max(60.0);
+    let win_rect = RectF {
+        x: viewport.x + (viewport.width - win_w) * 0.5,
+        y: viewport.y + (viewport.height - win_h) * 0.5,
+        width: win_w,
+        height: win_h,
+    };
+    let active_zoom = state
+        .doc
+        .zoom_ranges
+        .iter()
+        .find(|z| state.timeline_sec * 1000.0 >= z.start_ms && state.timeline_sec * 1000.0 <= z.end_ms);
+    let zoom_scale = active_zoom.map_or(1.0_f32, |z| {
+        openscreen_core::scene::effective_zoom_scale(z.depth, z.custom_scale) as f32
+    });
+    let frac = (state.cam_size_pct / 100.0).clamp(0.12, 0.50);
+    let reactive = if state.cam_reactive_zoom && zoom_scale > 1.05 {
+        0.72
+    } else {
+        1.0
+    };
+    let mut pip_w = safe_clamp_size(win_rect.width * frac * reactive, 56.0, win_rect.width * 0.48);
+    let mut pip_h = if state.cam_mask_shape == CamMaskShape::Square {
+        pip_w
+    } else {
+        pip_w * 0.66
+    };
+    if pip_h > win_rect.height * 0.46 {
+        pip_h = win_rect.height * 0.46;
+        if state.cam_mask_shape == CamMaskShape::Square {
+            pip_w = pip_h;
+        }
+    }
+    let margin = 14.0;
+    let top_pad = if state.frame_style != FrameStyleKind::None {
+        34.0
+    } else {
+        margin
+    };
+    let (ax, ay) = state.cam_anchor.fractions();
+    let px = win_rect.x + margin + ax * (win_rect.width - pip_w - margin * 2.0).max(0.0);
+    let py = win_rect.y + top_pad + ay * (win_rect.height - pip_h - top_pad - margin).max(0.0);
+    Some(RectF {
+        x: px,
+        y: py,
+        width: pip_w,
+        height: pip_h,
+    })
+}
+
+/// Snap a preview pointer position to the closest of the 8 perimeter [`CamAnchorKind`] positions.
+pub fn nearest_cam_anchor(viewport: RectF, px: f32, py: f32) -> CamAnchorKind {
+    let nx = ((px - viewport.x) / viewport.width.max(1.0)).clamp(0.0, 1.0);
+    let ny = ((py - viewport.y) / viewport.height.max(1.0)).clamp(0.0, 1.0);
+    const ANCHORS: [CamAnchorKind; 8] = [
+        CamAnchorKind::TopLeft,
+        CamAnchorKind::Top,
+        CamAnchorKind::TopRight,
+        CamAnchorKind::Left,
+        CamAnchorKind::Right,
+        CamAnchorKind::BottomLeft,
+        CamAnchorKind::Bottom,
+        CamAnchorKind::BottomRight,
+    ];
+    let mut best = CamAnchorKind::BottomRight;
+    let mut best_d2 = f32::INFINITY;
+    for anchor in ANCHORS {
+        let (ax, ay) = anchor.fractions();
+        let dx = nx - ax;
+        let dy = ny - ay;
+        let d2 = dx * dx + dy * dy;
+        if d2 < best_d2 {
+            best_d2 = d2;
+            best = anchor;
+        }
+    }
+    best
+}
+
+/// Hit-test visible Preview annotation overlays for resize handles (on the selected annotation)
+/// or interior move drag (on any active overlay, top z-order first).
+pub fn hit_test_preview_annotation(
+    overlays: &[OverlayHitBox],
+    selected_id: Option<&str>,
+    px: f32,
+    py: f32,
+) -> Option<(String, CropHandleKind)> {
+    if let Some(sel) = selected_id {
+        if let Some(ov) = overlays.iter().rev().find(|o| o.id == sel) {
+            let r = RectF {
+                x: ov.x,
+                y: ov.y,
+                width: ov.width.max(24.0),
+                height: ov.height.max(18.0),
+            };
+            if let Some(handle) = hit_test_crop_handles(r, px, py, false) {
+                return Some((ov.id.clone(), handle));
+            }
+        }
+    }
+    for ov in overlays.iter().rev() {
+        let r = RectF {
+            x: ov.x,
+            y: ov.y,
+            width: ov.width.max(24.0),
+            height: ov.height.max(18.0),
+        };
+        if r.contains(px, py) {
+            return Some((ov.id.clone(), CropHandleKind::Move));
+        }
+    }
+    None
+}
+
+/// Single source of truth for non-scrolling fixed chrome controls inside modal dialogs
+/// (used by both hit-testing/cursor clipping and GPU clipped-body painting).
+pub fn is_dialog_fixed_control(ctrl_id: &str) -> bool {
+    ctrl_id == "dlg.closeX"
         || ctrl_id == "dlg.set.back"
         || ctrl_id.starts_with("dlg.set.tab.")
-        || ctrl_id.starts_with("dlg.sc.")
+        || ctrl_id == "dlg.sc.reset"
+        || ctrl_id == "dlg.sc.cancel"
+        || ctrl_id == "dlg.sc.save"
         || ctrl_id.starts_with("dlg.ch.")
         || ctrl_id.starts_with("dlg.unsaved.")
         || ctrl_id.starts_with("dlg.op.search")
         || ctrl_id.starts_with("dlg.op.browse")
         || ctrl_id.starts_with("dlg.op.cancel")
         || ctrl_id.starts_with("dlg.np.")
+        || ctrl_id.starts_with("dlg.mr.dir")
+        || ctrl_id.starts_with("dlg.mr.chg")
+        || ctrl_id.starts_with("dlg.mr.opn")
+        || ctrl_id.starts_with("dlg.mr.ref")
         || ctrl_id.starts_with("dlg.mr.sel")
-        || ctrl_id.starts_with("dlg.mr.del")
+        || ctrl_id.starts_with("dlg.mr.delSel")
         || ctrl_id.starts_with("dlg.mr.confirm")
         || ctrl_id.starts_with("dlg.mr.cancel")
-        || ctrl_id.starts_with("dlg.mr.refresh")
+        || ctrl_id.starts_with("dlg.mr.reset")
+        || ctrl_id.starts_with("dlg.mr.close")
         || ctrl_id.starts_with("dlg.about.")
         || ctrl_id.starts_with("src.tab.")
         || ctrl_id == "src.cancel"
         || ctrl_id == "src.refresh"
         || ctrl_id == "dlg.elg.back"
-        || ctrl_id == "dlg.elg.close";
-    if is_fixed {
+        || ctrl_id == "dlg.elg.close"
+        || ctrl_id == "dlg.cancel"
+        || ctrl_id == "dlg.cancelExport"
+        || ctrl_id == "dlg.confirm"
+}
+
+pub fn is_dialog_control_clipped(ctrl_id: &str, body_rect: Option<RectF>, px: f32, py: f32) -> bool {
+    if is_dialog_fixed_control(ctrl_id) {
         return false;
     }
     body_rect.is_some_and(|body_r| !body_r.contains(px, py))
@@ -15014,6 +15514,21 @@ pub fn hit_test_editor_ui(
 
     // 1. Modals block background hits when open
     if let Some(dialog_rect) = layout.dialog_panel {
+        if state.dialog == ActiveDialog::Settings && state.settings_sync_help_open {
+            let anchor = layout
+                .dialog_controls
+                .iter()
+                .find(|c| c.id == "dlg.set.tts.syncHelp")
+                .map(|c| c.rect);
+            if anchor.is_some_and(|r| r.contains(px, py)) {
+                return Some(UiControlHit::PanelControl(
+                    InspectorControlAction::ToggleSettingsSyncHelp,
+                ));
+            }
+            if settings_sync_help_popover_rect(dialog_rect, anchor).contains(px, py) {
+                return None;
+            }
+        }
         for ctrl in &layout.dialog_controls {
             if ctrl.rect.contains(px, py) && ctrl.action != InspectorControlAction::None {
                 if is_dialog_control_clipped(&ctrl.id, layout.dialog_body_rect, px, py) {
@@ -15118,13 +15633,16 @@ pub fn hit_test_editor_ui(
 
     // 2. AppMenu & Style Presets Popovers block background hits when open
     if let Some(menu_rect) = layout.app_menu_panel {
-        for (act, _, rect, _) in &layout.app_menu_items {
-            if rect.contains(px, py) {
+        for (act, _, rect, enabled) in &layout.app_menu_items {
+            if *enabled && rect.contains(px, py) {
                 return Some(UiControlHit::AppMenuItem(*act));
             }
         }
         if !menu_rect.contains(px, py) && !layout.brand_menu_btn.contains(px, py) {
             return Some(UiControlHit::AppMenuItem(AppMenuAction::CloseMenu));
+        }
+        if menu_rect.contains(px, py) {
+            return None;
         }
     }
     if let Some(pm_rect) = layout.presets_menu_panel {
@@ -15163,10 +15681,10 @@ pub fn hit_test_editor_ui(
         return Some(UiControlHit::UpdateAvailableClick);
     }
     if layout.undo_btn.contains(px, py) {
-        return Some(UiControlHit::Undo);
+        return state.history.can_undo().then_some(UiControlHit::Undo);
     }
     if layout.redo_btn.contains(px, py) {
-        return Some(UiControlHit::Redo);
+        return state.history.can_redo().then_some(UiControlHit::Redo);
     }
     if layout.presets_btn.contains(px, py) {
         return Some(UiControlHit::TogglePresetsMenu);
@@ -15248,6 +15766,14 @@ pub fn hit_test_editor_ui(
         }
     }
     if state.mode == EditorWorkspaceMode::Edit && layout.inspector.width > 0.0 {
+        if layout.inspector_help_btn.width > 0.0 && layout.inspector_help_btn.contains(px, py) {
+            return Some(UiControlHit::ToggleInspectorHelp);
+        }
+        if state.help_popover_open
+            && inspector_help_popover_rect(layout.inspector).contains(px, py)
+        {
+            return None;
+        }
         if let Some(act_btn) = layout.inspector_header_action_btn {
             if act_btn.contains(px, py) {
                 if state.selected_id.is_some() && !state.narration_panel() {
@@ -15269,9 +15795,6 @@ pub fn hit_test_editor_ui(
                     InspectorControlAction::OpenVoiceSettings,
                 ));
             }
-        }
-        if layout.inspector_help_btn.width > 0.0 && layout.inspector_help_btn.contains(px, py) {
-            return Some(UiControlHit::ToggleInspectorHelp);
         }
         if layout.inspector_collapse_btn.width > 0.0 && layout.inspector_collapse_btn.contains(px, py) {
             return Some(UiControlHit::ToggleInspectorOpen);
@@ -15341,6 +15864,15 @@ pub fn hit_test_editor_ui(
         if rect.contains(px, py) {
             return Some(UiControlHit::TimelineTool(kind));
         }
+    }
+    if layout.timeline_zoom_out_btn.width > 0.0 && layout.timeline_zoom_out_btn.contains(px, py) {
+        return Some(UiControlHit::TimelineZoomOut);
+    }
+    if layout.timeline_zoom_fit_btn.width > 0.0 && layout.timeline_zoom_fit_btn.contains(px, py) {
+        return Some(UiControlHit::TimelineZoomFit);
+    }
+    if layout.timeline_zoom_in_btn.width > 0.0 && layout.timeline_zoom_in_btn.contains(px, py) {
+        return Some(UiControlHit::TimelineZoomIn);
     }
     if layout.transport_play_btn.contains(px, py) {
         return Some(UiControlHit::PlayPause);
@@ -15435,13 +15967,15 @@ pub fn resolve_editor_cursor(
             }
             | ActiveDrag::ClipReorder(_)
             | ActiveDrag::ZoomFocus { .. }
+            | ActiveDrag::PreviewWebcamPip { .. }
             | ActiveDrag::MediaCardDrag { .. }
             | ActiveDrag::MediaScroll { .. } => NativeCursorKind::GrabMove,
             ActiveDrag::TranscriptProseSelect { .. }
             | ActiveDrag::InlineTextSelect { .. }
             | ActiveDrag::TextInputSelect(_) => NativeCursorKind::TextIbeam,
             ActiveDrag::EditClipCrop { handle, .. }
-            | ActiveDrag::WebcamFraming { handle, .. } => cursor_for_crop_handle(*handle),
+            | ActiveDrag::WebcamFraming { handle, .. }
+            | ActiveDrag::PreviewAnnotation { handle, .. } => cursor_for_crop_handle(*handle),
             ActiveDrag::EditClipTrim { handle, .. } => match handle {
                 EditClipTrimHandle::Start | EditClipTrimHandle::End => NativeCursorKind::ResizeEw,
                 EditClipTrimHandle::Playhead => NativeCursorKind::Hand,
@@ -15485,6 +16019,19 @@ pub fn resolve_editor_cursor(
     }
 
     if let Some(dialog_rect) = layout.dialog_panel {
+        if state.dialog == ActiveDialog::Settings && state.settings_sync_help_open {
+            let anchor = layout
+                .dialog_controls
+                .iter()
+                .find(|c| c.id == "dlg.set.tts.syncHelp")
+                .map(|c| c.rect);
+            if anchor.is_some_and(|r| r.contains(px, py)) {
+                return NativeCursorKind::Hand;
+            }
+            if settings_sync_help_popover_rect(dialog_rect, anchor).contains(px, py) {
+                return NativeCursorKind::Arrow;
+            }
+        }
         if state.dialog == ActiveDialog::EditClip {
             if let Some(crop_r) = layout.edit_clip_crop_rect {
                 if let Some(handle) = hit_test_crop_handles(crop_r, px, py, false) {
@@ -15540,9 +16087,13 @@ pub fn resolve_editor_cursor(
     }
 
     if let Some(menu_rect) = layout.app_menu_panel {
-        for (_, _, rect, _) in &layout.app_menu_items {
+        for (_, _, rect, enabled) in &layout.app_menu_items {
             if rect.contains(px, py) {
-                return NativeCursorKind::Hand;
+                return if *enabled {
+                    NativeCursorKind::Hand
+                } else {
+                    NativeCursorKind::Arrow
+                };
             }
         }
         if menu_rect.contains(px, py) {
@@ -15655,6 +16206,14 @@ pub fn resolve_editor_cursor(
     }
 
     if state.mode == EditorWorkspaceMode::Edit && layout.inspector.width > 0.0 {
+        if layout.inspector_help_btn.width > 0.0 && layout.inspector_help_btn.contains(px, py) {
+            return NativeCursorKind::Hand;
+        }
+        if state.help_popover_open
+            && inspector_help_popover_rect(layout.inspector).contains(px, py)
+        {
+            return NativeCursorKind::Arrow;
+        }
         let in_scroll = layout.inspector_body_rect.contains(px, py);
         if in_scroll {
             if state.narration_panel() {
@@ -15760,9 +16319,54 @@ pub fn resolve_editor_cursor(
         return NativeCursorKind::GrabMove;
     }
 
+    if state.mode == EditorWorkspaceMode::Edit && !layout.track_viewport.contains(px, py) {
+        if let Some((_, handle)) =
+            hit_test_preview_annotation(&layout.overlays, state.selected_id.as_deref(), px, py)
+        {
+            return cursor_for_crop_handle(handle);
+        }
+        if layout.webcam_pip_preview_rect.is_some_and(|r| r.contains(px, py)) {
+            return NativeCursorKind::GrabMove;
+        }
+    }
+
     match hit_test_editor_ui(state, layout, px, py) {
         Some(UiControlHit::FocusInput(_)) => NativeCursorKind::TextIbeam,
         Some(UiControlHit::WindowCaption(_)) => NativeCursorKind::Arrow,
+        Some(UiControlHit::Undo) if !state.history.can_undo() => NativeCursorKind::Arrow,
+        Some(UiControlHit::Redo) if !state.history.can_redo() => NativeCursorKind::Arrow,
+        Some(UiControlHit::SendChat)
+            if !state.chat_running && state.ime.display_text().trim().is_empty() =>
+        {
+            NativeCursorKind::Arrow
+        }
+        Some(UiControlHit::PanelControl(InspectorControlAction::ChatSummarize))
+            if state.chat_messages.is_empty() =>
+        {
+            NativeCursorKind::Arrow
+        }
+        Some(UiControlHit::TimelineTool(TimelineToolKind::ChangeLayout)) => {
+            let over_clip = state.doc.timeline.clips.iter().any(|c| {
+                state.timeline_sec >= c.timeline_start_sec - 1e-4
+                    && state.timeline_sec <= c.timeline_end_sec + 1e-4
+            });
+            if over_clip {
+                NativeCursorKind::Hand
+            } else {
+                NativeCursorKind::Arrow
+            }
+        }
+        Some(UiControlHit::TimelineTool(TimelineToolKind::SplitClip)) => {
+            let can_split = state.doc.timeline.clips.iter().any(|c| {
+                state.timeline_sec > c.timeline_start_sec + 0.15
+                    && state.timeline_sec < c.timeline_end_sec - 0.15
+            });
+            if can_split {
+                NativeCursorKind::Hand
+            } else {
+                NativeCursorKind::Arrow
+            }
+        }
         Some(_) => NativeCursorKind::Hand,
         None => NativeCursorKind::Arrow,
     }
@@ -16115,6 +16719,7 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
             TimelineToolKind::AutoEnhance => ("autoEnhance", "Auto-enhance"),
             TimelineToolKind::AddZoom => ("addZoom", "Add zoom"),
             TimelineToolKind::AddTrim => ("addTrim", "Add trim"),
+            TimelineToolKind::SplitClip => ("splitClip", "Split clip at playhead"),
             TimelineToolKind::AddAnnotation => ("addAnnotation", "Add annotation"),
             TimelineToolKind::AddSpeed => ("addSpeed", "Add speed"),
             TimelineToolKind::AddAudio => ("addAudio", "Add audio (import file or record voiceover)"),
@@ -16132,6 +16737,24 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
             value: None,
             children: Vec::new(),
         });
+    }
+    if layout.timeline_zoom_out_btn.width > 0.0 {
+        for (zid, zname, zrect) in [
+            ("zoomOut", "Zoom out timeline", layout.timeline_zoom_out_btn),
+            ("zoomFit", "Reset timeline zoom", layout.timeline_zoom_fit_btn),
+            ("zoomIn", "Zoom in timeline", layout.timeline_zoom_in_btn),
+        ] {
+            timeline_children.push(UiAutomationNode {
+                automation_id: format!("timeline.{zid}"),
+                role: UiaRole::Button,
+                name: zname.into(),
+                locale: state.locale.clone(),
+                rtl: layout.rtl,
+                bounds: zrect,
+                value: None,
+                children: Vec::new(),
+            });
+        }
     }
 
     for seg in &layout.layout_segments {
@@ -16936,121 +17559,219 @@ pub fn resolve_editor_tooltip(
         }
     };
 
-    // ── 0. AI Settings Modal Tooltips (never leak background editor controls) ──
-    if state.dialog == ActiveDialog::Settings {
-        if let Some(body) = layout.dialog_body_rect {
-            if body.contains(px, py) {
-                for ctrl in layout.dialog_controls.iter().rev() {
-                    if !ctrl.rect.contains(px, py) {
-                        continue;
-                    }
-                    match &ctrl.action {
-                        InspectorControlAction::SelectFalLipsyncMode(m) => {
-                            let txt = match m.as_str() {
-                                "bounce" => state.tr_bi(
-                                    "settings.tts.syncBounceTip",
-                                    "Bounce (Recommended): plays your webcam clip forward and backward smoothly when the inserted speech is longer than the webcam segment.",
-                                    "Bounce (Recommandé) : lit la webcam en aller-retour fluide lorsque la phrase insérée est plus longue que le segment vidéo.",
-                                ),
-                                "loop" => state.tr_bi(
-                                    "settings.tts.syncLoopTip",
-                                    "Loop: repeats the webcam segment from the start when the inserted speech is longer than the source clip.",
-                                    "Loop : répète le segment webcam depuis le début lorsque la phrase insérée est plus longue.",
-                                ),
-                                _ => state.tr_bi(
-                                    "settings.tts.syncCutoffTip",
-                                    "Cut off: trims the output to the shorter duration between audio and webcam without looping video.",
-                                    "Cut off : coupe la sortie à la durée la plus courte entre l'audio et la webcam sans boucler la vidéo.",
-                                ),
-                            };
-                            return Some(tip(
-                                &format!("dlg.sync.{m}"),
-                                txt.to_string(),
-                                None,
-                                ctrl.rect,
-                                TooltipSide::Top,
-                            ));
-                        }
-                        InspectorControlAction::SelectFalVideoResolution(r)
-                        | InspectorControlAction::SelectAvatarResolution(r) => {
-                            let txt = match r.as_str() {
-                                "480p" => state.tr_bi(
-                                    "settings.tts.res480Tip",
-                                    "480p: fastest and lowest cost — ideal for small PiP webcam overlays.",
-                                    "480p : plus rapide et économique — idéal en petite vignette PiP.",
-                                ),
-                                "1080p" => state.tr_bi(
-                                    "settings.tts.res1080Tip",
-                                    "1080p: Full HD — best for fullscreen presenters and large camera layouts.",
-                                    "1080p : Full HD — idéal en plein écran ou grande caméra.",
-                                ),
-                                _ => state.tr_bi(
-                                    "settings.tts.res720Tip",
-                                    "720p: balanced sharpness and speed (supports longer clips up to 60s on OmniHuman).",
-                                    "720p : bon équilibre netteté / vitesse (supporte des clips jusqu'à 60 s sur OmniHuman).",
-                                ),
-                            };
-                            return Some(tip(
-                                &format!("dlg.res.{}.{r}", ctrl.id),
-                                txt.to_string(),
-                                None,
-                                ctrl.rect,
-                                TooltipSide::Top,
-                            ));
-                        }
-                        InspectorControlAction::AvatarStartGuidedCapture => {
-                            let txt = if state.avatar_profile.has_video_sample() || state.avatar_profile.has_voice_sample() || state.avatar_profile.has_portrait() {
-                                state.tr_bi(
-                                    "settings.avatar.rerecordTip",
-                                    "Record a new 10s video and voice sample. Cancel to keep your current files.",
-                                    "Enregistrez une nouvelle prise vidéo et voix de 10 s. Annuler conserve vos fichiers.",
-                                )
-                            } else {
-                                state.tr_bi(
-                                    "settings.avatar.recordTip",
-                                    "Record 10s of video and voice locally for clips without a camera.",
-                                    "Enregistrez 10 s de vidéo et de voix sur cet appareil pour les clips sans caméra.",
-                                )
-                            };
-                            return Some(tip(
-                                "dlg.av.rec",
-                                txt.to_string(),
-                                None,
-                                ctrl.rect,
-                                TooltipSide::Top,
-                            ));
-                        }
-                        InspectorControlAction::AvatarClearProfile => {
-                            let txt = state.tr_bi(
-                                "settings.avatar.deleteTip",
-                                "Deletes your video, portrait, voice sample and cached clones.",
-                                "Supprime votre vidéo, votre portrait, votre échantillon vocal et les clones en cache.",
-                            );
-                            return Some(tip(
-                                "dlg.av.clear",
-                                txt.to_string(),
-                                None,
-                                ctrl.rect,
-                                TooltipSide::Top,
-                            ));
-                        }
-                        _ if ctrl.id == "dlg.set.tts.syncLbl" => {
-                            let txt = state.tr_bi(
-                                "settings.tts.syncModeOverview",
-                                "Controls how the webcam clip adapts when the inserted speech is longer than the source webcam segment.",
-                                "Définit comment la webcam s'adapte quand la parole insérée est plus longue que le segment webcam.",
-                            );
-                            return Some(tip(
-                                "dlg.sync.lbl",
-                                txt.to_string(),
-                                None,
-                                ctrl.rect,
-                                TooltipSide::Top,
-                            ));
-                        }
-                        _ => {}
-                    }
+    // ── 0. Modal Dialog Tooltips (all modals; never leak background editor controls) ──
+    if state.dialog != ActiveDialog::None {
+        for ctrl in layout.dialog_controls.iter().rev() {
+            if !ctrl.rect.contains(px, py)
+                || is_dialog_control_clipped(&ctrl.id, layout.dialog_body_rect, px, py)
+            {
+                continue;
+            }
+            if ctrl.id == "dlg.closeX" {
+                return Some(tip(
+                    "dlg.closeX",
+                    state.tr_bi("common.actions.close", "Close", "Fermer").to_string(),
+                    Some("Esc".to_string()),
+                    ctrl.rect,
+                    TooltipSide::Bottom,
+                ));
+            }
+            if ctrl.id == "dlg.set.back" {
+                return Some(tip(
+                    "dlg.set.back",
+                    state.tr_bi("common.actions.back", "Back", "Retour").to_string(),
+                    None,
+                    ctrl.rect,
+                    TooltipSide::Bottom,
+                ));
+            }
+            if ctrl.id.starts_with("dlg.ch.del.") {
+                return Some(tip(
+                    &ctrl.id,
+                    state
+                        .tr_bi(
+                            "ai.chat.deleteConversation",
+                            "Delete conversation",
+                            "Supprimer la conversation",
+                        )
+                        .to_string(),
+                    None,
+                    ctrl.rect,
+                    TooltipSide::Top,
+                ));
+            }
+            if ctrl.id == "dlg.mr.ref" {
+                return Some(tip(
+                    "dlg.mr.ref",
+                    state.tr_bi("common.actions.refresh", "Refresh", "Actualiser").to_string(),
+                    None,
+                    ctrl.rect,
+                    TooltipSide::Top,
+                ));
+            }
+            if ctrl.id == "dlg.avst.delCue" {
+                return Some(tip(
+                    "dlg.avst.delCue",
+                    state.tr_bi("avatar.deleteCue", "Delete cue", "Supprimer le repère").to_string(),
+                    None,
+                    ctrl.rect,
+                    TooltipSide::Top,
+                ));
+            }
+            if ctrl.id.starts_with("dlg.sc.oneReset.") {
+                return Some(tip(
+                    &ctrl.id,
+                    state
+                        .tr_bi("shortcuts.resetOne", "Reset shortcut", "Réinitialiser le raccourci")
+                        .to_string(),
+                    None,
+                    ctrl.rect,
+                    TooltipSide::Top,
+                ));
+            }
+            match &ctrl.action {
+                InspectorControlAction::RefreshRecordSources => {
+                    return Some(tip(
+                        "src.refresh",
+                        state
+                            .tr_bi("rec.refreshSources", "Refresh sources", "Actualiser les sources")
+                            .to_string(),
+                        None,
+                        ctrl.rect,
+                        TooltipSide::Bottom,
+                    ));
                 }
+                InspectorControlAction::ToggleSettingsSyncHelp => {
+                    return Some(tip(
+                        "dlg.set.tts.syncHelp",
+                        state
+                            .tr_bi(
+                                "settings.tts.syncModeHelpTip",
+                                "About sync modes",
+                                "À propos des modes de synchronisation",
+                            )
+                            .to_string(),
+                        None,
+                        ctrl.rect,
+                        TooltipSide::Top,
+                    ));
+                }
+                InspectorControlAction::SelectFalLipsyncMode(m) => {
+                    let txt = match m.as_str() {
+                        "bounce" => state.tr_bi(
+                            "settings.tts.syncBounceTip",
+                            "Bounce (Recommended): plays your webcam clip forward and backward smoothly when the inserted speech is longer than the webcam segment.",
+                            "Bounce (Recommandé) : lit la webcam en aller-retour fluide lorsque la phrase insérée est plus longue que le segment vidéo.",
+                        ),
+                        "loop" => state.tr_bi(
+                            "settings.tts.syncLoopTip",
+                            "Loop: repeats the webcam segment from the start when the inserted speech is longer than the source clip.",
+                            "Loop : répète le segment webcam depuis le début lorsque la phrase insérée est plus longue.",
+                        ),
+                        _ => state.tr_bi(
+                            "settings.tts.syncCutoffTip",
+                            "Cut off: trims the output to the shorter duration between audio and webcam without looping video.",
+                            "Cut off : coupe la sortie à la durée la plus courte entre l'audio et la webcam sans boucler la vidéo.",
+                        ),
+                    };
+                    return Some(tip(
+                        &format!("dlg.sync.{m}"),
+                        txt.to_string(),
+                        None,
+                        ctrl.rect,
+                        TooltipSide::Top,
+                    ));
+                }
+                InspectorControlAction::SelectFalVideoResolution(r)
+                | InspectorControlAction::SelectAvatarResolution(r) => {
+                    let txt = match r.as_str() {
+                        "480p" => state.tr_bi(
+                            "settings.tts.res480Tip",
+                            "480p: fastest and lowest cost — ideal for small PiP webcam overlays.",
+                            "480p : plus rapide et économique — idéal en petite vignette PiP.",
+                        ),
+                        "1080p" => state.tr_bi(
+                            "settings.tts.res1080Tip",
+                            "1080p: Full HD — best for fullscreen presenters and large camera layouts.",
+                            "1080p : Full HD — idéal en plein écran ou grande caméra.",
+                        ),
+                        _ => state.tr_bi(
+                            "settings.tts.res720Tip",
+                            "720p: balanced sharpness and speed (supports longer clips up to 60s on OmniHuman).",
+                            "720p : bon équilibre netteté / vitesse (supporte des clips jusqu'à 60 s sur OmniHuman).",
+                        ),
+                    };
+                    return Some(tip(
+                        &format!("dlg.res.{}.{r}", ctrl.id),
+                        txt.to_string(),
+                        None,
+                        ctrl.rect,
+                        TooltipSide::Top,
+                    ));
+                }
+                InspectorControlAction::AvatarStartGuidedCapture => {
+                    let txt = if state.avatar_profile.has_video_sample()
+                        || state.avatar_profile.has_voice_sample()
+                        || state.avatar_profile.has_portrait()
+                    {
+                        state.tr_bi(
+                            "settings.avatar.rerecordTip",
+                            "Record a new 10s video and voice sample. Cancel to keep your current files.",
+                            "Enregistrez une nouvelle prise vidéo et voix de 10 s. Annuler conserve vos fichiers.",
+                        )
+                    } else {
+                        state.tr_bi(
+                            "settings.avatar.recordTip",
+                            "Record 10s of video and voice locally for clips without a camera.",
+                            "Enregistrez 10 s de vidéo et de voix sur cet appareil pour les clips sans caméra.",
+                        )
+                    };
+                    return Some(tip(
+                        "dlg.av.rec",
+                        txt.to_string(),
+                        None,
+                        ctrl.rect,
+                        TooltipSide::Top,
+                    ));
+                }
+                InspectorControlAction::AvatarClearProfile => {
+                    let txt = state.tr_bi(
+                        "settings.avatar.deleteTip",
+                        "Deletes your video, portrait, voice sample and cached clones.",
+                        "Supprime votre vidéo, votre portrait, votre échantillon vocal et les clones en cache.",
+                    );
+                    return Some(tip(
+                        "dlg.av.clear",
+                        txt.to_string(),
+                        None,
+                        ctrl.rect,
+                        TooltipSide::Top,
+                    ));
+                }
+                _ if ctrl.id == "dlg.set.tts.syncLbl" => {
+                    let txt = state.tr_bi(
+                        "settings.tts.syncModeOverview",
+                        "Controls how the webcam clip adapts when the inserted speech is longer than the source webcam segment.",
+                        "Définit comment la webcam s'adapte quand la parole insérée est plus longue que le segment webcam.",
+                    );
+                    return Some(tip(
+                        "dlg.sync.lbl",
+                        txt.to_string(),
+                        None,
+                        ctrl.rect,
+                        TooltipSide::Top,
+                    ));
+                }
+                _ if ctrl.label == "×" => {
+                    return Some(tip(
+                        &ctrl.id,
+                        state.tr_bi("common.actions.close", "Close", "Fermer").to_string(),
+                        None,
+                        ctrl.rect,
+                        TooltipSide::Top,
+                    ));
+                }
+                _ => {}
             }
         }
         return None;
@@ -17140,6 +17861,40 @@ pub fn resolve_editor_tooltip(
             ));
         }
     }
+    // HeaderBar Presets always provides a hover tooltip (both full and compact icon-only widths, `WIN-10`).
+    if layout.presets_btn.width > 0.0 && layout.presets_btn.contains(px, py) {
+        return Some(tip(
+            "topbar.presets",
+            state.tr_bi("settings.stylePresets.title", "Style presets", "Styles").to_string(),
+            None,
+            layout.presets_btn,
+            TooltipSide::Bottom,
+        ));
+    }
+    if layout.export_btn.width > 0.0
+        && layout.export_btn.width <= 44.0
+        && layout.export_btn.contains(px, py)
+    {
+        return Some(tip(
+            "topbar.export",
+            state.tr_bi("editor.topbar.export", "Export", "Exporter").to_string(),
+            None,
+            layout.export_btn,
+            TooltipSide::Bottom,
+        ));
+    }
+    if layout.mode_media_btn.width > 0.0 && layout.mode_media_btn.width < 52.0 {
+        let [m_lbl, e_lbl, r_lbl] = state.mode_labels();
+        for (id, lbl, r) in [
+            ("topbar.modeMedia", m_lbl, layout.mode_media_btn),
+            ("topbar.modeEdit", e_lbl, layout.mode_edit_btn),
+            ("topbar.modeRec", r_lbl, layout.mode_rec_btn),
+        ] {
+            if r.contains(px, py) {
+                return Some(tip(id, lbl.to_string(), None, r, TooltipSide::Bottom));
+            }
+        }
+    }
 
     // ── 2. Timeline Toolbar, Transport, Clips, Trails, LayoutLane & Nav Bar ─
     if state.mode == EditorWorkspaceMode::Edit {
@@ -17163,6 +17918,17 @@ pub fn resolve_editor_tooltip(
                             )
                             .to_string(),
                         kbd(crate::shortcuts_store::ShortcutActionId::AddTrim),
+                    ),
+                    TimelineToolKind::SplitClip => (
+                        "tl.splitClip",
+                        state
+                            .tr_bi(
+                                "timeline.buttons.splitClip",
+                                "Split clip at playhead",
+                                "Couper le clip à la tête de lecture",
+                            )
+                            .to_string(),
+                        None,
                     ),
                     TimelineToolKind::AddAnnotation => (
                         "tl.addAnnotation",
@@ -17255,6 +18021,45 @@ pub fn resolve_editor_tooltip(
                 };
                 return Some(tip(id, text, sc, rect, TooltipSide::Top));
             }
+        }
+        if layout.timeline_zoom_out_btn.width > 0.0 && layout.timeline_zoom_out_btn.contains(px, py)
+        {
+            return Some(tip(
+                "tl.zoomOut",
+                state
+                    .tr_bi("timeline.zoom.out", "Zoom out timeline", "Dézoomer la timeline")
+                    .to_string(),
+                Some("Ctrl + -".to_string()),
+                layout.timeline_zoom_out_btn,
+                TooltipSide::Top,
+            ));
+        }
+        if layout.timeline_zoom_fit_btn.width > 0.0 && layout.timeline_zoom_fit_btn.contains(px, py)
+        {
+            return Some(tip(
+                "tl.zoomFit",
+                state
+                    .tr_bi(
+                        "timeline.zoom.reset",
+                        "Reset timeline zoom",
+                        "Réinitialiser le zoom de la timeline",
+                    )
+                    .to_string(),
+                Some("Ctrl + 0".to_string()),
+                layout.timeline_zoom_fit_btn,
+                TooltipSide::Top,
+            ));
+        }
+        if layout.timeline_zoom_in_btn.width > 0.0 && layout.timeline_zoom_in_btn.contains(px, py) {
+            return Some(tip(
+                "tl.zoomIn",
+                state
+                    .tr_bi("timeline.zoom.in", "Zoom in timeline", "Zoomer la timeline")
+                    .to_string(),
+                Some("Ctrl + +".to_string()),
+                layout.timeline_zoom_in_btn,
+                TooltipSide::Top,
+            ));
         }
         if layout.transport_play_btn.contains(px, py) {
             let txt = if state.playing {
@@ -17531,6 +18336,43 @@ pub fn resolve_editor_tooltip(
 
         // ── 4. Inspector Header & Icon-Only Controls ─────────────────────────
         if layout.inspector.width > 0.0 {
+            if let Some(act_btn) = layout.inspector_header_action_btn {
+                if act_btn.contains(px, py) {
+                    if state.selected_id.is_some() && !state.narration_panel() {
+                        return Some(tip(
+                            "insp.header.closeSelection",
+                            state.tr_bi("common.actions.close", "Close", "Fermer").to_string(),
+                            None,
+                            act_btn,
+                            TooltipSide::Bottom,
+                        ));
+                    } else if state.transcript_subtab == TranscriptSubtab::Captions {
+                        return Some(tip(
+                            "insp.header.backTranscript",
+                            state
+                                .tr_bi(
+                                    "settings.captions.backToTranscript",
+                                    "Back to transcript",
+                                    "Retour à la transcription",
+                                )
+                                .to_string(),
+                            None,
+                            act_btn,
+                            TooltipSide::Bottom,
+                        ));
+                    } else if act_btn.width <= 40.0 {
+                        return Some(tip(
+                            "insp.header.captions",
+                            state
+                                .tr_bi("settings.facets.captions", "Captions", "Sous-titres")
+                                .to_string(),
+                            None,
+                            act_btn,
+                            TooltipSide::Bottom,
+                        ));
+                    }
+                }
+            }
             if let Some(set_btn) = layout.inspector_settings_btn {
                 if set_btn.contains(px, py) {
                     return Some(tip(
@@ -17762,6 +18604,63 @@ pub fn resolve_editor_tooltip(
                                 TooltipSide::Top,
                             ));
                         }
+                        InspectorControlAction::RestoreTrimmedWord { .. } => {
+                            return Some(tip(
+                                &format!("insp.restore.{}", ctrl.id),
+                                state
+                                    .tr_bi(
+                                        "settings.transcript.restoreWordTip",
+                                        "Restore cut word",
+                                        "Restaurer le mot coupé",
+                                    )
+                                    .to_string(),
+                                None,
+                                ctrl.rect,
+                                TooltipSide::Top,
+                            ));
+                        }
+                        InspectorControlAction::RevertEditedWord { .. } => {
+                            return Some(tip(
+                                &format!("insp.revert.{}", ctrl.id),
+                                state
+                                    .tr_bi(
+                                        "settings.transcript.revertWordTip",
+                                        "Revert edited word",
+                                        "Annuler la modification du mot",
+                                    )
+                                    .to_string(),
+                                None,
+                                ctrl.rect,
+                                TooltipSide::Top,
+                            ));
+                        }
+                        _ if ctrl.id == "tr.inlineErr.dismiss" => {
+                            return Some(tip(
+                                "tr.inlineErr.dismiss",
+                                state.tr_bi("common.actions.dismiss", "Dismiss", "Fermer").to_string(),
+                                None,
+                                ctrl.rect,
+                                TooltipSide::Top,
+                            ));
+                        }
+                        _ if ctrl.id == "tr.inline.cancel" => {
+                            return Some(tip(
+                                "tr.inline.cancel",
+                                state.tr_bi("common.actions.cancel", "Cancel", "Annuler").to_string(),
+                                Some("Esc".to_string()),
+                                ctrl.rect,
+                                TooltipSide::Top,
+                            ));
+                        }
+                        _ if ctrl.label == "×" => {
+                            return Some(tip(
+                                &ctrl.id,
+                                state.tr_bi("common.actions.close", "Close", "Fermer").to_string(),
+                                None,
+                                ctrl.rect,
+                                TooltipSide::Top,
+                            ));
+                        }
                         _ => {}
                     }
                     if ctrl.kind == PanelControlKind::LayoutPresetTile && ctrl.rect.height < 48.0 {
@@ -17904,6 +18803,27 @@ pub fn resolve_editor_tooltip(
     }
 
     // ── 6. Media Mode ────────────────────────────────────────────────────────
+    if state.mode == EditorWorkspaceMode::Media {
+        if let Some(dp) = layout.media_detail_panel {
+            if dp.contains(px, py) {
+                for ctrl in layout.media_detail_controls.iter().rev() {
+                    if !ctrl.rect.contains(px, py) {
+                        continue;
+                    }
+                    if ctrl.id == "media.detail.close" || ctrl.label == "×" {
+                        return Some(tip(
+                            "media.detail.close",
+                            state.tr_bi("common.actions.close", "Close", "Fermer").to_string(),
+                            None,
+                            ctrl.rect,
+                            TooltipSide::Bottom,
+                        ));
+                    }
+                    break;
+                }
+            }
+        }
+    }
     if state.mode == EditorWorkspaceMode::Media
         && layout.media_regen_btn.width > 0.0
         && layout.media_regen_btn.contains(px, py)

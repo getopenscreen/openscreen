@@ -234,7 +234,7 @@ impl ZeroCopyGpuPipeline {
                     &ctl.label,
                     RectF {
                         x: r.x + 17.,
-                        width: g - 27.,
+                        width: (g - 24.).max(16.),
                         ..r
                     },
                     10.4,

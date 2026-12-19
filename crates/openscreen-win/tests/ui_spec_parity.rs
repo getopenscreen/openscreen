@@ -434,6 +434,7 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
         match tool {
             TimelineToolKind::AutoEnhance => { wired.insert("tl.auto_enhance_menu".into()); }
             TimelineToolKind::AddTrim => { wired.insert("tl.add_trim".into()); }
+            TimelineToolKind::SplitClip => { wired.insert("tl.split_clip".into()); }
             TimelineToolKind::AddAnnotation => { wired.insert("tl.add_annotation".into()); }
             TimelineToolKind::AddSpeed => { wired.insert("tl.add_speed".into()); }
             TimelineToolKind::AddZoom => { wired.insert("tl.add_zoom".into()); }

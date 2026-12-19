@@ -150,8 +150,20 @@ impl PanelDrag {
 }
 
 impl EditorPilotState {
+    fn min_stage_width_for(window_w: f32) -> f32 {
+        // Guarantee generous >= 320px inner Preview width (+34px padding) at standard
+        // desktop viewports (>= 920px, covering min 960x640 + 1024x680..1920x1080)
+        // while keeping 200px minimum at legacy ultra-narrow 760px unit tests.
+        if window_w >= 920.0 {
+            360.0
+        } else {
+            MIN_STAGE_WIDTH
+        }
+    }
+
     fn panel_width_budget(&self, width: f32) -> f32 {
-        (width - self.tokens().rail_w - INSPECTOR_MARGIN - MIN_STAGE_WIDTH).max(0.0)
+        (width - self.tokens().rail_w - INSPECTOR_MARGIN - Self::min_stage_width_for(width))
+            .max(0.0)
     }
 
     fn constrain_timeline(&self, height: f32, window: f32) -> f32 {

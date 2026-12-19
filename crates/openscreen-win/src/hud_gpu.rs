@@ -677,8 +677,10 @@ impl ZeroCopyGpuPipeline {
             )?;
         }
 
-        // ── 4. Floating Hover Tooltip (`8px` above bar in H mode, `8px` right in V mode) ──
-        if hud.open_popover == HudPopoverKind::None {
+        // ── 4. Floating Hover Tooltip (`8px` above bar in H mode or flipped below near top edge, `8px` right in V mode) ──
+        let show_tip = hud.open_popover == HudPopoverKind::None
+            || matches!(hud.hover_action, Some(HudHitAction::PopoverItem(_)));
+        if show_tip {
             if let (Some(ref act), Some(anchor_abs)) = (&hud.hover_action, hud.hover_rect) {
                 if let Some(tip) = hud.tooltip_text_for(act) {
                     let anchor = local(anchor_abs);
@@ -691,7 +693,16 @@ impl ZeroCopyGpuPipeline {
                     ) + 20.0)
                         .clamp(64.0, 280.0);
                     let tip_h = 26.0_f32;
-                    let (tx, ty) = if hud.vertical_layout {
+                    let (tx, ty) = if matches!(act, HudHitAction::PopoverItem(_)) {
+                        let x = (anchor.x + (anchor.width - tip_w) * 0.5)
+                            .clamp(8.0, (w - tip_w - 8.0).max(8.0));
+                        let y = if anchor.y >= tip_h + 12.0 {
+                            anchor.y - tip_h - 6.0
+                        } else {
+                            (anchor.y + anchor.height + 6.0).min((h - tip_h - 8.0).max(8.0))
+                        };
+                        (x, y)
+                    } else if hud.vertical_layout {
                         let rx = bar.x + bar.width + 8.0;
                         let x = if rx + tip_w <= w - 8.0 {
                             rx
@@ -704,7 +715,11 @@ impl ZeroCopyGpuPipeline {
                     } else {
                         let x = (anchor.x + (anchor.width - tip_w) * 0.5)
                             .clamp(8.0, (w - tip_w - 8.0).max(8.0));
-                        let y = (bar.y - 8.0 - tip_h).max(8.0);
+                        let y = if bar.y >= tip_h + 16.0 {
+                            bar.y - 8.0 - tip_h
+                        } else {
+                            (bar.y + bar.height + 8.0).min((h - tip_h - 8.0).max(8.0))
+                        };
                         (x, y)
                     };
                     let tr = RectF { x: tx.round(), y: ty.round(), width: tip_w.round(), height: tip_h };

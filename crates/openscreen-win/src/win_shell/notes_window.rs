@@ -25,16 +25,17 @@ use windows::Win32::System::LibraryLoader::{GetModuleHandleW, LoadLibraryW};
 use windows::Win32::UI::Controls::{
     SetWindowTheme, DRAWITEMSTRUCT, ODS_DISABLED, ODS_SELECTED,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
+use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, GetClientRect, GetDlgItem, GetScrollInfo, GetWindowLongPtrW,
-    GetWindowTextLengthW, GetWindowTextW, IsWindowVisible, KillTimer, MoveWindow, PostMessageW,
-    RegisterClassExW, SendMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
-    SetWindowTextW, ShowWindow, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, HMENU, MINMAXINFO, SB_VERT,
-    SCROLLINFO, SIF_PAGE, SIF_POS, SIF_RANGE, SW_HIDE, SW_SHOW, WINDOW_STYLE, WM_APP, WM_CLOSE,
-    WM_COMMAND, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DRAWITEM, WM_GETMINMAXINFO, WM_LBUTTONDOWN,
-    WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_SETFONT, WM_SIZE, WM_TIMER, WM_USER, WNDCLASSEXW,
-    WS_CAPTION, WS_CHILD, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, GetClientRect, GetDlgCtrlID, GetDlgItem, GetScrollInfo,
+    GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, IsWindowVisible, KillTimer,
+    MoveWindow, PostMessageW, RegisterClassExW, SendMessageW, SetForegroundWindow, SetTimer,
+    SetWindowLongPtrW, SetWindowTextW, ShowWindow, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, HMENU,
+    HTCLIENT, MINMAXINFO, SB_VERT, SCROLLINFO, SIF_PAGE, SIF_POS, SIF_RANGE, SW_HIDE, SW_SHOW,
+    WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DRAWITEM,
+    WM_GETMINMAXINFO, WM_LBUTTONDOWN, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_SETCURSOR,
+    WM_SETFONT, WM_SIZE, WM_TIMER, WM_USER, WNDCLASSEXW, WS_CAPTION, WS_CHILD, WS_EX_TOPMOST,
+    WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
 };
 
 use super::{
@@ -1045,6 +1046,37 @@ unsafe extern "system" fn notes_wnd_proc(
                 SetTextColor(hdc, COLORREF(pal.muted));
                 SetBkColor(hdc, COLORREF(pal.toolbar_bg));
                 return LRESULT(st.toolbar_brush.0 as isize);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_SETCURSOR => {
+            if !ptr.is_null() && (lparam.0 & 0xffff) as u32 == HTCLIENT {
+                let st = &*ptr;
+                let target = HWND(wparam.0 as *mut c_void);
+                if target != st.edit_hwnd && target != hwnd {
+                    let ctl_id = GetDlgCtrlID(target) as u16;
+                    if matches!(
+                        ctl_id,
+                        ID_BTN_BOLD
+                            | ID_BTN_ITALIC
+                            | ID_BTN_BULLET
+                            | ID_BTN_FONT_DEC
+                            | ID_BTN_FONT_INC
+                            | ID_BTN_PLAY_PAUSE
+                            | ID_BTN_SPEED_DEC
+                            | ID_BTN_SPEED_INC
+                            | ID_BTN_MIRROR
+                            | ID_BTN_RESET
+                            | ID_BTN_CLEAR
+                    ) {
+                        super::apply_native_cursor(if IsWindowEnabled(target).as_bool() {
+                            crate::ui_model::NativeCursorKind::Hand
+                        } else {
+                            crate::ui_model::NativeCursorKind::Arrow
+                        });
+                        return LRESULT(1);
+                    }
+                }
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }

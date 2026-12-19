@@ -523,3 +523,218 @@ fn clip_reorder_renders_card_under_the_pointer_on_the_native_surface() {
         .unwrap();
     }
 }
+
+#[test]
+fn audio_pill_left_and_right_edge_trim_updates_offset_and_preserves_source_duration() {
+    use openscreen_core::document::{AudioTrackKind, AxcutAudioTrack, RegionOrigin};
+
+    let mut st = fixture();
+    st.doc.audio_tracks.push(AxcutAudioTrack {
+        id: "aud_1".into(),
+        asset_id: "music_asset".into(),
+        label: "Music".into(),
+        start_ms: 2000.0,
+        end_ms: 6000.0,
+        offset_ms: 1000,
+        duration_sec: 8.0,
+        gain_db: 0.0,
+        fade_in_ms: 0,
+        fade_out_ms: 0,
+        end_overflow_ms: None,
+        muted: false,
+        loop_enabled: false,
+        kind: AudioTrackKind::Music,
+        track_id: None,
+        clip_id: None,
+        source_start_sec: Some(1.0),
+        source_end_sec: None,
+        origin: RegionOrigin::User,
+    });
+    st.selected_id = Some("aud_1".into());
+    st.inspector_open = true;
+
+    let original = st.doc.clone();
+    // 1. Left-edge trim inward by +1.5s -> start 2.0->3.5s, offset 1000->2500ms, source duration stays 8.0s
+    let drag_left = ActiveDrag::TimelinePillResizeLeft {
+        id: "aud_1".into(),
+        kind: Kind::Audio,
+        anchor_x: 100.0,
+        orig_start_sec: 2.0,
+        orig_end_sec: 6.0,
+    };
+    drag_to(&mut st, &original, &drag_left, 175.0, 0.02, 12.0);
+    let tr = &st.doc.audio_tracks[0];
+    assert!((tr.start_ms - 3500.0).abs() < 1e-3, "start={}", tr.start_ms);
+    assert!((tr.end_ms - 6000.0).abs() < 1e-3, "end={}", tr.end_ms);
+    assert_eq!(tr.offset_ms, 2500);
+    assert!((tr.source_start_sec.unwrap_or(-1.0) - 2.5).abs() < 1e-3);
+    assert!((tr.duration_sec - 8.0).abs() < 1e-6, "source duration_sec must stay intact");
+
+    // Inspector live readout reflects trimmed range & offset immediately
+    let lay = compute_editor_layout(&st, 1440.0, 900.0);
+    let range_lbl = lay
+        .inspector_controls
+        .iter()
+        .find(|c| c.id == "sel.aud.range")
+        .map(|c| c.label.as_str())
+        .expect("sel.aud.range");
+    assert!(
+        range_lbl.contains("0:03") && range_lbl.contains("0:06") && range_lbl.contains("2.5s"),
+        "unexpected live audio readout: {range_lbl}"
+    );
+
+    // 2. Left-edge trim outward past offset_ms=1.0s clamps at start - offset = 1.0s (offset_ms = 0)
+    drag_to(&mut st, &original, &drag_left, 0.0, 0.02, 12.0);
+    let tr = &st.doc.audio_tracks[0];
+    assert!((tr.start_ms - 1000.0).abs() < 1e-3, "clamped start={}", tr.start_ms);
+    assert_eq!(tr.offset_ms, 0);
+    assert!((tr.duration_sec - 8.0).abs() < 1e-6);
+
+    // 3. Right-edge trim outward without loop clamps to start + (duration_sec - offset) = 2 + 7 = 9.0s
+    let drag_right = ActiveDrag::TimelinePillResizeRight {
+        id: "aud_1".into(),
+        kind: Kind::Audio,
+        anchor_x: 100.0,
+        orig_start_sec: 2.0,
+        orig_end_sec: 6.0,
+    };
+    drag_to(&mut st, &original, &drag_right, 400.0, 0.02, 12.0);
+    let tr = &st.doc.audio_tracks[0];
+    assert!((tr.end_ms - 9000.0).abs() < 1e-3, "clamped end={}", tr.end_ms);
+    assert_eq!(tr.offset_ms, 1000);
+    assert!((tr.duration_sec - 8.0).abs() < 1e-6);
+
+    // 4. With loop_enabled=true, right-edge can extend past source duration up to timeline end (12.0s)
+    let mut looped_orig = original.clone();
+    looped_orig.audio_tracks[0].loop_enabled = true;
+    st.doc = looped_orig.clone();
+    drag_to(&mut st, &looped_orig, &drag_right, 400.0, 0.02, 12.0);
+    let tr = &st.doc.audio_tracks[0];
+    assert!((tr.end_ms - 12000.0).abs() < 1e-3, "looped end={}", tr.end_ms);
+    assert!((tr.duration_sec - 8.0).abs() < 1e-6);
+
+    // 5. Body move shifts start/end while preserving offset_ms and duration_sec
+    st.doc = original.clone();
+    let drag_move = ActiveDrag::TimelinePillMove {
+        id: "aud_1".into(),
+        kind: Kind::Audio,
+        anchor_x: 100.0,
+        anchor_y: 0.0,
+        orig_start_sec: 2.0,
+        orig_end_sec: 6.0,
+    };
+    drag_to(&mut st, &original, &drag_move, 200.0, 0.02, 12.0);
+    let tr = &st.doc.audio_tracks[0];
+    assert!((tr.start_ms - 4000.0).abs() < 1e-3);
+    assert!((tr.end_ms - 8000.0).abs() < 1e-3);
+    assert_eq!(tr.offset_ms, 1000);
+    assert!((tr.duration_sec - 8.0).abs() < 1e-6);
+
+    // 6. Waveform peak slicing follows offset_ms & span_ms (`WIN-07`):
+    //    loud 0..2s burst followed by quiet 2..5s tail.
+    let peaks = vec![0.95_f32, 0.95, 0.95, 0.95, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1];
+    let left_trimmed = super::slice_audio_waveform_peaks(&peaks, 2500, 2500.0, 5.0, false);
+    assert!(
+        left_trimmed.iter().all(|&p| p < 0.2),
+        "Left-trimmed waveform must omit initial 0..2s burst: {:?}",
+        &left_trimmed[..4.min(left_trimmed.len())]
+    );
+    let right_trimmed = super::slice_audio_waveform_peaks(&peaks, 0, 1500.0, 5.0, false);
+    assert!(
+        right_trimmed.iter().all(|&p| p > 0.8),
+        "Right-trimmed waveform must keep initial 0..1.5s burst: {:?}",
+        &right_trimmed[..4.min(right_trimmed.len())]
+    );
+    let looped = super::slice_audio_waveform_peaks(&peaks, 4500, 1500.0, 5.0, true);
+    assert!(looped[0] < 0.2 && looped[looped.len() - 1] > 0.8, "Looped slice must wrap back into burst");
+}
+
+#[test]
+fn live_inspector_readout_updates_during_trim_zoom_and_speed_drag() {
+    let mut st = fixture();
+    effects(&mut st);
+    cut(&mut st, 1.0, 2.5);
+    let trim_id = visible(&st, Kind::Trim)[0].id.clone();
+    let zoom_id = visible(&st, Kind::Zoom)[0].id.clone();
+    let speed_id = visible(&st, Kind::Speed)[0].id.clone();
+
+    // Trim resize updates `sel.trim.range`
+    st.selected_id = Some(trim_id.clone());
+    st.inspector_open = true;
+    let before = compute_editor_layout(&st, 1440.0, 900.0)
+        .inspector_controls
+        .into_iter()
+        .find(|c| c.id == "sel.trim.range")
+        .expect("sel.trim.range before")
+        .label;
+    let orig = st.doc.clone();
+    let d_trim = ActiveDrag::TimelinePillResizeRight {
+        id: trim_id,
+        kind: Kind::Trim,
+        anchor_x: 100.0,
+        orig_start_sec: 1.0,
+        orig_end_sec: 2.5,
+    };
+    drag_to(&mut st, &orig, &d_trim, 150.0, 0.02, 12.0);
+    let after = compute_editor_layout(&st, 1440.0, 900.0)
+        .inspector_controls
+        .into_iter()
+        .find(|c| c.id == "sel.trim.range")
+        .expect("sel.trim.range after")
+        .label;
+    assert_ne!(before, after, "Trim Inspector readout must update live during drag");
+    assert!(
+        after.contains("2.5s") && (after.contains("hidden") || after.contains("masqué")),
+        "expected 2.5s hidden duration in {after}"
+    );
+
+    // Zoom resize updates `sel.zoom.range`
+    st.selected_id = Some(zoom_id.clone());
+    let z_before = compute_editor_layout(&st, 1440.0, 900.0)
+        .inspector_controls
+        .into_iter()
+        .find(|c| c.id == "sel.zoom.range")
+        .expect("sel.zoom.range before")
+        .label;
+    let orig_z = st.doc.clone();
+    let d_zoom = ActiveDrag::TimelinePillResizeRight {
+        id: zoom_id,
+        kind: Kind::Zoom,
+        anchor_x: 100.0,
+        orig_start_sec: 3.0,
+        orig_end_sec: 5.0,
+    };
+    drag_to(&mut st, &orig_z, &d_zoom, 200.0, 0.02, 12.0);
+    let z_after = compute_editor_layout(&st, 1440.0, 900.0)
+        .inspector_controls
+        .into_iter()
+        .find(|c| c.id == "sel.zoom.range")
+        .expect("sel.zoom.range after")
+        .label;
+    assert_ne!(z_before, z_after, "Zoom Inspector readout must update live during drag");
+
+    // Speed resize updates `sel.speed.range`
+    st.selected_id = Some(speed_id.clone());
+    let s_before = compute_editor_layout(&st, 1440.0, 900.0)
+        .inspector_controls
+        .into_iter()
+        .find(|c| c.id == "sel.speed.range")
+        .expect("sel.speed.range before")
+        .label;
+    let orig_s = st.doc.clone();
+    let d_speed = ActiveDrag::TimelinePillResizeRight {
+        id: speed_id,
+        kind: Kind::Speed,
+        anchor_x: 100.0,
+        orig_start_sec: 3.0,
+        orig_end_sec: 5.0,
+    };
+    drag_to(&mut st, &orig_s, &d_speed, 200.0, 0.02, 12.0);
+    let s_after = compute_editor_layout(&st, 1440.0, 900.0)
+        .inspector_controls
+        .into_iter()
+        .find(|c| c.id == "sel.speed.range")
+        .expect("sel.speed.range after")
+        .label;
+    assert_ne!(s_before, s_after, "Speed Inspector readout must update live during drag");
+}

@@ -238,6 +238,100 @@ pub(crate) fn drag_to(
     duration: f64,
 ) {
     let delta = |origin: f32| f64::from(x - origin) * sec_per_pixel;
+    match *drag {
+        ActiveDrag::TimelinePillMove {
+            ref id,
+            kind: Kind::Audio,
+            anchor_x,
+            orig_start_sec: start,
+            orig_end_sec: end,
+            ..
+        } => {
+            let Some(orig_track) = original.audio_tracks.iter().find(|a| a.id == *id) else {
+                return;
+            };
+            let len = (end - start).max(0.1);
+            let max_start = (duration - len).max(0.0);
+            let at = (start + delta(anchor_x)).clamp(0.0, max_start);
+            if let Some(track) = state.doc.audio_tracks.iter_mut().find(|a| a.id == *id) {
+                track.start_ms = at * 1000.0;
+                track.end_ms = (at + len) * 1000.0;
+                track.offset_ms = orig_track.offset_ms;
+                track.source_start_sec = orig_track.source_start_sec;
+                track.duration_sec = orig_track.duration_sec;
+                state.scene_dirty = true;
+                state.dirty = true;
+            }
+            return;
+        }
+        ActiveDrag::TimelinePillResizeLeft {
+            ref id,
+            kind: Kind::Audio,
+            anchor_x,
+            orig_start_sec: start,
+            orig_end_sec: end,
+        } => {
+            let Some(orig_track) = original.audio_tracks.iter().find(|a| a.id == *id) else {
+                return;
+            };
+            let orig_off_sec = (orig_track.offset_ms as f64) / 1000.0;
+            let min_len = (end - start).min(0.2);
+            let min_start = if orig_track.loop_enabled {
+                0.0
+            } else {
+                (start - orig_off_sec).max(0.0)
+            };
+            let max_start = (end - min_len).max(min_start);
+            let at = (start + delta(anchor_x)).clamp(min_start, max_start);
+            let next_off_sec = (orig_off_sec + (at - start)).max(0.0);
+            let next_off_ms = (next_off_sec * 1000.0).round() as u64;
+            if let Some(track) = state.doc.audio_tracks.iter_mut().find(|a| a.id == *id) {
+                track.start_ms = at * 1000.0;
+                track.end_ms = end * 1000.0;
+                track.offset_ms = next_off_ms;
+                if orig_track.source_start_sec.is_some() {
+                    track.source_start_sec = Some(next_off_sec);
+                }
+                track.duration_sec = orig_track.duration_sec;
+                state.scene_dirty = true;
+                state.dirty = true;
+            }
+            return;
+        }
+        ActiveDrag::TimelinePillResizeRight {
+            ref id,
+            kind: Kind::Audio,
+            anchor_x,
+            orig_start_sec: start,
+            orig_end_sec: end,
+        } => {
+            let Some(orig_track) = original.audio_tracks.iter().find(|a| a.id == *id) else {
+                return;
+            };
+            let orig_off_sec = (orig_track.offset_ms as f64) / 1000.0;
+            let min_len = (end - start).min(0.2);
+            let min_end = start + min_len;
+            let timeline_cap = duration.max(end).max(min_end);
+            let max_end = if !orig_track.loop_enabled && orig_track.duration_sec > 0.1 {
+                let source_cap = start + (orig_track.duration_sec - orig_off_sec).max(min_len);
+                source_cap.min(timeline_cap).max(min_end)
+            } else {
+                timeline_cap
+            };
+            let at = (end + delta(anchor_x)).clamp(min_end, max_end);
+            if let Some(track) = state.doc.audio_tracks.iter_mut().find(|a| a.id == *id) {
+                track.start_ms = start * 1000.0;
+                track.end_ms = at * 1000.0;
+                track.offset_ms = orig_track.offset_ms;
+                track.source_start_sec = orig_track.source_start_sec;
+                track.duration_sec = orig_track.duration_sec;
+                state.scene_dirty = true;
+                state.dirty = true;
+            }
+            return;
+        }
+        _ => {}
+    }
     let (id, kind, start, end) = match *drag {
         ActiveDrag::TimelinePillMove {
             ref id,
@@ -419,7 +513,9 @@ pub(crate) fn move_pill(
             if let Some(track) = doc.audio_tracks.iter_mut().find(|a| a.id == id) {
                 track.start_ms = span.start * 1000.;
                 track.end_ms = span.end * 1000.;
-                track.duration_sec = (span.end - span.start).max(0.1);
+                if track.duration_sec <= 0.0 {
+                    track.duration_sec = (span.end - span.start).max(0.1);
+                }
             }
         }
         Kind::Layout | Kind::Clip => return,
@@ -522,6 +618,49 @@ pub(crate) fn paste(doc: &mut AxcutDocument, item: CopiedRegion, start: f64) -> 
         }
         CopiedRegion::AudioTrack(_) | CopiedRegion::Clip(_) => None,
     }
+}
+
+/// Slice & resample an audio asset's waveform `peaks` according to the active pill's
+/// `offset_ms`, visible `span_ms`, source `duration_sec`, and `loop_enabled` flag (`WIN-07`).
+/// Ensures non-destructive left/right edge trimming and Alt+slip visually lock the waveform
+/// to source media time instead of squashing or shifting the entire asset across the pill.
+pub fn slice_audio_waveform_peaks(
+    peaks: &[f32],
+    offset_ms: u64,
+    span_ms: f64,
+    duration_sec: f64,
+    loop_enabled: bool,
+) -> Vec<f32> {
+    let n = peaks.len();
+    if n < 2 || duration_sec <= 0.01 {
+        return peaks.to_vec();
+    }
+    let src_dur_ms = duration_sec * 1000.0;
+    let span_ms = span_ms.max(10.0);
+    let offset = offset_ms as f64;
+    if !loop_enabled && offset <= 0.5 && (span_ms - src_dur_ms).abs() <= 1.0 {
+        return peaks.to_vec();
+    }
+    let out_len = n.clamp(32, 256);
+    let max_idx = (n - 1) as f64;
+    let mut out = Vec::with_capacity(out_len);
+    for i in 0..out_len {
+        let t_ms = offset + (i as f64 / (out_len - 1) as f64) * span_ms;
+        let sample_t = if loop_enabled {
+            t_ms.rem_euclid(src_dur_ms)
+        } else if t_ms < 0.0 || t_ms > src_dur_ms {
+            out.push(0.0);
+            continue;
+        } else {
+            t_ms
+        };
+        let pos = (sample_t / src_dur_ms).clamp(0.0, 1.0) * max_idx;
+        let idx0 = (pos.floor() as usize).min(n - 1);
+        let idx1 = (idx0 + 1).min(n - 1);
+        let frac = (pos - idx0 as f64) as f32;
+        out.push(peaks[idx0] * (1.0 - frac) + peaks[idx1] * frac);
+    }
+    out
 }
 
 #[cfg(test)]

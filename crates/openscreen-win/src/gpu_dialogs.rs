@@ -236,7 +236,19 @@ impl ZeroCopyGpuPipeline {
             } else if state.dialog == ActiveDialog::AvatarScriptStudio {
                 self.draw_avatar_script_studio_canvas(state, layout, dialog_rect)?;
             } else if state.dialog == ActiveDialog::Export {
-                self.draw_export_dialog_extras(state, dialog_rect)?;
+                if let Some(body_r) = layout.dialog_body_rect {
+                    if layout.dialog_content_height > body_r.height + 2.0 {
+                        let div_y = dialog_rect.y + dialog_rect.height - 66.0;
+                        let div_b = self.make_brush(tokens.border)?;
+                        self.d2d_context.DrawLine(
+                            D2D_POINT_2F { x: dialog_rect.x + 20.0, y: div_y },
+                            D2D_POINT_2F { x: dialog_rect.x + dialog_rect.width - 20.0, y: div_y },
+                            &div_b,
+                            1.0,
+                            None,
+                        );
+                    }
+                }
             } else if state.dialog == ActiveDialog::Settings {
                 // Sleek segmented 4-tab bar track behind `dlg.set.tab.*`
                 let track_r = RectF {
@@ -278,32 +290,7 @@ impl ZeroCopyGpuPipeline {
                 let mut fixed_ctrls = Vec::new();
                 let mut body_ctrls = Vec::new();
                 for ctrl in &layout.dialog_controls {
-                    let is_fixed = ctrl.id == "dlg.closeX"
-                        || ctrl.id == "dlg.set.back"
-                        || ctrl.id.starts_with("dlg.set.tab.")
-                        || ctrl.id.starts_with("dlg.sc.reset")
-                        || ctrl.id.starts_with("dlg.sc.cancel")
-                        || ctrl.id.starts_with("dlg.sc.save")
-                        || ctrl.id.starts_with("dlg.ch.")
-                        || ctrl.id.starts_with("dlg.op.search")
-                        || ctrl.id.starts_with("dlg.op.browse")
-                        || ctrl.id.starts_with("dlg.op.cancel")
-                        || ctrl.id.starts_with("dlg.mr.dir")
-                        || ctrl.id.starts_with("dlg.mr.chg")
-                        || ctrl.id.starts_with("dlg.mr.opn")
-                        || ctrl.id.starts_with("dlg.mr.ref")
-                        || ctrl.id.starts_with("dlg.mr.sel")
-                        || ctrl.id.starts_with("dlg.mr.delSel")
-                        || ctrl.id.starts_with("dlg.mr.confirm")
-                        || ctrl.id.starts_with("dlg.mr.cancel")
-                        || ctrl.id.starts_with("dlg.mr.reset")
-                        || ctrl.id.starts_with("dlg.mr.close")
-                        || ctrl.id.starts_with("src.tab.")
-                        || ctrl.id == "src.cancel"
-                        || ctrl.id == "src.refresh"
-                        || ctrl.id == "dlg.elg.back"
-                        || ctrl.id == "dlg.elg.close";
-                    if is_fixed {
+                    if crate::ui_model::is_dialog_fixed_control(&ctrl.id) {
                         fixed_ctrls.push(ctrl.clone());
                     } else {
                         body_ctrls.push(ctrl.clone());
@@ -314,8 +301,16 @@ impl ZeroCopyGpuPipeline {
                     &d2d_rect(body_r),
                     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                 );
+                let extras_res = if state.dialog == ActiveDialog::Export {
+                    let max_s = (layout.dialog_content_height - body_r.height).max(0.0);
+                    let scroll_y = state.dialog_scroll_y.clamp(0.0, max_s);
+                    self.draw_export_dialog_extras(state, dialog_rect, scroll_y)
+                } else {
+                    Ok(())
+                };
                 let body_res = self.draw_panel_controls(state, &body_ctrls);
                 self.d2d_context.PopAxisAlignedClip();
+                extras_res?;
                 body_res?;
 
                 if layout.dialog_content_height > body_r.height + 2.0 {
@@ -342,6 +337,56 @@ impl ZeroCopyGpuPipeline {
             } else {
                 self.draw_panel_controls(state, &layout.dialog_controls)?;
             }
+
+            if state.dialog == ActiveDialog::Settings && state.settings_sync_help_open {
+                let anchor = layout
+                    .dialog_controls
+                    .iter()
+                    .find(|c| c.id == "dlg.set.tts.syncHelp")
+                    .map(|c| c.rect);
+                let pop = crate::ui_model::settings_sync_help_popover_rect(dialog_rect, anchor);
+                let sh_b = self.make_brush(RgbaColor::from_hex(0x000000, 0.36))?;
+                self.fill_round(
+                    RectF { x: pop.x + 2.0, y: pop.y + 6.0, width: pop.width, height: pop.height },
+                    10.0,
+                    &sh_b,
+                );
+                let bg = self.make_brush(tokens.surface_1)?;
+                let brd = self.make_brush(tokens.brand.with_alpha(0.60))?;
+                self.fill_round(pop, 10.0, &bg);
+                self.stroke_round(pop, 10.0, &brd, 1.2);
+                let fr = state.locale.starts_with("fr");
+                let title = if fr {
+                    "Modes de synchronisation webcam"
+                } else {
+                    "Webcam sync modes"
+                };
+                let body = if fr {
+                    "Aller-retour : lit la webcam d'avant en arrière si la voix est plus longue (recommandé).\nBoucle : répète le clip webcam depuis le début.\nArrêt : coupe à la durée la plus courte sans boucler."
+                } else {
+                    "Bounce: plays your webcam forward and back when speech is longer (recommended).\nLoop: repeats the webcam segment from the start.\nCut off: stops at the shorter duration without looping."
+                };
+                self.draw_text(
+                    title,
+                    RectF { x: pop.x + 12.0, y: pop.y + 10.0, width: pop.width - 24.0, height: 18.0 },
+                    12.0,
+                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                    FontFamilyKind::Ui,
+                    TextAlignKind::Natural,
+                    tokens.fg_emphasis,
+                    &state.locale,
+                )?;
+                self.draw_text(
+                    body,
+                    RectF { x: pop.x + 12.0, y: pop.y + 32.0, width: pop.width - 24.0, height: pop.height - 40.0 },
+                    11.0,
+                    DWRITE_FONT_WEIGHT_NORMAL,
+                    FontFamilyKind::Ui,
+                    TextAlignKind::Natural,
+                    tokens.muted,
+                    &state.locale,
+                )?;
+            }
         }
 
         Ok(())
@@ -351,6 +396,7 @@ impl ZeroCopyGpuPipeline {
         &self,
         state: &EditorPilotState,
         panel: RectF,
+        scroll_y: f32,
     ) -> Result<()> {
         let tokens = state.tokens();
         let ix = panel.x + 28.0;
@@ -359,7 +405,7 @@ impl ZeroCopyGpuPipeline {
         // Match exact vertical cursor in `dialogs_layout.rs`:
         // MP4: 91 + 64 + 23 + 67 + 23 + 45 = 313
         // GIF: 91 + 64 + 23 + 116 + 23 + 45 + 42 = 404
-        let mut y = panel.y + if is_gif { 404.0 } else { 313.0 };
+        let mut y = panel.y + if is_gif { 404.0 } else { 313.0 } - scroll_y;
 
         if state.export_used_cpu_compositor && state.export_phase != ExportPhase::Done {
             let banner_r = RectF { x: ix, y, width: iw, height: 30.0 };

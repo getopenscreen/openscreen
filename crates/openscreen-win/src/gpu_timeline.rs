@@ -193,7 +193,12 @@ impl ZeroCopyGpuPipeline {
                     state.timeline_sec >= c.timeline_start_sec
                         && state.timeline_sec <= c.timeline_end_sec + 0.05
                 });
-                let disabled = kind == TimelineToolKind::ChangeLayout && !over_clip;
+                let can_split = state.doc.timeline.clips.iter().any(|c| {
+                    state.timeline_sec > c.timeline_start_sec + 0.15
+                        && state.timeline_sec < c.timeline_end_sec - 0.15
+                });
+                let disabled = (kind == TimelineToolKind::ChangeLayout && !over_clip)
+                    || (kind == TimelineToolKind::SplitClip && !can_split);
                 let voiceover_rec = kind == TimelineToolKind::AddAudio && state.voiceover_recording;
                 let active = (kind == TimelineToolKind::AutoFocusAll && state.auto_focus_all)
                     || (kind == TimelineToolKind::AutoEnhance && state.auto_enhance_popover_open)
@@ -208,38 +213,66 @@ impl ZeroCopyGpuPipeline {
                 } else if !disabled && is_hov(rect) {
                     self.fill_round(rect, 8.0, &s2_b);
                 }
-                let icon = match kind {
-                    TimelineToolKind::AutoEnhance => VectorIcon::Wand2,
-                    TimelineToolKind::AddTrim => VectorIcon::Scissors,
-                    TimelineToolKind::AddAnnotation => VectorIcon::MessageSquare,
-                    TimelineToolKind::AddAudio => {
-                        if voiceover_rec {
-                            VectorIcon::Mic
-                        } else {
-                            VectorIcon::AudioLines
-                        }
-                    }
-                    TimelineToolKind::AddSpeed => VectorIcon::Clock,
-                    TimelineToolKind::AddZoom => VectorIcon::ZoomIn,
-                    TimelineToolKind::AutoFocusAll => VectorIcon::Crosshair,
-                    TimelineToolKind::ChangeLayout => VectorIcon::PanelsTopLeft,
-                    TimelineToolKind::ClearTimeline => VectorIcon::Eraser,
+                let icon_col = if disabled {
+                    tokens.muted.with_alpha(0.38)
+                } else if voiceover_rec {
+                    RgbaColor::from_hex(0xef4444, 1.0)
+                } else if active {
+                    tokens.brand
+                } else {
+                    tokens.muted
                 };
-                self.draw_vec_icon(
-                    icon,
-                    rect.x + rect.width * 0.5,
-                    rect.y + rect.height * 0.5,
-                    15.5,
-                    if disabled {
-                        tokens.muted.with_alpha(0.38)
-                    } else if voiceover_rec {
-                        RgbaColor::from_hex(0xef4444, 1.0)
-                    } else if active {
-                        tokens.brand
-                    } else {
-                        tokens.muted
-                    },
-                );
+                if kind == TimelineToolKind::SplitClip {
+                    let cx = rect.x + rect.width * 0.5;
+                    let cy = rect.y + rect.height * 0.5;
+                    let ib = self.make_brush(icon_col)?;
+                    // Two split clip halves + vertical blade divider
+                    self.stroke_round(
+                        RectF { x: cx - 7.0, y: cy - 4.5, width: 5.0, height: 9.0 },
+                        1.5,
+                        &ib,
+                        1.35,
+                    );
+                    self.stroke_round(
+                        RectF { x: cx + 2.0, y: cy - 4.5, width: 5.0, height: 9.0 },
+                        1.5,
+                        &ib,
+                        1.35,
+                    );
+                    self.d2d_context.DrawLine(
+                        D2D_POINT_2F { x: cx, y: cy - 7.5 },
+                        D2D_POINT_2F { x: cx, y: cy + 7.5 },
+                        &ib,
+                        1.5,
+                        None,
+                    );
+                } else {
+                    let icon = match kind {
+                        TimelineToolKind::AutoEnhance => VectorIcon::Wand2,
+                        TimelineToolKind::AddTrim => VectorIcon::Scissors,
+                        TimelineToolKind::SplitClip => VectorIcon::FoldVertical,
+                        TimelineToolKind::AddAnnotation => VectorIcon::MessageSquare,
+                        TimelineToolKind::AddAudio => {
+                            if voiceover_rec {
+                                VectorIcon::Mic
+                            } else {
+                                VectorIcon::AudioLines
+                            }
+                        }
+                        TimelineToolKind::AddSpeed => VectorIcon::Clock,
+                        TimelineToolKind::AddZoom => VectorIcon::ZoomIn,
+                        TimelineToolKind::AutoFocusAll => VectorIcon::Crosshair,
+                        TimelineToolKind::ChangeLayout => VectorIcon::PanelsTopLeft,
+                        TimelineToolKind::ClearTimeline => VectorIcon::Eraser,
+                    };
+                    self.draw_vec_icon(
+                        icon,
+                        rect.x + rect.width * 0.5,
+                        rect.y + rect.height * 0.5,
+                        15.5,
+                        icon_col,
+                    );
+                }
             }
 
             // Center Transport: 34px circular Play/Pause button + Geist tabular-nums timecode
@@ -337,8 +370,46 @@ impl ZeroCopyGpuPipeline {
                 &state.locale,
             )?;
 
+            // Right-side Timeline Zoom controls (`-` | `1.0×` | `+`)
+            if layout.timeline_zoom_out_btn.width > 0.0 {
+                let z_out = layout.timeline_zoom_out_btn;
+                let z_fit = layout.timeline_zoom_fit_btn;
+                let z_in = layout.timeline_zoom_in_btn;
+                for (zr, icon) in [(z_out, VectorIcon::Minus), (z_in, VectorIcon::Plus)] {
+                    let hov = is_hov(zr);
+                    self.fill_round(zr, 6.0, if hov { &s2_b } else { &s1_b });
+                    self.stroke_round(zr, 6.0, &border_b, 1.0);
+                    self.draw_vec_icon(
+                        icon,
+                        zr.x + zr.width * 0.5,
+                        zr.y + zr.height * 0.5,
+                        12.5,
+                        if hov { tokens.fg_emphasis } else { tokens.muted },
+                    );
+                }
+                let fit_hov = is_hov(z_fit);
+                self.fill_round(z_fit, 6.0, if fit_hov { &s2_b } else { &s1_b });
+                self.stroke_round(z_fit, 6.0, &border_b, 1.0);
+                let z_lbl = if (state.timeline_zoom - 1.0).abs() < 0.05 {
+                    state.tr_bi("timeline.zoom.fit", "Fit", "Ajuster").to_string()
+                } else {
+                    format!("{:.1}×", state.timeline_zoom)
+                };
+                self.draw_text(
+                    &z_lbl,
+                    z_fit,
+                    11.0,
+                    DWRITE_FONT_WEIGHT_MEDIUM,
+                    FontFamilyKind::UiTabular,
+                    TextAlignKind::Center,
+                    if fit_hov { tokens.fg_emphasis } else { tokens.muted },
+                    &state.locale,
+                )?;
+            }
+
             // Right Timeline Shortcut Hints: borderless bold `Shift+Scroll` muted `Pan`, bold `Ctrl+Scroll` muted `Zoom`
-            if layout.width > 900.0 && !layout.rtl {
+            // Gracefully hidden on compact viewports so transport timecode & zoom controls NEVER overlap.
+            if layout.width >= 1240.0 && !layout.rtl {
                 let hint_y = layout.timeline_dock.y + 14.0;
                 let hint_h = 20.0;
                 let zoom_lbl = state.tr("timeline.labels.zoom", "Zoom");
@@ -372,72 +443,80 @@ impl ZeroCopyGpuPipeline {
                     &state.locale,
                 );
 
-                let right_edge = layout.width - 21.0;
+                let right_edge = if layout.timeline_zoom_out_btn.width > 0.0 {
+                    layout.timeline_zoom_out_btn.x - 16.0
+                } else {
+                    layout.width - 21.0
+                };
                 let zoom_x = right_edge - zoom_w;
                 let ctrl_x = zoom_x - 6.0 - ctrl_w;
                 let pan_x = ctrl_x - 14.0 - pan_w;
                 let shift_x = pan_x - 6.0 - shift_w;
+                let min_hint_x =
+                    layout.transport_timecode_rect.x + layout.transport_timecode_rect.width + 16.0;
 
-                self.draw_text(
-                    "Shift+Scroll",
-                    RectF {
-                        x: shift_x,
-                        y: hint_y,
-                        width: shift_w + 4.0,
-                        height: hint_h,
-                    },
-                    12.0,
-                    DWRITE_FONT_WEIGHT_BOLD,
-                    FontFamilyKind::Ui,
-                    TextAlignKind::Natural,
-                    tokens.fg_emphasis,
-                    &state.locale,
-                )?;
-                self.draw_text(
-                    pan_lbl,
-                    RectF {
-                        x: pan_x,
-                        y: hint_y,
-                        width: pan_w + 4.0,
-                        height: hint_h,
-                    },
-                    12.0,
-                    DWRITE_FONT_WEIGHT_NORMAL,
-                    FontFamilyKind::Ui,
-                    TextAlignKind::Natural,
-                    tokens.muted,
-                    &state.locale,
-                )?;
-                self.draw_text(
-                    "Ctrl+Scroll",
-                    RectF {
-                        x: ctrl_x,
-                        y: hint_y,
-                        width: ctrl_w + 4.0,
-                        height: hint_h,
-                    },
-                    12.0,
-                    DWRITE_FONT_WEIGHT_BOLD,
-                    FontFamilyKind::Ui,
-                    TextAlignKind::Natural,
-                    tokens.fg_emphasis,
-                    &state.locale,
-                )?;
-                self.draw_text(
-                    zoom_lbl,
-                    RectF {
-                        x: zoom_x,
-                        y: hint_y,
-                        width: zoom_w + 4.0,
-                        height: hint_h,
-                    },
-                    12.0,
-                    DWRITE_FONT_WEIGHT_NORMAL,
-                    FontFamilyKind::Ui,
-                    TextAlignKind::Natural,
-                    tokens.muted,
-                    &state.locale,
-                )?;
+                if shift_x >= min_hint_x {
+                    self.draw_text(
+                        "Shift+Scroll",
+                        RectF {
+                            x: shift_x,
+                            y: hint_y,
+                            width: shift_w + 4.0,
+                            height: hint_h,
+                        },
+                        12.0,
+                        DWRITE_FONT_WEIGHT_BOLD,
+                        FontFamilyKind::Ui,
+                        TextAlignKind::Natural,
+                        tokens.fg_emphasis,
+                        &state.locale,
+                    )?;
+                    self.draw_text(
+                        pan_lbl,
+                        RectF {
+                            x: pan_x,
+                            y: hint_y,
+                            width: pan_w + 4.0,
+                            height: hint_h,
+                        },
+                        12.0,
+                        DWRITE_FONT_WEIGHT_NORMAL,
+                        FontFamilyKind::Ui,
+                        TextAlignKind::Natural,
+                        tokens.muted,
+                        &state.locale,
+                    )?;
+                    self.draw_text(
+                        "Ctrl+Scroll",
+                        RectF {
+                            x: ctrl_x,
+                            y: hint_y,
+                            width: ctrl_w + 4.0,
+                            height: hint_h,
+                        },
+                        12.0,
+                        DWRITE_FONT_WEIGHT_BOLD,
+                        FontFamilyKind::Ui,
+                        TextAlignKind::Natural,
+                        tokens.fg_emphasis,
+                        &state.locale,
+                    )?;
+                    self.draw_text(
+                        zoom_lbl,
+                        RectF {
+                            x: zoom_x,
+                            y: hint_y,
+                            width: zoom_w + 4.0,
+                            height: hint_h,
+                        },
+                        12.0,
+                        DWRITE_FONT_WEIGHT_NORMAL,
+                        FontFamilyKind::Ui,
+                        TextAlignKind::Natural,
+                        tokens.muted,
+                        &state.locale,
+                    )?;
+                }
             }
         } else {
             // Media mode timeline dock centered header + subtitle matching 07_mode_media
@@ -1181,11 +1260,18 @@ impl ZeroCopyGpuPipeline {
                             };
                             let aud_wave_area_b = self.make_brush(dark_ink.with_alpha(0.28))?;
                             let aud_wave_line_b = self.make_brush(dark_ink.with_alpha(0.62))?;
+                            let sliced_peaks = crate::pill_ops::slice_audio_waveform_peaks(
+                                peaks,
+                                track.offset_ms,
+                                (track.end_ms - track.start_ms).max(10.0),
+                                track.duration_sec,
+                                track.loop_enabled,
+                            );
                             self.draw_catmull_rom_waveform(
                                 pill.rect,
                                 radius,
                                 wave_rect,
-                                peaks,
+                                &sliced_peaks,
                                 tr_gain,
                                 &aud_wave_area_b,
                                 &aud_wave_line_b,

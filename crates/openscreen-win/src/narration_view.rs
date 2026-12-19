@@ -633,10 +633,10 @@ pub(crate) fn voice_dialog(state: &EditorPilotState, w: f32, h: f32) -> (RectF, 
     let fr = state.locale.starts_with("fr");
     let tr = |fr_label, en| if fr { fr_label } else { en };
     let width = (w - 32.).clamp(268., 436.);
-    let height = if width < 355. { 240. } else { 218. };
+    let height = (if width < 355.0_f32 { 240.0_f32 } else { 218.0_f32 }).min((h - 32.0).max(180.0));
     let panel = rect(
         ((w - width) * 0.5).round(),
-        ((h - height) * 0.5).round(),
+        ((h - height) * 0.5).round().max(16.),
         width,
         height,
     );

@@ -682,12 +682,24 @@ pub(crate) fn build_inspector_controls(
         let is_zoom = state.doc.zoom_ranges.iter().any(|z| z.id == sel_id);
         let is_speed = sel_id.starts_with("speed_");
         let is_clip = state.doc.timeline.clips.iter().any(|c| c.id == sel_id);
+        let sel_trim = crate::pill_ops::lookup(&state.doc, sel_id, crate::ui_model::TimelinePillKind::Trim);
         let sel_audio = state.doc.audio_tracks.iter().find(|a| a.id == sel_id);
         let sel_annotation = state.doc.annotations.iter().find(|a| a.id == sel_id);
         y = if sel_audio.is_some() {
             body_rect.y + 10.0
         } else {
             body_rect.y + 21.0
+        };
+
+        let format_range = |start_ms: f64, end_ms: f64| -> String {
+            let s = (start_ms / 1000.0).max(0.0);
+            let e = (end_ms / 1000.0).max(s);
+            format!(
+                "{} – {} · {:.1}s",
+                crate::ui_model::format_timecode(s),
+                crate::ui_model::format_timecode(e),
+                (e - s).max(0.0)
+            )
         };
 
         if let Some(track) = sel_audio {
@@ -719,7 +731,30 @@ pub(crate) fn build_inspector_controls(
                 visual: ControlVisual::InlineSectionHeader,
                 action: InspectorControlAction::None,
             });
-            y += 24.0;
+            y += 22.0;
+
+            let aud_range = if track.offset_ms > 0 {
+                format!(
+                    "{} (+{:.1}s)",
+                    format_range(track.start_ms, track.end_ms),
+                    track.offset_ms as f64 / 1000.0
+                )
+            } else {
+                format_range(track.start_ms, track.end_ms)
+            };
+            controls.push(PanelControl {
+                id: "sel.aud.range".into(),
+                rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                kind: PanelControlKind::SectionHeader,
+                label: aud_range,
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::None,
+            });
+            y += 22.0;
 
             let gain_db = track.gain_db.clamp(-36.0, 12.0) as f32;
             let gain_lbl = if gain_db.abs() < 0.05 {
@@ -821,6 +856,24 @@ pub(crate) fn build_inspector_controls(
                 .and_then(|z| z.focus_mode)
                 .unwrap_or(ZoomFocusMode::Manual);
             let cur_hide_cursor = sel_zoom.and_then(|z| z.hide_cursor).unwrap_or(false);
+
+            if let Some(span) =
+                crate::pill_ops::lookup(&state.doc, sel_id, crate::ui_model::TimelinePillKind::Zoom)
+            {
+                controls.push(PanelControl {
+                    id: "sel.zoom.range".into(),
+                    rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                    kind: PanelControlKind::SectionHeader,
+                    label: format_range(span.start * 1000.0, span.end * 1000.0),
+                    value_label: String::new(),
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::None,
+                });
+                y += 22.0;
+            }
 
             controls.push(PanelControl {
                 id: "sel.zoom.lvlHdr".into(),
@@ -1062,6 +1115,21 @@ pub(crate) fn build_inspector_controls(
             y += 40.0;
         } else if is_speed {
             use openscreen_core::timeline::{MAX_PLAYBACK_SPEED, MIN_PLAYBACK_SPEED};
+            if let Some(sp) = crate::pill_ops::lookup(&state.doc, sel_id, crate::ui_model::TimelinePillKind::Speed) {
+                controls.push(PanelControl {
+                    id: "sel.speed.range".into(),
+                    rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                    kind: PanelControlKind::SectionHeader,
+                    label: format_range(sp.start * 1000.0, sp.end * 1000.0),
+                    value_label: String::new(),
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::None,
+                });
+                y += 22.0;
+            }
             let speeds = [0.5_f32, 1.0, 1.5, 2.0, 4.0];
             let selected = state.selected_speed();
             let columns = if iw >= 232.0 { 5 } else { 3 };
@@ -1096,8 +1164,45 @@ pub(crate) fn build_inspector_controls(
                 action: InspectorControlAction::FocusSettingsField(target),
             });
             y += 40.0;
+        } else if let Some(tr) = sel_trim {
+            controls.push(PanelControl {
+                id: "sel.trim.range".into(),
+                rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                kind: PanelControlKind::SectionHeader,
+                label: format!(
+                    "{} {}",
+                    format_range(tr.start * 1000.0, tr.end * 1000.0),
+                    state.tr_bi("editor.trim.hidden", "hidden", "masqué")
+                ),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::None,
+            });
+            y += 26.0;
         } else if let Some(ann) = sel_annotation {
             // Full Annotation Inspector (`P0-1`): Text, Arrow, Blur, Image controls.
+            let (ann_s, ann_e) = crate::pill_ops::lookup(
+                &state.doc,
+                sel_id,
+                crate::ui_model::TimelinePillKind::Annotation,
+            )
+            .map_or((ann.start_ms, ann.end_ms), |sp| (sp.start * 1000.0, sp.end * 1000.0));
+            controls.push(PanelControl {
+                id: "sel.ann.range".into(),
+                rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                kind: PanelControlKind::SectionHeader,
+                label: format_range(ann_s, ann_e),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::None,
+            });
+            y += 22.0;
             controls.push(PanelControl {
                 id: "sel.ann.typeHdr".into(),
                 rect: RectF { x: ix, y, width: iw, height: 18.0 },
@@ -4651,10 +4756,13 @@ pub(crate) fn build_rec_controls(state: &EditorPilotState, card: RectF) -> Vec<P
     // `Choose what to record ▾` / `recordings ▾` dropdown buttons, and `Off`/`On` pills.
     let ix = card.x + 18.0;
     let iw = (card.width - 36.0).max(160.0);
-    let max_y = card.y + card.height - 62.0; // leave room for T-001 button at card bottom
+    let max_y = card.y + card.height - 56.0; // leave room for T-001 button at card bottom
     let mut y = card.y + 1.0;
-    let expanded_extra = (state.rec_mic as u8 + state.rec_camera as u8) as f32 * 38.0;
-    let row_h = ((card.height - 64.0 - expanded_extra) / 9.0).clamp(44.0, 56.0);
+    let device_h = if card.height < 520.0 { 28.0_f32 } else { 32.0_f32 };
+    let device_step = device_h + 4.0;
+    let expanded_extra = (state.rec_mic as u8 + state.rec_camera as u8) as f32 * device_step;
+    let avail_h = (max_y - y - expanded_extra).max(180.0);
+    let row_h = (avail_h / 9.0).clamp(28.0, 56.0);
     let mut out = Vec::new();
 
     // Row 1: Source -> `Choose what to record ▾` (opens 660×540 visual SourceModal)
@@ -4736,7 +4844,7 @@ pub(crate) fn build_rec_controls(state: &EditorPilotState, card: RectF) -> Vec<P
         action: InspectorControlAction::RecToggleMic,
     });
     y += row_h;
-    if state.rec_mic && y + 38.0 <= max_y {
+    if state.rec_mic && y + device_step <= max_y + 1.0 {
         let mic_name = state
             .rec_mic_devices
             .get(state.rec_mic_device_idx)
@@ -4746,9 +4854,9 @@ pub(crate) fn build_rec_controls(state: &EditorPilotState, card: RectF) -> Vec<P
             id: "rec.mic.device".into(),
             rect: RectF {
                 x: ix,
-                y: y - 4.0,
+                y: y - 2.0,
                 width: iw,
-                height: 32.0,
+                height: device_h,
             },
             kind: PanelControlKind::PillButton,
             label: mic_name,
@@ -4762,11 +4870,11 @@ pub(crate) fn build_rec_controls(state: &EditorPilotState, card: RectF) -> Vec<P
             visual: ControlVisual::Default,
             action: InspectorControlAction::OpenDropdown(DropdownKind::RecMicDevice),
         });
-        y += 38.0;
+        y += device_step;
     }
 
     // Row 4: Camera (`Off` / `On` pill; expands inline camera device selector when On)
-    if y + row_h <= max_y {
+    if y + row_h <= max_y + 1.0 {
         out.push(PanelControl {
             id: "rec.cam".into(),
             rect: RectF { x: ix, y, width: iw, height: row_h },
@@ -4792,7 +4900,7 @@ pub(crate) fn build_rec_controls(state: &EditorPilotState, card: RectF) -> Vec<P
         });
         y += row_h;
     }
-    if state.rec_camera && y + 38.0 <= max_y {
+    if state.rec_camera && y + device_step <= max_y + 1.0 {
         let cam_name = state
             .rec_cam_devices
             .get(state.rec_cam_device_idx)
@@ -4802,9 +4910,9 @@ pub(crate) fn build_rec_controls(state: &EditorPilotState, card: RectF) -> Vec<P
             id: "rec.cam.device".into(),
             rect: RectF {
                 x: ix,
-                y: y - 4.0,
+                y: y - 2.0,
                 width: iw,
-                height: 32.0,
+                height: device_h,
             },
             kind: PanelControlKind::PillButton,
             label: cam_name,
@@ -4818,7 +4926,7 @@ pub(crate) fn build_rec_controls(state: &EditorPilotState, card: RectF) -> Vec<P
             visual: ControlVisual::Default,
             action: InspectorControlAction::OpenDropdown(DropdownKind::RecCamDevice),
         });
-        y += 38.0;
+        y += device_step;
     }
 
     // Rows 5–8: Editable cursor, Auto-zoom after recording, Hide desktop icons, Countdown (Off/3s)
@@ -4872,7 +4980,7 @@ pub(crate) fn build_rec_controls(state: &EditorPilotState, card: RectF) -> Vec<P
             InspectorControlAction::RecToggleCountdown,
         ),
     ] {
-        if y + row_h > max_y {
+        if y + row_h > max_y + 1.5 {
             break;
         }
         out.push(PanelControl {
@@ -4891,7 +4999,7 @@ pub(crate) fn build_rec_controls(state: &EditorPilotState, card: RectF) -> Vec<P
     }
 
     // Row 8: Recordings folder (`recordings ▾`, basename only matching 08_mode_record.png)
-    if y + row_h <= max_y {
+    if y + row_h <= max_y + 2.0 {
         let basename = if state.recordings_dir_override.is_none() {
             "recordings".to_string()
         } else {

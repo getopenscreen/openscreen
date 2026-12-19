@@ -1506,6 +1506,28 @@ impl ZeroCopyGpuPipeline {
                         None,
                     );
                 }
+                if let Some(sel_id) = state.selected_id.as_deref() {
+                    if let Some(ov) = layout.overlays.iter().rev().find(|o| o.id == sel_id) {
+                        let ar = RectF {
+                            x: ov.x,
+                            y: ov.y,
+                            width: ov.width.max(24.0),
+                            height: ov.height.max(18.0),
+                        };
+                        self.stroke_round(ar, 4.0, &brand_b, 1.5);
+                        let white_b = self.make_brush(RgbaColor::from_hex(0xffffff, 0.98))?;
+                        for (hx, hy) in [
+                            (ar.x, ar.y),
+                            (ar.x + ar.width, ar.y),
+                            (ar.x, ar.y + ar.height),
+                            (ar.x + ar.width, ar.y + ar.height),
+                        ] {
+                            let hr = RectF { x: hx - 4.0, y: hy - 4.0, width: 8.0, height: 8.0 };
+                            self.fill_round(hr, 2.0, &white_b);
+                            self.stroke_round(hr, 2.0, &brand_b, 1.25);
+                        }
+                    }
+                }
             }
             EditorWorkspaceMode::Media => {
                 self.draw_media_stage(state, layout)?;
@@ -1802,7 +1824,9 @@ impl ZeroCopyGpuPipeline {
                 false,
             )?;
         }
-        let presets_icon_x = if layout.rtl {
+        let presets_icon_x = if layout.presets_btn.width <= 40.0 {
+            layout.presets_btn.x + layout.presets_btn.width * 0.5
+        } else if layout.rtl {
             layout.presets_btn.x + layout.presets_btn.width - 15.0
         } else {
             layout.presets_btn.x + 15.0
@@ -5857,32 +5881,48 @@ impl ZeroCopyGpuPipeline {
                         continue;
                     }
                     if let ControlVisual::GhostIconButton(icon) = ctrl.visual {
-                        if hov {
+                        if ctrl.active {
+                            let act_b = self.make_brush(tokens.accent_soft)?;
+                            self.fill_round(ctrl.rect, 8.0, &act_b);
+                        } else if hov {
                             self.fill_round(ctrl.rect, 8.0, &s2_b);
                         }
-                        let fg_col = if hov { tokens.fg_emphasis } else { tokens.muted };
+                        let fg_col = if ctrl.active {
+                            tokens.brand
+                        } else if hov {
+                            tokens.fg_emphasis
+                        } else {
+                            tokens.muted
+                        };
+                        let icon_only = ctrl.label.trim().is_empty();
                         self.draw_vec_icon(
                             icon,
-                            ctrl.rect.x + 10.0,
+                            if icon_only {
+                                ctrl.rect.x + ctrl.rect.width * 0.5
+                            } else {
+                                ctrl.rect.x + 10.0
+                            },
                             ctrl.rect.y + ctrl.rect.height * 0.5,
                             13.5,
                             fg_col,
                         );
-                        self.draw_text(
-                            &ctrl.label,
-                            RectF {
-                                x: ctrl.rect.x + 22.0,
-                                y: ctrl.rect.y,
-                                width: (ctrl.rect.width - 24.0).max(20.0),
-                                height: ctrl.rect.height,
-                            },
-                            12.5,
-                            DWRITE_FONT_WEIGHT_MEDIUM,
-                            FontFamilyKind::Ui,
-                            TextAlignKind::Natural,
-                            fg_col,
-                            &state.locale,
-                        )?;
+                        if !icon_only {
+                            self.draw_text(
+                                &ctrl.label,
+                                RectF {
+                                    x: ctrl.rect.x + 22.0,
+                                    y: ctrl.rect.y,
+                                    width: (ctrl.rect.width - 24.0).max(20.0),
+                                    height: ctrl.rect.height,
+                                },
+                                12.5,
+                                DWRITE_FONT_WEIGHT_MEDIUM,
+                                FontFamilyKind::Ui,
+                                TextAlignKind::Natural,
+                                fg_col,
+                                &state.locale,
+                            )?;
+                        }
                         continue;
                     }
                     if matches!(ctrl.visual, ControlVisual::BgSegmentedTab) {

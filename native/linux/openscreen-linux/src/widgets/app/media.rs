@@ -427,12 +427,13 @@ pub(super) fn bind_strip(
         gdk::DragAction::COPY | gdk::DragAction::MOVE,
     );
     let parent = parent.downgrade();
+    let doc_drop = Rc::clone(&doc);
     drop.connect_drop(move |target, value, x, _| {
         let (Ok(item), Some(widget)) = (value.get::<Item>(), target.widget()) else {
             return false;
         };
-        let at = time_at(&doc.borrow(), widget.width() as f64, x);
-        let outcome = item.apply(&mut doc.borrow_mut(), &mut history.borrow_mut(), at);
+        let at = time_at(&doc_drop.borrow(), widget.width() as f64, x);
+        let outcome = item.apply(&mut doc_drop.borrow_mut(), &mut history.borrow_mut(), at);
         match outcome {
             Ok(modified) => {
                 if modified {

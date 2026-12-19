@@ -176,7 +176,9 @@ final class PreviewExportParityTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: tmpDir) }
 
         let screenURL = tmpDir.appendingPathComponent("screen.mp4")
+        let cursorURL = tmpDir.appendingPathComponent("screen.mp4.cursor.json")
         try writePatternMP4(to: screenURL, width: 640, height: 360, frameCount: 45, fps: 30, webcamVariant: false)
+        try writeCursorSidecar(to: cursorURL, durationSec: 1.5)
 
         let screenDecoder = ZeroCopyPreviewPlayer(
             pixelFormat: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
@@ -192,11 +194,12 @@ final class PreviewExportParityTests: XCTestCase {
         let preview = try MacPreviewCompositor(device: device, commandQueue: queue, width: 640, height: 360)
         preview.setDeterministic(true)
 
-        func render(preset: String?, at sec: Double) throws -> (PreviewFootageQuad, [UInt8]) {
+        func render(preset: String?, focusMode: String = "manual", at sec: Double) throws -> (PreviewFootageQuad, [UInt8]) {
             let controller = makeKitchenSinkController(
                 screenPath: screenURL.path,
                 webcamPath: nil,
-                rotationPreset: preset
+                rotationPreset: preset,
+                zoomFocusMode: focusMode
             )
             let coreDoc = try XCTUnwrap(controller.currentCoreDocument)
             try preview.syncDocument(coreDoc, fps: 30.0)
@@ -208,8 +211,9 @@ final class PreviewExportParityTests: XCTestCase {
         let (flatQuad, flatRGBA) = try render(preset: nil, at: 0.70)
         let (leftQuad, leftRGBA) = try render(preset: "left", at: 0.70)
         let (rightQuad, rightRGBA) = try render(preset: "right", at: 0.70)
-        let (orbitEarlyQuad, orbitEarlyRGBA) = try render(preset: "orbit", at: 0.45)
-        let (orbitLateQuad, orbitLateRGBA) = try render(preset: "orbit", at: 0.95)
+        // `orbit` orbits dynamically with the cursor in `focusMode: "auto"` (fixed vantage in manual mode)
+        let (orbitEarlyQuad, orbitEarlyRGBA) = try render(preset: "orbit", focusMode: "auto", at: 0.25)
+        let (orbitLateQuad, orbitLateRGBA) = try render(preset: "orbit", focusMode: "auto", at: 1.15)
 
         XCTAssertTrue(flatQuad.valid)
         XCTAssertFalse(flatQuad.projective, "Flat zoom (no rotation preset) must remain non-projective")
@@ -532,7 +536,8 @@ final class PreviewExportParityTests: XCTestCase {
         screenPath: String,
         webcamPath: String?,
         rotationPreset: String?,
-        includeShaderEffects: Bool = false
+        includeShaderEffects: Bool = false,
+        zoomFocusMode: String = "manual"
     ) -> AppDocumentController {
         let now = "2026-01-01T00:00:00Z"
         let camTrack = webcamPath.map {
@@ -582,7 +587,7 @@ final class PreviewExportParityTests: XCTestCase {
             sourceEndSec: 1.4,
             depth: 2,
             focus: ZoomFocusModel(cx: 0.45, cy: 0.55),
-            focusMode: "manual",
+            focusMode: zoomFocusMode,
             customScale: 1.75,
             source: "manual",
             hideCursor: false,

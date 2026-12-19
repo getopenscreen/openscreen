@@ -2284,17 +2284,19 @@ public final class AppDocumentController: ObservableObject {
             comp.padding = Double(spec.paddingPct)
             comp.cornerRadius = Double(spec.roundnessPx)
             comp.shadowLevel = spec.shadow
-            switch spec.shadow {
-            case "None": comp.shadowIntensity = 0.0
-            case "Light": comp.shadowIntensity = 0.3
-            case "Strong": comp.shadowIntensity = 0.9
+            switch spec.shadow.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "none": comp.shadowIntensity = 0.0
+            case "light": comp.shadowIntensity = 0.3
+            case "strong": comp.shadowIntensity = 0.9
             default: comp.shadowIntensity = 0.6
             }
-            switch spec.frame {
-            case "Window": comp.framePreset = comp.frameTheme == "Light" ? .windowLight : .windowDark
-            case "Browser", "Monitor": comp.framePreset = .monitor
-            case "Laptop": comp.framePreset = .laptop
-            case "Phone": comp.framePreset = .phone
+            switch spec.frame.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "window": comp.framePreset = comp.frameTheme.lowercased() == "light" ? .windowLight : .windowDark
+            case "window-light": comp.framePreset = .windowLight
+            case "window-dark": comp.framePreset = .windowDark
+            case "browser", "monitor": comp.framePreset = .monitor
+            case "laptop": comp.framePreset = .laptop
+            case "phone": comp.framePreset = .phone
             default: comp.framePreset = .none
             }
             comp.aspectRatio = spec.ratio

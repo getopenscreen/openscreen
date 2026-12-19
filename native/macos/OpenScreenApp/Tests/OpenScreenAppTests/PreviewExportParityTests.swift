@@ -464,7 +464,10 @@ final class PreviewExportParityTests: XCTestCase {
                 endOverflowMs: nil
             ),
         ]
-        multiCtrl.trimAudioTrack(id: "aud-1", newStartMs: 1500, newEndMs: 4500, leadingEdge: true)
+        multiCtrl.trimAudioTrack(id: "aud-1", newStartMs: 1500, newEndMs: 5000, leadingEdge: true)
+        XCTAssertEqual(multiCtrl.document.audioTracks.first?.sourceStartSec ?? -1, 0.5, accuracy: 0.01)
+        XCTAssertEqual(multiCtrl.document.audioTracks.first?.sourceEndSec ?? -1, 4.0, accuracy: 0.01)
+        multiCtrl.trimAudioTrack(id: "aud-1", newStartMs: 1500, newEndMs: 4500, leadingEdge: false)
         XCTAssertEqual(multiCtrl.document.audioTracks.first?.sourceStartSec ?? -1, 0.5, accuracy: 0.01)
         XCTAssertEqual(multiCtrl.document.audioTracks.first?.sourceEndSec ?? -1, 3.5, accuracy: 0.01)
 
@@ -642,12 +645,48 @@ final class PreviewExportParityTests: XCTestCase {
                 vocabulary: nil
             ),
             assets: [asset],
+            transcript: AxcutTranscriptModel(
+                assetId: asset.id,
+                language: "en",
+                segments: [],
+                words: [
+                    AxcutWordModel(
+                        id: "w-1",
+                        segmentId: "seg-1",
+                        startSec: 0.3,
+                        endSec: 1.0,
+                        text: "Preview",
+                        originalText: nil,
+                        source: .asr,
+                        cameraRequested: nil,
+                        keepVoice: nil,
+                        fragmentOf: nil
+                    ),
+                    AxcutWordModel(
+                        id: "w-2",
+                        segmentId: "seg-1",
+                        startSec: 1.0,
+                        endSec: 1.5,
+                        text: "Export",
+                        originalText: nil,
+                        source: .asr,
+                        cameraRequested: nil,
+                        keepVoice: nil,
+                        fragmentOf: nil
+                    ),
+                ],
+                sourceDslPath: nil,
+                sourceJsonPath: nil
+            ),
             timeline: AxcutTimelineModel(
                 clips: [clip],
                 captionRanges: [AxcutRangeModel(startSec: 0.0, endSec: 1.5, reason: "Preview equals export")]
             ),
             annotations: [textAnn, arrowAnn, blurAnn],
-            zoomRanges: [zoom]
+            zoomRanges: [zoom],
+            legacyEditor: [
+                "captions": .object(["enabled": .bool(true)]),
+            ]
         )
         if includeShaderEffects {
             doc.shaderEffects = [

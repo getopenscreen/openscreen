@@ -7546,6 +7546,22 @@ fn build_captions_page(
     )
 }
 
+/// Convert a 0..100 UI percentage slider into the canonical 0.0..1.0 scalar expected by
+/// `openscreen_core::scene` (`backgroundBlur`, `motionBlurAmount`).
+pub(crate) fn pct_to_unit_scalar(pct: f64) -> f64 {
+    (pct / 100.0).clamp(0.0, 1.0)
+}
+
+/// Convert a canonical 0.0..1.0 document scalar into a 0..100 UI slider percentage,
+/// transparently normalizing legacy pre-fix projects that stored `> 1.0` percentages.
+pub(crate) fn unit_scalar_to_pct(raw: f64) -> f64 {
+    if raw > 1.0 {
+        raw.clamp(0.0, 100.0)
+    } else {
+        (raw * 100.0).clamp(0.0, 100.0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -7928,21 +7944,5 @@ mod tests {
         );
         assert!((scene.effects.blur - 0.5).abs() < 1e-4);
         assert!((scene.effects.motion_blur - 0.4).abs() < 1e-4);
-    }
-}
-
-/// Convert a 0..100 UI percentage slider into the canonical 0.0..1.0 scalar expected by
-/// `openscreen_core::scene` (`backgroundBlur`, `motionBlurAmount`).
-pub(crate) fn pct_to_unit_scalar(pct: f64) -> f64 {
-    (pct / 100.0).clamp(0.0, 1.0)
-}
-
-/// Convert a canonical 0.0..1.0 document scalar into a 0..100 UI slider percentage,
-/// transparently normalizing legacy pre-fix projects that stored `> 1.0` percentages.
-pub(crate) fn unit_scalar_to_pct(raw: f64) -> f64 {
-    if raw > 1.0 {
-        raw.clamp(0.0, 100.0)
-    } else {
-        (raw * 100.0).clamp(0.0, 100.0)
     }
 }

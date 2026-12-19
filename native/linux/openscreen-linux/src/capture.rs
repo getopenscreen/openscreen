@@ -432,7 +432,7 @@ fn webcam_max_height_for_quality(quality: &str) -> u32 {
 
 fn preferred_webcam_ffmpeg_encoder() -> &'static str {
     static ENCODER: OnceLock<&'static str> = OnceLock::new();
-    *ENCODER.get_or_init(|| {
+    ENCODER.get_or_init(|| {
         let ffmpeg = resolve_ffmpeg_executable().unwrap_or_else(|| PathBuf::from("ffmpeg"));
         if let Ok(out) = Command::new(ffmpeg)
             .args(["-hide_banner", "-encoders"])

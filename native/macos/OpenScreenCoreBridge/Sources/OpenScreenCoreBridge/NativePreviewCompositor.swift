@@ -90,7 +90,7 @@ public final class NativePreviewCompositor {
         let queuePtr = Unmanaged.passUnretained(commandQueue as AnyObject).toOpaque()
         try checkStatus(os_mac_preview_create(devPtr, queuePtr, width, height, &rawHandle))
         guard let rawHandle else {
-            throw OpenScreenCoreError.status(code: InternalError, message: "os_mac_preview_create returned null")
+            throw OpenScreenCoreError.status(code: Internal, message: "os_mac_preview_create returned null")
         }
         self.handle = rawHandle
     }

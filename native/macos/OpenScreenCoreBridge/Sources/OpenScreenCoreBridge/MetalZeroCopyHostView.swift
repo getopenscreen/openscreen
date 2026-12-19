@@ -320,7 +320,6 @@ public final class MetalZeroCopyPipelines {
 /// Pure native AppKit `NSView` backed directly by a triple-buffered `CAMetalLayer` presenting
 /// `compositor_macos::Compositor`'s `rt` `MTLTexture` VRAM->VRAM on the shared `MTLCommandQueue`
 /// (zero CPU copies, zero `waitUntilCompleted`, 0 Hz idle `CADisplayLink`, unconditional export pause).
-@MainActor
 public final class MetalZeroCopyHostView: NSView {
     public let sharedContext: SharedMetalContext
     public let metalLayer = CAMetalLayer()
@@ -344,9 +343,9 @@ public final class MetalZeroCopyHostView: NSView {
         }
     }
 
-    private var cvDisplayLink: CVDisplayLink?
-    private var cvDisplayLinkActive: Bool = false
-    private var caDisplayLinkObj: AnyObject?
+    nonisolated(unsafe) private var cvDisplayLink: CVDisplayLink?
+    nonisolated(unsafe) private var cvDisplayLinkActive: Bool = false
+    nonisolated(unsafe) private var caDisplayLinkObj: AnyObject?
     private var compositedTexture: MTLTexture?
     private var currentStageRect: CGRect?
     private var currentStageCornerRadiusPx: Float = 16
@@ -415,7 +414,17 @@ public final class MetalZeroCopyHostView: NSView {
     }
 
     deinit {
-        stopDisplayLink()
+        if #available(macOS 14.0, *) {
+            if let link = caDisplayLinkObj as? CADisplayLink {
+                link.invalidate()
+            }
+            caDisplayLinkObj = nil
+        }
+        if let link = cvDisplayLink {
+            CVDisplayLinkStop(link)
+            cvDisplayLink = nil
+        }
+        cvDisplayLinkActive = false
     }
 
     private func configureZeroCopyLayer() {

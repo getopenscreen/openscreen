@@ -71,23 +71,24 @@ fn generate_synthetic_mp4(path: &Path, lavfi_src: &str, w: u32, h: u32) -> bool 
     for codec in ["libx264", "mpeg4"] {
         let mut cmd = Command::new("ffmpeg");
         // Strip custom LGPL SDK LD_LIBRARY_PATH so system `/usr/bin/ffmpeg` uses matching system libs.
-        cmd.env_remove("LD_LIBRARY_PATH").args([
-            "-y",
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            &filter,
-            "-c:v",
-            codec,
-            "-pix_fmt",
-            "yuv420p",
-            "-movflags",
-            "+faststart",
-            &path.to_string_lossy(),
-        ]);
+        cmd.env_remove("LD_LIBRARY_PATH")
+            .args([
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                &filter,
+                "-c:v",
+                codec,
+                "-pix_fmt",
+                "yuv420p",
+                "-movflags",
+                "+faststart",
+            ])
+            .arg(path);
         if let Ok(status) = cmd.status() {
             if status.success() && std::fs::metadata(path).is_ok_and(|m| m.len() > 256) {
                 return true;

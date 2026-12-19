@@ -50,7 +50,7 @@ use crate::video_player::AsyncVideoDecodeWorker;
 use crate::widgets::avatar_studio::{build_avatar_studio_dialog, AvatarStudioDeps};
 use crate::widgets::chat_panel::ChatStripPanelWidget;
 use crate::widgets::dialogs::{
-    build_ai_settings_dialog, build_edit_clip_dialog, build_export_dialog,
+    build_ai_settings_dialog, build_edit_clip_dialog, build_export_dialog_with_export_hook,
     build_recordings_manager_dialog, build_shortcuts_dialog, gdk_key_to_keycode,
     AiSettingsDialogDeps, EditClipDialogDeps, RecordingsDialogDeps,
 };
@@ -192,6 +192,26 @@ pub type OnLaunchHudFromEditor = Rc<dyn Fn(RecordOptions)>;
 type VoidCallback = Rc<dyn Fn()>;
 type UnsavedGuard = Rc<dyn Fn(VoidCallback)>;
 
+/// Pure state-machine inputs governing whether the vsync `GdkFrameClock` tick callback
+/// stays active (`LIN-P0-3` / `EXP-P0-1`: strictly 0 Hz when idle, stationary-dragged, or exporting).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PreviewClockInputs {
+    pub playing: bool,
+    pub scrubbing_moved: bool,
+    pub decode_pending: bool,
+    pub export_active: bool,
+}
+
+impl PreviewClockInputs {
+    #[inline]
+    pub fn should_continue(self) -> bool {
+        if self.export_active {
+            return false;
+        }
+        self.playing || self.scrubbing_moved || self.decode_pending
+    }
+}
+
 struct ReentrancyGuard(Rc<Cell<bool>>);
 impl Drop for ReentrancyGuard {
     fn drop(&mut self) {
@@ -246,6 +266,9 @@ pub struct OpenScreenAppWindow {
     pub on_doc_changed: Rc<dyn Fn()>,
     pub on_seek: Rc<dyn Fn(f64)>,
     pub on_toggle_play: Rc<dyn Fn()>,
+    export_active: Rc<Cell<bool>>,
+    frame_clock_id: Rc<RefCell<Option<gtk4::TickCallbackId>>>,
+    on_set_export_active: Rc<dyn Fn(bool)>,
     on_open_avatar_studio: Rc<dyn Fn()>,
     on_save_diagnostics: Rc<dyn Fn()>,
 }
@@ -326,6 +349,10 @@ impl OpenScreenAppWindow {
         let timeline_sec = Rc::new(RefCell::new(0.0_f64));
         let scrubbing = Rc::new(RefCell::new(false));
         let last_scrub_input: Rc<RefCell<Option<Instant>>> = Rc::new(RefCell::new(None));
+        let last_dispatched_sec: Rc<Cell<Option<f64>>> = Rc::new(Cell::new(None));
+        let export_active = Rc::new(Cell::new(false));
+        let frame_clock_id: Rc<RefCell<Option<gtk4::TickCallbackId>>> = Rc::new(RefCell::new(None));
+        let last_playing_tick = Rc::new(Cell::new(false));
         let rtl_flag = Rc::new(RefCell::new(catalog.borrow().rtl));
         let dirty_flag = Rc::new(RefCell::new(false));
         let history = Rc::new(RefCell::new(CommandHistory::new(50)));
@@ -351,21 +378,207 @@ impl OpenScreenAppWindow {
         modal_scrim.set_vexpand(true);
         modal_scrim.set_visible(false);
 
+        // On-demand vsync `GdkFrameClock` controller (`LIN-P0-3` / `EXP-P0-1`):
+        // - Active ONLY while playing, actively scrubbing, or draining an in-flight decode.
+        // - Returns `ControlFlow::Break` immediately when idle, stationary-dragged, or exporting -> 0 Hz!
+        let stop_frame_clock: VoidCallback = {
+            let tick_slot = Rc::clone(&frame_clock_id);
+            Rc::new(move || {
+                if let Some(id) = tick_slot.borrow_mut().take() {
+                    id.remove();
+                }
+            })
+        };
+
+        let ensure_frame_clock: VoidCallback = {
+            let win_ref = window.clone();
+            let tick_slot = Rc::clone(&frame_clock_id);
+            let export_flag = Rc::clone(&export_active);
+            let aud_ref = Rc::clone(&audio_worker);
+            let vid_ref = Rc::clone(&video_worker);
+            let doc_ref = Rc::clone(&doc);
+            let stg_slot = Rc::clone(&stage_slot);
+            let tl_slot = Rc::clone(&timeline_slot);
+            let insp_slot = Rc::clone(&inspector_slot);
+            let sec_ref = Rc::clone(&timeline_sec);
+            let scrub_ref = Rc::clone(&scrubbing);
+            let scrub_ts = Rc::clone(&last_scrub_input);
+            let last_disp = Rc::clone(&last_dispatched_sec);
+            let last_play = Rc::clone(&last_playing_tick);
+            let perf_ref = perf.clone();
+            Rc::new(move || {
+                if export_flag.get() || crate::exporter::is_export_active() {
+                    return;
+                }
+                if tick_slot.borrow().is_some() {
+                    return;
+                }
+                let tick_slot_cb = Rc::clone(&tick_slot);
+                let export_cb = Rc::clone(&export_flag);
+                let aud_cb = Rc::clone(&aud_ref);
+                let vid_cb = Rc::clone(&vid_ref);
+                let doc_cb = Rc::clone(&doc_ref);
+                let stg_cb = Rc::clone(&stg_slot);
+                let tl_cb = Rc::clone(&tl_slot);
+                let insp_cb = Rc::clone(&insp_slot);
+                let sec_cb = Rc::clone(&sec_ref);
+                let scrub_cb = Rc::clone(&scrub_ref);
+                let scrub_ts_cb = Rc::clone(&scrub_ts);
+                let last_disp_cb = Rc::clone(&last_disp);
+                let last_play_cb = Rc::clone(&last_play);
+                let perf_cb = perf_ref.clone();
+
+                let id = win_ref.add_tick_callback(move |_win, _clock| {
+                    let export_now = export_cb.get() || crate::exporter::is_export_active();
+                    if export_now {
+                        *tick_slot_cb.borrow_mut() = None;
+                        return gtk4::glib::ControlFlow::Break;
+                    }
+
+                    let tick_start = Instant::now();
+                    let is_scrubbing = *scrub_cb.borrow();
+                    let (heard_sec, playing) = aud_cb.read_heard_state();
+                    let cur_sec = if playing && !is_scrubbing {
+                        *sec_cb.borrow_mut() = heard_sec;
+                        heard_sec
+                    } else {
+                        *sec_cb.borrow()
+                    };
+
+                    if last_play_cb.get() != playing {
+                        last_play_cb.set(playing);
+                        if let Some(tl) = tl_cb.borrow().as_ref() {
+                            tl.refresh(cur_sec, playing);
+                        }
+                    }
+
+                    let moved = last_disp_cb
+                        .get()
+                        .is_none_or(|prev| (cur_sec - prev).abs() > 1e-6);
+                    let scrubbing_moved = is_scrubbing && moved;
+
+                    if playing || scrubbing_moved {
+                        last_disp_cb.set(Some(cur_sec));
+                        vid_cb.request_timeline_time(&doc_cb.borrow(), cur_sec, is_scrubbing);
+                        if let Some(s) = stg_cb.borrow().as_ref() {
+                            s.set_timeline_sec(cur_sec);
+                        }
+                        if let Some(i) = insp_cb.borrow().as_ref() {
+                            i.transcript_pane.follow_playback(cur_sec);
+                        }
+                        if let Some(t) = tl_cb.borrow().as_ref() {
+                            t.refresh_playhead_fast(cur_sec);
+                        }
+                    }
+
+                    // Poll `has_pending_work()` BEFORE `latest_snapshot()` so Acquire/Release
+                    // ordering guarantees we never sleep past the final decoded frame.
+                    let decode_pending = vid_cb.has_pending_work();
+                    let (frame, cam, cur) = vid_cb.latest_snapshot();
+                    let frame_updated = stg_cb
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|s| s.update_decoded_frames(frame, cam, cur));
+                    if frame_updated {
+                        if let Some(i) = insp_cb.borrow().as_ref() {
+                            i.queue_webcam_crop_redraw();
+                        }
+                    }
+
+                    if playing || frame_updated {
+                        let frame_ms = tick_start.elapsed().as_secs_f64() * 1000.0;
+                        let m2p = scrub_ts_cb
+                            .borrow_mut()
+                            .take()
+                            .map(|t0| t0.elapsed().as_secs_f64() * 1000.0);
+                        perf_cb.record_ui_frame(frame_ms, playing, is_scrubbing, cur_sec, m2p);
+                    }
+
+                    let inputs = PreviewClockInputs {
+                        playing,
+                        scrubbing_moved,
+                        decode_pending,
+                        export_active: false,
+                    };
+                    if inputs.should_continue() {
+                        gtk4::glib::ControlFlow::Continue
+                    } else {
+                        *tick_slot_cb.borrow_mut() = None;
+                        gtk4::glib::ControlFlow::Break
+                    }
+                });
+                *tick_slot.borrow_mut() = Some(id);
+            })
+        };
+
+        let on_set_export_active: Rc<dyn Fn(bool)> = {
+            let export_flag = Rc::clone(&export_active);
+            let aud_ref = Rc::clone(&audio_worker);
+            let vid_ref = Rc::clone(&video_worker);
+            let doc_ref = Rc::clone(&doc);
+            let sec_ref = Rc::clone(&timeline_sec);
+            let tl_slot = Rc::clone(&timeline_slot);
+            let last_play = Rc::clone(&last_playing_tick);
+            let last_disp = Rc::clone(&last_dispatched_sec);
+            let stop_clk = Rc::clone(&stop_frame_clock);
+            let start_clk = Rc::clone(&ensure_frame_clock);
+            Rc::new(move |active: bool| {
+                export_flag.set(active);
+                if active {
+                    let (cur_t, was_playing) = aud_ref.read_heard_state();
+                    let pause_t = if was_playing { cur_t } else { *sec_ref.borrow() };
+                    if was_playing {
+                        *sec_ref.borrow_mut() = pause_t;
+                        aud_ref.set_playing(false, pause_t);
+                        last_play.set(false);
+                        if let Some(t) = tl_slot.borrow().as_ref() {
+                            t.refresh(pause_t, false);
+                        }
+                    }
+                    vid_ref.set_export_paused(true);
+                    stop_clk();
+                } else {
+                    vid_ref.set_export_paused(false);
+                    let cur_sec = *sec_ref.borrow();
+                    let has_clips = !doc_ref.borrow().timeline.clips.is_empty();
+                    if has_clips {
+                        last_disp.set(None);
+                        vid_ref.sync_document(&doc_ref.borrow(), cur_sec);
+                        start_clk();
+                    }
+                }
+            })
+        };
+
         let on_seek: Rc<dyn Fn(f64)> = {
             let sec_ref = Rc::clone(&timeline_sec);
             let scrub_ref = Rc::clone(&scrubbing);
+            let scrub_ts = Rc::clone(&last_scrub_input);
+            let last_disp = Rc::clone(&last_dispatched_sec);
+            let export_flag = Rc::clone(&export_active);
             let stg_slot = Rc::clone(&stage_slot);
             let tl_slot = Rc::clone(&timeline_slot);
             let aud_ref = Rc::clone(&audio_worker);
             let vid_ref = Rc::clone(&video_worker);
             let doc_ref = Rc::clone(&doc);
+            let start_clk = Rc::clone(&ensure_frame_clock);
             let perf_ref = perf.clone();
             Rc::new(move |sec: f64| {
                 let t0 = Instant::now();
                 let is_scrub = *scrub_ref.borrow();
                 *sec_ref.borrow_mut() = sec;
                 aud_ref.request_seek(sec);
-                vid_ref.request_timeline_time(&doc_ref.borrow(), sec, is_scrub);
+                if is_scrub {
+                    *scrub_ts.borrow_mut() = Some(t0);
+                }
+                let changed = last_disp
+                    .get()
+                    .is_none_or(|prev| (sec - prev).abs() > 1e-6);
+                if changed && !export_flag.get() && !crate::exporter::is_export_active() {
+                    last_disp.set(Some(sec));
+                    vid_ref.request_timeline_time(&doc_ref.borrow(), sec, is_scrub);
+                    start_clk();
+                }
                 if let Some(s) = stg_slot.borrow().as_ref() {
                     let (frame, cam, cur) = vid_ref.latest_snapshot();
                     s.update_decoded_frames(frame, cam, cur);
@@ -399,6 +612,8 @@ impl OpenScreenAppWindow {
             let doc_ref = Rc::clone(&doc);
             let perf_ref = perf.clone();
             let scrub_ref = Rc::clone(&scrubbing);
+            let last_disp = Rc::clone(&last_dispatched_sec);
+            let start_clk = Rc::clone(&ensure_frame_clock);
             Rc::new(move || {
                 if reentrancy.replace(true) {
                     return;
@@ -410,10 +625,12 @@ impl OpenScreenAppWindow {
                 let is_empty = doc_snap.timeline.clips.is_empty();
                 let cur_sec = *sec_ref.borrow();
                 aud_ref.update_document(&doc_snap);
+                last_disp.set(None);
                 if is_empty {
                     vid_ref.clear();
                 } else {
                     vid_ref.sync_document(&doc_snap, cur_sec);
+                    start_clk();
                 }
                 if let Some(h) = hdr_slot.borrow().as_ref() {
                     h.title_label.set_text(&doc_snap.project.title);
@@ -434,7 +651,6 @@ impl OpenScreenAppWindow {
                         s.clear_frames();
                     }
                     s.refresh_document(&doc_snap);
-                    s.overlay_canvas.queue_draw();
                 }
                 if !*scrub_ref.borrow() {
                     perf_ref.record_a11y_sync(false);
@@ -499,13 +715,23 @@ impl OpenScreenAppWindow {
             let aud_ref = Rc::clone(&audio_worker);
             let tl_slot = Rc::clone(&timeline_slot);
             let sec_ref = Rc::clone(&timeline_sec);
+            let export_flag = Rc::clone(&export_active);
+            let last_play = Rc::clone(&last_playing_tick);
+            let start_clk = Rc::clone(&ensure_frame_clock);
             Rc::new(move || {
                 let (cur_t, was_playing) = aud_ref.read_heard_state();
                 let next_play = !was_playing;
+                if next_play && (export_flag.get() || crate::exporter::is_export_active()) {
+                    return;
+                }
                 let base_t = if was_playing { cur_t } else { *sec_ref.borrow() };
                 aud_ref.set_playing(next_play, base_t);
+                last_play.set(next_play);
                 if let Some(t) = tl_slot.borrow().as_ref() {
                     t.refresh(base_t, next_play);
+                }
+                if next_play {
+                    start_clk();
                 }
             })
         };
@@ -1106,13 +1332,25 @@ impl OpenScreenAppWindow {
                 on_scrub_state: {
                     let sc_ref = Rc::clone(&scrubbing);
                     let aud_ref = Rc::clone(&audio_worker);
+                    let vid_ref = Rc::clone(&video_worker);
+                    let doc_ref = Rc::clone(&doc);
                     let sec_ref = Rc::clone(&timeline_sec);
+                    let export_flag = Rc::clone(&export_active);
+                    let start_clk = Rc::clone(&ensure_frame_clock);
                     Rc::new(move |is_scrubbing| {
                         *sc_ref.borrow_mut() = is_scrubbing;
                         if is_scrubbing {
                             let (_, was_playing) = aud_ref.read_heard_state();
                             if was_playing {
                                 aud_ref.set_playing(false, *sec_ref.borrow());
+                            }
+                            start_clk();
+                        } else if !export_flag.get() && !crate::exporter::is_export_active() {
+                            // Settle onto the exact final frame after scrub release, then drop to 0 Hz.
+                            let doc_b = doc_ref.borrow();
+                            if !doc_b.timeline.clips.is_empty() {
+                                vid_ref.request_timeline_time(&doc_b, *sec_ref.borrow(), false);
+                                start_clk();
                             }
                         }
                     })
@@ -1457,7 +1695,7 @@ impl OpenScreenAppWindow {
                             aud_ref.read_heard_state().1,
                             mode == ThemeMode::Dark,
                         );
-                        stg_ref.overlay_canvas.queue_draw();
+                        stg_ref.queue_redraw();
                         tl_ref.drawing_area.queue_draw();
                     })
                 },
@@ -1617,6 +1855,7 @@ impl OpenScreenAppWindow {
                     let exp_ref = Rc::clone(&export_state);
                     let cat_ref = Rc::clone(&catalog);
                     let ad_ref = Rc::clone(&active_dialog);
+                    let export_hook = Rc::clone(&on_set_export_active);
                     let parent = window.clone();
                     Rc::new(move || {
                         if doc_ref.borrow().timeline.clips.is_empty() {
@@ -1625,10 +1864,11 @@ impl OpenScreenAppWindow {
                         if let Some(prev) = ad_ref.borrow_mut().take() {
                             prev.close();
                         }
-                        let dlg = build_export_dialog(
+                        let dlg = build_export_dialog_with_export_hook(
                             Rc::clone(&doc_ref),
                             Rc::clone(&exp_ref),
                             &cat_ref.borrow(),
+                            Some(Rc::clone(&export_hook)),
                         );
                         present_responsive_dialog(&dlg, &parent);
                         *ad_ref.borrow_mut() = Some(dlg);
@@ -1752,67 +1992,10 @@ impl OpenScreenAppWindow {
         }
         window.add_controller(key_ctrl);
 
-        // High-refresh (~70 Hz) frame pump
-        {
-            let aud_ref = Rc::clone(&audio_worker);
-            let vid_ref = Rc::clone(&video_worker);
-            let doc_ref = Rc::clone(&doc);
-            let stg_ref = Rc::clone(&stage);
-            let tl_ref = Rc::clone(&timeline);
-            let insp_ref = Rc::clone(&inspector);
-            let sec_ref = Rc::clone(&timeline_sec);
-            let scrub_ref = Rc::clone(&scrubbing);
-            let scrub_ts = Rc::clone(&last_scrub_input);
-            let perf_ref = perf.clone();
-            let last_playing = Rc::new(RefCell::new(false));
-            let win_weak = window.downgrade();
-
-            gtk4::glib::timeout_add_local(std::time::Duration::from_millis(10), move || {
-                if win_weak.upgrade().is_none() {
-                    return gtk4::glib::ControlFlow::Break;
-                }
-                let tick_start = Instant::now();
-                let is_scrubbing = *scrub_ref.borrow();
-                let (heard_sec, playing) = aud_ref.read_heard_state();
-                let cur_sec = if playing && !is_scrubbing {
-                    *sec_ref.borrow_mut() = heard_sec;
-                    heard_sec
-                } else {
-                    *sec_ref.borrow()
-                };
-
-                {
-                    let mut prev_p = last_playing.borrow_mut();
-                    if *prev_p != playing {
-                        *prev_p = playing;
-                        tl_ref.refresh(cur_sec, playing);
-                    }
-                }
-
-                if playing || is_scrubbing {
-                    vid_ref.request_timeline_time(&doc_ref.borrow(), cur_sec, is_scrubbing);
-                    stg_ref.set_timeline_sec(cur_sec);
-                    insp_ref.transcript_pane.follow_playback(cur_sec);
-                    tl_ref.refresh_playhead_fast(cur_sec);
-                }
-
-                let (frame, cam, cur) = vid_ref.latest_snapshot();
-                let frame_updated = stg_ref.update_decoded_frames(frame, cam, cur);
-                if frame_updated {
-                    insp_ref.queue_webcam_crop_redraw();
-                }
-
-                if playing || frame_updated {
-                    let frame_ms = tick_start.elapsed().as_secs_f64() * 1000.0;
-                    let m2p = scrub_ts
-                        .borrow_mut()
-                        .take()
-                        .map(|t0| t0.elapsed().as_secs_f64() * 1000.0);
-                    perf_ref.record_ui_frame(frame_ms, playing, is_scrubbing, cur_sec, m2p);
-                }
-
-                gtk4::glib::ControlFlow::Continue
-            });
+        // Schedule an initial vsync drain ONLY when the document actually has clips to decode;
+        // once frame 0 arrives (or immediately for empty projects), `GdkFrameClock` rests at 0 Hz!
+        if !doc.borrow().timeline.clips.is_empty() {
+            ensure_frame_clock();
         }
 
         // Pause Record tab live camera/mic previews when window hides; resume if shown on Record tab
@@ -1830,11 +2013,12 @@ impl OpenScreenAppWindow {
             });
         }
 
-        // Guard unsaved changes on window close, flush `OPENSCREEN_PERF_LOG`, and release Record previews
+        // Guard unsaved changes on window close, flush `OPENSCREEN_PERF_LOG`, stop vsync clock, and release Record previews
         {
             let force_close = Rc::new(Cell::new(false));
             let perf_close = perf.clone();
             let rec_tab_close = Rc::clone(&record_tab);
+            let stop_clk_close = Rc::clone(&stop_frame_clock);
             let dirty_close = Rc::clone(&dirty_flag);
             let doc_close = Rc::clone(&doc);
             let cat_close = Rc::clone(&catalog);
@@ -1848,6 +2032,7 @@ impl OpenScreenAppWindow {
                     let title = doc_close.borrow().project.title.clone();
                     let force_inner = Rc::clone(&force_close);
                     let rec_inner = Rc::clone(&rec_tab_close);
+                    let stop_inner = Rc::clone(&stop_clk_close);
                     let perf_inner = perf_close.clone();
                     let win_weak = win.downgrade();
                     let dlg = build_unsaved_changes_dialog(
@@ -1856,6 +2041,7 @@ impl OpenScreenAppWindow {
                         Rc::clone(&save_close),
                         Rc::new(move || {
                             force_inner.set(true);
+                            stop_inner();
                             rec_inner.set_active(false);
                             perf_inner.flush_now();
                             if let Some(w) = win_weak.upgrade() {
@@ -1867,6 +2053,7 @@ impl OpenScreenAppWindow {
                     *ad_close.borrow_mut() = Some(dlg);
                     return gtk4::glib::Propagation::Stop;
                 }
+                stop_clk_close();
                 rec_tab_close.set_active(false);
                 perf_close.flush_now();
                 gtk4::glib::Propagation::Proceed
@@ -2024,6 +2211,9 @@ impl OpenScreenAppWindow {
             on_doc_changed,
             on_seek,
             on_toggle_play: do_toggle_play,
+            export_active,
+            frame_clock_id,
+            on_set_export_active,
             on_open_avatar_studio: open_avatar_studio,
             on_save_diagnostics: do_save_diagnostics,
         })
@@ -2149,6 +2339,20 @@ impl OpenScreenAppWindow {
 
     pub fn toggle_playback(&self) {
         (self.on_toggle_play)();
+    }
+
+    /// Suspend or resume live preview playback, `GdkFrameClock` ticks, and async video
+    /// decoding while a native export runs (`EXP-P0-1`).
+    pub fn set_export_active(&self, active: bool) {
+        (self.on_set_export_active)(active);
+    }
+
+    pub fn is_export_active(&self) -> bool {
+        self.export_active.get() || crate::exporter::is_export_active()
+    }
+
+    pub fn is_frame_clock_active(&self) -> bool {
+        self.frame_clock_id.borrow().is_some()
     }
 
     pub fn flush_perf(&self) {
@@ -2333,9 +2537,23 @@ mod tests {
             .show_selection(Some(&TimelineSelection::Clip("c1".into())));
         assert_eq!(win.inspector.selection_label.text(), "Edit clip");
 
-        // Verify Empty project disables Export button
+        // Verify Empty project disables Export button and keeps frame clock at 0 Hz idle!
         let empty_win = OpenScreenAppWindow::build(&app, None, projects_root.clone());
         assert!(!empty_win.header.export_btn.is_sensitive());
+        assert!(!empty_win.is_frame_clock_active());
+
+        // Verify EXP-P0-1 export preview pause suspends playback, video worker, and frame clock!
+        win.toggle_playback();
+        assert!(win.audio_worker.read_heard_state().1);
+        assert!(win.is_frame_clock_active());
+        win.set_export_active(true);
+        assert!(win.is_export_active());
+        assert!(!win.audio_worker.read_heard_state().1);
+        assert!(win.video_worker.is_export_paused());
+        assert!(!win.is_frame_clock_active());
+        win.set_export_active(false);
+        assert!(!win.is_export_active());
+        assert!(!win.video_worker.is_export_paused());
 
         // Verify Snapshot rendering of V4Timeline
         let tl_model = V4TimelineModel::build(&doc, 2.0, 800.0, false, 1.0);
@@ -2404,6 +2622,50 @@ mod tests {
             custom.recordings_dir.as_deref(),
             Some(std::path::Path::new("/tmp/os-rec"))
         );
+    }
+
+    #[test]
+    fn preview_clock_inputs_enforce_zero_hz_idle_and_export_pause() {
+        // Idle -> 0 Hz.
+        assert!(!PreviewClockInputs {
+            playing: false,
+            scrubbing_moved: false,
+            decode_pending: false,
+            export_active: false,
+        }
+        .should_continue());
+
+        // Playing, active scrub movement, or pending async decode -> vsync active.
+        assert!(PreviewClockInputs {
+            playing: true,
+            scrubbing_moved: false,
+            decode_pending: false,
+            export_active: false,
+        }
+        .should_continue());
+        assert!(PreviewClockInputs {
+            playing: false,
+            scrubbing_moved: true,
+            decode_pending: false,
+            export_active: false,
+        }
+        .should_continue());
+        assert!(PreviewClockInputs {
+            playing: false,
+            scrubbing_moved: false,
+            decode_pending: true,
+            export_active: false,
+        }
+        .should_continue());
+
+        // Active export unconditionally suspends preview clock (0 Hz) even if other flags are set.
+        assert!(!PreviewClockInputs {
+            playing: true,
+            scrubbing_moved: true,
+            decode_pending: true,
+            export_active: true,
+        }
+        .should_continue());
     }
 
     // Called from `gtk4_libadwaita_widgets_construct_and_render_under_xvfb` so all GTK4/Libadwaita

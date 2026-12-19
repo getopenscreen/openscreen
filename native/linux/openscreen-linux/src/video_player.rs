@@ -1,20 +1,22 @@
 //! Dedicated background async video & webcam decode worker with:
-//! - Persistent sequential FFmpeg playback stream (zero subprocess-per-frame overhead)
+//! - Persistent sequential FFmpeg playback streams (screen + webcam)
 //! - Hardware VAAPI probe with automatic fast software fallback
 //! - Latest-wins lock-free scrub coalescing (`AtomicU64` + `Condvar`, zero GTK main-thread stalls)
-//! - Bounded LRU frame cache + pre-warmed keyframe strip for instant scrub cache hits
-//! - EOF frame hold (holds last valid decoded frame cleanly, never flashes black)
-//! - Optional `.cursor.json` sidecar loader & webcam PiP frame decoder
+//! - Native-PTS LRU frame rings (128 screen frames + 96 webcam frames) with backward GOP-sweep
+//!   caching so rapid forward AND backward scrubbing hit memory cache in <1 ms
+//! - Zero-clone `Arc<Vec<u8>>` frame sharing (`SharedBgraBytes`)
+//! - Off-main-thread `stat()` validation and `.cursor.json` sidecar loading
+//! - Export preview pause (`set_export_paused` / `ExportSessionGuard`) releasing decode workers
 //! - Direct `openscreen_core::perf_telemetry::PerfTelemetry` instrumentation.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use openscreen_app::settings_store::resolve_ffmpeg_executable;
 use openscreen_core::document::AxcutDocument;
@@ -29,7 +31,25 @@ pub const PREVIEW_W: u32 = 960;
 pub const PREVIEW_H: u32 = 540;
 pub const WEBCAM_PREVIEW_W: u32 = 240;
 pub const WEBCAM_PREVIEW_H: u32 = 135;
-const FRAME_CACHE_CAP: usize = 96;
+const WEBCAM_PREVIEW_FPS: f64 = 15.0;
+/// Bounded LRU ring sizes (128 screen frames cover >=2s @ 60fps / >=4s @ 30fps; 96 webcam frames).
+pub const SCREEN_FRAME_CACHE_CAP: usize = 128;
+pub const WEBCAM_FRAME_CACHE_CAP: usize = 96;
+const BACKWARD_SWEEP_LEAD_IN_SEC: f64 = 1.0;
+const MAX_BACKWARD_SWEEP_FRAMES: f64 = 45.0;
+const MAX_FORWARD_ADVANCE_FRAMES: usize = 90;
+
+/// Zero-copy `AsRef<[u8]>` handle backed by a decoded frame's `Arc<Vec<u8>>`,
+/// allowing `glib::Bytes::from_owned` without cloning multi-megabyte BGRA buffers.
+#[derive(Debug, Clone)]
+pub struct SharedBgraBytes(pub Arc<Vec<u8>>);
+
+impl AsRef<[u8]> for SharedBgraBytes {
+    #[inline]
+    fn as_ref(&self) -> &[u8] {
+        self.0.as_slice()
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct DecodedFrame {
@@ -39,6 +59,14 @@ pub struct DecodedFrame {
     /// BGRA8 premultiplied/opaque bytes ready for zero-copy `gdk4::MemoryTexture` or Cairo ARGB32.
     pub bgra: Arc<Vec<u8>>,
     pub seq: u64,
+}
+
+impl DecodedFrame {
+    /// Share the underlying pixel allocation with `glib::Bytes::from_owned` without copying bytes.
+    #[inline]
+    pub fn as_shared_bytes(&self) -> SharedBgraBytes {
+        SharedBgraBytes(Arc::clone(&self.bgra))
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -65,15 +93,18 @@ struct CursorSidecarFile {
 }
 
 /// Load `<screenPath>.cursor.json` if present for live cursor rendering on the preview stage.
+/// Samples are sorted by `time_ms` once on load so live lookups stay `O(log N)`.
 pub fn load_cursor_samples_for_media(media_path: &Path) -> Vec<CursorPreviewSample> {
     let sidecar = cursor_sidecar_path_for(media_path);
     let Ok(raw) = std::fs::read_to_string(&sidecar) else {
         return Vec::new();
     };
-    serde_json::from_str::<CursorSidecarFile>(&raw)
+    let mut samples = serde_json::from_str::<CursorSidecarFile>(&raw)
         .map(|f| f.samples)
         .or_else(|_| serde_json::from_str::<Vec<CursorPreviewSample>>(&raw))
-        .unwrap_or_default()
+        .unwrap_or_default();
+    samples.sort_by(|a, b| a.time_ms.total_cmp(&b.time_ms));
+    samples
 }
 
 /// Interpolate normalized cursor `(cx, cy, visible, clicked)` at `source_sec`.
@@ -121,7 +152,31 @@ pub fn sample_cursor_detailed_at(
     Some((s.cx, s.cy, s.visible, clicked, ctype))
 }
 
-#[derive(Debug, Clone)]
+/// `O(log N)` binary-search check for `cursorAutoHide`: returns `true` when the cursor
+/// neither clicked nor moved more than 0.5% during `[source_sec - 2.0, source_sec]`.
+pub fn cursor_is_auto_hidden(
+    samples: &[CursorPreviewSample],
+    source_sec: f64,
+    cx: f64,
+    cy: f64,
+) -> bool {
+    if source_sec < 2.0 || samples.is_empty() {
+        return false;
+    }
+    let window_start_ms = (source_sec - 2.0) * 1000.0;
+    let now_ms = source_sec * 1000.0;
+    let start_idx = samples.partition_point(|pt| pt.time_ms < window_start_ms);
+    let end_idx = samples
+        .partition_point(|pt| pt.time_ms <= now_ms)
+        .max(start_idx);
+    !samples[start_idx..end_idx].iter().any(|pt| {
+        pt.interaction_type.as_deref() == Some("click")
+            || (pt.cx - cx).abs() > 0.005
+            || (pt.cy - cy).abs() > 0.005
+    })
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct PreviewMediaSource {
     pub screen_path: PathBuf,
     pub webcam_path: Option<PathBuf>,
@@ -137,8 +192,8 @@ fn preview_seek_sec(source_sec: f64, duration_sec: f64, fps: f64) -> f64 {
     (source_sec.clamp(0.0, last) * 1_000.0).floor() / 1_000.0
 }
 
-/// Resolve primary video path and optional webcam path for `doc` at `timeline_sec`.
-pub fn resolve_media_source_at(
+/// Pure in-memory media resolution (ZERO `stat()` / filesystem syscalls — safe on GTK main thread).
+pub fn resolve_media_source_pure(
     doc: &AxcutDocument,
     timeline_sec: f64,
 ) -> Option<(PreviewMediaSource, f64)> {
@@ -150,20 +205,20 @@ pub fn resolve_media_source_at(
     let source_sec = position.source_time_sec;
     let clip = &mut position.clip;
     let asset = doc.assets.iter().find(|a| a.id == clip.asset_id)?;
-    let screen_path = PathBuf::from(&asset.original_path);
-    if !screen_path.is_file() {
+    if asset.original_path.trim().is_empty() {
         return None;
     }
+    let screen_path = PathBuf::from(&asset.original_path);
     clip.source_start_sec = source_sec;
     let (webcam_path, webcam_offset_sec) = openscreen_core::scene::clip_camera(asset, clip)
         .map(|camera| {
+            let p = PathBuf::from(camera.path);
             (
-                Some(PathBuf::from(camera.path)),
+                (!p.as_os_str().is_empty()).then_some(p),
                 camera.offset_ms as f64 / 1000.,
             )
         })
         .unwrap_or_default();
-    let webcam_path = webcam_path.filter(|p| p.is_file());
     let fps = asset
         .video
         .as_ref()
@@ -181,6 +236,41 @@ pub fn resolve_media_source_at(
         },
         preview_seek_sec(source_sec, duration_sec, fps),
     ))
+}
+
+/// Resolve primary video path and optional webcam path for `doc` at `timeline_sec`,
+/// verifying file existence on disk.
+pub fn resolve_media_source_at(
+    doc: &AxcutDocument,
+    timeline_sec: f64,
+) -> Option<(PreviewMediaSource, f64)> {
+    let (mut src, seek_sec) = resolve_media_source_pure(doc, timeline_sec)?;
+    if !src.screen_path.is_file() {
+        return None;
+    }
+    src.webcam_path = src.webcam_path.filter(|p| p.is_file());
+    Some((src, seek_sec))
+}
+
+/// Compute the FFmpeg seek start time when reopening a stream on cache miss.
+///
+/// When scrubbing **backward**, opening slightly before `target_sec` (up to ~1.0 s / 45 frames)
+/// lets a single sequential sweep populate every preceding frame into `DecodeCache`, turning
+/// subsequent backward drag steps into <1 ms RAM cache hits instead of per-pixel `fork/exec`.
+pub(crate) fn compute_reopen_start_sec(
+    target_sec: f64,
+    last_target_sec: Option<f64>,
+    fps: f64,
+    scrubbing: bool,
+) -> f64 {
+    let clamped = target_sec.max(0.0);
+    if scrubbing && last_target_sec.is_some_and(|prev| clamped < prev - 0.005) {
+        let lead_in = (MAX_BACKWARD_SWEEP_FRAMES / fps.clamp(15.0, 60.0))
+            .min(BACKWARD_SWEEP_LEAD_IN_SEC);
+        (clamped - lead_in).max(0.0)
+    } else {
+        clamped
+    }
 }
 
 struct PersistentFfmpegStream {
@@ -309,31 +399,54 @@ impl Drop for PersistentFfmpegStream {
     }
 }
 
-struct DecodeCache {
+/// Bounded LRU frame ring keyed by millisecond PTS (zero 30 Hz bucket aliasing).
+pub(crate) struct DecodeCache {
+    cap: usize,
     entries: VecDeque<(i64, DecodedFrame)>,
 }
 
 impl DecodeCache {
-    fn new() -> Self {
+    pub(crate) fn with_capacity(cap: usize) -> Self {
+        let cap = cap.max(1);
         Self {
-            entries: VecDeque::with_capacity(FRAME_CACHE_CAP),
+            cap,
+            entries: VecDeque::with_capacity(cap),
         }
     }
 
+    #[inline]
     fn key_for(sec: f64) -> i64 {
-        (sec.max(0.0) * 30.0).round() as i64
+        (sec.max(0.0) * 1000.0).round() as i64
     }
 
-    fn get_exact(&self, sec: f64) -> Option<DecodedFrame> {
+    #[inline]
+    fn exact_tolerance_ms(fps: f64) -> i64 {
+        ((1000.0 / fps.clamp(10.0, 120.0)) * 0.75)
+            .round()
+            .max(12.0) as i64
+    }
+
+    /// True LRU exact-PTS lookup (promotes hits to MRU back without copying pixel bytes).
+    pub(crate) fn get_exact(&mut self, sec: f64, fps: f64) -> Option<DecodedFrame> {
         let k = Self::key_for(sec);
-        self.entries
+        let tol = Self::exact_tolerance_ms(fps);
+        let best_idx = self
+            .entries
             .iter()
-            .rev()
-            .find(|(ek, _)| (*ek - k).abs() <= 1)
-            .map(|(_, f)| f.clone())
+            .enumerate()
+            .filter_map(|(idx, (ek, _))| {
+                let d = (*ek - k).abs();
+                (d <= tol).then_some((idx, d))
+            })
+            .min_by_key(|&(_, d)| d)
+            .map(|(idx, _)| idx)?;
+        let entry = self.entries.remove(best_idx)?;
+        let frame = entry.1.clone();
+        self.entries.push_back(entry);
+        Some(frame)
     }
 
-    fn get_nearest(&self, sec: f64) -> Option<DecodedFrame> {
+    pub(crate) fn get_nearest(&self, sec: f64) -> Option<DecodedFrame> {
         let k = Self::key_for(sec);
         self.entries
             .iter()
@@ -341,19 +454,24 @@ impl DecodeCache {
             .map(|(_, f)| f.clone())
     }
 
-    fn insert(&mut self, frame: DecodedFrame) {
+    pub(crate) fn insert(&mut self, frame: DecodedFrame) {
         let k = Self::key_for(frame.pts_sec);
-        if let Some(pos) = self.entries.iter().position(|(ek, _)| *ek == k) {
+        if let Some(pos) = self.entries.iter().position(|(ek, _)| (*ek - k).abs() <= 2) {
             self.entries.remove(pos);
         }
-        if self.entries.len() >= FRAME_CACHE_CAP {
+        if self.entries.len() >= self.cap {
             self.entries.pop_front();
         }
         self.entries.push_back((k, frame));
     }
 
-    fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.entries.clear();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
     }
 }
 
@@ -369,10 +487,26 @@ struct WorkerState {
     cursor_samples: Arc<Vec<CursorPreviewSample>>,
 }
 
+fn cached_is_file(cache: &mut HashMap<PathBuf, (bool, Instant)>, path: &Path) -> bool {
+    if let Some(&(exists, checked_at)) = cache.get(path) {
+        if exists || checked_at.elapsed() < Duration::from_secs(2) {
+            return exists;
+        }
+    }
+    if cache.len() >= 64 {
+        cache.clear();
+    }
+    let exists = path.is_file();
+    cache.insert(path.to_path_buf(), (exists, Instant::now()));
+    exists
+}
+
 /// Lock-free latest-wins async video decode worker for silky 60+ FPS playback & scrubbing.
 pub struct AsyncVideoDecodeWorker {
     req_sec_bits: Arc<AtomicU64>,
     req_gen: Arc<AtomicU64>,
+    completed_gen: Arc<AtomicU64>,
+    export_paused: Arc<AtomicBool>,
     stop_flag: Arc<AtomicBool>,
     wake_pair: Arc<(Mutex<u64>, Condvar)>,
     state: Arc<Mutex<WorkerState>>,
@@ -384,6 +518,8 @@ impl AsyncVideoDecodeWorker {
     pub fn spawn(perf: PerfTelemetry) -> Self {
         let req_sec_bits = Arc::new(AtomicU64::new(0.0_f64.to_bits()));
         let req_gen = Arc::new(AtomicU64::new(0));
+        let completed_gen = Arc::new(AtomicU64::new(0));
+        let export_paused = Arc::new(AtomicBool::new(false));
         let stop_flag = Arc::new(AtomicBool::new(false));
         let wake_pair = Arc::new((Mutex::new(0u64), Condvar::new()));
         let state = Arc::new(Mutex::new(WorkerState {
@@ -400,6 +536,8 @@ impl AsyncVideoDecodeWorker {
 
         let req_sec_w = Arc::clone(&req_sec_bits);
         let req_gen_w = Arc::clone(&req_gen);
+        let completed_gen_w = Arc::clone(&completed_gen);
+        let export_paused_w = Arc::clone(&export_paused);
         let stop_w = Arc::clone(&stop_flag);
         let wake_w = Arc::clone(&wake_pair);
         let state_w = Arc::clone(&state);
@@ -410,20 +548,44 @@ impl AsyncVideoDecodeWorker {
             .spawn(move || {
                 let mut stream: Option<PersistentFfmpegStream> = None;
                 let mut cam_stream: Option<PersistentFfmpegStream> = None;
-                let mut cache = DecodeCache::new();
-                let mut cache_source = None;
+                let mut screen_cache = DecodeCache::with_capacity(SCREEN_FRAME_CACHE_CAP);
+                let mut cam_cache = DecodeCache::with_capacity(WEBCAM_FRAME_CACHE_CAP);
+                let mut cache_source: Option<PathBuf> = None;
+                let mut cam_cache_source: Option<PathBuf> = None;
+                let mut loaded_cursor_source: Option<PathBuf> = None;
+                let mut file_exists_cache: HashMap<PathBuf, (bool, Instant)> = HashMap::new();
+                let mut last_target_sec: Option<f64> = None;
+                let mut last_cam_target_sec: Option<f64> = None;
                 let mut last_gen = 0u64;
                 let mut seq = 0u64;
 
                 while !stop_w.load(Ordering::Relaxed) {
+                    if export_paused_w.load(Ordering::Acquire)
+                        || crate::exporter::is_export_active()
+                    {
+                        // Release helper decoders immediately so native export has full GPU/CPU headroom.
+                        stream = None;
+                        cam_stream = None;
+                        let (lock, cvar) = &*wake_w;
+                        let guard = lock.lock().expect("video wake mutex");
+                        if !stop_w.load(Ordering::Relaxed)
+                            && (export_paused_w.load(Ordering::Acquire)
+                                || crate::exporter::is_export_active())
+                        {
+                            let _ = cvar.wait_timeout(guard, Duration::from_millis(80));
+                        }
+                        continue;
+                    }
+
                     let cur_gen = req_gen_w.load(Ordering::Acquire);
                     if cur_gen == last_gen {
                         let (lock, cvar) = &*wake_w;
                         let guard = lock.lock().expect("video wake mutex");
                         if req_gen_w.load(Ordering::Acquire) == last_gen
                             && !stop_w.load(Ordering::Relaxed)
+                            && !export_paused_w.load(Ordering::Acquire)
                         {
-                            let _ = cvar.wait_timeout(guard, std::time::Duration::from_millis(50));
+                            let _ = cvar.wait_timeout(guard, Duration::from_millis(50));
                         }
                         continue;
                     }
@@ -443,45 +605,58 @@ impl AsyncVideoDecodeWorker {
                     let Some(path) = media_path else {
                         stream = None;
                         cam_stream = None;
-                        cache.clear();
+                        screen_cache.clear();
+                        cam_cache.clear();
                         cache_source = None;
+                        cam_cache_source = None;
+                        loaded_cursor_source = None;
+                        file_exists_cache.clear();
+                        last_target_sec = None;
+                        last_cam_target_sec = None;
+                        completed_gen_w.store(cur_gen, Ordering::Release);
                         continue;
                     };
 
-                    if cache_source.as_ref() != Some(&path) {
-                        cache.clear();
-                        cache_source = Some(path.clone());
-                    }
-                    // A cached screen can belong to a different camera passage.
-                    // Resolve the camera even on a hit so it cannot leak across
-                    // clip boundaries or disappear after restoring the source.
-                    if let Some(cam_p) = webcam_path {
-                        let time = (target_sec - webcam_offset_sec).max(0.);
-                        if cam_stream.as_ref().is_none_or(|cs| {
-                            cs.path != cam_p || time < cs.next_pts_sec - 0.1
-                                || time > cs.next_pts_sec + 0.5
-                        }) {
-                            cam_stream = PersistentFfmpegStream::open(
-                                &cam_p, time, WEBCAM_PREVIEW_W, WEBCAM_PREVIEW_H, 15.0,
-                            );
-                        }
-                        if let Some(cs) = cam_stream.as_mut() {
-                            while cs.next_pts_sec <= time + 0.033 {
-                                seq = seq.wrapping_add(1);
-                                let Some(frame) = cs.read_next_frame(seq) else { break };
-                                let mut state = state_w.lock().expect("video state mutex");
-                                if state.webcam_path.as_ref() != Some(&cam_p) {break}
-                                state.latest_webcam = Some(frame);
-                            }
-                        }
-                    } else {
+                    // Off-main-thread `stat()` check (cached once per path).
+                    if !cached_is_file(&mut file_exists_cache, &path) {
+                        stream = None;
                         cam_stream = None;
+                        let mut st = state_w.lock().expect("video state mutex");
+                        if st.media_path.as_ref() == Some(&path) {
+                            st.latest_frame = None;
+                            st.latest_webcam = None;
+                            st.cursor_samples = Arc::new(Vec::new());
+                        }
+                        completed_gen_w.store(cur_gen, Ordering::Release);
+                        continue;
                     }
 
-                    // 1. Instant cache check (0ms latency)
-                    if let Some(cached) = cache.get_exact(target_sec)
-                    {
-                        state_w.lock().expect("video state mutex").latest_frame = Some(cached);
+                    // Off-main-thread `.cursor.json` load (runs once when clip media path changes).
+                    if loaded_cursor_source.as_ref() != Some(&path) {
+                        let samples = Arc::new(load_cursor_samples_for_media(&path));
+                        {
+                            let mut st = state_w.lock().expect("video state mutex");
+                            if st.media_path.as_ref() == Some(&path) {
+                                st.cursor_samples = samples;
+                            }
+                        }
+                        loaded_cursor_source = Some(path.clone());
+                    }
+
+                    if cache_source.as_ref() != Some(&path) {
+                        screen_cache.clear();
+                        cache_source = Some(path.clone());
+                        last_target_sec = None;
+                    }
+
+                    // 1. SCREEN FIRST — check screen LRU cache BEFORE touching webcam!
+                    if let Some(cached) = screen_cache.get_exact(target_sec, fps) {
+                        {
+                            let mut st = state_w.lock().expect("video state mutex");
+                            if st.media_path.as_ref() == Some(&path) {
+                                st.latest_frame = Some(cached);
+                            }
+                        }
                         perf_w.record_video_decode_with_backend(
                             0.05,
                             true,
@@ -489,118 +664,230 @@ impl AsyncVideoDecodeWorker {
                             stream.as_ref().map(|s| s.is_hw),
                             stream.as_ref().map(|s| s.hw_backend),
                         );
-                        continue;
-                    }
+                    } else {
+                        // During rapid scrub, immediately present nearest cached frame as instant preview.
+                        if scrubbing {
+                            if let Some(near) = screen_cache.get_nearest(target_sec) {
+                                let mut st = state_w.lock().expect("video state mutex");
+                                if st.media_path.as_ref() == Some(&path) {
+                                    st.latest_frame = Some(near);
+                                }
+                                perf_w.record_video_decode_with_backend(
+                                    0.1,
+                                    false,
+                                    true,
+                                    stream.as_ref().map(|s| s.is_hw),
+                                    stream.as_ref().map(|s| s.hw_backend),
+                                );
+                            }
+                        }
 
-                    // During rapid scrub, immediately present nearest cached frame as instant preview
-                    if scrubbing {
-                        if let Some(near) =
-                            cache.get_nearest(target_sec)
-                        {
-                            state_w.lock().expect("video state mutex").latest_frame = Some(near);
-                            perf_w.record_video_decode_with_backend(
-                                0.1,
-                                false,
-                                true,
-                                stream.as_ref().map(|s| s.is_hw),
-                                stream.as_ref().map(|s| s.hw_backend),
+                        let t0 = Instant::now();
+                        let need_reopen = match stream.as_ref() {
+                            None => true,
+                            Some(s) => {
+                                s.path != path
+                                    || target_sec < s.next_pts_sec - 0.08
+                                    || target_sec > s.next_pts_sec + 2.0
+                            }
+                        };
+                        if need_reopen {
+                            let open_sec = compute_reopen_start_sec(
+                                target_sec,
+                                last_target_sec,
+                                fps,
+                                scrubbing,
+                            );
+                            stream = PersistentFfmpegStream::open(
+                                &path, open_sec, PREVIEW_W, PREVIEW_H, fps,
                             );
                         }
-                    }
 
-                    let t0 = Instant::now();
-                    // 2. Open or reuse sequential stream
-                    let need_reopen = match stream.as_ref() {
-                        None => true,
-                        Some(s) => {
-                            s.path != path
-                                || target_sec < s.next_pts_sec - 0.15
-                                || target_sec > s.next_pts_sec + 1.25
-                        }
-                    };
-                    if need_reopen {
-                        stream =
-                            PersistentFfmpegStream::open(&path, target_sec, PREVIEW_W, PREVIEW_H, fps);
-                    }
-
-                    // 3. Advance sequential stream up to target_sec (abort early if newer scrub arrived!)
-                    let mut decoded: Option<DecodedFrame> = None;
-                    let mut is_hw = false;
-                    let mut hw_backend = "software";
-                    if let Some(s) = stream.as_mut() {
-                        is_hw = s.is_hw;
-                        hw_backend = s.hw_backend;
-                        for _ in 0..45 {
-                            if req_gen_w.load(Ordering::Acquire) != cur_gen {
-                                // Latest-wins coalescing: abandon stale target immediately!
-                                break;
-                            }
-                            seq = seq.wrapping_add(1);
-                            match s.read_next_frame(seq) {
-                                Some(f) => {
-                                    let pts = f.pts_sec;
-                                    cache.insert(f.clone());
-                                    decoded = Some(f);
-                                    if pts + (0.5 / s.fps) >= target_sec {
+                        let mut decoded: Option<DecodedFrame> = None;
+                        let mut is_hw = false;
+                        let mut hw_backend = "software";
+                        if let Some(s) = stream.as_mut() {
+                            is_hw = s.is_hw;
+                            hw_backend = s.hw_backend;
+                            for _ in 0..MAX_FORWARD_ADVANCE_FRAMES {
+                                if export_paused_w.load(Ordering::Acquire)
+                                    || stop_w.load(Ordering::Relaxed)
+                                {
+                                    break;
+                                }
+                                if req_gen_w.load(Ordering::Acquire) != cur_gen {
+                                    let latest_req =
+                                        f64::from_bits(req_sec_w.load(Ordering::Relaxed));
+                                    if latest_req < s.next_pts_sec - 0.08
+                                        || latest_req > s.next_pts_sec + 2.0
+                                    {
+                                        // Latest-wins coalescing: abandon stale jump immediately!
                                         break;
                                     }
                                 }
-                                None => {
-                                    // Stream reached EOF (or VAAPI refused this codec); fallback to SW once if first frame
-                                    if decoded.is_none() && s.is_hw {
-                                        let ffmpeg = resolve_ffmpeg_executable()
-                                            .unwrap_or_else(|| PathBuf::from("ffmpeg"));
-                                        let start_str = format!("{:.3}", target_sec.max(0.0));
-                                        let vf = format!(
-                                            "fps={:.2},scale={PREVIEW_W}:{PREVIEW_H}:in_color_matrix=bt709:force_original_aspect_ratio=decrease,pad={PREVIEW_W}:{PREVIEW_H}:(ow-iw)/2:(oh-ih)/2:color=0x0a0d12",
-                                            fps.clamp(15.0, 60.0)
-                                        );
-                                        if let Some(mut sw_child) = PersistentFfmpegStream::spawn_sw(
-                                            &ffmpeg, &path, &start_str, &vf,
-                                        ) {
-                                            if let Some(stdout) = sw_child.stdout.take() {
-                                                let mut sw = PersistentFfmpegStream {
-                                                    path: path.clone(),
-                                                    child: sw_child,
-                                                    stdout,
-                                                    width: PREVIEW_W,
-                                                    height: PREVIEW_H,
-                                                    fps: fps.clamp(15.0, 60.0),
-                                                    next_pts_sec: target_sec.max(0.0),
-                                                    hw_backend: "software",
-                                                    is_hw: false,
-                                                };
-                                                seq = seq.wrapping_add(1);
-                                                if let Some(f) = sw.read_next_frame(seq) {
-                                                    cache.insert(f.clone());
-                                                    decoded = Some(f);
-                                                }
-                                                is_hw = false;
-                                                hw_backend = "software";
-                                                stream = Some(sw);
-                                            }
+                                seq = seq.wrapping_add(1);
+                                match s.read_next_frame(seq) {
+                                    Some(f) => {
+                                        let pts = f.pts_sec;
+                                        screen_cache.insert(f.clone());
+                                        decoded = Some(f);
+                                        if pts + (0.5 / s.fps) >= target_sec {
+                                            break;
                                         }
                                     }
-                                    break;
+                                    None => {
+                                        // Stream reached EOF (or VAAPI refused this codec); fallback to SW once if first frame.
+                                        if decoded.is_none() && s.is_hw {
+                                            let ffmpeg = resolve_ffmpeg_executable()
+                                                .unwrap_or_else(|| PathBuf::from("ffmpeg"));
+                                            let start_str = format!("{:.3}", target_sec.max(0.0));
+                                            let vf = format!(
+                                                "fps={:.2},scale={PREVIEW_W}:{PREVIEW_H}:in_color_matrix=bt709:force_original_aspect_ratio=decrease,pad={PREVIEW_W}:{PREVIEW_H}:(ow-iw)/2:(oh-ih)/2:color=0x0a0d12",
+                                                fps.clamp(15.0, 60.0)
+                                            );
+                                            if let Some(mut sw_child) =
+                                                PersistentFfmpegStream::spawn_sw(
+                                                    &ffmpeg, &path, &start_str, &vf,
+                                                )
+                                            {
+                                                if let Some(stdout) = sw_child.stdout.take() {
+                                                    let mut sw = PersistentFfmpegStream {
+                                                        path: path.clone(),
+                                                        child: sw_child,
+                                                        stdout,
+                                                        width: PREVIEW_W,
+                                                        height: PREVIEW_H,
+                                                        fps: fps.clamp(15.0, 60.0),
+                                                        next_pts_sec: target_sec.max(0.0),
+                                                        hw_backend: "software",
+                                                        is_hw: false,
+                                                    };
+                                                    seq = seq.wrapping_add(1);
+                                                    if let Some(f) = sw.read_next_frame(seq) {
+                                                        screen_cache.insert(f.clone());
+                                                        decoded = Some(f);
+                                                    }
+                                                    is_hw = false;
+                                                    hw_backend = "software";
+                                                    stream = Some(sw);
+                                                }
+                                            }
+                                        }
+                                        break;
+                                    }
                                 }
+                            }
+                        }
+
+                        if let Some(frame) = decoded {
+                            let decode_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                            let mut st = state_w.lock().expect("video state mutex");
+                            if st.media_path.as_ref() == Some(&path) {
+                                st.latest_frame = Some(frame);
+                            }
+                            perf_w.record_video_decode_with_backend(
+                                decode_ms,
+                                false,
+                                false,
+                                Some(is_hw),
+                                Some(hw_backend),
+                            );
+                        }
+                    }
+                    last_target_sec = Some(target_sec);
+
+                    // 2. WEBCAM SECOND — check webcam's own 96-frame LRU cache BEFORE ever
+                    // touching `cam_stream`, and skip stale decode if a newer scrub arrived!
+                    if req_gen_w.load(Ordering::Acquire) == cur_gen
+                        && !export_paused_w.load(Ordering::Acquire)
+                    {
+                        let valid_cam = webcam_path
+                            .filter(|p| cached_is_file(&mut file_exists_cache, p));
+                        if let Some(cam_p) = valid_cam {
+                            if cam_cache_source.as_ref() != Some(&cam_p) {
+                                cam_cache.clear();
+                                cam_cache_source = Some(cam_p.clone());
+                                last_cam_target_sec = None;
+                            }
+                            let cam_time = (target_sec - webcam_offset_sec).max(0.0);
+                            if let Some(cached_cam) =
+                                cam_cache.get_exact(cam_time, WEBCAM_PREVIEW_FPS)
+                            {
+                                let mut st = state_w.lock().expect("video state mutex");
+                                if st.webcam_path.as_ref() == Some(&cam_p) {
+                                    st.latest_webcam = Some(cached_cam);
+                                }
+                            } else {
+                                if scrubbing {
+                                    if let Some(near_cam) = cam_cache.get_nearest(cam_time) {
+                                        let mut st = state_w.lock().expect("video state mutex");
+                                        if st.webcam_path.as_ref() == Some(&cam_p) {
+                                            st.latest_webcam = Some(near_cam);
+                                        }
+                                    }
+                                }
+                                let need_cam_reopen = cam_stream.as_ref().is_none_or(|cs| {
+                                    cs.path != cam_p
+                                        || cam_time < cs.next_pts_sec - 0.08
+                                        || cam_time > cs.next_pts_sec + 1.5
+                                });
+                                if need_cam_reopen {
+                                    let open_cam_sec = compute_reopen_start_sec(
+                                        cam_time,
+                                        last_cam_target_sec,
+                                        WEBCAM_PREVIEW_FPS,
+                                        scrubbing,
+                                    );
+                                    cam_stream = PersistentFfmpegStream::open(
+                                        &cam_p,
+                                        open_cam_sec,
+                                        WEBCAM_PREVIEW_W,
+                                        WEBCAM_PREVIEW_H,
+                                        WEBCAM_PREVIEW_FPS,
+                                    );
+                                }
+                                let mut cam_decoded: Option<DecodedFrame> = None;
+                                if let Some(cs) = cam_stream.as_mut() {
+                                    for _ in 0..45 {
+                                        if req_gen_w.load(Ordering::Acquire) != cur_gen
+                                            || export_paused_w.load(Ordering::Acquire)
+                                            || stop_w.load(Ordering::Relaxed)
+                                        {
+                                            break;
+                                        }
+                                        seq = seq.wrapping_add(1);
+                                        let Some(frame) = cs.read_next_frame(seq) else {
+                                            break;
+                                        };
+                                        let pts = frame.pts_sec;
+                                        cam_cache.insert(frame.clone());
+                                        cam_decoded = Some(frame);
+                                        if pts + (0.5 / cs.fps) >= cam_time {
+                                            break;
+                                        }
+                                    }
+                                }
+                                if let Some(frame) = cam_decoded {
+                                    let mut st = state_w.lock().expect("video state mutex");
+                                    if st.webcam_path.as_ref() == Some(&cam_p) {
+                                        st.latest_webcam = Some(frame);
+                                    }
+                                }
+                            }
+                            last_cam_target_sec = Some(cam_time);
+                        } else {
+                            cam_stream = None;
+                            cam_cache.clear();
+                            cam_cache_source = None;
+                            last_cam_target_sec = None;
+                            let mut st = state_w.lock().expect("video state mutex");
+                            if st.webcam_path.is_none() {
+                                st.latest_webcam = None;
                             }
                         }
                     }
 
-                    if let Some(frame) = decoded {
-                        let decode_ms = t0.elapsed().as_secs_f64() * 1000.0;
-                        let mut state = state_w.lock().expect("video state mutex");
-                        if state.media_path.as_ref() != Some(&path) { continue; }
-                        state.latest_frame = Some(frame);
-                        perf_w.record_video_decode_with_backend(
-                            decode_ms,
-                            false,
-                            false,
-                            Some(is_hw),
-                            Some(hw_backend),
-                        );
-                    }
-
+                    completed_gen_w.store(cur_gen, Ordering::Release);
                 }
             })
             .ok();
@@ -608,11 +895,50 @@ impl AsyncVideoDecodeWorker {
         Self {
             req_sec_bits,
             req_gen,
+            completed_gen,
+            export_paused,
             stop_flag,
             wake_pair,
             state,
             _worker: worker,
         }
+    }
+
+    fn wake_worker(&self) {
+        let gen = self.req_gen.load(Ordering::Acquire);
+        let (lock, cvar) = &*self.wake_pair;
+        if let Ok(mut g) = lock.try_lock() {
+            *g = gen;
+            cvar.notify_one();
+        }
+    }
+
+    /// Suspend or resume preview video decoding during native export (`EXP-P0-1`).
+    pub fn set_export_paused(&self, paused: bool) {
+        let prev = self.export_paused.swap(paused, Ordering::AcqRel);
+        if prev != paused {
+            if !paused {
+                self.req_gen.fetch_add(1, Ordering::Release);
+            }
+            let (lock, cvar) = &*self.wake_pair;
+            if let Ok(mut g) = lock.lock() {
+                *g = g.wrapping_add(1);
+                cvar.notify_all();
+            }
+        }
+    }
+
+    pub fn is_export_paused(&self) -> bool {
+        self.export_paused.load(Ordering::Acquire)
+    }
+
+    /// Returns `true` while an unpaused decode request has not yet completed.
+    /// Poll BEFORE `latest_snapshot()` so Release/Acquire ordering never misses the last frame.
+    pub fn has_pending_work(&self) -> bool {
+        if self.export_paused.load(Ordering::Acquire) || crate::exporter::is_export_active() {
+            return false;
+        }
+        self.req_gen.load(Ordering::Acquire) != self.completed_gen.load(Ordering::Acquire)
     }
 
     /// Clear active media, decoded frames, webcam, and cursor telemetry (e.g., on New Project).
@@ -626,21 +952,18 @@ impl AsyncVideoDecodeWorker {
             st.latest_webcam = None;
             st.cursor_samples = Arc::new(Vec::new());
         }
-        let gen = self.req_gen.fetch_add(1, Ordering::Release) + 1;
-        let (lock, cvar) = &*self.wake_pair;
-        if let Ok(mut g) = lock.try_lock() {
-            *g = gen;
-            cvar.notify_one();
-        }
+        self.req_gen.fetch_add(1, Ordering::Release);
+        self.wake_worker();
     }
 
-    /// Configure active media source from `doc` (reloads cursor sidecar only when media path changes).
+    /// Configure active media source from `doc` (reloads cursor sidecar off the main thread).
     pub fn sync_document(&self, doc: &AxcutDocument, timeline_sec: f64) {
         self.request_timeline_time(doc, timeline_sec, false);
     }
 
+    /// Pure off-I/O request from the GTK main thread (ZERO `stat()` or cursor JSON reads here).
     pub fn request_timeline_time(&self, doc: &AxcutDocument, timeline_sec: f64, scrubbing: bool) {
-        let Some((src, source_sec)) = resolve_media_source_at(doc, timeline_sec) else {
+        let Some((src, source_sec)) = resolve_media_source_pure(doc, timeline_sec) else {
             self.clear();
             return;
         };
@@ -649,7 +972,7 @@ impl AsyncVideoDecodeWorker {
             let changed = st.media_path.as_ref() != Some(&src.screen_path);
             if changed
                 || st.webcam_path != src.webcam_path
-                || st.webcam_offset_sec != src.webcam_offset_sec
+                || (st.webcam_offset_sec - src.webcam_offset_sec).abs() > 1e-6
             {
                 st.webcam_path = src.webcam_path;
                 st.webcam_offset_sec = src.webcam_offset_sec;
@@ -657,10 +980,10 @@ impl AsyncVideoDecodeWorker {
             }
             if changed {
                 st.latest_frame = None;
-                st.media_path = Some(src.screen_path.clone());
+                st.media_path = Some(src.screen_path);
                 st.fps = src.fps;
                 st.duration_sec = src.duration_sec;
-                st.cursor_samples = Arc::new(load_cursor_samples_for_media(&src.screen_path));
+                st.cursor_samples = Arc::new(Vec::new());
             }
         }
         self.request_source_time(source_sec, scrubbing);
@@ -678,12 +1001,11 @@ impl AsyncVideoDecodeWorker {
         }
         self.req_sec_bits
             .store(clamped.to_bits(), Ordering::Relaxed);
-        let gen = self.req_gen.fetch_add(1, Ordering::Release) + 1;
-        let (lock, cvar) = &*self.wake_pair;
-        if let Ok(mut g) = lock.try_lock() {
-            *g = gen;
-            cvar.notify_one();
+        if self.export_paused.load(Ordering::Acquire) || crate::exporter::is_export_active() {
+            return;
         }
+        self.req_gen.fetch_add(1, Ordering::Release);
+        self.wake_worker();
     }
 
     /// Non-blocking snapshot of latest decoded primary frame, webcam PiP frame, and cursor sidecar.
@@ -717,7 +1039,19 @@ impl Drop for AsyncVideoDecodeWorker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use openscreen_core::document::parse_document_file;
+    use openscreen_core::document::{
+        create_empty_document, parse_document_file, AssetKind, AxcutAsset, AxcutClip, RegionOrigin,
+    };
+
+    fn make_dummy_frame(pts_sec: f64, seq: u64, byte: u8) -> DecodedFrame {
+        DecodedFrame {
+            width: 4,
+            height: 4,
+            pts_sec,
+            bgra: Arc::new(vec![byte; 64]),
+            seq,
+        }
+    }
 
     #[test]
     fn preview_seek_at_end_reaches_the_last_real_frame() {
@@ -726,6 +1060,167 @@ mod tests {
         assert_eq!(preview_seek_sec(1.0, 1.0, 24.0), 0.958);
         assert_eq!(preview_seek_sec(0.4, 4.0, 30.0), 0.4);
         assert_eq!(preview_seek_sec(0.01, 0.01, 15.0), 0.0);
+    }
+
+    #[test]
+    fn decode_cache_hits_backward_scrub_and_distinguishes_60fps_frames() {
+        let mut cache = DecodeCache::with_capacity(SCREEN_FRAME_CACHE_CAP);
+        // Simulate a 2-second 60 fps forward sweep (120 frames) fitting in 128-frame LRU ring.
+        for i in 0..120u64 {
+            let pts = i as f64 / 60.0;
+            cache.insert(make_dummy_frame(pts, i + 1, (i % 251) as u8));
+        }
+        assert_eq!(cache.len(), 120);
+
+        // Adjacent 60fps frames must NOT alias (unlike the old 30 Hz bucket key).
+        let f_even = cache.get_exact(10.0 / 60.0, 60.0).expect("frame 10 hit");
+        let f_odd = cache.get_exact(11.0 / 60.0, 60.0).expect("frame 11 hit");
+        assert_eq!(f_even.seq, 11);
+        assert_eq!(f_odd.seq, 12);
+
+        // Full backward scrub across all 120 frames hits memory cache 100% with zero misses.
+        for i in (0..120u64).rev() {
+            let pts = i as f64 / 60.0;
+            let hit = cache.get_exact(pts, 60.0).expect("backward scrub cache hit");
+            assert_eq!(hit.seq, i + 1);
+        }
+
+        // LRU eviction keeps recently-touched frames and bounds capacity strictly.
+        let mut tiny = DecodeCache::with_capacity(3);
+        tiny.insert(make_dummy_frame(0.0, 1, 1));
+        tiny.insert(make_dummy_frame(0.1, 2, 2));
+        tiny.insert(make_dummy_frame(0.2, 3, 3));
+        // Touch 0.0 so 0.1 becomes LRU.
+        assert_eq!(tiny.get_exact(0.0, 30.0).unwrap().seq, 1);
+        tiny.insert(make_dummy_frame(0.3, 4, 4));
+        assert_eq!(tiny.len(), 3);
+        assert!(tiny.get_exact(0.0, 30.0).is_some(), "MRU frame 0.0 retained");
+        assert!(tiny.get_exact(0.1, 30.0).is_none(), "LRU frame 0.1 evicted");
+    }
+
+    #[test]
+    fn backward_reopen_lead_in_populates_gop_window_without_per_pixel_respawn() {
+        // Forward seek starts directly at target.
+        assert!((compute_reopen_start_sec(5.0, Some(4.0), 30.0, true) - 5.0).abs() < 1e-6);
+        // Non-scrubbing seek starts directly at target.
+        assert!((compute_reopen_start_sec(4.5, Some(5.0), 30.0, false) - 4.5).abs() < 1e-6);
+        // Backward scrub at 30 fps opens 1.0 s earlier to sweep-cache preceding frames.
+        assert!((compute_reopen_start_sec(4.5, Some(5.0), 30.0, true) - 3.5).abs() < 1e-6);
+        // Backward scrub at 60 fps caps lead-in to 45 frames (0.75 s) and clamps >= 0.0.
+        assert!((compute_reopen_start_sec(4.5, Some(5.0), 60.0, true) - 3.75).abs() < 1e-6);
+        assert!((compute_reopen_start_sec(0.3, Some(0.5), 30.0, true) - 0.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn decoded_frame_and_shared_bytes_use_arc_zero_clone_sharing() {
+        let orig = make_dummy_frame(1.25, 42, 0xAB);
+        let orig_ptr = orig.bgra.as_ptr();
+        let cloned = orig.clone();
+        assert!(Arc::ptr_eq(&orig.bgra, &cloned.bgra));
+
+        let shared = orig.as_shared_bytes();
+        assert_eq!(shared.as_ref().as_ptr(), orig_ptr);
+        assert_eq!(shared.as_ref().len(), 64);
+        assert_eq!(Arc::strong_count(&orig.bgra), 3);
+    }
+
+    #[test]
+    fn cursor_auto_hide_binary_search_matches_idle_move_and_click() {
+        let samples = vec![
+            CursorPreviewSample {
+                time_ms: 0.0,
+                cx: 0.2,
+                cy: 0.2,
+                visible: true,
+                interaction_type: None,
+                cursor_type: None,
+            },
+            CursorPreviewSample {
+                time_ms: 1000.0,
+                cx: 0.5,
+                cy: 0.5,
+                visible: true,
+                interaction_type: None,
+                cursor_type: None,
+            },
+            CursorPreviewSample {
+                time_ms: 3500.0,
+                cx: 0.5,
+                cy: 0.5,
+                visible: true,
+                interaction_type: None,
+                cursor_type: None,
+            },
+            CursorPreviewSample {
+                time_ms: 5000.0,
+                cx: 0.5,
+                cy: 0.5,
+                visible: true,
+                interaction_type: Some("click".into()),
+                cursor_type: None,
+            },
+        ];
+        // Under 2s never auto-hides.
+        assert!(!cursor_is_auto_hidden(&samples, 1.5, 0.5, 0.5));
+        // Stationary across [1.5s..3.5s] -> auto-hidden.
+        assert!(cursor_is_auto_hidden(&samples, 3.5, 0.5, 0.5));
+        // Click at 5.0s resets auto-hide inside [3.5s..5.5s].
+        assert!(!cursor_is_auto_hidden(&samples, 5.5, 0.5, 0.5));
+    }
+
+    #[test]
+    fn worker_export_pause_suspends_pending_work_and_pure_resolver_skips_disk_io() {
+        let mut doc = create_empty_document("vid_pure", "Pure", "2026-01-01T00:00:00Z");
+        doc.assets.push(AxcutAsset {
+            id: "a1".into(),
+            kind: AssetKind::Video,
+            label: "Screen".into(),
+            original_path: "/nonexistent/virtual/screen.mp4".into(),
+            proxy_path: None,
+            waveform_path: None,
+            duration_sec: Some(10.0),
+            size_bytes: None,
+            video: None,
+            audio: None,
+            transcription_failure: None,
+            camera_track: None,
+        });
+        doc.timeline.clips.push(AxcutClip {
+            id: "c1".into(),
+            asset_id: "a1".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(10.0),
+            timeline_start_sec: 0.0,
+            timeline_end_sec: 10.0,
+            word_refs: Vec::new(),
+            origin: RegionOrigin::System,
+            reason: "Main".into(),
+            crop_region: None,
+            rotation: None,
+            inserted_speech: None,
+        });
+
+        // Pure resolver succeeds without calling `stat()` on the GTK main thread.
+        let (src, seek) = resolve_media_source_pure(&doc, 2.5).expect("pure media source");
+        assert_eq!(src.screen_path, PathBuf::from("/nonexistent/virtual/screen.mp4"));
+        assert!((seek - 2.5).abs() < 1e-6);
+
+        let perf_path =
+            std::env::temp_dir().join(format!("os_vid_pause_{}.json", std::process::id()));
+        let perf = PerfTelemetry::with_path(perf_path.clone());
+        let worker = AsyncVideoDecodeWorker::spawn(perf);
+        assert!(!worker.is_export_paused());
+        worker.set_export_paused(true);
+        assert!(worker.is_export_paused());
+        worker.request_source_time(3.0, true);
+        assert!(
+            !worker.has_pending_work(),
+            "export-paused decode worker must report zero pending preview work"
+        );
+        worker.set_export_paused(false);
+        assert!(!worker.is_export_paused());
+        drop(worker);
+        let _ = std::fs::remove_file(&perf_path);
     }
 
     #[test]

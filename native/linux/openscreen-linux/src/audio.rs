@@ -390,6 +390,11 @@ impl LiveAudioWorker {
                 while !stop_w.load(Ordering::Relaxed) {
                     let doc_snap = doc_w.lock().expect("audio doc mutex").clone();
                     let sought = clock_w.drain_commands(&mut master, &doc_snap);
+                    if !master.playing && crate::exporter::is_export_active() {
+                        next_tick = Instant::now();
+                        std::thread::sleep(Duration::from_millis(40));
+                        continue;
+                    }
                     if sought || Instant::now() >= next_fetch {
                         cache.prepare(&doc_snap, master.timeline_sec);
                         next_fetch = Instant::now() + Duration::from_millis(200);

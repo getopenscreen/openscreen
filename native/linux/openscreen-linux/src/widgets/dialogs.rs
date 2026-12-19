@@ -63,7 +63,9 @@ use openscreen_core::stt::{SILERO_VAD_MODEL, WHISPER_LANGUAGES, WHISPER_MODEL};
 
 use crate::audio::LiveAudioWorker;
 use crate::capture::resolve_effective_recordings_dir;
-use crate::exporter::{dimensions_for, execute_native_export, gif_dimensions_for, ExportFormat};
+use crate::exporter::{
+    dimensions_for, execute_native_export, gif_dimensions_for, ExportFormat, ExportSessionGuard,
+};
 use crate::gpu_surface::paint_clip_frame;
 use crate::i18n::LocaleCatalog;
 use crate::icons::lucide_image;
@@ -410,12 +412,26 @@ pub fn save_custom_vocabulary(doc: &mut AxcutDocument, config_dir: &Path, raw: &
 // Export Dialog (`dlg.export.mp4_options`, `dlg.export.gif_options`, `dlg.export.post_actions`)
 // =============================================================================
 
+/// Optional lifecycle callback invoked with `true` when an export starts and `false`
+/// when it finishes, cancels, or errors (`EXP-P0-1` live preview pause).
+pub type ExportActiveCallback = Rc<dyn Fn(bool)>;
+
 /// Build the Export dialog (`MP4` & `GIF` tabs with distinct format-specific controls and
 /// post-export **Reveal in Folder** + **Open File** actions).
 pub fn build_export_dialog(
     doc: Rc<RefCell<AxcutDocument>>,
     export_state: Rc<RefCell<ExportDialogState>>,
     catalog: &LocaleCatalog,
+) -> adw::Dialog {
+    build_export_dialog_with_export_hook(doc, export_state, catalog, None)
+}
+
+/// Build the Export dialog with an optional live-preview pause hook (`EXP-P0-1`).
+pub fn build_export_dialog_with_export_hook(
+    doc: Rc<RefCell<AxcutDocument>>,
+    export_state: Rc<RefCell<ExportDialogState>>,
+    catalog: &LocaleCatalog,
+    on_export_active: Option<ExportActiveCallback>,
 ) -> adw::Dialog {
     let fr = catalog.locale.starts_with("fr");
     let dialog = adw::Dialog::new();
@@ -926,6 +942,7 @@ pub fn build_export_dialog(
         let start_ref = start_btn.clone();
         let cancel_ref = cancel_btn.clone();
         let c_flag = Arc::clone(&cancel_flag);
+        let export_hook = on_export_active.clone();
         let cancelled_msg = catalog.t_or("editor.export.canceled", "Export cancelled.");
         let complete_prefix = catalog.t_or("dialogs.export.complete", "Export complete");
         let failed_prefix = catalog.t_or("editor.exportDialog.exportFailed", "Export failed");
@@ -1013,6 +1030,12 @@ pub fn build_export_dialog(
                 st_ref.borrow().output_path
             ));
 
+            // EXP-P0-1: Pause live preview clock & decode worker before starting GPU export.
+            let mut export_guard = Some(ExportSessionGuard::begin());
+            if let Some(ref hook) = export_hook {
+                hook(true);
+            }
+
             enum ExportMsg {
                 Progress(u8),
                 Finished(anyhow::Result<bool>),
@@ -1041,19 +1064,25 @@ pub fn build_export_dialog(
             let post_poll = post_row_ref.clone();
             let last_p_poll = Rc::clone(&last_path_ref);
             let start_poll = start_ref.clone();
+            let hook_poll = export_hook.clone();
             let cancelled_c = cancelled_msg.clone();
             let complete_c = complete_prefix.clone();
             let failed_c = failed_prefix.clone();
 
-            gtk4::glib::timeout_add_local(Duration::from_millis(60), move || {
-                while let Ok(msg) = rx.try_recv() {
-                    match msg {
-                        ExportMsg::Progress(pct) => {
+            // Throttle export UI polling to <=10 Hz (100 ms) to avoid GTK main-thread contention.
+            gtk4::glib::timeout_add_local(Duration::from_millis(100), move || {
+                loop {
+                    match rx.try_recv() {
+                        Ok(ExportMsg::Progress(pct)) => {
                             st_poll.borrow_mut().progress_pct = pct;
                             prog_poll.set_fraction(pct as f64 / 100.0);
                         }
-                        ExportMsg::Finished(Ok(cancelled)) => {
+                        Ok(ExportMsg::Finished(Ok(cancelled))) => {
                             st_poll.borrow_mut().exporting = false;
+                            export_guard.take();
+                            if let Some(ref hook) = hook_poll {
+                                hook(false);
+                            }
                             if cancelled {
                                 sum_poll.set_text(&cancelled_c);
                             } else {
@@ -1068,11 +1097,25 @@ pub fn build_export_dialog(
                             start_poll.grab_focus();
                             return gtk4::glib::ControlFlow::Break;
                         }
-                        ExportMsg::Finished(Err(err)) => {
+                        Ok(ExportMsg::Finished(Err(err))) => {
                             st_poll.borrow_mut().exporting = false;
+                            export_guard.take();
+                            if let Some(ref hook) = hook_poll {
+                                hook(false);
+                            }
                             sum_poll.set_text(&format!("{failed_c}: {err}"));
                             start_poll.set_sensitive(true);
                             start_poll.grab_focus();
+                            return gtk4::glib::ControlFlow::Break;
+                        }
+                        Err(mpsc::TryRecvError::Empty) => break,
+                        Err(mpsc::TryRecvError::Disconnected) => {
+                            st_poll.borrow_mut().exporting = false;
+                            export_guard.take();
+                            if let Some(ref hook) = hook_poll {
+                                hook(false);
+                            }
+                            start_poll.set_sensitive(true);
                             return gtk4::glib::ControlFlow::Break;
                         }
                     }

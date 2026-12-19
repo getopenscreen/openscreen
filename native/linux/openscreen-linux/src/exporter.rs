@@ -1,7 +1,9 @@
 //! The editor renders the native document, including all clips and narration.
 
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+#[cfg(test)]
+use std::sync::Arc;
 
 use anyhow::Result;
 use openscreen_core::document::AxcutDocument;
@@ -11,6 +13,69 @@ pub use openscreen_core::export::{
 };
 
 use crate::ui_state::{is_recording_muted, ExportDialogState, UiExportQuality, UiGifSize};
+
+static ACTIVE_EXPORT_SESSIONS: AtomicUsize = AtomicUsize::new(0);
+
+/// Returns `true` while any native export session is actively running (`EXP-P0-1`).
+pub fn is_export_active() -> bool {
+    ACTIVE_EXPORT_SESSIONS.load(Ordering::Acquire) > 0
+}
+
+#[derive(Debug)]
+enum ExportCounterRef {
+    Global(&'static AtomicUsize),
+    #[cfg(test)]
+    Local(Arc<AtomicUsize>),
+}
+
+impl ExportCounterRef {
+    fn as_atomic(&self) -> &AtomicUsize {
+        match self {
+            Self::Global(a) => a,
+            #[cfg(test)]
+            Self::Local(a) => a.as_ref(),
+        }
+    }
+}
+
+/// Process-wide RAII guard marking an active export session (`EXP-P0-1`).
+///
+/// While at least one guard is held, live preview frame clocks, video decode workers,
+/// and background audio prefetch suspend so export gets 100% of CPU/GPU bandwidth,
+/// automatically restoring on finish, cancel, error, or panic unwind.
+#[derive(Debug)]
+pub struct ExportSessionGuard {
+    counter: Option<ExportCounterRef>,
+}
+
+impl ExportSessionGuard {
+    pub fn begin() -> Self {
+        ACTIVE_EXPORT_SESSIONS.fetch_add(1, Ordering::AcqRel);
+        Self {
+            counter: Some(ExportCounterRef::Global(&ACTIVE_EXPORT_SESSIONS)),
+        }
+    }
+
+    #[cfg(test)]
+    fn begin_with(counter: Arc<AtomicUsize>) -> Self {
+        counter.fetch_add(1, Ordering::AcqRel);
+        Self {
+            counter: Some(ExportCounterRef::Local(counter)),
+        }
+    }
+}
+
+impl Drop for ExportSessionGuard {
+    fn drop(&mut self) {
+        if let Some(counter) = self.counter.take() {
+            let _ = counter.as_atomic().fetch_update(
+                Ordering::AcqRel,
+                Ordering::Acquire,
+                |count| Some(count.saturating_sub(1)),
+            );
+        }
+    }
+}
 
 fn quality_tier(quality: UiExportQuality) -> &'static str {
     match quality {
@@ -47,10 +112,22 @@ pub fn gif_dimensions_for(doc: &AxcutDocument, size: UiGifSize) -> (u32, u32) {
     (w.max(2), h.max(2))
 }
 
-pub fn execute_native_export(doc:&AxcutDocument,settings:&ExportDialogState,cancel:std::sync::Arc<AtomicBool>,progress:impl FnMut(u64))->Result<bool>{
-    use openscreen_app::native_export::{NativeExportRequest,export_project_native_cancellable,new_export_control};
-    let config=settings.to_core_export_config(doc);
-    if let Some(parent)=config.output_path.parent().filter(|p|!p.as_os_str().is_empty()){
+pub fn execute_native_export(
+    doc: &AxcutDocument,
+    settings: &ExportDialogState,
+    cancel: std::sync::Arc<AtomicBool>,
+    progress: impl FnMut(u64),
+) -> Result<bool> {
+    use openscreen_app::native_export::{
+        export_project_native_cancellable, new_export_control, NativeExportRequest,
+    };
+    let _export_guard = ExportSessionGuard::begin();
+    let config = settings.to_core_export_config(doc);
+    if let Some(parent) = config
+        .output_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+    {
         std::fs::create_dir_all(parent)?;
     }
     let fps = if settings.format == ExportFormat::Gif {
@@ -58,15 +135,22 @@ pub fn execute_native_export(doc:&AxcutDocument,settings:&ExportDialogState,canc
     } else {
         settings.fps.max(1)
     };
-    let req=NativeExportRequest{
-        doc,format:if settings.format==ExportFormat::Gif{"gif"}else{"mp4"},
-        width:config.width,height:config.height,fps,
-        quality_tier:quality_tier(settings.quality),
-        gif_loop:settings.gif_loop,
-        mute_recording:config.mute_recording,
-        out_path:&config.output_path,
+    let req = NativeExportRequest {
+        doc,
+        format: if settings.format == ExportFormat::Gif {
+            "gif"
+        } else {
+            "mp4"
+        },
+        width: config.width,
+        height: config.height,
+        fps,
+        quality_tier: quality_tier(settings.quality),
+        gif_loop: settings.gif_loop,
+        mute_recording: config.mute_recording,
+        out_path: &config.output_path,
     };
-    Ok(export_project_native_cancellable(req,cancel,new_export_control(),progress)?.cancelled)
+    Ok(export_project_native_cancellable(req, cancel, new_export_control(), progress)?.cancelled)
 }
 
 impl ExportDialogState {
@@ -200,5 +284,21 @@ mod tests {
         let progress = execute_core_export(&mp4_plan, &cancel, |_| {}).unwrap();
         assert!(progress.cancelled);
         assert_eq!(progress.stage, "cancelled");
+    }
+
+    #[test]
+    fn export_session_guard_tracks_active_exports_and_restores_on_drop() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        assert_eq!(counter.load(Ordering::Acquire), 0);
+        {
+            let _g1 = ExportSessionGuard::begin_with(Arc::clone(&counter));
+            assert_eq!(counter.load(Ordering::Acquire), 1);
+            {
+                let _g2 = ExportSessionGuard::begin_with(Arc::clone(&counter));
+                assert_eq!(counter.load(Ordering::Acquire), 2);
+            }
+            assert_eq!(counter.load(Ordering::Acquire), 1);
+        }
+        assert_eq!(counter.load(Ordering::Acquire), 0);
     }
 }

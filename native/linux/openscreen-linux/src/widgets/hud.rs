@@ -2723,34 +2723,12 @@ fn clamp_x11_hud_window_to_monitor(win: &gtk4::Window) {
     type XFlushFn = unsafe extern "C" fn(*mut c_void) -> libc::c_int;
 
     unsafe {
-        let p_disp = libc::dlsym(
-            libc::RTLD_DEFAULT,
-            b"gdk_x11_display_get_xdisplay\0"
-                .as_ptr()
-                .cast::<libc::c_char>(),
-        );
-        let p_xid = libc::dlsym(
-            libc::RTLD_DEFAULT,
-            b"gdk_x11_surface_get_xid\0"
-                .as_ptr()
-                .cast::<libc::c_char>(),
-        );
-        let p_root = libc::dlsym(
-            libc::RTLD_DEFAULT,
-            b"XDefaultRootWindow\0".as_ptr().cast::<libc::c_char>(),
-        );
-        let p_xlate = libc::dlsym(
-            libc::RTLD_DEFAULT,
-            b"XTranslateCoordinates\0".as_ptr().cast::<libc::c_char>(),
-        );
-        let p_move = libc::dlsym(
-            libc::RTLD_DEFAULT,
-            b"XMoveWindow\0".as_ptr().cast::<libc::c_char>(),
-        );
-        let p_flush = libc::dlsym(
-            libc::RTLD_DEFAULT,
-            b"XFlush\0".as_ptr().cast::<libc::c_char>(),
-        );
+        let p_disp = libc::dlsym(libc::RTLD_DEFAULT, c"gdk_x11_display_get_xdisplay".as_ptr());
+        let p_xid = libc::dlsym(libc::RTLD_DEFAULT, c"gdk_x11_surface_get_xid".as_ptr());
+        let p_root = libc::dlsym(libc::RTLD_DEFAULT, c"XDefaultRootWindow".as_ptr());
+        let p_xlate = libc::dlsym(libc::RTLD_DEFAULT, c"XTranslateCoordinates".as_ptr());
+        let p_move = libc::dlsym(libc::RTLD_DEFAULT, c"XMoveWindow".as_ptr());
+        let p_flush = libc::dlsym(libc::RTLD_DEFAULT, c"XFlush".as_ptr());
         if p_disp.is_null()
             || p_xid.is_null()
             || p_root.is_null()

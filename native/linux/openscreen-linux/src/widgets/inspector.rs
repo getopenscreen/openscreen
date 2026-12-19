@@ -48,7 +48,8 @@ use openscreen_core::timeline::pills;
 
 use crate::ai_client::resolve_provider_auth;
 use crate::gpu_surface::{
-    paint_linear_gradient, parse_hex_rgb, parse_linear_gradient_spec, resolve_wallpaper_path,
+    image_surface_from_shared_bgra, paint_linear_gradient, parse_hex_rgb,
+    parse_linear_gradient_spec, resolve_wallpaper_path,
 };
 use crate::i18n::{LocaleCatalog, LocaleRegistry};
 use crate::icons::{cursor_sprite_image, lucide_image};
@@ -5511,13 +5512,7 @@ fn build_layout_page(
             if let Some(cf) = cam_borrow.as_ref() {
                 let fw = cf.width as i32;
                 let fh = cf.height as i32;
-                if let Ok(surf) = gtk4::cairo::ImageSurface::create_for_data(
-                    (*cf.bgra).clone(),
-                    gtk4::cairo::Format::ARgb32,
-                    fw,
-                    fh,
-                    fw * 4,
-                ) {
+                if let Some(surf) = image_surface_from_shared_bgra(&cf.bgra, fw, fh) {
                     let s = dw / fw.max(1) as f64;
                     let _ = cr.save();
                     if mirrored {

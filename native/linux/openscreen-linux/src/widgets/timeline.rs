@@ -120,6 +120,105 @@ pub enum TimelinePressTarget {
     ScrubPlayhead(f64),
 }
 
+/// Cache key for `V4TimelineModel` excluding `timeline_sec` so playhead motion and mouse hover
+/// reuse the fitted multi-track layout in O(1) without rebuilding pills or re-fitting lanes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimelineModelCacheKey {
+    pub doc_rev: u64,
+    pub structural_sig: u64,
+    pub width_px: i32,
+    pub height_px: i32,
+    pub rtl: bool,
+    pub zoom_milli: i64,
+}
+
+fn doc_structural_sig(doc: &AxcutDocument) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mix = |h: &mut u64, v: u64| {
+        *h ^= v;
+        *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    };
+    mix(&mut h, doc.timeline.clips.len() as u64);
+    mix(&mut h, doc.zoom_ranges.len() as u64);
+    mix(&mut h, doc.timeline.trim_ranges.len() as u64);
+    mix(&mut h, doc.timeline.speed_ranges.len() as u64);
+    mix(&mut h, doc.annotations.len() as u64);
+    mix(&mut h, doc.audio_tracks.len() as u64);
+    mix(
+        &mut h,
+        doc.layout_regions.as_ref().map_or(0, Vec::len) as u64,
+    );
+    mix(&mut h, timeline_span_duration_sec(doc).to_bits());
+    for byte in doc.project.updated_at.as_bytes() {
+        mix(&mut h, u64::from(*byte));
+    }
+    h
+}
+
+/// Cached fitted `V4TimelineModel` keyed by document revision + zoom + viewport dimensions.
+#[derive(Debug, Default)]
+pub struct TimelineModelCache {
+    key: Option<TimelineModelCacheKey>,
+    model: Option<V4TimelineModel>,
+    hits: u64,
+    misses: u64,
+}
+
+impl TimelineModelCache {
+    pub fn get_or_build(
+        &mut self,
+        doc: &AxcutDocument,
+        doc_rev: u64,
+        timeline_sec: f64,
+        size: (f64, f64),
+        rtl: bool,
+        zoom: f64,
+    ) -> (TimelineModelCacheKey, &V4TimelineModel) {
+        let (width, height) = size;
+        let key = TimelineModelCacheKey {
+            doc_rev,
+            structural_sig: doc_structural_sig(doc),
+            width_px: width.round() as i32,
+            height_px: height.round() as i32,
+            rtl,
+            zoom_milli: (zoom * 1000.0).round() as i64,
+        };
+        if self.key == Some(key) && self.model.is_some() {
+            self.hits += 1;
+            let model = self.model.as_mut().expect("cached timeline model");
+            model.timeline_sec = timeline_sec.clamp(0.0, model.duration_sec);
+            return (key, model);
+        }
+        self.misses += 1;
+        let mut built = V4TimelineModel::build(doc, timeline_sec, width, rtl, zoom);
+        fit_lanes(&mut built, height);
+        self.key = Some(key);
+        self.model = Some(built);
+        (key, self.model.as_ref().expect("built timeline model"))
+    }
+
+    pub fn invalidate(&mut self) {
+        self.key = None;
+        self.model = None;
+    }
+
+    pub fn stats(&self) -> (u64, u64) {
+        (self.hits, self.misses)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StaticBackdropKey {
+    model_key: TimelineModelCacheKey,
+    is_light: bool,
+    scale_factor: i32,
+}
+
+struct StaticTimelineBackdrop {
+    key: StaticBackdropKey,
+    surface: gtk4::cairo::ImageSurface,
+}
+
 pub struct V4TimelineWidget {
     pub root: gtk4::Box,
     pub timeline_scroll: gtk4::ScrolledWindow,
@@ -152,6 +251,10 @@ pub struct V4TimelineWidget {
     scroll_frac: Rc<Cell<f64>>,
     apply_viewport: Rc<dyn Fn(f64, Option<f64>)>,
     doc: Rc<RefCell<AxcutDocument>>,
+    doc_rev: Rc<Cell<u64>>,
+    model_cache: Rc<RefCell<TimelineModelCache>>,
+    backdrop_cache: Rc<RefCell<Option<StaticTimelineBackdrop>>>,
+    last_timecode: RefCell<String>,
 }
 
 impl V4TimelineWidget {
@@ -791,6 +894,10 @@ impl V4TimelineWidget {
         let drag_mode = Rc::new(Cell::new(TimelineDragMode::Idle));
         let last_hover = Rc::new(Cell::new(None::<(f64, f64)>));
         let last_area_cursor = Rc::new(Cell::new("default"));
+        let doc_rev = Rc::new(Cell::new(0u64));
+        let model_cache = Rc::new(RefCell::new(TimelineModelCache::default()));
+        let backdrop_cache: Rc<RefCell<Option<StaticTimelineBackdrop>>> =
+            Rc::new(RefCell::new(None));
 
         let apply_area_cursor: Rc<dyn Fn(&'static str)> = {
             let cur_slot = Rc::clone(&last_area_cursor);
@@ -806,6 +913,8 @@ impl V4TimelineWidget {
         let sync_hover_cursor: Rc<dyn Fn()> = {
             let hover_ref = Rc::clone(&last_hover);
             let doc_ref = Rc::clone(&doc);
+            let rev_ref = Rc::clone(&doc_rev);
+            let cache_ref = Rc::clone(&model_cache);
             let sec_ref = Rc::clone(&timeline_sec);
             let rtl_ref = Rc::clone(&rtl);
             let zoom_ref = Rc::clone(&zoom_level);
@@ -818,37 +927,90 @@ impl V4TimelineWidget {
                 };
                 let width = f64::from(area_ref.width().max(1));
                 let height = f64::from(area_ref.height().max(1));
-                let mut model = V4TimelineModel::build(
-                    &doc_ref.borrow(),
+                let doc_b = doc_ref.borrow();
+                let mut cache = cache_ref.borrow_mut();
+                let (_, model) = cache.get_or_build(
+                    &doc_b,
+                    rev_ref.get(),
                     *sec_ref.borrow(),
-                    width,
+                    (width, height),
                     *rtl_ref.borrow(),
                     zoom_ref.get(),
                 );
-                fit_lanes(&mut model, height);
-                set_cur(timeline_hover_cursor_name(&model, width, hx, hy));
+                set_cur(timeline_hover_cursor_name(model, width, hx, hy));
             })
         };
 
         {
             let doc_ref = Rc::clone(&doc);
+            let rev_ref = Rc::clone(&doc_rev);
+            let cache_ref = Rc::clone(&model_cache);
+            let bg_cache_ref = Rc::clone(&backdrop_cache);
             let sec_ref = Rc::clone(&timeline_sec);
             let rtl_ref = Rc::clone(&rtl);
             let tok_ref = Rc::clone(&tokens);
             let zoom_ref = Rc::clone(&zoom_level);
             let movement = Rc::clone(&movement);
-            drawing_area.set_draw_func(move |_area, cr, width, height| {
+            drawing_area.set_draw_func(move |area, cr, width, height| {
+                let w = width as f64;
+                let h = height as f64;
                 let tok = *tok_ref.borrow();
-                let model = V4TimelineModel::build(
-                    &doc_ref.borrow(),
+                let is_light = tok.bg.r > 0.5;
+                let scale = area.scale_factor().max(1);
+                let doc_b = doc_ref.borrow();
+                let mut cache = cache_ref.borrow_mut();
+                let (model_key, model) = cache.get_or_build(
+                    &doc_b,
+                    rev_ref.get(),
                     *sec_ref.borrow(),
-                    width as f64,
+                    (w, h),
                     *rtl_ref.borrow(),
                     zoom_ref.get(),
                 );
-                draw_timeline_cairo(cr, width as f64, height as f64, &model, &tok);
+
+                // Blit cached static lanes/ruler/pills at HiDPI resolution so playhead movement
+                // only paints the 1.6px playhead needle (<0.2ms) instead of rebuilding all lanes!
+                let px_w = width.saturating_mul(scale);
+                let px_h = height.saturating_mul(scale);
+                let can_cache_surface = px_w > 0 && px_h > 0 && px_w <= 8192 && px_h <= 2048;
+                if can_cache_surface {
+                    let bg_key = StaticBackdropKey {
+                        model_key,
+                        is_light,
+                        scale_factor: scale,
+                    };
+                    let mut bg_slot = bg_cache_ref.borrow_mut();
+                    let need_rebuild = bg_slot.as_ref().is_none_or(|b| b.key != bg_key);
+                    if need_rebuild {
+                        if let Ok(surf) = gtk4::cairo::ImageSurface::create(
+                            gtk4::cairo::Format::ARgb32,
+                            px_w,
+                            px_h,
+                        ) {
+                            surf.set_device_scale(f64::from(scale), f64::from(scale));
+                            if let Ok(bg_cr) = gtk4::cairo::Context::new(&surf) {
+                                draw_timeline_static_lanes_fitted(&bg_cr, w, h, model, &tok);
+                                drop(bg_cr);
+                                *bg_slot = Some(StaticTimelineBackdrop {
+                                    key: bg_key,
+                                    surface: surf,
+                                });
+                            }
+                        }
+                    }
+                    if let Some(bg) = bg_slot.as_ref() {
+                        let _ = cr.set_source_surface(&bg.surface, 0.0, 0.0);
+                        let _ = cr.paint();
+                    } else {
+                        draw_timeline_static_lanes_fitted(cr, w, h, model, &tok);
+                    }
+                } else {
+                    draw_timeline_static_lanes_fitted(cr, w, h, model, &tok);
+                }
+
+                draw_timeline_playhead(cr, w, h, model, &tok);
                 if let Some(drag) = movement.borrow().as_ref() {
-                    drag.draw(&model, cr, width as f64);
+                    drag.draw(model, cr, w);
                 }
             });
         }
@@ -863,12 +1025,13 @@ impl V4TimelineWidget {
         let drag_start_x = Rc::new(RefCell::new(0.0_f64));
         {
             let doc_ref = Rc::clone(&doc);
+            let rev_ref = Rc::clone(&doc_rev);
+            let cache_ref = Rc::clone(&model_cache);
             let sec_ref = Rc::clone(&timeline_sec);
             let rtl_ref = Rc::clone(&rtl);
             let zoom_ref = Rc::clone(&zoom_level);
             let area_ref = drawing_area.clone();
             let nav_ref = navigator_area.clone();
-            let tc_ref = timecode_label.clone();
             let seek_cb = Rc::clone(&on_seek);
             let scrub_cb = Rc::clone(&on_scrub_state);
             let select_cb = Rc::clone(&on_select);
@@ -883,17 +1046,19 @@ impl V4TimelineWidget {
                 area_ref.grab_focus();
                 *sx_ref.borrow_mut() = x;
                 let width = f64::from(area_ref.width().max(1));
+                let height = f64::from(area_ref.height().max(1));
                 let target = {
                     let doc_b = doc_ref.borrow();
-                    let mut model = V4TimelineModel::build(
+                    let mut cache = cache_ref.borrow_mut();
+                    let (_, model) = cache.get_or_build(
                         &doc_b,
+                        rev_ref.get(),
                         *sec_ref.borrow(),
-                        width,
+                        (width, height),
                         *rtl_ref.borrow(),
                         zoom_ref.get(),
                     );
-                    fit_lanes(&mut model, f64::from(area_ref.height()));
-                    classify_timeline_press(&model, width, n_press, x, y)
+                    classify_timeline_press(model, width, n_press, x, y)
                 };
                 match target {
                     TimelinePressTarget::OpenClipEditor(cid) => {
@@ -902,6 +1067,8 @@ impl V4TimelineWidget {
                         mode_ref.set(TimelineDragMode::Ignored);
                         select_cb(Some(TimelineSelection::Clip(cid.clone())));
                         edit_clip_cb(cid);
+                        area_ref.queue_draw();
+                        nav_ref.queue_draw();
                     }
                     TimelinePressTarget::DeleteClip(cid) => {
                         selected.replace(None);
@@ -909,6 +1076,8 @@ impl V4TimelineWidget {
                         mode_ref.set(TimelineDragMode::Ignored);
                         select_cb(None);
                         on_edit_click(TimelineEdit::Delete(cid));
+                        area_ref.queue_draw();
+                        nav_ref.queue_draw();
                     }
                     TimelinePressTarget::SelectPill {
                         selection,
@@ -926,6 +1095,8 @@ impl V4TimelineWidget {
                         mode_ref.set(TimelineDragMode::PillEdit);
                         set_cur(cur);
                         select_cb(Some(selection));
+                        area_ref.queue_draw();
+                        nav_ref.queue_draw();
                     }
                     TimelinePressTarget::ScrubPlayhead(next_sec) => {
                         selected.replace(None);
@@ -933,14 +1104,12 @@ impl V4TimelineWidget {
                         mode_ref.set(TimelineDragMode::PlayheadScrub);
                         scrub_cb(true);
                         *sec_ref.borrow_mut() = next_sec;
-                        tc_ref.set_text(&playback_label(&doc_ref.borrow(), next_sec));
                         select_cb(None);
+                        // `seek_cb` already updates timecode and queues timeline/navigator redraws once.
                         seek_cb(next_sec);
                         set_cur("ew-resize");
                     }
                 }
-                area_ref.queue_draw();
-                nav_ref.queue_draw();
             });
         }
 
@@ -975,21 +1144,29 @@ impl V4TimelineWidget {
             let edit = Rc::clone(&callbacks.on_edit);
             let edit_clip_ctx = Rc::clone(&on_edit_clip);
             let doc = Rc::clone(&doc);
+            let rev_ref = Rc::clone(&doc_rev);
+            let cache_ref = Rc::clone(&model_cache);
+            let sec_ref = Rc::clone(&timeline_sec);
             let rtl = Rc::clone(&rtl);
             let zoom_ref = Rc::clone(&zoom_level);
             context.connect_pressed(move |_, _, x, y| {
-                let mut model = V4TimelineModel::build(
-                    &doc.borrow(),
-                    0.,
-                    area.width() as f64,
-                    *rtl.borrow(),
-                    zoom_ref.get(),
-                );
-                fit_lanes(&mut model, area.height() as f64);
-                let Some(p) = model
-                    .hit_test_pill(x, y)
-                    .filter(|p| p.lane == TimelineTrackLane::Clip)
-                else {
+                let clip_id = {
+                    let doc_b = doc.borrow();
+                    let mut cache = cache_ref.borrow_mut();
+                    let (_, model) = cache.get_or_build(
+                        &doc_b,
+                        rev_ref.get(),
+                        *sec_ref.borrow(),
+                        (f64::from(area.width().max(1)), f64::from(area.height().max(1))),
+                        *rtl.borrow(),
+                        zoom_ref.get(),
+                    );
+                    model
+                        .hit_test_pill(x, y)
+                        .filter(|p| p.lane == TimelineTrackLane::Clip)
+                        .map(|p| p.id.clone())
+                };
+                let Some(clip_id) = clip_id else {
                     return;
                 };
                 let menu = gtk4::Popover::new();
@@ -1001,7 +1178,7 @@ impl V4TimelineWidget {
                     let edit_btn = gtk4::Button::with_label("Edit clip…");
                     edit_btn.add_css_class("flat");
                     set_interactive_cursor(&edit_btn);
-                    let id = p.id.clone();
+                    let id = clip_id.clone();
                     let cb = Rc::clone(&edit_clip_ctx);
                     let weak = menu.downgrade();
                     edit_btn.connect_clicked(move |_| {
@@ -1016,7 +1193,7 @@ impl V4TimelineWidget {
                     let b = gtk4::Button::with_label(title);
                     b.add_css_class("flat");
                     set_interactive_cursor(&b);
-                    let id = p.id.clone();
+                    let id = clip_id.clone();
                     let edit = Rc::clone(&edit);
                     let weak = menu.downgrade();
                     b.connect_clicked(move |_| {
@@ -1048,12 +1225,12 @@ impl V4TimelineWidget {
             let mode_ref = Rc::clone(&drag_mode);
             let selected = Rc::clone(&clip_selection);
             let doc = Rc::clone(&doc);
+            let rev_ref = Rc::clone(&doc_rev);
+            let cache_ref = Rc::clone(&model_cache);
             let sec_ref = Rc::clone(&timeline_sec);
             let rtl = Rc::clone(&rtl);
             let zoom_ref = Rc::clone(&zoom_level);
             let area = drawing_area.clone();
-            let nav_ref = navigator_area.clone();
-            let tc_ref = timecode_label.clone();
             let set_cur = Rc::clone(&apply_area_cursor);
             drag.connect_drag_begin(move |g, start_x, start_y| {
                 *sx.borrow_mut() = start_x;
@@ -1064,17 +1241,19 @@ impl V4TimelineWidget {
                 g.set_state(gtk4::EventSequenceState::Claimed);
                 if mode_ref.get() == TimelineDragMode::Idle {
                     let width = f64::from(area.width().max(1));
+                    let height = f64::from(area.height().max(1));
                     let target = {
                         let doc_b = doc.borrow();
-                        let mut model = V4TimelineModel::build(
+                        let mut cache = cache_ref.borrow_mut();
+                        let (_, model) = cache.get_or_build(
                             &doc_b,
+                            rev_ref.get(),
                             *sec_ref.borrow(),
-                            width,
+                            (width, height),
                             *rtl.borrow(),
                             zoom_ref.get(),
                         );
-                        fit_lanes(&mut model, f64::from(area.height()));
-                        classify_timeline_press(&model, width, 1, start_x, start_y)
+                        classify_timeline_press(model, width, 1, start_x, start_y)
                     };
                     match target {
                         TimelinePressTarget::OpenClipEditor(_)
@@ -1099,11 +1278,8 @@ impl V4TimelineWidget {
                             mode_ref.set(TimelineDragMode::PlayheadScrub);
                             scrub_cb(true);
                             *sec_ref.borrow_mut() = next_sec;
-                            tc_ref.set_text(&playback_label(&doc.borrow(), next_sec));
                             select_cb(None);
                             seek_cb(next_sec);
-                            area.queue_draw();
-                            nav_ref.queue_draw();
                         }
                     }
                 }
@@ -1124,8 +1300,6 @@ impl V4TimelineWidget {
             let sec_ref = Rc::clone(&timeline_sec);
             let rtl_ref = Rc::clone(&rtl);
             let area_ref = drawing_area.clone();
-            let nav_ref = navigator_area.clone();
-            let tc_ref = timecode_label.clone();
             let seek_cb = Rc::clone(&on_seek);
             let movement_ref = Rc::clone(&movement);
             let mode_ref = Rc::clone(&drag_mode);
@@ -1155,11 +1329,12 @@ impl V4TimelineWidget {
                                 width,
                             )
                         };
+                        if (*sec_ref.borrow() - next_sec).abs() < 1e-6 {
+                            return;
+                        }
                         *sec_ref.borrow_mut() = next_sec;
-                        tc_ref.set_text(&playback_label(&doc_ref.borrow(), next_sec));
+                        // Single coalesced handoff: `seek_cb` calls `refresh_playhead_fast`.
                         seek_cb(next_sec);
-                        area_ref.queue_draw();
-                        nav_ref.queue_draw();
                     }
                     TimelineDragMode::Idle | TimelineDragMode::Ignored => {}
                 }
@@ -1168,6 +1343,9 @@ impl V4TimelineWidget {
         {
             let scrub_cb = Rc::clone(&on_scrub_state);
             let doc = Rc::clone(&doc);
+            let rev_ref = Rc::clone(&doc_rev);
+            let cache_ref = Rc::clone(&model_cache);
+            let sec_ref = Rc::clone(&timeline_sec);
             let rtl = Rc::clone(&rtl);
             let zoom_ref = Rc::clone(&zoom_level);
             let area = drawing_area.clone();
@@ -1183,17 +1361,20 @@ impl V4TimelineWidget {
                 if finished == TimelineDragMode::PillEdit {
                     if let Some(mut action) = movement_ref.take() {
                         let width = f64::from(area.width().max(1));
+                        let height = f64::from(area.height().max(1));
                         let op = {
                             let doc_b = doc.borrow();
-                            let model = V4TimelineModel::build(
+                            let mut cache = cache_ref.borrow_mut();
+                            let (_, model) = cache.get_or_build(
                                 &doc_b,
-                                0.,
-                                width,
+                                rev_ref.get(),
+                                *sec_ref.borrow(),
+                                (width, height),
                                 *rtl.borrow(),
                                 zoom_ref.get(),
                             );
                             action.delta = ox;
-                            action.apply(&model, width)
+                            action.apply(model, width)
                         };
                         if let Some(op) = op {
                             on_edit(op);
@@ -1258,20 +1439,24 @@ impl V4TimelineWidget {
         // Dynamic hover tooltips on clip Edit (pencil) / Delete (trash) badges, resize edges & playhead
         {
             let doc_ref = Rc::clone(&doc);
+            let rev_ref = Rc::clone(&doc_rev);
+            let cache_ref = Rc::clone(&model_cache);
             let sec_ref = Rc::clone(&timeline_sec);
             let rtl_ref = Rc::clone(&rtl);
             let zoom_ref = Rc::clone(&zoom_level);
             drawing_area.connect_query_tooltip(move |area, x, y, _, tip| {
                 let width = f64::from(area.width().max(1));
                 let height = f64::from(area.height().max(1));
-                let mut model = V4TimelineModel::build(
-                    &doc_ref.borrow(),
+                let doc_b = doc_ref.borrow();
+                let mut cache = cache_ref.borrow_mut();
+                let (_, model) = cache.get_or_build(
+                    &doc_b,
+                    rev_ref.get(),
                     *sec_ref.borrow(),
-                    width,
+                    (width, height),
                     *rtl_ref.borrow(),
                     zoom_ref.get(),
                 );
-                fit_lanes(&mut model, height);
                 let fr = ACTIVE_TIMELINE_LOCALE.with(|loc| {
                     loc.borrow().to_ascii_lowercase().starts_with("fr")
                 });
@@ -1286,7 +1471,7 @@ impl V4TimelineWidget {
                         tip.set_text(Some(if fr { "Modifier le clip" } else { "Edit clip" }));
                         return true;
                     }
-                    if edit::is_resizable_edge_in_model(&model, pill, xf) {
+                    if edit::is_resizable_edge_in_model(model, pill, xf) {
                         tip.set_text(Some(if fr {
                             "Glisser pour ajuster la durée"
                         } else {
@@ -1493,6 +1678,7 @@ impl V4TimelineWidget {
         root.append(&navigator_area);
         apply_interactive_cursors(&root);
 
+        let initial_tc = timecode_label.text().to_string();
         Self {
             root,
             timeline_scroll,
@@ -1525,7 +1711,18 @@ impl V4TimelineWidget {
             scroll_frac,
             apply_viewport,
             doc,
+            doc_rev,
+            model_cache,
+            backdrop_cache,
+            last_timecode: RefCell::new(initial_tc),
         }
+    }
+
+    /// Invalidate cached `V4TimelineModel` and static track-lane surface (on document/theme changes).
+    pub fn invalidate_cache(&self) {
+        self.doc_rev.set(self.doc_rev.get().wrapping_add(1));
+        self.model_cache.borrow_mut().invalidate();
+        *self.backdrop_cache.borrow_mut() = None;
     }
 
     pub fn set_compact(&self, compact: bool) {
@@ -1574,9 +1771,19 @@ impl V4TimelineWidget {
         )));
     }
 
+    fn update_timecode_if_changed(&self, doc: &AxcutDocument, sec: f64) {
+        let next = playback_label(doc, sec);
+        let mut prev = self.last_timecode.borrow_mut();
+        if *prev != next {
+            self.timecode_label.set_text(&next);
+            *prev = next;
+        }
+    }
+
     pub fn refresh(&self, sec: f64, playing: bool) {
+        self.invalidate_cache();
         let doc = self.doc.borrow();
-        self.timecode_label.set_text(&playback_label(&doc, sec));
+        self.update_timecode_if_changed(&doc, sec);
         self.clear_timeline_btn
             .set_sensitive(tools::has_clearable_timeline_regions(&doc));
         drop(doc);
@@ -1586,10 +1793,10 @@ impl V4TimelineWidget {
         self.navigator_area.queue_draw();
     }
 
-    /// Lightweight playhead-only redraw used during live 60fps playback / scrub without touching buttons.
+    /// Lightweight playhead-only redraw used during live 60fps playback / scrub without touching buttons
+    /// or invalidating the cached `V4TimelineModel` / static track-lane surface.
     pub fn refresh_playhead_fast(&self, sec: f64) {
-        self.timecode_label
-            .set_text(&playback_label(&self.doc.borrow(), sec));
+        self.update_timecode_if_changed(&self.doc.borrow(), sec);
         self.drawing_area.queue_draw();
         self.navigator_area.queue_draw();
     }
@@ -1918,6 +2125,27 @@ pub fn draw_timeline_cairo(
     model: &V4TimelineModel,
     tok: &ThemeTokens,
 ) {
+    let mut fitted = model.clone();
+    fit_lanes(&mut fitted, height);
+    draw_timeline_static_lanes_fitted(cr, width, height, &fitted, tok);
+    draw_timeline_playhead(cr, width, height, &fitted, tok);
+}
+
+fn lane_geometry_for_height(model: &V4TimelineModel, height: f64) -> (f64, f64) {
+    let scale = ((height - 153.) / (318. - 153.)).clamp(0., 1.);
+    let count = f64::from(lane_count(model));
+    let top = 38. + 42. * scale;
+    let step = (16. + 11. * scale) * 5. / count;
+    (top, step)
+}
+
+fn draw_timeline_static_lanes_fitted(
+    cr: &gtk4::cairo::Context,
+    width: f64,
+    height: f64,
+    model: &V4TimelineModel,
+    tok: &ThemeTokens,
+) {
     let is_light = tok.bg.r > 0.5;
     let (br, bg, bb, ba) = if is_light {
         (0.98, 0.985, 0.992, 1.0)
@@ -2001,9 +2229,7 @@ pub fn draw_timeline_cairo(
     }
 
     // Subtle track lane strips behind Annotations / Speed / Trim / Zoom / Audio
-    let mut fitted = model.clone();
-    let (top, step) = fit_lanes(&mut fitted, height);
-    let model = &fitted;
+    let (top, step) = lane_geometry_for_height(model, height);
     for lane in 0..lane_count(model) {
         let ly = top + f64::from(lane) * step;
         if is_light {
@@ -2210,7 +2436,15 @@ pub fn draw_timeline_cairo(
             let _ = cr.restore();
         }
     }
+}
 
+fn draw_timeline_playhead(
+    cr: &gtk4::cairo::Context,
+    width: f64,
+    height: f64,
+    model: &V4TimelineModel,
+    tok: &ThemeTokens,
+) {
     // Playhead (#6c55ff) with rounded top cap handle
     let px = model.playhead_x(width);
     let (pr, pg, pb, pa) = tok.playhead.to_cairo_tuple();
@@ -2460,5 +2694,61 @@ mod zoom_navigator_tests {
         assert_eq!(nav_hover_cursor_name(width, 2.0, 0.25, 4.0), "default");
         assert!((timeline_sec_from_x(10.0, false, 520.0, width) - 5.0).abs() < 1e-6);
         assert!((timeline_sec_from_x(10.0, true, 120.0, width) - 9.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn timeline_model_cache_hits_on_playhead_motion_and_invalidates_on_doc_zoom_width() {
+        use openscreen_core::document::{create_empty_document, AxcutClip, RegionOrigin};
+
+        let mut doc = create_empty_document("cache_tl", "Cache TL", "2026-01-01T00:00:00Z");
+        doc.timeline.clips.push(AxcutClip {
+            id: "c1".into(),
+            asset_id: "a1".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(12.0),
+            timeline_start_sec: 0.0,
+            timeline_end_sec: 12.0,
+            word_refs: Vec::new(),
+            origin: RegionOrigin::User,
+            reason: "Main".into(),
+            crop_region: None,
+            rotation: None,
+            inserted_speech: None,
+        });
+
+        let mut cache = TimelineModelCache::default();
+        // Initial build -> miss #1.
+        let (k1, m1) = cache.get_or_build(&doc, 1, 0.5, (1000.0, 220.0), false, 1.0);
+        assert!((m1.timeline_sec - 0.5).abs() < 1e-6);
+        assert_eq!(cache.stats(), (0, 1));
+
+        // Playhead scrubs & hover queries -> cache HITs without rebuilding V4TimelineModel!
+        for step in 1..=20 {
+            let t = f64::from(step) * 0.4;
+            let (k, m) = cache.get_or_build(&doc, 1, t, (1000.0, 220.0), false, 1.0);
+            assert_eq!(k, k1);
+            assert!((m.timeline_sec - t).abs() < 1e-6);
+        }
+        assert_eq!(cache.stats(), (20, 1));
+
+        // Changing zoom invalidates cache (miss #2).
+        let (k_zoom, _) = cache.get_or_build(&doc, 1, 2.0, (1000.0, 220.0), false, 2.5);
+        assert_ne!(k_zoom, k1);
+        assert_eq!(cache.stats(), (20, 2));
+
+        // Changing viewport width invalidates cache (miss #3).
+        let (k_width, _) = cache.get_or_build(&doc, 1, 2.0, (1400.0, 220.0), false, 2.5);
+        assert_ne!(k_width, k_zoom);
+        assert_eq!(cache.stats(), (20, 3));
+
+        // Bumping doc revision invalidates cache (miss #4).
+        let (k_rev, _) = cache.get_or_build(&doc, 2, 2.0, (1400.0, 220.0), false, 2.5);
+        assert_ne!(k_rev, k_width);
+        assert_eq!(cache.stats(), (20, 4));
+
+        // Explicit invalidate forces rebuild even with identical key (miss #5).
+        cache.invalidate();
+        let _ = cache.get_or_build(&doc, 2, 2.0, (1400.0, 220.0), false, 2.5);
+        assert_eq!(cache.stats(), (20, 5));
     }
 }

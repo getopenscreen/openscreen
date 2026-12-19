@@ -133,6 +133,9 @@ public struct V4TimelineView: View {
     @State private var clipShift: CGFloat = 0
     @State private var clipDidDrag: Bool = false
     @State private var lastClipTap: (id: String, time: Date)?
+    @State private var canSplitAtPlayhead: Bool = false
+    @State private var hasActiveLayoutAtPlayhead: Bool = false
+    @State private var hasSyncedPlayheadFlags: Bool = false
 
     private static let timelineCoordSpace = "V4TimelineViewportSpace"
 
@@ -316,8 +319,17 @@ public struct V4TimelineView: View {
                     .frame(width: geo.size.width, height: geo.size.height, alignment: .bottomLeading)
 
                     // Violet #6c55ff map-pin playhead + vertical needle (Edit mode)
+                    // Isolated to `PlaybackClockStore` so 60–120 Hz ticks never re-diff the 6 lanes (`MAC-P0-1`).
                     if controller.mode == .edit {
-                        playheadPinAndLine(palette: p, lineHeight: max(24, geo.size.height - 28))
+                        TimelinePlayheadOverlayView(
+                            clock: controller.clockStore,
+                            pixelsPerSecond: pixelsPerSecond,
+                            scrollOffsetPx: scrollOffsetPx,
+                            trackInsetLeft: trackInsetLeft,
+                            usableTrackWidth: usableTrackWidth,
+                            lineHeight: max(24, geo.size.height - 28),
+                            color: p.playhead
+                        )
                     }
                 }
                 .coordinateSpace(name: Self.timelineCoordSpace)
@@ -353,7 +365,14 @@ public struct V4TimelineView: View {
             }
         }
         .background(p.surface)
-        .onChange(of: controller.timelineSec) { newSec in
+        .onAppear {
+            syncPlayheadBoundaryFlags(at: controller.timelineSec)
+        }
+        .onChange(of: controller.document) { _ in
+            syncPlayheadBoundaryFlags(at: controller.timelineSec)
+        }
+        .onReceive(controller.clockStore.$timelineSec) { newSec in
+            syncPlayheadBoundaryFlags(at: newSec)
             if controller.playing && viewport.zoomMultiplier > 1.001 {
                 let frac = newSec / max(0.001, timelineDuration)
                 viewport.revealTimeFractionIfOutside(frac)
@@ -363,6 +382,25 @@ public struct V4TimelineView: View {
             if voiceoverRecorder.isRecording {
                 voiceoverRecorder.cancelRecording()
             }
+        }
+    }
+
+    private func syncPlayheadBoundaryFlags(at sec: Double) {
+        let nextCanSplit = controller.document.timeline.clips.contains {
+            sec > $0.timelineStartSec + 0.05 && sec < $0.timelineEndSec - 0.05
+        }
+        if canSplitAtPlayhead != nextCanSplit {
+            canSplitAtPlayhead = nextCanSplit
+        }
+        let ms = sec * 1000.0
+        let nextHasLayout = (controller.document.layoutRegions ?? []).contains {
+            ms >= $0.startMs && ms <= $0.endMs
+        }
+        if hasActiveLayoutAtPlayhead != nextHasLayout {
+            hasActiveLayoutAtPlayhead = nextHasLayout
+        }
+        if !hasSyncedPlayheadFlags {
+            hasSyncedPlayheadFlags = true
         }
     }
 
@@ -510,17 +548,12 @@ public struct V4TimelineView: View {
             .keyboardShortcut(.space, modifiers: [])
             .help(controller.playing ? (fr ? "Pause (Espace)" : "Pause (Space)") : (fr ? "Lire (Espace)" : "Play (Space)"))
 
-            HStack(spacing: 4) {
-                Text(formatDetailedTimecode(controller.programmeTime(controller.timelineSec)))
-                    .foregroundStyle(p.fg)
-                Text("/")
-                    .foregroundStyle(p.meta)
-                Text(formatDetailedTimecode(controller.programmeTime(timelineDuration)))
-                    .foregroundStyle(p.muted)
-            }
-            .font(.system(size: 13.5, weight: .medium))
-            .monospacedDigit()
-            .fixedSize(horizontal: true, vertical: false)
+            TimelineTimecodeReadoutView(
+                controller: controller,
+                clock: controller.clockStore,
+                timelineDuration: timelineDuration,
+                palette: p
+            )
         }
     }
 
@@ -530,7 +563,7 @@ public struct V4TimelineView: View {
         isFrench fr: Bool
     ) -> some View {
         let btnSize = tbLayout.toolButtonSize
-        let canSplit = canSplitClipAtPlayhead
+        let canSplit = hasSyncedPlayheadFlags ? canSplitAtPlayhead : canSplitClipAtPlayhead
         return HStack(spacing: tbLayout.toolSpacing) {
             // 1. Auto-enhance (`wand-2`)
             Button {
@@ -713,16 +746,16 @@ public struct V4TimelineView: View {
             .accessibilityValue(allAutoFocused ? "On" : "Off")
 
             // 9. Change layout here (`panels-top-left`, C) with real preset popover
-            let hasActiveLayoutAtPlayhead = activeLayoutRegionAtPlayhead != nil
+            let hasActiveLayoutAtPlayheadFlag = hasActiveLayoutAtPlayhead
             Button {
                 resignTextFocus()
                 showLayoutPopover.toggle()
             } label: {
                 LucideIconView("panels-top-left", size: 15, strokeWidth: 2.0, fallback: "rectangle.split.2x1")
-                    .foregroundStyle((showLayoutPopover || hasActiveLayoutAtPlayhead) ? p.layoutPill : p.muted)
+                    .foregroundStyle((showLayoutPopover || hasActiveLayoutAtPlayheadFlag) ? p.layoutPill : p.muted)
                     .frame(width: btnSize, height: btnSize)
                     .background(
-                        (showLayoutPopover || hasActiveLayoutAtPlayhead) ? p.layoutPill.opacity(0.16) : Color.clear,
+                        (showLayoutPopover || hasActiveLayoutAtPlayheadFlag) ? p.layoutPill.opacity(0.16) : Color.clear,
                         in: RoundedRectangle(cornerRadius: 8)
                     )
             }
@@ -2192,7 +2225,6 @@ public struct V4TimelineView: View {
         let barW = usableTrackWidth
         let barH: CGFloat = 14
         let thumb = viewport.navigatorThumbMetrics(barWidth: barW, minThumbWidth: 36)
-        let playheadX = max(1, min(barW - 2, CGFloat(controller.timelineSec / max(0.001, timelineDuration)) * barW))
 
         return ZStack(alignment: .leading) {
             // Track capsule — click to jump viewport center, double-tap to Fit (1x)
@@ -2215,12 +2247,14 @@ public struct V4TimelineView: View {
                     }
                 )
 
-            // Playhead overview indicator tick inside navigator bar
-            RoundedRectangle(cornerRadius: 1)
-                .fill(p.playhead.opacity(0.85))
-                .frame(width: 2, height: barH - 2)
-                .offset(x: playheadX)
-                .allowsHitTesting(false)
+            // Playhead overview indicator tick inside navigator bar (isolated to `PlaybackClockStore`)
+            TimelineNavigatorPlayheadTickView(
+                clock: controller.clockStore,
+                barWidth: barW,
+                barHeight: barH,
+                timelineDuration: timelineDuration,
+                color: p.playhead
+            )
 
             // Interactive viewport thumb: drag body to pan, drag left/right edges to zoom
             Capsule()
@@ -2335,25 +2369,6 @@ public struct V4TimelineView: View {
         )
     }
 
-    @ViewBuilder
-    private func playheadPinAndLine(palette p: ResolvedThemePalette, lineHeight: CGFloat) -> some View {
-        let localX = trackX(forSec: controller.timelineSec)
-        if localX >= -2 && localX <= usableTrackWidth + 2 {
-            let x = trackInsetLeft + localX
-            VStack(spacing: 0) {
-                PlayheadMapPinShape()
-                    .fill(p.playhead)
-                    .frame(width: 16, height: 18)
-                    .shadow(color: p.playhead.opacity(0.4), radius: 3)
-                Rectangle()
-                    .fill(p.playhead)
-                    .frame(width: 2, height: lineHeight)
-            }
-            .offset(x: x - 8, y: -4)
-            .allowsHitTesting(false)
-        }
-    }
-
     private func formatTickLabel(_ sec: Double, step: Double) -> String {
         if step < 1.0 {
             return formatDetailedTimecode(sec)
@@ -2363,10 +2378,87 @@ public struct V4TimelineView: View {
     }
 
     private func formatDetailedTimecode(_ sec: Double) -> String {
+        Self.formatTimecode(sec)
+    }
+
+    fileprivate static func formatTimecode(_ sec: Double) -> String {
         let clamped = max(0, sec)
         let mins = Int(clamped) / 60
         let rem = clamped - Double(mins * 60)
         return String(format: "%d:%04.1f", mins, rem)
+    }
+}
+
+/// Isolated timecode readout observing ONLY `PlaybackClockStore` (`MAC-P0-1`).
+@MainActor
+private struct TimelineTimecodeReadoutView: View {
+    let controller: AppDocumentController
+    @ObservedObject var clock: PlaybackClockStore
+    let timelineDuration: Double
+    let palette: ResolvedThemePalette
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(V4TimelineView.formatTimecode(controller.programmeTime(clock.timelineSec)))
+                .foregroundStyle(palette.fg)
+            Text("/")
+                .foregroundStyle(palette.meta)
+            Text(V4TimelineView.formatTimecode(controller.programmeTime(timelineDuration)))
+                .foregroundStyle(palette.muted)
+        }
+        .font(.system(size: 13.5, weight: .medium))
+        .monospacedDigit()
+        .fixedSize(horizontal: true, vertical: false)
+    }
+}
+
+/// Isolated playhead pin & needle observing ONLY `PlaybackClockStore` so 60–120 Hz movement
+/// never invalidates the 6 static timeline lanes or ruler `Canvas` (`MAC-P0-1`).
+@MainActor
+private struct TimelinePlayheadOverlayView: View {
+    @ObservedObject var clock: PlaybackClockStore
+    let pixelsPerSecond: Double
+    let scrollOffsetPx: CGFloat
+    let trackInsetLeft: CGFloat
+    let usableTrackWidth: CGFloat
+    let lineHeight: CGFloat
+    let color: Color
+
+    var body: some View {
+        let localX = CGFloat(clock.timelineSec * pixelsPerSecond) - scrollOffsetPx
+        if localX >= -2 && localX <= usableTrackWidth + 2 {
+            let x = trackInsetLeft + localX
+            VStack(spacing: 0) {
+                PlayheadMapPinShape()
+                    .fill(color)
+                    .frame(width: 16, height: 18)
+                    .shadow(color: color.opacity(0.4), radius: 3)
+                Rectangle()
+                    .fill(color)
+                    .frame(width: 2, height: lineHeight)
+            }
+            .offset(x: x - 8, y: -4)
+            .allowsHitTesting(false)
+        }
+    }
+}
+
+/// Isolated 2px playhead tick inside the bottom navigator bar observing ONLY `PlaybackClockStore`.
+@MainActor
+private struct TimelineNavigatorPlayheadTickView: View {
+    @ObservedObject var clock: PlaybackClockStore
+    let barWidth: CGFloat
+    let barHeight: CGFloat
+    let timelineDuration: Double
+    let color: Color
+
+    var body: some View {
+        let playheadX = max(1, min(barWidth - 2, CGFloat(clock.timelineSec / max(0.001, timelineDuration)) * barWidth))
+        RoundedRectangle(cornerRadius: 1)
+            .fill(color.opacity(0.85))
+            .frame(width: 2, height: barHeight - 2)
+            .offset(x: playheadX)
+            .allowsHitTesting(false)
     }
 }
 

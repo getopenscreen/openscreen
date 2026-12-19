@@ -7,12 +7,20 @@ import QuartzCore
 
 /// Shared GPU context holding a single `MTLDevice`, `MTLCommandQueue`, and
 /// `CVMetalTextureCache` so capture, preview, and compositor bind textures zero-copy.
-public final class SharedMetalContext {
+public final class SharedMetalContext: @unchecked Sendable {
     public static let shared = SharedMetalContext()
 
     public let device: MTLDevice?
     public let commandQueue: MTLCommandQueue?
     public let textureCache: CVMetalTextureCache?
+    private let statsLock = NSLock()
+    private var _textureCacheFlushCount: UInt64 = 0
+
+    public var textureCacheFlushCount: UInt64 {
+        statsLock.lock()
+        defer { statsLock.unlock() }
+        return _textureCacheFlushCount
+    }
 
     public init(device: MTLDevice? = MTLCreateSystemDefaultDevice()) {
         self.device = device
@@ -25,14 +33,16 @@ public final class SharedMetalContext {
     }
 
     /// Binds a `CVPixelBuffer` (IOSurface-backed) directly as a `MTLTexture` with zero CPU copy.
+    /// Supports both single-plane `32BGRA` and bi-planar NV12 (`420v`/`420f`) planes.
     public func makeZeroCopyTexture(
         from pixelBuffer: CVPixelBuffer,
         pixelFormat: MTLPixelFormat = .bgra8Unorm,
         planeIndex: Int = 0
     ) -> MTLTexture? {
         guard let textureCache else { return nil }
-        let width = CVPixelBufferGetWidthOfPlane(pixelBuffer, planeIndex)
-        let height = CVPixelBufferGetHeightOfPlane(pixelBuffer, planeIndex)
+        let isPlanar = CVPixelBufferIsPlanar(pixelBuffer)
+        let width = isPlanar ? CVPixelBufferGetWidthOfPlane(pixelBuffer, planeIndex) : CVPixelBufferGetWidth(pixelBuffer)
+        let height = isPlanar ? CVPixelBufferGetHeightOfPlane(pixelBuffer, planeIndex) : CVPixelBufferGetHeight(pixelBuffer)
         guard width > 0, height > 0 else { return nil }
 
         var cvTexture: CVMetalTexture?
@@ -51,6 +61,15 @@ public final class SharedMetalContext {
             return nil
         }
         return CVMetalTextureGetTexture(cvTexture)
+    }
+
+    /// Flushes completed CoreVideo Metal texture cache entries to prevent IOSurface VRAM creep.
+    public func flushTextureCache() {
+        guard let textureCache else { return }
+        CVMetalTextureCacheFlush(textureCache, 0)
+        statsLock.lock()
+        _textureCacheFlushCount &+= 1
+        statsLock.unlock()
     }
 
     /// Creates a minimal 1x1 fallback GPU texture when no video frame is bound yet.
@@ -185,6 +204,7 @@ public struct MetalSceneRenderParams: Equatable, Sendable {
 public final class MetalZeroCopyPipelines {
     public let backgroundPipeline: MTLRenderPipelineState
     public let screenPipeline: MTLRenderPipelineState
+    public let screenNV12Pipeline: MTLRenderPipelineState
     public let webcamPipeline: MTLRenderPipelineState
     public let vectorOverlayPipeline: MTLRenderPipelineState
     public let cursorPipeline: MTLRenderPipelineState
@@ -209,6 +229,10 @@ public final class MetalZeroCopyPipelines {
         uint bgMotionKind;
         uint webcamShape;
         uint webcamMirror;
+        uint screenColorRange;
+        uint _pad0;
+        uint _pad1;
+        uint _pad2;
     };
 
     struct WebcamEffectUniforms {
@@ -331,6 +355,36 @@ public final class MetalZeroCopyPipelines {
         float d = sdRoundedBox(localPx - vpSize * 0.5, vpSize * 0.5, u.cornerRadiusPx);
         float alpha = 1.0 - smoothstep(-1.0, 1.0, d);
         return float4(col.rgb, col.a * alpha);
+    }
+
+    fragment float4 os_screen_nv12_fragment(QuadOut in [[stage_in]],
+                                            constant SceneUniforms &u [[buffer(0)]],
+                                            texture2d<float> yTex [[texture(0)]],
+                                            texture2d<float> cbcrTex [[texture(1)]],
+                                            sampler samp [[sampler(0)]]) {
+        float y = yTex.sample(samp, in.uv).r;
+        float2 cbcr = cbcrTex.sample(samp, in.uv).rg - float2(0.5, 0.5);
+        float3 rgb;
+        if (u.screenColorRange == 1u) {
+            // Full-range BT.709 (420f)
+            rgb.r = y + 1.5748 * cbcr.y;
+            rgb.g = y - 0.187324 * cbcr.x - 0.468124 * cbcr.y;
+            rgb.b = y + 1.8556 * cbcr.x;
+        } else {
+            // Video-range BT.709 (420v)
+            float yLin = (y - (16.0 / 255.0)) * (255.0 / 219.0);
+            float2 uvLin = cbcr * (255.0 / 224.0);
+            rgb.r = yLin + 1.5748 * uvLin.y;
+            rgb.g = yLin - 0.187324 * uvLin.x - 0.468124 * uvLin.y;
+            rgb.b = yLin + 1.8556 * uvLin.x;
+        }
+        rgb = clamp(rgb, 0.0, 1.0);
+        float2 vpOrigin = u.viewportNorm.xy * u.canvasSize;
+        float2 vpSize = max(float2(1.0), u.viewportNorm.zw * u.canvasSize);
+        float2 localPx = in.position.xy - vpOrigin;
+        float d = sdRoundedBox(localPx - vpSize * 0.5, vpSize * 0.5, u.cornerRadiusPx);
+        float alpha = 1.0 - smoothstep(-1.0, 1.0, d);
+        return float4(rgb, alpha);
     }
 
     vertex QuadOut os_webcam_vertex(uint vid [[vertex_id]], constant SceneUniforms &u [[buffer(0)]]) {
@@ -534,6 +588,7 @@ public final class MetalZeroCopyPipelines {
 
         guard let bg = makePipeline(vertex: "os_fullscreen_vertex", fragment: "os_background_fragment", blending: false),
               let screen = makePipeline(vertex: "os_screen_vertex", fragment: "os_screen_fragment", blending: true),
+              let screenNV12 = makePipeline(vertex: "os_screen_vertex", fragment: "os_screen_nv12_fragment", blending: true),
               let webcam = makePipeline(vertex: "os_webcam_vertex", fragment: "os_webcam_fragment", blending: true),
               let vector = makePipeline(vertex: "os_annotation_vertex", fragment: "os_annotation_fragment", blending: true),
               let cursor = makePipeline(vertex: "os_cursor_vertex", fragment: "os_cursor_fragment", blending: true),
@@ -552,6 +607,7 @@ public final class MetalZeroCopyPipelines {
 
         self.backgroundPipeline = bg
         self.screenPipeline = screen
+        self.screenNV12Pipeline = screenNV12
         self.webcamPipeline = webcam
         self.vectorOverlayPipeline = vector
         self.cursorPipeline = cursor
@@ -596,6 +652,7 @@ public final class MetalZeroCopyHostView: NSView {
     }
 
     private var cvDisplayLink: CVDisplayLink?
+    private var cvDisplayLinkActive: Bool = false
     private var caDisplayLinkObj: AnyObject?
     private var currentScreenBuffer: CVPixelBuffer?
     private var currentWebcamBuffer: CVPixelBuffer?
@@ -611,7 +668,44 @@ public final class MetalZeroCopyHostView: NSView {
     private var startTimestamp = CACurrentMediaTime()
     private let bufferLock = NSLock()
     private let inFlightSemaphore = DispatchSemaphore(value: 3)
-    private var backpressureUntil: CFTimeInterval = 0
+    private var singleRenderScheduled: Bool = false
+
+    /// Controls whether the display link ticks continuously (playing, scrubbing, or animated backdrop).
+    /// When `false`, the display link is paused (0 Hz idle) and frames render strictly on demand.
+    public var isContinuousDisplayLinkEnabled: Bool = false {
+        didSet {
+            if oldValue != isContinuousDisplayLinkEnabled {
+                syncDisplayLinkRunningState()
+            }
+        }
+    }
+
+    /// Unconditionally suspends preview display-link ticks and Metal rendering while a native
+    /// export is active (`EXP-P0-1`), preventing GPU contention with VideoToolbox / Metal export.
+    public var isExportSuspended: Bool = false {
+        didSet {
+            if oldValue != isExportSuspended {
+                syncDisplayLinkRunningState()
+                if !isExportSuspended {
+                    requestSingleFrameRender()
+                }
+            }
+        }
+    }
+
+    /// Deterministic predicate reflecting whether continuous ticks are currently desired.
+    public var shouldTickDisplayLink: Bool {
+        !isExportSuspended && isContinuousDisplayLinkEnabled
+    }
+
+    /// Live display-link running state (`true` only while actively ticking at vsync).
+    public var isDisplayLinkRunning: Bool {
+        if #available(macOS 14.0, *) {
+            guard let link = caDisplayLinkObj as? CADisplayLink else { return false }
+            return !link.isPaused
+        }
+        return cvDisplayLink != nil && cvDisplayLinkActive
+    }
 
     public override init(frame frameRect: NSRect) {
         self.sharedContext = SharedMetalContext.shared
@@ -645,6 +739,8 @@ public final class MetalZeroCopyHostView: NSView {
         metalLayer.pixelFormat = .bgra8Unorm
         metalLayer.framebufferOnly = true
         metalLayer.presentsWithTransaction = false
+        metalLayer.maximumDrawableCount = 3
+        metalLayer.allowsNextDrawableTimeout = true
         metalLayer.isOpaque = true
         self.layer = metalLayer
     }
@@ -674,7 +770,10 @@ public final class MetalZeroCopyHostView: NSView {
         super.viewDidMoveToWindow()
         syncDrawableSize()
         if window != nil {
-            startDisplayLink()
+            syncDisplayLinkRunningState()
+            if !isExportSuspended && !isDisplayLinkRunning {
+                requestSingleFrameRender()
+            }
         } else {
             stopDisplayLink()
         }
@@ -747,8 +846,10 @@ public final class MetalZeroCopyHostView: NSView {
         let logicalH = max(1.0, Float(bounds.height))
         let pxW = max(1, UInt32((CGFloat(logicalW) * CGFloat(scale)).rounded()))
         let pxH = max(1, UInt32((CGFloat(logicalH) * CGFloat(scale)).rounded()))
+        let previousDrawableSize = metalLayer.drawableSize
+        let nextDrawableSize = CGSize(width: CGFloat(pxW), height: CGFloat(pxH))
         metalLayer.contentsScale = CGFloat(scale)
-        metalLayer.drawableSize = CGSize(width: CGFloat(pxW), height: CGFloat(pxH))
+        metalLayer.drawableSize = nextDrawableSize
 
         let layerPtr = Unmanaged.passUnretained(metalLayer).toOpaque()
         let devicePtr = device.map { Unmanaged.passUnretained($0 as AnyObject).toOpaque() }
@@ -777,12 +878,37 @@ public final class MetalZeroCopyHostView: NSView {
             lastViewportRect = vp
             onViewportChanged?(vp)
         }
+        if window != nil,
+           !isExportSuspended,
+           !isDisplayLinkRunning,
+           previousDrawableSize != nextDrawableSize,
+           bounds.width >= 2,
+           bounds.height >= 2 {
+            requestSingleFrameRender()
+        }
         return lastSurfaceDesc
     }
 
+    /// Schedules a single coalesced on-demand frame render when the display link is paused (0 Hz idle).
+    /// No-ops during active export suspension or when the continuous display link is already ticking.
+    public func requestSingleFrameRender() {
+        guard !isExportSuspended else { return }
+        if isDisplayLinkRunning {
+            return
+        }
+        guard !singleRenderScheduled else { return }
+        singleRenderScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.singleRenderScheduled = false
+            guard !self.isExportSuspended else { return }
+            if self.isDisplayLinkRunning { return }
+            self.tickFrame(timestamp: CACurrentMediaTime())
+        }
+    }
+
     public func renderCurrentFrame() {
-        let now = CACurrentMediaTime()
-        if now < backpressureUntil {
+        guard !isExportSuspended else {
             return
         }
         guard bounds.width >= 2, bounds.height >= 2,
@@ -790,17 +916,13 @@ public final class MetalZeroCopyHostView: NSView {
               let pipelines else {
             return
         }
+        // Single-frame non-blocking drop if all 3 in-flight slots or CAMetalLayer drawables are busy.
         guard inFlightSemaphore.wait(timeout: .now()) == .success else {
             return
         }
-        let t0 = CACurrentMediaTime()
         guard let drawable = metalLayer.nextDrawable() else {
             inFlightSemaphore.signal()
-            backpressureUntil = CACurrentMediaTime() + 0.15
             return
-        }
-        if (CACurrentMediaTime() - t0) > 0.04 {
-            backpressureUntil = CACurrentMediaTime() + 0.15
         }
 
         bufferLock.lock()
@@ -860,7 +982,16 @@ public final class MetalZeroCopyHostView: NSView {
             var bgMotionKind: UInt32
             var webcamShape: UInt32
             var webcamMirror: UInt32
+            var screenColorRange: UInt32
+            var _pad0: UInt32
+            var _pad1: UInt32
+            var _pad2: UInt32
         }
+
+        let screenFmt = screenBuffer.map { CVPixelBufferGetPixelFormatType($0) }
+        let isScreenNV12 = (screenFmt == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+            || screenFmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)
+        let screenColorRange: UInt32 = (screenFmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange) ? 1 : 0
 
         let vpNorm = SIMD4<Float>(vp.x / logicalW, vp.y / logicalH, vp.width / logicalW, vp.height / logicalH)
         var uniforms = SceneUniforms(
@@ -876,7 +1007,11 @@ public final class MetalZeroCopyHostView: NSView {
             timeSec: Float(CACurrentMediaTime() - startTimestamp),
             bgMotionKind: params.bgMotionKind,
             webcamShape: params.webcamShape,
-            webcamMirror: params.webcamMirror ? 1 : 0
+            webcamMirror: params.webcamMirror ? 1 : 0,
+            screenColorRange: screenColorRange,
+            _pad0: 0,
+            _pad1: 0,
+            _pad2: 0
         )
 
         // 1. Background + Gradient + Motion + Drop Shadow pass
@@ -887,17 +1022,28 @@ public final class MetalZeroCopyHostView: NSView {
         }
 
         // 2. Screen Video Texture Zero-Copy pass (CVPixelBuffer -> CVMetalTextureCache -> MTLTexture)
-        let screenTex = params.hideScreenLayer
-            ? nil
-            : (screenBuffer.flatMap { sharedContext.makeZeroCopyTexture(from: $0) }
-                ?? (stageViewport == nil ? fallbackTexture : nil))
-        if let screenTex {
-            enc.setRenderPipelineState(pipelines.screenPipeline)
-            enc.setVertexBytes(&uniforms, length: MemoryLayout<SceneUniforms>.stride, index: 0)
-            enc.setFragmentBytes(&uniforms, length: MemoryLayout<SceneUniforms>.stride, index: 0)
-            enc.setFragmentTexture(screenTex, index: 0)
-            enc.setFragmentSamplerState(pipelines.samplerState, index: 0)
-            enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        // Supports native bi-planar NV12 (420v/420f) AND single-plane 32BGRA with zero CPU copy.
+        if !params.hideScreenLayer {
+            if isScreenNV12,
+               let sb = screenBuffer,
+               let yTex = sharedContext.makeZeroCopyTexture(from: sb, pixelFormat: .r8Unorm, planeIndex: 0),
+               let cbcrTex = sharedContext.makeZeroCopyTexture(from: sb, pixelFormat: .rg8Unorm, planeIndex: 1) {
+                enc.setRenderPipelineState(pipelines.screenNV12Pipeline)
+                enc.setVertexBytes(&uniforms, length: MemoryLayout<SceneUniforms>.stride, index: 0)
+                enc.setFragmentBytes(&uniforms, length: MemoryLayout<SceneUniforms>.stride, index: 0)
+                enc.setFragmentTexture(yTex, index: 0)
+                enc.setFragmentTexture(cbcrTex, index: 1)
+                enc.setFragmentSamplerState(pipelines.samplerState, index: 0)
+                enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+            } else if let screenTex = (screenBuffer.flatMap { sharedContext.makeZeroCopyTexture(from: $0) }
+                ?? (stageViewport == nil ? fallbackTexture : nil)) {
+                enc.setRenderPipelineState(pipelines.screenPipeline)
+                enc.setVertexBytes(&uniforms, length: MemoryLayout<SceneUniforms>.stride, index: 0)
+                enc.setFragmentBytes(&uniforms, length: MemoryLayout<SceneUniforms>.stride, index: 0)
+                enc.setFragmentTexture(screenTex, index: 0)
+                enc.setFragmentSamplerState(pipelines.samplerState, index: 0)
+                enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+            }
         }
 
         // 3. Webcam PiP pass (zero-copy CVPixelBuffer + optional ONNX R8 segmentation mask)
@@ -1007,6 +1153,7 @@ public final class MetalZeroCopyHostView: NSView {
         enc.endEncoding()
         cmd.present(drawable)
         cmd.commit()
+        sharedContext.flushTextureCache()
     }
 
     private func uploadWebcamMaskTexture(_ bytes: [UInt8], width: Int, height: Int) -> Bool {
@@ -1104,30 +1251,70 @@ public final class MetalZeroCopyHostView: NSView {
         return tex
     }
 
-    public func startDisplayLink() {
+    private func syncDisplayLinkRunningState() {
+        guard window != nil else {
+            stopDisplayLink()
+            return
+        }
+        let shouldRun = shouldTickDisplayLink
         if #available(macOS 14.0, *) {
-            guard caDisplayLinkObj == nil else { return }
-            let link = self.displayLink(target: self, selector: #selector(handleCADisplayLink(_:)))
-            link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
-            link.add(to: .main, forMode: .common)
-            caDisplayLinkObj = link
+            if caDisplayLinkObj == nil {
+                let link = self.displayLink(target: self, selector: #selector(handleCADisplayLink(_:)))
+                link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+                link.isPaused = !shouldRun
+                link.add(to: .main, forMode: .common)
+                caDisplayLinkObj = link
+            } else if let link = caDisplayLinkObj as? CADisplayLink {
+                link.isPaused = !shouldRun
+            }
         } else {
-            guard cvDisplayLink == nil else { return }
-            var link: CVDisplayLink?
-            CVDisplayLinkCreateWithActiveCGDisplays(&link)
-            guard let link else { return }
-            let userInfo = Unmanaged.passUnretained(self).toOpaque()
-            CVDisplayLinkSetOutputCallback(link, { _, inNow, _, _, _, ctx in
-                guard let ctx else { return kCVReturnSuccess }
-                let host = Unmanaged<MetalZeroCopyHostView>.fromOpaque(ctx).takeUnretainedValue()
-                let timestamp = CFTimeInterval(inNow.pointee.videoTime) / max(1.0, CFTimeInterval(inNow.pointee.videoTimeScale))
-                DispatchQueue.main.async { [weak host] in
-                    host?.tickFrame(timestamp: timestamp)
+            if shouldRun {
+                startCVDisplayLinkIfNeeded()
+            } else if let link = cvDisplayLink, cvDisplayLinkActive {
+                CVDisplayLinkStop(link)
+                cvDisplayLinkActive = false
+            }
+        }
+    }
+
+    private func startCVDisplayLinkIfNeeded() {
+        if let link = cvDisplayLink {
+            if !cvDisplayLinkActive {
+                CVDisplayLinkStart(link)
+                cvDisplayLinkActive = true
+            }
+            return
+        }
+        var link: CVDisplayLink?
+        CVDisplayLinkCreateWithActiveCGDisplays(&link)
+        guard let link else { return }
+        let userInfo = Unmanaged.passUnretained(self).toOpaque()
+        CVDisplayLinkSetOutputCallback(link, { _, inNow, _, _, _, ctx in
+            guard let ctx else { return kCVReturnSuccess }
+            let host = Unmanaged<MetalZeroCopyHostView>.fromOpaque(ctx).takeUnretainedValue()
+            let timestamp = CFTimeInterval(inNow.pointee.videoTime) / max(1.0, CFTimeInterval(inNow.pointee.videoTimeScale))
+            DispatchQueue.main.async { [weak host] in
+                host?.tickFrame(timestamp: timestamp)
+            }
+            return kCVReturnSuccess
+        }, userInfo)
+        CVDisplayLinkStart(link)
+        cvDisplayLink = link
+        cvDisplayLinkActive = true
+    }
+
+    public func startDisplayLink() {
+        isContinuousDisplayLinkEnabled = true
+        if window != nil {
+            syncDisplayLinkRunningState()
+        } else if !isExportSuspended {
+            if #available(macOS 14.0, *) {
+                if let link = caDisplayLinkObj as? CADisplayLink {
+                    link.isPaused = false
                 }
-                return kCVReturnSuccess
-            }, userInfo)
-            CVDisplayLinkStart(link)
-            cvDisplayLink = link
+            } else {
+                startCVDisplayLinkIfNeeded()
+            }
         }
     }
 
@@ -1142,14 +1329,20 @@ public final class MetalZeroCopyHostView: NSView {
             CVDisplayLinkStop(link)
             cvDisplayLink = nil
         }
+        cvDisplayLinkActive = false
     }
 
     @available(macOS 14.0, *)
     @objc private func handleCADisplayLink(_ link: CADisplayLink) {
+        guard !isExportSuspended else {
+            link.isPaused = true
+            return
+        }
         tickFrame(timestamp: link.targetTimestamp)
     }
 
     private func tickFrame(timestamp: CFTimeInterval) {
+        guard !isExportSuspended else { return }
         onFrameTick?(timestamp)
         renderCurrentFrame()
     }

@@ -327,7 +327,7 @@ public struct TranscriptEditorView: View {
         }
         .onAppear { narration.reload(controller) }
         .onChange(of: controller.document) { _ in narration.reload(controller) }
-        .onChange(of: controller.timelineSec) { position in
+        .onReceive(controller.clockStore.$timelineSec) { position in
             if controller.playing || controller.isScrubbing { narration.editor?.followPlayback(position) }
         }
         .onChange(of: narration.operation) { progress in

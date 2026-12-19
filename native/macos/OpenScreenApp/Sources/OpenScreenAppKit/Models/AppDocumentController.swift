@@ -159,19 +159,185 @@ public struct LayoutBoundaryContext: Equatable, Sendable {
     public let maxTrailingMs: Double
 }
 
+/// Lightweight high-frequency playback/scrub clock store observed ONLY by playhead &
+/// timecode views so 60–120 Hz timeline ticks never trigger `AppDocumentController.objectWillChange`
+/// across Inspector, TopBar, Chat, Transcript, or static timeline lanes (`MAC-P0-1`).
+@MainActor
+public final class PlaybackClockStore: ObservableObject {
+    @Published public var timelineSec: Double = 0.0
+    @Published public var isScrubbing: Bool = false
+
+    public init(timelineSec: Double = 0.0, isScrubbing: Bool = false) {
+        self.timelineSec = timelineSec
+        self.isScrubbing = isScrubbing
+    }
+}
+
+/// Pre-sorted `O(log N)` cursor track index replacing per-frame linear scans (`MAC-P0-4`).
+public struct CursorTrackIndex: Sendable {
+    public let samples: [RecordedCursorSample]
+    public let clickTimestamps: [Double]
+
+    public init(samples: [RecordedCursorSample]) {
+        // Stable ascending sort by timestamp preserves deterministic tie-breaking on equal timestamps.
+        let sorted = samples.sorted { $0.timeSec < $1.timeSec }
+        self.samples = sorted
+        self.clickTimestamps = sorted.compactMap { $0.clicked ? $0.timeSec : nil }
+    }
+
+    public var isEmpty: Bool { samples.isEmpty }
+
+    /// Exact parity with linear `min(by:)`, `cursorAutoHide` (`[t - 2.0, t]`), and `recentClick` (`±0.25s`)
+    /// in `O(log N)` binary search time.
+    public func sample(
+        at sampleTimeSec: Double,
+        autoHide: Bool
+    ) -> (x: Double, y: Double, clickPulse: Float, visible: Bool, cursorType: String) {
+        let n = samples.count
+        guard n > 0 else {
+            return (0.5, 0.5, 0.0, false, "arrow")
+        }
+
+        // Lower bound: first index where samples[idx].timeSec >= sampleTimeSec
+        let hi = lowerBoundSample(atOrAfter: sampleTimeSec)
+        let nearest: RecordedCursorSample
+        if hi == 0 {
+            nearest = samples[0]
+        } else if hi >= n {
+            nearest = samples[n - 1]
+        } else {
+            let left = samples[hi - 1]
+            let right = samples[hi]
+            // Match `min(by: { abs($0.timeSec - t) < abs($1.timeSec - t) })` tie-break (earlier wins).
+            nearest = abs(left.timeSec - sampleTimeSec) <= abs(right.timeSec - sampleTimeSec) ? left : right
+        }
+
+        if !nearest.visible {
+            return (nearest.nx, nearest.ny, 0.0, false, nearest.cursorType)
+        }
+
+        if autoHide && sampleTimeSec >= 2.0 {
+            let windowStart = sampleTimeSec - 2.0
+            var recentActivity = hasClick(inRangeStart: windowStart, end: sampleTimeSec)
+            if !recentActivity {
+                let startIdx = lowerBoundSample(atOrAfter: windowStart)
+                let endIdx = upperBoundSample(after: sampleTimeSec)
+                // Scan backwards from `sampleTimeSec` (hits moving cursor in 1-3 iterations).
+                if startIdx < endIdx {
+                    var idx = endIdx - 1
+                    while idx >= startIdx {
+                        let s = samples[idx]
+                        if abs(s.nx - nearest.nx) > 0.005 || abs(s.ny - nearest.ny) > 0.005 {
+                            recentActivity = true
+                            break
+                        }
+                        if idx == startIdx { break }
+                        idx -= 1
+                    }
+                }
+            }
+            if !recentActivity {
+                return (nearest.nx, nearest.ny, 0.0, false, nearest.cursorType)
+            }
+        }
+
+        let recentClick = hasClick(inRangeStart: sampleTimeSec - 0.25, end: sampleTimeSec + 0.25)
+        return (nearest.nx, nearest.ny, recentClick ? 1.0 : 0.0, true, nearest.cursorType)
+    }
+
+    private func lowerBoundSample(atOrAfter target: Double) -> Int {
+        var lo = 0
+        var hi = samples.count
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            if samples[mid].timeSec < target {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        return lo
+    }
+
+    private func upperBoundSample(after target: Double) -> Int {
+        var lo = 0
+        var hi = samples.count
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            if samples[mid].timeSec <= target {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        return lo
+    }
+
+    private func hasClick(inRangeStart start: Double, end: Double) -> Bool {
+        let count = clickTimestamps.count
+        guard count > 0 else { return false }
+        var lo = 0
+        var hi = count
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            if clickTimestamps[mid] < start {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        return lo < count && clickTimestamps[lo] <= end
+    }
+}
+
 @MainActor
 public final class AppDocumentController: ObservableObject {
     let narration = NarrationModel()
     public let engine: OpenScreenEngine
     public let store: OpenScreenProjectStore?
     public let perfTelemetry: OpenScreenPerfTelemetry
+    public let clockStore = PlaybackClockStore()
     public private(set) var playbackClock: OpenScreenPlaybackClock
     private var coreDocument: OpenScreenDocument?
     private var commandHistory = OpenScreenCommandHistory()
 
     private var isHydratingComposition = false
+    private var documentRevision: UInt64 = 0
+    private var cachedKeptRawSpans: [(start: Double, end: Double)]?
+    private var cachedSortedClips: [AxcutClipModel]?
+    private var cachedAudioBoundaries: [Double]?
+    private var cachedAudioFadeWindows: [(start: Double, end: Double)]?
+    private var cachedProgrammeDuration: (revision: UInt64, rawDuration: Double, value: Double)?
+    private var lastAppliedMasterParams: (rate: Double, durationSec: Double, loopEnabled: Bool)?
 
-    @Published public var document: AxcutDocumentModel { didSet { previewCache = nil } }
+    private struct CachedAudioMixSegment {
+        let docRevision: UInt64
+        let muteRecording: Bool
+        let outputGain: Float
+        let playing: Bool
+        let startSec: Double
+        let endSec: Double
+        let inFadeWindow: Bool
+        let lastResolveTimelineSec: Double
+        let plan: AudioMixerPlanDTO
+    }
+    private var cachedAudioSegment: CachedAudioMixSegment?
+    /// Diagnostic counter tracking Rust `os_audio_resolve_mix_json` FFI invocations (`MAC-P0-3`).
+    public private(set) var debugAudioMixFFIResolveCount: Int = 0
+
+    @Published public var document: AxcutDocumentModel {
+        didSet {
+            documentRevision &+= 1
+            previewCache = nil
+            cachedKeptRawSpans = nil
+            cachedSortedClips = nil
+            cachedAudioBoundaries = nil
+            cachedAudioFadeWindows = nil
+            cachedAudioSegment = nil
+            cachedProgrammeDuration = nil
+            onPreviewNeedsRender?()
+        }
+    }
     @Published public var projects: [ProjectSummaryDTO] = []
     @Published public var currentProjectURL: URL?
     @Published public var mode: EditorMode = .edit
@@ -186,39 +352,90 @@ public final class AppDocumentController: ObservableObject {
             syncCompositionToLegacyEditor()
             dirty = true
             syncCoreDocumentFromModel()
+            if composition.backgroundMotion != oldValue.backgroundMotion {
+                onTransportActivityChanged?()
+            }
+            onPreviewNeedsRender?()
         }
     }
     @Published public var activeStylePresetId: String? = "builtin_openscreen"
 
-    @Published public var timelineSec: Double = 0.0
-    @Published public var playing: Bool = false
-    @Published public var isScrubbing: Bool = false
+    /// High-frequency playhead position forwarded to `clockStore` so 60–120 Hz ticks NEVER
+    /// invalidate `AppDocumentController` observers (`MAC-P0-1`).
+    public var timelineSec: Double {
+        get { clockStore.timelineSec }
+        set {
+            if clockStore.timelineSec != newValue {
+                clockStore.timelineSec = newValue
+            }
+        }
+    }
+    @Published public var playing: Bool = false {
+        didSet {
+            if playing != oldValue {
+                onTransportActivityChanged?()
+            }
+        }
+    }
+    /// Scrub state forwarded to `clockStore` so starting/stopping drag never invalidates full editor tree.
+    public var isScrubbing: Bool {
+        get { clockStore.isScrubbing }
+        set {
+            if clockStore.isScrubbing != newValue {
+                clockStore.isScrubbing = newValue
+                onTransportActivityChanged?()
+                if !newValue {
+                    onPreviewNeedsRender?()
+                }
+            }
+        }
+    }
     @Published public var playbackRate: Double = 1.0
     @Published public var outputGain: Float = 1.0 {
         didSet {
             guard !isHydratingComposition, abs(outputGain - oldValue) > 1e-4 else { return }
+            cachedAudioSegment = nil
             syncCompositionToLegacyEditor()
             dirty = true
             syncCoreDocumentFromModel()
+            refreshAudioMix(force: true)
         }
     }
     @Published public var muteRecording: Bool = false {
         didSet {
             guard !isHydratingComposition, muteRecording != oldValue else { return }
+            cachedAudioSegment = nil
             syncCompositionToLegacyEditor()
             dirty = true
             syncCoreDocumentFromModel()
+            refreshAudioMix(force: true)
         }
     }
     @Published public var loopEnabled: Bool = false
     @Published public var dirty: Bool = false
-    @Published public var latestAudioPlan: AudioMixerPlanDTO?
+    /// Non-published audio mixer plan (zero SwiftUI view subscribes to it — eliminates duplicate 120 Hz diffs).
+    public var latestAudioPlan: AudioMixerPlanDTO?
     @Published public var lastCommandLabel: String?
     @Published public var lastError: String?
     @Published var mediaError: String?
-    @Published public var cursorSamples: [RecordedCursorSample] = []
+    @Published public var cursorSamples: [RecordedCursorSample] = [] {
+        didSet {
+            primaryCursorIndex = cursorSamples.isEmpty ? nil : CursorTrackIndex(samples: cursorSamples)
+        }
+    }
     @Published public var cursorSidecarURL: URL?
-    private var cursorSamplesByAssetId: [String: [RecordedCursorSample]] = [:]
+    private var cursorSamplesByAssetId: [String: [RecordedCursorSample]] = [:] {
+        didSet {
+            var built: [String: CursorTrackIndex] = [:]
+            built.reserveCapacity(cursorSamplesByAssetId.count)
+            for (assetId, samples) in cursorSamplesByAssetId {
+                built[assetId] = CursorTrackIndex(samples: samples)
+            }
+            cursorIndexByAssetId = built
+        }
+    }
+    private var primaryCursorIndex: CursorTrackIndex?
+    private var cursorIndexByAssetId: [String: CursorTrackIndex] = [:]
     private var pendingDragUndoSnapshot: AxcutDocumentModel?
 
     private enum HistorySource {
@@ -239,9 +456,22 @@ public final class AppDocumentController: ObservableObject {
         return max(0.0, clipEnd)
     }
 
+    private var sortedClips: [AxcutClipModel] {
+        if let cached = cachedSortedClips {
+            return cached
+        }
+        let sorted = document.timeline.clips.sorted { $0.timelineStartSec < $1.timelineStartSec }
+        cachedSortedClips = sorted
+        return sorted
+    }
+
     /// Kept (non-trimmed) RAW timeline intervals in playback order, matching `openscreen_core::timeline::kept_raw_spans`.
+    /// Cached per document mutation revision (`MAC-P0-3`).
     public var keptRawSpans: [(start: Double, end: Double)] {
-        let ordered = document.timeline.clips.sorted { $0.timelineStartSec < $1.timelineStartSec }
+        if let cached = cachedKeptRawSpans {
+            return cached
+        }
+        let ordered = sortedClips
         var result: [(start: Double, end: Double)] = []
         for clip in ordered {
             let srcStart = clip.sourceStartSec
@@ -274,6 +504,7 @@ public final class AppDocumentController: ObservableObject {
                 }
             }
         }
+        cachedKeptRawSpans = result
         return result
     }
 
@@ -357,7 +588,13 @@ public final class AppDocumentController: ObservableObject {
     }
 
     public func resetPlaybackClock() {
-        playbackClock = OpenScreenPlaybackClock()
+        // Reset monotonic floor in-place without destroying/reallocating `os_clock_create()` (`MAC-P0-3`).
+        playbackClock.publishAudioState(
+            heardSec: max(0.0, timelineSec),
+            writtenSec: max(0.0, timelineSec),
+            effectiveRate: max(0.1, playbackRate),
+            playing: false
+        )
     }
 
     public static func makeEmptyFallbackDocument(title: String) -> AxcutDocumentModel {
@@ -1198,27 +1435,23 @@ public final class AppDocumentController: ObservableObject {
     // MARK: - Playback & Single Master Clock (`os_clock_*`) Sync
 
     public var lastScrubInputHostTime: CFTimeInterval?
-    public var onScrubFrameRequested: (() -> Void)?
+    public var onScrubFrameRequested: (@MainActor () -> Void)?
+    public var onTransportActivityChanged: (@MainActor () -> Void)?
+    public var onPreviewNeedsRender: (@MainActor () -> Void)?
 
     public func seek(to seconds: Double) {
         let clamped = max(0, min(seconds, max(0.01, totalDurationSec)))
-        let backward = clamped < timelineSec - 0.001
         timelineSec = clamped
         if isScrubbing {
             lastScrubInputHostTime = CACurrentMediaTime()
-            if backward {
-                resetPlaybackClock()
-            }
             LiveAudioEngine.shared.seekMasterClock(to: clamped, clock: playbackClock)
             onScrubFrameRequested?()
             return
         }
         perfTelemetry.recordA11ySync(duringScrub: false)
-        if backward {
-            resetPlaybackClock()
-        }
         LiveAudioEngine.shared.seekMasterClock(to: clamped, clock: playbackClock)
-        refreshAudioMix()
+        refreshAudioMix(force: true)
+        onPreviewNeedsRender?()
     }
 
     /// Reads authoritative 1.00x playback time exclusively from `os_clock_read_heard_state`
@@ -1229,10 +1462,12 @@ public final class AppDocumentController: ObservableObject {
         let spans = keptRawSpans
         let lastKeptEnd = spans.last?.end ?? totalDurationSec
         var heard = lastKeptEnd > 0 ? min(state.heardSec, lastKeptEnd) : max(0, state.heardSec)
+        var forcedBoundaryJump = false
         // Skip any trim cut if the hardware clock crossed into a removed span
         if !spans.isEmpty {
             let inKept = spans.contains { heard >= $0.start - 1e-4 && heard <= $0.end + 1e-4 }
             if !inKept {
+                forcedBoundaryJump = true
                 if let next = spans.first(where: { $0.start > heard }) {
                     heard = next.start
                     LiveAudioEngine.shared.seekMasterClock(to: heard, clock: playbackClock)
@@ -1249,13 +1484,21 @@ public final class AppDocumentController: ObservableObject {
             playing = false
             perfTelemetry.recordA11ySync(duringScrub: false)
         }
-        refreshAudioMix()
+        refreshAudioMix(force: forcedBoundaryJump)
         let regionRate = latestAudioPlan?.playbackRate ?? 1.0
-        LiveAudioEngine.shared.updateMasterRateAndLoop(
-            rate: regionRate * playbackRate,
-            durationSec: lastKeptEnd,
-            loopEnabled: loopEnabled
-        )
+        let effRate = regionRate * playbackRate
+        let prevMaster = lastAppliedMasterParams
+        if prevMaster == nil
+            || abs(prevMaster!.rate - effRate) > 1e-4
+            || abs(prevMaster!.durationSec - lastKeptEnd) > 1e-4
+            || prevMaster!.loopEnabled != loopEnabled {
+            lastAppliedMasterParams = (effRate, lastKeptEnd, loopEnabled)
+            LiveAudioEngine.shared.updateMasterRateAndLoop(
+                rate: effRate,
+                durationSec: lastKeptEnd,
+                loopEnabled: loopEnabled
+            )
+        }
     }
 
     public func advancePlayback(deltaSec: Double) {
@@ -1295,10 +1538,10 @@ public final class AppDocumentController: ObservableObject {
         }
         playing.toggle()
         syncAudioAssetsToEngine()
-        refreshAudioMix()
+        refreshAudioMix(force: true)
         let effectiveRate = (latestAudioPlan?.playbackRate ?? 1.0) * playbackRate
+        lastAppliedMasterParams = (effectiveRate, lastKept, loopEnabled)
         if playing {
-            resetPlaybackClock()
             LiveAudioEngine.shared.startMasterPlayback(
                 atTimelineSec: timelineSec,
                 durationSec: lastKept,
@@ -1323,18 +1566,147 @@ public final class AppDocumentController: ObservableObject {
         }
     }
 
-    public func refreshAudioMix() {
+    /// Computes sorted audio mix boundary timestamps and fade-ramp windows once per document revision.
+    private func audioMixTopology() -> (boundaries: [Double], fadeWindows: [(start: Double, end: Double)]) {
+        if let b = cachedAudioBoundaries, let f = cachedAudioFadeWindows {
+            return (b, f)
+        }
+        var edges: [Double] = [0.0, max(0.0, totalDurationSec)]
+        var fades: [(start: Double, end: Double)] = []
+        for clip in sortedClips {
+            edges.append(max(0.0, clip.timelineStartSec))
+            edges.append(max(0.0, clip.timelineEndSec))
+        }
+        for span in keptRawSpans {
+            edges.append(max(0.0, span.start))
+            edges.append(max(0.0, span.end))
+        }
+        for mute in document.timeline.muteRanges {
+            edges.append(max(0.0, mute.startSec))
+            edges.append(max(0.0, mute.endSec))
+        }
+        for spd in document.timeline.speedRanges {
+            edges.append(max(0.0, spd.startSec))
+            edges.append(max(0.0, spd.endSec))
+        }
+        if let legacy = document.legacyEditor,
+           case let .array(regions) = legacy["speedRegions"] {
+            for item in regions {
+                if case let .object(obj) = item {
+                    if case let .double(s) = obj["startMs"] { edges.append(max(0.0, s / 1000.0)) }
+                    if case let .double(e) = obj["endMs"] { edges.append(max(0.0, e / 1000.0)) }
+                }
+            }
+        }
+        for track in document.audioTracks {
+            let s = max(0.0, track.startMs / 1000.0)
+            let e = max(s, track.endMs / 1000.0)
+            edges.append(s)
+            edges.append(e)
+            if track.fadeInMs > 0 {
+                let fiEnd = min(e, s + Double(track.fadeInMs) / 1000.0)
+                edges.append(fiEnd)
+                fades.append((s, fiEnd))
+            }
+            if track.fadeOutMs > 0 {
+                let foStart = max(s, e - Double(track.fadeOutMs) / 1000.0)
+                edges.append(foStart)
+                fades.append((foStart, e))
+            }
+            if let cid = track.clipId,
+               let clip = sortedClips.first(where: { $0.id == cid }),
+               let srcStart = track.sourceStartSec,
+               let srcEnd = track.sourceEndSec {
+                let base = clip.timelineStartSec - clip.sourceStartSec
+                edges.append(max(0.0, base + srcStart))
+                edges.append(max(0.0, base + srcEnd))
+            }
+        }
+        edges.sort()
+        var deduped: [Double] = []
+        deduped.reserveCapacity(edges.count)
+        for v in edges where v.isFinite {
+            if let last = deduped.last, abs(v - last) < 1e-6 { continue }
+            deduped.append(v)
+        }
+        cachedAudioBoundaries = deduped
+        cachedAudioFadeWindows = fades
+        return (deduped, fades)
+    }
+
+    private func audioSegmentInterval(for t: Double) -> (start: Double, end: Double, inFade: Bool) {
+        let (boundaries, fadeWindows) = audioMixTopology()
+        let inFade = fadeWindows.contains { t >= $0.start - 1e-4 && t <= $0.end + 1e-4 }
+        // Binary search for the segment [loEdge, hiEdge) containing `t`
+        var lo = 0
+        var hi = boundaries.count
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            if boundaries[mid] <= t + 1e-9 {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        let segStart = lo > 0 ? boundaries[lo - 1] : 0.0
+        var segEnd = lo < boundaries.count ? boundaries[lo] : Double.greatestFiniteMagnitude
+        // If standalone audio tracks coexist with trims/speed regions (programme-time placement),
+        // bound the cached segment to 0.15s so track entry/exit stays sample-accurate.
+        if !document.audioTracks.isEmpty
+            && (!document.timeline.trimRanges.isEmpty || !document.timeline.speedRanges.isEmpty) {
+            segEnd = min(segEnd, t + 0.15)
+        }
+        return (segStart, segEnd, inFade)
+    }
+
+    public func refreshAudioMix(force: Bool = false) {
         guard let coreDocument else { return }
-        latestAudioPlan = try? coreDocument.resolveAudioMix(
-            timelineSec: timelineSec,
+        let t = timelineSec
+
+        if !force,
+           let cached = cachedAudioSegment,
+           cached.docRevision == documentRevision,
+           cached.muteRecording == muteRecording,
+           abs(cached.outputGain - outputGain) <= 1e-5,
+           cached.playing == playing,
+           t >= cached.startSec - 1e-6,
+           t < cached.endSec - 1e-6 {
+            let fadeTickNeeded = cached.inFadeWindow && abs(t - cached.lastResolveTimelineSec) >= (1.0 / 15.0)
+            if !fadeTickNeeded {
+                // Piecewise-constant interior of a clip/region: zero FFI, zero JSONDecoder, zero audio reschedule!
+                latestAudioPlan = cached.plan
+                return
+            }
+        }
+
+        debugAudioMixFFIResolveCount += 1
+        let resolved = try? coreDocument.resolveAudioMix(
+            timelineSec: t,
             muteRecording: muteRecording
         )
-        if let plan = latestAudioPlan, !isScrubbing {
-            LiveAudioEngine.shared.applyMixerPlan(
-                plan,
-                masterGain: outputGain,
-                playing: playing
+        latestAudioPlan = resolved
+        if let plan = resolved {
+            let seg = audioSegmentInterval(for: t)
+            cachedAudioSegment = CachedAudioMixSegment(
+                docRevision: documentRevision,
+                muteRecording: muteRecording,
+                outputGain: outputGain,
+                playing: playing,
+                startSec: seg.start,
+                endSec: seg.end,
+                inFadeWindow: seg.inFade,
+                lastResolveTimelineSec: t,
+                plan: plan
             )
+            if !isScrubbing {
+                LiveAudioEngine.shared.applyMixerPlan(
+                    plan,
+                    masterGain: outputGain,
+                    playing: playing
+                )
+            }
+        } else {
+            cachedAudioSegment = nil
         }
     }
 
@@ -1826,55 +2198,36 @@ public final class AppDocumentController: ObservableObject {
     }
 
     public func cursorSample(at timelineSec: Double) -> (x: Double, y: Double, clickPulse: Float, visible: Bool, cursorType: String) {
-        guard !document.timeline.clips.isEmpty else {
+        let orderedClips = sortedClips
+        guard !orderedClips.isEmpty else {
             return (0.5, 0.5, 0.0, false, "arrow")
         }
-        let orderedClips = document.timeline.clips.sorted { $0.timelineStartSec < $1.timelineStartSec }
         let activeClip = orderedClips.first(where: { timelineSec >= $0.timelineStartSec - 1e-4 && timelineSec < $0.timelineEndSec })
             ?? (timelineSec >= (orderedClips.last?.timelineStartSec ?? 0) ? orderedClips.last : orderedClips.first)
 
-        let activeSamples: [RecordedCursorSample]
+        let activeIndex: CursorTrackIndex?
         let sampleTimeSec: Double
         if let clip = activeClip {
-            if let assetSamples = cursorSamplesByAssetId[clip.assetId] {
-                activeSamples = assetSamples
-            } else if cursorSamplesByAssetId.isEmpty && !cursorSamples.isEmpty
-                && (clip.assetId == document.project.primaryAssetId || clip.id == orderedClips.first?.id) {
-                activeSamples = cursorSamples
+            if let assetIndex = cursorIndexByAssetId[clip.assetId] {
+                activeIndex = assetIndex
+            } else if cursorIndexByAssetId.isEmpty,
+                      let primary = primaryCursorIndex,
+                      (clip.assetId == document.project.primaryAssetId || clip.id == orderedClips.first?.id) {
+                activeIndex = primary
             } else {
                 // This clip has no cursor sidecar — do not leak a frozen cursor from another clip.
                 return (0.5, 0.5, 0.0, false, "arrow")
             }
             sampleTimeSec = clip.sourceStartSec + max(0, timelineSec - clip.timelineStartSec)
         } else {
-            activeSamples = cursorSamples
+            activeIndex = primaryCursorIndex
             sampleTimeSec = timelineSec
         }
 
-        guard !activeSamples.isEmpty else {
+        guard let activeIndex, !activeIndex.isEmpty else {
             return (0.5, 0.5, 0.0, false, "arrow")
         }
-        guard let nearest = activeSamples.min(by: { abs($0.timeSec - sampleTimeSec) < abs($1.timeSec - sampleTimeSec) }) else {
-            return (0.5, 0.5, 0.0, false, "arrow")
-        }
-        if !nearest.visible {
-            return (nearest.nx, nearest.ny, 0.0, false, nearest.cursorType)
-        }
-        if composition.cursorAutoHide {
-            let windowStart = sampleTimeSec - 2.0
-            let recentActivity = activeSamples.contains { s in
-                s.timeSec >= windowStart && s.timeSec <= sampleTimeSec && (
-                    s.clicked ||
-                    abs(s.nx - nearest.nx) > 0.005 ||
-                    abs(s.ny - nearest.ny) > 0.005
-                )
-            }
-            if sampleTimeSec >= 2.0 && !recentActivity {
-                return (nearest.nx, nearest.ny, 0.0, false, nearest.cursorType)
-            }
-        }
-        let recentClick = activeSamples.contains { $0.clicked && abs($0.timeSec - sampleTimeSec) <= 0.25 }
-        return (nearest.nx, nearest.ny, recentClick ? 1.0 : 0.0, true, nearest.cursorType)
+        return activeIndex.sample(at: sampleTimeSec, autoHide: composition.cursorAutoHide)
     }
 
     /// Splits the clip at `timelineSec` using `openscreen-core::commands::SplitClip`.
@@ -2573,7 +2926,16 @@ public final class AppDocumentController: ObservableObject {
     }
 
     func programmeTime(_ raw: Double) -> Double {
-        coreDocument?.programmeTime(raw: raw) ?? raw
+        if let cached = cachedProgrammeDuration,
+           cached.revision == documentRevision,
+           abs(cached.rawDuration - raw) < 1e-9 {
+            return cached.value
+        }
+        let val = coreDocument?.programmeTime(raw: raw) ?? raw
+        if abs(raw - totalDurationSec) < 1e-6 {
+            cachedProgrammeDuration = (documentRevision, raw, val)
+        }
+        return val
     }
 
     /// Keep timeline coordinates out of the media model. The same Rust operation

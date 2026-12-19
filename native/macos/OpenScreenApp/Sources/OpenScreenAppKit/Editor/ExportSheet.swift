@@ -1,8 +1,42 @@
 import AppKit
 import Foundation
 import OpenScreenCoreBridge
+import QuartzCore
 import SwiftUI
 import UniformTypeIdentifiers
+
+public extension Notification.Name {
+    /// Posted on `MainActor` whenever `NativeExportCoordinator.isAnyExportActive` transitions
+    /// so live Metal preview host views suspend `CADisplayLink` during export (`EXP-P0-1`).
+    static let openScreenExportActivityDidChange = Notification.Name("com.getopenscreen.exportActivityDidChange")
+}
+
+private final class ExportProgressThrottle: @unchecked Sendable {
+    private let lock = NSLock()
+    private let minIntervalSec: CFTimeInterval
+    private var lastEmitHostTime: CFTimeInterval = 0
+
+    init(minIntervalSec: CFTimeInterval = 0.10) {
+        self.minIntervalSec = minIntervalSec
+    }
+
+    func shouldEmit(frame: UInt64, total: UInt64) -> Bool {
+        if frame == 0 || frame >= total {
+            lock.lock()
+            lastEmitHostTime = CACurrentMediaTime()
+            lock.unlock()
+            return true
+        }
+        let now = CACurrentMediaTime()
+        lock.lock()
+        defer { lock.unlock() }
+        if (now - lastEmitHostTime) >= minIntervalSec {
+            lastEmitHostTime = now
+            return true
+        }
+        return false
+    }
+}
 
 public enum NativeExportFormat: String, CaseIterable, Identifiable, Sendable {
     case mp4 = "MP4 (VideoToolbox)"
@@ -62,8 +96,10 @@ public final class NativeExportCoordinator: ObservableObject {
         didSet {
             if isExporting && !oldValue {
                 Self.activeExportCount += 1
+                NotificationCenter.default.post(name: .openScreenExportActivityDidChange, object: self)
             } else if !isExporting && oldValue {
                 Self.activeExportCount = max(0, Self.activeExportCount - 1)
+                NotificationCenter.default.post(name: .openScreenExportActivityDidChange, object: self)
             }
         }
     }
@@ -97,6 +133,8 @@ public final class NativeExportCoordinator: ObservableObject {
         destinationURL: URL
     ) {
         cancel()
+        // Pause live playback immediately so preview decoders & audio stop competing with export (`EXP-P0-1`).
+        controller.stopPlayback()
         progress = 0
         errorMessage = nil
         exportedURL = nil
@@ -110,7 +148,7 @@ public final class NativeExportCoordinator: ObservableObject {
             width: dims.width, height: dims.height,
             fps: Double(format == .gif ? min(30, fps) : fps),
             format: format == .gif ? .gif : .mp4,
-            quality: quality == .p720 ? .balanced : .high,
+            quality: quality == .p720 ? .balanced : ((quality == .matchRecording || quality == .p2160) ? .master : .high),
             outputPath: destinationURL.path,
             muteRecording: controller.muteRecording
         )
@@ -119,8 +157,9 @@ public final class NativeExportCoordinator: ObservableObject {
             let plan = try OpenScreenDocument(json: snapshot).exportPlan(config)
             lastExportPlan = plan
             let total = max(1, plan.totalFrames)
+            let progressThrottle = ExportProgressThrottle(minIntervalSec: 0.10)
             let job = NativeRenderJob { [weak self] frame in
-                guard frame % 6 == 0 else { return }
+                guard progressThrottle.shouldEmit(frame: frame, total: total) else { return }
                 Task { @MainActor [weak self] in
                     guard let self, self.isExporting else { return }
                     self.progress = min(0.99, Double(frame) / Double(total))

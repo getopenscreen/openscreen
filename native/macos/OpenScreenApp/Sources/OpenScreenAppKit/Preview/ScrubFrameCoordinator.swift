@@ -101,12 +101,18 @@ public struct ScrubFrameCoordinator<Frame> {
     public private(set) var publishedStillBucket: Int?
     public private(set) var settleStartedHostTime: Double = 0
 
-    public init(maxCacheFrames: Int = 32) {
+    public init(maxCacheFrames: Int = 150) {
         self.maxCacheFrames = max(4, maxCacheFrames)
     }
 
     public static func bucket(for seconds: Double) -> Int {
         Int((max(0, seconds) * 30.0).rounded())
+    }
+
+    /// Native PTS frame index using the clip's nominal frame duration (no 30 Hz aliasing on 60–120 fps clips).
+    public func frameIndex(for seconds: Double) -> Int {
+        let fps = 1.0 / Self.sanitizedFrameDuration(nominalFrameDurationSec)
+        return Int((max(0, seconds) * fps).rounded())
     }
 
     public static func clampSourceSec(_ sourceSec: Double, duration: Double) -> Double {
@@ -172,7 +178,7 @@ public struct ScrubFrameCoordinator<Frame> {
         hostTime: Double
     ) -> LookupOutcome {
         let clampedSec = Self.clampSourceSec(rawSourceSec, duration: assetDurationSec)
-        let bucket = Self.bucket(for: clampedSec)
+        let bucket = frameIndex(for: clampedSec)
         let wasLive = lastModeWasLive || isScrubbing
         isScrubbing = scrubbing
         lastModeWasLive = scrubbing
@@ -190,12 +196,11 @@ public struct ScrubFrameCoordinator<Frame> {
             }
         }
 
-        let cacheHitTolerance = max(0.055, nominalFrameDurationSec * 1.55)
-        if let entry = frameCache[bucket], abs(entry.actualSec - clampedSec) <= cacheHitTolerance {
+        if let (hitBucket, entry) = lookupCachedEntry(near: clampedSec, preferredBucket: bucket) {
             lastValidFrame = entry.frame
             lastValidFrameSec = entry.actualSec
             lastDisplayedRequestSeq = currentSeq
-            touchCacheBucket(bucket)
+            touchCacheBucket(hitBucket)
             // Cancel any stale unstarted scrub decode now that the cache satisfied the latest target.
             if !needsStill {
                 pendingRequest = nil
@@ -308,6 +313,60 @@ public struct ScrubFrameCoordinator<Frame> {
         return req
     }
 
+    /// Inserts intermediate decoded GOP frames into the LRU cache without altering
+    /// `lastValidFrame` or display state, turning O(G^2) backward scrubs into O(1) cache hits.
+    public mutating func cacheIntermediateFrames(
+        _ samples: [(frame: Frame, actualSec: Double)],
+        loadGeneration gen: UInt64
+    ) {
+        guard gen == loadGeneration, !samples.isEmpty else { return }
+        for sample in samples {
+            let clamped = Self.clampSourceSec(sample.actualSec, duration: assetDurationSec)
+            let key = frameIndex(for: clamped)
+            insertCache(frame: sample.frame, actualSec: clamped, bucket: key)
+        }
+    }
+
+    /// Direct non-mutating/LRU-promoting cache lookup for synchronous benchmark & scrub paths.
+    public mutating func lookupCachedFrame(atSourceSec rawSourceSec: Double) -> CachedEntry? {
+        let clampedSec = Self.clampSourceSec(rawSourceSec, duration: assetDurationSec)
+        let bucket = frameIndex(for: clampedSec)
+        guard let (hitBucket, entry) = lookupCachedEntry(near: clampedSec, preferredBucket: bucket) else {
+            return nil
+        }
+        touchCacheBucket(hitBucket)
+        lastValidFrame = entry.frame
+        lastValidFrameSec = entry.actualSec
+        requestSeq &+= 1
+        lastDisplayedRequestSeq = requestSeq
+        targetSec = clampedSec
+        return entry
+    }
+
+    private func lookupCachedEntry(near clampedSec: Double, preferredBucket: Int) -> (Int, CachedEntry)? {
+        let exactTolerance = max(0.055, nominalFrameDurationSec * 1.55)
+        if let entry = frameCache[preferredBucket], abs(entry.actualSec - clampedSec) <= exactTolerance {
+            return (preferredBucket, entry)
+        }
+        // Adjacent frame-index check handles minor PTS / 600-timescale rounding without aliasing distinct frames.
+        let neighborTolerance = nominalFrameDurationSec * 0.65
+        var best: (Int, CachedEntry, Double)? = nil
+        for candidate in [preferredBucket - 1, preferredBucket + 1] where candidate >= 0 {
+            if let entry = frameCache[candidate] {
+                let dist = abs(entry.actualSec - clampedSec)
+                if dist <= neighborTolerance {
+                    if best == nil || dist < best!.2 {
+                        best = (candidate, entry, dist)
+                    }
+                }
+            }
+        }
+        if let best {
+            return (best.0, best.1)
+        }
+        return nil
+    }
+
     /// Commits a decoded frame from the background worker, strictly guarding against
     /// clip changes, stale out-of-order completions, and backward jumps away from the
     /// active scrub target.
@@ -317,7 +376,7 @@ public struct ScrubFrameCoordinator<Frame> {
         for request: DecodeRequest
     ) -> CommitOutcome {
         let actualSec = Self.clampSourceSec(rawActualSec, duration: assetDurationSec)
-        let actualBucket = Self.bucket(for: actualSec)
+        let actualBucket = frameIndex(for: actualSec)
         guard request.loadGeneration == loadGeneration else {
             return CommitOutcome(
                 acceptedForDisplay: false,
@@ -326,11 +385,11 @@ public struct ScrubFrameCoordinator<Frame> {
             )
         }
 
-        // Always cache under the frame's TRUE presentation bucket.
+        // Always cache under the frame's TRUE native PTS frame index.
         insertCache(frame: frame, actualSec: actualSec, bucket: actualBucket)
 
-        // Only alias under the requested bucket when actualSec truly covers the requested time.
-        let reqBucket = Self.bucket(for: request.sourceSec)
+        // Only alias under the requested index when actualSec truly covers the requested time.
+        let reqBucket = frameIndex(for: request.sourceSec)
         let aliasTolerance = max(0.04, nominalFrameDurationSec * 1.15)
         if reqBucket != actualBucket && abs(actualSec - request.sourceSec) <= aliasTolerance {
             insertCache(frame: frame, actualSec: actualSec, bucket: reqBucket)
@@ -363,7 +422,7 @@ public struct ScrubFrameCoordinator<Frame> {
         let publishStill = accept
             && !isScrubbing
             && pendingRequest == nil
-            && (request.needsStillImage || publishedStillBucket != Self.bucket(for: targetSec))
+            && (request.needsStillImage || publishedStillBucket != frameIndex(for: targetSec))
         return CommitOutcome(
             acceptedForDisplay: accept,
             shouldPublishPausedStill: publishStill,
@@ -400,7 +459,7 @@ public struct ScrubFrameCoordinator<Frame> {
         lastValidFrameSec = actualSec
         lastDisplayedRequestSeq = requestSeq
         lastDecodedSourceSec = actualSec
-        let actualBucket = Self.bucket(for: actualSec)
+        let actualBucket = frameIndex(for: actualSec)
         insertCache(frame: frame, actualSec: actualSec, bucket: actualBucket)
         return true
     }
@@ -408,7 +467,7 @@ public struct ScrubFrameCoordinator<Frame> {
     public mutating func markPausedStillPublished(forTargetSec sourceSec: Double, loadGeneration gen: UInt64) -> Bool {
         guard gen == loadGeneration else { return false }
         let clamped = Self.clampSourceSec(sourceSec, duration: assetDurationSec)
-        publishedStillBucket = Self.bucket(for: clamped)
+        publishedStillBucket = frameIndex(for: clamped)
         settleStartedHostTime = 0
         return true
     }
@@ -425,7 +484,7 @@ public struct ScrubFrameCoordinator<Frame> {
     public func isSettlingPausedStill(targetSec rawTargetSec: Double, hostTime: Double) -> Bool {
         guard lastValidFrame != nil else { return false }
         let clamped = Self.clampSourceSec(rawTargetSec, duration: assetDurationSec)
-        let targetBucket = Self.bucket(for: clamped)
+        let targetBucket = frameIndex(for: clamped)
         guard publishedStillBucket != targetBucket else { return false }
         if lastModeWasLive || isScrubbing {
             return true
@@ -527,22 +586,28 @@ public struct WebcamMaskScrubGate: Sendable {
 
 /// Zero-copy VideoToolbox `AVAssetReader` scrub decoder.
 ///
-/// Accessed exclusively on `ZeroCopyPreviewPlayer.decodeQueue`.
-/// - Outputs IOSurface-backed, Metal-compatible `kCVPixelFormatType_32BGRA` `CVPixelBuffer`s
-///   directly from VideoToolbox hardware decode (**ZERO `CGImage` roundtrip, ZERO CPU copy!**).
+/// Accessed exclusively on a player's dedicated serial `decodeQueue`.
+/// - Outputs IOSurface-backed, Metal-compatible `CVPixelBuffer`s directly from VideoToolbox
+///   hardware decode (`kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange` for zero-CSC screen
+///   scrubbing or `kCVPixelFormatType_32BGRA` for ONNX-compatible webcam scrubbing — ZERO CPU copy!).
 /// - Maintains a 1-frame lookahead (`current`, `next`) so every target timestamp `t` in
 ///   `[current.pts, next.pts)` resolves with exact frame-interval accuracy on both CFR and
 ///   VFR / OBS `.mp4` streams, with < 1ms incremental forward stepping inside the open reader.
-/// - Recreates the reader cleanly on backward scrub or long forward jumps (> 0.75s) and
-///   automatically rotates the reader after `maxSamplesPerSession` reads to avoid VideoToolbox
-///   `CVPixelBufferPool` pressure.
+/// - Collects EVERY intermediate decoded `CVPixelBuffer` across GOP sweeps and forward steps so
+///   backward scrubbing across a 1–2s GOP hits the LRU cache in < 1ms (`O(G)` instead of `O(G^2)`!).
 internal final class ZeroCopyAssetReaderSession {
     struct DecodedSample {
         let buffer: CVPixelBuffer
         let ptsSec: Double
     }
 
+    struct DecodeBatch {
+        let target: DecodedSample
+        let intermediates: [DecodedSample]
+    }
+
     let path: String
+    let pixelFormat: OSType
     private let asset: AVURLAsset
     private let track: AVAssetTrack
     let frameDurationSec: Double
@@ -551,16 +616,26 @@ internal final class ZeroCopyAssetReaderSession {
     private var output: AVAssetReaderTrackOutput?
     private var currentSample: DecodedSample?
     private var nextSample: DecodedSample?
+    private var lastRequestedTargetSec: Double?
     private var reachedEOF: Bool = false
     private var samplesReadFromCurrentReader: Int = 0
-    private let maxSamplesPerSession = 96
-    private let maxForwardReuseGapSec = 0.75
+    private(set) var readerOpenCount: Int = 0
+    private let maxSamplesPerSession = 720
+    private let maxForwardReuseGapSec = 1.5
+    private let maxCollectedIntermediates = 140
 
-    init(path: String, asset: AVURLAsset, track: AVAssetTrack, frameDurationSec: Double) {
+    init(
+        path: String,
+        asset: AVURLAsset,
+        track: AVAssetTrack,
+        frameDurationSec: Double,
+        pixelFormat: OSType = kCVPixelFormatType_32BGRA
+    ) {
         self.path = path
         self.asset = asset
         self.track = track
         self.frameDurationSec = min(0.1, max(1.0 / 120.0, frameDurationSec))
+        self.pixelFormat = pixelFormat
     }
 
     deinit {
@@ -579,18 +654,29 @@ internal final class ZeroCopyAssetReaderSession {
 
     /// Decodes the exact hardware `CVPixelBuffer` covering `targetSec` with zero CPU copy.
     func decodeFrame(at targetSec: Double) -> DecodedSample? {
+        decodeFrameCollectingIntermediates(at: targetSec)?.target
+    }
+
+    /// Decodes `targetSec` and returns every intermediate decoded `CVPixelBuffer` encountered
+    /// during forward stepping or backward GOP sweep so callers populate the LRU cache cleanly.
+    func decodeFrameCollectingIntermediates(at targetSec: Double) -> DecodeBatch? {
         let target = max(0, targetSec.isFinite ? targetSec : 0)
+        let isBackwardSeek = (lastRequestedTargetSec.map { target < $0 - 0.004 } ?? false)
+            || (currentSample.map { target < $0.ptsSec - 0.004 } ?? false)
+        lastRequestedTargetSec = target
 
         // Fast-path 1: target is ALREADY inside the held [current.pts, next.pts) interval (0ms).
         if let cur = currentSample {
             if let nxt = nextSample {
                 if target >= cur.ptsSec - 0.004 && target < nxt.ptsSec - 0.002 {
-                    return cur
+                    return DecodeBatch(target: cur, intermediates: [])
                 }
             } else if reachedEOF && target >= cur.ptsSec - 0.004 {
-                return cur
+                return DecodeBatch(target: cur, intermediates: [])
             }
         }
+
+        var intermediates: [DecodedSample] = []
 
         // Fast-path 2: incremental forward step within the active AVAssetReader (< 1-3ms).
         if let cur = currentSample,
@@ -598,40 +684,71 @@ internal final class ZeroCopyAssetReaderSession {
            samplesReadFromCurrentReader < maxSamplesPerSession,
            target >= cur.ptsSec - 0.004,
            (target - cur.ptsSec) <= maxForwardReuseGapSec {
-            if let stepped = advanceCurrentReader(to: target) {
-                return stepped
+            if let stepped = advanceCurrentReader(to: target, collectingInto: &intermediates) {
+                if let nxt = nextSample {
+                    appendIntermediate(nxt, into: &intermediates)
+                }
+                return DecodeBatch(target: stepped, intermediates: intermediates)
             }
         }
 
-        // Random seek / backward scrub / reader rotation: open a fresh hardware reader.
-        let standardLeadIn = max(0.0, target - max(0.15, frameDurationSec * 4.0))
-        if let sample = openAndSeek(leadInSec: standardLeadIn, targetSec: target, allowOvershootFallback: standardLeadIn <= 0.001) {
-            return sample
+        // Random seek / backward GOP sweep / reader rotation: open a fresh hardware reader.
+        // On backward scrub, widen lead-in to sweep up to a full 2s GOP (~60-120 frames) ONCE
+        // so all preceding frames land in the LRU cache for <1ms backward scrub hits!
+        let gopSweepLeadInSec = isBackwardSeek
+            ? min(2.0, max(1.0, frameDurationSec * 120.0))
+            : max(0.20, frameDurationSec * 6.0)
+        let standardLeadIn = max(0.0, target - gopSweepLeadInSec)
+        if let sample = openAndSeek(
+            leadInSec: standardLeadIn,
+            targetSec: target,
+            allowOvershootFallback: standardLeadIn <= 0.001,
+            collectingInto: &intermediates
+        ) {
+            return DecodeBatch(target: sample, intermediates: intermediates)
         }
 
         // VFR gap or EOF tail fallback: widen lead-in to capture held VFR/tail frames.
         if standardLeadIn > 0.001 {
-            let wideLeadIn = max(0.0, target - 2.0)
-            if let sample = openAndSeek(leadInSec: wideLeadIn, targetSec: target, allowOvershootFallback: wideLeadIn <= 0.001) {
-                return sample
+            intermediates.removeAll(keepingCapacity: true)
+            let wideLeadIn = max(0.0, target - 2.5)
+            if let sample = openAndSeek(
+                leadInSec: wideLeadIn,
+                targetSec: target,
+                allowOvershootFallback: wideLeadIn <= 0.001,
+                collectingInto: &intermediates
+            ) {
+                return DecodeBatch(target: sample, intermediates: intermediates)
             }
             if wideLeadIn > 0.001 {
-                return openAndSeek(leadInSec: 0.0, targetSec: target, allowOvershootFallback: true)
+                intermediates.removeAll(keepingCapacity: true)
+                if let sample = openAndSeek(
+                    leadInSec: 0.0,
+                    targetSec: target,
+                    allowOvershootFallback: true,
+                    collectingInto: &intermediates
+                ) {
+                    return DecodeBatch(target: sample, intermediates: intermediates)
+                }
             }
         }
 
-        return currentSample
+        if let cur = currentSample {
+            return DecodeBatch(target: cur, intermediates: intermediates)
+        }
+        return nil
     }
 
     private func openAndSeek(
         leadInSec: Double,
         targetSec: Double,
-        allowOvershootFallback: Bool
+        allowOvershootFallback: Bool,
+        collectingInto intermediates: inout [DecodedSample]
     ) -> DecodedSample? {
         cancel()
         guard let newReader = try? AVAssetReader(asset: asset) else { return nil }
         let outputSettings: [String: Any] = [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferPixelFormatTypeKey as String: pixelFormat,
             kCVPixelBufferMetalCompatibilityKey as String: true,
             kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any],
         ]
@@ -644,6 +761,7 @@ internal final class ZeroCopyAssetReaderSession {
             duration: .positiveInfinity
         )
         guard newReader.startReading() else { return nil }
+        readerOpenCount += 1
 
         reader = newReader
         output = newOutput
@@ -666,11 +784,21 @@ internal final class ZeroCopyAssetReaderSession {
         if nextSample == nil {
             reachedEOF = true
         }
-        return advanceCurrentReader(to: targetSec)
+        let targetSample = advanceCurrentReader(to: targetSec, collectingInto: &intermediates)
+        if let nxt = nextSample {
+            appendIntermediate(nxt, into: &intermediates)
+        }
+        return targetSample
     }
 
-    private func advanceCurrentReader(to targetSec: Double) -> DecodedSample? {
+    private func advanceCurrentReader(
+        to targetSec: Double,
+        collectingInto intermediates: inout [DecodedSample]
+    ) -> DecodedSample? {
         while let nxt = nextSample, nxt.ptsSec <= targetSec + 0.002 {
+            if let prev = currentSample {
+                appendIntermediate(prev, into: &intermediates)
+            }
             currentSample = nxt
             nextSample = readNextSample()
             if nextSample == nil {
@@ -679,6 +807,13 @@ internal final class ZeroCopyAssetReaderSession {
             }
         }
         return currentSample
+    }
+
+    private func appendIntermediate(_ sample: DecodedSample, into intermediates: inout [DecodedSample]) {
+        if intermediates.count >= maxCollectedIntermediates {
+            intermediates.removeFirst()
+        }
+        intermediates.append(sample)
     }
 
     private func readNextSample() -> DecodedSample? {

@@ -50,6 +50,9 @@ private final class MasterClockPublisherState: @unchecked Sendable {
         lock.unlock()
 
         newClock.isAudioActive = true
+        // Reset AtomicPlaybackClock's monotonic floor (`last_reported_bits`) in-place
+        // without reallocating `os_clock_create()`.
+        newClock.publishAudioState(heardSec: clampedStart, writtenSec: clampedStart, effectiveRate: safeRate, playing: false)
         newClock.publishAudioState(heardSec: clampedStart, writtenSec: clampedStart + 0.04, effectiveRate: safeRate, playing: true)
     }
 
@@ -80,12 +83,22 @@ private final class MasterClockPublisherState: @unchecked Sendable {
         lock.unlock()
 
         newClock.isAudioActive = true
+        // Reset AtomicPlaybackClock's monotonic floor in-place so backward scrubs
+        // reuse the existing Rust clock handle (zero `os_clock_create` heap churn).
         newClock.publishAudioState(
             heardSec: clamped,
-            writtenSec: clamped + (wasPlaying ? 0.04 : 0.0),
+            writtenSec: clamped,
             effectiveRate: currentRate,
-            playing: wasPlaying
+            playing: false
         )
+        if wasPlaying {
+            newClock.publishAudioState(
+                heardSec: clamped,
+                writtenSec: clamped + 0.04,
+                effectiveRate: currentRate,
+                playing: true
+            )
+        }
         return (wasPlaying, currentRate)
     }
 
@@ -162,7 +175,7 @@ public final class LiveAudioEngine: ObservableObject {
     public static let shared = LiveAudioEngine()
 
     @Published public private(set) var isEngineRunning: Bool = false
-    @Published public private(set) var currentPlan: AudioMixerPlanDTO?
+    public private(set) var currentPlan: AudioMixerPlanDTO?
     @Published public private(set) var trackStates: [String: AudioTrackRuntimeState] = [:]
     @Published public private(set) var outputDevices: [CoreAudioOutputDevice] = []
     @Published public private(set) var primaryGainApplied: Float = 1.0
@@ -241,14 +254,14 @@ public final class LiveAudioEngine: ObservableObject {
 
     public func startEngineIfNeeded() {
         guard !engine.isRunning else {
-            isEngineRunning = true
+            if !isEngineRunning { isEngineRunning = true }
             return
         }
         do {
             try engine.start()
-            isEngineRunning = true
+            if !isEngineRunning { isEngineRunning = true }
         } catch {
-            isEngineRunning = false
+            if isEngineRunning { isEngineRunning = false }
         }
     }
 
@@ -258,7 +271,7 @@ public final class LiveAudioEngine: ObservableObject {
         if engine.isRunning {
             engine.stop()
         }
-        isEngineRunning = false
+        if isEngineRunning { isEngineRunning = false }
     }
 
     private func stopAllPlayers() {
@@ -268,7 +281,9 @@ public final class LiveAudioEngine: ObservableObject {
             pair.player.stop()
             auxiliarySchedules.removeValue(forKey: trackId)
         }
-        activeAuxiliaryTrackIds = []
+        if !activeAuxiliaryTrackIds.isEmpty {
+            activeAuxiliaryTrackIds = []
+        }
     }
 
     public func registerDocumentAssets(_ assetMap: [String: URL]) {
@@ -461,12 +476,19 @@ public final class LiveAudioEngine: ObservableObject {
         let isPlaying = playing ?? masterState.isCurrentlyPlaying()
         let now = CACurrentMediaTime()
         currentPlan = plan
-        primaryMutedApplied = plan.primaryMuted
-        primaryGainApplied = plan.primaryMuted ? 0.0 : (plan.primaryGain * masterGain)
-        primaryPlayer.volume = primaryGainApplied
+        let nextPrimaryGain: Float = plan.primaryMuted ? 0.0 : (plan.primaryGain * masterGain)
+        if primaryMutedApplied != plan.primaryMuted {
+            primaryMutedApplied = plan.primaryMuted
+        }
+        if abs(primaryGainApplied - nextPrimaryGain) > 1e-5 {
+            primaryGainApplied = nextPrimaryGain
+        }
+        primaryPlayer.volume = nextPrimaryGain
         let primaryRate = max(0.25, min(4.0, plan.playbackRate))
         primaryTimePitch.rate = Float(primaryRate)
-        activePrimaryAssetId = plan.primaryAssetId
+        if activePrimaryAssetId != plan.primaryAssetId {
+            activePrimaryAssetId = plan.primaryAssetId
+        }
 
         let primaryURL: URL? = plan.primaryAssetId.flatMap { documentAssetURLs[$0] } ?? primaryAudioURL
         if isPlaying, !plan.primaryMuted, let srcSec = plan.sourceTimeSec, let primaryURL {
@@ -533,7 +555,11 @@ public final class LiveAudioEngine: ObservableObject {
                 auxiliarySchedules.removeValue(forKey: trackId)
             }
         }
-        activeAuxiliaryTrackIds = nextActiveAuxIds
-        trackStates = nextStates
+        if activeAuxiliaryTrackIds != nextActiveAuxIds {
+            activeAuxiliaryTrackIds = nextActiveAuxIds
+        }
+        if trackStates != nextStates {
+            trackStates = nextStates
+        }
     }
 }

@@ -21,7 +21,9 @@ import SwiftUI
 /// - Full `os_perf_record_video_decode` (`videotoolbox`) telemetry reporting
 public final class ZeroCopyPreviewPlayer: ObservableObject, @unchecked Sendable {
     private let lock = NSLock()
-    private let decodeQueue = DispatchQueue(label: "com.getopenscreen.video.hwdecode", qos: .userInteractive)
+    private let decodeQueue: DispatchQueue
+    public let pixelFormat: OSType
+    public let generatePausedStillImages: Bool
 
     // Playback zero-copy AVPlayerItemVideoOutput
     private var player: AVPlayer?
@@ -37,16 +39,44 @@ public final class ZeroCopyPreviewPlayer: ObservableObject, @unchecked Sendable 
     private var playbackSeekGeneration: UInt64 = 0
     private var playbackSeekTargetSec: Double = -1
 
-    // Pure scrub/cache/generation state machine (synchronized under `lock`)
-    private var coordinator = ScrubFrameCoordinator<CVPixelBuffer>(maxCacheFrames: 32)
+    // Pure scrub/cache/generation state machine (synchronized under `lock`, >= 140 frames for full 2s GOP backward cache)
+    private var coordinator: ScrubFrameCoordinator<CVPixelBuffer>
 
     // Persistent zero-copy hardware reader (accessed EXCLUSIVELY on `decodeQueue`)
     private var readerSession: ZeroCopyAssetReaderSession?
+    private var cachedReaderOpenCount: Int = 0
     // Latest-wins paused-only still conversion handoff (synchronized under `lock`)
     private var pendingPausedStill: (buffer: CVPixelBuffer, targetSec: Double, loadGeneration: UInt64)?
+    private var frameDecodedHandler: (() -> Void)?
 
     @Published public var previewFrameImage: NSImage?
     public var perfTelemetry: OpenScreenPerfTelemetry?
+
+    /// Invoked off-main-thread whenever a background scrub/warm decode commits a displayable frame.
+    public var onFrameDecoded: (() -> Void)? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return frameDecodedHandler
+        }
+        set {
+            lock.lock()
+            frameDecodedHandler = newValue
+            lock.unlock()
+        }
+    }
+
+    public var debugReaderOpenCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return cachedReaderOpenCount
+    }
+
+    public var debugCachedFrameCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return coordinator.cachedFrameCount
+    }
 
     public func pausedImage(path: String?) -> NSImage? {
         lock.lock()
@@ -54,8 +84,18 @@ public final class ZeroCopyPreviewPlayer: ObservableObject, @unchecked Sendable 
         return path != nil && loadedPath == path ? previewFrameImage : nil
     }
 
-    public init(perfTelemetry: OpenScreenPerfTelemetry? = nil) {
+    public init(
+        perfTelemetry: OpenScreenPerfTelemetry? = nil,
+        pixelFormat: OSType = kCVPixelFormatType_32BGRA,
+        maxCacheFrames: Int = 150,
+        queueLabel: String = "com.getopenscreen.video.hwdecode",
+        generatePausedStillImages: Bool = false
+    ) {
         self.perfTelemetry = perfTelemetry
+        self.pixelFormat = pixelFormat
+        self.generatePausedStillImages = generatePausedStillImages
+        self.coordinator = ScrubFrameCoordinator<CVPixelBuffer>(maxCacheFrames: max(140, maxCacheFrames))
+        self.decodeQueue = DispatchQueue(label: queueLabel, qos: .userInteractive)
     }
 
     deinit {
@@ -102,7 +142,9 @@ public final class ZeroCopyPreviewPlayer: ObservableObject, @unchecked Sendable 
         playbackSeekGeneration &+= 1
         playbackSeekTargetSec = -1
         pendingPausedStill = nil
+        cachedReaderOpenCount = 0
         coordinator.resetForNewAsset()
+        let loadGen = coordinator.loadGeneration
         lock.unlock()
 
         previous?.pause()
@@ -110,7 +152,9 @@ public final class ZeroCopyPreviewPlayer: ObservableObject, @unchecked Sendable 
             self?.readerSession?.cancel()
             self?.readerSession = nil
         }
-        DispatchQueue.main.async { [weak self] in self?.previewFrameImage = nil }
+        if generatePausedStillImages {
+            DispatchQueue.main.async { [weak self] in self?.previewFrameImage = nil }
+        }
         guard let path, !path.isEmpty else { return }
         let url = URL(fileURLWithPath: path)
         guard FileManager.default.fileExists(atPath: url.path) else {
@@ -120,7 +164,7 @@ public final class ZeroCopyPreviewPlayer: ObservableObject, @unchecked Sendable 
         let urlAsset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         let item = AVPlayerItem(asset: urlAsset)
         let attrs: [String: Any] = [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferPixelFormatTypeKey as String: pixelFormat,
             kCVPixelBufferMetalCompatibilityKey as String: true,
             kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any],
         ]
@@ -130,37 +174,62 @@ public final class ZeroCopyPreviewPlayer: ObservableObject, @unchecked Sendable 
         avPlayer.isMuted = true
         avPlayer.automaticallyWaitsToMinimizeStalling = false
 
-        let durSec = CMTimeGetSeconds(urlAsset.duration)
-        let track = urlAsset.tracks(withMediaType: .video).first
-        let nominalFPS = Double(track?.nominalFrameRate ?? 0)
-        let minDurSec = track.map { CMTimeGetSeconds($0.minFrameDuration) } ?? 0
-        let frameDurSec: Double = {
-            if nominalFPS.isFinite && nominalFPS >= 5.0 && nominalFPS <= 240.0 {
-                return 1.0 / nominalFPS
-            }
-            if minDurSec.isFinite && minDurSec >= (1.0 / 240.0) && minDurSec <= 0.2 {
-                return minDurSec
-            }
-            return 1.0 / 30.0
-        }()
-
         lock.lock()
-        guard self.loadedPath == path else {
+        guard self.loadedPath == path, self.coordinator.loadGeneration == loadGen else {
             lock.unlock()
             avPlayer.pause()
             return
         }
         self.asset = urlAsset
-        self.videoTrack = track
         self.player = avPlayer
         self.videoOutput = output
-        self.coordinator.updateAssetMetadata(durationSec: durSec, nominalFrameDurationSec: frameDurSec)
-        let shouldStart = self.coordinator.enqueueWarmDecode(sourceSec: 0.0, needsStillImage: true)
         lock.unlock()
 
-        if shouldStart {
-            decodeQueue.async { [weak self] in
-                self?.drainDecodeLoop()
+        // Load asset duration & video track off the main thread on the serial `decodeQueue`
+        // (FIFO ordering ensures synchronous benchmark decodes see loaded metadata immediately).
+        let needsStill = generatePausedStillImages
+        decodeQueue.async { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            guard self.loadedPath == path,
+                  self.coordinator.loadGeneration == loadGen,
+                  let loadedAsset = self.asset else {
+                self.lock.unlock()
+                return
+            }
+            self.lock.unlock()
+
+            let durSec = CMTimeGetSeconds(loadedAsset.duration)
+            let track = loadedAsset.tracks(withMediaType: .video).first
+            let nominalFPS = Double(track?.nominalFrameRate ?? 0)
+            let minDurSec = track.map { CMTimeGetSeconds($0.minFrameDuration) } ?? 0
+            let frameDurSec: Double = {
+                if nominalFPS.isFinite && nominalFPS >= 5.0 && nominalFPS <= 240.0 {
+                    return 1.0 / nominalFPS
+                }
+                if minDurSec.isFinite && minDurSec >= (1.0 / 240.0) && minDurSec <= 0.2 {
+                    return minDurSec
+                }
+                return 1.0 / 30.0
+            }()
+
+            self.lock.lock()
+            guard self.loadedPath == path, self.coordinator.loadGeneration == loadGen else {
+                self.lock.unlock()
+                return
+            }
+            self.videoTrack = track
+            self.coordinator.updateAssetMetadata(durationSec: durSec, nominalFrameDurationSec: frameDurSec)
+            let shouldDrain: Bool
+            if self.coordinator.pendingRequest != nil {
+                shouldDrain = true
+            } else {
+                shouldDrain = self.coordinator.enqueueWarmDecode(sourceSec: 0.0, needsStillImage: needsStill)
+            }
+            self.lock.unlock()
+
+            if shouldDrain {
+                self.drainDecodeLoop()
             }
         }
     }
@@ -371,7 +440,7 @@ public final class ZeroCopyPreviewPlayer: ObservableObject, @unchecked Sendable 
         let targetSecForStill = coordinator.targetSec
         let perf = perfTelemetry
         let hasStillWork: Bool
-        if let stillBuffer = outcome.stillSourceFrame {
+        if generatePausedStillImages, let stillBuffer = outcome.stillSourceFrame {
             pendingPausedStill = (stillBuffer, targetSecForStill, loadGen)
             hasStillWork = true
         } else {
@@ -407,13 +476,25 @@ public final class ZeroCopyPreviewPlayer: ObservableObject, @unchecked Sendable 
     }
 
     /// Synchronous warm-decode helper used by offline benchmarks/tests to verify zero-copy
-    /// VideoToolbox `CVPixelBuffer` availability.
+    /// VideoToolbox `CVPixelBuffer` availability and GOP intermediate frame caching.
     public func decodeSynchronouslyForBenchmark(atSourceSec sourceSec: Double, keyframeFast: Bool) -> CVPixelBuffer? {
         decodeQueue.sync {
             lock.lock()
+            if let cached = coordinator.lookupCachedFrame(atSourceSec: sourceSec) {
+                let perf = perfTelemetry
+                lock.unlock()
+                perf?.recordVideoDecode(
+                    decodeMs: 0.05,
+                    cacheHit: true,
+                    keyframePreview: false,
+                    isHardware: true,
+                    backend: "videotoolbox"
+                )
+                return cached.frame
+            }
             let req = coordinator.makeDirectDecodeRequest(
                 sourceSec: sourceSec,
-                needsStillImage: !keyframeFast
+                needsStillImage: generatePausedStillImages && !keyframeFast
             )
             lock.unlock()
             return performDecode(request: req)
@@ -446,10 +527,11 @@ public final class ZeroCopyPreviewPlayer: ObservableObject, @unchecked Sendable 
         }
         let frameDur = coordinator.nominalFrameDurationSec
         let perf = perfTelemetry
+        let decodedCb = frameDecodedHandler
         lock.unlock()
 
         let session: ZeroCopyAssetReaderSession
-        if let existing = readerSession, existing.path == path {
+        if let existing = readerSession, existing.path == path, existing.pixelFormat == pixelFormat {
             session = existing
         } else {
             readerSession?.cancel()
@@ -457,21 +539,31 @@ public final class ZeroCopyPreviewPlayer: ObservableObject, @unchecked Sendable 
                 path: path,
                 asset: urlAsset,
                 track: track,
-                frameDurationSec: frameDur
+                frameDurationSec: frameDur,
+                pixelFormat: pixelFormat
             )
             readerSession = created
             session = created
         }
 
-        guard let decoded = session.decodeFrame(at: request.sourceSec) else {
+        guard let batch = session.decodeFrameCollectingIntermediates(at: request.sourceSec) else {
             lock.lock()
+            cachedReaderOpenCount = session.readerOpenCount
             coordinator.clearSettleIfIdle(loadGeneration: request.loadGeneration)
             lock.unlock()
             return nil
         }
 
         let decodeMs = (CACurrentMediaTime() - t0) * 1000.0
+        let decoded = batch.target
         lock.lock()
+        cachedReaderOpenCount = session.readerOpenCount
+        if !batch.intermediates.isEmpty {
+            coordinator.cacheIntermediateFrames(
+                batch.intermediates.map { ($0.buffer, $0.ptsSec) },
+                loadGeneration: request.loadGeneration
+            )
+        }
         let commit = coordinator.commitDecodedFrame(
             decoded.buffer,
             actualSec: decoded.ptsSec,
@@ -480,12 +572,15 @@ public final class ZeroCopyPreviewPlayer: ObservableObject, @unchecked Sendable 
         let targetSecForStill = coordinator.targetSec
         lock.unlock()
 
-        if commit.shouldPublishPausedStill {
+        if generatePausedStillImages && commit.shouldPublishPausedStill {
             publishPausedStill(
                 from: decoded.buffer,
                 targetSec: targetSecForStill,
                 loadGeneration: request.loadGeneration
             )
+        }
+        if commit.acceptedForDisplay {
+            decodedCb?()
         }
 
         perf?.recordVideoDecode(
@@ -1435,8 +1530,15 @@ public struct MetalZeroCopyCanvasRepresentable: NSViewRepresentable {
         }
 
         var lastLayoutSignature: LayoutSignature?
+        var exportObserver: NSObjectProtocol?
 
         public init() {}
+
+        deinit {
+            if let exportObserver {
+                NotificationCenter.default.removeObserver(exportObserver)
+            }
+        }
     }
 
     public func makeCoordinator() -> Coordinator {
@@ -1462,25 +1564,55 @@ public struct MetalZeroCopyCanvasRepresentable: NSViewRepresentable {
         self._viewportRect = viewportRect
     }
 
+    @MainActor
+    private static func syncHostPacing(
+        host: MetalZeroCopyHostView,
+        controller: AppDocumentController,
+        previewPlayer: ZeroCopyPreviewPlayer,
+        cameraPlayer: ZeroCopyPreviewPlayer
+    ) {
+        let exportActive = NativeExportCoordinator.isAnyExportActive
+        host.isExportSuspended = exportActive
+        if exportActive {
+            previewPlayer.syncPlaybackTransport(playing: false, sourceSec: controller.timelineSec, rate: 1.0)
+            cameraPlayer.syncPlaybackTransport(playing: false, sourceSec: controller.timelineSec, rate: 1.0)
+            host.isContinuousDisplayLinkEnabled = false
+            return
+        }
+        let animatedBg = controller.composition.backgroundMotion != .none && !controller.isEmptyProject
+        host.isContinuousDisplayLinkEnabled = controller.playing || controller.isScrubbing || animatedBg
+    }
+
     public func makeNSView(context: Context) -> MetalZeroCopyHostView {
         let host = MetalZeroCopyHostView(frame: .zero)
-        previewPlayer.perfTelemetry = controller.perfTelemetry
-        webcamSegmenter.onMaskReady = { [weak host] mask, width, height in
+        let ctrl = controller
+        let screenPlayer = previewPlayer
+        let camPlayer = cameraPlayer
+        let segmenter = webcamSegmenter
+        let svc = services
+        screenPlayer.perfTelemetry = ctrl.perfTelemetry
+        segmenter.onMaskReady = { [weak host] mask, width, height in
             guard let host else { return }
             host.updateWebcamMask(mask, width: width, height: height)
+            // Schedule a clean single vsync render if idle; never race CADisplayLink off-vsync (`MAC-P1-1`).
             DispatchQueue.main.async { [weak host] in
-                host?.renderCurrentFrame()
+                host?.requestSingleFrameRender()
             }
         }
-        host.stageViewport = { size in
-            var effectiveComp = controller.composition
-            effectiveComp.layoutPreset = controller.activeLayoutPreset(at: controller.timelineSec)
-            return PreviewStageLayout(
-                size: size,
-                composition: effectiveComp,
-                clip: controller.previewClip,
-                hasCamera: controller.previewClip?.camera != nil
-            ).viewport
+        host.stageViewport = { [weak ctrl] size in
+            MainActor.assumeIsolated {
+                guard let ctrl else {
+                    return OsViewportRect(x: 0, y: 0, width: Float(size.width), height: Float(size.height), scale: 1)
+                }
+                var effectiveComp = ctrl.composition
+                effectiveComp.layoutPreset = ctrl.activeLayoutPreset(at: ctrl.timelineSec)
+                return PreviewStageLayout(
+                    size: size,
+                    composition: effectiveComp,
+                    clip: ctrl.previewClip,
+                    hasCamera: ctrl.previewClip?.camera != nil
+                ).viewport
+            }
         }
         host.onViewportChanged = { rect in
             DispatchQueue.main.async {
@@ -1490,109 +1622,149 @@ public struct MetalZeroCopyCanvasRepresentable: NSViewRepresentable {
                 }
             }
         }
-        let presentFrame: () -> Void = { [weak host] in
-            guard let host else { return }
+        let presentFrame: @MainActor () -> Void = { [weak host, weak ctrl] in
+            guard let host, let ctrl else { return }
             let tickStart = CACurrentMediaTime()
-            MainActor.assumeIsolated {
-                // 1. Read strictly 1.00x time from `os_clock_*` (NEVER double-advance here!)
-                if controller.playing && !controller.isScrubbing {
-                    controller.syncFromMasterClock()
-                }
-                if !controller.isScrubbing, let plan = controller.latestAudioPlan {
-                    LiveAudioEngine.shared.applyMixerPlan(
-                        plan,
-                        masterGain: controller.outputGain,
-                        playing: controller.playing
-                    )
-                }
+            guard !NativeExportCoordinator.isAnyExportActive else { return }
 
-                // 2. Non-blocking VideoToolbox zero-copy frame acquisition
-                guard let clip = controller.previewClip else {
-                    previewPlayer.loadIfNeeded(path: nil)
-                    cameraPlayer.loadIfNeeded(path: nil)
-                    webcamSegmenter.clearIfNeeded()
-                    host.clearSceneBuffers()
-                    return
-                }
-                previewPlayer.loadIfNeeded(path: clip.path)
-                cameraPlayer.loadIfNeeded(path: clip.camera)
-                let source = clip.sourceTime(controller.timelineSec)
-                let srcSec = clip.heldFrame ?? source
-                let effectiveRate = (controller.latestAudioPlan?.playbackRate ?? 1.0) * controller.playbackRate
-                let playing = controller.playing && !controller.isScrubbing
-                let moving = playing && clip.heldFrame == nil
-                previewPlayer.syncPlaybackTransport(playing: moving, sourceSec: srcSec, rate: effectiveRate)
-                let screenBuffer = previewPlayer.copyPixelBuffer(
-                    atSourceSec: srcSec,
-                    playing: moving,
-                    scrubbing: controller.isScrubbing
-                )
-                let camSec = max(0, source - clip.offset)
-                cameraPlayer.syncPlaybackTransport(playing: playing, sourceSec: camSec, rate: effectiveRate)
-                let webcamBuffer = clip.camera == nil ? nil : cameraPlayer.copyPixelBuffer(
-                    atSourceSec: camSec, playing: playing, scrubbing: controller.isScrubbing)
-                let onnxAvailable = services.onnxSegmentationAvailable
-                let params = MetalSceneParamsBuilder.build(
-                    from: controller,
-                    stageSize: host.bounds.size,
-                    onnxAvailable: onnxAvailable
-                )
-                if params.webcamBgMode != 0,
-                   params.webcamRectNorm.z > 0.001,
-                   let camPath = clip.camera,
-                   let webcamBuffer {
-                    let actualCamSec = cameraPlayer.lastDisplayedSourceSec >= 0
-                        ? cameraPlayer.lastDisplayedSourceSec
-                        : camSec
-                    webcamSegmenter.submit(
-                        pixelBuffer: webcamBuffer,
-                        cameraPath: camPath,
-                        sourceSec: actualCamSec,
-                        playing: playing,
-                        producePausedImage: !playing && !controller.isScrubbing,
-                        configDir: services.configDir
-                    )
-                } else {
-                    webcamSegmenter.clearIfNeeded()
-                    host.clearWebcamMask()
-                }
-                host.submitZeroCopyScene(screenBuffer: screenBuffer, webcamBuffer: webcamBuffer, params: params)
+            // 1. Read strictly 1.00x time from `os_clock_*` (NEVER double-advance or double-apply audio!)
+            if ctrl.playing && !ctrl.isScrubbing {
+                ctrl.syncFromMasterClock()
+            }
 
-                // 3. Record frame timing into `OPENSCREEN_PERF_LOG` (`os_perf_record_ui_frame`)
-                let frameMs = (CACurrentMediaTime() - tickStart) * 1000.0
-                let mouseToPresentMs: Double
-                if controller.isScrubbing, let scrubStart = controller.lastScrubInputHostTime {
-                    mouseToPresentMs = max(0, (CACurrentMediaTime() - scrubStart) * 1000.0)
-                    controller.lastScrubInputHostTime = nil
-                } else {
-                    mouseToPresentMs = -1.0
-                }
-                controller.perfTelemetry.recordUIFrame(
-                    frameMs: frameMs,
-                    playing: controller.playing,
-                    scrubbing: controller.isScrubbing,
-                    timelineSec: controller.timelineSec,
-                    mouseToPresentMs: mouseToPresentMs
+            // 2. Non-blocking VideoToolbox zero-copy frame acquisition (screen & webcam on parallel queues)
+            guard let clip = ctrl.previewClip else {
+                screenPlayer.loadIfNeeded(path: nil)
+                camPlayer.loadIfNeeded(path: nil)
+                segmenter.clearIfNeeded()
+                host.clearSceneBuffers()
+                return
+            }
+            screenPlayer.loadIfNeeded(path: clip.path)
+            camPlayer.loadIfNeeded(path: clip.camera)
+            let source = clip.sourceTime(ctrl.timelineSec)
+            let srcSec = clip.heldFrame ?? source
+            let effectiveRate = (ctrl.latestAudioPlan?.playbackRate ?? 1.0) * ctrl.playbackRate
+            let playing = ctrl.playing && !ctrl.isScrubbing
+            let moving = playing && clip.heldFrame == nil
+            screenPlayer.syncPlaybackTransport(playing: moving, sourceSec: srcSec, rate: effectiveRate)
+            let screenBuffer = screenPlayer.copyPixelBuffer(
+                atSourceSec: srcSec,
+                playing: moving,
+                scrubbing: ctrl.isScrubbing
+            )
+            let camSec = max(0, source - clip.offset)
+            camPlayer.syncPlaybackTransport(playing: playing, sourceSec: camSec, rate: effectiveRate)
+            let webcamBuffer = clip.camera == nil ? nil : camPlayer.copyPixelBuffer(
+                atSourceSec: camSec, playing: playing, scrubbing: ctrl.isScrubbing)
+            let onnxAvailable = svc.onnxSegmentationAvailable
+            let params = MetalSceneParamsBuilder.build(
+                from: ctrl,
+                stageSize: host.bounds.size,
+                onnxAvailable: onnxAvailable
+            )
+            if params.webcamBgMode != 0,
+               params.webcamRectNorm.z > 0.001,
+               let camPath = clip.camera,
+               let webcamBuffer {
+                let actualCamSec = camPlayer.lastDisplayedSourceSec >= 0
+                    ? camPlayer.lastDisplayedSourceSec
+                    : camSec
+                segmenter.submit(
+                    pixelBuffer: webcamBuffer,
+                    cameraPath: camPath,
+                    sourceSec: actualCamSec,
+                    playing: playing,
+                    producePausedImage: false,
+                    configDir: svc.configDir
                 )
+            } else {
+                segmenter.clearIfNeeded()
+                host.clearWebcamMask()
+            }
+            host.submitZeroCopyScene(screenBuffer: screenBuffer, webcamBuffer: webcamBuffer, params: params)
+
+            // 3. Record frame timing into `OPENSCREEN_PERF_LOG` (`os_perf_record_ui_frame`)
+            let frameMs = (CACurrentMediaTime() - tickStart) * 1000.0
+            let mouseToPresentMs: Double
+            if ctrl.isScrubbing, let scrubStart = ctrl.lastScrubInputHostTime {
+                mouseToPresentMs = max(0, (CACurrentMediaTime() - scrubStart) * 1000.0)
+                ctrl.lastScrubInputHostTime = nil
+            } else {
+                mouseToPresentMs = -1.0
+            }
+            ctrl.perfTelemetry.recordUIFrame(
+                frameMs: frameMs,
+                playing: ctrl.playing,
+                scrubbing: ctrl.isScrubbing,
+                timelineSec: ctrl.timelineSec,
+                mouseToPresentMs: mouseToPresentMs
+            )
+        }
+
+        screenPlayer.onFrameDecoded = { [weak host] in
+            DispatchQueue.main.async { [weak host] in
+                guard let host, !host.isExportSuspended else { return }
+                host.requestSingleFrameRender()
+            }
+        }
+        camPlayer.onFrameDecoded = { [weak host] in
+            DispatchQueue.main.async { [weak host] in
+                guard let host, !host.isExportSuspended else { return }
+                host.requestSingleFrameRender()
             }
         }
         host.onFrameTick = { _ in
-            presentFrame()
-        }
-        controller.onScrubFrameRequested = { [weak host] in
-            presentFrame()
-            // When attached to a window, CADisplayLink presents cleanly at display vsync;
-            // avoid off-vsync nextDrawable() bursts from 120-1000 Hz mouse events that can
-            // starve CAMetalLayer's drawable pool and trip backpressure stalls.
-            if host?.window == nil {
-                host?.renderCurrentFrame()
+            MainActor.assumeIsolated {
+                presentFrame()
             }
         }
+        ctrl.onTransportActivityChanged = { [weak host, weak ctrl] in
+            guard let host, let ctrl else { return }
+            Self.syncHostPacing(host: host, controller: ctrl, previewPlayer: screenPlayer, cameraPlayer: camPlayer)
+        }
+        ctrl.onPreviewNeedsRender = { [weak host] in
+            guard let host, !NativeExportCoordinator.isAnyExportActive else { return }
+            host.requestSingleFrameRender()
+        }
+        // Coalesce 240–1000 Hz mouse-drag scrub updates cleanly onto CADisplayLink vsync (`MAC-P0-3`).
+        ctrl.onScrubFrameRequested = { [weak host] in
+            guard let host, !NativeExportCoordinator.isAnyExportActive else { return }
+            if host.window != nil {
+                if !host.isContinuousDisplayLinkEnabled {
+                    host.isContinuousDisplayLinkEnabled = true
+                }
+                if !host.isDisplayLinkRunning {
+                    host.requestSingleFrameRender()
+                }
+            } else {
+                presentFrame()
+                host.renderCurrentFrame()
+            }
+        }
+        context.coordinator.exportObserver = NotificationCenter.default.addObserver(
+            forName: .openScreenExportActivityDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak host, weak ctrl, weak screenPlayer, weak camPlayer] _ in
+            MainActor.assumeIsolated {
+                guard let host, let ctrl, let screenPlayer, let camPlayer else { return }
+                Self.syncHostPacing(host: host, controller: ctrl, previewPlayer: screenPlayer, cameraPlayer: camPlayer)
+            }
+        }
+        Self.syncHostPacing(host: host, controller: ctrl, previewPlayer: screenPlayer, cameraPlayer: camPlayer)
         return host
     }
 
     public func updateNSView(_ nsView: MetalZeroCopyHostView, context: Context) {
         previewPlayer.perfTelemetry = controller.perfTelemetry
+        Self.syncHostPacing(
+            host: nsView,
+            controller: controller,
+            previewPlayer: previewPlayer,
+            cameraPlayer: cameraPlayer
+        )
+        let exportActive = NativeExportCoordinator.isAnyExportActive
         let comp = controller.composition
         let clip = controller.previewClip
         let signature = Coordinator.LayoutSignature(
@@ -1615,6 +1787,9 @@ public struct MetalZeroCopyCanvasRepresentable: NSViewRepresentable {
             context.coordinator.lastLayoutSignature = signature
             nsView.needsLayout = true
         }
+        if !exportActive && !nsView.isDisplayLinkRunning {
+            nsView.requestSingleFrameRender()
+        }
     }
 }
 
@@ -1628,13 +1803,29 @@ public struct MetalPreviewContainerView: View {
     public var onImportVideo: () -> Void
     public var onOpenProject: () -> Void
 
-    @StateObject private var previewPlayer = ZeroCopyPreviewPlayer()
-    @StateObject private var cameraPlayer = ZeroCopyPreviewPlayer()
+    // Screen decodes native zero-CSC NV12 (420v) on its own queue; webcam decodes 32BGRA on a parallel queue
+    // so dual-stream scrub latency is max(screen, cam) and ONNX segmentation stays zero-conversion (`MAC-P0-2`).
+    @StateObject private var previewPlayer = ZeroCopyPreviewPlayer(
+        pixelFormat: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+        maxCacheFrames: 150,
+        queueLabel: "com.getopenscreen.video.hwdecode.screen",
+        generatePausedStillImages: false
+    )
+    @StateObject private var cameraPlayer = ZeroCopyPreviewPlayer(
+        pixelFormat: kCVPixelFormatType_32BGRA,
+        maxCacheFrames: 150,
+        queueLabel: "com.getopenscreen.video.hwdecode.webcam",
+        generatePausedStillImages: false
+    )
     @StateObject private var webcamSegmenter = WebcamSegmentationController()
     @State private var viewportRect = OsViewportRect(x: 0, y: 0, width: 640, height: 360, scale: 1)
     @State private var reticleDragStart: (id: String, cx: Double, cy: Double)?
     @State private var annotationDragStart: (id: String, x: Double, y: Double, w: Double, h: Double)?
     @State private var annotationResizeStart: (id: String, x: Double, y: Double, w: Double, h: Double)?
+    @State private var liveLayoutPreset: LayoutPresetModel?
+    @State private var activeCaptionText: String?
+    @State private var activeAnnotationIds: [String] = []
+    @State private var hasSyncedPlayheadOverlays: Bool = false
 
     @MainActor
     public init(
@@ -1655,12 +1846,32 @@ public struct MetalPreviewContainerView: View {
         self.onOpenProject = onOpenProject
     }
 
+    private func syncPlayheadDerivedOverlays(at sec: Double) {
+        let nextLayout = controller.activeLayoutPreset(at: sec)
+        if liveLayoutPreset != nextLayout {
+            liveLayoutPreset = nextLayout
+        }
+        let nextCaption = controller.previewPlan?.caption(at: sec)
+        if activeCaptionText != nextCaption {
+            activeCaptionText = nextCaption
+        }
+        let nextAnnIds = controller.activeAnnotations(at: sec).map(\.id)
+        if activeAnnotationIds != nextAnnIds {
+            activeAnnotationIds = nextAnnIds
+        }
+        if !hasSyncedPlayheadOverlays {
+            hasSyncedPlayheadOverlays = true
+        }
+    }
+
     public var body: some View {
         GeometryReader { geo in
             let hasCamera = controller.previewClip?.camera != nil
             let effectiveComp: EditorCompositionSettings = {
                 var c = controller.composition
-                c.layoutPreset = controller.activeLayoutPreset(at: controller.timelineSec)
+                c.layoutPreset = hasSyncedPlayheadOverlays
+                    ? (liveLayoutPreset ?? controller.composition.layoutPreset)
+                    : controller.activeLayoutPreset(at: controller.timelineSec)
                 return c
             }()
             let layout = PreviewStageLayout(
@@ -1669,25 +1880,25 @@ public struct MetalPreviewContainerView: View {
                 clip: controller.previewClip,
                 hasCamera: hasCamera
             )
-            let clip = controller.previewClip
-            let sourceSec = clip?.sourceTime(controller.timelineSec) ?? controller.timelineSec
-            let screenSec = clip?.heldFrame ?? sourceSec
-            let camSec = max(0, sourceSec - (clip?.offset ?? 0))
-            let screenSettling = previewPlayer.isSettlingPausedImage(path: clip?.path, targetSec: screenSec)
-            let cameraSettling = hasCamera && cameraPlayer.isSettlingPausedImage(path: clip?.camera, targetSec: camSec)
-            let showLiveMetal = controller.playing || controller.isScrubbing || screenSettling || cameraSettling
-            let hideStaticCamera = showLiveMetal && cameraPlayer.hasHeldFrame
+            let activeAnnotations: [AxcutAnnotationRegionModel] = {
+                if !hasSyncedPlayheadOverlays {
+                    return controller.activeAnnotations(at: controller.timelineSec)
+                }
+                if activeAnnotationIds.isEmpty { return [] }
+                let byId = Dictionary(uniqueKeysWithValues: controller.document.annotations.map { ($0.id, $0) })
+                return activeAnnotationIds.compactMap { byId[$0] }
+            }()
+            let resolvedCaption: String? = hasSyncedPlayheadOverlays
+                ? activeCaptionText
+                : controller.previewPlan?.caption(at: controller.timelineSec)
             ZStack(alignment: .topLeading) {
                 if controller.isEmptyProject {
                     emptyStageCTAView
                         .frame(width: geo.size.width, height: geo.size.height)
                 } else {
-                    composedStaticStageView(
-                        in: geo.size,
-                        layout: layout,
-                        hasCamera: hasCamera,
-                        hideStaticCamera: hideStaticCamera
-                    )
+                    // Static wallpaper/gradient/solid card behind always-on pure zero-copy Metal stage (`MAC-P0-4`).
+                    // Zero `cursorSample(at:)`, zero CPU `makePausedCGImage` copies, zero dual video trees!
+                    stageBackdropView(in: geo.size, layout: layout)
 
                     MetalZeroCopyCanvasRepresentable(
                         controller: controller,
@@ -1699,9 +1910,8 @@ public struct MetalPreviewContainerView: View {
                         viewportRect: $viewportRect
                     )
                     .frame(width: geo.size.width, height: geo.size.height)
-                    .opacity(showLiveMetal ? 1.0 : 0.001)
 
-                    // Device frame chrome layered cleanly around screen rect in BOTH paused & live Metal playback
+                    // Device frame chrome layered cleanly around screen rect
                     if controller.composition.framePreset != .none && layout.screenVisible {
                         DeviceFrameChromeOverlay(
                             preset: controller.composition.framePreset,
@@ -1712,7 +1922,7 @@ public struct MetalPreviewContainerView: View {
                         .allowsHitTesting(false)
                     }
 
-                    if let plan = controller.previewPlan, let words = plan.caption(at: controller.timelineSec) {
+                    if let plan = controller.previewPlan, let words = resolvedCaption {
                         let style = plan.style
                         let isTop = style.anchorV.lowercased() == "top"
                         let hAlign: HorizontalAlignment = {
@@ -1763,7 +1973,7 @@ public struct MetalPreviewContainerView: View {
                         if case .zoom = controller.selection, let zoom = selectedOrActiveZoom, layout.screenVisible {
                             zoomFocusFramingOverlay(zoom, screenSize: layout.screen.size)
                         }
-                        ForEach(controller.activeAnnotations(at: controller.timelineSec)) { ann in
+                        ForEach(activeAnnotations) { ann in
                             annotationOverlayView(ann, screenSize: layout.screen.size)
                         }
                     }
@@ -1775,6 +1985,18 @@ public struct MetalPreviewContainerView: View {
             .contentShape(Rectangle())
             .onTapGesture {
                 NSApp.keyWindow?.makeFirstResponder(nil)
+            }
+            .onAppear {
+                syncPlayheadDerivedOverlays(at: controller.timelineSec)
+            }
+            .onReceive(controller.clockStore.$timelineSec) { sec in
+                syncPlayheadDerivedOverlays(at: sec)
+            }
+            .onChange(of: controller.document) { _ in
+                syncPlayheadDerivedOverlays(at: controller.timelineSec)
+            }
+            .onChange(of: controller.composition.layoutPreset) { _ in
+                syncPlayheadDerivedOverlays(at: controller.timelineSec)
             }
             .onChange(of: controller.document.project.id) { _ in
                 if controller.isEmptyProject {
@@ -1791,21 +2013,18 @@ public struct MetalPreviewContainerView: View {
         }
     }
 
-    /// Exact Legacy v2.5.0 even-border composition framing + all 5 Camera Layout presets:
-    /// Picture-in-Picture, Dual Frame, Vertical Stack, Camera Only, and No Webcam.
-    private func composedStaticStageView(
+    /// Lightweight static backdrop card (Wallpaper / Gradient / Solid + screen drop-shadow plate)
+    /// layered behind the always-on zero-copy `MetalZeroCopyHostView`. Never reads `timelineSec`,
+    /// never calls `cursorSample(at:)`, and never copies CPU `NSImage` video stills (`MAC-P0-4`).
+    private func stageBackdropView(
         in size: CGSize,
-        layout: PreviewStageLayout,
-        hasCamera: Bool,
-        hideStaticCamera: Bool = false
+        layout: PreviewStageLayout
     ) -> some View {
         let comp = controller.composition
         let canvasW = layout.canvas.width
         let canvasH = layout.canvas.height
         let videoW = layout.screen.width
         let videoH = layout.screen.height
-        let screen = MetalSceneParamsBuilder.screen(from: controller)
-        let transform = PausedScreenTransform(uv: screen.screenUV, size: layout.screen.size)
         let radius = CGFloat(max(0, min(28, comp.cornerRadius)))
 
         return ZStack {
@@ -1836,165 +2055,17 @@ public struct MetalPreviewContainerView: View {
                 .clipped()
                 .blur(radius: comp.backgroundKind == .solid ? 0 : CGFloat(comp.backgroundBlur) * 16.0)
 
-                // 2. Screen recording frame (hidden when Camera Only has an active camera)
-                if layout.screenVisible {
-                    let activeZoomTilt = controller.activeZoom(at: controller.timelineSec)?.rotationPreset?.lowercased()
-                    let tiltAngleDeg: Double = {
-                        switch activeZoomTilt {
-                        case "left": return -10.0
-                        case "right": return 10.0
-                        case "orbit": return 8.0
-                        default: return 0.0
-                        }
-                    }()
-                    let tiltAxis: (x: CGFloat, y: CGFloat, z: CGFloat) = activeZoomTilt == "orbit"
-                        ? (x: 0.35, y: 1.0, z: 0.0)
-                        : (x: 0.0, y: 1.0, z: 0.0)
-                    ZStack(alignment: .topLeading) {
-                        if let frameImg = previewPlayer.pausedImage(path: controller.previewClip?.path) {
-                            Image(nsImage: frameImg)
-                                .resizable()
-                                .aspectRatio(
-                                    (layout.screenCover || controller.previewClip?.cropRegion == nil) ? nil : videoW / videoH,
-                                    contentMode: .fill
-                                )
-                                .frame(width: videoW, height: videoH)
-                                .scaleEffect(transform.scale)
-                                .offset(transform.offset)
-                                .clipped()
-                                .clipShape(RoundedRectangle(cornerRadius: radius))
-                                .shadow(
-                                    color: Color.black.opacity(min(0.65, max(0.0, comp.shadowIntensity * 0.85))),
-                                    radius: 18 * CGFloat(max(0.0, comp.shadowIntensity)),
-                                    y: 8 * CGFloat(max(0.0, comp.shadowIntensity))
-                                )
-                        } else if !controller.document.assets.isEmpty {
-                            RoundedRectangle(cornerRadius: radius)
-                                .fill(Color(hex: "#11141c"))
-                                .frame(width: videoW, height: videoH)
-                        }
-
-                        // 3. Editable themed cursor sprite at current cursor sample (matching compositor sizing & hotspot)
-                        if screen.cursorNorm.x >= 0 {
-                            let sample = screen.cursorNorm
-                            let anchorX = CGFloat(sample.x) * videoW
-                            let anchorY = CGFloat(sample.y) * videoH
-                            let baseUnit = min(videoW, videoH)
-                            let spriteH = max(10, (34.0 / 1080.0) * baseUnit * CGFloat(comp.cursorScale))
-                            let curSample = controller.cursorSample(at: controller.timelineSec)
-                            let resolvedState = comp.cursorAsArrow.contains(curSample.cursorType) ? "arrow" : curSample.cursorType
-                            if let sprite = CursorAssetCatalog.shared.sprite(theme: comp.cursorTheme, state: resolvedState) {
-                                let spriteW = spriteH * CGFloat(sprite.aspectRatio)
-                                Image(nsImage: sprite.image)
-                                    .resizable()
-                                    .interpolation(.high)
-                                    .antialiased(true)
-                                    .frame(width: spriteW, height: spriteH)
-                                    .offset(
-                                        x: anchorX - CGFloat(sprite.hotspotX) * spriteW,
-                                        y: anchorY - CGFloat(sprite.hotspotY) * spriteH
-                                    )
-                            } else {
-                                StageCursorArrowShape()
-                                    .fill(Color.black)
-                                    .overlay(StageCursorArrowShape().stroke(Color.white, lineWidth: 1.25))
-                                    .frame(width: spriteH * 0.65, height: spriteH)
-                                    .offset(x: anchorX, y: anchorY)
-                            }
-                        }
-                    }
-                    .coordinateSpace(name: "previewScreenStage")
-                    .rotation3DEffect(.degrees(tiltAngleDeg), axis: tiltAxis, perspective: 0.55)
-                    .offset(x: layout.screenOrigin.x, y: layout.screenOrigin.y)
-                }
-
-                // 5. Webcam layer supporting PiP, Dual Frame, Vertical Stack, Fullscreen Camera Only,
-                //    and live ONNX background segmentation (Cutout / Blur / Custom) matching Rust export.
-                //    Hidden while live Metal renders a held webcam CVPixelBuffer so stale paused pixels
-                //    never ghost behind Cutout transparency or rounded borders during scrubbing.
-                if layout.cameraVisible, hasCamera, !hideStaticCamera,
-                   let camImg = cameraPlayer.pausedImage(path: controller.previewClip?.camera) {
-                    let camBgMode = services.onnxSegmentationAvailable
-                        ? WebcamBackgroundEffectMode(modeString: comp.webcamBackgroundMode)
-                        : .original
-                    let cutoutImg = (camBgMode != .original)
-                        ? webcamSegmenter.pausedCutoutImage(for: controller.previewClip?.camera)
-                        : nil
-                    let isCutoutActive = (camBgMode == .cutout && cutoutImg != nil)
-                    let camShadow: Double = {
-                        if comp.layoutPreset == .cameraOnly || isCutoutActive { return 0 }
-                        switch comp.webcamShadow {
-                        case "None": return 0
-                        case "Light": return 0.25
-                        case "Strong": return 0.65
-                        default: return 0.45
-                        }
-                    }()
-                    let camW = layout.camera.width
-                    let camH = layout.camera.height
-                    let cropZ = CGFloat(min(3.0, max(1.0, comp.webcamCropZoom)))
-                    let cropPanX = CGFloat(min(1.0, max(-1.0, comp.webcamCropX))) * camW * (cropZ - 1.0) * 0.5 * (comp.webcamMirror ? 1.0 : -1.0)
-                    let cropPanY = CGFloat(min(1.0, max(-1.0, comp.webcamCropY))) * camH * (cropZ - 1.0) * -0.5
-                    Group {
-                        if let cutoutImg, camBgMode == .cutout {
-                            Image(nsImage: cutoutImg)
-                                .resizable()
-                                .scaledToFill()
-                                .scaleEffect(x: (comp.webcamMirror ? -1 : 1) * cropZ, y: cropZ)
-                                .offset(x: cropPanX, y: cropPanY)
-                                .frame(width: camW, height: camH)
-                                .clipped()
-                        } else if let cutoutImg, camBgMode == .blur {
-                            ZStack {
-                                Image(nsImage: camImg)
-                                    .resizable()
-                                    .scaledToFill()
-                                    .scaleEffect(x: (comp.webcamMirror ? -1 : 1) * cropZ, y: cropZ)
-                                    .offset(x: cropPanX, y: cropPanY)
-                                    .frame(width: camW, height: camH)
-                                    .clipped()
-                                    .blur(
-                                        radius: CGFloat(max(0.0, min(1.0, comp.webcamBlurIntensity)) * 18.0 + 2.0),
-                                        opaque: true
-                                    )
-                                Image(nsImage: cutoutImg)
-                                    .resizable()
-                                    .scaledToFill()
-                                    .scaleEffect(x: (comp.webcamMirror ? -1 : 1) * cropZ, y: cropZ)
-                                    .offset(x: cropPanX, y: cropPanY)
-                                    .frame(width: camW, height: camH)
-                                    .clipped()
-                            }
-                        } else if let cutoutImg, camBgMode == .custom {
-                            ZStack {
-                                webcamCustomBackgroundView(
-                                    spec: WebcamCustomBackgroundSpec.parse(comp.webcamWallpaper)
-                                )
-                                .frame(width: camW, height: camH)
-                                .clipped()
-                                Image(nsImage: cutoutImg)
-                                    .resizable()
-                                    .scaledToFill()
-                                    .scaleEffect(x: (comp.webcamMirror ? -1 : 1) * cropZ, y: cropZ)
-                                    .offset(x: cropPanX, y: cropPanY)
-                                    .frame(width: camW, height: camH)
-                                    .clipped()
-                            }
-                        } else {
-                            Image(nsImage: camImg)
-                                .resizable()
-                                .scaledToFill()
-                                .scaleEffect(x: (comp.webcamMirror ? -1 : 1) * cropZ, y: cropZ)
-                                .offset(x: cropPanX, y: cropPanY)
-                                .frame(width: camW, height: camH)
-                                .clipped()
-                        }
-                    }
-                    .frame(width: camW, height: camH)
-                    .clipped()
-                    .clipShape(RoundedRectangle(cornerRadius: layout.cameraCornerRadius))
-                    .shadow(color: .black.opacity(camShadow), radius: camShadow > 0 ? 8 : 0, y: camShadow > 0 ? 4 : 0)
-                    .offset(x: layout.camera.minX, y: layout.camera.minY)
+                // 2. Subtle dark screen backing & drop-shadow plate behind transparent Metal layer
+                if layout.screenVisible && !controller.document.assets.isEmpty {
+                    RoundedRectangle(cornerRadius: radius)
+                        .fill(Color(hex: "#11141c"))
+                        .frame(width: videoW, height: videoH)
+                        .shadow(
+                            color: Color.black.opacity(min(0.65, max(0.0, comp.shadowIntensity * 0.85))),
+                            radius: 18 * CGFloat(max(0.0, comp.shadowIntensity)),
+                            y: 8 * CGFloat(max(0.0, comp.shadowIntensity))
+                        )
+                        .offset(x: layout.screenOrigin.x, y: layout.screenOrigin.y)
                 }
             }
             .frame(width: canvasW, height: canvasH)
@@ -2002,31 +2073,6 @@ public struct MetalPreviewContainerView: View {
             .shadow(color: Color.black.opacity(0.42), radius: 22, y: 10)
         }
         .frame(width: size.width, height: size.height)
-    }
-
-    @ViewBuilder
-    private func webcamCustomBackgroundView(spec: WebcamCustomBackgroundSpec) -> some View {
-        switch spec {
-        case let .solid(hex):
-            Color(hex: hex)
-        case let .gradient(angleDeg, startHex, endHex):
-            let rad = angleDeg * .pi / 180.0
-            let dx = sin(rad) * 0.5
-            let dy = -cos(rad) * 0.5
-            LinearGradient(
-                colors: [Color(hex: startHex), Color(hex: endHex)],
-                startPoint: UnitPoint(x: 0.5 - dx, y: 0.5 - dy),
-                endPoint: UnitPoint(x: 0.5 + dx, y: 0.5 + dy)
-            )
-        case let .image(value):
-            if let img = WallpaperAssetLoader.shared.image(for: value, thumbnail: false) {
-                Image(nsImage: img)
-                    .resizable()
-                    .scaledToFill()
-            } else {
-                Color(hex: "#0f172a")
-            }
-        }
     }
 
     private var emptyStageCTAView: some View {

@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import OpenScreenCoreBridge
 import SwiftUI
@@ -327,11 +328,25 @@ public final class OpenScreenDesignProfileCache: @unchecked Sendable {
 private final class LucideShapeCache: @unchecked Sendable {
     static let shared = LucideShapeCache()
     private let lock = NSLock()
-    private var cache: [String: [LucideSvgShapeDTO]] = [:]
+    private var shapeCache: [String: [LucideSvgShapeDTO]] = [:]
+    private var pathCache: [String: [CGPath]] = [:]
+    private var missCount: Int = 0
+
+    var cachedIconCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return pathCache.count
+    }
+
+    var buildMissCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return missCount
+    }
 
     func shapes(for name: String) -> [LucideSvgShapeDTO]? {
         lock.lock()
-        if let existing = cache[name] {
+        if let existing = shapeCache[name] {
             lock.unlock()
             return existing
         }
@@ -341,50 +356,35 @@ private final class LucideShapeCache: @unchecked Sendable {
             return nil
         }
         lock.lock()
-        cache[name] = loaded
+        shapeCache[name] = loaded
         lock.unlock()
         return loaded
     }
-}
 
-/// Renders exact 24x24 Lucide vector icons from `openscreen-app` (`os_app_lucide_icon_shapes_json`),
-/// falling back cleanly to SF Symbols if an icon name is unavailable.
-public struct LucideIconView: View {
-    public let name: String
-    public let size: CGFloat
-    public let strokeWidth: CGFloat
-    public let fallbackSymbol: String
-
-    public init(_ name: String, size: CGFloat = 16, strokeWidth: CGFloat = 2.0, fallback: String = "square") {
-        self.name = name
-        self.size = size
-        self.strokeWidth = strokeWidth
-        self.fallbackSymbol = fallback
-    }
-
-    public var body: some View {
-        if let shapes = LucideShapeCache.shared.shapes(for: name), !shapes.isEmpty {
-            Canvas { context, canvasSize in
-                let sx = canvasSize.width / 24.0
-                let sy = canvasSize.height / 24.0
-                let scale = min(sx, sy)
-                let style = StrokeStyle(lineWidth: strokeWidth * scale, lineCap: .round, lineJoin: .round)
-                let transform = CGAffineTransform(scaleX: scale, y: scale)
-
-                for shape in shapes {
-                    let path = buildPath(for: shape).applying(transform)
-                    context.stroke(path, with: .foreground, style: style)
-                }
-            }
-            .frame(width: size, height: size)
-        } else {
-            Image(systemName: fallbackSymbol)
-                .font(.system(size: size * 0.85, weight: .medium))
-                .frame(width: size, height: size)
+    func paths(for name: String) -> [CGPath]? {
+        lock.lock()
+        if let existing = pathCache[name] {
+            lock.unlock()
+            return existing
         }
+        lock.unlock()
+
+        guard let shapes = shapes(for: name), !shapes.isEmpty else {
+            return nil
+        }
+        let built: [CGPath] = shapes.map { Self.buildPath(for: $0).cgPath }
+        lock.lock()
+        if let raced = pathCache[name] {
+            lock.unlock()
+            return raced
+        }
+        pathCache[name] = built
+        missCount += 1
+        lock.unlock()
+        return built
     }
 
-    private func buildPath(for shape: LucideSvgShapeDTO) -> Path {
+    private static func buildPath(for shape: LucideSvgShapeDTO) -> Path {
         switch shape {
         case let .path(d):
             return SVGPathParser.parse(d)
@@ -417,9 +417,115 @@ public struct LucideIconView: View {
     }
 }
 
-/// Minimal SVG path `d` parser supporting Lucide commands (`M/m/L/l/H/h/V/v/C/c/S/s/Q/q/A/a/Z/z`).
+/// Renders exact 24x24 Lucide vector icons from `openscreen-app` (`os_app_lucide_icon_shapes_json`),
+/// using a static parsed `CGPath` cache so SwiftUI never re-parses SVG strings on redraw,
+/// falling back cleanly to SF Symbols if an icon name is unavailable.
+public struct LucideIconView: View {
+    public let name: String
+    public let size: CGFloat
+    public let strokeWidth: CGFloat
+    public let fallbackSymbol: String
+
+    /// Pre-parsed static icon path lookup (exposed for deterministic perf regression tests).
+    public static func cachedPaths(for name: String) -> [CGPath]? {
+        LucideShapeCache.shared.paths(for: name)
+    }
+
+    public static var cachedIconCount: Int {
+        LucideShapeCache.shared.cachedIconCount
+    }
+
+    public static var iconCacheBuildCount: Int {
+        LucideShapeCache.shared.buildMissCount
+    }
+
+    public init(_ name: String, size: CGFloat = 16, strokeWidth: CGFloat = 2.0, fallback: String = "square") {
+        self.name = name
+        self.size = size
+        self.strokeWidth = strokeWidth
+        self.fallbackSymbol = fallback
+    }
+
+    public var body: some View {
+        if let cachedPaths = LucideShapeCache.shared.paths(for: name), !cachedPaths.isEmpty {
+            Canvas { context, canvasSize in
+                let sx = canvasSize.width / 24.0
+                let sy = canvasSize.height / 24.0
+                let scale = min(sx, sy)
+                let style = StrokeStyle(lineWidth: strokeWidth * scale, lineCap: .round, lineJoin: .round)
+                let transform = CGAffineTransform(scaleX: scale, y: scale)
+
+                for cgPath in cachedPaths {
+                    let path = Path(cgPath).applying(transform)
+                    context.stroke(path, with: .foreground, style: style)
+                }
+            }
+            .frame(width: size, height: size)
+        } else {
+            Image(systemName: fallbackSymbol)
+                .font(.system(size: size * 0.85, weight: .medium))
+                .frame(width: size, height: size)
+        }
+    }
+}
+
+private final class SVGPathParseCache: @unchecked Sendable {
+    static let shared = SVGPathParseCache()
+    private let lock = NSLock()
+    private var cache: [String: CGPath] = [:]
+    private var missCount: Int = 0
+
+    var count: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return cache.count
+    }
+
+    var parseCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return missCount
+    }
+
+    func lookup(_ d: String) -> CGPath? {
+        lock.lock()
+        defer { lock.unlock() }
+        return cache[d]
+    }
+
+    func store(_ d: String, cgPath: CGPath) -> CGPath {
+        lock.lock()
+        defer { lock.unlock() }
+        if let existing = cache[d] {
+            return existing
+        }
+        cache[d] = cgPath
+        missCount += 1
+        return cgPath
+    }
+}
+
+/// Minimal SVG path `d` parser supporting Lucide commands (`M/m/L/l/H/h/V/v/C/c/S/s/Q/q/A/a/Z/z`),
+/// backed by a thread-safe static parsed `CGPath` cache.
 public enum SVGPathParser {
+    public static var cachedPathCount: Int {
+        SVGPathParseCache.shared.count
+    }
+
+    public static var parseMissCount: Int {
+        SVGPathParseCache.shared.parseCount
+    }
+
     public static func parse(_ d: String) -> Path {
+        if let cached = SVGPathParseCache.shared.lookup(d) {
+            return Path(cached)
+        }
+        let parsed = parseUncached(d)
+        let stored = SVGPathParseCache.shared.store(d, cgPath: parsed.cgPath)
+        return Path(stored)
+    }
+
+    private static func parseUncached(_ d: String) -> Path {
         var path = Path()
         let chars = Array(d.unicodeScalars)
         var i = 0

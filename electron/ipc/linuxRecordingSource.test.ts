@@ -6,9 +6,13 @@ import { expect, it, vi } from "vitest";
 import { resolveLiveX11CaptureSource } from "../recording/linuxCaptureBackend";
 
 it.each([
-	false,
-	true,
-])("keeps the original X11 source when selection refreshes during the backend probe (overlap: %s)", async (overlap) => {
+	{ overlap: false, failed: false },
+	{ overlap: true, failed: false },
+	{ overlap: true, failed: true },
+])("keeps the X11 source and startup reservation ($overlap overlap, $failed failure)", async ({
+	overlap,
+	failed,
+}) => {
 	// Evaluate the registered callback and its resolver without booting Electron.
 	const source = readFileSync(new URL("./handlers.ts", import.meta.url), "utf8");
 	const resolver = source.slice(
@@ -46,6 +50,13 @@ it.each([
 		);
 	const selection = { selectedSource: first };
 	const capture = vi.fn();
+	let finishDiscard!: () => void;
+	const discard = vi.fn(
+		() =>
+			new Promise<void>((resolve) => {
+				finishDiscard = resolve;
+			}),
+	);
 	const discardPreparedLinuxCapture = vi.fn();
 	const handle =
 		vi.fn<
@@ -86,6 +97,9 @@ it.each([
 			normalizeCursorCaptureMode: () => undefined,
 			fs: { mkdir: vi.fn().mockResolvedValue(undefined) },
 			takePreparedLinuxSession: () => null,
+			resetLinuxCaptureBackendProbe: vi.fn(),
+			removeEmptyCaptureOutput: vi.fn(),
+			isPortalCancelled: () => false,
 			discardPreparedLinuxCapture,
 			portalCursorMode: () => "metadata",
 			MAX_CURSOR_SAMPLES: 10,
@@ -96,7 +110,10 @@ it.each([
 				start = vi.fn();
 				waitUntilSourceSelected = vi.fn();
 				arm = vi.fn();
-				waitUntilCapturing = vi.fn();
+				waitUntilCapturing = vi.fn(async () => {
+					if (failed) throw new Error("capture failed");
+				});
+				discard = discard;
 			},
 			cameraPreview: { setCaptureAllowed: vi.fn() },
 			linuxSourceLabel: () => "Window",
@@ -125,6 +142,17 @@ it.each([
 		expect(capture).not.toHaveBeenCalled();
 	}
 	finishListing([first, second]);
+	if (failed) {
+		await vi.waitFor(() => expect(discard).toHaveBeenCalledOnce());
+		await expect(startRecording(null, { ...request, recordingId: 2 })).resolves.toMatchObject({
+			success: false,
+			error: "Native Linux capture is already running.",
+		});
+		finishDiscard();
+		await expect(recording).resolves.toMatchObject({ success: false });
+		expect(selection).toMatchObject({ linuxNativeCaptureStarting: false });
+		return;
+	}
 	await expect(recording).resolves.toMatchObject({ success: true });
 	const stopRecording = handle.mock.calls[1][1];
 	await expect(stopRecording(null, true, 2)).resolves.toMatchObject({

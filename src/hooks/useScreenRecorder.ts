@@ -1738,8 +1738,11 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 				throw new Error(result.error ?? "Native Linux capture failed.");
 			}
 			if (!isCountdownRunActive(countdownRunToken)) {
-				const stopped = await window.electronAPI.stopNativeLinuxRecording(true, result.recordingId);
-				if (stopped.success) await reportUnfinishedRecording(result.recordingId, true);
+				try {
+					await window.electronAPI.stopNativeLinuxRecording(true, result.recordingId);
+				} finally {
+					await reportUnfinishedRecording(result.recordingId, true);
+				}
 				return "cancelled" as const;
 			}
 

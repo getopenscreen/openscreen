@@ -3025,7 +3025,7 @@ export function registerIpcHandlers(
 			} catch (error) {
 				console.error("Failed to start native Linux recording:", error);
 				resetLinuxCaptureBackendProbe();
-				session?.discard();
+				await session?.discard();
 				cameraPreview.setCaptureAllowed(true);
 				linuxNativeCaptureSession = null;
 				linuxNativeCaptureRecordingId = null;
@@ -3073,7 +3073,7 @@ export function registerIpcHandlers(
 
 		try {
 			if (discard) {
-				session.discard();
+				await session.discard();
 				const discarded = path.join(RECORDINGS_DIR, `${RECORDING_FILE_PREFIX}${recordingId}.mp4`);
 				await Promise.all([
 					fs.rm(discarded, { force: true }),

@@ -222,6 +222,28 @@ it("keeps a second Record press from superseding a pending Linux start", async (
 	expect(view.result.current.recording).toBe(true);
 });
 
+it("reports cancellation when discarding an abandoned Linux start fails to delete its output", async () => {
+	stubElectronAPI("linux");
+	let finishStart!: (result: { success: boolean; recordingId: number }) => void;
+	api.startNativeLinuxRecording.mockReturnValueOnce(
+		new Promise((resolve) => {
+			finishStart = resolve;
+		}),
+	);
+	api.stopNativeLinuxRecording.mockResolvedValue({ success: false, error: "permission denied" });
+	api.reportRecordingOutcome = vi.fn(async () => ({ success: true }));
+	const view = await pressRecord();
+	expect(api.startNativeLinuxRecording).toHaveBeenCalledOnce();
+
+	view.unmount();
+	await act(async () => finishStart({ success: true, recordingId: 7 }));
+
+	expect(api.stopNativeLinuxRecording).toHaveBeenCalledWith(true, 7);
+	expect(api.reportRecordingOutcome).toHaveBeenCalledWith(
+		expect.objectContaining({ recordingId: 7, status: "cancelled" }),
+	);
+});
+
 describe("a failed native start never leaves the webcam recording", () => {
 	it("stops and deletes the webcam recording when the Linux start fails", async () => {
 		stubElectronAPI("linux");

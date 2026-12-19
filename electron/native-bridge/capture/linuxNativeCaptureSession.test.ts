@@ -44,7 +44,10 @@ class FakeHelper extends EventEmitter {
 	stdout = new PassThrough();
 	stderr = new PassThrough();
 	stdinWrites: string[] = [];
+	pid = 123;
 	killed = false;
+	exitCode: number | null = null;
+	signalCode: NodeJS.Signals | null = null;
 	stdin: Writable;
 
 	constructor() {
@@ -58,10 +61,10 @@ class FakeHelper extends EventEmitter {
 		});
 	}
 
-	kill() {
+	kill = vi.fn((_signal?: NodeJS.Signals) => {
 		this.killed = true;
 		return true;
-	}
+	});
 
 	emitEvent(event: Record<string, unknown>) {
 		this.stdout.write(`${JSON.stringify({ schemaVersion: 1, ...event })}\n`);
@@ -974,6 +977,26 @@ describe("LinuxNativeCaptureSession", () => {
 			await finishCapture(session, 4_000);
 
 			expect(onInterrupted).not.toHaveBeenCalled();
+		});
+
+		it("waits for helper exit and escalates discard if SIGTERM leaves it running", async () => {
+			vi.useFakeTimers();
+			try {
+				const session = newSession();
+				await startReady(session);
+				const finished = vi.fn();
+				const discarded = session.discard().then(finished);
+				expect(helper.kill).toHaveBeenCalledWith("SIGTERM");
+				await vi.advanceTimersByTimeAsync(500);
+				expect(helper.kill).toHaveBeenLastCalledWith("SIGKILL");
+				expect(finished).not.toHaveBeenCalled();
+				helper.signalCode = "SIGKILL";
+				helper.emit("exit", null, "SIGKILL");
+				await discarded;
+				expect(finished).toHaveBeenCalledOnce();
+			} finally {
+				vi.useRealTimers();
+			}
 		});
 
 		it("is not reported for a discard", async () => {

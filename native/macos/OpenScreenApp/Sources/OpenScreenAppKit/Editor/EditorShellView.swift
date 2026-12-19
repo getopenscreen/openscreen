@@ -88,7 +88,23 @@ struct EditorPanelLayout {
     }
 
     static func height(_ requested: CGFloat, shellHeight: CGFloat) -> CGFloat {
-        min(max(348, requested), max(348, shellHeight - 332))
+        min(max(180, requested), max(180, shellHeight - 240))
+    }
+}
+
+private struct EditorResizePointerModifier: ViewModifier {
+    let horizontal: Bool
+
+    func body(content: Content) -> some View {
+        #if compiler(>=6.0)
+        if #available(macOS 15, *) {
+            content.pointerStyle(horizontal ? .columnResize : .rowResize)
+        } else {
+            content
+        }
+        #else
+        content
+        #endif
     }
 }
 
@@ -99,6 +115,35 @@ private struct EditorResizeHandle: View {
     let resize: (CGFloat) -> Void
     @State private var initial: CGFloat?
     @State private var hover = false
+    @State private var pushedCursor = false
+
+    private var usesNativePointerStyle: Bool {
+        #if compiler(>=6.0)
+        if #available(macOS 15, *) {
+            return true
+        }
+        #endif
+        return false
+    }
+
+    private var resizeCursor: NSCursor {
+        #if compiler(>=6.0)
+        if #available(macOS 15, *) {
+            return horizontal ? .columnResize : .rowResize
+        }
+        #endif
+        return horizontal ? .resizeLeftRight : .resizeUpDown
+    }
+
+    private func setCursorPushed(_ pushed: Bool) {
+        if pushed && !pushedCursor {
+            resizeCursor.push()
+            pushedCursor = true
+        } else if !pushed && pushedCursor {
+            NSCursor.pop()
+            pushedCursor = false
+        }
+    }
 
     var body: some View {
         Capsule()
@@ -107,22 +152,32 @@ private struct EditorResizeHandle: View {
             .frame(width: horizontal ? 10 : nil, height: horizontal ? nil : 10)
             .frame(maxWidth: horizontal ? nil : .infinity, maxHeight: horizontal ? .infinity : nil)
             .contentShape(Rectangle())
+            .modifier(EditorResizePointerModifier(horizontal: horizontal))
             .onHover { inside in
                 hover = inside
-                if inside {
-                    (horizontal ? NSCursor.resizeLeftRight : NSCursor.resizeUpDown).push()
-                } else {
-                    NSCursor.pop()
+                if !usesNativePointerStyle {
+                    setCursorPushed(hover || initial != nil)
                 }
             }
             .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
                 .onChanged { drag in
                     let origin = initial ?? size
-                    initial = origin
+                    if initial == nil {
+                        initial = origin
+                        setCursorPushed(true)
+                    }
                     resize(origin - (horizontal ? drag.translation.width : drag.translation.height))
                 }
-                .onEnded { _ in initial = nil }
+                .onEnded { _ in
+                    initial = nil
+                    setCursorPushed(usesNativePointerStyle ? false : hover)
+                }
             )
+            .onDisappear {
+                initial = nil
+                hover = false
+                setCursorPushed(false)
+            }
             .accessibilityLabel(horizontal ? "Resize inspector" : "Resize timeline")
             .accessibilityAdjustableAction { direction in
                 resize(size + (direction == .increment ? 12 : -12))
@@ -294,6 +349,7 @@ public struct EditorShellView: View {
                                         }
                                     }
                                     .offset(x: -9)
+                                    .zIndex(10)
                                 }
                             }
                         }
@@ -305,6 +361,15 @@ public struct EditorShellView: View {
                     Rectangle()
                         .fill(p.shellRule)
                         .frame(height: 1)
+                        .overlay {
+                            if controller.mode == .edit {
+                                EditorResizeHandle(horizontal: false, size: fittedTimelineHeight, tint: p.muted) { height in
+                                    timelineHeight = height
+                                }
+                                .zIndex(10)
+                            }
+                        }
+                        .zIndex(10)
                     V4TimelineView(controller: controller, i18n: i18n, services: services)
                         .frame(height: controller.mode == .media ? 188 : fittedTimelineHeight)
                         .overlay {
@@ -320,14 +385,6 @@ public struct EditorShellView: View {
                             }
                             return controller.appendVideoAsset(video.assetId)
                         } isTargeted: { droppingVideo = $0 }
-                        .overlay(alignment: .top) {
-                            if controller.mode == .edit {
-                                EditorResizeHandle(horizontal: false, size: fittedTimelineHeight, tint: p.muted) { height in
-                                    timelineHeight = height
-                                }
-                                .offset(y: -5)
-                            }
-                        }
                 }
             }
             .background(p.bg)

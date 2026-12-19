@@ -278,7 +278,7 @@ private struct CountdownOverlayView: View {
     }
 }
 
-/// Floating draggable & resizable camera preview (`160 / 224 / 320` sizes + hover controls).
+/// Floating draggable & resizable circular camera preview (`160 / 224 / 320` sizes + hover `-`/`+`/`×`).
 @MainActor
 public final class FloatingCameraPreviewController: ObservableObject {
     public static let shared = FloatingCameraPreviewController()
@@ -286,7 +286,6 @@ public final class FloatingCameraPreviewController: ObservableObject {
 
     @Published public var bubbleSize: CGFloat = 224
     @Published public var mirrored: Bool = true
-    @Published public var circular: Bool = true
     @Published public var isVisible: Bool = false
 
     public private(set) var panel: NSPanel?
@@ -294,6 +293,26 @@ public final class FloatingCameraPreviewController: ObservableObject {
     public var excludedWindowNumber: UInt32? {
         guard let num = panel?.windowNumber, num > 0 else { return nil }
         return UInt32(num)
+    }
+
+    public var canShrinkSize: Bool {
+        bubbleSize > (Self.allowedSizes.first ?? 160)
+    }
+
+    public var canGrowSize: Bool {
+        bubbleSize < (Self.allowedSizes.last ?? 320)
+    }
+
+    public func stepSizeDown() {
+        let idx = Self.allowedSizes.firstIndex(of: bubbleSize) ?? 1
+        guard idx > 0 else { return }
+        setSize(Self.allowedSizes[idx - 1])
+    }
+
+    public func stepSizeUp() {
+        let idx = Self.allowedSizes.firstIndex(of: bubbleSize) ?? 1
+        guard idx + 1 < Self.allowedSizes.count else { return }
+        setSize(Self.allowedSizes[idx + 1])
     }
 
     public func cycleSize() {
@@ -306,12 +325,18 @@ public final class FloatingCameraPreviewController: ObservableObject {
         bubbleSize = size
         if let p = panel {
             let oldFrame = p.frame
-            let newFrame = NSRect(
+            var newFrame = NSRect(
                 x: oldFrame.midX - size * 0.5,
                 y: oldFrame.midY - size * 0.5,
                 width: size,
                 height: size
             )
+            if let visible = p.screen?.visibleFrame ?? NSScreen.main?.visibleFrame {
+                newFrame.origin.x = min(max(newFrame.origin.x, visible.minX), max(visible.minX, visible.maxX - size))
+                newFrame.origin.y = min(max(newFrame.origin.y, visible.minY), max(visible.minY, visible.maxY - size))
+            }
+            p.contentViewController?.preferredContentSize = newFrame.size
+            p.contentViewController?.view.frame = NSRect(origin: .zero, size: newFrame.size)
             p.setFrame(newFrame, display: true, animate: true)
         }
     }
@@ -319,9 +344,19 @@ public final class FloatingCameraPreviewController: ObservableObject {
     public func show(webcam: WebcamCaptureManager = .shared) {
         if panel == nil {
             let hosting = NSHostingController(rootView: FloatingCameraBubbleView(controller: self, webcam: webcam))
+            hosting.sizingOptions = []
             let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+            let initialFrame = NSRect(
+                x: screen.maxX - bubbleSize - 32,
+                y: screen.minY + 110,
+                width: bubbleSize,
+                height: bubbleSize
+            )
+            hosting.preferredContentSize = initialFrame.size
+            hosting.view.frame = NSRect(origin: .zero, size: initialFrame.size)
+
             let p = FloatingHUDPanel(
-                contentRect: NSRect(x: screen.maxX - bubbleSize - 32, y: screen.minY + 110, width: bubbleSize, height: bubbleSize),
+                contentRect: initialFrame,
                 styleMask: [.borderless, .nonactivatingPanel],
                 backing: .buffered,
                 defer: false
@@ -329,9 +364,12 @@ public final class FloatingCameraPreviewController: ObservableObject {
             p.level = .floating
             p.isOpaque = false
             p.backgroundColor = .clear
-            p.isMovableByWindowBackground = true
+            p.hasShadow = true
+            p.isMovableByWindowBackground = false
+            p.appearance = NSAppearance(named: .darkAqua)
             p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
             p.contentViewController = hosting
+            p.setFrame(initialFrame, display: false)
             self.panel = p
         }
         webcam.startPreview()
@@ -353,13 +391,133 @@ public final class FloatingCameraPreviewController: ObservableObject {
     }
 }
 
+/// Native AppKit drag surface for the floating circular camera bubble so dragging anywhere on
+/// the video smoothly moves the `NSPanel` across displays (even while unfocused), while keeping
+/// hover `-`/`+`/`×` buttons above it clickable.
+private struct CameraBubbleDragOverlayView: NSViewRepresentable {
+    let onHoverChange: @MainActor (Bool) -> Void
+
+    @MainActor
+    func makeNSView(context: Context) -> CameraBubbleDragNSView {
+        let view = CameraBubbleDragNSView()
+        view.onHoverChange = onHoverChange
+        return view
+    }
+
+    @MainActor
+    func updateNSView(_ nsView: CameraBubbleDragNSView, context: Context) {
+        nsView.onHoverChange = onHoverChange
+    }
+}
+
+private final class CameraBubbleDragNSView: NSView {
+    var onHoverChange: (@MainActor (Bool) -> Void)?
+    private var dragStartMouse: NSPoint?
+    private var dragStartOrigin: NSPoint?
+    private var trackingArea: NSTrackingArea?
+
+    override var acceptsFirstResponder: Bool { false }
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let local = superview != nil ? convert(point, from: superview) : point
+        let radius = min(bounds.width, bounds.height) * 0.5
+        let dx = local.x - bounds.midX
+        let dy = local.y - bounds.midY
+        guard dx * dx + dy * dy <= radius * radius else { return nil }
+        return self
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil && dragStartMouse != nil {
+            NSCursor.pop()
+            dragStartMouse = nil
+            dragStartOrigin = nil
+        }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea {
+            removeTrackingArea(trackingArea)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: dragStartMouse != nil ? .closedHand : .openHand)
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        onHoverChange?(true)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        guard dragStartMouse == nil else { return }
+        if let window {
+            let mouse = NSEvent.mouseLocation
+            let frame = window.frame
+            let dx = mouse.x - frame.midX
+            let dy = mouse.y - frame.midY
+            let radius = min(frame.width, frame.height) * 0.5
+            if dx * dx + dy * dy <= radius * radius {
+                return
+            }
+        }
+        onHoverChange?(false)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let window else { return }
+        dragStartMouse = NSEvent.mouseLocation
+        dragStartOrigin = window.frame.origin
+        NSCursor.closedHand.push()
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let window, let startMouse = dragStartMouse, let startOrigin = dragStartOrigin else { return }
+        let current = NSEvent.mouseLocation
+        var nextOrigin = NSPoint(
+            x: startOrigin.x + (current.x - startMouse.x),
+            y: startOrigin.y + (current.y - startMouse.y)
+        )
+        let activeScreen = NSScreen.screens.first(where: { $0.frame.contains(current) })
+            ?? window.screen
+            ?? NSScreen.main
+        if let visible = activeScreen?.visibleFrame {
+            let maxX = max(visible.minX, visible.maxX - window.frame.width)
+            let maxY = max(visible.minY, visible.maxY - window.frame.height)
+            nextOrigin.x = min(max(nextOrigin.x, visible.minX), maxX)
+            nextOrigin.y = min(max(nextOrigin.y, visible.minY), maxY)
+        }
+        window.setFrameOrigin(nextOrigin)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        if dragStartMouse != nil {
+            NSCursor.pop()
+        }
+        dragStartMouse = nil
+        dragStartOrigin = nil
+        window?.invalidateCursorRects(for: self)
+    }
+}
+
 private struct FloatingCameraBubbleView: View {
     @ObservedObject var controller: FloatingCameraPreviewController
     @ObservedObject var webcam: WebcamCaptureManager
     @State private var hovered = false
 
     var body: some View {
-        let radius = controller.circular ? controller.bubbleSize * 0.5 : 18
         ZStack(alignment: .bottom) {
             Group {
                 if webcam.isRunning {
@@ -369,45 +527,67 @@ private struct FloatingCameraBubbleView: View {
                         Color(hex: "#14171c")
                         Image(systemName: "video.slash")
                             .font(.largeTitle)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color.white.opacity(0.65))
                     }
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: radius))
+            .allowsHitTesting(false)
+            .clipShape(Circle())
             .overlay(
-                RoundedRectangle(cornerRadius: radius)
-                    .stroke(Color.white.opacity(0.28), lineWidth: 2)
+                Circle()
+                    .strokeBorder(Color.white.opacity(0.32), lineWidth: 2)
+                    .allowsHitTesting(false)
             )
 
+            CameraBubbleDragOverlayView { isHovering in
+                hovered = isHovering
+            }
+            .clipShape(Circle())
+
             if hovered {
-                HStack(spacing: 6) {
-                    Button { controller.cycleSize() } label: {
-                        Text("\(Int(controller.bubbleSize))")
-                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                HStack(spacing: 8) {
+                    Button {
+                        controller.stepSizeDown()
+                    } label: {
+                        Image(systemName: "minus")
+                            .font(.system(size: 11, weight: .bold))
+                            .frame(width: 22, height: 22)
+                            .contentShape(Circle())
                     }
-                    .help("Cycle size (160 / 224 / 320)")
+                    .disabled(!controller.canShrinkSize)
+                    .opacity(controller.canShrinkSize ? 1.0 : 0.4)
+                    .help("Smaller camera bubble")
 
-                    Button { controller.mirrored.toggle() } label: {
-                        Image(systemName: "arrow.left.and.right.righttriangle.left.righttriangle.right")
+                    Button {
+                        controller.stepSizeUp()
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 11, weight: .bold))
+                            .frame(width: 22, height: 22)
+                            .contentShape(Circle())
                     }
-                    .help("Mirror camera")
+                    .disabled(!controller.canGrowSize)
+                    .opacity(controller.canGrowSize ? 1.0 : 0.4)
+                    .help("Larger camera bubble")
 
-                    Button { controller.circular.toggle() } label: {
-                        Image(systemName: controller.circular ? "square" : "circle")
-                    }
-                    .help("Toggle circle / rounded")
-
-                    Button { controller.hide() } label: {
+                    Button {
+                        controller.hide()
+                    } label: {
                         Image(systemName: "xmark")
+                            .font(.system(size: 11, weight: .bold))
+                            .frame(width: 22, height: 22)
+                            .contentShape(Circle())
                     }
                     .help("Hide camera bubble")
                 }
-                .font(.system(size: 11))
                 .foregroundStyle(.white)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(Color(hex: "#14171c").opacity(0.88), in: Capsule())
-                .overlay(Capsule().stroke(Color.white.opacity(0.14), lineWidth: 1))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(
+                    Color(red: 0.06, green: 0.08, blue: 0.12).opacity(0.86),
+                    in: Capsule(style: .continuous)
+                )
+                .overlay(Capsule(style: .continuous).strokeBorder(Color.white.opacity(0.24), lineWidth: 1))
                 .buttonStyle(.plain)
                 .padding(.bottom, 12)
                 .transition(.opacity)
@@ -415,6 +595,7 @@ private struct FloatingCameraBubbleView: View {
         }
         .frame(width: controller.bubbleSize, height: controller.bubbleSize)
         .onHover { hovered = $0 }
+        .preferredColorScheme(.dark)
     }
 }
 

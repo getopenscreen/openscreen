@@ -195,223 +195,283 @@ private struct EditorTopBarContentView: View, Equatable {
     var body: some View {
         let p = snapshot.palette
         let tabWidth = EditorTopBar.modeTabWidth(i18n)
-        ZStack {
-            // Truly centered 3-equal-column Mode Switch (`Media | Edit | Record`, h=36, r=11, concentric 11/3/8)
-            HStack(spacing: 2) {
-                ForEach(EditorMode.allCases, id: \.self) { m in
-                    let active = snapshot.mode == m
-                    Button {
-                        onSelectMode(m)
-                    } label: {
-                        Text(i18n.modeLabel(m))
-                            .font(.system(size: 13, weight: active ? .semibold : .medium))
-                            .foregroundStyle(active ? p.fgEmphasis : p.muted)
-                            .lineLimit(1)
-                            .frame(width: tabWidth, height: 30)
-                            .contentShape(Rectangle())
-                            .background(
-                                active ? p.surfaceHi : Color.clear,
-                                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            )
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(3)
-            .background(p.fg.opacity(0.06), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        let capsuleIconFg = p.isDark ? Color.white.opacity(0.86) : p.fg2
+        let capsuleMutedFg = p.isDark ? Color.white.opacity(0.76) : p.fg2
+        let capsuleDisabledFg = p.isDark ? Color.white.opacity(0.32) : p.muted.opacity(0.45)
+        let capsuleDivider = p.isDark ? Color.white.opacity(0.16) : p.border
 
-            HStack(spacing: 0) {
-                // Fixed-width lead slot so wordmark locks to exact x across modes
-                HStack(spacing: 10) {
-                    Button {
-                        onToggleChat()
-                    } label: {
-                        LucideIconView("panel-left", size: 17, strokeWidth: 2.0, fallback: "sidebar.left")
-                            .foregroundStyle(snapshot.chatOpen ? p.brand : p.muted)
-                            .frame(width: 32, height: 32)
-                            .contentShape(Rectangle())
-                            .background(
-                                snapshot.chatOpen ? p.accentSoft : Color.clear,
-                                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .help(i18n.string("topbar.aiChat"))
-
-                    Rectangle()
-                        .fill(p.border)
-                        .frame(width: 1, height: 18)
-                }
-                .frame(width: 44, alignment: .leading)
-                .opacity(snapshot.mode == .edit ? 1 : 0)
-                .allowsHitTesting(snapshot.mode == .edit)
-
-                // Wordmark App Menu Trigger (`03_wordmark_menu.png`)
-                Button {
-                    onToggleWordmark()
-                } label: {
-                    HStack(spacing: 8) {
-                        OpenScreenBrandMark(size: 24)
-                        Text("OpenScreen")
-                            .font(.system(size: 14.5, weight: .semibold))
-                            .foregroundStyle(p.fgEmphasis)
-                        LucideIconView("chevron-down", size: 13, strokeWidth: 2.0, fallback: "chevron.down")
-                            .foregroundStyle(p.muted)
-                    }
-                    .padding(.horizontal, 8)
-                    .frame(height: 34)
-                    .contentShape(Rectangle())
-                    .background(
-                        snapshot.openMenu == .wordmark ? p.fg.opacity(0.07) : Color.clear,
-                        in: RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    )
-                }
-                .buttonStyle(.plain)
-                .padding(.leading, 2)
-
-                // Inline Project Title (plain text until clicked) + 7px save dot
-                HStack(spacing: 7) {
-                    if snapshot.isEditingTitle {
-                        TextField(i18n.string("topbar.projectTitle"), text: $draftTitle)
-                            .onSubmit {
-                                onCommitTitle()
-                            }
-                            .onExitCommand {
-                                onCancelTitle()
-                            }
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(p.fg2)
-                            .frame(width: 148)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 3)
-                            .background(p.surface2, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    } else {
-                        Text(snapshot.projectTitle)
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(p.fg2)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .onTapGesture {
-                                onStartEditingTitle()
-                            }
-                    }
-
-                    Circle()
-                        .fill(snapshot.dirty ? p.warn : p.brand)
-                        .frame(width: 7, height: 7)
-                        .help(snapshot.dirty ? i18n.string("topbar.unsaved") : i18n.string("topbar.saved"))
-                }
-                .frame(maxWidth: 205, alignment: .leading)
-                .padding(.leading, 16)
-
-                Spacer()
-
-                // Right cluster: Undo, Redo, Presets popover, solid mint Export CTA
-                HStack(spacing: 8) {
-                    Button {
-                        onUndo()
-                    } label: {
-                        LucideIconView("undo-2", size: 16, strokeWidth: 2.0, fallback: "arrow.uturn.backward")
-                            .foregroundStyle(snapshot.canUndo ? p.fg2 : p.muted.opacity(0.55))
-                            .frame(width: 32, height: 32)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!snapshot.canUndo)
-                    .help(i18n.string("topbar.undo"))
-
-                    Button {
-                        onRedo()
-                    } label: {
-                        LucideIconView("redo-2", size: 16, strokeWidth: 2.0, fallback: "arrow.uturn.forward")
-                            .foregroundStyle(snapshot.canRedo ? p.fg2 : p.muted.opacity(0.55))
-                            .frame(width: 32, height: 32)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!snapshot.canRedo)
-                    .help(i18n.string("topbar.redo"))
-
-                    // Presets Popover trigger (`04_presets_menu.png`)
-                    Button {
-                        onTogglePresets()
-                    } label: {
-                        HStack(spacing: 6) {
-                            LucideIconView("swatch-book", size: 15, strokeWidth: 2.0, fallback: "swatchpalette")
-                            Text(i18n.string("topbar.presets"))
-                                .font(.system(size: 13, weight: .medium))
-                        }
-                        .foregroundStyle(p.fg2)
-                        .padding(.horizontal, 10)
-                        .frame(height: 32)
-                        .contentShape(Rectangle())
-                        .background(
-                            snapshot.openMenu == .presets ? p.fg.opacity(0.08) : Color.clear,
-                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        )
-                    }
-                    .buttonStyle(.plain)
-
-                    // Blue self-update pill just before Export when an update is available/ready (`manual-e2e-checklist.md:987`)
-                    if !snapshot.isManagedChannel,
-                       let preparedVersion = snapshot.preparedUpdateVersion,
-                       !snapshot.isRecordingOrSaving {
+        OpenScreenGlassContainer(spacing: 12) {
+            ZStack {
+                // Truly centered 3-equal-column Liquid Glass Mode Switch (`Media | Edit | Record`, h=36, concentric 18/3/15)
+                HStack(spacing: 2) {
+                    ForEach(EditorMode.allCases, id: \.self) { m in
+                        let active = snapshot.mode == m
                         Button {
-                            onInstallUpdate()
+                            onSelectMode(m)
                         } label: {
-                            HStack(spacing: 5) {
-                                LucideIconView("download", size: 14, strokeWidth: 2.2, fallback: "arrow.down.circle.fill")
-                                Text(snapshot.locale.hasPrefix("fr")
-                                    ? "Maj v\(preparedVersion)"
-                                    : "Update v\(preparedVersion)")
-                                    .font(.system(size: 12.5, weight: .semibold))
-                                    .lineLimit(1)
+                            Text(i18n.modeLabel(m))
+                                .font(.system(size: 13, weight: active ? .semibold : .medium))
+                                .foregroundStyle(active ? (p.isDark ? Color.white : p.fgEmphasis) : capsuleMutedFg)
+                                .lineLimit(1)
+                                .frame(width: tabWidth, height: 30)
+                                .contentShape(Rectangle())
+                                .background {
+                                    if active {
+                                        Capsule(style: .continuous)
+                                            .fill(p.isDark ? Color.white.opacity(0.18) : Color.white.opacity(0.92))
+                                            .overlay(
+                                                Capsule(style: .continuous)
+                                                    .strokeBorder(
+                                                        p.isDark ? Color.white.opacity(0.24) : Color.black.opacity(0.08),
+                                                        lineWidth: 0.75
+                                                    )
+                                            )
+                                            .shadow(
+                                                color: .black.opacity(p.isDark ? 0.22 : 0.08),
+                                                radius: 3,
+                                                y: 1
+                                            )
+                                    }
+                                }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(3)
+                .openScreenGlassSurface(
+                    .controlPill,
+                    cornerRadius: 18,
+                    isCapsule: true,
+                    isDark: p.isDark,
+                    solidFill: p.surface1,
+                    solidBorder: p.border,
+                    shadowRadius: 8,
+                    shadowY: 2
+                )
+
+                HStack(spacing: 0) {
+                    // Left floating glass control cluster (`Chat toggle` + `OpenScreen` Wordmark trigger)
+                    HStack(spacing: 2) {
+                        if snapshot.mode == .edit {
+                            Button {
+                                onToggleChat()
+                            } label: {
+                                LucideIconView("panel-left", size: 16, strokeWidth: 2.0, fallback: "sidebar.left")
+                                    .foregroundStyle(snapshot.chatOpen ? p.brand : capsuleIconFg)
+                                    .frame(width: 30, height: 30)
+                                    .contentShape(Circle())
+                                    .background(
+                                        snapshot.chatOpen ? p.accentSoft : Color.clear,
+                                        in: Circle()
+                                    )
                             }
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 11)
-                            .frame(height: 32)
+                            .buttonStyle(.plain)
+                            .help(i18n.string("topbar.aiChat"))
+
+                            Rectangle()
+                                .fill(capsuleDivider)
+                                .frame(width: 1, height: 16)
+                                .padding(.horizontal, 4)
+                        }
+
+                        // Wordmark App Menu Trigger (`03_wordmark_menu.png`)
+                        Button {
+                            onToggleWordmark()
+                        } label: {
+                            HStack(spacing: 7) {
+                                OpenScreenBrandMark(size: 22)
+                                Text("OpenScreen")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(p.isDark ? Color.white.opacity(0.96) : p.fgEmphasis)
+                                LucideIconView("chevron-down", size: 12, strokeWidth: 2.0, fallback: "chevron.down")
+                                    .foregroundStyle(capsuleMutedFg)
+                            }
+                            .padding(.horizontal, 8)
+                            .frame(height: 30)
                             .contentShape(Rectangle())
                             .background(
-                                Color(red: 0x25 / 255.0, green: 0x63 / 255.0, blue: 0xeb / 255.0),
-                                in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                snapshot.openMenu == .wordmark ? (p.isDark ? Color.white.opacity(0.14) : p.fg.opacity(0.08)) : Color.clear,
+                                in: Capsule(style: .continuous)
                             )
                         }
                         .buttonStyle(.plain)
-                        .help(snapshot.locale.hasPrefix("fr")
-                            ? "Installer OpenScreen v\(preparedVersion)"
-                            : "Install OpenScreen v\(preparedVersion)")
                     }
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 3)
+                    .openScreenGlassSurface(
+                        .controlPill,
+                        cornerRadius: 18,
+                        isCapsule: true,
+                        isDark: p.isDark,
+                        solidFill: p.surface1,
+                        solidBorder: p.border,
+                        shadowRadius: 8,
+                        shadowY: 2
+                    )
 
-                    // Sole solid mint CTA: Export (disabled when project has no clips)
-                    Button {
-                        onExport()
-                    } label: {
-                        HStack(spacing: 6) {
-                            LucideIconView("download", size: 15, strokeWidth: 2.2, fallback: "square.and.arrow.up")
-                            Text(i18n.string("topbar.export"))
-                                .font(.system(size: 13, weight: .semibold))
+                    // Inline Project Title (plain text until clicked) + 7px save dot
+                    HStack(spacing: 7) {
+                        if snapshot.isEditingTitle {
+                            TextField(i18n.string("topbar.projectTitle"), text: $draftTitle)
+                                .onSubmit {
+                                    onCommitTitle()
+                                }
+                                .onExitCommand {
+                                    onCancelTitle()
+                                }
+                                .textFieldStyle(.plain)
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(p.fg2)
+                                .frame(width: 148)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 3)
+                                .background(p.surface2, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        } else {
+                            Text(snapshot.projectTitle)
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(p.isDark ? Color.white.opacity(0.84) : p.fg2)
                                 .lineLimit(1)
+                                .truncationMode(.tail)
+                                .onTapGesture {
+                                    onStartEditingTitle()
+                                }
                         }
-                        .foregroundStyle(snapshot.isEmptyProject ? p.muted : p.accentOn)
-                        .padding(.horizontal, 14)
-                        .frame(minWidth: 93, minHeight: 32, maxHeight: 32)
-                        .contentShape(Rectangle())
-                        .background(
-                            snapshot.isEmptyProject ? p.surface2 : p.brand,
-                            in: RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .stroke(snapshot.isEmptyProject ? p.border : Color.clear, lineWidth: 1)
-                        )
+
+                        Circle()
+                            .fill(snapshot.dirty ? p.warn : p.brand)
+                            .frame(width: 7, height: 7)
+                            .help(snapshot.dirty ? i18n.string("topbar.unsaved") : i18n.string("topbar.saved"))
                     }
-                    .buttonStyle(.plain)
-                    .disabled(snapshot.isEmptyProject)
+                    .frame(maxWidth: 205, alignment: .leading)
+                    .padding(.leading, 14)
+
+                    Spacer()
+
+                    // Right cluster: floating Liquid Glass `Undo | Redo | Presets` capsule + Update + Emerald Export CTA
+                    HStack(spacing: 8) {
+                        HStack(spacing: 2) {
+                            Button {
+                                onUndo()
+                            } label: {
+                                LucideIconView("undo-2", size: 15, strokeWidth: 2.0, fallback: "arrow.uturn.backward")
+                                    .foregroundStyle(snapshot.canUndo ? capsuleIconFg : capsuleDisabledFg)
+                                    .frame(width: 30, height: 30)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(!snapshot.canUndo)
+                            .help(i18n.string("topbar.undo"))
+
+                            Button {
+                                onRedo()
+                            } label: {
+                                LucideIconView("redo-2", size: 15, strokeWidth: 2.0, fallback: "arrow.uturn.forward")
+                                    .foregroundStyle(snapshot.canRedo ? capsuleIconFg : capsuleDisabledFg)
+                                    .frame(width: 30, height: 30)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(!snapshot.canRedo)
+                            .help(i18n.string("topbar.redo"))
+
+                            Rectangle()
+                                .fill(capsuleDivider)
+                                .frame(width: 1, height: 16)
+                                .padding(.horizontal, 4)
+
+                            // Presets Popover trigger (`04_presets_menu.png`)
+                            Button {
+                                onTogglePresets()
+                            } label: {
+                                HStack(spacing: 6) {
+                                    LucideIconView("swatch-book", size: 14, strokeWidth: 2.0, fallback: "swatchpalette")
+                                    Text(i18n.string("topbar.presets"))
+                                        .font(.system(size: 13, weight: .medium))
+                                }
+                                .foregroundStyle(p.isDark ? Color.white.opacity(0.92) : p.fg2)
+                                .padding(.horizontal, 10)
+                                .frame(height: 30)
+                                .contentShape(Rectangle())
+                                .background(
+                                    snapshot.openMenu == .presets ? (p.isDark ? Color.white.opacity(0.14) : p.fg.opacity(0.08)) : Color.clear,
+                                    in: Capsule(style: .continuous)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 3)
+                        .openScreenGlassSurface(
+                            .controlPill,
+                            cornerRadius: 18,
+                            isCapsule: true,
+                            isDark: p.isDark,
+                            solidFill: p.surface1,
+                            solidBorder: p.border,
+                            shadowRadius: 8,
+                            shadowY: 2
+                        )
+
+                        // Blue self-update pill just before Export when an update is available/ready (`manual-e2e-checklist.md:987`)
+                        if !snapshot.isManagedChannel,
+                           let preparedVersion = snapshot.preparedUpdateVersion,
+                           !snapshot.isRecordingOrSaving {
+                            Button {
+                                onInstallUpdate()
+                            } label: {
+                                HStack(spacing: 5) {
+                                    LucideIconView("download", size: 14, strokeWidth: 2.2, fallback: "arrow.down.circle.fill")
+                                    Text(snapshot.locale.hasPrefix("fr")
+                                        ? "Maj v\(preparedVersion)"
+                                        : "Update v\(preparedVersion)")
+                                        .font(.system(size: 12.5, weight: .semibold))
+                                        .lineLimit(1)
+                                }
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 12)
+                                .frame(height: 34)
+                                .contentShape(Rectangle())
+                                .background(
+                                    Color(red: 0x25 / 255.0, green: 0x63 / 255.0, blue: 0xeb / 255.0),
+                                    in: Capsule(style: .continuous)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .help(snapshot.locale.hasPrefix("fr")
+                                ? "Installer OpenScreen v\(preparedVersion)"
+                                : "Install OpenScreen v\(preparedVersion)")
+                        }
+
+                        // Sole solid mint CTA: Export (disabled when project has no clips)
+                        Button {
+                            onExport()
+                        } label: {
+                            HStack(spacing: 6) {
+                                LucideIconView("download", size: 15, strokeWidth: 2.2, fallback: "square.and.arrow.up")
+                                Text(i18n.string("topbar.export"))
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(snapshot.isEmptyProject ? p.muted : p.accentOn)
+                            .padding(.horizontal, 15)
+                            .frame(minWidth: 94, minHeight: 34, maxHeight: 34)
+                            .contentShape(Rectangle())
+                            .background(
+                                snapshot.isEmptyProject ? p.surface2 : p.brand,
+                                in: Capsule(style: .continuous)
+                            )
+                            .overlay(
+                                Capsule(style: .continuous)
+                                    .stroke(snapshot.isEmptyProject ? p.border : Color.clear, lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(snapshot.isEmptyProject)
+                    }
                 }
+                .padding(.leading, snapshot.leadingInset)
+                .padding(.trailing, snapshot.trailingInset)
             }
-            .padding(.leading, snapshot.leadingInset)
-            .padding(.trailing, snapshot.trailingInset)
         }
         .frame(height: 58)
         .background(p.bg)
@@ -613,6 +673,12 @@ public struct WordmarkAppMenuView: View {
     public var body: some View {
         let p = services.palette
         let items = visibleItems
+        let iconFg = p.isDark ? Color.white.opacity(0.84) : p.fg2
+        let titleFg = p.isDark ? Color.white.opacity(0.96) : p.fgEmphasis
+        let secondaryFg = p.isDark ? Color.white.opacity(0.78) : p.fg2
+        let dividerColor = p.isDark ? Color.white.opacity(0.14) : p.borderSoft
+        let highlightBg = p.isDark ? Color.white.opacity(0.14) : p.fg.opacity(0.08)
+
         VStack(alignment: .leading, spacing: 2) {
             menuRow(index: rowIndex(of: .newProject), icon: "folder-plus", fallback: "plus.rectangle.on.folder", title: i18n.string("menu.newProject"), palette: p) {
                 triggerItem(.newProject)
@@ -627,7 +693,7 @@ public struct WordmarkAppMenuView: View {
                 triggerItem(.saveProject)
             }
 
-            Divider().overlay(p.borderSoft).padding(.vertical, 5)
+            Divider().overlay(dividerColor).padding(.vertical, 5)
 
             menuRow(index: rowIndex(of: .shortcuts), icon: "keyboard", fallback: "keyboard", title: i18n.string("menu.shortcuts"), palette: p) {
                 triggerItem(.shortcuts)
@@ -649,21 +715,21 @@ public struct WordmarkAppMenuView: View {
             } label: {
                 HStack(spacing: 10) {
                     LucideIconView("languages", size: 15, strokeWidth: 1.9, fallback: "globe")
-                        .foregroundStyle(p.muted)
+                        .foregroundStyle(iconFg)
                     Text(i18n.string("menu.changeLanguage"))
                         .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(p.fg)
+                        .foregroundStyle(titleFg)
                     Spacer()
                     Text(i18n.descriptor.nativeName)
-                        .font(.system(size: 12))
-                        .foregroundStyle(p.muted)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(secondaryFg)
                     LucideIconView("chevron-down", size: 13, strokeWidth: 1.9, fallback: "chevron.down")
-                        .foregroundStyle(p.muted)
+                        .foregroundStyle(secondaryFg)
                 }
                 .padding(.horizontal, 10)
                 .frame(height: 34)
                 .background(
-                    highlightedIndex == rowIndex(of: .language) ? p.fg.opacity(0.08) : Color.clear,
+                    highlightedIndex == rowIndex(of: .language) ? highlightBg : Color.clear,
                     in: RoundedRectangle(cornerRadius: 8, style: .continuous)
                 )
                 .contentShape(Rectangle())
@@ -681,8 +747,8 @@ public struct WordmarkAppMenuView: View {
                             } label: {
                                 HStack {
                                     Text("\(loc.nativeName) (\(loc.shortCode))")
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(i18n.currentLocale == loc.code ? p.brand : p.fg2)
+                                        .font(.system(size: 12, weight: i18n.currentLocale == loc.code ? .semibold : .regular))
+                                        .foregroundStyle(i18n.currentLocale == loc.code ? p.brand : titleFg)
                                     Spacer()
                                     if i18n.currentLocale == loc.code {
                                         LucideIconView("check", size: 12, strokeWidth: 2.2, fallback: "checkmark")
@@ -699,7 +765,7 @@ public struct WordmarkAppMenuView: View {
                 .frame(maxHeight: 140)
             }
 
-            Divider().overlay(p.borderSoft).padding(.vertical, 5)
+            Divider().overlay(dividerColor).padding(.vertical, 5)
 
             if showCheckUpdates {
                 menuRow(index: rowIndex(of: .checkUpdates), icon: "refresh-cw", fallback: "arrow.clockwise", title: i18n.string("menu.checkUpdates"), palette: p) {
@@ -711,20 +777,20 @@ public struct WordmarkAppMenuView: View {
             } label: {
                 HStack(spacing: 10) {
                     LucideIconView("info", size: 15, strokeWidth: 1.9, fallback: "info.circle")
-                        .foregroundStyle(p.muted)
+                        .foregroundStyle(iconFg)
                     Text(i18n.string("menu.about"))
                         .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(p.fg)
+                        .foregroundStyle(titleFg)
                     Spacer()
                     Text(AppVersion.current)
-                        .font(.system(size: 12, design: .monospaced))
-                        .foregroundStyle(p.muted)
+                        .font(.system(size: 12, weight: .medium, design: .monospaced))
+                        .foregroundStyle(secondaryFg)
                         .fixedSize(horizontal: true, vertical: false)
                 }
                 .padding(.horizontal, 10)
                 .frame(height: 34)
                 .background(
-                    highlightedIndex == rowIndex(of: .about) ? p.fg.opacity(0.08) : Color.clear,
+                    highlightedIndex == rowIndex(of: .about) ? highlightBg : Color.clear,
                     in: RoundedRectangle(cornerRadius: 8, style: .continuous)
                 )
                 .contentShape(Rectangle())
@@ -757,19 +823,22 @@ public struct WordmarkAppMenuView: View {
     }
 
     private func menuRow(index: Int, icon: String, fallback: String, title: String, palette p: ResolvedThemePalette, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        let iconFg = p.isDark ? Color.white.opacity(0.84) : p.fg2
+        let titleFg = p.isDark ? Color.white.opacity(0.96) : p.fgEmphasis
+        let highlightBg = p.isDark ? Color.white.opacity(0.14) : p.fg.opacity(0.08)
+        return Button(action: action) {
             HStack(spacing: 10) {
                 LucideIconView(icon, size: 15, strokeWidth: 1.9, fallback: fallback)
-                    .foregroundStyle(p.muted)
+                    .foregroundStyle(iconFg)
                 Text(title)
                     .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(p.fg)
+                    .foregroundStyle(titleFg)
                 Spacer()
             }
             .padding(.horizontal, 10)
             .frame(height: 34)
             .background(
-                highlightedIndex == index ? p.fg.opacity(0.08) : Color.clear,
+                highlightedIndex == index ? highlightBg : Color.clear,
                 in: RoundedRectangle(cornerRadius: 8, style: .continuous)
             )
             .contentShape(Rectangle())

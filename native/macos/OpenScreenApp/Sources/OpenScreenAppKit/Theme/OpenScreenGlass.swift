@@ -5,10 +5,12 @@ import SwiftUI
 
 /// Surface tier for pure-native macOS glass and vibrancy chrome.
 public enum OpenScreenGlassRole: Equatable, Hashable, Sendable {
-    /// Floating overlay surfaces inside a transparent `NSPanel` (HUD bar, HUD popovers, HUD tooltip).
+    /// Floating overlay surfaces inside a transparent `NSPanel` (HUD bar, HUD popovers).
     case floatingHud
     /// Floating in-window chrome surfaces (floating Inspector card, Facet Rail, Wordmark menu).
     case popoverChrome
+    /// Compact in-chrome Liquid Glass control capsule (e.g. `Media | Edit | Record` switcher).
+    case controlPill
 }
 
 /// Pure-native AppKit `NSVisualEffectView` wrapper with `.continuous` squircle corners and
@@ -102,6 +104,7 @@ public final class ContinuousVisualEffectNSView: NSVisualEffectView {
 /// Batches sibling macOS 26 Tahoe Liquid Glass surfaces into a single Metal pass via
 /// `GlassEffectContainer`, while degrading cleanly to a zero-overhead passthrough on macOS 13–15
 /// or when Reduce Transparency / Increase Contrast is enabled.
+/// Note: Only wrap *stable* sibling glass surfaces (never dynamic hover tooltips whose bounds shift).
 public struct OpenScreenGlassContainer<Content: View>: View {
     public let spacing: CGFloat?
     private let content: Content
@@ -154,9 +157,15 @@ private struct LegacyGlassBackdropView: View, Equatable {
             }
             switch role {
             case .floatingHud:
-                return solidFill.opacity(isDark ? 0.50 : 0.42)
+                return Color(red: 0.06, green: 0.08, blue: 0.12).opacity(0.60)
             case .popoverChrome:
-                return solidFill.opacity(isDark ? 0.40 : 0.36)
+                return isDark
+                    ? Color(red: 0.07, green: 0.09, blue: 0.13).opacity(0.48)
+                    : Color.white.opacity(0.38)
+            case .controlPill:
+                return isDark
+                    ? Color(red: 0.09, green: 0.11, blue: 0.16).opacity(0.42)
+                    : Color.white.opacity(0.36)
             }
         }()
 
@@ -170,7 +179,7 @@ private struct LegacyGlassBackdropView: View, Equatable {
                     cornerRadius: cornerRadius,
                     isCapsule: isCapsule
                 )
-            case .popoverChrome:
+            case .popoverChrome, .controlPill:
                 Color.clear
                     .background(.regularMaterial)
             }
@@ -183,7 +192,9 @@ private struct LegacyGlassBackdropView: View, Equatable {
 /// Pure-native macOS glass surface modifier:
 /// - Reduce Transparency or Increase Contrast (`accessibilityReduceTransparency || colorSchemeContrast == .increased`):
 ///   100% opaque solid surface + 1.5pt high-contrast border (zero translucency).
-/// - macOS 26+ (Tahoe / SDK 26+): native SwiftUI `.glassEffect(.regular, in: ...)` (optional `.tint(...)`).
+/// - macOS 26+ (Tahoe / SDK 26+): native SwiftUI `.glassEffect(.regular.tint(...), in: ...)` with
+///   role-calibrated smoked dark/light tint so icons & text maintain crisp contrast over bright footage
+///   or light wallpapers while preserving true Tahoe optical refraction.
 /// - macOS 13–15: `NSVisualEffectView(.hudWindow, .behindWindow, .active)` for floating HUD surfaces
 ///   and `.regularMaterial` + subtle tint + 1pt specular top hairline for in-window chrome.
 public struct OpenScreenGlassSurface: ViewModifier {
@@ -194,6 +205,7 @@ public struct OpenScreenGlassSurface: ViewModifier {
     public let solidFill: Color
     public let solidBorder: Color
     public let tintColor: Color?
+    public let interactive: Bool
     public let shadowRadius: CGFloat
     public let shadowY: CGFloat
 
@@ -208,6 +220,7 @@ public struct OpenScreenGlassSurface: ViewModifier {
         solidFill: Color,
         solidBorder: Color,
         tintColor: Color? = nil,
+        interactive: Bool = false,
         shadowRadius: CGFloat = 14,
         shadowY: CGFloat = 6
     ) {
@@ -218,6 +231,7 @@ public struct OpenScreenGlassSurface: ViewModifier {
         self.solidFill = solidFill
         self.solidBorder = solidBorder
         self.tintColor = tintColor
+        self.interactive = interactive
         self.shadowRadius = shadowRadius
         self.shadowY = shadowY
     }
@@ -269,7 +283,24 @@ public struct OpenScreenGlassSurface: ViewModifier {
     @available(macOS 26, *)
     @ViewBuilder
     private func tahoeLiquidGlassSurface(_ content: Content) -> some View {
-        let glass: Glass = tintColor.map { Glass.regular.tint($0) } ?? .regular
+        let resolvedTint: Color = {
+            if let tintColor {
+                return tintColor
+            }
+            switch role {
+            case .floatingHud:
+                return Color(red: 0.06, green: 0.08, blue: 0.12).opacity(0.62)
+            case .popoverChrome:
+                return isDark
+                    ? Color(red: 0.07, green: 0.09, blue: 0.13).opacity(0.42)
+                    : Color.white.opacity(0.28)
+            case .controlPill:
+                return isDark
+                    ? Color(red: 0.13, green: 0.16, blue: 0.22).opacity(0.38)
+                    : Color.white.opacity(0.45)
+            }
+        }()
+        let glass = interactive ? Glass.regular.tint(resolvedTint).interactive() : Glass.regular.tint(resolvedTint)
         if isCapsule {
             content
                 .glassEffect(glass, in: Capsule(style: .continuous))
@@ -345,6 +376,7 @@ public extension View {
         solidFill: Color,
         solidBorder: Color,
         tintColor: Color? = nil,
+        interactive: Bool = false,
         shadowRadius: CGFloat = 14,
         shadowY: CGFloat = 6
     ) -> some View {
@@ -357,6 +389,7 @@ public extension View {
                 solidFill: solidFill,
                 solidBorder: solidBorder,
                 tintColor: tintColor,
+                interactive: interactive,
                 shadowRadius: shadowRadius,
                 shadowY: shadowY
             )

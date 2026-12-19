@@ -151,32 +151,29 @@ public struct V4TimelineView: View {
                         rulerView(palette: p)
 
                         if controller.mode == .edit {
-                            Spacer(minLength: 4)
-                            VStack(alignment: .leading, spacing: 0) {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    annotationsLane(height: laneH, palette: p)
-                                    speedLane(height: laneH, palette: p)
-                                    trimLane(height: laneH, palette: p)
-                                    zoomLane(height: laneH, palette: p)
-                                    layoutLane(height: laneH, palette: p)
-                                    audioTracksLane(height: audioH, palette: p)
+                            let navBottomPad = navigatorBottomPadding(isCompact: isCompact)
+                            let laneBottomPad: CGFloat = isCompact ? 8 : 12
+                            let naturalEditLanesH = laneH * 5 + audioH + 19 + clipH
+                            let availableEditLanesH = geo.size.height - 36 - 4 - laneBottomPad - 14 - navBottomPad
+
+                            if availableEditLanesH < naturalEditLanesH {
+                                ScrollView(.vertical, showsIndicators: true) {
+                                    editLanesStack(laneH: laneH, audioH: audioH, clipH: clipH, palette: p)
+                                        .padding(.top, 4)
+                                        .padding(.bottom, laneBottomPad)
+                                        .frame(width: geo.size.width, alignment: .leading)
                                 }
-                                .padding(.bottom, 4)
-                                clipsLane(height: clipH, palette: p)
+                                .modifier(TimelineBottomAnchoredScrollModifier())
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            } else {
+                                Spacer(minLength: 4)
+                                editLanesStack(laneH: laneH, audioH: audioH, clipH: clipH, palette: p)
+                                    .padding(.bottom, laneBottomPad)
                             }
-                            .frame(width: usableTrackWidth, alignment: .leading)
-                            .clipped()
-                            .padding(.leading, trackInsetLeft)
-                            .contentShape(Rectangle())
-                            .onTapGesture {
-                                resignTextFocus()
-                                controller.selection = nil
-                            }
-                            .padding(.bottom, isCompact ? 8 : 12)
 
                             navigatorBar(palette: p)
                                 .padding(.leading, trackInsetLeft)
-                                .padding(.bottom, navigatorBottomPadding(isCompact: isCompact))
+                                .padding(.bottom, navBottomPad)
                         } else {
                             Spacer(minLength: 4)
                             clipsLane(height: clipH, palette: p)
@@ -195,7 +192,7 @@ public struct V4TimelineView: View {
 
                     // Violet #6c55ff map-pin playhead + vertical needle (Edit mode)
                     if controller.mode == .edit {
-                        playheadPinAndLine(palette: p, lineHeight: max(80, geo.size.height - 28))
+                        playheadPinAndLine(palette: p, lineHeight: max(24, geo.size.height - 28))
                     }
                 }
                 .background(
@@ -240,6 +237,34 @@ public struct V4TimelineView: View {
             if voiceoverRecorder.isRecording {
                 voiceoverRecorder.cancelRecording()
             }
+        }
+    }
+
+    private func editLanesStack(
+        laneH: CGFloat,
+        audioH: CGFloat,
+        clipH: CGFloat,
+        palette p: ResolvedThemePalette
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 3) {
+                annotationsLane(height: laneH, palette: p)
+                speedLane(height: laneH, palette: p)
+                trimLane(height: laneH, palette: p)
+                zoomLane(height: laneH, palette: p)
+                layoutLane(height: laneH, palette: p)
+                audioTracksLane(height: audioH, palette: p)
+            }
+            .padding(.bottom, 4)
+            clipsLane(height: clipH, palette: p)
+        }
+        .frame(width: usableTrackWidth, alignment: .leading)
+        .clipped()
+        .padding(.leading, trackInsetLeft)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            resignTextFocus()
+            controller.selection = nil
         }
     }
 
@@ -1607,6 +1632,16 @@ public struct V4TimelineView: View {
         let mins = Int(clamped) / 60
         let rem = clamped - Double(mins * 60)
         return String(format: "%d:%04.1f", mins, rem)
+    }
+}
+
+private struct TimelineBottomAnchoredScrollModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 14, *) {
+            content.defaultScrollAnchor(.bottom)
+        } else {
+            content
+        }
     }
 }
 

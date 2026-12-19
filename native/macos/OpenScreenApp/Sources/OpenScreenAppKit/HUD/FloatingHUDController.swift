@@ -456,7 +456,7 @@ private final class HUDDragHandleNSView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        let dotColor = NSColor(srgbRed: 0xa3 / 255.0, green: 0xad / 255.0, blue: 0xb8 / 255.0, alpha: 1.0)
+        let dotColor = NSColor(white: 1.0, alpha: 0.78)
         dotColor.setFill()
         let cols = isVertical ? 3 : 2
         let rows = isVertical ? 2 : 3
@@ -491,7 +491,9 @@ public struct FloatingHUDView: View {
     private let barBg = Color(hex: "#14171c")
     private let barBorder = Color(hex: "#242932")
     private let popoverBg = Color(hex: "#1a1e25")
-    private let idleFg = Color(hex: "#828c99")
+    private let idleFg = Color.white.opacity(0.86)
+    private let secondaryFg = Color.white.opacity(0.74)
+    private let titleFg = Color.white.opacity(0.96)
     private let mint = Color(hex: "#10b981")
     private let mintOn = Color(hex: "#08090d")
     private let red = Color(hex: "#f87171")
@@ -502,48 +504,46 @@ public struct FloatingHUDView: View {
         ZStack(alignment: hud.isVertical ? .trailing : .bottom) {
             Color.clear
 
+            // Keep hudBar, popovers, and hover tooltip strictly OUTSIDE any shared GlassEffectContainer
+            // so moving the pointer across buttons never resizes or shifts a merged glass backing rect.
             if hud.isVertical {
-                OpenScreenGlassContainer(spacing: 10) {
-                    HStack(alignment: .center, spacing: 10) {
-                        Spacer(minLength: 0)
+                HStack(alignment: .center, spacing: 10) {
+                    Spacer(minLength: 0)
 
-                        if hud.activePopover == .deviceSettings {
-                            deviceSettingsCard
-                                .transition(.opacity.combined(with: .move(edge: .trailing)))
-                        } else if hud.activePopover == .language {
-                            languagePopoverCard
-                                .transition(.opacity.combined(with: .move(edge: .trailing)))
-                        } else if let tip = hoveredTooltip, !tip.isEmpty {
-                            hudTooltipPill(tip)
-                                .allowsHitTesting(false)
-                        }
-
-                        hudBar
-                            .padding(.trailing, 16)
+                    if hud.activePopover == .deviceSettings {
+                        deviceSettingsCard
+                            .transition(.opacity.combined(with: .move(edge: .trailing)))
+                    } else if hud.activePopover == .language {
+                        languagePopoverCard
+                            .transition(.opacity.combined(with: .move(edge: .trailing)))
+                    } else if let tip = hoveredTooltip, !tip.isEmpty {
+                        hudTooltipPill(tip)
+                            .allowsHitTesting(false)
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+
+                    hudBar
+                        .padding(.trailing, 16)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
             } else {
-                OpenScreenGlassContainer(spacing: 10) {
-                    VStack(spacing: 10) {
-                        Spacer(minLength: 0)
+                VStack(spacing: 10) {
+                    Spacer(minLength: 0)
 
-                        if hud.activePopover == .deviceSettings {
-                            deviceSettingsCard
-                                .transition(.opacity.combined(with: .move(edge: .bottom)))
-                        } else if hud.activePopover == .language {
-                            languagePopoverCard
-                                .transition(.opacity.combined(with: .move(edge: .bottom)))
-                        } else if let tip = hoveredTooltip, !tip.isEmpty {
-                            hudTooltipPill(tip)
-                                .allowsHitTesting(false)
-                        }
-
-                        hudBar
-                            .padding(.bottom, 20)
+                    if hud.activePopover == .deviceSettings {
+                        deviceSettingsCard
+                            .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    } else if hud.activePopover == .language {
+                        languagePopoverCard
+                            .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    } else if let tip = hoveredTooltip, !tip.isEmpty {
+                        hudTooltipPill(tip)
+                            .allowsHitTesting(false)
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+
+                    hudBar
+                        .padding(.bottom, 20)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
             }
         }
         .frame(width: panelSize.width, height: panelSize.height)
@@ -552,20 +552,16 @@ public struct FloatingHUDView: View {
 
     private func hudTooltipPill(_ text: String) -> some View {
         Text(text)
-            .font(.system(size: 11.5, weight: .medium))
-            .foregroundStyle(Color(hex: "#f3f5f8"))
-            .padding(.horizontal, 10)
+            .font(.system(size: 11.5, weight: .semibold))
+            .foregroundStyle(titleFg)
+            .padding(.horizontal, 11)
             .padding(.vertical, 5)
-            .openScreenGlassSurface(
-                .floatingHud,
-                cornerRadius: 999,
-                isCapsule: true,
-                isDark: true,
-                solidFill: popoverBg,
-                solidBorder: Color.white.opacity(0.12),
-                shadowRadius: 8,
-                shadowY: 3
+            .background(
+                Color(red: 0.08, green: 0.10, blue: 0.14).opacity(0.92),
+                in: Capsule(style: .continuous)
             )
+            .overlay(Capsule(style: .continuous).strokeBorder(Color.white.opacity(0.20), lineWidth: 1))
+            .shadow(color: .black.opacity(0.40), radius: 8, y: 3)
     }
 
     private func trackTooltip(_ text: String) -> (Bool) -> Void {
@@ -630,7 +626,7 @@ public struct FloatingHUDView: View {
                             .lineLimit(1)
                     }
                 }
-                .foregroundStyle(Color(hex: "#f3f5f8"))
+                .foregroundStyle(titleFg)
                 .padding(.horizontal, hud.isVertical ? 0 : 14)
                 .frame(minWidth: 34, minHeight: 34)
                 .contentShape(Rectangle())
@@ -718,8 +714,8 @@ public struct FloatingHUDView: View {
             }
             .padding(.horizontal, 4)
             .padding(.vertical, 2)
-            .background(Color.white.opacity(0.03), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(Color.white.opacity(0.07), lineWidth: 1))
+            .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(Color.white.opacity(0.14), lineWidth: 1))
             .opacity(locked ? 0.5 : 1.0)
 
             // Editable Cursor toggle (solid mint #10b981 pill with filled dark arrow cursor)
@@ -958,7 +954,7 @@ public struct FloatingHUDView: View {
 
     private var hudDivider: some View {
         Rectangle()
-            .fill(Color.white.opacity(0.08))
+            .fill(Color.white.opacity(0.16))
             .frame(width: hud.isVertical ? 22 : 1, height: hud.isVertical ? 1 : 22)
     }
 
@@ -995,7 +991,7 @@ public struct FloatingHUDView: View {
             HStack {
                 Text(i18n.string("hud.deviceSettings"))
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(titleFg)
                 Spacer()
                 Button {
                     hud.dismissActivePopover()
@@ -1009,18 +1005,18 @@ public struct FloatingHUDView: View {
                 .buttonStyle(.plain)
             }
 
-            Divider().overlay(Color.white.opacity(0.08))
+            Divider().overlay(Color.white.opacity(0.14))
 
             // Microphone section + 12-segment green live CoreAudio VU meter
             VStack(alignment: .leading, spacing: 6) {
                 Text(i18n.string("hud.microphone"))
                     .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(Color(hex: "#8b95a3"))
+                    .foregroundStyle(secondaryFg)
 
                 if webcam.microphones.isEmpty {
                     Text(i18n.string("hud.noMic"))
                         .font(.caption)
-                        .foregroundStyle(idleFg)
+                        .foregroundStyle(secondaryFg)
                 } else {
                     ForEach(webcam.microphones) { mic in
                         let selected = webcam.selectedMicrophoneId == mic.id
@@ -1033,14 +1029,14 @@ public struct FloatingHUDView: View {
                                     .foregroundStyle(mint)
                                     .frame(width: 14)
                                 Text(mic.name)
-                                    .font(.system(size: 12.5))
-                                    .foregroundStyle(.white)
+                                    .font(.system(size: 12.5, weight: selected ? .medium : .regular))
+                                    .foregroundStyle(titleFg)
                                     .lineLimit(1)
                                 Spacer()
                             }
                             .padding(.horizontal, 8)
                             .padding(.vertical, 5)
-                            .background(selected ? Color.white.opacity(0.07) : Color.clear, in: RoundedRectangle(cornerRadius: 7))
+                            .background(selected ? Color.white.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                         }
                         .buttonStyle(.plain)
                     }
@@ -1049,15 +1045,15 @@ public struct FloatingHUDView: View {
                 // 12-segment live green VU meter
                 HStack(spacing: 4) {
                     Text(i18n.string("hud.inputLevel"))
-                        .font(.system(size: 11))
-                        .foregroundStyle(idleFg)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(secondaryFg)
                     Spacer()
                     HStack(spacing: 3) {
                         ForEach(0..<12, id: \.self) { idx in
                             let threshold = Float(idx + 1) / 12.0
                             let lit = webcam.micInputLevel >= threshold * 0.85
                             RoundedRectangle(cornerRadius: 2)
-                                .fill(lit ? (idx >= 10 ? amber : mint) : Color.white.opacity(0.10))
+                                .fill(lit ? (idx >= 10 ? amber : mint) : Color.white.opacity(0.16))
                                 .frame(width: 11, height: 6)
                         }
                     }
@@ -1065,14 +1061,14 @@ public struct FloatingHUDView: View {
                 .padding(.top, 2)
             }
 
-            Divider().overlay(Color.white.opacity(0.08))
+            Divider().overlay(Color.white.opacity(0.14))
 
             // Camera section + quality (`1080p | 1440p | 4K`, default `4K`) + live 16:9 mirrored AVCaptureSession preview
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Text(i18n.string("hud.camera"))
                         .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(Color(hex: "#8b95a3"))
+                        .foregroundStyle(secondaryFg)
                     Spacer()
                     Picker("", selection: $webcam.qualityPreset) {
                         ForEach(CameraQualityPreset.allCases) { q in
@@ -1087,7 +1083,7 @@ public struct FloatingHUDView: View {
                 if webcam.cameras.isEmpty {
                     Text(i18n.string("hud.noCam"))
                         .font(.caption)
-                        .foregroundStyle(idleFg)
+                        .foregroundStyle(secondaryFg)
                 } else {
                     ForEach(webcam.cameras) { cam in
                         let selected = webcam.selectedCameraId == cam.id
@@ -1100,46 +1096,46 @@ public struct FloatingHUDView: View {
                                     .foregroundStyle(mint)
                                     .frame(width: 14)
                                 Text(cam.name)
-                                    .font(.system(size: 12.5))
-                                    .foregroundStyle(.white)
+                                    .font(.system(size: 12.5, weight: selected ? .medium : .regular))
+                                    .foregroundStyle(titleFg)
                                     .lineLimit(1)
                                 Spacer()
                             }
                             .padding(.horizontal, 8)
                             .padding(.vertical, 5)
-                            .background(selected ? Color.white.opacity(0.07) : Color.clear, in: RoundedRectangle(cornerRadius: 7))
+                            .background(selected ? Color.white.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                         }
                         .buttonStyle(.plain)
                     }
                 }
 
                 ZStack {
-                    RoundedRectangle(cornerRadius: 10)
-                        .fill(Color.black.opacity(0.75))
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.black.opacity(0.78))
                     if webcam.isRunning {
                         CameraPreviewLayerView(session: webcam.captureSession, mirrored: true)
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     } else {
                         VStack(spacing: 4) {
                             Image(systemName: "video.slash")
-                                .foregroundStyle(idleFg)
+                                .foregroundStyle(secondaryFg)
                             Text(i18n.string("hud.previewInactive"))
                                 .font(.caption2)
-                                .foregroundStyle(idleFg)
+                                .foregroundStyle(secondaryFg)
                         }
                     }
                 }
                 .frame(height: 118)
-                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.08), lineWidth: 1))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Color.white.opacity(0.14), lineWidth: 1))
             }
 
-            Divider().overlay(Color.white.opacity(0.08))
+            Divider().overlay(Color.white.opacity(0.14))
 
             // 3s Countdown & Auto-Zoom toggles
             HStack {
                 Text(i18n.string("hud.countdown3s"))
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(.white)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(titleFg)
                 Spacer()
                 Toggle("", isOn: Binding(
                     get: { services.settings.recCountdownSec > 0 },
@@ -1157,8 +1153,8 @@ public struct FloatingHUDView: View {
             if capture.captureEditableCursor {
                 HStack {
                     Text(i18n.string("hud.autoZoomClicks"))
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(.white)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(titleFg)
                     Spacer()
                     Toggle("", isOn: $services.autoZoomAfterRecording)
                         .labelsHidden()
@@ -1175,10 +1171,10 @@ public struct FloatingHUDView: View {
                 } label: {
                     HStack(spacing: 7) {
                         LucideIconView("refresh-cw", size: 13, strokeWidth: 2.0, fallback: "arrow.clockwise")
-                            .foregroundStyle(.white.opacity(0.85))
+                            .foregroundStyle(titleFg)
                         Text(i18n.string("menu.checkUpdates"))
                             .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(titleFg)
                         Spacer()
                         if updater.isChecking {
                             ProgressView().controlSize(.mini)
@@ -1186,8 +1182,8 @@ public struct FloatingHUDView: View {
                     }
                     .padding(.horizontal, 10)
                     .frame(height: 30)
-                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.white.opacity(0.10), lineWidth: 1))
+                    .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Color.white.opacity(0.16), lineWidth: 1))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -1197,12 +1193,12 @@ public struct FloatingHUDView: View {
 
             HStack {
                 Text("OpenScreen macOS Native")
-                    .font(.system(size: 11))
-                    .foregroundStyle(idleFg)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(secondaryFg)
                 Spacer()
                 Text("v\(AppVersion.current)")
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(idleFg)
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundStyle(secondaryFg)
             }
         }
         .padding(14)
@@ -1224,7 +1220,7 @@ public struct FloatingHUDView: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(i18n.string("hud.language"))
                 .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(.white)
+                .foregroundStyle(titleFg)
                 .padding(.horizontal, 8)
                 .padding(.top, 4)
 
@@ -1242,16 +1238,16 @@ public struct FloatingHUDView: View {
                                     .foregroundStyle(mint)
                                     .frame(width: 14)
                                 Text(loc.nativeName)
-                                    .font(.system(size: 12.5))
-                                    .foregroundStyle(.white)
+                                    .font(.system(size: 12.5, weight: selected ? .medium : .regular))
+                                    .foregroundStyle(titleFg)
                                 Spacer()
                                 Text(loc.shortCode)
-                                    .font(.system(size: 10.5, design: .monospaced))
-                                    .foregroundStyle(idleFg)
+                                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                    .foregroundStyle(secondaryFg)
                             }
                             .padding(.horizontal, 8)
                             .padding(.vertical, 5)
-                            .background(selected ? Color.white.opacity(0.08) : Color.clear, in: RoundedRectangle(cornerRadius: 7))
+                            .background(selected ? Color.white.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                         }
                         .buttonStyle(.plain)
                     }

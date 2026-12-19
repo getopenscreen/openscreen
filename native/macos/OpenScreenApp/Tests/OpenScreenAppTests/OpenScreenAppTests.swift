@@ -13,8 +13,8 @@ final class OpenScreenAppTests: XCTestCase {
         XCTAssertEqual(wide, 600)
         XCTAssertEqual(EditorPanelLayout.width(wide, shellWidth: 1200, chatOpen: true, transcript: true), 484)
         XCTAssertEqual(EditorPanelLayout.width(100, shellWidth: 940, chatOpen: true, transcript: true), 374)
-        XCTAssertEqual(EditorPanelLayout.height(900, shellHeight: 898), 566)
-        XCTAssertEqual(EditorPanelLayout.height(20, shellHeight: 898), 348)
+        XCTAssertEqual(EditorPanelLayout.height(900, shellHeight: 898), 658)
+        XCTAssertEqual(EditorPanelLayout.height(20, shellHeight: 898), 180)
         XCTAssertEqual(EditorPanelLayout.height(392, shellHeight: 898), 392)
     }
 

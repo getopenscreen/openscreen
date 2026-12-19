@@ -420,13 +420,13 @@ pub fn build_export_dialog(
     let fr = catalog.locale.starts_with("fr");
     let dialog = adw::Dialog::new();
     dialog.set_title(&catalog.t_or("editor.exportDialog.title", "Export"));
-    dialog.set_content_width(720);
-    dialog.set_content_height(490);
+    dialog.set_content_width(680);
+    dialog.set_content_height(520);
 
-    let content = gtk4::Box::new(gtk4::Orientation::Vertical, 14);
+    let content = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
     content.add_css_class("openscreen-modal-card");
-    content.set_margin_top(20);
-    content.set_margin_bottom(20);
+    content.set_margin_top(18);
+    content.set_margin_bottom(18);
     content.set_margin_start(22);
     content.set_margin_end(22);
 
@@ -464,6 +464,18 @@ pub fn build_export_dialog(
     hdr_row.append(&hdr_text);
     hdr_row.append(&close_btn);
     content.append(&hdr_row);
+
+    // Scrollable body between pinned header & pinned footer so GIF / post-export actions never clip at 680px.
+    let body_scroll = gtk4::ScrolledWindow::new();
+    body_scroll.set_hscrollbar_policy(gtk4::PolicyType::Never);
+    body_scroll.set_vscrollbar_policy(gtk4::PolicyType::Automatic);
+    body_scroll.set_propagate_natural_height(true);
+    body_scroll.set_min_content_height(0);
+    body_scroll.set_vexpand(true);
+    let body_box = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+    body_box.set_margin_end(4);
+    body_scroll.set_child(Some(&body_box));
+    content.append(&body_scroll);
 
     // Format row: [MP4 | GIF] with high-contrast icons visible on both Dark & Light themes
     let fmt_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
@@ -508,7 +520,7 @@ pub fn build_export_dialog(
     }
     fmt_row.append(&mp4_btn);
     fmt_row.append(&gif_btn);
-    content.append(&fmt_row);
+    body_box.append(&fmt_row);
 
     // Format-specific controls stack ("mp4" vs "gif")
     let options_stack = gtk4::Stack::new();
@@ -681,7 +693,7 @@ pub fn build_export_dialog(
     options_stack.add_named(&gif_page, Some("gif"));
 
     options_stack.set_visible_child_name(if gif_btn.is_active() { "gif" } else { "mp4" });
-    content.append(&options_stack);
+    body_box.append(&options_stack);
 
     // Output path + Browse button
     let dest_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
@@ -748,7 +760,7 @@ pub fn build_export_dialog(
     }
     dest_row.append(&destination);
     dest_row.append(&browse_btn);
-    content.append(&dest_row);
+    body_box.append(&dest_row);
 
     let summary_label = gtk4::Label::new(None);
     summary_label.set_wrap(true);
@@ -761,8 +773,8 @@ pub fn build_export_dialog(
     let progress = gtk4::ProgressBar::new();
     progress.set_fraction(0.0);
     progress.set_visible(false);
-    content.append(&progress);
-    content.append(&summary_label);
+    body_box.append(&progress);
+    body_box.append(&summary_label);
 
     // Post-export completion actions (`dlg.export.post_actions`): Reveal in Folder + Open File
     let last_exported_path: Rc<RefCell<Option<PathBuf>>> = Rc::new(RefCell::new(None));
@@ -822,7 +834,7 @@ pub fn build_export_dialog(
 
     post_actions_row.append(&reveal_btn);
     post_actions_row.append(&open_file_btn);
-    content.append(&post_actions_row);
+    body_box.append(&post_actions_row);
 
     content.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
 
@@ -1204,7 +1216,7 @@ pub fn build_edit_clip_dialog(deps: EditClipDialogDeps, catalog: &LocaleCatalog)
     let title_str = catalog.t_or("editor.editClipDialog.title", "Edit clip");
     dialog.set_title(&title_str);
     dialog.set_content_width(740);
-    dialog.set_content_height(660);
+    dialog.set_content_height(610);
 
     let read_clip_meta = |d: &AxcutDocument, cid: &str| {
         let clip = d.timeline.clips.iter().find(|c| c.id == cid);
@@ -2414,8 +2426,8 @@ pub fn build_ai_settings_dialog(deps: AiSettingsDialogDeps, catalog: &LocaleCata
     let dialog = adw::Dialog::new();
     let dlg_title = catalog.t_or("editor.providerSettings.title", "AI settings");
     dialog.set_title(&dlg_title);
-    dialog.set_content_width(760);
-    dialog.set_content_height(660);
+    dialog.set_content_width(740);
+    dialog.set_content_height(600);
 
     let outer = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
     outer.add_css_class("openscreen-modal-card");
@@ -2498,6 +2510,7 @@ pub fn build_ai_settings_dialog(deps: AiSettingsDialogDeps, catalog: &LocaleCata
         child.set_margin_end(4);
         let sc = gtk4::ScrolledWindow::new();
         sc.set_vexpand(true);
+        sc.set_min_content_height(0);
         sc.set_hscrollbar_policy(gtk4::PolicyType::Never);
         sc.set_child(Some(child));
         sc
@@ -4402,7 +4415,7 @@ pub fn build_shortcuts_dialog(
     let title = catalog.t_or("shortcuts.title", "Keyboard Shortcuts");
     dialog.set_title(&title);
     dialog.set_content_width(480);
-    dialog.set_content_height(640);
+    dialog.set_content_height(580);
 
     let outer = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
     outer.add_css_class("openscreen-modal-card");
@@ -4479,6 +4492,7 @@ pub fn build_shortcuts_dialog(
 
     let scroll = gtk4::ScrolledWindow::new();
     scroll.set_vexpand(true);
+    scroll.set_min_content_height(0);
     scroll.set_hscrollbar_policy(gtk4::PolicyType::Never);
     let rows_box = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
     scroll.set_child(Some(&rows_box));
@@ -4859,6 +4873,7 @@ pub fn build_recordings_manager_dialog(
 
     let scroll = gtk4::ScrolledWindow::new();
     scroll.set_vexpand(true);
+    scroll.set_min_content_height(0);
     scroll.set_hscrollbar_policy(gtk4::PolicyType::Never);
     let list_box = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
     scroll.set_child(Some(&list_box));

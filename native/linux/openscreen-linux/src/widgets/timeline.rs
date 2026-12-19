@@ -145,6 +145,10 @@ pub struct V4TimelineWidget {
     pub zoom_fit_btn: gtk4::Button,
     pub zoom_label: gtk4::Label,
     pub zoom_level: Rc<Cell<f64>>,
+    transport: gtk4::CenterBox,
+    left_tools: gtk4::Box,
+    center_box: gtk4::Box,
+    zoom_controls: gtk4::Box,
     scroll_frac: Rc<Cell<f64>>,
     apply_viewport: Rc<dyn Fn(f64, Option<f64>)>,
     doc: Rc<RefCell<AxcutDocument>>,
@@ -171,7 +175,7 @@ impl V4TimelineWidget {
 
         let root = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         root.add_css_class("openscreen-timeline");
-        root.set_height_request(227);
+        root.set_height_request(200);
 
         // Transport & editing toolbar matching 02_editor_dark.png (exact 50px height)
         let transport = gtk4::CenterBox::new();
@@ -556,7 +560,7 @@ impl V4TimelineWidget {
         let drawing_area = gtk4::DrawingArea::new();
         drawing_area.set_hexpand(true);
         drawing_area.set_vexpand(true);
-        drawing_area.set_content_height(153);
+        drawing_area.set_content_height(132);
         drawing_area.set_focusable(true);
         drawing_area.set_has_tooltip(true);
         mark_custom_cursor(&drawing_area);
@@ -679,7 +683,22 @@ impl V4TimelineWidget {
             let sync_s = Rc::clone(&syncing_scroll);
             let area_ref = drawing_area.clone();
             let sc_ref = timeline_scroll.clone();
+            let tr_ref = transport.clone();
+            let lt_ref = left_tools.clone();
+            let cb_ref = center_box.clone();
+            let zc_ref = zoom_controls.clone();
+            let zs_ref = zoom_scale.clone();
+            let zl_ref = zoom_label.clone();
             navigator_area.connect_resize(move |nav, width, _height| {
+                let compact = width > 0 && width < 1040;
+                zs_ref.set_width_request(if compact { 60 } else { 92 });
+                zl_ref.set_visible(!compact);
+                tr_ref.set_margin_start(if compact { 6 } else { 14 });
+                tr_ref.set_margin_end(if compact { 6 } else { 14 });
+                lt_ref.set_spacing(if compact { 1 } else { 2 });
+                cb_ref.set_spacing(if compact { 6 } else { 12 });
+                zc_ref.set_spacing(if compact { 2 } else { 4 });
+
                 let vp = f64::from(width.max(320));
                 if (vp_ref.get() - vp).abs() < 0.5 {
                     return;
@@ -1499,10 +1518,24 @@ impl V4TimelineWidget {
             zoom_fit_btn,
             zoom_label,
             zoom_level,
+            transport,
+            left_tools,
+            center_box,
+            zoom_controls,
             scroll_frac,
             apply_viewport,
             doc,
         }
+    }
+
+    pub fn set_compact(&self, compact: bool) {
+        self.zoom_scale.set_width_request(if compact { 60 } else { 92 });
+        self.zoom_label.set_visible(!compact);
+        self.transport.set_margin_start(if compact { 6 } else { 14 });
+        self.transport.set_margin_end(if compact { 6 } else { 14 });
+        self.left_tools.set_spacing(if compact { 1 } else { 2 });
+        self.center_box.set_spacing(if compact { 6 } else { 12 });
+        self.zoom_controls.set_spacing(if compact { 2 } else { 4 });
     }
 
     pub fn zoom_level(&self) -> f64 {

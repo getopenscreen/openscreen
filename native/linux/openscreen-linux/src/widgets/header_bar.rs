@@ -69,6 +69,7 @@ pub struct HeaderBarWidget {
     theme_state: Rc<RefCell<ThemeMode>>,
     theme_label: gtk4::Label,
     theme_icon_box: gtk4::Box,
+    presets_btn_label: gtk4::Label,
     current_catalog: Rc<RefCell<LocaleCatalog>>,
 }
 
@@ -419,7 +420,8 @@ impl HeaderBarWidget {
 
         let title_label = gtk4::Label::new(Some(title));
         title_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-        title_label.set_max_width_chars(28);
+        title_label.set_width_chars(4);
+        title_label.set_max_width_chars(20);
         let title_btn = gtk4::Button::new();
         title_btn.add_css_class("flat");
         title_btn.add_css_class("openscreen-title-btn");
@@ -430,8 +432,8 @@ impl HeaderBarWidget {
         locale_reg.bind_tooltip(&title_btn, "editor.topbar.renameProject", "Rename project");
 
         let title_entry = gtk4::Entry::new();
-        title_entry.set_width_chars(18);
-        title_entry.set_max_width_chars(30);
+        title_entry.set_width_chars(12);
+        title_entry.set_max_width_chars(22);
 
         title_stack.add_named(&title_btn, Some("view"));
         title_stack.add_named(&title_entry, Some("edit"));
@@ -563,7 +565,7 @@ impl HeaderBarWidget {
         let export_btn = gtk4::Button::new();
         export_btn.add_css_class("openscreen-export-btn");
         export_btn.set_valign(gtk4::Align::Center);
-        export_btn.set_margin_end(20);
+        export_btn.set_margin_end(8);
         let exp_inner = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
         exp_inner.append(&lucide_image(
             VectorIcon::Download,
@@ -1238,8 +1240,20 @@ impl HeaderBarWidget {
             theme_state,
             theme_label,
             theme_icon_box,
+            presets_btn_label: pres_btn_lbl,
             current_catalog,
         }
+    }
+
+    pub fn set_compact(&self, compact: bool) {
+        if compact {
+            self.bar.add_css_class("openscreen-header-compact");
+        } else {
+            self.bar.remove_css_class("openscreen-header-compact");
+        }
+        self.title_label.set_max_width_chars(if compact { 12 } else { 20 });
+        self.export_btn.set_margin_end(if compact { 4 } else { 8 });
+        self.presets_btn_label.set_visible(!compact);
     }
 
     pub fn set_undo_redo_state(&self, can_undo: bool, can_redo: bool) {

@@ -342,6 +342,7 @@ pub struct FloatingInspectorWidget {
     captions_controls: CaptionsControls,
     pub facet_buttons: Vec<(InspectorFacet, gtk4::ToggleButton)>,
     pub active_facet: Rc<RefCell<InspectorFacet>>,
+    card_width_cap: Rc<Cell<i32>>,
     active_selection: Rc<RefCell<Option<TimelineSelection>>>,
     session: EditSession,
     locale: Rc<RefCell<LocaleCatalog>>,
@@ -386,7 +387,7 @@ impl FloatingInspectorWidget {
         card_frame.set_valign(gtk4::Align::Fill);
 
         let body_box = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
-        body_box.set_hexpand(false);
+        body_box.set_hexpand(true);
         body_box.set_vexpand(true);
         body_box.set_margin_top(12);
         body_box.set_margin_bottom(12);
@@ -395,7 +396,7 @@ impl FloatingInspectorWidget {
 
         let stack = gtk4::Stack::new();
         stack.set_vexpand(true);
-        stack.set_hexpand(false);
+        stack.set_hexpand(true);
         stack.set_hhomogeneous(false);
         stack.set_vhomogeneous(false);
 
@@ -528,6 +529,7 @@ impl FloatingInspectorWidget {
         rail.set_size_request(52, 266);
         rail.set_valign(gtk4::Align::Start);
         let active_facet = Rc::new(RefCell::new(InspectorFacet::Effects));
+        let card_width_cap = Rc::new(Cell::new(456_i32));
         let active_selection: Rc<RefCell<Option<TimelineSelection>>> = Rc::new(RefCell::new(None));
         let mut rail_facet_buttons = Vec::new();
         let mut first_btn: Option<gtk4::ToggleButton> = None;
@@ -560,6 +562,7 @@ impl FloatingInspectorWidget {
                 let sub_stack_ref = transcript_sub_stack.clone();
                 let cap_sub_ref = captions_sub_btn.clone();
                 let card_ref = card_frame.clone();
+                let cap_ref = Rc::clone(&card_width_cap);
                 let af_ref = Rc::clone(&active_facet);
                 let cb = Rc::clone(&on_facet_selected);
                 btn.connect_toggled(move |b| {
@@ -578,12 +581,17 @@ impl FloatingInspectorWidget {
                             } else {
                                 "transcript"
                             });
-                            card_ref.set_width_request(if on_captions { 316 } else { 456 });
+                            let cap = cap_ref.get().max(260);
+                            card_ref.set_width_request(if on_captions {
+                                316.min(cap)
+                            } else {
+                                456.min(cap)
+                            });
                             cb(eff);
                         } else {
                             *af_ref.borrow_mut() = facet;
                             stack_ref.set_visible_child_name(facet.id());
-                            card_ref.set_width_request(316);
+                            card_ref.set_width_request(316.min(cap_ref.get().max(260)));
                             cb(facet);
                         }
                     }
@@ -598,6 +606,7 @@ impl FloatingInspectorWidget {
                 let stack_ref = stack.clone();
                 let sub_stack_ref = transcript_sub_stack.clone();
                 let card_ref = card_frame.clone();
+                let cap_ref = Rc::clone(&card_width_cap);
                 let af_ref = Rc::clone(&active_facet);
                 let tr_btn_ref = tr_rail_btn.clone();
                 let cb = Rc::clone(&on_facet_selected);
@@ -605,7 +614,7 @@ impl FloatingInspectorWidget {
                     if b.is_active() {
                         sub_stack_ref.set_visible_child_name("transcript");
                         stack_ref.set_visible_child_name(InspectorFacet::Transcript.id());
-                        card_ref.set_width_request(456);
+                        card_ref.set_width_request(456.min(cap_ref.get().max(260)));
                         *af_ref.borrow_mut() = InspectorFacet::Transcript;
                         if !tr_btn_ref.is_active() {
                             tr_btn_ref.set_active(true);
@@ -619,6 +628,7 @@ impl FloatingInspectorWidget {
                 let stack_ref = stack.clone();
                 let sub_stack_ref = transcript_sub_stack.clone();
                 let card_ref = card_frame.clone();
+                let cap_ref = Rc::clone(&card_width_cap);
                 let af_ref = Rc::clone(&active_facet);
                 let tr_btn_ref = tr_rail_btn;
                 let cb = Rc::clone(&on_facet_selected);
@@ -626,7 +636,7 @@ impl FloatingInspectorWidget {
                     if b.is_active() {
                         sub_stack_ref.set_visible_child_name("captions");
                         stack_ref.set_visible_child_name(InspectorFacet::Transcript.id());
-                        card_ref.set_width_request(316);
+                        card_ref.set_width_request(316.min(cap_ref.get().max(260)));
                         *af_ref.borrow_mut() = InspectorFacet::Captions;
                         if !tr_btn_ref.is_active() {
                             tr_btn_ref.set_active(true);
@@ -722,6 +732,7 @@ impl FloatingInspectorWidget {
             captions_controls,
             facet_buttons,
             active_facet,
+            card_width_cap,
             active_selection,
             session,
             locale,
@@ -758,6 +769,30 @@ impl FloatingInspectorWidget {
 
     pub fn queue_webcam_crop_redraw(&self) {
         self.layout_controls.crop_box.queue_draw();
+    }
+
+    pub fn is_transcript_wide_active(&self) -> bool {
+        *self.active_facet.borrow() == InspectorFacet::Transcript
+    }
+
+    pub fn set_responsive_bounds(
+        &self,
+        max_card_width: i32,
+        margin_top: i32,
+        margin_bottom: i32,
+        margin_end: i32,
+    ) {
+        let cap = max_card_width.max(260);
+        self.card_width_cap.set(cap);
+        let desired = if self.is_transcript_wide_active() {
+            456
+        } else {
+            316
+        };
+        self.card_frame.set_width_request(desired.min(cap));
+        self.root.set_margin_top(margin_top);
+        self.root.set_margin_bottom(margin_bottom.max(12));
+        self.root.set_margin_end(margin_end);
     }
 
     pub fn scroll_effects_to(&self, fraction: f64) {
@@ -3542,9 +3577,9 @@ fn camera_preset_label(cat: &LocaleCatalog, preset: &str) -> String {
 fn wrap_scroll(child: &impl IsA<gtk4::Widget>) -> gtk4::ScrolledWindow {
     let sc = gtk4::ScrolledWindow::new();
     sc.set_vexpand(true);
-    sc.set_hexpand(false);
-    sc.set_min_content_width(288);
-    sc.set_max_content_width(292);
+    sc.set_hexpand(true);
+    sc.set_min_content_width(248);
+    sc.set_min_content_height(0);
     sc.set_propagate_natural_width(false);
     sc.set_hscrollbar_policy(gtk4::PolicyType::Never);
     sc.set_child(Some(child));
@@ -3875,8 +3910,8 @@ fn build_effects_page(
     swatch_grid.set_row_spacing(4);
     swatch_grid.set_column_spacing(4);
     swatch_grid.set_column_homogeneous(true);
-    swatch_grid.set_hexpand(false);
-    swatch_grid.set_width_request(284);
+    swatch_grid.set_hexpand(true);
+    swatch_grid.set_width_request(248);
 
     let upload_tile = gtk4::Button::new();
     upload_tile.add_css_class("openscreen-wallpaper-thumb");

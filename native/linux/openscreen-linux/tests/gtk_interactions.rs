@@ -30,11 +30,13 @@ use openscreen_core::timeline::SpanBounds;
 use openscreen_linux::gpu_surface::{stage_hover_cursor_name, InteractiveStageModel};
 use openscreen_linux::i18n::LocaleCatalog;
 use openscreen_linux::secrets_linux::{LinuxPreferencesBundle, LinuxSecretServiceStore};
-use openscreen_linux::theme::CUSTOM_CURSOR_CLASS;
+use openscreen_linux::theme::{clamp_dialog_content_size, CUSTOM_CURSOR_CLASS};
 use openscreen_linux::ui_state::{
     add_trim_with_history, ExportDialogState, TimelineSelection, TimelineTrackLane, V4TimelineModel,
 };
-use openscreen_linux::widgets::app::OpenScreenAppWindow;
+use openscreen_linux::widgets::app::{
+    compute_responsive_editor_layout, OpenScreenAppWindow,
+};
 use openscreen_linux::widgets::avatar_studio::{build_avatar_studio_dialog, AvatarStudioDeps};
 use openscreen_linux::widgets::dialogs::{
     build_ai_settings_dialog, build_edit_clip_dialog, build_export_dialog, build_shortcuts_dialog,
@@ -398,6 +400,7 @@ fn gtk4_interactive_behaviors_under_xvfb() {
     check_icon_buttons_carry_tooltips_and_help_buttons_open_real_popovers(&app);
     check_transcript_floating_popup_stay_open_cursors_and_gutter_layout(&app);
     check_hud_orientation_pivot_inspector_margin_and_edit_clip_720p_layout(&app);
+    check_responsive_window_resize_and_dialogs_across_resolutions(&app);
 }
 
 fn check_cursor_consistency_across_app_window_hud_and_dialogs(app: &adw::Application) {
@@ -1154,6 +1157,242 @@ fn check_hud_orientation_pivot_inspector_margin_and_edit_clip_720p_layout(app: &
         stage_hover_cursor_name(&stage_model, &doc, pip_cx, pip_cy),
         "grab"
     );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn responsive_layout_and_dialog_clamping_math_across_resolutions() {
+    for &(w, h) in &[
+        (960, 680),
+        (1024, 680),
+        (1280, 720),
+        (1440, 900),
+        (1920, 1080),
+    ] {
+        for chat_open in [false, true] {
+            for transcript_open in [false, true] {
+                let l = compute_responsive_editor_layout(w, h, chat_open, transcript_open, None);
+                assert!(
+                    l.preview_width >= 320,
+                    "preview_width {} < 320 at {w}x{h} chat={chat_open} tr={transcript_open}",
+                    l.preview_width
+                );
+                assert!(
+                    l.preview_height >= 180,
+                    "preview_height {} < 180 at {w}x{h} chat={chat_open} tr={transcript_open}",
+                    l.preview_height
+                );
+                assert!(
+                    l.inspector_margin_bottom >= 12,
+                    "inspector_margin_bottom {} < 12 at {w}x{h}",
+                    l.inspector_margin_bottom
+                );
+                assert_eq!(l.compact_toolbar, w < 1080);
+                assert!(l.inspector_card_width <= l.max_inspector_card_width);
+            }
+        }
+    }
+
+    // Dialog clamping keeps wide/tall dialogs comfortably inside 960x680 and 1024x680 windows.
+    assert_eq!(clamp_dialog_content_size(920, 600, 960, 680), (912, 600));
+    assert_eq!(clamp_dialog_content_size(920, 648, 1024, 680), (920, 624));
+    assert_eq!(clamp_dialog_content_size(740, 610, 1440, 900), (740, 610));
+}
+
+fn check_responsive_window_resize_and_dialogs_across_resolutions(app: &adw::Application) {
+    let root = std::env::temp_dir().join(format!("os_gtk_resp_{}", next_unique_id("r")));
+    let cfg = root.join("config");
+    let catalog = LocaleCatalog::load_default("en");
+    let doc = make_two_clip_transcribed_doc();
+    let win = OpenScreenAppWindow::build(app, Some(doc), root.clone());
+
+    // 1. Resize across compact & desktop resolutions: Preview >= 320x180, bottom margin >= 12px,
+    //    HeaderBar & Timeline compact mode toggles cleanly, and GTK4 minimum size fits 960x680.
+    for &(w, h) in &[
+        (960, 680),
+        (1024, 680),
+        (1280, 720),
+        (1440, 900),
+        (1920, 1080),
+    ] {
+        let layout = win.apply_responsive_layout(w, h);
+        assert!(layout.preview_width >= 320);
+        assert!(layout.preview_height >= 180);
+        assert!(win.workspace_paned.position() >= 320);
+        assert!(win.timeline_paned.position() >= 204);
+        assert!(
+            win.inspector.root.margin_bottom() >= 12,
+            "inspector bottom breathing margin lost at {w}x{h}"
+        );
+        let expect_compact = w < 1080;
+        assert_eq!(
+            win.header.bar.has_css_class("openscreen-header-compact"),
+            expect_compact,
+            "HeaderBar compact class mismatch at {w}x{h}"
+        );
+        assert_eq!(
+            win.timeline.zoom_label.is_visible(),
+            !expect_compact,
+            "Timeline zoom label compact toggle mismatch at {w}x{h}"
+        );
+    }
+
+    // 2. At 960x680, actual GTK4 minimum measure of HeaderBar, Timeline, and Window fits cleanly!
+    win.apply_responsive_layout(960, 680);
+    let (hdr_min_w, _, _, _) = win.header.bar.measure(gtk4::Orientation::Horizontal, -1);
+    assert!(
+        hdr_min_w <= 960,
+        "HeaderBar minimum width ({hdr_min_w}px) exceeds 960px and would clip Export on narrow windows"
+    );
+    let (tl_min_w, _, _, _) = win.timeline.root.measure(gtk4::Orientation::Horizontal, -1);
+    assert!(
+        tl_min_w <= 960,
+        "Timeline toolbar minimum width ({tl_min_w}px) exceeds 960px and would overlap controls"
+    );
+    let (win_min_w, _, _, _) = win.window.measure(gtk4::Orientation::Horizontal, -1);
+    let (win_min_h, _, _, _) = win.window.measure(gtk4::Orientation::Vertical, -1);
+    assert!(
+        win_min_w <= 960,
+        "Window minimum width ({win_min_w}px) exceeds 960px"
+    );
+    assert!(
+        win_min_h <= 680,
+        "Window minimum height ({win_min_h}px) exceeds 680px"
+    );
+
+    // 3. Toggling Chat + Transcript at 1024x680 clamps Inspector so Preview keeps >= 320px,
+    //    and widening back to 1440x900 restores full 456px Transcript width!
+    win.header.chat_toggle_btn.set_active(true);
+    let narrow_chat = win.apply_responsive_layout(1024, 680);
+    assert!(narrow_chat.preview_width >= 320);
+    assert!(win.chat.root.width_request() <= 272);
+    if let Some((_, tr_btn)) = win
+        .inspector
+        .rail_facet_buttons
+        .iter()
+        .find(|(f, _)| *f == openscreen_linux::ui_state::InspectorFacet::Transcript)
+    {
+        tr_btn.set_active(true);
+    }
+    let narrow_tr = win.apply_responsive_layout(1024, 680);
+    assert!(narrow_tr.preview_width >= 320);
+    assert!(win.inspector.card_frame.width_request() <= narrow_tr.max_inspector_card_width);
+    let wide_tr = win.apply_responsive_layout(1440, 900);
+    assert_eq!(wide_tr.inspector_card_width, 456);
+    assert_eq!(win.inspector.card_frame.width_request(), 456);
+    win.header.chat_toggle_btn.set_active(false);
+
+    // 4. Every major modal fits 1024x680 (width <= 960, height <= 624) and wraps its body in a ScrolledWindow.
+    let vault = Rc::new(LinuxSecretServiceStore::new(
+        "openscreen-gtk-resp-test",
+        root.join("vault.json"),
+    ));
+    let settings = Rc::new(RefCell::new(PersistedNativeSettings::default()));
+    let legacy_bundle = Rc::new(RefCell::new(LinuxPreferencesBundle::default()));
+    let mcp = Rc::new(RefCell::new(McpRuntimeController::new(root.clone())));
+
+    let dialogs: Vec<(&str, adw::Dialog)> = vec![
+        (
+            "ExportDialog",
+            build_export_dialog(
+                Rc::clone(&win.doc),
+                Rc::new(RefCell::new(ExportDialogState::default())),
+                &catalog,
+            ),
+        ),
+        (
+            "EditClipDialog",
+            build_edit_clip_dialog(
+                EditClipDialogDeps {
+                    doc: Rc::clone(&win.doc),
+                    history: Rc::clone(&win.history),
+                    clip_id: "c1".into(),
+                    preview_frame: None,
+                    crop_override: None,
+                    video_worker: None,
+                    audio_worker: None,
+                    on_doc_changed: Rc::new(|| {}),
+                },
+                &catalog,
+            ),
+        ),
+        (
+            "AiSettingsDialog",
+            build_ai_settings_dialog(
+                AiSettingsDialogDeps {
+                    vault: Rc::clone(&vault),
+                    settings: Rc::clone(&settings),
+                    legacy_bundle,
+                    mcp_runtime: mcp,
+                    doc: Rc::clone(&win.doc),
+                    config_dir: cfg.clone(),
+                    on_doc_changed: Rc::new(|| {}),
+                    on_open_avatar_studio: Rc::new(|| {}),
+                },
+                &catalog,
+            ),
+        ),
+        (
+            "AvatarStudioDialog",
+            build_avatar_studio_dialog(
+                AvatarStudioDeps {
+                    doc: Rc::clone(&win.doc),
+                    history: Rc::clone(&win.history),
+                    vault,
+                    settings,
+                    config_dir: cfg.clone(),
+                    preview_frame: None,
+                    on_doc_changed: Rc::new(|| {}),
+                },
+                &catalog,
+            ),
+        ),
+        (
+            "ShortcutsDialog",
+            build_shortcuts_dialog(
+                Rc::new(RefCell::new(ShortcutMap::default())),
+                cfg.clone(),
+                &catalog,
+            ),
+        ),
+        (
+            "OpenProjectDialog",
+            build_open_project_dialog(
+                OpenProjectDialogDeps {
+                    projects_root: root.clone(),
+                    recordings_dir: root.clone(),
+                    config_dir: cfg,
+                    open_project_path: Rc::new(RefCell::new(None)),
+                    doc: Rc::clone(&win.doc),
+                    on_open_path: Rc::new(|_| {}),
+                },
+                &catalog,
+            ),
+        ),
+    ];
+
+    for (name, dlg) in dialogs {
+        assert!(
+            dlg.content_width() <= 960,
+            "{name} content_width ({}) exceeds 1024px window budget",
+            dlg.content_width()
+        );
+        assert!(
+            dlg.content_height() <= 624,
+            "{name} content_height ({}) exceeds 680px window budget",
+            dlg.content_height()
+        );
+        let child = dlg
+            .child()
+            .unwrap_or_else(|| panic!("{name} must have content child"));
+        let mut desc = Vec::new();
+        collect_widgets(&child, &mut desc);
+        assert!(
+            desc.iter().any(|w| w.is::<gtk4::ScrolledWindow>()),
+            "{name} must wrap body in ScrolledWindow so footer buttons never clip at 1024x680"
+        );
+    }
 
     let _ = std::fs::remove_dir_all(&root);
 }

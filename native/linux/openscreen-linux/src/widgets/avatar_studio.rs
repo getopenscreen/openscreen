@@ -163,8 +163,8 @@ pub fn build_avatar_studio_dialog(deps: AvatarStudioDeps, catalog: &LocaleCatalo
         "Avatar Script Studio"
     };
     dialog.set_title(title_str);
-    dialog.set_content_width(1020);
-    dialog.set_content_height(648);
+    dialog.set_content_width(920);
+    dialog.set_content_height(600);
 
     let clip_entries = read_target_clips(&deps.doc.borrow());
     let initial_clip_id = clip_entries.first().map(|(id, _, _)| id.clone());
@@ -336,7 +336,7 @@ pub fn build_avatar_studio_dialog(deps: AvatarStudioDeps, catalog: &LocaleCatalo
     let preview_canvas = gtk4::DrawingArea::new();
     preview_canvas.set_hexpand(true);
     preview_canvas.set_vexpand(true);
-    preview_canvas.set_content_width(400);
+    preview_canvas.set_content_width(340);
     preview_canvas.set_content_height(206);
     {
         let frame_rc = Rc::new(deps.preview_frame);
@@ -433,7 +433,7 @@ pub fn build_avatar_studio_dialog(deps: AvatarStudioDeps, catalog: &LocaleCatalo
     // Right column: Cue blocks editor
     let right_col = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
     right_col.add_css_class("openscreen-card");
-    right_col.set_width_request(380);
+    right_col.set_width_request(340);
     right_col.set_vexpand(true);
 
     let cue_hdr_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);

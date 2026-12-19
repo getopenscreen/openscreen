@@ -37,7 +37,8 @@ use crate::i18n::{apply_gtk_locale_direction, LocaleCatalog, LocaleRegistry};
 use crate::icons::{brand_logo_image, lucide_image};
 use crate::secrets_linux::{LinuxPreferencesBundle, LinuxSecretServiceStore};
 use crate::theme::{
-    apply_adwaita_theme, apply_interactive_cursors, ThemeMode, ThemeTokens, ThemeTokensGtkExt,
+    apply_adwaita_theme, apply_interactive_cursors, present_responsive_dialog, ThemeMode,
+    ThemeTokens, ThemeTokensGtkExt,
 };
 use crate::ui_state::{
     add_text_annotation_with_history, add_trim_with_history, add_zoom_with_history,
@@ -69,6 +70,87 @@ mod record;
 
 pub use media::MediaTabWidget;
 pub use record::RecordTabWidget;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResponsiveEditorLayout {
+    pub inspector_card_width: i32,
+    pub max_inspector_card_width: i32,
+    pub chat_width: i32,
+    pub vertical_split_pos: i32,
+    pub horizontal_split_pos: i32,
+    pub compact_toolbar: bool,
+    pub inspector_margin_top: i32,
+    pub inspector_margin_bottom: i32,
+    pub inspector_margin_end: i32,
+    pub preview_width: i32,
+    pub preview_height: i32,
+}
+
+/// Compute responsive split bounds & compact flags for `(window_w, window_h)` so Preview
+/// always retains `>= 320×180`, Inspector keeps `>= 12px` bottom breathing margin above
+/// Timeline, and HeaderBar/Timeline toolbars never collide down to `960×680`.
+pub fn compute_responsive_editor_layout(
+    window_w: i32,
+    window_h: i32,
+    chat_open: bool,
+    transcript_open: bool,
+    current_vertical_split: Option<i32>,
+) -> ResponsiveEditorLayout {
+    const HEADER_H: i32 = 58;
+    const MIN_PREVIEW_W: i32 = 320;
+    const MIN_PREVIEW_H: i32 = 180;
+    const MIN_TIMELINE_H: i32 = 200;
+    const RAIL_W: i32 = 52;
+    const RAIL_GAP: i32 = 10;
+
+    let w = window_w.max(640);
+    let h = window_h.max(480);
+    let compact_toolbar = w < 1080;
+
+    let inspector_margin_top = if h <= 720 { 12 } else { 19 };
+    let inspector_margin_bottom = if h <= 720 { 14 } else { 18 };
+    let inspector_margin_end = if w < 1120 { 12 } else { 20 };
+
+    let chat_width = if w < 1120 {
+        272
+    } else if w < 1340 {
+        328
+    } else {
+        392
+    };
+    let active_chat_w = if chat_open { chat_width } else { 0 };
+    let workspace_w = (w - active_chat_w).max(MIN_PREVIEW_W);
+
+    let rail_chrome = RAIL_W + RAIL_GAP + inspector_margin_end;
+    let max_inspector_card_width = (workspace_w - MIN_PREVIEW_W - rail_chrome).clamp(260, 456);
+    let desired_card = if transcript_open { 456 } else { 316 };
+    let inspector_card_width = desired_card.min(max_inspector_card_width);
+    let inspector_total_w = inspector_card_width + rail_chrome;
+    let horizontal_split_pos = (workspace_w - inspector_total_w).max(MIN_PREVIEW_W);
+
+    let body_h = (h - HEADER_H).max(MIN_PREVIEW_H + MIN_TIMELINE_H);
+    let default_tl_h = if h <= 720 { 212 } else { 227 };
+    let min_top = MIN_PREVIEW_H + 24;
+    let max_top = (body_h - MIN_TIMELINE_H).max(min_top);
+    let target_top = current_vertical_split
+        .filter(|&p| p > 0)
+        .unwrap_or(body_h - default_tl_h);
+    let vertical_split_pos = target_top.clamp(min_top, max_top);
+
+    ResponsiveEditorLayout {
+        inspector_card_width,
+        max_inspector_card_width,
+        chat_width,
+        vertical_split_pos,
+        horizontal_split_pos,
+        compact_toolbar,
+        inspector_margin_top,
+        inspector_margin_bottom,
+        inspector_margin_end,
+        preview_width: horizontal_split_pos,
+        preview_height: vertical_split_pos,
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordOptions {
@@ -683,7 +765,7 @@ impl OpenScreenAppWindow {
                     Rc::clone(&save_cb),
                     next,
                 );
-                dlg.present(Some(&win_ref));
+                present_responsive_dialog(&dlg, &win_ref);
                 *ad_ref.borrow_mut() = Some(dlg);
             })
         };
@@ -733,7 +815,7 @@ impl OpenScreenAppWindow {
                         },
                         &ct_ref.borrow(),
                     );
-                    dlg.present(Some(&win_r));
+                    present_responsive_dialog(&dlg, &win_r);
                     *ad_r.borrow_mut() = Some(dlg);
                 }));
             })
@@ -755,7 +837,7 @@ impl OpenScreenAppWindow {
                         prev.close();
                     }
                     let dlg = build_new_project_dialog(&ct_ref.borrow(), Rc::clone(&cr_fn));
-                    dlg.present(Some(&win_r));
+                    present_responsive_dialog(&dlg, &win_r);
                     *ad_r.borrow_mut() = Some(dlg);
                 }));
             })
@@ -792,7 +874,7 @@ impl OpenScreenAppWindow {
                     },
                     &cat_ref.borrow(),
                 );
-                dlg.present(Some(&win_ref));
+                present_responsive_dialog(&dlg, &win_ref);
                 *ad_ref.borrow_mut() = Some(dlg);
             })
         };
@@ -826,7 +908,7 @@ impl OpenScreenAppWindow {
                     },
                     &cat_ref.borrow(),
                 );
-                dlg.present(Some(&win_ref));
+                present_responsive_dialog(&dlg, &win_ref);
                 *ad_ref.borrow_mut() = Some(dlg);
             })
         };
@@ -878,7 +960,7 @@ impl OpenScreenAppWindow {
                     },
                     &cat_ref.borrow(),
                 );
-                dlg.present(Some(&win_ref));
+                present_responsive_dialog(&dlg, &win_ref);
                 *ad_ref.borrow_mut() = Some(dlg);
             })
         };
@@ -942,7 +1024,7 @@ impl OpenScreenAppWindow {
                     card.append(&ok);
                     apply_interactive_cursors(&card);
                     dlg.set_child(Some(&card));
-                    dlg.present(Some(&parent));
+                    present_responsive_dialog(&dlg, &parent);
                 } else {
                     changed();
                 }
@@ -1062,6 +1144,7 @@ impl OpenScreenAppWindow {
 
         // Mode Stack: Edit | Media | Record
         let mode_stack = gtk4::Stack::new();
+        mode_stack.set_hhomogeneous(false);
         mode_stack.set_vhomogeneous(false);
         mode_stack.set_vexpand(true);
         mode_stack.set_hexpand(true);
@@ -1182,7 +1265,7 @@ impl OpenScreenAppWindow {
         let stage_stack = gtk4::Stack::new();
         stage_stack.set_hexpand(true);
         stage_stack.set_vexpand(true);
-        stage_stack.set_width_request(240);
+        stage_stack.set_size_request(320, 180);
         stage_stack.add_named(&stage.root, Some("stage"));
         stage_stack.add_named(&empty_wrap, Some("empty"));
         stage_stack.set_visible_child_name(if doc.borrow().timeline.clips.is_empty() {
@@ -1215,7 +1298,7 @@ impl OpenScreenAppWindow {
         split.set_shrink_start_child(false);
         split.set_shrink_end_child(false);
         split.set_resize_end_child(false);
-        split.set_position(448);
+        split.set_position(615);
         edit_vbox.append(&split);
         mode_stack.add_named(&edit_vbox, Some("edit"));
 
@@ -1395,9 +1478,45 @@ impl OpenScreenAppWindow {
                 },
                 on_toggle_chat: {
                     let ch_slot = Rc::clone(&chat_slot);
+                    let win_r = window.clone();
+                    let hdr_s = Rc::clone(&header_slot);
+                    let insp_s = Rc::clone(&inspector_slot);
+                    let tl_s = Rc::clone(&timeline_slot);
+                    let ws_r = workspace.clone();
+                    let sp_r = split.clone();
                     Rc::new(move |open| {
                         if let Some(c) = ch_slot.borrow().as_ref() {
                             c.root.set_visible(open);
+                            let w = win_r.width().max(win_r.default_width());
+                            let h = win_r.height().max(win_r.default_height());
+                            let tr_open = insp_s
+                                .borrow()
+                                .as_ref()
+                                .is_some_and(|i| i.is_transcript_wide_active());
+                            let layout = compute_responsive_editor_layout(
+                                w,
+                                h,
+                                open,
+                                tr_open,
+                                Some(sp_r.position()),
+                            );
+                            c.set_responsive_width(layout.chat_width);
+                            if let Some(hdr) = hdr_s.borrow().as_ref() {
+                                hdr.set_compact(layout.compact_toolbar);
+                            }
+                            if let Some(tl) = tl_s.borrow().as_ref() {
+                                tl.set_compact(layout.compact_toolbar);
+                            }
+                            if let Some(insp) = insp_s.borrow().as_ref() {
+                                insp.set_responsive_bounds(
+                                    layout.max_inspector_card_width,
+                                    layout.inspector_margin_top,
+                                    layout.inspector_margin_bottom,
+                                    layout.inspector_margin_end,
+                                );
+                            }
+                            ws_r.set_position(layout.horizontal_split_pos);
+                            sp_r.set_position(layout.vertical_split_pos);
                         }
                     })
                 },
@@ -1472,7 +1591,7 @@ impl OpenScreenAppWindow {
                             },
                             &cat_ref.borrow(),
                         );
-                        dlg.present(Some(&win_ref));
+                        present_responsive_dialog(&dlg, &win_ref);
                         *ad_ref.borrow_mut() = Some(dlg);
                     })
                 },
@@ -1498,7 +1617,7 @@ impl OpenScreenAppWindow {
                             Rc::clone(&exp_ref),
                             &cat_ref.borrow(),
                         );
-                        dlg.present(Some(&parent));
+                        present_responsive_dialog(&dlg, &parent);
                         *ad_ref.borrow_mut() = Some(dlg);
                     })
                 },
@@ -1518,7 +1637,7 @@ impl OpenScreenAppWindow {
                             dir_ref.clone(),
                             &cat_ref.borrow(),
                         );
-                        dlg.present(Some(&win_ref));
+                        present_responsive_dialog(&dlg, &win_ref);
                         *ad_ref.borrow_mut() = Some(dlg);
                     })
                 },
@@ -1731,7 +1850,7 @@ impl OpenScreenAppWindow {
                             }
                         }),
                     );
-                    dlg.present(Some(win));
+                    present_responsive_dialog(&dlg, win);
                     *ad_close.borrow_mut() = Some(dlg);
                     return gtk4::glib::Propagation::Stop;
                 }
@@ -1739,6 +1858,119 @@ impl OpenScreenAppWindow {
                 perf_close.flush_now();
                 gtk4::glib::Propagation::Proceed
             });
+        }
+
+        // Live responsive resize handler: clamp splits, Inspector width, and compact toolbars
+        // smoothly whenever the user or WM resizes the window (including 960×680 and 1024×680).
+        {
+            let hdr_r = Rc::clone(&header);
+            let tl_r = Rc::clone(&timeline);
+            let ch_r = Rc::clone(&chat);
+            let insp_r = Rc::clone(&inspector);
+            let ws_r = workspace.clone();
+            let sp_r = split.clone();
+            let last_size = Rc::new(Cell::new((0_i32, 0_i32)));
+            let pending = Rc::new(Cell::new(false));
+            let apply_for_window: Rc<dyn Fn(&adw::ApplicationWindow, bool)> = Rc::new(
+                move |win: &adw::ApplicationWindow, force_default_split: bool| {
+                    let w = if win.width() > 0 {
+                        win.width()
+                    } else {
+                        win.default_width()
+                    };
+                    let h = if win.height() > 0 {
+                        win.height()
+                    } else {
+                        win.default_height()
+                    };
+                    if w <= 0 || h <= 0 {
+                        return;
+                    }
+                    if !force_default_split && last_size.get() == (w, h) {
+                        return;
+                    }
+                    last_size.set((w, h));
+                    let cur_split = if force_default_split {
+                        None
+                    } else {
+                        Some(sp_r.position())
+                    };
+                    let layout = compute_responsive_editor_layout(
+                        w,
+                        h,
+                        ch_r.root.is_visible(),
+                        insp_r.is_transcript_wide_active(),
+                        cur_split,
+                    );
+                    hdr_r.set_compact(layout.compact_toolbar);
+                    tl_r.set_compact(layout.compact_toolbar);
+                    ch_r.set_responsive_width(layout.chat_width);
+                    insp_r.set_responsive_bounds(
+                        layout.max_inspector_card_width,
+                        layout.inspector_margin_top,
+                        layout.inspector_margin_bottom,
+                        layout.inspector_margin_end,
+                    );
+                    ws_r.set_position(layout.horizontal_split_pos);
+                    sp_r.set_position(layout.vertical_split_pos);
+                },
+            );
+            let schedule_apply: Rc<dyn Fn(&adw::ApplicationWindow)> = {
+                let pend = Rc::clone(&pending);
+                let apply_fn = Rc::clone(&apply_for_window);
+                Rc::new(move |win: &adw::ApplicationWindow| {
+                    if pend.replace(true) {
+                        return;
+                    }
+                    let pend_idle = Rc::clone(&pend);
+                    let apply_idle = Rc::clone(&apply_fn);
+                    let win_weak = win.downgrade();
+                    gtk4::glib::idle_add_local_once(move || {
+                        pend_idle.set(false);
+                        if let Some(w) = win_weak.upgrade() {
+                            apply_idle(&w, false);
+                        }
+                    });
+                })
+            };
+
+            apply_for_window(&window, true);
+
+            let surface_bound = Rc::new(Cell::new(false));
+            {
+                let sched = Rc::clone(&schedule_apply);
+                let bound = Rc::clone(&surface_bound);
+                window.connect_map(move |win| {
+                    sched(win);
+                    if bound.replace(true) {
+                        return;
+                    }
+                    if let Some(surface) = win.surface() {
+                        let s_w = Rc::clone(&sched);
+                        let w_weak = win.downgrade();
+                        surface.connect_notify_local(Some("width"), move |_, _| {
+                            if let Some(w) = w_weak.upgrade() {
+                                s_w(&w);
+                            }
+                        });
+                        let s_h = Rc::clone(&sched);
+                        let h_weak = win.downgrade();
+                        surface.connect_notify_local(Some("height"), move |_, _| {
+                            if let Some(w) = h_weak.upgrade() {
+                                s_h(&w);
+                            }
+                        });
+                    }
+                });
+            }
+            {
+                let sched = Rc::clone(&schedule_apply);
+                window.connect_notify_local(Some("default-width"), move |win, _| sched(win));
+            }
+            {
+                let sched = Rc::clone(&schedule_apply);
+                window.connect_notify_local(Some("default-height"), move |win, _| sched(win));
+            }
         }
 
         apply_interactive_cursors(&window);
@@ -1829,7 +2061,7 @@ impl OpenScreenAppWindow {
             },
             &self.catalog.borrow(),
         );
-        dlg.present(Some(&self.window));
+        present_responsive_dialog(&dlg, &self.window);
         *self.active_dialog.borrow_mut() = Some(dlg);
     }
 
@@ -1848,8 +2080,32 @@ impl OpenScreenAppWindow {
             self.config_dir.clone(),
             &self.catalog.borrow(),
         );
-        dlg.present(Some(&self.window));
+        present_responsive_dialog(&dlg, &self.window);
         *self.active_dialog.borrow_mut() = Some(dlg);
+    }
+
+    /// Apply responsive split bounds, compact toolbars, and Inspector breathing margins for `(width, height)`.
+    pub fn apply_responsive_layout(&self, width: i32, height: i32) -> ResponsiveEditorLayout {
+        let layout = compute_responsive_editor_layout(
+            width,
+            height,
+            self.chat.root.is_visible(),
+            self.inspector.is_transcript_wide_active(),
+            None,
+        );
+        self.header.set_compact(layout.compact_toolbar);
+        self.timeline.set_compact(layout.compact_toolbar);
+        self.chat.set_responsive_width(layout.chat_width);
+        self.inspector.set_responsive_bounds(
+            layout.max_inspector_card_width,
+            layout.inspector_margin_top,
+            layout.inspector_margin_bottom,
+            layout.inspector_margin_end,
+        );
+        self.workspace_paned
+            .set_position(layout.horizontal_split_pos);
+        self.timeline_paned.set_position(layout.vertical_split_pos);
+        layout
     }
 
     pub fn show_wordmark_overlay(&self, visible: bool) {

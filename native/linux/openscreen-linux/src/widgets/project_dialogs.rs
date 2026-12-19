@@ -484,6 +484,7 @@ pub fn build_open_project_dialog(
 
     let scroll = gtk4::ScrolledWindow::new();
     scroll.set_vexpand(true);
+    scroll.set_min_content_height(0);
     scroll.set_hscrollbar_policy(gtk4::PolicyType::Never);
     let list_box = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
     scroll.set_child(Some(&list_box));

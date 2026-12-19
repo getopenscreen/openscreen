@@ -5,8 +5,8 @@
 
 use std::cell::{Cell, RefCell};
 
+use adw::prelude::*;
 use gtk4::gdk;
-use gtk4::prelude::*;
 use libadwaita as adw;
 use openscreen_app::lucide_data::VectorIcon;
 pub use openscreen_app::theme::{
@@ -391,6 +391,20 @@ popover > contents {{
 }}
 .openscreen-header button.openscreen-export-btn:hover {{
     background-color: {brand_lo};
+}}
+.openscreen-header.openscreen-header-compact headerbar {{
+    padding: 0 4px;
+}}
+.openscreen-header.openscreen-header-compact button.flat,
+.openscreen-header.openscreen-header-compact button.toggle.flat,
+.openscreen-header.openscreen-header-compact menubutton.flat > button.toggle {{
+    padding: 3px 5px;
+}}
+.openscreen-header.openscreen-header-compact button.openscreen-export-btn {{
+    padding: 4px 8px;
+}}
+.openscreen-header.openscreen-header-compact .openscreen-title-btn {{
+    padding: 3px 5px;
 }}
 .openscreen-update-btn {{
     background-color: #2563eb;
@@ -1369,6 +1383,54 @@ pub fn build_help_popover_button(tooltip: &str, title: &str, body: &str) -> Help
         title_label,
         body_label,
     }
+}
+
+/// Clamp an `adw::Dialog`'s preferred `(content_width, content_height)` against the host
+/// window dimensions so modals never clip or overflow on `1024×680` or `1280×720` screens.
+pub fn clamp_dialog_content_size(
+    desired_w: i32,
+    desired_h: i32,
+    parent_w: i32,
+    parent_h: i32,
+) -> (i32, i32) {
+    let max_w = if parent_w > 0 {
+        (parent_w - 48).max(320)
+    } else {
+        desired_w
+    };
+    let max_h = if parent_h > 0 {
+        (parent_h - 56).max(340)
+    } else {
+        desired_h
+    };
+    let clamped_w = if desired_w > 0 {
+        desired_w.min(max_w)
+    } else {
+        desired_w
+    };
+    let clamped_h = if desired_h > 0 {
+        desired_h.min(max_h)
+    } else {
+        desired_h
+    };
+    (clamped_w, clamped_h)
+}
+
+/// Present an `adw::Dialog` after clamping its content dimensions to fit cleanly inside `parent`.
+pub fn present_responsive_dialog(dialog: &adw::Dialog, parent: &impl IsA<gtk4::Widget>) {
+    let (cw, ch) = clamp_dialog_content_size(
+        dialog.content_width(),
+        dialog.content_height(),
+        parent.width(),
+        parent.height(),
+    );
+    if cw > 0 {
+        dialog.set_content_width(cw);
+    }
+    if ch > 0 {
+        dialog.set_content_height(ch);
+    }
+    dialog.present(Some(parent));
 }
 
 #[cfg(test)]

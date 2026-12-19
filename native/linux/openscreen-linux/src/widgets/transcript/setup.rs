@@ -65,7 +65,7 @@ pub(in crate::widgets) fn present(
     let dialog = adw::Dialog::new();
     dialog.set_title(title);
     dialog.set_content_width(554);
-    dialog.set_content_height(610);
+    dialog.set_content_height(580);
     let root = gtk4::Box::new(gtk4::Orientation::Vertical, 9);
     root.set_margin_start(20);
     root.set_margin_end(20);
@@ -183,6 +183,7 @@ pub(in crate::widgets) fn present(
     crate::theme::apply_interactive_cursors(&root);
     let scroll = gtk4::ScrolledWindow::builder()
         .hscrollbar_policy(gtk4::PolicyType::Never)
+        .min_content_height(0)
         .child(&root)
         .build();
     dialog.set_child(Some(&scroll));
@@ -307,7 +308,7 @@ pub(in crate::widgets) fn present(
             }
         }
     });
-    dialog.present(Some(parent));
+    crate::theme::present_responsive_dialog(&dialog, parent);
 }
 
 /// Capture video and audio simultaneously in an isolated workspace. A device

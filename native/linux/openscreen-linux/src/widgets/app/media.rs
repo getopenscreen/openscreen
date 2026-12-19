@@ -603,13 +603,13 @@ pub fn build_media_tab(deps: MediaTabDeps) -> MediaTabWidget {
     root.set_vexpand(true);
     root.set_hexpand(true);
 
-    let top_hbox = gtk4::Box::new(gtk4::Orientation::Horizontal, 16);
+    let top_hbox = gtk4::Box::new(gtk4::Orientation::Horizontal, 14);
     top_hbox.set_vexpand(true);
     top_hbox.set_hexpand(true);
-    top_hbox.set_margin_top(20);
-    top_hbox.set_margin_bottom(14);
-    top_hbox.set_margin_start(24);
-    top_hbox.set_margin_end(24);
+    top_hbox.set_margin_top(14);
+    top_hbox.set_margin_bottom(10);
+    top_hbox.set_margin_start(18);
+    top_hbox.set_margin_end(18);
 
     // ── Left Library Column ──
     let lib_vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 14);
@@ -704,6 +704,7 @@ pub fn build_media_tab(deps: MediaTabDeps) -> MediaTabWidget {
 
     let media_scroll = gtk4::ScrolledWindow::new();
     media_scroll.set_hscrollbar_policy(gtk4::PolicyType::Never);
+    media_scroll.set_min_content_height(0);
     media_scroll.set_vexpand(true);
     media_scroll.set_hexpand(true);
     media_scroll.set_child(Some(&media_flow));
@@ -834,7 +835,7 @@ pub fn build_media_tab(deps: MediaTabDeps) -> MediaTabWidget {
     // ── Right Source Detail Drawer (`media.drawer.detail` / `vocab_and_regen` / `transcript_preview`) ──
     let detail_drawer = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
     detail_drawer.add_css_class("openscreen-panel");
-    detail_drawer.set_width_request(332);
+    detail_drawer.set_width_request(300);
     detail_drawer.set_hexpand(false);
     detail_drawer.set_vexpand(true);
     detail_drawer.set_visible(false);
@@ -1089,7 +1090,7 @@ pub fn build_media_tab(deps: MediaTabDeps) -> MediaTabWidget {
     // ── Bottom 188px "Arrange clips" timeline strip ──
     let arrange_strip = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
     arrange_strip.add_css_class("openscreen-timeline");
-    arrange_strip.set_height_request(188);
+    arrange_strip.set_height_request(164);
     arrange_strip.set_vexpand(false);
     arrange_strip.set_valign(gtk4::Align::End);
 
@@ -1138,7 +1139,7 @@ pub fn build_media_tab(deps: MediaTabDeps) -> MediaTabWidget {
     let arrange_canvas = gtk4::DrawingArea::new();
     arrange_canvas.set_hexpand(true);
     arrange_canvas.set_vexpand(false);
-    arrange_canvas.set_content_height(136);
+    arrange_canvas.set_content_height(116);
     {
         let doc_ref = Rc::clone(&doc);
         arrange_canvas.set_draw_func(move |_area, cr, w, h| {
@@ -1353,7 +1354,7 @@ pub fn build_media_tab(deps: MediaTabDeps) -> MediaTabWidget {
                 if is_selected {
                     card.add_css_class("openscreen-card-active");
                 }
-                card.set_width_request(268);
+                card.set_width_request(248);
 
                 let thumb_overlay = gtk4::Overlay::new();
                 let thumb = gtk4::Box::new(gtk4::Orientation::Vertical, 0);

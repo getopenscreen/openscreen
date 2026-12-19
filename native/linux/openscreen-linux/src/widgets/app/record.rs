@@ -161,11 +161,11 @@ pub fn build_record_tab(deps: RecordTabDeps) -> RecordTabWidget {
         mic_poll_gen: 0,
     }));
 
-    let rec_root = gtk4::Box::new(gtk4::Orientation::Vertical, 14);
-    rec_root.set_margin_top(20);
-    rec_root.set_margin_bottom(20);
-    rec_root.set_margin_start(28);
-    rec_root.set_margin_end(28);
+    let rec_root = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+    rec_root.set_margin_top(14);
+    rec_root.set_margin_bottom(14);
+    rec_root.set_margin_start(20);
+    rec_root.set_margin_end(20);
 
     let rec_hbox = gtk4::Box::new(gtk4::Orientation::Horizontal, 20);
     rec_hbox.set_vexpand(true);
@@ -423,7 +423,7 @@ pub fn build_record_tab(deps: RecordTabDeps) -> RecordTabWidget {
     // ── Right 360px Settings Card (`.openscreen-rec-panel`) ──
     let rec_side = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     rec_side.add_css_class("openscreen-rec-panel");
-    rec_side.set_width_request(360);
+    rec_side.set_width_request(328);
     rec_side.set_hexpand(false);
     rec_side.set_valign(gtk4::Align::Fill);
 
@@ -1175,6 +1175,7 @@ pub fn build_record_tab(deps: RecordTabDeps) -> RecordTabWidget {
 
     let options_scroll = gtk4::ScrolledWindow::builder()
         .hscrollbar_policy(gtk4::PolicyType::Never)
+        .min_content_height(0)
         .vexpand(true)
         .child(&rec_side_inner)
         .build();

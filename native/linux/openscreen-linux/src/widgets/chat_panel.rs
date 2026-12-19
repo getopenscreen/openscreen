@@ -588,9 +588,8 @@ impl ChatStripPanelWidget {
         // composer & Send/Stop footer remain 100% visible & clickable even at 1280×720.
         let body_scroll = gtk4::ScrolledWindow::new();
         body_scroll.set_vexpand(true);
-        body_scroll.set_hexpand(false);
-        body_scroll.set_min_content_width(392);
-        body_scroll.set_max_content_width(392);
+        body_scroll.set_hexpand(true);
+        body_scroll.set_min_content_width(248);
         body_scroll.set_min_content_height(0);
         body_scroll.set_propagate_natural_width(false);
         body_scroll.set_propagate_natural_height(false);
@@ -1252,6 +1251,10 @@ impl ChatStripPanelWidget {
 
         panel.refresh(&catalog.borrow());
         panel
+    }
+
+    pub fn set_responsive_width(&self, width: i32) {
+        self.root.set_size_request(width.max(248), -1);
     }
 
     pub fn refresh(&self, catalog: &LocaleCatalog) {

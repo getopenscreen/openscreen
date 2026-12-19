@@ -16,6 +16,17 @@ public enum OSCursorKind: Equatable, Hashable, Sendable {
     case grabIdle
     case grabActive
 
+    static func resolved(
+        _ kind: OSCursorKind,
+        enabled: Bool,
+        environmentEnabled: Bool
+    ) -> OSCursorKind {
+        if kind == .default {
+            return .default
+        }
+        return (enabled && environmentEnabled) ? kind : .default
+    }
+
     #if compiler(>=6.0)
     @available(macOS 15.0, *)
     var nativePointerStyle: PointerStyle {
@@ -69,11 +80,11 @@ private struct OSCursorModifier: ViewModifier {
     @State private var isLegacyCursorPushed: Bool = false
 
     private var effectiveKind: OSCursorKind {
-        if kind == .default {
-            return .default
-        }
-        let isActive = enabled && (!respectsEnvironmentEnabled || environmentEnabled)
-        return isActive ? kind : .default
+        OSCursorKind.resolved(
+            kind,
+            enabled: enabled,
+            environmentEnabled: respectsEnvironmentEnabled ? environmentEnabled : true
+        )
     }
 
     @ViewBuilder
@@ -173,15 +184,19 @@ public extension View {
 
 // MARK: - Interactive Button Styles (Automatic Pointing Hand When Enabled, Arrow When Disabled)
 
-/// Plain button style with automatic pointing-hand cursor (respecting `@Environment(\.isEnabled)`).
+/// Plain button style with automatic pointing-hand cursor (respecting `@Environment(\.isEnabled)`)
+/// and full-bounds hit-testing on the button's label so icon-only buttons reliably receive clicks,
+/// hover cursors, and `.help(...)` tooltips across their entire frame.
 public struct OSInteractivePlainButtonStyle: PrimitiveButtonStyle {
     public init() {}
 
     public func makeBody(configuration: Configuration) -> some View {
-        Button(configuration)
-            .buttonStyle(.plain)
-            .contentShape(Rectangle())
-            .osInteractiveCursor()
+        Button(role: configuration.role, action: { configuration.trigger() }) {
+            configuration.label
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .osInteractiveCursor()
     }
 }
 

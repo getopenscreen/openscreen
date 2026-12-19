@@ -391,7 +391,7 @@ public struct FloatingInspectorView: View {
         .frame(height: 54)
     }
 
-    private func facetHelpTitle(for facet: InspectorFacet) -> String {
+    func facetHelpTitle(for facet: InspectorFacet) -> String {
         switch facet {
         case .effects, .background: return i18n.string("facet.effects")
         case .layout: return i18n.string("facet.layout")
@@ -401,7 +401,7 @@ public struct FloatingInspectorView: View {
         }
     }
 
-    private func facetHelpDescription(for facet: InspectorFacet) -> String {
+    func facetHelpDescription(for facet: InspectorFacet) -> String {
         let fr = i18n.currentLocale.hasPrefix("fr")
         switch facet {
         case .effects, .background:
@@ -2419,7 +2419,12 @@ public struct FloatingInspectorView: View {
 
                         Spacer(minLength: 4)
 
-                        ForEach([("left", "text.alignleft"), ("center", "text.aligncenter"), ("right", "text.alignright")], id: \.0) { align, sym in
+                        let isFr = i18n.currentLocale.hasPrefix("fr")
+                        ForEach([
+                            ("left", "text.alignleft", isFr ? "Aligner à gauche" : "Align left"),
+                            ("center", "text.aligncenter", isFr ? "Centrer" : "Align center"),
+                            ("right", "text.alignright", isFr ? "Aligner à droite" : "Align right"),
+                        ], id: \.0) { align, sym, alignHelp in
                             let active = (ann.style.textAlign ?? "center") == align
                             Button {
                                 controller.mutate { $0.annotations[idx].style.textAlign = align }
@@ -2432,6 +2437,7 @@ public struct FloatingInspectorView: View {
                                     .overlay(RoundedRectangle(cornerRadius: 7).stroke(active ? p.brand : p.border, lineWidth: 1))
                             }
                             .buttonStyle(.osPlain)
+                            .help(alignHelp)
                         }
                     }
 

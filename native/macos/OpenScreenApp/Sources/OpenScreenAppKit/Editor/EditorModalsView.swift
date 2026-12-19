@@ -185,6 +185,7 @@ public struct StylePresetsPopoverView: View {
                             .frame(width: 24, height: 24)
                     }
                     .buttonStyle(.osPlain)
+                    .help(i18n.currentLocale.hasPrefix("fr") ? "Actions du préréglage" : "Preset actions")
                 }
             }
 
@@ -829,6 +830,7 @@ public struct ManageRecordingsModalView: View {
                             .frame(width: 28, height: 28)
                     }
                     .buttonStyle(.osPlain)
+                    .help(i18n.string("settings.cancel"))
                 }
                 .padding(.horizontal, 18)
                 .padding(.vertical, 14)
@@ -2250,6 +2252,7 @@ public struct NewProjectModalView: View {
                             .frame(width: 28, height: 28)
                     }
                     .buttonStyle(.osPlain)
+                    .help(i18n.string("settings.cancel"))
                 }
 
                 Divider().overlay(p.borderSoft)
@@ -2511,6 +2514,7 @@ public struct OpenProjectModalView: View {
                             .frame(width: 28, height: 28)
                     }
                     .buttonStyle(.osPlain)
+                    .help(i18n.string("settings.cancel"))
                 }
                 .padding(.horizontal, 18)
                 .padding(.top, 16)

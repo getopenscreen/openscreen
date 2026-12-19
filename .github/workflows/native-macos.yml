@@ -13,6 +13,7 @@ on:
       - "public/mediapipe/**"
       - "src/assets/openscreen-mark.png"
       - "src/i18n/locales/**"
+      - "scripts/verify-native-interactions.mjs"
       - ".github/workflows/native-macos.yml"
   push:
     branches:
@@ -62,6 +63,8 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
+      - name: Verify native interaction invariants
+        run: node scripts/verify-native-interactions.mjs --platform=macos
       - uses: actions/cache@v6
         with:
           path: crates/thirdparty/ffmpeg-n8.1.2-macos64-lgpl-shared

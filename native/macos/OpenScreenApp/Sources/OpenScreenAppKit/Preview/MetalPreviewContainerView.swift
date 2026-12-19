@@ -1632,6 +1632,8 @@ public struct MetalPreviewContainerView: View {
     @StateObject private var cameraPlayer = ZeroCopyPreviewPlayer()
     @StateObject private var webcamSegmenter = WebcamSegmentationController()
     @State private var viewportRect = OsViewportRect(x: 0, y: 0, width: 640, height: 360, scale: 1)
+    @State private var reticleDragStart: (id: String, cx: Double, cy: Double)?
+    @State private var pipDragStart: (x: Double, y: Double)?
 
     @MainActor
     public init(
@@ -1762,6 +1764,7 @@ public struct MetalPreviewContainerView: View {
                         }
                     }
                     .frame(width: max(1, layout.screen.width), height: max(1, layout.screen.height))
+                    .coordinateSpace(name: "previewAnnotationsStage")
                     .offset(x: layout.screen.minX, y: layout.screen.minY)
                 }
             }
@@ -1914,9 +1917,10 @@ public struct MetalPreviewContainerView: View {
                                         .stroke(Color(hex: "#34B27B").opacity(0.85), lineWidth: 1.5)
                                 )
                                 .frame(width: boxW, height: boxH)
-                                .position(x: cx, y: cy)
+                                .contentShape(Rectangle())
+                                .osGrabCursor()
                                 .gesture(
-                                    DragGesture()
+                                    DragGesture(coordinateSpace: .named("previewScreenStage"))
                                         .onChanged { value in
                                             let nx = min(1.0, max(0.0, Double(value.location.x / max(1, videoW))))
                                             let ny = min(1.0, max(0.0, Double(value.location.y / max(1, videoH))))
@@ -1927,8 +1931,10 @@ public struct MetalPreviewContainerView: View {
                                             }
                                         }
                                 )
+                                .position(x: cx, y: cy)
                         }
                     }
+                    .coordinateSpace(name: "previewScreenStage")
                     .rotation3DEffect(.degrees(tiltAngleDeg), axis: tiltAxis, perspective: 0.55)
                     .offset(x: layout.screenOrigin.x, y: layout.screenOrigin.y)
                 }
@@ -2083,7 +2089,7 @@ public struct MetalPreviewContainerView: View {
                     .frame(height: 38)
                     .background(p.brand, in: RoundedRectangle(cornerRadius: 10))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.osPlain)
 
                 Button(action: onImportVideo) {
                     HStack(spacing: 7) {
@@ -2097,7 +2103,7 @@ public struct MetalPreviewContainerView: View {
                     .background(p.surface1, in: RoundedRectangle(cornerRadius: 10))
                     .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border, lineWidth: 1))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.osPlain)
 
                 Button(action: onOpenProject) {
                     HStack(spacing: 7) {
@@ -2111,7 +2117,7 @@ public struct MetalPreviewContainerView: View {
                     .background(p.surface1, in: RoundedRectangle(cornerRadius: 10))
                     .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border, lineWidth: 1))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.osPlain)
             }
 
             Text(i18n.string("empty.formats"))
@@ -2153,12 +2159,20 @@ public struct MetalPreviewContainerView: View {
                 .foregroundStyle(.white)
                 .offset(y: 30)
         }
-        .position(x: px, y: py)
+        .contentShape(Circle())
+        .osGrabCursor()
         .gesture(
-            DragGesture()
+            DragGesture(coordinateSpace: .global)
                 .onChanged { value in
-                    let nx = min(1.0, max(0.0, Double(value.location.x / w)))
-                    let ny = min(1.0, max(0.0, Double(value.location.y / h)))
+                    let start: (cx: Double, cy: Double)
+                    if let existing = reticleDragStart, existing.id == zoom.id {
+                        start = (existing.cx, existing.cy)
+                    } else {
+                        reticleDragStart = (zoom.id, zoom.focus.cx, zoom.focus.cy)
+                        start = (zoom.focus.cx, zoom.focus.cy)
+                    }
+                    let nx = min(1.0, max(0.0, start.cx + Double(value.translation.width / w)))
+                    let ny = min(1.0, max(0.0, start.cy + Double(value.translation.height / h)))
                     controller.mutate { doc in
                         if let idx = doc.zoomRanges.firstIndex(where: { $0.id == zoom.id }) {
                             doc.zoomRanges[idx].focus = ZoomFocusModel(cx: nx, cy: ny)
@@ -2166,7 +2180,11 @@ public struct MetalPreviewContainerView: View {
                     }
                     controller.selection = .zoom(id: zoom.id)
                 }
+                .onEnded { _ in
+                    reticleDragStart = nil
+                }
         )
+        .position(x: px, y: py)
     }
 
     private func annotationOverlayView(_ ann: AxcutAnnotationRegionModel, screenSize: CGSize) -> some View {
@@ -2278,13 +2296,15 @@ public struct MetalPreviewContainerView: View {
             RoundedRectangle(cornerRadius: 8)
                 .stroke(isSelected ? Color.yellow : Color.clear, lineWidth: 2)
         )
-        .position(x: centerX, y: centerY)
-        .onTapGesture {
-            controller.selection = .annotation(id: ann.id)
-        }
+        .contentShape(Rectangle())
+        .osGrabCursor()
         .gesture(
-            DragGesture()
+            DragGesture(minimumDistance: 0, coordinateSpace: .named("previewAnnotationsStage"))
                 .onChanged { value in
+                    controller.selection = .annotation(id: ann.id)
+                    guard abs(value.translation.width) > 2 || abs(value.translation.height) > 2 else {
+                        return
+                    }
                     let nx = min(95.0, max(0.0, Double((value.location.x - boxW * 0.5) / w) * 100.0))
                     let ny = min(95.0, max(0.0, Double((value.location.y - boxH * 0.5) / h) * 100.0))
                     controller.mutate { doc in
@@ -2292,9 +2312,9 @@ public struct MetalPreviewContainerView: View {
                             doc.annotations[idx].position = Point2DModel(x: nx, y: ny)
                         }
                     }
-                    controller.selection = .annotation(id: ann.id)
                 }
         )
+        .position(x: centerX, y: centerY)
     }
 
     private var webcamPiPOverlay: some View {
@@ -2311,14 +2331,26 @@ public struct MetalPreviewContainerView: View {
                 RoundedRectangle(cornerRadius: controller.composition.webcamShape == .circle ? size * 0.5 : 14)
                     .stroke(Color.white.opacity(0.22), lineWidth: 1)
             )
-            .position(x: px, y: py)
+            .osGrabCursor()
             .gesture(
-                DragGesture()
+                DragGesture(coordinateSpace: .global)
                     .onChanged { value in
-                        controller.composition.webcamNormalizedX = min(0.95, max(0.05, Double(value.location.x / w)))
-                        controller.composition.webcamNormalizedY = min(0.95, max(0.05, Double(value.location.y / h)))
+                        let start: (x: Double, y: Double)
+                        if let existing = pipDragStart {
+                            start = existing
+                        } else {
+                            let initial = (controller.composition.webcamNormalizedX, controller.composition.webcamNormalizedY)
+                            pipDragStart = initial
+                            start = initial
+                        }
+                        controller.composition.webcamNormalizedX = min(0.95, max(0.05, start.x + Double(value.translation.width / w)))
+                        controller.composition.webcamNormalizedY = min(0.95, max(0.05, start.y + Double(value.translation.height / h)))
+                    }
+                    .onEnded { _ in
+                        pipDragStart = nil
                     }
             )
+            .position(x: px, y: py)
     }
 }
 

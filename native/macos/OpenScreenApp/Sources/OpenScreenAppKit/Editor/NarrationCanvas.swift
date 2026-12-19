@@ -153,9 +153,9 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate, NSViewToolTipOwne
     private var cursorTrackingArea: NSTrackingArea?
     private var outsideClickMonitor: Any?
     private weak var observedWindow: NSWindow?
-    private var markers: [(NSRect, [String: Any])] = []
-    private var registeredMarkerTooltips: [(rect: NSRect, title: String)] = []
-    private var markerTooltipByTag: [NSView.ToolTipTag: String] = [:]
+    private(set) var markers: [(NSRect, [String: Any])] = []
+    private(set) var registeredMarkerTooltips: [(rect: NSRect, title: String)] = []
+    private(set) var markerTooltipByTag: [NSView.ToolTipTag: String] = [:]
     private var muted: NSColor = .secondaryLabelColor
     private var fr: Bool { localeCode.hasPrefix("fr") }
     private var editingRun = false
@@ -250,7 +250,7 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate, NSViewToolTipOwne
         return toolbar.bounds.contains(local)
     }
 
-    private func desiredCursor(atWindowPoint windowPoint: NSPoint) -> NSCursor? {
+    func desiredCursor(atWindowPoint windowPoint: NSPoint) -> NSCursor? {
         if isPointInToolbar(windowPoint) {
             return .pointingHand
         }

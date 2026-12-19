@@ -205,6 +205,7 @@ public struct ExportSheetView: View {
                     LucideIconView("close", size: 15, strokeWidth: 2.0, fallback: "xmark")
                         .foregroundStyle(p.muted)
                         .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.osPlain)
                 .help(i18n.string("export.cancel"))
@@ -385,9 +386,7 @@ public struct ExportSheetView: View {
                 .disabled(coordinator.isExporting || controller.isEmptyProject)
             }
         }
-        .padding(.horizontal, 24)
-        .padding(.top, 18)
-        .padding(.bottom, 22)
+        .padding(24)
         .frame(width: 960)
         .background(p.surface)
         .osDefaultCursor()

@@ -1380,6 +1380,7 @@ private struct FloatingHUDPopoverContentView: View {
                 }
                 .buttonStyle(.plain)
                 .hudInteractiveCursor()
+                .help(i18n.currentLocale.hasPrefix("fr") ? "Fermer" : "Close")
             }
 
             Divider().overlay(Color.white.opacity(0.14))

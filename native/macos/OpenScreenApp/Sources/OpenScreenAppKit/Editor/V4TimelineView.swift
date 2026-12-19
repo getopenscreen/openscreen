@@ -260,6 +260,21 @@ public struct V4TimelineView: View {
         }
     }
 
+    static func scrubTimeSec(
+        viewportX: CGFloat,
+        trackInsetLeft: CGFloat,
+        scrollOffsetPx: CGFloat,
+        pixelsPerSecond: Double,
+        timelineDuration: Double,
+        isRTL: Bool = false
+    ) -> Double {
+        let contentX = (viewportX - trackInsetLeft) + scrollOffsetPx
+        let raw = Double(contentX / CGFloat(max(1.0, pixelsPerSecond)))
+        return isRTL
+            ? max(0, min(timelineDuration, timelineDuration - raw))
+            : max(0, min(timelineDuration, raw))
+    }
+
     private func scrubTimeline(atViewportX x: CGFloat, clearSelection: Bool) {
         resignTextFocus()
         if clearSelection && !controller.isScrubbing {
@@ -268,11 +283,14 @@ public struct V4TimelineView: View {
         if !controller.isScrubbing {
             controller.isScrubbing = true
         }
-        let contentX = (x - trackInsetLeft) + scrollOffsetPx
-        let raw = Double(contentX / CGFloat(max(1.0, pixelsPerSecond)))
-        let sec = i18n.isRTL
-            ? max(0, min(timelineDuration, timelineDuration - raw))
-            : max(0, min(timelineDuration, raw))
+        let sec = Self.scrubTimeSec(
+            viewportX: x,
+            trackInsetLeft: trackInsetLeft,
+            scrollOffsetPx: scrollOffsetPx,
+            pixelsPerSecond: pixelsPerSecond,
+            timelineDuration: timelineDuration,
+            isRTL: i18n.isRTL
+        )
         controller.seek(to: sec)
     }
 
@@ -994,23 +1012,14 @@ public struct V4TimelineView: View {
         endSec: Double,
         minDurationSec: Double = 0.25
     ) -> (startSec: Double, endSec: Double) {
-        guard let drag = pillDrag, drag.target == target, drag.didDrag else {
-            return (startSec, endSec)
-        }
-        let maxEnd = max(minDurationSec, timelineDuration)
-        switch drag.mode {
-        case .move:
-            let dur = max(minDurationSec, drag.originalEndSec - drag.originalStartSec)
-            let maxStart = max(0.0, maxEnd - dur)
-            let nextStart = min(maxStart, max(0.0, drag.originalStartSec + drag.deltaSec))
-            return (nextStart, nextStart + dur)
-        case .resizeLeading:
-            let nextStart = min(drag.originalEndSec - minDurationSec, max(0.0, drag.originalStartSec + drag.deltaSec))
-            return (nextStart, drag.originalEndSec)
-        case .resizeTrailing:
-            let nextEnd = min(maxEnd, max(drag.originalStartSec + minDurationSec, drag.originalEndSec + drag.deltaSec))
-            return (drag.originalStartSec, nextEnd)
-        }
+        TimelinePillDragState.resolvedSpan(
+            drag: pillDrag,
+            target: target,
+            startSec: startSec,
+            endSec: endSec,
+            timelineDuration: timelineDuration,
+            minDurationSec: minDurationSec
+        )
     }
 
     private func pillBodyGesture(
@@ -2113,8 +2122,8 @@ private struct TimelineBottomAnchoredScrollModifier: ViewModifier {
     }
 }
 
-private struct TimelinePillDragState: Equatable {
-    enum Target: Equatable {
+struct TimelinePillDragState: Equatable, Sendable {
+    enum Target: Equatable, Sendable {
         case annotation(String)
         case speed(Int)
         case trim(Int)
@@ -2123,7 +2132,7 @@ private struct TimelinePillDragState: Equatable {
         case audio(String)
     }
 
-    enum Mode: Equatable {
+    enum Mode: Equatable, Sendable {
         case move
         case resizeLeading
         case resizeTrailing
@@ -2135,6 +2144,33 @@ private struct TimelinePillDragState: Equatable {
     let originalEndSec: Double
     var deltaSec: Double
     var didDrag: Bool
+
+    static func resolvedSpan(
+        drag: TimelinePillDragState?,
+        target: Target,
+        startSec: Double,
+        endSec: Double,
+        timelineDuration: Double,
+        minDurationSec: Double = 0.25
+    ) -> (startSec: Double, endSec: Double) {
+        guard let drag, drag.target == target, drag.didDrag else {
+            return (startSec, endSec)
+        }
+        let maxEnd = max(minDurationSec, timelineDuration)
+        switch drag.mode {
+        case .move:
+            let dur = max(minDurationSec, drag.originalEndSec - drag.originalStartSec)
+            let maxStart = max(0.0, maxEnd - dur)
+            let nextStart = min(maxStart, max(0.0, drag.originalStartSec + drag.deltaSec))
+            return (nextStart, nextStart + dur)
+        case .resizeLeading:
+            let nextStart = min(drag.originalEndSec - minDurationSec, max(0.0, drag.originalStartSec + drag.deltaSec))
+            return (nextStart, drag.originalEndSec)
+        case .resizeTrailing:
+            let nextEnd = min(maxEnd, max(drag.originalStartSec + minDurationSec, drag.originalEndSec + drag.deltaSec))
+            return (drag.originalStartSec, nextEnd)
+        }
+    }
 }
 
 private struct ClipActionCircleButton: View {

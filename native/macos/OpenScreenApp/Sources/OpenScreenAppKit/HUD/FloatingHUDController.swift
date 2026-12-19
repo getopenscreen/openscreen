@@ -443,7 +443,7 @@ public enum HUDPopoverKind: Equatable, Sendable {
     case language
 }
 
-private struct HUDMeasuredBar: Equatable {
+struct HUDMeasuredBar: Equatable {
     let size: CGSize
     let signature: String
 }

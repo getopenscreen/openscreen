@@ -527,10 +527,10 @@ impl Decoder {
         })
     }
 
-    /// Promeut la frame de lookahead (décodée par un `peek_next_time_sec` précédent) au
-    /// rang de frame courante — échange de pointeurs, aucune E/S. Ne doit être appelé
-    /// qu'après un `peek_next_time_sec` ayant renvoyé une frame.
-    pub(crate) unsafe fn commit_peek(&mut self) -> Result<*mut crate::ffi::AVFrame> {
+    /// Promotes the lookahead frame without uploading into `CpuFrames`, so multi-frame skips
+    /// (`advance_decoder_to` on 2x-16x speed regions) only convert/upload once per output frame
+    /// and never wrap the 3-slot `CVPixelBuffer` ring under an in-flight Metal frame.
+    pub(crate) unsafe fn adopt_peek_without_present(&mut self) -> Result<()> {
         // `bail!` et non `debug_assert!` : compilée en release, l'assertion disparaissait
         // et l'échange promouvait un `AVFrame` jamais rempli, avec un
         // `best_effort_timestamp` indéterminé, jusque dans le chemin de présentation.
@@ -539,7 +539,20 @@ impl Decoder {
         }
         std::mem::swap(&mut self.frame, &mut self.peek_frame);
         self.has_peek = false;
+        Ok(())
+    }
+
+    /// Presents the frame last promoted by `adopt_peek_without_present`.
+    pub(crate) unsafe fn present_committed(&mut self) -> Result<*mut crate::ffi::AVFrame> {
         self.present_current()
+    }
+
+    /// Promeut la frame de lookahead (décodée par un `peek_next_time_sec` précédent) au
+    /// rang de frame courante — échange de pointeurs, aucune E/S. Ne doit être appelé
+    /// qu'après un `peek_next_time_sec` ayant renvoyé une frame.
+    pub(crate) unsafe fn commit_peek(&mut self) -> Result<*mut crate::ffi::AVFrame> {
+        self.adopt_peek_without_present()?;
+        self.present_committed()
     }
 
     /// Called only after a frame is committed. A peek must not change the
@@ -778,6 +791,10 @@ impl ExportCodec {
             ExportCodec::H265 => &[
                 EncoderCandidate {
                     name: "hevc_videotoolbox",
+                    pix_fmt: crate::ffi::AVPixelFormat::AV_PIX_FMT_VIDEOTOOLBOX,
+                },
+                EncoderCandidate {
+                    name: "hevc_videotoolbox",
                     pix_fmt: crate::ffi::AVPixelFormat::AV_PIX_FMT_NV12,
                 },
                 EncoderCandidate {
@@ -819,6 +836,26 @@ impl Default for ExportParams {
     }
 }
 
+/// In-flight zero-copy VideoToolbox frame whose Metal `rgb_to_nv12_async` command buffer
+/// is executing while the CPU decodes and composes the next frame (`EXP-P1-1`).
+struct PendingVtFrame {
+    frame: *mut crate::ffi::AVFrame,
+    cmd: Option<metal::CommandBuffer>,
+}
+
+impl Drop for PendingVtFrame {
+    fn drop(&mut self) {
+        // On early error/cancel exit, wait for Metal before returning the CVPixelBuffer
+        // to VideoToolbox's pool so the GPU never writes into freed memory.
+        if let Some(cmd) = self.cmd.take() {
+            cmd.wait_until_completed();
+        }
+        if !self.frame.is_null() {
+            unsafe { crate::ffi::av_frame_free(&mut self.frame) };
+        }
+    }
+}
+
 /// Encodeur ffmpeg — câblage `h264_videotoolbox` / `hevc_videotoolbox` (zero-copy
 /// sur `AV_PIX_FMT_VIDEOTOOLBOX`) + repli `libopenh264` / `libkvazaar` (software).
 /// Symétrique de `pipeline_windows::VideoEncoder` côté surface publique, à la
@@ -836,6 +873,8 @@ pub struct VideoEncoder {
     /// faut passer par NV12 puis dé-interleave). Null quand l'encodeur est VT ou
     /// quand `pix_fmt == AV_PIX_FMT_YUV420P` directement (libkvazaar).
     nv12: *mut crate::ffi::AVFrame,
+    /// One-frame pipelined zero-copy VT slot overlapping Metal GPU work with next-frame CPU decode.
+    pending_vt: Option<PendingVtFrame>,
 }
 
 impl VideoEncoder {
@@ -982,7 +1021,12 @@ impl VideoEncoder {
             return Err(e);
         }
 
-        let mut encoder = VideoEncoder { ctx, sw: ptr::null_mut(), nv12: ptr::null_mut() };
+        let mut encoder = VideoEncoder {
+            ctx,
+            sw: ptr::null_mut(),
+            nv12: ptr::null_mut(),
+            pending_vt: None,
+        };
         if candidate.pix_fmt != crate::ffi::AVPixelFormat::AV_PIX_FMT_VIDEOTOOLBOX {
             encoder.sw = alloc_sw_frame(candidate.pix_fmt, w, h)?;
             if candidate.pix_fmt != crate::ffi::AVPixelFormat::AV_PIX_FMT_YUV420P {
@@ -1031,14 +1075,39 @@ impl VideoEncoder {
         }
     }
 
-    /// Envoie la frame suivante depuis le compositor. Contrairement à `send` (qui prend
-    /// un AVFrame déjà formé), cette méthode :
-    ///   1. déclenche `compositor.render_nv12` (RT → NV12 interne),
-    ///   2. lit les plans NV12 depuis les textures staging (zero-copy GPU→CPU),
-    ///   3. les copie dans une AVFrame YUV420P (le `dst_y`/`dst_uv` du caller).
-    ///
-    /// Côté macOS, `dst_y`/`dst_uv` pointent dans une AVFrame `sw` que `send` peut
-    /// consommer. C'est le même pattern que `pipeline_windows::VideoEncoder::send_composited`.
+    /// Waits for a previously submitted zero-copy VT frame's Metal command buffer and sends it
+    /// to VideoToolbox before releasing the frame wrapper.
+    unsafe fn submit_pending_vt(
+        &mut self,
+        compositor: &crate::compositor::Compositor,
+        mut pending: PendingVtFrame,
+    ) -> Result<()> {
+        if let Some(cmd) = pending.cmd.take() {
+            let _p = crate::export_probe::scope(crate::export_probe::Stage::GpuWait);
+            compositor.wait_cmd(&cmd);
+        }
+        let sent = {
+            let _p = crate::export_probe::scope(crate::export_probe::Stage::SendFrame);
+            crate::ffi::averr(
+                crate::ffi::avcodec_send_frame(self.ctx, pending.frame),
+                "send_frame_composited_vt",
+            )
+        };
+        crate::ffi::av_frame_free(&mut pending.frame);
+        sent
+    }
+
+    /// Flushes any 1-frame pipelined zero-copy VT frame before clip transitions or EOF flush.
+    pub fn flush_pending(&mut self, compositor: &crate::compositor::Compositor) -> Result<()> {
+        if let Some(pending) = self.pending_vt.take() {
+            unsafe { self.submit_pending_vt(compositor, pending)? };
+        }
+        Ok(())
+    }
+
+    /// Envoie la frame suivante depuis le compositor. Sur le chemin zero-copy VideoToolbox,
+    /// pipeline l'exécution Metal d'une frame d'avance (`rgb_to_nv12_async`) ; sur le chemin
+    /// software, déclenche `render_nv12`, relit les plans NV12 dans `self.sw`, puis encode.
     pub fn send_composited(
         &mut self,
         compositor: &crate::compositor::Compositor,
@@ -1048,8 +1117,9 @@ impl VideoEncoder {
     ) -> Result<()> {
         unsafe {
             if self.sw.is_null() {
-                // Chemin zero-copy : une frame du pool VideoToolbox, dont `data[3]` porte le
-                // `CVPixelBuffer` dans lequel le compositeur va rendre directement.
+                // Chemin zero-copy pipeliné (1 frame d'avance, `EXP-P1-1`) : soumet le rendu
+                // Metal de la frame `n` SANS attendre, puis attend et encode la frame `n-1`
+                // qui s'est exécutée en parallèle du décodage et de la composition de `n`.
                 let mut frame;
                 {
                     let _p = crate::export_probe::scope(crate::export_probe::Stage::VtGetBuffer);
@@ -1068,21 +1138,22 @@ impl VideoEncoder {
                     crate::ffi::av_frame_free(&mut frame);
                     bail!("frame VT sans CVPixelBuffer dans data[3]");
                 }
-                let rendered = compositor.rgb_to_nv12(pb, 0);
-                if let Err(e) = rendered {
-                    crate::ffi::av_frame_free(&mut frame);
-                    return Err(e);
-                }
-                (*frame).pts = pts;
-                let sent = {
-                    let _p = crate::export_probe::scope(crate::export_probe::Stage::SendFrame);
-                    crate::ffi::averr(
-                        crate::ffi::avcodec_send_frame(self.ctx, frame),
-                        "send_frame_composited_vt",
-                    )
+                let cmd = match compositor.rgb_to_nv12_async(pb) {
+                    Ok(cmd) => cmd,
+                    Err(e) => {
+                        crate::ffi::av_frame_free(&mut frame);
+                        return Err(e);
+                    }
                 };
-                crate::ffi::av_frame_free(&mut frame);
-                return sent;
+                (*frame).pts = pts;
+                let prev = self.pending_vt.replace(PendingVtFrame {
+                    frame,
+                    cmd: Some(cmd),
+                });
+                return match prev {
+                    Some(prev) => self.submit_pending_vt(compositor, prev),
+                    None => Ok(()),
+                };
             }
             // Rendre le RGBA composé en NV12 côté GPU, PUIS le relire dans les plans de la
             // frame. Le port appelait bien `render_nv12()` mais envoyait ensuite une frame
@@ -1113,6 +1184,8 @@ impl VideoEncoder {
 
 impl Drop for VideoEncoder {
     fn drop(&mut self) {
+        // Wait for any pipelined GPU frame and return its CVPixelBuffer BEFORE freeing `self.ctx`.
+        self.pending_vt = None;
         unsafe {
             crate::ffi::avcodec_free_context(&mut self.ctx);
             if !self.sw.is_null() {
@@ -1257,9 +1330,10 @@ fn run_multi_inner(
         std::collections::HashMap::new();
 
     // ---- encodeur (candidat VT ou software) ----
-    let mut enc =
+    let enc =
         VideoEncoder::open(&params.codec, gpu, out_w as i32, out_h as i32, out_fps, bit_rate)?;
     let ectx = enc.ctx;
+    let enc = std::cell::RefCell::new(enc);
 
     // ---- muxer MP4 ----
     let mut octx: *mut crate::ffi::AVFormatContext = ptr::null_mut();
@@ -1359,7 +1433,7 @@ fn run_multi_inner(
             },
             &mut |n| {
                 control.check()?;
-                enc.send_composited(comp, out_w, out_h, n as i64)?;
+                enc.borrow_mut().send_composited(comp, out_w, out_h, n as i64)?;
                 {
                     let _p = crate::export_probe::scope(crate::export_probe::Stage::DrainMux);
                     drain_encoder(ectx, octx, ostream, opkt)?;
@@ -1372,15 +1446,23 @@ fn run_multi_inner(
             },
             &mut |clip_index, _source_end_sec, frames_in_clip, _speed_segments| {
                 clip_frame_counts[clip_index] = frames_in_clip;
+                // Drain the pipelined GPU frame before the next clip seeks/rewrites `CpuFrames`.
+                enc.borrow_mut().flush_pending(comp)?;
+                {
+                    let _p = crate::export_probe::scope(crate::export_probe::Stage::DrainMux);
+                    drain_encoder(ectx, octx, ostream, opkt)?;
+                }
                 Ok(())
             },
         )?
     };
 
-    // Flush : un null frame à l'encodeur finalise son bitstream.
+    // Flush : vider l'éventuelle frame VT pipelinée puis envoyer un null frame à l'encodeur.
     unsafe {
         {
             let _p = crate::export_probe::scope(crate::export_probe::Stage::Finalize);
+            enc.borrow_mut().flush_pending(comp)?;
+            drain_encoder(ectx, octx, ostream, opkt)?;
             crate::ffi::averr(
                 crate::ffi::avcodec_send_frame(ectx, ptr::null_mut()),
                 "send_frame_flush",

@@ -131,6 +131,13 @@ pub(crate) fn cover_container_duration(stream_sec: Option<f64>, container_us: i6
 /// jonction audio/vidéo du clip suivant. La contrepartie assumée : une source réellement
 /// tronquée produit maintenant une image figée jusqu'au bout de sa fenêtre au lieu de
 /// s'arrêter net.
+/// Returns `Some(&clip.webcam)` when the clip has an independent camera stream, or `None`
+/// for screen-only clips so we never open a second `Decoder` on `clip.screen` or decode every
+/// screen frame twice (`EXP-P0-2`).
+pub(crate) fn clip_webcam_path(clip: &ClipSource) -> Option<&str> {
+    webcam_is_real(&clip.webcam, &clip.screen).then_some(clip.webcam.as_str())
+}
+
 pub(crate) unsafe fn advance_decoder_to(
     decoder: &mut Decoder,
     target_source_time: f64,
@@ -139,20 +146,26 @@ pub(crate) unsafe fn advance_decoder_to(
     if decoder.cur_frame().is_null() {
         return Ok(false);
     }
+    // Defer GPU/IOSurface presentation until the target frame is selected: during 2x-16x
+    // speed regions we skip intermediate decoded frames without paying redundant sws_scale
+    // or GPU uploads, and we guarantee `CpuFrames::present` runs at most once per output frame.
+    let mut advanced = false;
     loop {
         let next = decoder.peek_next_time_sec()?;
         match frame_step(next, timeline_offset_sec, target_source_time) {
-            FrameStep::Hold => return Ok(true),
-            // La frame adoptée devient la frame courante : si la présentation n'a rien
-            // produit, la boucle n'a plus d'invariant (elle tournerait sur une frame
-            // nulle jusqu'à l'EOF) — on rend la main comme le faisait le garde d'entrée.
-            FrameStep::Commit => {
-                if decoder.commit_peek()?.is_null() {
-                    return Ok(false);
+            FrameStep::Hold => {
+                if advanced {
+                    return Ok(!decoder.present_committed()?.is_null());
                 }
+                return Ok(true);
+            }
+            FrameStep::Commit => {
+                decoder.adopt_peek_without_present()?;
+                advanced = true;
             }
             FrameStep::CommitAndStop => {
-                return Ok(!decoder.commit_peek()?.is_null());
+                decoder.adopt_peek_without_present()?;
+                return Ok(!decoder.present_committed()?.is_null());
             }
         }
     }
@@ -601,30 +614,44 @@ unsafe fn walk_timeline(
         //    remonte, comme avant l'ajout du repli. La rattraper par l'écran donnerait
         //    exactement #265 — `webcam_is_real` reste vrai pour ce chemin, donc l'écran
         //    serait recopié dans sa propre vignette.
-        let has_camera = webcam_is_real(&clip.webcam, &clip.screen);
+        // Single-decoder screen-only path (`EXP-P0-2`): when a clip has no independent camera
+        // (`!has_camera`), never open a second `Decoder` on `clip.screen` or decode every screen
+        // frame twice. `compose_frame` receives `(sf, sf)` while `comp.set_has_webcam(false)`
+        // suppresses PiP and webcam segmentation; the compositors also short-circuit `screen == webcam`
+        // so zero redundant GPU copies or texture lookups occur. Multi-clip timelines transitioning
+        // between screen-only and webcam clips re-evaluate `clip_webcam_path` per clip cleanly.
+        let webcam_path = clip_webcam_path(clip);
+        let has_camera = webcam_path.is_some();
         comp.set_has_webcam(has_camera);
-        let webcam_key = if has_camera { &clip.webcam } else { &clip.screen };
         if !screen_decs.contains_key(&clip.screen) {
             screen_decs.insert(clip.screen.clone(), Decoder::open_for_export(&clip.screen, gpu)?);
         }
-        if !webcam_decs.contains_key(webcam_key) {
-            webcam_decs.insert(webcam_key.clone(), Decoder::open_for_export(webcam_key, gpu)?);
+        if let Some(webcam_key) = webcam_path {
+            if !webcam_decs.contains_key(webcam_key) {
+                webcam_decs.insert(webcam_key.to_string(), Decoder::open_for_export(webcam_key, gpu)?);
+            }
         }
         let sdec = screen_decs.get_mut(&clip.screen).unwrap();
-        let wdec = webcam_decs.get_mut(webcam_key).unwrap();
+        let mut wdec = webcam_path.and_then(|k| webcam_decs.get_mut(k));
 
         let screen_available_duration = sdec.available_duration_sec();
-        let webcam_available_duration = wdec.available_duration_sec();
-        if screen_available_duration.is_none() || webcam_available_duration.is_none() {
+        let webcam_available_duration = wdec.as_ref().and_then(|d| d.available_duration_sec());
+        if screen_available_duration.is_none()
+            || (has_camera && webcam_available_duration.is_none())
+        {
             eprintln!(
                 "[pipeline] warning: clip #{}: stream duration unknown (screen={}, webcam={}); the requested bound {:.3}s cannot be fully checked",
                 clip_index,
                 screen_available_duration
                     .map(|v| format!("{v:.3}s"))
                     .unwrap_or_else(|| "unknown".to_string()),
-                webcam_available_duration
-                    .map(|v| format!("{v:.3}s"))
-                    .unwrap_or_else(|| "unknown".to_string()),
+                if has_camera {
+                    webcam_available_duration
+                        .map(|v| format!("{v:.3}s"))
+                        .unwrap_or_else(|| "unknown".to_string())
+                } else {
+                    "none".to_string()
+                },
                 clip.source_end_sec,
             );
         }
@@ -694,27 +721,19 @@ unsafe fn walk_timeline(
         {
             bail!("Cannot export clip {}: the screen video has no readable frame at the clip's start.", clip_index + 1);
         }
-        let webcam_start = if has_camera {
-            (clip.source_start_sec - clip.webcam_offset_sec).max(0.0)
-        } else {
-            clip.source_start_sec
-        };
-        let webcam_error = if has_camera {
-            format!("Cannot export clip {}: the camera video has no readable frame at the clip's start. Record the camera again or remove its track before exporting.", clip_index + 1)
-        } else {
-            format!("Cannot export clip {}: the screen video has no readable frame at the clip's start.", clip_index + 1)
-        };
-        // A camera that stops for good is held only in the tail margin; one that resumes
-        // after the cut is held across the hole, however long (see `seek_clip_start`).
-        let (webcam_hold_tail, webcam_hole_reach) = if has_camera {
-            (CLIP_START_TAIL_TOLERANCE_SEC, f64::INFINITY)
-        } else {
-            (screen_hold_tail, screen_hold_tail)
-        };
-        if !seek_clip_start(wdec, webcam_start, webcam_hold_tail, webcam_hole_reach)
-            .with_context(|| webcam_error.clone())?
-        {
-            bail!(webcam_error);
+        if let Some(wdec) = wdec.as_deref_mut() {
+            let webcam_start = (clip.source_start_sec - clip.webcam_offset_sec).max(0.0);
+            let webcam_error = format!(
+                "Cannot export clip {}: the camera video has no readable frame at the clip's start. Record the camera again or remove its track before exporting.",
+                clip_index + 1
+            );
+            // A camera that stops for good is held only in the tail margin; one that resumes
+            // after the cut is held across the hole, however long (see `seek_clip_start`).
+            if !seek_clip_start(wdec, webcam_start, CLIP_START_TAIL_TOLERANCE_SEC, f64::INFINITY)
+                .with_context(|| webcam_error.clone())?
+            {
+                bail!(webcam_error);
+            }
         }
 
         if cursor_enabled {
@@ -783,11 +802,13 @@ unsafe fn walk_timeline(
                         return Ok(FrameWalk::Continue);
                     }
                     catch_up(sdec, target_source_time, clip.source_start_sec)?;
-                    catch_up(
-                        wdec,
-                        target_source_time - clip.webcam_offset_sec,
-                        (clip.source_start_sec - clip.webcam_offset_sec).max(0.0),
-                    )?;
+                    if let Some(wdec) = wdec.as_deref_mut() {
+                        catch_up(
+                            wdec,
+                            target_source_time - clip.webcam_offset_sec,
+                            (clip.source_start_sec - clip.webcam_offset_sec).max(0.0),
+                        )?;
+                    }
                 }
                 {
                     let _p = crate::export_probe::scope(crate::export_probe::Stage::DecodeScreen);
@@ -795,17 +816,26 @@ unsafe fn walk_timeline(
                         return Ok(FrameWalk::EndClip);
                     }
                 }
-                {
-                    let _p = crate::export_probe::scope(crate::export_probe::Stage::DecodeWebcam);
-                    if !advance_decoder_to(wdec, target_source_time, clip.webcam_offset_sec)? {
-                        return Ok(FrameWalk::EndClip);
-                    }
-                }
                 let sf = sdec.cur_frame();
-                let wf = wdec.cur_frame();
-                if sf.is_null() || wf.is_null() {
+                if sf.is_null() {
                     return Ok(FrameWalk::EndClip);
                 }
+                let wf = if let Some(wdec) = wdec.as_deref_mut() {
+                    {
+                        let _p =
+                            crate::export_probe::scope(crate::export_probe::Stage::DecodeWebcam);
+                        if !advance_decoder_to(wdec, target_source_time, clip.webcam_offset_sec)? {
+                            return Ok(FrameWalk::EndClip);
+                        }
+                    }
+                    let wf = wdec.cur_frame();
+                    if wf.is_null() {
+                        return Ok(FrameWalk::EndClip);
+                    }
+                    wf
+                } else {
+                    sf
+                };
 
                 comp.set_timeline_time(Some(target_source_time as f32));
                 // Le temps de SORTIE, lui, ne saute ni aux coupes ni aux clips. Même
@@ -1113,5 +1143,60 @@ mod tests {
             ]
         );
         assert_eq!(frames, 4);
+    }
+
+    #[test]
+    fn screen_only_clips_skip_webcam_decoder_and_multi_clip_transitions_stay_isolated() {
+        use super::clip_webcam_path;
+        use crate::pipeline::ClipSource;
+        use std::collections::HashSet;
+
+        let clip = |screen: &str, webcam: &str| ClipSource {
+            screen: screen.to_string(),
+            webcam: webcam.to_string(),
+            source_start_sec: 0.0,
+            source_end_sec: 5.0,
+            webcam_offset_sec: 0.0,
+            has_audio: false,
+        };
+
+        // Screen-only variants: empty, whitespace, or identical to screen path.
+        assert_eq!(clip_webcam_path(&clip("/rec/a.mp4", "")), None);
+        assert_eq!(clip_webcam_path(&clip("/rec/a.mp4", "   ")), None);
+        assert_eq!(clip_webcam_path(&clip("/rec/a.mp4", "/rec/a.mp4")), None);
+        assert_eq!(clip_webcam_path(&clip("/rec/a.mp4", "/rec/A.MP4")), None);
+
+        // Real webcam clip returns its distinct camera path.
+        assert_eq!(
+            clip_webcam_path(&clip("/rec/a.mp4", "/rec/a-cam.mp4")),
+            Some("/rec/a-cam.mp4")
+        );
+
+        // Multi-clip timeline transitioning: screen-only -> webcam -> screen-only (same file) -> webcam.
+        // Screen-only clips must NEVER populate `webcam_decs` with `clip.screen`!
+        let timeline = [
+            clip("/rec/take1.mp4", ""),
+            clip("/rec/take2.mp4", "/rec/take2-cam.mp4"),
+            clip("/rec/take2.mp4", ""),
+            clip("/rec/take1.mp4", "/rec/take1-cam.mp4"),
+        ];
+        let mut opened_screen: HashSet<String> = HashSet::new();
+        let mut opened_webcam: HashSet<String> = HashSet::new();
+        let mut has_cam_flags = Vec::new();
+        for c in &timeline {
+            opened_screen.insert(c.screen.clone());
+            let wpath = clip_webcam_path(c);
+            has_cam_flags.push(wpath.is_some());
+            if let Some(w) = wpath {
+                opened_webcam.insert(w.to_string());
+            }
+        }
+        assert_eq!(has_cam_flags, vec![false, true, false, true]);
+        assert_eq!(opened_screen.len(), 2);
+        assert_eq!(opened_webcam.len(), 2);
+        assert!(!opened_webcam.contains("/rec/take1.mp4"));
+        assert!(!opened_webcam.contains("/rec/take2.mp4"));
+        assert!(opened_webcam.contains("/rec/take1-cam.mp4"));
+        assert!(opened_webcam.contains("/rec/take2-cam.mp4"));
     }
 }

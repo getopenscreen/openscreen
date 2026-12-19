@@ -34,6 +34,7 @@ pub mod camera;
 pub mod config;
 pub mod cursor;
 pub mod cursor_sdf;
+pub mod encoder_probe;
 pub mod export_control;
 pub mod export_probe;
 pub mod ffi;

@@ -124,18 +124,39 @@ pub fn sanitize_export_filename(title: &str, ext: &str) -> String {
     format!("{stem}.{clean_ext}")
 }
 
-/// Quality-tier target MP4 bitrate (bps) matching v2.5.0 `calculateMp4ExportSettings` (`EXP-9`).
+/// Bits per pixel per frame matching v2.5.0 `mp4ExportSettings.ts` (`BITS_PER_PIXEL = 0.15`).
+const V25_MP4_BITS_PER_PIXEL: f64 = 0.15;
+/// Floor for tiny outputs matching v2.5.0 `mp4ExportSettings.ts` (`MIN_BITRATE = 2_000_000`).
+const MIN_MP4_BITRATE_BPS: u64 = 2_000_000;
+
+/// Quality-tier target MP4 bitrate (bps) matching v2.5.0 `calculateMp4ExportSettings` (`EXP-9`, `EXP-P1-1`).
+///
+/// v2.5 resolution tiers (`"720p"`/`"medium"`, `"1080p"`/`"good"`, `"source"`) as well as `"high"`
+/// and `"master"` compute `round(width * height * fps * 0.15)` with a `2_000_000` bps floor
+/// (1080p60 = 18.66 Mbps, 1080p30 = 9.33 Mbps, 4K60 = 74.65 Mbps — no artificial 60 Mbps cap).
+/// Lower explicit quality tiers (`"draft"`/`"480p"`/`"low"`, `"balanced"`) scale below `0.15` bpp,
+/// and tier names are matched case-insensitively.
 pub fn target_mp4_bitrate_bps(width: u32, height: u32, fps: f64, quality_tier: &str) -> u64 {
     let pixels = (width as f64) * (height as f64);
-    let fps_scale = (fps.clamp(15.0, 120.0) / 30.0).powf(0.65);
-    let bpp_base = match quality_tier {
-        "480p" | "draft" => 3_500_000.0,
-        "720p" | "balanced" => 7_500_000.0,
-        "source" | "master" => 24_000_000.0,
-        _ => 14_000_000.0, // 1080p / high
+    let fps_clamped = if fps.is_finite() {
+        fps.clamp(1.0, 240.0)
+    } else {
+        30.0
     };
-    let area_scale = (pixels / (1920.0 * 1080.0)).clamp(0.25, 4.0);
-    ((bpp_base * area_scale * fps_scale).round() as u64).clamp(2_000_000, 60_000_000)
+    let tier = quality_tier.trim().to_ascii_lowercase();
+    let bpp = match tier.as_str() {
+        "480p" | "draft" | "low" => 0.075,
+        "balanced" => 0.12,
+        "720p" | "medium" | "1080p" | "good" | "high" | "source" | "master" => {
+            V25_MP4_BITS_PER_PIXEL
+        }
+        _ => V25_MP4_BITS_PER_PIXEL,
+    };
+    let raw = (pixels * fps_clamped * bpp).round();
+    if !raw.is_finite() || raw <= 0.0 {
+        return MIN_MP4_BITRATE_BPS;
+    }
+    (raw as u64).max(MIN_MP4_BITRATE_BPS)
 }
 
 /// True when the exported MP4 has no audible tracks (recording muted AND all aux tracks muted/absent, `EXP-9`).
@@ -599,5 +620,44 @@ mod tests {
                 > target_mp4_bitrate_bps(1280, 720, 30.0, "720p")
         );
         assert_eq!(format_elapsed_short(4.26), "4.3s");
+    }
+
+    #[test]
+    fn target_mp4_bitrate_matches_v25_formula_and_is_case_insensitive() {
+        // Exact v2.5 `width * height * fps * 0.15` parity (mp4ExportSettings.ts).
+        assert_eq!(target_mp4_bitrate_bps(1920, 1080, 60.0, "1080p"), 18_662_400);
+        assert_eq!(target_mp4_bitrate_bps(1920, 1080, 30.0, "1080p"), 9_331_200);
+        assert_eq!(target_mp4_bitrate_bps(1280, 720, 60.0, "720p"), 8_294_400);
+        assert_eq!(target_mp4_bitrate_bps(1280, 720, 30.0, "720p"), 4_147_200);
+        // 4K60 must NOT be artificially clamped at 60 Mbps (v2.5 = 74.65 Mbps).
+        assert_eq!(target_mp4_bitrate_bps(3840, 2160, 60.0, "source"), 74_649_600);
+        assert_eq!(target_mp4_bitrate_bps(3840, 2160, 60.0, "Source"), 74_649_600);
+        // Tiny outputs keep the 2 Mbps floor.
+        assert_eq!(target_mp4_bitrate_bps(320, 180, 24.0, "source"), 2_000_000);
+
+        // Case-insensitive resolution across all quality tier labels.
+        for (upper, lower) in [
+            ("Source", "source"),
+            ("SOURCE", "source"),
+            ("  Master ", "master"),
+            ("High", "high"),
+            ("Balanced", "balanced"),
+            ("Draft", "draft"),
+            ("720P", "720p"),
+            ("1080P", "1080p"),
+        ] {
+            assert_eq!(
+                target_mp4_bitrate_bps(1920, 1080, 60.0, upper),
+                target_mp4_bitrate_bps(1920, 1080, 60.0, lower),
+                "case mismatch between {upper:?} and {lower:?}"
+            );
+        }
+
+        // Explicit quality tiers stay monotonically ordered at fixed dimensions.
+        let draft = target_mp4_bitrate_bps(1920, 1080, 60.0, "draft");
+        let balanced = target_mp4_bitrate_bps(1920, 1080, 60.0, "balanced");
+        let high = target_mp4_bitrate_bps(1920, 1080, 60.0, "high");
+        let master = target_mp4_bitrate_bps(1920, 1080, 60.0, "master");
+        assert!(draft < balanced && balanced < high && high == master);
     }
 }

@@ -357,6 +357,11 @@ impl SwDecoder {
         Ok(self.frame)
     }
 
+    /// Raw decoded `AVFrame` currently held by `SwDecoder` (used by deferred presentation).
+    pub(crate) fn current_frame(&self) -> *mut AVFrame {
+        self.frame
+    }
+
     /// Temps source (secondes) de la derniere frame rendue par `next_frame` /
     /// `decode_at`, tire du pts REEL et non d'un compteur d'index.
     pub fn cur_time_sec(&self) -> Option<f64> {

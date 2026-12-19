@@ -206,7 +206,10 @@ fn compile_hlsl(out: &Path) {
     // `ps_main` avec les modèles 3D : la variante que seuls ces calques utilisent (le haut de
     // `shaders.hlsl`). La liste se termine par une entrée nulle.
     let models = [
-        D3D_SHADER_MACRO { Name: PCSTR(b"LAYER_MODELS\0".as_ptr()), Definition: PCSTR(b"1\0".as_ptr()) },
+        D3D_SHADER_MACRO {
+            Name: PCSTR(c"LAYER_MODELS".as_ptr().cast()),
+            Definition: PCSTR(c"1".as_ptr().cast()),
+        },
         D3D_SHADER_MACRO { Name: PCSTR::null(), Definition: PCSTR::null() },
     ];
     // Tous les points d'entrée que `Compositor::new_inner` instancie, avec leur profil, le nom du
@@ -229,7 +232,7 @@ fn compile_hlsl(out: &Path) {
             D3DCompile(
                 hlsl.as_ptr().cast(),
                 hlsl.len(),
-                PCSTR(b"shaders.hlsl\0".as_ptr()),
+                PCSTR(c"shaders.hlsl".as_ptr().cast()),
                 defines,
                 None,
                 PCSTR(entry_z.as_ptr()),

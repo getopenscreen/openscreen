@@ -376,27 +376,57 @@ unsafe fn allow_d3d11va_h264_baseline(dctx: *mut AVCodecContext) {
     }
 }
 
-/// D3D11VA in this crate is the H.264 screen-recording path. AV1/VP9 (legacy
-/// WebMs, imports) must not attach a D3D11 device — that has aborted the
-/// Electron process at clip boundaries (#554). macOS already software-falls
-/// back when VideoToolbox refuses those codecs.
+/// D3D11VA in this crate accelerates H.264 and HEVC (H.265) recordings/imports (`EXP-P0-3`).
+/// AV1/VP9 (legacy WebMs, imports) must not attach a D3D11 device — that has aborted the
+/// Electron process at clip boundaries (#554). macOS already software-falls back when
+/// VideoToolbox refuses those codecs.
 fn d3d11va_for_codec(codec_id: AVCodecID::Type) -> bool {
-    codec_id == AVCodecID::AV_CODEC_ID_H264
+    matches!(
+        codec_id,
+        AVCodecID::AV_CODEC_ID_H264 | AVCodecID::AV_CODEC_ID_HEVC
+    )
 }
 
-/// Per-stream refinement of `d3d11va_for_codec`: FFmpeg only offers a D3D11
-/// NV12 surface for 8-bit 4:2:0 H.264. High 10 (yuv420p10le) and 4:2:2 / 4:4:4
-/// get none, so those streams take the software `CpuFrames` path. An unknown pixel
-/// format (`AV_PIX_FMT_NONE`) keeps the hardware path; if it then has no D3D11
-/// surface, `get_hw_format` falls back to software (#1532).
+/// Per-stream refinement of `d3d11va_for_codec`:
+/// - H.264: FFmpeg only offers a D3D11 NV12 surface for 8-bit 4:2:0 (`YUV420P`/`YUVJ420P`);
+///   High 10 (`yuv420p10le`) and 4:2:2 / 4:4:4 take the software `CpuFrames` path (#1532).
+/// - HEVC: supports both 8-bit Main (`NV12`) and 10-bit Main10 (`P010` via `YUV420P10LE`).
+///
+/// An unknown pixel format (`AV_PIX_FMT_NONE`) keeps the hardware path; if the driver then
+/// offers no D3D11 surface, `get_hw_format` falls back cleanly to software.
 fn d3d11va_for_stream(codec_id: AVCodecID::Type, format: AVPixelFormat::Type) -> bool {
-    d3d11va_for_codec(codec_id)
-        && matches!(
+    match codec_id {
+        AVCodecID::AV_CODEC_ID_H264 => matches!(
             format,
             AVPixelFormat::AV_PIX_FMT_NONE
                 | AVPixelFormat::AV_PIX_FMT_YUV420P
                 | AVPixelFormat::AV_PIX_FMT_YUVJ420P
-        )
+        ),
+        AVCodecID::AV_CODEC_ID_HEVC => matches!(
+            format,
+            AVPixelFormat::AV_PIX_FMT_NONE
+                | AVPixelFormat::AV_PIX_FMT_YUV420P
+                | AVPixelFormat::AV_PIX_FMT_YUVJ420P
+                | AVPixelFormat::AV_PIX_FMT_YUV420P10LE
+        ),
+        _ => false,
+    }
+}
+
+/// Choose the D3D11VA surface `sw_format` (`NV12` for 8-bit, `P010LE` for 10-bit HEVC Main10).
+fn d3d11va_sw_format(
+    codec_id: AVCodecID::Type,
+    sw_pix_fmt: AVPixelFormat::Type,
+    profile: i32,
+) -> AVPixelFormat::Type {
+    if codec_id == AVCodecID::AV_CODEC_ID_HEVC
+        && (sw_pix_fmt == AVPixelFormat::AV_PIX_FMT_YUV420P10LE
+            || profile == AV_PROFILE_HEVC_MAIN_10 as i32)
+    {
+        AVPixelFormat::AV_PIX_FMT_P010LE
+    } else {
+        AVPixelFormat::AV_PIX_FMT_NV12
+    }
 }
 
 unsafe fn require_decoder_id(
@@ -462,24 +492,27 @@ unsafe extern "C" fn get_hw_format(
         if *fmts == AVPixelFormat::AV_PIX_FMT_D3D11 {
             // frames-context manuel : impose BindFlags (sinon ffmpeg met BIND_DECODER seul,
             // et les surfaces ne sont pas échantillonnables → §5).
-            let frames = av_hwframe_ctx_alloc((*ctx).hw_device_ctx);
-            if frames.is_null() {
-                return AVPixelFormat::AV_PIX_FMT_NONE;
+            let mut frames = av_hwframe_ctx_alloc((*ctx).hw_device_ctx);
+            if !frames.is_null() {
+                let fc = (*frames).data as *mut AVHWFramesContext;
+                (*fc).format = AVPixelFormat::AV_PIX_FMT_D3D11;
+                (*fc).sw_format =
+                    d3d11va_sw_format((*ctx).codec_id, (*ctx).sw_pix_fmt, (*ctx).profile);
+                (*fc).width = (*ctx).coded_width;
+                (*fc).height = (*ctx).coded_height;
+                (*fc).initial_pool_size = 32; // DPB H.264/HEVC (refs) + frames en vol
+                let d3dfc = (*fc).hwctx as *mut AVD3D11VAFramesContext;
+                (*d3dfc).BindFlags = D3D11_BIND_DECODER | D3D11_BIND_SHADER_RESOURCE;
+                if av_hwframe_ctx_init(frames) >= 0 {
+                    (*ctx).hw_frames_ctx = frames;
+                    return AVPixelFormat::AV_PIX_FMT_D3D11;
+                }
+                // Driver rejected the D3D11 surface format (e.g. GPU lacks HEVC/P010 decode):
+                // free the frames context and continue scanning for a software pixel format.
+                av_buffer_unref(&mut frames);
             }
-            let fc = (*frames).data as *mut AVHWFramesContext;
-            (*fc).format = AVPixelFormat::AV_PIX_FMT_D3D11;
-            (*fc).sw_format = AVPixelFormat::AV_PIX_FMT_NV12;
-            (*fc).width = (*ctx).coded_width;
-            (*fc).height = (*ctx).coded_height;
-            (*fc).initial_pool_size = 32; // DPB H.264 (refs) + frames en vol
-            let d3dfc = (*fc).hwctx as *mut AVD3D11VAFramesContext;
-            (*d3dfc).BindFlags = D3D11_BIND_DECODER | D3D11_BIND_SHADER_RESOURCE;
-            if av_hwframe_ctx_init(frames) < 0 {
-                av_buffer_unref(&mut (frames as *mut _));
-                return AVPixelFormat::AV_PIX_FMT_NONE;
-            }
-            (*ctx).hw_frames_ctx = frames;
-            return AVPixelFormat::AV_PIX_FMT_D3D11;
+            fmts = fmts.add(1);
+            continue;
         }
         let desc = av_pix_fmt_desc_get(*fmts);
         if software.is_none()
@@ -547,10 +580,10 @@ unsafe fn run_c0_inner(screen: &str, out: &str, gpu: &Gpu) -> Result<Stats> {
     let stream = sn_fmt_stream(resources.fmt, vidx);
     let codecpar = (*stream).codecpar;
 
-    // ---- décodeur D3D11VA sur NOTRE device (H.264 only; see d3d11va_for_codec) ----
+    // ---- décodeur D3D11VA sur NOTRE device (H.264/HEVC; see d3d11va_for_codec) ----
     if !d3d11va_for_codec((*codecpar).codec_id) {
         bail!(
-            "C0 D3D11VA only supports H.264 (codec_id {})",
+            "C0 D3D11VA only supports H.264/HEVC (codec_id {})",
             (*codecpar).codec_id as i32
         );
     }
@@ -1275,9 +1308,9 @@ impl Decoder {
         })
     }
 
-    /// Promeut la frame de lookahead au rang de frame courante. Cf.
-    /// `pipeline_macos::Decoder::commit_peek`.
-    pub(crate) unsafe fn commit_peek(&mut self) -> Result<*mut AVFrame> {
+    /// Promotes the lookahead frame without running `CpuFrames::present()`, so multi-frame
+    /// skips (`advance_decoder_to` during 2x-16x speed regions) only upload the final kept frame.
+    pub(crate) unsafe fn adopt_peek_without_present(&mut self) -> Result<()> {
         // `bail!` et non `debug_assert!` : compilée en release, l'assertion disparaissait
         // et l'échange promouvait un `AVFrame` jamais rempli, avec un
         // `best_effort_timestamp` indéterminé, jusque dans le chemin de présentation.
@@ -1291,7 +1324,19 @@ impl Decoder {
             self.prev_pts = Some(old);
         }
         self.cur_pts = if pts == i64::MIN { None } else { Some(pts) };
+        Ok(())
+    }
+
+    /// Presents the frame last promoted by `adopt_peek_without_present`.
+    pub(crate) unsafe fn present_committed(&mut self) -> Result<*mut AVFrame> {
         self.present()
+    }
+
+    /// Promeut la frame de lookahead au rang de frame courante. Cf.
+    /// `pipeline_macos::Decoder::commit_peek`.
+    pub(crate) unsafe fn commit_peek(&mut self) -> Result<*mut AVFrame> {
+        self.adopt_peek_without_present()?;
+        self.present_committed()
     }
 }
 
@@ -2345,23 +2390,44 @@ mod tests {
     }
 
     #[test]
-    fn d3d11va_is_h264_only() {
+    fn d3d11va_supports_h264_and_hevc_only() {
         assert!(d3d11va_for_codec(AVCodecID::AV_CODEC_ID_H264));
+        assert!(d3d11va_for_codec(AVCodecID::AV_CODEC_ID_HEVC));
         assert!(!d3d11va_for_codec(AVCodecID::AV_CODEC_ID_AV1));
         assert!(!d3d11va_for_codec(AVCodecID::AV_CODEC_ID_VP9));
     }
 
     #[test]
-    fn d3d11va_is_8bit_420_h264_only() {
+    fn d3d11va_stream_and_surface_format_selection_for_h264_and_hevc() {
         use AVPixelFormat::*;
         let h264 = AVCodecID::AV_CODEC_ID_H264;
+        let hevc = AVCodecID::AV_CODEC_ID_HEVC;
+
+        // H.264: 8-bit 4:2:0 only (High 10 stays software per #1532).
         assert!(d3d11va_for_stream(h264, AV_PIX_FMT_YUV420P));
         assert!(d3d11va_for_stream(h264, AV_PIX_FMT_YUVJ420P));
         assert!(d3d11va_for_stream(h264, AV_PIX_FMT_NONE));
         assert!(!d3d11va_for_stream(h264, AV_PIX_FMT_YUV420P10LE));
         assert!(!d3d11va_for_stream(h264, AV_PIX_FMT_YUV422P));
         assert!(!d3d11va_for_stream(h264, AV_PIX_FMT_YUV444P));
+
+        // HEVC: both 8-bit Main (NV12) and 10-bit Main10 (P010) use D3D11VA (`EXP-P0-3`).
+        assert!(d3d11va_for_stream(hevc, AV_PIX_FMT_YUV420P));
+        assert!(d3d11va_for_stream(hevc, AV_PIX_FMT_YUVJ420P));
+        assert!(d3d11va_for_stream(hevc, AV_PIX_FMT_YUV420P10LE));
+        assert!(d3d11va_for_stream(hevc, AV_PIX_FMT_NONE));
+        assert!(!d3d11va_for_stream(hevc, AV_PIX_FMT_YUV422P));
+        assert!(!d3d11va_for_stream(hevc, AV_PIX_FMT_YUV444P));
         assert!(!d3d11va_for_stream(AVCodecID::AV_CODEC_ID_AV1, AV_PIX_FMT_YUV420P));
+
+        // Surface sw_format mapping: P010LE for 10-bit HEVC, NV12 for 8-bit H.264/HEVC.
+        assert_eq!(d3d11va_sw_format(h264, AV_PIX_FMT_YUV420P, 0), AV_PIX_FMT_NV12);
+        assert_eq!(d3d11va_sw_format(hevc, AV_PIX_FMT_YUV420P, AV_PROFILE_HEVC_MAIN as i32), AV_PIX_FMT_NV12);
+        assert_eq!(d3d11va_sw_format(hevc, AV_PIX_FMT_YUV420P10LE, 0), AV_PIX_FMT_P010LE);
+        assert_eq!(
+            d3d11va_sw_format(hevc, AV_PIX_FMT_NONE, AV_PROFILE_HEVC_MAIN_10 as i32),
+            AV_PIX_FMT_P010LE
+        );
     }
 
     #[test]

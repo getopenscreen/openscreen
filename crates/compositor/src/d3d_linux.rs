@@ -29,7 +29,17 @@
 //!     son GPU (cf. `FORCE_VAR`).
 
 use anyhow::{anyhow, bail, Context, Result};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::OnceLock;
+
+static LAST_ADAPTER_VENDOR: AtomicU32 = AtomicU32::new(0);
+
+/// PCI vendor ID reported by the last selected Vulkan adapter (e.g. `0x10de` NVIDIA,
+/// `0x1002` AMD, `0x8086` Intel), or `None` if unknown/uninitialized.
+pub(crate) fn last_adapter_vendor() -> Option<u32> {
+    let v = LAST_ADAPTER_VENDOR.load(Ordering::Relaxed);
+    (v != 0).then_some(v)
+}
 
 /// Qui execute le pipeline (symetrie d'API avec `d3d_windows::Backend`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -130,6 +140,7 @@ async fn create_async(want: Backend) -> Result<Gpu> {
             Backend::Cpu => "no Vulkan software rasterizer (lavapipe) on this host",
         })?;
     let info = adapter.get_info();
+    LAST_ADAPTER_VENDOR.store(info.vendor, Ordering::Relaxed);
     let got = classify(&info);
     // `force_fallback_adapter` garantit le sens `Cpu` ; rien ne garantit l'autre.
     if want == Backend::Hardware && got == Backend::Cpu {

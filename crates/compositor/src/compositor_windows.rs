@@ -1282,8 +1282,15 @@ impl Compositor {
                     self.dev.CreateShaderResourceView(&dst, Some(&d), Some(&mut srv))?;
                     Ok(srv.unwrap())
                 };
-                let y = mk(DXGI_FORMAT_R8_UNORM)?;
-                let uv = mk(DXGI_FORMAT_R8G8_UNORM)?;
+                // Support both 8-bit NV12 and 10-bit P010 (HEVC Main10 D3D11VA, `EXP-P0-3`):
+                // R16_UNORM / R16G16_UNORM normalize the upper 10 bits onto [0, 1] identically.
+                let (y_fmt, uv_fmt) = if sd.Format == DXGI_FORMAT_P010 {
+                    (DXGI_FORMAT_R16_UNORM, DXGI_FORMAT_R16G16_UNORM)
+                } else {
+                    (DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8G8_UNORM)
+                };
+                let y = mk(y_fmt)?;
+                let uv = mk(uv_fmt)?;
                 self.srv_cache
                     .borrow_mut()
                     .insert(key, (dst.clone(), y.clone(), uv.clone()));
@@ -2802,24 +2809,33 @@ impl Compositor {
         cfg: &Cfg,
     ) -> Result<()> {
         self.begin_image_frame();
+        let lp = *self.live_params.borrow();
         let (sy, suv) = self.nv12_srvs(screen)?;
-        let (wy, wuv) = self.nv12_srvs(webcam)?;
         let (stw, sth) = self.tex_dims(screen);
-        let (wtw, wth) = self.tex_dims(webcam);
         let (scw, sch) = ((*screen).width as f32, (*screen).height as f32);
-        let (wcw, wch) = ((*webcam).width as f32, (*webcam).height as f32);
+        // When screen-only (`webcam == screen` from `timeline_walk` `EXP-P0-2`, or null),
+        // reuse the screen SRVs instead of paying a second GPU `CopySubresourceRegion`.
+        let (wy, wuv, wtw, wth, wcw, wch) = if std::ptr::eq(screen, webcam) || webcam.is_null() {
+            (sy.clone(), suv.clone(), stw, sth, scw, sch)
+        } else {
+            let (wy, wuv) = self.nv12_srvs(webcam)?;
+            let (wtw, wth) = self.tex_dims(webcam);
+            (wy, wuv, wtw, wth, (*webcam).width as f32, (*webcam).height as f32)
+        };
         // Étendue valide de la texture webcam : les décodeurs allouent des textures alignées,
         // donc la frame n'occupe pas forcément toute la texture.
-        let w_valid = [wcw / wtw as f32, wch / wth as f32];
+        let w_valid = [wcw / wtw.max(1) as f32, wch / wth.max(1) as f32];
 
         // Segmentation, AVANT `begin()` : la capture réquisitionne la cible de rendu.
-        self.pump_segmentation(&wy, &wuv, w_valid)?;
+        // Skip segmentation on screen-only clips (`!lp.has_webcam`) so we never run ONNX on screen pixels.
+        if lp.has_webcam {
+            self.pump_segmentation(&wy, &wuv, w_valid)?;
+        }
         let u_max = scw / stw as f32;
         let v_max = sch / sth as f32;
 
         let scene_ref = self.scene.borrow();
         let cursor_ref = self.cursor.borrow();
-        let lp = *self.live_params.borrow();
         let g = crate::frame_geometry::plan_frame(&crate::frame_geometry::FrameGeometryInput {
             render_px: [self.rw(), self.rh()],
             screen_tex_px: [stw as f32, sth as f32],

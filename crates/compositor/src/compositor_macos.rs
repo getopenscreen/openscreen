@@ -2636,8 +2636,17 @@ impl Compositor {
             ));
         }
 
+        let reusing = matches!(
+            self.webcam_mask.borrow().as_ref(),
+            Some(m) if m.width == width && m.height == height
+        );
+        if reusing {
+            // Ensure any pipelined Metal command buffer has finished sampling the previous
+            // mask texture before `replace_region` overwrites it in place.
+            self.sync();
+        }
         let mut slot = self.webcam_mask.borrow_mut();
-        if !matches!(slot.as_ref(), Some(m) if m.width == width && m.height == height) {
+        if !reusing {
             *slot = Some(WebcamMask {
                 tex: make_texture(
                     &self.gpu.device,
@@ -3036,17 +3045,25 @@ impl Compositor {
         if Self::pixel_buffer_of(screen).is_none() {
             return self.clear_rt();
         }
+        let lp = *self.live_params.borrow();
         let (sy, suv) = self.nv12_srvs(screen)?;
-        // La caméra peut manquer (clip sans webcam) : son absence ne doit pas emporter
-        // l'écran avec elle.
-        let webcam_tex = self.nv12_srvs(webcam).ok();
         let (stw, sth) = self.tex_dims(screen);
-        let (wtw, wth) = self.tex_dims(webcam);
         let (scw, sch) = ((*screen).width as f32, (*screen).height as f32);
-        let (wcw, wch) = if webcam.is_null() {
-            (1.0, 1.0)
+        // La caméra peut manquer (clip sans webcam) : éviter d'emballer une seconde fois
+        // l'écran dans CVMetalTextureCache ou de lancer la segmentation quand `!lp.has_webcam`.
+        let (webcam_tex, wtw, wth, wcw, wch) = if !lp.has_webcam || webcam.is_null() {
+            (None, 0, 0, 1.0, 1.0)
+        } else if std::ptr::eq(screen, webcam) {
+            (Some((sy.clone(), suv.clone())), stw, sth, scw, sch)
         } else {
-            ((*webcam).width as f32, (*webcam).height as f32)
+            let (tw, th) = self.tex_dims(webcam);
+            (
+                self.nv12_srvs(webcam).ok(),
+                tw,
+                th,
+                (*webcam).width as f32,
+                (*webcam).height as f32,
+            )
         };
         let u_max = scw / (stw.max(1)) as f32;
         let v_max = sch / (sth.max(1)) as f32;
@@ -3067,7 +3084,6 @@ impl Compositor {
 
         let scene_ref = self.scene.borrow();
         let cursor_ref = self.cursor.borrow();
-        let lp = *self.live_params.borrow();
         let g = crate::frame_geometry::plan_frame(&FrameGeometryInput {
             render_px: [rw, rh],
             screen_tex_px: [stw as f32, sth as f32],
@@ -3808,9 +3824,48 @@ impl Compositor {
         Err(anyhow!("compositor_macos::compose_frame_mb: non implémenté"))
     }
 
-    /// First-pass engine : la cible est toujours le NV12 interne. L'argument `out_tex`
-    /// est conservé pour l'API symétrique avec Windows ; le câblage zero-copy vers un
-    /// `CVPixelBuffer` appartenant à l'encodeur viendra avec le commit « encodeur VT ».
+    /// Submits the GPU RGBA→NV12 passes into `out_tex` (`CVPixelBufferRef`) without
+    /// blocking on `wait_until_completed`, returning the committed `MTLCommandBuffer` so
+    /// the export loop (backed by a 3-slot `CpuFrames` ring) can overlap Metal composition
+    /// of frame `n` with CPU decode of `n+1` and VideoToolbox encode of `n-1` (`EXP-P1-1`).
+    pub(crate) unsafe fn rgb_to_nv12_async(
+        &self,
+        out_tex: *mut std::ffi::c_void,
+    ) -> Result<metal::CommandBuffer> {
+        let cache = &self.metal_texture_cache;
+        let y = cache.make_texture_from_pixel_buffer(out_tex, 0, metal::MTLPixelFormat::R8Unorm)?;
+        let uv = cache.make_texture_from_pixel_buffer(out_tex, 1, metal::MTLPixelFormat::RG8Unorm)?;
+
+        let _p = crate::export_probe::scope(crate::export_probe::Stage::Nv12Passes);
+        let cmd_buf = self.gpu.context.new_command_buffer();
+        for (target, pipeline) in [(&y, &self.pipeline_fs_y), (&uv, &self.pipeline_fs_uv)] {
+            let enc = self.begin_pass(
+                cmd_buf,
+                target,
+                Some(metal::MTLClearColor::new(0.0, 0.0, 0.0, 1.0)),
+                pipeline,
+            )?;
+            enc.set_fragment_texture(0, Some(&self.rt));
+            enc.draw_primitives(metal::MTLPrimitiveType::Triangle, 0, 3);
+            enc.end_encoding();
+        }
+        let owned = cmd_buf.to_owned();
+        self.submit(cmd_buf);
+        Ok(owned)
+    }
+
+    /// Waits for a command buffer submitted by `rgb_to_nv12_async`, invalidates GPU caches
+    /// on command-buffer error, and flushes completed `CVMetalTextureCache` wrappers.
+    pub(crate) fn wait_cmd(&self, cmd: &metal::CommandBuffer) {
+        cmd.wait_until_completed();
+        if cmd.status() == metal::MTLCommandBufferStatus::Error {
+            *self.device_shadow_cache.borrow_mut() = None;
+            *self.device_frame_cache.borrow_mut() = None;
+            *self.cursor_model_cache.borrow_mut() = None;
+        }
+        self.metal_texture_cache.flush();
+    }
+
     /// Rend le RT composé en NV12 **directement dans le `CVPixelBuffer` de l'encodeur**.
     ///
     /// `out_tex` est un `CVPixelBufferRef` (celui d'une frame `AV_PIX_FMT_VIDEOTOOLBOX`
@@ -3824,33 +3879,11 @@ impl Compositor {
         if out_tex.is_null() {
             return self.render_nv12();
         }
-        let cache = &self.metal_texture_cache;
-        let y = cache.make_texture_from_pixel_buffer(out_tex, 0, metal::MTLPixelFormat::R8Unorm)?;
-        let uv = cache.make_texture_from_pixel_buffer(out_tex, 1, metal::MTLPixelFormat::RG8Unorm)?;
-
-        {
-            let _p = crate::export_probe::scope(crate::export_probe::Stage::Nv12Passes);
-            let cmd_buf = self.gpu.context.new_command_buffer();
-            for (target, pipeline) in [(&y, &self.pipeline_fs_y), (&uv, &self.pipeline_fs_uv)] {
-                let enc = self.begin_pass(
-                    cmd_buf,
-                    target,
-                    Some(metal::MTLClearColor::new(0.0, 0.0, 0.0, 1.0)),
-                    pipeline,
-                )?;
-                enc.set_fragment_texture(0, Some(&self.rt));
-                enc.draw_primitives(metal::MTLPrimitiveType::Triangle, 0, 3);
-                enc.end_encoding();
-            }
-            self.submit(cmd_buf);
-        }
-        // Pas de miroir `Shared`, pas de `getBytes` : c'est tout l'intérêt. On attend
-        // quand même, parce que `avcodec_send_frame` va lire ce buffer juste après.
-        // L'attente porte sur TOUT le travail GPU de la frame, composition comprise :
-        // `compose_frame` n'a fait que soumettre.
+        let cmd = self.rgb_to_nv12_async(out_tex)?;
+        // Synchronous callers (tests / direct invocations) wait immediately before reading `out_tex`.
         {
             let _p = crate::export_probe::scope(crate::export_probe::Stage::GpuWait);
-            self.sync();
+            self.wait_cmd(&cmd);
         }
         Ok(())
     }

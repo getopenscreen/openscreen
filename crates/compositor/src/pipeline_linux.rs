@@ -165,15 +165,28 @@ impl Decoder {
         self.sw.peek_next_time_sec()
     }
 
+    /// Promotes the lookahead frame without uploading to GPU, so multi-frame skips
+    /// (`advance_decoder_to` on 2x-16x speed regions) only convert/upload the final frame.
+    pub(crate) unsafe fn adopt_peek_without_present(&mut self) -> Result<()> {
+        let _ = self.sw.commit_peek()?;
+        self.next_idx = self.next_idx.saturating_add(1);
+        Ok(())
+    }
+
+    /// Uploads and presents the frame last promoted by `adopt_peek_without_present`.
+    pub(crate) unsafe fn present_committed(&mut self) -> Result<*mut AVFrame> {
+        let raw = self.sw.current_frame();
+        let carrier = self.frames.present(raw)?;
+        self.cur = carrier;
+        Ok(carrier)
+    }
+
     /// Promeut la frame de lookahead au rang de frame courante ET la présente (upload NV12
     /// vers la texture carrier), contrairement au chemin macOS/Windows où la promotion est
     /// un pur échange de pointeurs — ici la présentation est le pas qui manque.
     pub(crate) unsafe fn commit_peek(&mut self) -> Result<*mut AVFrame> {
-        let raw = self.sw.commit_peek()?;
-        let carrier = self.frames.present(raw)?;
-        self.cur = carrier;
-        self.next_idx = self.next_idx.saturating_add(1);
-        Ok(carrier)
+        self.adopt_peek_without_present()?;
+        self.present_committed()
     }
 
     pub unsafe fn cur_frame(&self) -> *mut AVFrame {
@@ -220,12 +233,12 @@ pub struct VideoEncoder {
 unsafe impl Send for VideoEncoder {}
 
 impl VideoEncoder {
-    /// Encodeurs software candidats du build LGPL, par codec. La premiere qui
-    /// ouvre gagne ; `OPENSCREEN_EXPORT_ENCODER=<name>` force un choix.
+    /// Readback-ring encoders (`*_nvenc` hardware when CUDA/NVIDIA is present, then LGPL software).
+    /// `OPENSCREEN_EXPORT_ENCODER=<name>` forces one exact choice.
     fn candidate_names(codec: &ExportCodec) -> &'static [&'static str] {
         match codec {
-            ExportCodec::H264 => &["libopenh264"],
-            ExportCodec::H265 => &["libkvazaar"],
+            ExportCodec::H264 => &["h264_nvenc", "libopenh264"],
+            ExportCodec::H265 => &["hevc_nvenc", "libkvazaar"],
         }
     }
 
@@ -245,7 +258,12 @@ impl VideoEncoder {
             }
             match unsafe { Self::try_open(name, w, h, fps, bit_rate) } {
                 Ok(enc) => {
-                    eprintln!("[pipeline] video encoder: {name} (software YUV420P)");
+                    let kind = if name.ends_with("_nvenc") {
+                        "hardware NVENC, YUV420P"
+                    } else {
+                        "software YUV420P"
+                    };
+                    eprintln!("[pipeline] video encoder: {name} ({kind})");
                     return Ok(enc);
                 }
                 Err(e) => refused.push(format!("{name}: {e}")),
@@ -930,48 +948,73 @@ fn run_multi_inner(
     // `libopenh264` donnerait quand meme du VAAPI — et le reglage servirait
     // surtout a diagnostiquer, donc mentir ici est pire qu'ailleurs.
     let forced = std::env::var("OPENSCREEN_EXPORT_ENCODER").ok();
-    let hw_allowed = match forced.as_deref() {
-        None => true,
-        Some(name) => name.contains("vaapi"),
-    };
-    let hw = if hw_allowed && matches!(params.codec, ExportCodec::H264) {
-        unsafe { VaapiEncoder::open(out_w as i32, out_h as i32, out_fps, bit_rate) }
-            .and_then(|v| {
-                // PLUS DE TAMPONS QUE L'ENCODEUR N'A DE LATENCE. Deux suffisaient
-                // pour recouvrir composition et encodage, mais pas pour la
-                // question de propriete : `h264_vaapi` garde plusieurs frames
-                // avant d'emettre le premier paquet, donc a deux tampons on
-                // revenait sur le slot 0 alors que la surface qui le mappe etait
-                // encore detenue. Le garde-fou de `frame_released` le prouve —
-                // avec deux, il declenche des la premiere boucle.
-                //
-                // Six, pas deux : c'est au-dessus de la latence observee, ca
-                // coute 6 x 3,3 Mo, et le garde-fou reste en place pour le cas ou
-                // un pilote irait plus loin.
-                let total = comp.nv12_geometry().3;
-                let mut v_st = Vec::new();
-                for _ in 0..6 {
-                    v_st.push(comp.create_exportable_staging(total)?);
+    let adapter_vendor = crate::d3d::last_adapter_vendor();
+    let nvidia_present = Path::new("/dev/nvidiactl").exists();
+    let plan = crate::encoder_probe::linux_encoder_probe_order(
+        matches!(params.codec, ExportCodec::H265),
+        gpu.backend == crate::d3d::Backend::Cpu,
+        adapter_vendor,
+        nvidia_present,
+        forced.as_deref(),
+    );
+    let mut hw: Option<(VaapiEncoder, Vec<crate::compositor::ExportableStaging>)> = None;
+    let mut enc: Option<VideoEncoder> = None;
+    let mut refused: Vec<String> = Vec::new();
+    for candidate in &plan {
+        match candidate {
+            crate::encoder_probe::LinuxEncoderCandidate::Vaapi(name) => {
+                // PLUS DE TAMPONS QUE L'ENCODEUR N'A DE LATENCE. Six, pas deux :
+                // c'est au-dessus de la latence observee de VAAPI, ca coute 6 x 3,3 Mo,
+                // et le garde-fou `frame_released` reste en place.
+                let opened = unsafe {
+                    VaapiEncoder::open_named(
+                        name,
+                        adapter_vendor,
+                        out_w as i32,
+                        out_h as i32,
+                        out_fps,
+                        bit_rate,
+                    )
                 }
-                Some((v, v_st))
-            })
-    } else {
-        None
-    };
-    // N'OUVRE PAS L'ENCODEUR SOFTWARE SI LE MATERIEL A GAGNE. Il etait construit
-    // dans tous les cas, donc alloue puis jamais utilise — visible par deux
-    // lignes « encodeur video » dans le log, et par un AVFrame de 3,1 Mo qui ne
-    // sert a rien.
-    let enc = match &hw {
-        Some(_) => None,
-        None => Some(VideoEncoder::open(
-            &params.codec,
-            out_w as i32,
-            out_h as i32,
-            out_fps,
-            bit_rate,
-        )?),
-    };
+                .and_then(|v| {
+                    let total = comp.nv12_geometry().3;
+                    let mut v_st = Vec::new();
+                    for _ in 0..6 {
+                        v_st.push(comp.create_exportable_staging(total)?);
+                    }
+                    Some((v, v_st))
+                });
+                if let Some(pair) = opened {
+                    eprintln!(
+                        "[pipeline] video encoder: {} (hardware VAAPI dmabuf, {})",
+                        pair.0.encoder_name(),
+                        pair.0.render_node()
+                    );
+                    hw = Some(pair);
+                    break;
+                }
+                refused.push(format!("{name}: unavailable (no compatible VAAPI node/dmabuf)"));
+            }
+            crate::encoder_probe::LinuxEncoderCandidate::Nvenc(name)
+            | crate::encoder_probe::LinuxEncoderCandidate::Software(name) => {
+                match unsafe {
+                    VideoEncoder::try_open(name, out_w as i32, out_h as i32, out_fps, bit_rate)
+                } {
+                    Ok(opened) => {
+                        let kind = if candidate.is_nvenc() {
+                            "hardware NVENC, YUV420P"
+                        } else {
+                            "software YUV420P"
+                        };
+                        eprintln!("[pipeline] video encoder: {name} ({kind})");
+                        enc = Some(opened);
+                        break;
+                    }
+                    Err(e) => refused.push(format!("{name}: {e}")),
+                }
+            }
+        }
+    }
     // ALIAS LU UNIQUEMENT AVANT LE DEMARRAGE DU WORKER. Il ne sert qu'a decrire
     // le flux au muxer, juste en dessous ; passe `EncodeWorker::spawn`, le
     // contexte appartient au thread d'encodage et cette variable ne doit plus
@@ -981,12 +1024,14 @@ fn run_multi_inner(
     let ectx = match (&hw, &enc) {
         (Some((v, _)), _) => v.ctx(),
         (None, Some(e)) => e.ctx,
-        (None, None) => bail!("aucun encodeur video disponible"),
+        (None, None) => match forced {
+            Some(name) => bail!(
+                "OPENSCREEN_EXPORT_ENCODER={name} inutilisable : {}",
+                refused.join(" ; ")
+            ),
+            None => bail!("aucun encodeur video utilisable : {}", refused.join(" ; ")),
+        },
     };
-    eprintln!(
-        "[pipeline] video encoder: {}",
-        if hw.is_some() { "h264_vaapi (hardware, dmabuf)" } else { "software" }
-    );
 
     let mut screen_decs: HashMap<String, Decoder> = HashMap::new();
     let mut webcam_decs: HashMap<String, Decoder> = HashMap::new();
@@ -1318,6 +1363,8 @@ pub struct VaapiEncoder {
     vpp_out: *mut crate::ffi::AVFilterContext,
     w: i32,
     h: i32,
+    encoder_name: String,
+    render_node: String,
 }
 
 // SAFETY : memes raisons que `VideoEncoder` -- pointeurs FFI sans affinite de
@@ -1330,9 +1377,47 @@ unsafe extern "C" fn drm_desc_free(_opaque: *mut std::ffi::c_void, data: *mut u8
 }
 
 impl VaapiEncoder {
-    /// Ouvre la chaine DRM -> VAAPI -> `h264_vaapi`. `None` si quoi que ce soit
-    /// manque : l'appelant retombe alors sur l'encodeur software.
+    /// Ouvre la chaine DRM -> VAAPI -> `h264_vaapi` sur le premier `/dev/dri/renderD*`
+    /// compatible. `None` si quoi que ce soit manque : l'appelant retombe alors sur
+    /// NVENC ou l'encodeur software.
     pub unsafe fn open(w: i32, h: i32, fps: i32, bit_rate: i64) -> Option<VaapiEncoder> {
+        Self::open_named(
+            "h264_vaapi",
+            crate::d3d::last_adapter_vendor(),
+            w,
+            h,
+            fps,
+            bit_rate,
+        )
+    }
+
+    /// Ouvre `encoder_name` (`"h264_vaapi"` ou `"hevc_vaapi"`) en parcourant dynamiquement
+    /// `/dev/dri/renderD*` (noeud correspondant au vendeur Vulkan en priorite, `EXP-P0-3`).
+    pub(crate) unsafe fn open_named(
+        encoder_name: &str,
+        preferred_vendor: Option<u32>,
+        w: i32,
+        h: i32,
+        fps: i32,
+        bit_rate: i64,
+    ) -> Option<VaapiEncoder> {
+        let nodes = crate::encoder_probe::enumerate_drm_render_nodes(preferred_vendor);
+        for node in nodes {
+            if let Some(enc) = Self::try_open_on_node(encoder_name, &node, w, h, fps, bit_rate) {
+                return Some(enc);
+            }
+        }
+        None
+    }
+
+    unsafe fn try_open_on_node(
+        encoder_name: &str,
+        render_node: &str,
+        w: i32,
+        h: i32,
+        fps: i32,
+        bit_rate: i64,
+    ) -> Option<VaapiEncoder> {
         use crate::ffi::*;
         let mut me = VaapiEncoder {
             ctx: ptr::null_mut(),
@@ -1345,11 +1430,13 @@ impl VaapiEncoder {
             vpp_out: ptr::null_mut(),
             w,
             h,
+            encoder_name: encoder_name.to_string(),
+            render_node: render_node.to_string(),
         };
         // LE DEVICE DRM D'ABORD, PUIS VAAPI DERIVE DE LUI. L'ordre inverse
         // (VAAPI ouvert seul) rend ENOSYS sur radeonsi : le mapping veut les deux
         // cotes d'un meme device.
-        let node = std::ffi::CString::new("/dev/dri/renderD128").ok()?;
+        let node = std::ffi::CString::new(render_node).ok()?;
         if av_hwdevice_ctx_create(
             &mut me.drm_device,
             AVHWDeviceType::AV_HWDEVICE_TYPE_DRM,
@@ -1375,7 +1462,7 @@ impl VaapiEncoder {
         // pre-alloue fait rejeter le format par `av_hwframe_ctx_init` en EINVAL,
         // faute d'allocateur pour ces dispositions.
         let mk_frames = |dev: *mut AVBufferRef, fmt: AVPixelFormat::Type| -> *mut AVBufferRef {
-            let frames = av_hwframe_ctx_alloc(dev);
+            let mut frames = av_hwframe_ctx_alloc(dev);
             if frames.is_null() {
                 return ptr::null_mut();
             }
@@ -1386,6 +1473,7 @@ impl VaapiEncoder {
             (*c).height = h;
             (*c).initial_pool_size = 0;
             if av_hwframe_ctx_init(frames) < 0 {
+                av_buffer_unref(&mut frames);
                 return ptr::null_mut();
             }
             frames
@@ -1401,7 +1489,7 @@ impl VaapiEncoder {
             me.build_vpp()?;
         }
 
-        let name = std::ffi::CString::new("h264_vaapi").ok()?;
+        let name = std::ffi::CString::new(encoder_name).ok()?;
         let enc = avcodec_find_encoder_by_name(name.as_ptr());
         if enc.is_null() {
             return None;
@@ -1692,6 +1780,14 @@ impl VaapiEncoder {
 
     pub fn ctx(&self) -> *mut crate::ffi::AVCodecContext {
         self.ctx
+    }
+
+    pub fn encoder_name(&self) -> &str {
+        &self.encoder_name
+    }
+
+    pub fn render_node(&self) -> &str {
+        &self.render_node
     }
 }
 
@@ -2009,7 +2105,7 @@ mod tests {
             Ok(name) if name != "libopenh264" => return None,
             _ => {}
         }
-        let mut enc = VideoEncoder::open(&ExportCodec::H264, W, H, fps, 1_000_000).ok()?;
+        let mut enc = unsafe { VideoEncoder::try_open("libopenh264", W, H, fps, 1_000_000) }.ok()?;
 
         let mut out = Encoded {
             keyframes: Vec::new(),

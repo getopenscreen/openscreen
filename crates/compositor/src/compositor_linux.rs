@@ -2705,23 +2705,25 @@ impl Compositor {
         // ce backend `nv12_srvs` ALLOUE deux `TextureView` a chaque appel (il n'y
         // a pas de cache, cf. `clear_srv_cache`), et la fonctionnalite doit couter
         // exactement zero quand elle est eteinte — ce qui est le cas general.
+        let lp = *self.live_params.borrow();
         let wants_seg = self
             .scene
             .borrow()
             .as_ref()
             .and_then(|s| s.webcam_effect.as_ref())
             .is_some_and(|e| e.shader_code() > 0.0);
-        if wants_seg && !webcam.is_null() {
+        if wants_seg && lp.has_webcam && !webcam.is_null() {
             // `nv12_srvs` dereference `data[0]` sans verifier la frame elle-meme,
             // d'ou le garde de nullite au-dessus (meme condition que le draw PiP).
-            if let Ok((wy, wu, wv)) = self.nv12_srvs(webcam) {
+            if std::ptr::eq(screen, webcam) {
+                self.pump_segmentation(&sy, &su, &sv, w_valid)?;
+            } else if let Ok((wy, wu, wv)) = self.nv12_srvs(webcam) {
                 self.pump_segmentation(&wy, &wu, &wv, w_valid)?;
             }
         }
 
         let scene_ref = self.scene.borrow();
         let cursor_ref = self.cursor.borrow();
-        let lp = *self.live_params.borrow();
         let g = plan_frame(&FrameGeometryInput {
             render_px: [rw, rh],
             screen_tex_px: [stw as f32, sth as f32],
@@ -2988,7 +2990,11 @@ impl Compositor {
         // than leave the pair half-open. Without this check a recording with no
         // camera drew its own screen picture inside the PiP box.
         let webcam_planes = if lp.has_webcam && !webcam.is_null() {
-            self.nv12_srvs(webcam).ok()
+            if std::ptr::eq(screen, webcam) {
+                Some((sy.clone(), su.clone(), sv.clone()))
+            } else {
+                self.nv12_srvs(webcam).ok()
+            }
         } else {
             None
         };

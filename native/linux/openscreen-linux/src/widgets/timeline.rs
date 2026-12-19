@@ -14,6 +14,7 @@ use gtk4::prelude::*;
 use openscreen_app::lucide_data::VectorIcon;
 use openscreen_core::document::AxcutDocument;
 
+use crate::i18n::LocaleCatalog;
 use crate::icons::lucide_image;
 use crate::theme::{RgbaColorGtkExt, ThemeTokens};
 use crate::ui_state::{
@@ -29,6 +30,43 @@ pub use tools::{tool_callback, Tool, ToolCallback};
 const ZOOM_MIN: f64 = 1.0;
 const ZOOM_MAX: f64 = 12.0;
 const NAV_MARGIN_X: f64 = 20.0;
+
+thread_local! {
+    static ACTIVE_TIMELINE_LOCALE: RefCell<String> = const { RefCell::new(String::new()) };
+    static TIMELINE_FIT_BUTTONS: RefCell<Vec<gtk4::glib::WeakRef<gtk4::Button>>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+fn fit_button_strings(locale: &str) -> (&'static str, &'static str) {
+    if locale.to_ascii_lowercase().starts_with("fr") {
+        ("Ajuster", "Ajuster toute la timeline à la vue")
+    } else {
+        ("Fit", "Fit entire timeline to view")
+    }
+}
+
+pub(super) fn sync_locale_from_catalog(catalog: &LocaleCatalog) {
+    let (label, tip) = fit_button_strings(&catalog.locale);
+    ACTIVE_TIMELINE_LOCALE.with(|loc| {
+        *loc.borrow_mut() = catalog.locale.clone();
+    });
+    let live: Vec<gtk4::Button> = TIMELINE_FIT_BUTTONS.with(|slot| {
+        let mut list = slot.borrow_mut();
+        let mut out = Vec::new();
+        list.retain(|weak| match weak.upgrade() {
+            Some(btn) => {
+                out.push(btn);
+                true
+            }
+            None => false,
+        });
+        out
+    });
+    for btn in live {
+        btn.set_label(label);
+        btn.set_tooltip_text(Some(tip));
+    }
+}
 
 pub struct TimelineCallbacks {
     pub on_tool: ToolCallback,
@@ -452,9 +490,21 @@ impl V4TimelineWidget {
         zoom_label.add_css_class("monospace");
         zoom_label.add_css_class("openscreen-muted");
         zoom_label.set_width_chars(5);
-        let zoom_fit_btn = gtk4::Button::with_label("Fit");
+        let init_locale = ACTIVE_TIMELINE_LOCALE.with(|loc| {
+            let cur = loc.borrow();
+            if cur.is_empty() {
+                LocaleCatalog::from_system_language().locale
+            } else {
+                cur.clone()
+            }
+        });
+        let (fit_label, fit_tip) = fit_button_strings(&init_locale);
+        let zoom_fit_btn = gtk4::Button::with_label(fit_label);
         zoom_fit_btn.add_css_class("openscreen-seg-btn");
-        zoom_fit_btn.set_tooltip_text(Some("Fit entire timeline to view"));
+        zoom_fit_btn.set_tooltip_text(Some(fit_tip));
+        TIMELINE_FIT_BUTTONS.with(|slot| {
+            slot.borrow_mut().push(zoom_fit_btn.downgrade());
+        });
 
         zoom_controls.append(&zoom_out_btn);
         zoom_controls.append(&zoom_scale);
@@ -1117,6 +1167,12 @@ impl V4TimelineWidget {
         self.scroll_frac.get()
     }
 
+    pub fn apply_locale(&self, catalog: &LocaleCatalog) {
+        let (label, tip) = fit_button_strings(&catalog.locale);
+        self.zoom_fit_btn.set_label(label);
+        self.zoom_fit_btn.set_tooltip_text(Some(tip));
+    }
+
     pub fn set_play_button_icon(&self, playing: bool, dark: bool) {
         let fg = if dark { "#0a0d12" } else { "#ffffff" };
         self.play_btn.set_child(Some(&lucide_image(
@@ -1703,5 +1759,9 @@ mod zoom_navigator_tests {
         let (rz, rs) = apply_navigator_drag(right_state, 0.25);
         assert!((rz - 2.0).abs() < 1e-6);
         assert!((rs - 0.25).abs() < 1e-6);
+
+        assert_eq!(fit_button_strings("en").0, "Fit");
+        assert_eq!(fit_button_strings("fr").0, "Ajuster");
+        assert_eq!(fit_button_strings("fr-FR").0, "Ajuster");
     }
 }

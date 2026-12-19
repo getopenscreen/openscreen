@@ -163,7 +163,7 @@ pub fn build_avatar_studio_dialog(deps: AvatarStudioDeps, catalog: &LocaleCatalo
     };
     dialog.set_title(title_str);
     dialog.set_content_width(1020);
-    dialog.set_content_height(720);
+    dialog.set_content_height(648);
 
     let clip_entries = read_target_clips(&deps.doc.borrow());
     let initial_clip_id = clip_entries.first().map(|(id, _, _)| id.clone());
@@ -187,12 +187,12 @@ pub fn build_avatar_studio_dialog(deps: AvatarStudioDeps, catalog: &LocaleCatalo
         &deps.config_dir,
     )));
 
-    let root = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+    let root = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
     root.add_css_class("openscreen-modal-card");
-    root.set_margin_top(16);
-    root.set_margin_bottom(16);
-    root.set_margin_start(20);
-    root.set_margin_end(20);
+    root.set_margin_top(12);
+    root.set_margin_bottom(12);
+    root.set_margin_start(18);
+    root.set_margin_end(18);
 
     // Escape closes dialog cleanly and cancels any active background task
     {
@@ -278,6 +278,18 @@ pub fn build_avatar_studio_dialog(deps: AvatarStudioDeps, catalog: &LocaleCatalo
     hdr_row.append(&close_btn);
     root.append(&hdr_row);
 
+    // Scrollable body between fixed header and pinned footer so 720p screens never clip actions
+    let body_scroll = gtk4::ScrolledWindow::new();
+    body_scroll.set_hscrollbar_policy(gtk4::PolicyType::Never);
+    body_scroll.set_vscrollbar_policy(gtk4::PolicyType::Automatic);
+    body_scroll.set_propagate_natural_height(true);
+    body_scroll.set_min_content_height(0);
+    body_scroll.set_vexpand(true);
+    let body_box = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+    body_box.set_vexpand(true);
+    body_scroll.set_child(Some(&body_box));
+    root.append(&body_scroll);
+
     // Profile + Idle Loop status strip (plus target clip picker when >1 clip)
     let status_strip = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
     status_strip.add_css_class("openscreen-card");
@@ -309,7 +321,7 @@ pub fn build_avatar_studio_dialog(deps: AvatarStudioDeps, catalog: &LocaleCatalo
 
     status_strip.append(&idle_status_lbl);
     status_strip.append(&gen_idle_btn);
-    root.append(&status_strip);
+    body_box.append(&status_strip);
 
     // Middle 2-column split: Left (16:9 preview + transport) | Right (Selected cue editor)
     let mid_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 16);
@@ -322,8 +334,8 @@ pub fn build_avatar_studio_dialog(deps: AvatarStudioDeps, catalog: &LocaleCatalo
     let preview_canvas = gtk4::DrawingArea::new();
     preview_canvas.set_hexpand(true);
     preview_canvas.set_vexpand(true);
-    preview_canvas.set_content_width(440);
-    preview_canvas.set_content_height(248);
+    preview_canvas.set_content_width(400);
+    preview_canvas.set_content_height(206);
     {
         let frame_rc = Rc::new(deps.preview_frame);
         let cues_ref = Rc::clone(&cues);
@@ -494,7 +506,7 @@ pub fn build_avatar_studio_dialog(deps: AvatarStudioDeps, catalog: &LocaleCatalo
     let script_buf = script_view.buffer();
     let script_scroll = gtk4::ScrolledWindow::new();
     script_scroll.set_vexpand(true);
-    script_scroll.set_min_content_height(120);
+    script_scroll.set_min_content_height(88);
     script_scroll.set_hscrollbar_policy(gtk4::PolicyType::Never);
     script_scroll.set_child(Some(&script_view));
     right_col.append(&script_scroll);
@@ -515,7 +527,7 @@ pub fn build_avatar_studio_dialog(deps: AvatarStudioDeps, catalog: &LocaleCatalo
     right_col.append(&note_lbl);
 
     mid_row.append(&right_col);
-    root.append(&mid_row);
+    body_box.append(&mid_row);
 
     // Bottom Interactive Clip Avatar Timeline block
     let tl_hdr_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
@@ -545,11 +557,11 @@ pub fn build_avatar_studio_dialog(deps: AvatarStudioDeps, catalog: &LocaleCatalo
     tl_hdr_row.append(&tl_title);
     tl_hdr_row.append(&tl_hint);
     tl_hdr_row.append(&add_cue_btn);
-    root.append(&tl_hdr_row);
+    body_box.append(&tl_hdr_row);
 
     let timeline_canvas = gtk4::DrawingArea::new();
     timeline_canvas.set_hexpand(true);
-    timeline_canvas.set_content_height(98);
+    timeline_canvas.set_content_height(86);
     {
         let cues_ref = Rc::clone(&cues);
         let sel_ref = Rc::clone(&selected_idx);
@@ -635,9 +647,9 @@ pub fn build_avatar_studio_dialog(deps: AvatarStudioDeps, catalog: &LocaleCatalo
             let _ = cr.stroke();
         });
     }
-    root.append(&timeline_canvas);
+    body_box.append(&timeline_canvas);
 
-    // Progress bar + footer
+    // Progress bar + footer (pinned outside scroll so Cancel / Generate Avatar Cam never clip)
     let progress_bar = gtk4::ProgressBar::new();
     progress_bar.set_show_text(true);
     progress_bar.set_visible(false);

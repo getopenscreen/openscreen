@@ -375,7 +375,7 @@ impl HudWindowWidget {
 
         let settings_popover = gtk4::Popover::new();
         settings_popover.set_position(gtk4::PositionType::Top);
-        let pop_box = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+        let pop_box = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
         pop_box.add_css_class("openscreen-popover-surface");
         pop_box.set_width_request(340);
 
@@ -554,7 +554,7 @@ impl HudWindowWidget {
         // 16:9 Live mirrored Camera preview inside Device Settings
         let popover_cam_area = gtk4::DrawingArea::new();
         popover_cam_area.set_content_width(316);
-        popover_cam_area.set_content_height(178);
+        popover_cam_area.set_content_height(136);
         {
             let rt_ref = Rc::clone(&runtime);
             popover_cam_area.set_draw_func(move |_area, cr, w, h| {
@@ -655,7 +655,17 @@ impl HudWindowWidget {
         pop_box.append(&check_updates_sep);
         pop_box.append(&check_updates_btn);
 
-        settings_popover.set_child(Some(&pop_box));
+        let pop_scroll = gtk4::ScrolledWindow::new();
+        pop_scroll.set_hscrollbar_policy(gtk4::PolicyType::Never);
+        pop_scroll.set_vscrollbar_policy(gtk4::PolicyType::Automatic);
+        pop_scroll.set_propagate_natural_width(true);
+        pop_scroll.set_propagate_natural_height(true);
+        pop_scroll.set_min_content_width(340);
+        pop_scroll.set_min_content_height(260);
+        pop_scroll.set_max_content_height(460);
+        pop_scroll.set_child(Some(&pop_box));
+
+        settings_popover.set_child(Some(&pop_scroll));
         settings_btn.set_popover(Some(&settings_popover));
 
         // Start/stop live Mic VU meter & V4L2 camera preview when popover opens/closes
@@ -663,7 +673,9 @@ impl HudWindowWidget {
             let rt_ref = Rc::clone(&runtime);
             let vu_ref = mic_vu_area.clone();
             let cam_area_ref = popover_cam_area.clone();
+            let pop_scroll_ref = pop_scroll;
             settings_popover.connect_show(move |_| {
+                pop_scroll_ref.vadjustment().set_value(0.0);
                 {
                     let mut st = rt_ref.borrow_mut();
                     let m = st.selected_mic.clone();

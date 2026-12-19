@@ -373,19 +373,8 @@ impl ChatStripPanelWidget {
         root.add_css_class("openscreen-timeline");
         root.set_size_request(392, -1);
         root.set_hexpand(false);
+        root.set_vexpand(true);
         root.set_visible(false); // Hidden by default matching v2.5.0 02_editor_dark.png
-
-        let inner_scroll = gtk4::ScrolledWindow::new();
-        inner_scroll.set_vexpand(true);
-        inner_scroll.set_hexpand(false);
-        inner_scroll.set_min_content_width(392);
-        inner_scroll.set_max_content_width(392);
-        inner_scroll.set_propagate_natural_width(false);
-        inner_scroll.set_hscrollbar_policy(gtk4::PolicyType::External);
-        let inner_vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
-        inner_vbox.set_size_request(390, -1);
-        inner_scroll.set_child(Some(&inner_vbox));
-        root.append(&inner_scroll);
 
         let session_store = Rc::new(RefCell::new(ChatSessionStore::load(&config_dir)));
         let initial_msgs = session_store.borrow().active_session().messages.clone();
@@ -395,9 +384,10 @@ impl ChatStripPanelWidget {
         let active_cancel: Rc<RefCell<Option<Arc<AtomicBool>>>> = Rc::new(RefCell::new(None));
         let active_stream_card: Rc<RefCell<Option<gtk4::Box>>> = Rc::new(RefCell::new(None));
 
-        // Top bar matching v2.5.0: [● 0% context] [Undo AI] ... [Settings] [History] [Compact] [+ New]
+        // Pinned top bar matching v2.5.0: [● 0% context] [Undo AI] ... [Settings] [History] [Compact] [+ New]
         let sess_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
-        sess_row.set_margin_top(10);
+        sess_row.set_margin_top(8);
+        sess_row.set_margin_bottom(6);
         sess_row.set_margin_start(12);
         sess_row.set_margin_end(12);
 
@@ -513,8 +503,8 @@ impl ChatStripPanelWidget {
         sess_row.append(&history_btn);
         sess_row.append(&compact_btn);
         sess_row.append(&new_session_btn);
-        inner_vbox.append(&sess_row);
-        inner_vbox.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+        root.append(&sess_row);
+        root.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
 
         // Provider + Model row (kept wired for live AI chat)
         let prov_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
@@ -576,7 +566,7 @@ impl ChatStripPanelWidget {
 
         prov_row.append(&provider_dropdown);
         prov_row.append(&model_dropdown);
-        inner_vbox.append(&prov_row);
+        root.append(&prov_row);
 
         let budget_bar = gtk4::ProgressBar::new();
         budget_bar.set_visible(false);
@@ -585,15 +575,38 @@ impl ChatStripPanelWidget {
         status_label.add_css_class("openscreen-muted");
         status_label.set_xalign(0.0);
         status_label.set_wrap(true);
-        status_label.set_margin_start(14);
-        status_label.set_margin_end(14);
+        status_label.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+        status_label.set_margin_start(12);
+        status_label.set_margin_end(12);
+        status_label.set_margin_top(4);
+        status_label.set_margin_bottom(2);
         status_label.set_visible(false);
 
+        // Scrollable middle region holding BOTH empty-state onboarding and conversation messages.
+        // `propagate_natural_height(false)` + `min_content_height(0)` guarantee the bottom
+        // composer & Send/Stop footer remain 100% visible & clickable even at 1280×720.
+        let body_scroll = gtk4::ScrolledWindow::new();
+        body_scroll.set_vexpand(true);
+        body_scroll.set_hexpand(false);
+        body_scroll.set_min_content_width(392);
+        body_scroll.set_max_content_width(392);
+        body_scroll.set_min_content_height(0);
+        body_scroll.set_propagate_natural_width(false);
+        body_scroll.set_propagate_natural_height(false);
+        body_scroll.set_hscrollbar_policy(gtk4::PolicyType::Never);
+        body_scroll.set_vscrollbar_policy(gtk4::PolicyType::Automatic);
+
+        let body_vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+        body_vbox.set_margin_top(8);
+        body_vbox.set_margin_bottom(8);
+        body_scroll.set_child(Some(&body_vbox));
+        root.append(&body_scroll);
+
         // Onboarding card matching 06_chat_panel.png ("Bring your own AI")
-        let onboard = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
-        onboard.set_margin_start(14);
-        onboard.set_margin_end(14);
-        onboard.set_margin_top(6);
+        let onboard = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+        onboard.set_margin_start(12);
+        onboard.set_margin_end(12);
+        onboard.set_margin_top(2);
         let ob_title = gtk4::Label::new(Some(
             &cat_init.t_or("editor.chat.welcome.title", "Bring your own AI"),
         ));
@@ -607,6 +620,7 @@ impl ChatStripPanelWidget {
         ob_sub.add_css_class("caption");
         ob_sub.add_css_class("openscreen-muted");
         ob_sub.set_wrap(true);
+        ob_sub.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
         ob_sub.set_justify(gtk4::Justification::Center);
         locale_reg.bind_label(
             &ob_sub,
@@ -614,7 +628,7 @@ impl ChatStripPanelWidget {
             "The chat edits your video by talking to a language model. Pick a provider you trust and connect an API key to get started.",
         );
 
-        let ob_card = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+        let ob_card = gtk4::Box::new(gtk4::Orientation::Vertical, 5);
         ob_card.add_css_class("openscreen-card");
         for (key, fb) in [
             (
@@ -634,6 +648,7 @@ impl ChatStripPanelWidget {
             bl.add_css_class("caption");
             bl.set_xalign(0.0);
             bl.set_wrap(true);
+            bl.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
             let bw = bl.downgrade();
             locale_reg.bind_custom(move |c| {
                 if let Some(l) = bw.upgrade() {
@@ -647,7 +662,7 @@ impl ChatStripPanelWidget {
             cat_init.t_or("editor.chat.welcome.cta", "Set up a provider")
         ));
         setup_cta.add_css_class("openscreen-export-btn");
-        setup_cta.set_height_request(36);
+        setup_cta.set_height_request(34);
         {
             let sw = setup_cta.downgrade();
             locale_reg.bind_custom(move |c| {
@@ -667,27 +682,31 @@ impl ChatStripPanelWidget {
         onboard.append(&ob_sub);
         onboard.append(&ob_card);
         onboard.append(&setup_cta);
-        inner_vbox.append(&onboard);
+        body_vbox.append(&onboard);
 
-        // Scrollable message list
+        // Scrollable message list inside `body_scroll`
         let messages_box = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
         messages_box.set_margin_start(12);
         messages_box.set_margin_end(12);
         messages_box.set_vexpand(true);
-        inner_vbox.append(&messages_box);
-        inner_vbox.append(&status_label);
+        body_vbox.append(&messages_box);
 
-        // Multiline TextView composer (Enter sends / Shift+Enter inserts newline)
-        let composer_wrap = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
-        composer_wrap.set_margin_start(14);
-        composer_wrap.set_margin_end(14);
-        composer_wrap.set_margin_bottom(12);
+        // Pinned status + multiline TextView composer footer (always visible above timeline at 720p)
+        root.append(&status_label);
+        root.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+
+        let composer_wrap = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+        composer_wrap.set_vexpand(false);
+        composer_wrap.set_margin_start(12);
+        composer_wrap.set_margin_end(12);
+        composer_wrap.set_margin_top(8);
+        composer_wrap.set_margin_bottom(8);
 
         let composer = gtk4::TextView::new();
         composer.set_wrap_mode(gtk4::WrapMode::WordChar);
         composer.set_accepts_tab(false);
-        composer.set_top_margin(8);
-        composer.set_bottom_margin(8);
+        composer.set_top_margin(6);
+        composer.set_bottom_margin(6);
         composer.set_left_margin(10);
         composer.set_right_margin(10);
         composer.set_hexpand(true);
@@ -695,8 +714,9 @@ impl ChatStripPanelWidget {
         let composer_scroll = gtk4::ScrolledWindow::new();
         composer_scroll.add_css_class("openscreen-card");
         composer_scroll.set_hexpand(true);
-        composer_scroll.set_min_content_height(62);
-        composer_scroll.set_max_content_height(136);
+        composer_scroll.set_min_content_height(44);
+        composer_scroll.set_max_content_height(84);
+        composer_scroll.set_propagate_natural_height(true);
         composer_scroll.set_hscrollbar_policy(gtk4::PolicyType::Never);
         composer_scroll.set_vscrollbar_policy(gtk4::PolicyType::Automatic);
         composer_scroll.set_child(Some(&composer));
@@ -709,7 +729,7 @@ impl ChatStripPanelWidget {
         placeholder_label.set_halign(gtk4::Align::Start);
         placeholder_label.set_valign(gtk4::Align::Start);
         placeholder_label.set_margin_start(12);
-        placeholder_label.set_margin_top(10);
+        placeholder_label.set_margin_top(8);
         placeholder_label.set_can_target(false);
         {
             let ph_ref = placeholder_label.clone();
@@ -789,7 +809,7 @@ impl ChatStripPanelWidget {
         composer_wrap.append(&composer_overlay);
         composer_wrap.append(&comp_meta_row);
         composer_wrap.append(&comp_foot);
-        inner_vbox.append(&composer_wrap);
+        root.append(&composer_wrap);
 
         // Shared cancellation helper for Stop button, Rewind, New Session, and History switch
         let cancel_active_turn: Rc<dyn Fn()> = {
@@ -1014,6 +1034,7 @@ impl ChatStripPanelWidget {
                 stop_ref.set_visible(true);
                 stop_ref.set_sensitive(true);
                 ctx.onboard_box.set_visible(false);
+                ctx.messages_box.set_visible(true);
                 ctx.status_label.set_visible(true);
                 ctx.status_label
                     .set_text(&format!("Streaming via {plabel} ({})…", auth.model));
@@ -1026,6 +1047,7 @@ impl ChatStripPanelWidget {
                 stream_hdr.set_xalign(0.0);
                 let stream_body = gtk4::Label::new(Some("Thinking…"));
                 stream_body.set_wrap(true);
+                stream_body.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
                 stream_body.set_xalign(0.0);
                 stream_body.set_selectable(true);
                 stream_card.append(&stream_hdr);
@@ -1232,6 +1254,7 @@ impl ChatStripPanelWidget {
 
     pub fn refresh(&self, catalog: &LocaleCatalog) {
         self.locale_reg.apply(catalog);
+        super::timeline::sync_locale_from_catalog(catalog);
         self.placeholder_label.set_text(
             &catalog.t_or("editor.chat.composerPlaceholder", "Describe the edit you want."),
         );
@@ -1361,6 +1384,7 @@ fn refresh_chat_view(ctx: &ChatViewCtx, catalog: &LocaleCatalog) {
     }
     let msgs_snapshot = ctx.messages.borrow().clone();
     ctx.onboard_box.set_visible(msgs_snapshot.is_empty());
+    ctx.messages_box.set_visible(!msgs_snapshot.is_empty());
 
     let snap = budget_snapshot(&msgs_snapshot, DEFAULT_BUDGET_TOKENS);
     ctx.budget_bar.set_fraction(snap.ratio.clamp(0.0, 1.0));
@@ -1485,6 +1509,7 @@ fn refresh_chat_view(ctx: &ChatViewCtx, catalog: &LocaleCatalog) {
                 step_lbl.add_css_class("monospace");
                 step_lbl.add_css_class("openscreen-muted");
                 step_lbl.set_wrap(true);
+                step_lbl.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
                 step_lbl.set_xalign(0.0);
                 steps_box.append(&step_lbl);
             }
@@ -1495,6 +1520,7 @@ fn refresh_chat_view(ctx: &ChatViewCtx, catalog: &LocaleCatalog) {
         if !entry.content.is_empty() {
             let body = gtk4::Label::new(None);
             body.set_wrap(true);
+            body.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
             body.set_xalign(0.0);
             body.set_selectable(true);
             let markup = markdown_to_pango_markup(&entry.content);

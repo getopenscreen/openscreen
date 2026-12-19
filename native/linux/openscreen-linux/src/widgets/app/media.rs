@@ -516,6 +516,28 @@ fn draw_arrange_strip(cr: &gtk4::cairo::Context, wf: f64, hf: f64, d: &AxcutDocu
     }
 }
 
+fn media_new_recording_label(c: &LocaleCatalog) -> String {
+    c.t_or(
+        "editor.mediaStage.newRecording",
+        if c.locale.starts_with("fr") {
+            "Nouvel enregistrement"
+        } else {
+            "New recording"
+        },
+    )
+}
+
+fn media_in_timeline_label(c: &LocaleCatalog) -> String {
+    c.t_or(
+        "editor.mediaStage.inTimeline",
+        if c.locale.starts_with("fr") {
+            "Dans la timeline"
+        } else {
+            "In timeline"
+        },
+    )
+}
+
 pub fn build_media_tab(deps: MediaTabDeps) -> MediaTabWidget {
     let MediaTabDeps {
         window,
@@ -586,14 +608,15 @@ pub fn build_media_tab(deps: MediaTabDeps) -> MediaTabWidget {
         "#0a0d12",
         "media-record-symbolic",
     ));
-    let rec_btn_lbl = gtk4::Label::new(Some(
-        &cat_init.t_or("editor.mediaStage.newRecording", "New recording"),
-    ));
-    locale_reg.bind_label(
-        &rec_btn_lbl,
-        "editor.mediaStage.newRecording",
-        "New recording",
-    );
+    let rec_btn_lbl = gtk4::Label::new(Some(&media_new_recording_label(&cat_init)));
+    {
+        let rw = rec_btn_lbl.downgrade();
+        locale_reg.bind_custom(move |c| {
+            if let Some(l) = rw.upgrade() {
+                l.set_text(&media_new_recording_label(c));
+            }
+        });
+    }
     rec_btn_inner.append(&rec_btn_lbl);
     record_btn.set_child(Some(&rec_btn_inner));
     {
@@ -706,6 +729,11 @@ pub fn build_media_tab(deps: MediaTabDeps) -> MediaTabWidget {
         &cat_init.t_or("editor.emptyState.recordButton", "Record your screen"),
     );
     empty_rec_btn.add_css_class("openscreen-export-btn");
+    locale_reg.bind_button(
+        &empty_rec_btn,
+        "editor.emptyState.recordButton",
+        "Record your screen",
+    );
     {
         let cb = Rc::clone(&on_new_recording);
         empty_rec_btn.connect_clicked(move |_| cb());
@@ -714,15 +742,40 @@ pub fn build_media_tab(deps: MediaTabDeps) -> MediaTabWidget {
         &cat_init.t_or("editor.mediaStage.importMedia", "Import media"),
     );
     empty_imp_btn.add_css_class("openscreen-seg-btn");
+    locale_reg.bind_button(
+        &empty_imp_btn,
+        "editor.mediaStage.importMedia",
+        "Import media",
+    );
     {
         let cb = Rc::clone(&on_import_media);
         empty_imp_btn.connect_clicked(move |_| cb());
     }
-    let empty_clear_search_btn = gtk4::Button::with_label(
-        &cat_init.t_or("editor.mediaStage.clearSearch", "Clear search"),
-    );
+    let empty_clear_search_btn = gtk4::Button::with_label(&cat_init.t_or(
+        "editor.mediaStage.clearSearch",
+        if cat_init.locale.starts_with("fr") {
+            "Effacer la recherche"
+        } else {
+            "Clear search"
+        },
+    ));
     empty_clear_search_btn.add_css_class("openscreen-seg-btn");
     empty_clear_search_btn.set_visible(false);
+    {
+        let bw = empty_clear_search_btn.downgrade();
+        locale_reg.bind_custom(move |c| {
+            if let Some(b) = bw.upgrade() {
+                b.set_label(&c.t_or(
+                    "editor.mediaStage.clearSearch",
+                    if c.locale.starts_with("fr") {
+                        "Effacer la recherche"
+                    } else {
+                        "Clear search"
+                    },
+                ));
+            }
+        });
+    }
     {
         let se = search_entry.clone();
         empty_clear_search_btn.connect_clicked(move |_| {
@@ -743,21 +796,17 @@ pub fn build_media_tab(deps: MediaTabDeps) -> MediaTabWidget {
     top_hbox.append(&lib_vbox);
 
     // ── Right Source Detail Drawer (`media.drawer.detail` / `vocab_and_regen` / `transcript_preview`) ──
-    let detail_drawer = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+    let detail_drawer = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
     detail_drawer.add_css_class("openscreen-panel");
     detail_drawer.set_width_request(332);
     detail_drawer.set_hexpand(false);
     detail_drawer.set_vexpand(true);
     detail_drawer.set_visible(false);
 
-    let detail_inner = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
-    detail_inner.set_margin_top(14);
-    detail_inner.set_margin_bottom(14);
-    detail_inner.set_margin_start(14);
-    detail_inner.set_margin_end(14);
-    detail_inner.set_vexpand(true);
-
     let detail_hdr = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    detail_hdr.set_margin_top(12);
+    detail_hdr.set_margin_start(14);
+    detail_hdr.set_margin_end(10);
     let detail_title = gtk4::Label::new(None);
     detail_title.add_css_class("title-4");
     detail_title.set_xalign(0.0);
@@ -774,7 +823,14 @@ pub fn build_media_tab(deps: MediaTabDeps) -> MediaTabWidget {
     )));
     detail_hdr.append(&detail_title);
     detail_hdr.append(&detail_close_btn);
-    detail_inner.append(&detail_hdr);
+    detail_drawer.append(&detail_hdr);
+
+    let detail_inner = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+    detail_inner.set_margin_top(4);
+    detail_inner.set_margin_bottom(12);
+    detail_inner.set_margin_start(14);
+    detail_inner.set_margin_end(14);
+    detail_inner.set_vexpand(true);
 
     let detail_meta_lbl = gtk4::Label::new(None);
     detail_meta_lbl.add_css_class("caption");
@@ -822,8 +878,29 @@ pub fn build_media_tab(deps: MediaTabDeps) -> MediaTabWidget {
         "#8b95a3",
         "folder-open-symbolic",
     ));
-    let rev_lbl = gtk4::Label::new(Some(&cat_init.t_or("editor.mediaStage.reveal", "Reveal")));
-    locale_reg.bind_label(&rev_lbl, "editor.mediaStage.reveal", "Reveal");
+    let rev_lbl = gtk4::Label::new(Some(&cat_init.t_or(
+        "editor.mediaStage.reveal",
+        if cat_init.locale.starts_with("fr") {
+            "Afficher"
+        } else {
+            "Reveal"
+        },
+    )));
+    {
+        let rw = rev_lbl.downgrade();
+        locale_reg.bind_custom(move |c| {
+            if let Some(l) = rw.upgrade() {
+                l.set_text(&c.t_or(
+                    "editor.mediaStage.reveal",
+                    if c.locale.starts_with("fr") {
+                        "Afficher"
+                    } else {
+                        "Reveal"
+                    },
+                ));
+            }
+        });
+    }
     rev_inner.append(&rev_lbl);
     detail_reveal_btn.set_child(Some(&rev_inner));
 
@@ -873,6 +950,11 @@ pub fn build_media_tab(deps: MediaTabDeps) -> MediaTabWidget {
     stt_hdr_lbl.add_css_class("heading");
     stt_hdr_lbl.set_xalign(0.0);
     stt_hdr_lbl.set_hexpand(true);
+    locale_reg.bind_label(
+        &stt_hdr_lbl,
+        "editor.mediaStage.sourceTranscript",
+        "Source transcript",
+    );
     let detail_stt_badge = gtk4::Label::new(Some("No transcript"));
     detail_stt_badge.add_css_class("openscreen-badge-muted");
     stt_hdr_row.append(&stt_hdr_lbl);
@@ -949,13 +1031,22 @@ pub fn build_media_tab(deps: MediaTabDeps) -> MediaTabWidget {
     let transcript_scroll = gtk4::ScrolledWindow::builder()
         .vexpand(true)
         .hexpand(true)
-        .min_content_height(140)
+        .min_content_height(110)
         .hscrollbar_policy(gtk4::PolicyType::Never)
         .child(&detail_transcript_view)
         .build();
     detail_inner.append(&transcript_scroll);
 
-    detail_drawer.append(&detail_inner);
+    let detail_scroll = gtk4::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .vscrollbar_policy(gtk4::PolicyType::Automatic)
+        .propagate_natural_height(false)
+        .min_content_height(0)
+        .vexpand(true)
+        .hexpand(true)
+        .child(&detail_inner)
+        .build();
+    detail_drawer.append(&detail_scroll);
     top_hbox.append(&detail_drawer);
     root.append(&top_hbox);
 
@@ -1050,6 +1141,7 @@ pub fn build_media_tab(deps: MediaTabDeps) -> MediaTabWidget {
         let tr_view = detail_transcript_view.clone();
         let del_confirm_row = detail_del_confirm_row.clone();
         let del_confirm_lbl = detail_del_confirm_lbl.clone();
+        let cat_ref = Rc::clone(&catalog);
         Rc::new(move || {
             let sel_id = sel_ref.borrow().clone();
             let d = doc_ref.borrow();
@@ -1087,21 +1179,22 @@ pub fn build_media_tab(deps: MediaTabDeps) -> MediaTabWidget {
             let is_this_busy = busy_ref.borrow().as_deref() == Some(asset.id.as_str());
             let tr = find_asset_transcript(&d, &asset.id);
 
+            let cat = cat_ref.borrow();
             stt_badge.remove_css_class("openscreen-badge-accent");
             stt_badge.remove_css_class("openscreen-badge-warn");
             stt_badge.remove_css_class("openscreen-badge-muted");
             if is_this_busy {
                 stt_badge.add_css_class("openscreen-badge-warn");
-                stt_badge.set_text("Transcribing…");
+                stt_badge.set_text(&cat.t_or("editor.mediaStage.transcribing", "Transcribing…"));
             } else if let Some(t) = tr {
                 stt_badge.add_css_class("openscreen-badge-accent");
                 stt_badge.set_text(&format!("{} words · {}", t.words.len(), t.language));
             } else if asset.transcription_failure.is_some() {
                 stt_badge.add_css_class("openscreen-badge-warn");
-                stt_badge.set_text("Failed");
+                stt_badge.set_text(&cat.t_or("editor.mediaStage.transcriptionFailed", "Failed"));
             } else {
                 stt_badge.add_css_class("openscreen-badge-muted");
-                stt_badge.set_text("No transcript");
+                stt_badge.set_text(&cat.t_or("editor.mediaStage.noTranscript", "No transcript"));
             }
 
             sync_guard.set(true);
@@ -1118,11 +1211,18 @@ pub fn build_media_tab(deps: MediaTabDeps) -> MediaTabWidget {
             regen_btn.set_sensitive(!is_busy);
             lang_dd.set_sensitive(!is_busy);
             if is_this_busy {
-                regen_lbl.set_text("Transcribing…");
+                regen_lbl.set_text(&cat.t_or("editor.mediaStage.transcribing", "Transcribing…"));
             } else if tr.is_some() {
-                regen_lbl.set_text("Regenerate");
+                regen_lbl.set_text(&cat.t_or("editor.mediaStage.regenerate", "Regenerate"));
             } else {
-                regen_lbl.set_text("Transcribe");
+                regen_lbl.set_text(&cat.t_or(
+                    "editor.mediaStage.transcribe",
+                    if cat.locale.starts_with("fr") {
+                        "Transcrire"
+                    } else {
+                        "Transcribe"
+                    },
+                ));
             }
 
             if let Some(msg) = notice_ref.borrow().as_deref() {
@@ -1136,8 +1236,10 @@ pub fn build_media_tab(deps: MediaTabDeps) -> MediaTabWidget {
             }
 
             let preview_text = format_asset_transcript_preview(&d, &asset.id).unwrap_or_else(|| {
-                "No transcript available for this source yet. Click Transcribe to run local Whisper."
-                    .to_string()
+                cat.t_or(
+                    "editor.mediaStage.notGeneratedHint",
+                    "No transcript available for this source yet. Click Transcribe to run local Whisper.",
+                )
             });
             tr_view.buffer().set_text(&preview_text);
         })
@@ -1194,6 +1296,14 @@ pub fn build_media_tab(deps: MediaTabDeps) -> MediaTabWidget {
 
             let mut next_ids = Vec::with_capacity(matched.len());
             let mut selected_idx: Option<i32> = None;
+            let (in_timeline_text, add_tooltip, transcript_tooltip) = {
+                let cat = cat_ref.borrow();
+                (
+                    media_in_timeline_label(&cat),
+                    cat.t_or("editor.mediaStage.addToTimeline", "Add to timeline"),
+                    cat.t_or("editor.mediaStage.transcriptReady", "Transcript available"),
+                )
+            };
 
             for (idx, asset) in matched.iter().enumerate() {
                 next_ids.push(asset.id.clone());
@@ -1226,7 +1336,7 @@ pub fn build_media_tab(deps: MediaTabDeps) -> MediaTabWidget {
 
                 let in_timeline = d.timeline.clips.iter().any(|c| c.asset_id == asset.id);
                 if in_timeline {
-                    let badge = gtk4::Label::new(Some("In timeline"));
+                    let badge = gtk4::Label::new(Some(&in_timeline_text));
                     badge.add_css_class("openscreen-rec-badge");
                     badge.set_halign(gtk4::Align::Start);
                     badge.set_valign(gtk4::Align::Start);
@@ -1242,7 +1352,7 @@ pub fn build_media_tab(deps: MediaTabDeps) -> MediaTabWidget {
                 card_add_btn.set_valign(gtk4::Align::Start);
                 card_add_btn.set_margin_top(8);
                 card_add_btn.set_margin_end(8);
-                card_add_btn.set_tooltip_text(Some("Add to timeline"));
+                card_add_btn.set_tooltip_text(Some(&add_tooltip));
                 card_add_btn.set_child(Some(&lucide_image(
                     VectorIcon::Plus,
                     14,
@@ -1298,10 +1408,12 @@ pub fn build_media_tab(deps: MediaTabDeps) -> MediaTabWidget {
                 meta_row.append(&dur_lbl);
                 meta_row.append(&size_lbl);
                 if find_asset_transcript(&d, &asset.id).is_some() {
-                    let dot = gtk4::Label::new(None);
+                    let dot = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
                     dot.add_css_class("openscreen-saved-dot");
+                    dot.set_size_request(8, 8);
                     dot.set_valign(gtk4::Align::Center);
-                    dot.set_tooltip_text(Some("Transcript available"));
+                    dot.set_halign(gtk4::Align::Center);
+                    dot.set_tooltip_text(Some(&transcript_tooltip));
                     meta_row.append(&dot);
                 }
                 info.append(&title);
@@ -1354,7 +1466,13 @@ pub fn build_media_tab(deps: MediaTabDeps) -> MediaTabWidget {
         })
     };
 
-    // ── Wire search, card selection, and drawer actions ──
+    // ── Wire search, live locale refresh, card selection, and drawer actions ──
+    {
+        let refresh = Rc::clone(&refresh_all);
+        locale_reg.bind_custom(move |_| {
+            refresh();
+        });
+    }
     {
         let q_ref = Rc::clone(&query);
         let refresh = Rc::clone(&refresh_all);

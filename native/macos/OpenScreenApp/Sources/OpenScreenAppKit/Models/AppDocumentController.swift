@@ -450,15 +450,7 @@ public final class AppDocumentController: ObservableObject {
                 ),
             ],
             audioTracks: [],
-            layoutRegions: [
-                LayoutRegionModel(
-                    id: "layout_1",
-                    startMs: 0,
-                    endMs: 24_000,
-                    clipId: "clip_1",
-                    preset: .pictureInPicture
-                ),
-            ]
+            layoutRegions: []
         )
     }
 

@@ -93,14 +93,19 @@ pub fn assert_linux_ui_spec_parity(win: &OpenScreenAppWindow, hud: &HudWindowWid
     let _ = &win.header.presets_btn;
     let _ = &win.header.presets_list;
     // Verify `topbar.chat_toggle` hides outside Edit mode and restores in Edit mode
+    // (check the widget's own GObject `visible` property since `win.window` is unpresented in Xvfb).
+    assert!(
+        win.header.chat_toggle_btn.property::<bool>("visible"),
+        "AI Chat toggle must start visible in Edit mode"
+    );
     win.header.mode_media_btn.set_active(true);
     assert!(
-        !win.header.chat_toggle_btn.is_visible(),
+        !win.header.chat_toggle_btn.property::<bool>("visible"),
         "AI Chat toggle must hide outside Edit mode"
     );
     win.header.mode_edit_btn.set_active(true);
     assert!(
-        win.header.chat_toggle_btn.is_visible(),
+        win.header.chat_toggle_btn.property::<bool>("visible"),
         "AI Chat toggle must be visible in Edit mode"
     );
     for id in [

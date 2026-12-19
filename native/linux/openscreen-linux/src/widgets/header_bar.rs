@@ -84,6 +84,7 @@ impl HeaderBarWidget {
         let current_catalog = Rc::new(RefCell::new(initial_locale.clone()));
 
         let bar = adw::HeaderBar::new();
+        bar.set_show_back_button(false);
         bar.add_css_class("openscreen-header");
         // Respect the desktop's native `gtk-decoration-layout` (Ubuntu/GNOME right, left if configured, KDE).
 

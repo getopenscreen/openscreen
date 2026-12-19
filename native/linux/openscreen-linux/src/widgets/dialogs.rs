@@ -4784,6 +4784,7 @@ pub fn build_recordings_manager_dialog(
 
     let toolbar_view = adw::ToolbarView::new();
     let header = adw::HeaderBar::new();
+    header.set_show_back_button(false);
     toolbar_view.add_top_bar(&header);
 
     let outer = gtk4::Box::new(gtk4::Orientation::Vertical, 10);

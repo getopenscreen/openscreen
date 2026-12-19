@@ -3790,6 +3790,7 @@ fn build_color_swatch_row(
     for &hex in colors {
         let btn = gtk4::Button::new();
         btn.add_css_class("openscreen-swatch");
+        btn.set_tooltip_text(Some(hex));
         if hex.eq_ignore_ascii_case(active) {
             btn.add_css_class("openscreen-swatch-active");
         }
@@ -3935,6 +3936,7 @@ fn build_effects_page(
         let thumb_spec = format!("/wallpapers/thumbs/wallpaper{idx}.jpg");
         let btn = gtk4::Button::new();
         btn.add_css_class("openscreen-wallpaper-thumb");
+        btn.set_tooltip_text(Some(&format!("Wallpaper {idx}")));
         if active_wp == wp_spec {
             btn.add_css_class("openscreen-wallpaper-thumb-active");
         }
@@ -3984,6 +3986,7 @@ fn build_effects_page(
     for (idx, &spec) in GRADIENT_PRESETS.iter().enumerate() {
         let btn = gtk4::Button::new();
         btn.add_css_class("openscreen-swatch");
+        btn.set_tooltip_text(Some(&format!("Gradient {}", idx + 1)));
         if active_wp == spec {
             btn.add_css_class("openscreen-swatch-active");
         }
@@ -4083,6 +4086,7 @@ fn build_effects_page(
     for (idx, &hex) in SOLID_COLOR_PRESETS.iter().enumerate() {
         let btn = gtk4::Button::new();
         btn.add_css_class("openscreen-swatch");
+        btn.set_tooltip_text(Some(hex));
         if active_wp.eq_ignore_ascii_case(hex) {
             btn.add_css_class("openscreen-swatch-active");
         }
@@ -5039,6 +5043,7 @@ fn build_layout_page(
     for (idx, &hex) in WEBCAM_BG_COLOR_PRESETS.iter().enumerate() {
         let btn = gtk4::Button::new();
         btn.add_css_class("openscreen-swatch");
+        btn.set_tooltip_text(Some(hex));
         if init_bg_wp.eq_ignore_ascii_case(hex) {
             btn.add_css_class("openscreen-swatch-active");
         }
@@ -5215,6 +5220,7 @@ fn build_layout_page(
         let thumb_spec = format!("/wallpapers/thumbs/wallpaper{idx}.jpg");
         let btn = gtk4::Button::new();
         btn.add_css_class("openscreen-wallpaper-thumb");
+        btn.set_tooltip_text(Some(&format!("Wallpaper {idx}")));
         if init_bg_wp == wp_spec {
             btn.add_css_class("openscreen-wallpaper-thumb-active");
         }

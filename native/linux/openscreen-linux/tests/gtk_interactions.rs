@@ -254,6 +254,7 @@ fn has_image_descendant(w: &gtk4::Widget) -> bool {
 }
 
 fn is_gtk_internal_button(w: &gtk4::Widget) -> bool {
+    let is_back_btn = w.has_css_class("back");
     let mut cur = w.parent();
     while let Some(p) = cur {
         if p.is::<gtk4::SpinButton>()
@@ -262,7 +263,10 @@ fn is_gtk_internal_button(w: &gtk4::Widget) -> bool {
             || p.is::<gtk4::Entry>()
             || p.is::<gtk4::SearchEntry>()
             || p.is::<gtk4::PasswordEntry>()
+            || p.is::<gtk4::WindowControls>()
             || p.css_name() == "windowcontrols"
+            || p.type_().name() == "AdwBackButton"
+            || (is_back_btn && p.is::<adw::HeaderBar>())
         {
             return true;
         }
@@ -305,11 +309,29 @@ fn assert_all_icon_buttons_have_tooltips<W: IsA<gtk4::Widget>>(root: &W, context
         };
         if is_icon_only {
             let tip = w.tooltip_text().map(|s| s.to_string()).unwrap_or_default();
-            assert!(
-                !tip.trim().is_empty(),
-                "icon-only button in {context} (css={}) is missing a tooltip",
-                w.css_name()
-            );
+            if tip.trim().is_empty() {
+                let classes: Vec<String> = w.css_classes().iter().map(|c| c.to_string()).collect();
+                let icon = w
+                    .downcast_ref::<gtk4::Button>()
+                    .and_then(|b| b.icon_name())
+                    .or_else(|| {
+                        w.downcast_ref::<gtk4::MenuButton>()
+                            .and_then(|mb| mb.icon_name())
+                    })
+                    .map(|s| s.to_string());
+                let mut parents = Vec::new();
+                let mut cur = w.parent();
+                while let Some(p) = cur {
+                    parents.push(format!("{}({})", p.type_().name(), p.css_name()));
+                    cur = p.parent();
+                }
+                panic!(
+                    "icon-only button in {context} (type={}, css={}, classes={classes:?}, visible={}, icon={icon:?}, parents={parents:?}) is missing a tooltip",
+                    w.type_().name(),
+                    w.css_name(),
+                    w.is_visible(),
+                );
+            }
         }
     }
 }

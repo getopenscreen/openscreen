@@ -245,7 +245,7 @@ pub fn build_webcam_sidebar_assets(cam_path: &str, sample_sec: f64) -> Option<We
 
 #[cfg(windows)]
 mod win_impl {
-    use std::collections::{HashMap, HashSet};
+    use std::collections::{HashMap, HashSet, VecDeque};
     use std::path::Path;
 
     use windows::Win32::Graphics::Direct2D::Common::{
@@ -262,11 +262,18 @@ mod win_impl {
     use super::{ELEVENLABS_GUIDE_STEP1_PNG, ELEVENLABS_GUIDE_STEP2_PNG, OPENSCREEN_MARK_PNG};
     use crate::ui_model::RectF;
 
+    /// Bounded LRU capacity for cached `ID2D1BitmapBrush1` COM objects keyed by `ID2D1Bitmap1` pointer.
+    const BITMAP_BRUSH_CACHE_CAP: usize = 64;
+
     #[derive(Default)]
     pub struct BitmapCache {
         bitmaps: HashMap<String, ID2D1Bitmap1>,
         png_hashes: HashMap<String, u64>,
         failed_keys: HashSet<String>,
+        /// Cached `ID2D1BitmapBrush1` per live bitmap pointer (holding a strong ref to the
+        /// `ID2D1Bitmap1` so the raw address cannot ABA-collide while resident, `WIN-P0-3`).
+        bitmap_brushes: HashMap<usize, (ID2D1Bitmap1, ID2D1BitmapBrush1)>,
+        brush_order: VecDeque<usize>,
     }
 
     fn fnv1a_bytes(bytes: &[u8]) -> u64 {
@@ -281,6 +288,126 @@ mod win_impl {
     }
 
     impl BitmapCache {
+        fn evict_brush_for_bitmap(&mut self, bmp: &ID2D1Bitmap1) {
+            let ptr = bmp.as_raw() as usize;
+            if self.bitmap_brushes.remove(&ptr).is_some() {
+                if let Some(pos) = self.brush_order.iter().position(|&p| p == ptr) {
+                    self.brush_order.remove(pos);
+                }
+            }
+        }
+
+        /// Return a cached `ID2D1BitmapBrush1` for `bitmap`, creating it at most once (`WIN-P0-3`).
+        ///
+        /// # Safety
+        /// `d2d` and `bitmap` must belong to the same valid Direct2D device context.
+        pub unsafe fn get_or_create_bitmap_brush(
+            &mut self,
+            d2d: &ID2D1DeviceContext,
+            bitmap: &ID2D1Bitmap1,
+        ) -> Option<ID2D1BitmapBrush1> {
+            let ptr = bitmap.as_raw() as usize;
+            if let Some((_, brush)) = self.bitmap_brushes.get(&ptr) {
+                if let Some(pos) = self.brush_order.iter().position(|&p| p == ptr) {
+                    self.brush_order.remove(pos);
+                    self.brush_order.push_back(ptr);
+                }
+                return Some(brush.clone());
+            }
+            let props = D2D1_BITMAP_BRUSH_PROPERTIES1 {
+                extendModeX: D2D1_EXTEND_MODE_CLAMP,
+                extendModeY: D2D1_EXTEND_MODE_CLAMP,
+                interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR,
+            };
+            let brush: ID2D1BitmapBrush1 = d2d.CreateBitmapBrush(bitmap, Some(&props), None).ok()?;
+            while self.bitmap_brushes.len() >= BITMAP_BRUSH_CACHE_CAP {
+                if let Some(oldest) = self.brush_order.pop_front() {
+                    self.bitmap_brushes.remove(&oldest);
+                } else {
+                    break;
+                }
+            }
+            self.bitmap_brushes
+                .insert(ptr, (bitmap.clone(), brush.clone()));
+            self.brush_order.push_back(ptr);
+            Some(brush)
+        }
+
+        #[cfg(test)]
+        pub fn cached_brush_count(&self) -> usize {
+            self.bitmap_brushes.len()
+        }
+
+        /// Draw `bitmap` cover-fitted inside a rounded rectangle using a cached `ID2D1BitmapBrush1`.
+        ///
+        /// # Safety
+        /// `d2d` and `bitmap` must belong to the same valid active Direct2D device context inside `BeginDraw`/`EndDraw`.
+        pub unsafe fn draw_rounded_cover(
+            &mut self,
+            d2d: &ID2D1DeviceContext,
+            bitmap: &ID2D1Bitmap1,
+            rect: RectF,
+            radius: f32,
+        ) {
+            let Some(brush) = self.get_or_create_bitmap_brush(d2d, bitmap) else {
+                return;
+            };
+            draw_rounded_cover_with_brush(d2d, bitmap, &brush, rect, radius);
+        }
+
+        /// Draw `bitmap` fitted/rotated/mirrored inside `rect` using a cached `ID2D1BitmapBrush1`.
+        ///
+        /// # Safety
+        /// `d2d` and `bitmap` must belong to the same valid active Direct2D device context inside `BeginDraw`/`EndDraw`.
+        #[allow(clippy::too_many_arguments)]
+        pub unsafe fn draw_fitted_frame(
+            &mut self,
+            d2d: &ID2D1DeviceContext,
+            bitmap: &ID2D1Bitmap1,
+            rect: RectF,
+            radius: f32,
+            rotation_deg: i32,
+            mirror_x: bool,
+            cover: bool,
+        ) {
+            self.draw_fitted_frame_alpha(d2d, bitmap, rect, radius, rotation_deg, mirror_x, cover, 1.0);
+        }
+
+        /// Draw `bitmap` with opacity using a cached `ID2D1BitmapBrush1`.
+        ///
+        /// # Safety
+        /// `d2d` and `bitmap` must belong to the same valid active Direct2D device context inside `BeginDraw`/`EndDraw`.
+        #[allow(clippy::too_many_arguments)]
+        pub unsafe fn draw_fitted_frame_alpha(
+            &mut self,
+            d2d: &ID2D1DeviceContext,
+            bitmap: &ID2D1Bitmap1,
+            rect: RectF,
+            radius: f32,
+            rotation_deg: i32,
+            mirror_x: bool,
+            cover: bool,
+            opacity: f32,
+        ) {
+            if opacity <= 0.001 {
+                return;
+            }
+            let Some(brush) = self.get_or_create_bitmap_brush(d2d, bitmap) else {
+                return;
+            };
+            draw_fitted_frame_with_brush(
+                d2d,
+                bitmap,
+                &brush,
+                rect,
+                radius,
+                rotation_deg,
+                mirror_x,
+                cover,
+                opacity,
+            );
+        }
+
         pub fn get_brand_logo(&mut self, d2d: &ID2D1DeviceContext) -> Option<&ID2D1Bitmap1> {
             const KEY: &str = "__openscreen_mark__";
             if !self.bitmaps.contains_key(KEY) && !self.failed_keys.contains(KEY) {
@@ -326,7 +453,9 @@ mod win_impl {
             if let Some(bmp) = decode_to_d2d_bitmap(d2d, bytes) {
                 self.failed_keys.remove(key);
                 self.png_hashes.insert(key.to_string(), hash);
-                self.bitmaps.insert(key.to_string(), bmp);
+                if let Some(old) = self.bitmaps.insert(key.to_string(), bmp) {
+                    self.evict_brush_for_bitmap(&old);
+                }
                 return self.bitmaps.get(key);
             }
             None
@@ -381,12 +510,16 @@ mod win_impl {
             }
             .ok()?;
             self.failed_keys.remove(key);
-            self.bitmaps.insert(key.to_string(), bmp);
+            if let Some(old) = self.bitmaps.insert(key.to_string(), bmp) {
+                self.evict_brush_for_bitmap(&old);
+            }
             self.bitmaps.get(key)
         }
 
         pub fn remove_bitmap(&mut self, key: &str) {
-            self.bitmaps.remove(key);
+            if let Some(old) = self.bitmaps.remove(key) {
+                self.evict_brush_for_bitmap(&old);
+            }
             self.png_hashes.remove(key);
             self.failed_keys.remove(key);
         }
@@ -512,14 +645,10 @@ mod win_impl {
         }
     }
 
-    /// Draw a bitmap scaled cleanly with CSS `object-fit: cover` / `background-size: cover`
-    /// inside a rounded rectangle via `ID2D1BitmapBrush1`.
-    ///
-    /// # Safety
-    /// `d2d` and `bitmap` must belong to the same valid active Direct2D device context inside a `BeginDraw`/`EndDraw` pair.
-    pub unsafe fn draw_rounded_cover_bitmap(
+    unsafe fn draw_rounded_cover_with_brush(
         d2d: &ID2D1DeviceContext,
         bitmap: &ID2D1Bitmap1,
+        brush: &ID2D1BitmapBrush1,
         rect: RectF,
         radius: f32,
     ) {
@@ -534,17 +663,6 @@ mod win_impl {
         let ox = rect.x + (rect.width - draw_w) * 0.5;
         let oy = rect.y + (rect.height - draw_h) * 0.5;
 
-        let props = D2D1_BITMAP_BRUSH_PROPERTIES1 {
-            extendModeX: D2D1_EXTEND_MODE_CLAMP,
-            extendModeY: D2D1_EXTEND_MODE_CLAMP,
-            interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR,
-        };
-        let Ok(brush): windows_core::Result<ID2D1BitmapBrush1> =
-            d2d.CreateBitmapBrush(bitmap, Some(&props), None)
-        else {
-            return;
-        };
-
         let mat = windows::Foundation::Numerics::Matrix3x2 {
             M11: scale,
             M12: 0.0,
@@ -557,6 +675,7 @@ mod win_impl {
             Ok(b) => b,
             Err(_) => return,
         };
+        brush_base.SetOpacity(1.0);
         brush_base.SetTransform(&mat);
         let d2d_r = windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F {
             left: rect.x,
@@ -571,39 +690,42 @@ mod win_impl {
                     radiusX: radius,
                     radiusY: radius,
                 },
-                &brush,
+                brush,
             );
         } else {
-            d2d.FillRectangle(&d2d_r, &brush);
+            d2d.FillRectangle(&d2d_r, brush);
         }
     }
 
-    /// Draw a decoded frame bitmap fitted inside `rect` with optional rotation (`0|90|180|270`)
-    /// and horizontal mirroring, clipped cleanly to a rounded rectangle.
+    /// Draw a bitmap scaled cleanly with CSS `object-fit: cover` / `background-size: cover`
+    /// inside a rounded rectangle via `ID2D1BitmapBrush1`.
     ///
     /// # Safety
     /// `d2d` and `bitmap` must belong to the same valid active Direct2D device context inside a `BeginDraw`/`EndDraw` pair.
-    pub unsafe fn draw_fitted_frame_bitmap(
+    pub unsafe fn draw_rounded_cover_bitmap(
         d2d: &ID2D1DeviceContext,
         bitmap: &ID2D1Bitmap1,
         rect: RectF,
         radius: f32,
-        rotation_deg: i32,
-        mirror_x: bool,
-        cover: bool,
     ) {
-        draw_fitted_frame_bitmap_alpha(d2d, bitmap, rect, radius, rotation_deg, mirror_x, cover, 1.0);
+        let props = D2D1_BITMAP_BRUSH_PROPERTIES1 {
+            extendModeX: D2D1_EXTEND_MODE_CLAMP,
+            extendModeY: D2D1_EXTEND_MODE_CLAMP,
+            interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR,
+        };
+        let Ok(brush): windows_core::Result<ID2D1BitmapBrush1> =
+            d2d.CreateBitmapBrush(bitmap, Some(&props), None)
+        else {
+            return;
+        };
+        draw_rounded_cover_with_brush(d2d, bitmap, &brush, rect, radius);
     }
 
-    /// Same as [`draw_fitted_frame_bitmap`] with brush opacity (`0.0..=1.0`), used to blend
-    /// the cached blurred backdrop smoothly over the static camera frame on live slider drag.
-    ///
-    /// # Safety
-    /// `d2d` and `bitmap` must belong to the same valid active Direct2D device context inside a `BeginDraw`/`EndDraw` pair.
     #[allow(clippy::too_many_arguments)]
-    pub unsafe fn draw_fitted_frame_bitmap_alpha(
+    unsafe fn draw_fitted_frame_with_brush(
         d2d: &ID2D1DeviceContext,
         bitmap: &ID2D1Bitmap1,
+        brush: &ID2D1BitmapBrush1,
         rect: RectF,
         radius: f32,
         rotation_deg: i32,
@@ -628,16 +750,6 @@ mod win_impl {
             (rect.width / eff_w).max(rect.height / eff_h)
         } else {
             (rect.width / eff_w).min(rect.height / eff_h)
-        };
-        let props = D2D1_BITMAP_BRUSH_PROPERTIES1 {
-            extendModeX: D2D1_EXTEND_MODE_CLAMP,
-            extendModeY: D2D1_EXTEND_MODE_CLAMP,
-            interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR,
-        };
-        let Ok(brush): windows_core::Result<ID2D1BitmapBrush1> =
-            d2d.CreateBitmapBrush(bitmap, Some(&props), None)
-        else {
-            return;
         };
         let brush_base: windows::Win32::Graphics::Direct2D::ID2D1Brush = match brush.cast() {
             Ok(b) => b,
@@ -694,11 +806,71 @@ mod win_impl {
                     radiusX: radius,
                     radiusY: radius,
                 },
-                &brush,
+                brush,
             );
         } else {
-            d2d.FillRectangle(&d2d_r, &brush);
+            d2d.FillRectangle(&d2d_r, brush);
         }
+    }
+
+    /// Draw a decoded frame bitmap fitted inside `rect` with optional rotation (`0|90|180|270`)
+    /// and horizontal mirroring, clipped cleanly to a rounded rectangle.
+    ///
+    /// # Safety
+    /// `d2d` and `bitmap` must belong to the same valid active Direct2D device context inside a `BeginDraw`/`EndDraw` pair.
+    pub unsafe fn draw_fitted_frame_bitmap(
+        d2d: &ID2D1DeviceContext,
+        bitmap: &ID2D1Bitmap1,
+        rect: RectF,
+        radius: f32,
+        rotation_deg: i32,
+        mirror_x: bool,
+        cover: bool,
+    ) {
+        draw_fitted_frame_bitmap_alpha(d2d, bitmap, rect, radius, rotation_deg, mirror_x, cover, 1.0);
+    }
+
+    /// Same as [`draw_fitted_frame_bitmap`] with brush opacity (`0.0..=1.0`), used to blend
+    /// the cached blurred backdrop smoothly over the static camera frame on live slider drag.
+    ///
+    /// # Safety
+    /// `d2d` and `bitmap` must belong to the same valid active Direct2D device context inside a `BeginDraw`/`EndDraw` pair.
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn draw_fitted_frame_bitmap_alpha(
+        d2d: &ID2D1DeviceContext,
+        bitmap: &ID2D1Bitmap1,
+        rect: RectF,
+        radius: f32,
+        rotation_deg: i32,
+        mirror_x: bool,
+        cover: bool,
+        opacity: f32,
+    ) {
+        let op = opacity.clamp(0.0, 1.0);
+        if op <= 0.001 {
+            return;
+        }
+        let props = D2D1_BITMAP_BRUSH_PROPERTIES1 {
+            extendModeX: D2D1_EXTEND_MODE_CLAMP,
+            extendModeY: D2D1_EXTEND_MODE_CLAMP,
+            interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR,
+        };
+        let Ok(brush): windows_core::Result<ID2D1BitmapBrush1> =
+            d2d.CreateBitmapBrush(bitmap, Some(&props), None)
+        else {
+            return;
+        };
+        draw_fitted_frame_with_brush(
+            d2d,
+            bitmap,
+            &brush,
+            rect,
+            radius,
+            rotation_deg,
+            mirror_x,
+            cover,
+            op,
+        );
     }
 
     /// Draw a GPU-blurred cover-fitted rounded frame using Direct2D's built-in

@@ -9,9 +9,10 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::c_void;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use windows::core::{w, PCWSTR};
@@ -848,6 +849,120 @@ impl Drop for VoiceoverTake {
     }
 }
 
+/// Minimum interval between export progress modal repaints (~10 Hz, `EXP-P0-1`).
+pub(crate) const EXPORT_PROGRESS_REPAINT_INTERVAL: Duration = Duration::from_millis(100);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ExportProgressPollDecision {
+    pub should_repaint: bool,
+    pub layout_changed: bool,
+}
+
+/// Coordinates live preview pause & ~10 Hz progress modal repaint throttling while Export runs (`EXP-P0-1`).
+#[derive(Default)]
+pub(crate) struct ExportPreviewCoordinator {
+    preview_paused: bool,
+    was_playing_before_export: bool,
+    last_progress_repaint: Option<Instant>,
+    last_painted_phase: Option<ExportPhase>,
+    last_painted_used_cpu: Option<bool>,
+    last_painted_frame: u64,
+}
+
+impl ExportPreviewCoordinator {
+    #[cfg(any(test, feature = "compositor-bridge"))]
+    pub(crate) fn begin_export(&mut self, was_playing: bool, now: Instant) {
+        self.preview_paused = true;
+        self.was_playing_before_export = was_playing;
+        self.last_progress_repaint = Some(now);
+        self.last_painted_phase = None;
+        self.last_painted_used_cpu = None;
+        self.last_painted_frame = u64::MAX;
+    }
+
+    pub(crate) fn is_paused(&self) -> bool {
+        self.preview_paused
+    }
+
+    pub(crate) fn poll_running_progress(
+        &mut self,
+        phase: ExportPhase,
+        frame: u64,
+        used_cpu: bool,
+        now: Instant,
+    ) -> ExportProgressPollDecision {
+        let phase_changed = self.last_painted_phase != Some(phase);
+        let cpu_changed = self.last_painted_used_cpu != Some(used_cpu);
+        if phase_changed || cpu_changed {
+            self.last_painted_phase = Some(phase);
+            self.last_painted_used_cpu = Some(used_cpu);
+            self.last_painted_frame = frame;
+            self.last_progress_repaint = Some(now);
+            return ExportProgressPollDecision {
+                should_repaint: true,
+                layout_changed: true,
+            };
+        }
+        let elapsed_ok = self
+            .last_progress_repaint
+            .is_none_or(|t| now.saturating_duration_since(t) >= EXPORT_PROGRESS_REPAINT_INTERVAL);
+        if elapsed_ok {
+            self.last_painted_frame = frame;
+            self.last_progress_repaint = Some(now);
+            ExportProgressPollDecision {
+                should_repaint: true,
+                layout_changed: false,
+            }
+        } else {
+            ExportProgressPollDecision {
+                should_repaint: false,
+                layout_changed: false,
+            }
+        }
+    }
+
+    /// End export preview pause and return whether playback should be restored to playing.
+    pub(crate) fn end_export(&mut self) -> bool {
+        let restore_playing = self.preview_paused && self.was_playing_before_export;
+        self.preview_paused = false;
+        self.was_playing_before_export = false;
+        self.last_progress_repaint = None;
+        self.last_painted_phase = None;
+        self.last_painted_used_cpu = None;
+        self.last_painted_frame = u64::MAX;
+        restore_playing
+    }
+}
+
+/// Decides whether the editor event loop should stay active (VSync paced) or block cleanly in
+/// `MsgWaitForMultipleObjectsEx` (`WIN-P1-1`: NEVER busy-spin on stationary drag or active export!).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn should_spin_editor_event_loop(
+    editor_vis: bool,
+    needs_render: bool,
+    narration_recording: bool,
+    playing: bool,
+    clip_reorder_animating: bool,
+    scene_dirty: bool,
+    has_unrendered_video_frame: bool,
+    wallpaper_motion_active: bool,
+    export_running: bool,
+) -> bool {
+    if !editor_vis {
+        return false;
+    }
+    if export_running {
+        return needs_render || scene_dirty;
+    }
+    needs_render
+        || narration_recording
+        || playing
+        || clip_reorder_animating
+        || scene_dirty
+        || has_unrendered_video_frame
+        || wallpaper_motion_active
+}
+
 struct EditorWindowCtx {
     narration_mic: Option<narration_mic::Mic>,
     narration_generation: Option<narration_generate::Generation>,
@@ -884,13 +999,15 @@ struct EditorWindowCtx {
     hud_needs_paint: bool,
     hud_drag: Option<(f32, f32)>,
     hud_last_timer_paint: Instant,
-    cached_layout: Option<(u32, u32, i32, crate::ui_model::EditorLayout)>,
+    cached_layout: Option<(u32, u32, i32, Rc<crate::ui_model::EditorLayout>)>,
+    cached_layout_overlays_sec: Option<f64>,
     layout_dirty: bool,
     last_scrub_mouse_instant: Option<Instant>,
     last_auto_scrolled_word_id: Option<String>,
     last_user_inspector_scroll: Option<Instant>,
     telemetry: PerfTelemetry,
     export_job: Arc<Mutex<ExportJobState>>,
+    export_preview: ExportPreviewCoordinator,
     stt_job: Arc<Mutex<SttJobState>>,
     ai_job: Arc<Mutex<AsyncAiJobState>>,
     current_cursor: NativeCursorKind,
@@ -2148,13 +2265,20 @@ impl Win32PilotSession {
             hud_needs_paint: true,
             hud_drag: None,
             hud_last_timer_paint: Instant::now(),
-            cached_layout: Some((client_w, client_h, (scale * 960.0).round() as i32, init_layout)),
+            cached_layout: Some((
+                client_w,
+                client_h,
+                (scale * 960.0).round() as i32,
+                Rc::new(init_layout),
+            )),
+            cached_layout_overlays_sec: None,
             layout_dirty: false,
             last_scrub_mouse_instant: None,
             last_auto_scrolled_word_id: None,
             last_user_inspector_scroll: None,
             telemetry,
             export_job: Arc::new(Mutex::new(ExportJobState::default())),
+            export_preview: ExportPreviewCoordinator::default(),
             stt_job: Arc::new(Mutex::new(SttJobState::default())),
             ai_job: Arc::new(Mutex::new(AsyncAiJobState::default())),
             current_cursor: NativeCursorKind::Arrow,
@@ -2351,8 +2475,9 @@ impl Win32PilotSession {
                 }
             }
         }
-        // Poll background video export job progress/completion (`EXP-1..EXP-12`).
+        // Poll background video export job progress/completion (`EXP-1..EXP-12`, `EXP-P0-1`).
         let mut persist_after_export = false;
+        let mut finish_export_pause = false;
         if let Ok(mut job) = self.ctx.export_job.lock() {
             if job.cancelled {
                 job.running = false;
@@ -2369,6 +2494,7 @@ impl Win32PilotSession {
                 self.ctx.state.export_phase = ExportPhase::Idle;
                 self.ctx.state.export_error_message = None;
                 self.ctx.state.status_banner = Some("Export cancelled".into());
+                finish_export_pause = true;
                 self.ctx.layout_dirty = true;
                 self.ctx.needs_render = true;
             } else if let Some(err_msg) = job.error_msg.take() {
@@ -2384,6 +2510,7 @@ impl Win32PilotSession {
                 self.ctx.state.export_error_message = Some(err_msg.clone());
                 self.ctx.state.status_banner = Some(err_msg.clone());
                 self.ctx.state.export_status_text = Some(err_msg);
+                finish_export_pause = true;
                 self.ctx.layout_dirty = true;
                 self.ctx.needs_render = true;
             } else if let Some(done_msg) = job.finished_msg.take() {
@@ -2414,24 +2541,38 @@ impl Win32PilotSession {
                         self.ctx.capture.is_some(),
                     );
                 persist_after_export = true;
+                finish_export_pause = true;
                 self.ctx.state.status_banner = Some(done_msg.clone());
                 self.ctx.state.export_status_text = Some(done_msg);
                 self.ctx.layout_dirty = true;
                 self.ctx.needs_render = true;
             } else if job.running {
                 self.ctx.state.export_running = true;
-                self.ctx.state.export_phase = job.phase;
-                self.ctx.state.export_current_frame = job.progress_frames;
-                if job.total_frames > 0 {
-                    self.ctx.state.export_total_frames = job.total_frames;
+                let decision = self.ctx.export_preview.poll_running_progress(
+                    job.phase,
+                    job.progress_frames,
+                    job.used_cpu_fallback,
+                    Instant::now(),
+                );
+                if decision.should_repaint {
+                    self.ctx.state.export_phase = job.phase;
+                    self.ctx.state.export_current_frame = job.progress_frames;
+                    if job.total_frames > 0 {
+                        self.ctx.state.export_total_frames = job.total_frames;
+                    }
+                    self.ctx.state.export_elapsed_sec = job
+                        .started_at
+                        .map_or(0.0, |t| t.elapsed().as_secs_f64());
+                    self.ctx.state.export_used_cpu_compositor = job.used_cpu_fallback;
+                    if decision.layout_changed {
+                        self.ctx.layout_dirty = true;
+                    }
+                    self.ctx.needs_render = true;
                 }
-                self.ctx.state.export_elapsed_sec = job
-                    .started_at
-                    .map_or(0.0, |t| t.elapsed().as_secs_f64());
-                self.ctx.state.export_used_cpu_compositor = job.used_cpu_fallback;
-                self.ctx.layout_dirty = true;
-                self.ctx.needs_render = true;
             }
+        }
+        if finish_export_pause {
+            end_export_preview_pause(&mut self.ctx);
         }
         if persist_after_export {
             persist_editor_settings(&self.ctx.state);
@@ -3628,7 +3769,9 @@ impl Win32PilotSession {
             self.ctx.needs_render = true;
         }
 
+        let export_active = self.ctx.state.export_running || self.ctx.export_preview.is_paused();
         if !self.ctx.state.playing
+            && !export_active
             && self.ctx.state.mode == EditorWorkspaceMode::Edit
             && self.ctx.state.wallpaper_motion != WallpaperMotionKind::None
             && self.ctx.state.dialog == ActiveDialog::None
@@ -3682,10 +3825,11 @@ impl Win32PilotSession {
                 self.ctx.hud_needs_paint = false;
             }
         }
-        let has_new_video_frame = self.ctx.gpu.has_unrendered_video_frame();
+        let has_new_video_frame =
+            !self.ctx.state.export_running && self.ctx.gpu.has_unrendered_video_frame();
         if unsafe { IsWindowVisible(self.editor_hwnd) }.as_bool()
             && (self.ctx.needs_render
-                || self.ctx.state.playing
+                || (!self.ctx.state.export_running && self.ctx.state.playing)
                 || self.ctx.state.scene_dirty
                 || has_new_video_frame)
         {
@@ -3790,24 +3934,34 @@ impl Win32PilotSession {
         while self.pump_once()? {
             let editor_vis = unsafe { IsWindowVisible(self.editor_hwnd) }.as_bool();
             let hud_vis = unsafe { IsWindowVisible(self.hud_hwnd) }.as_bool();
-            let active_editor = editor_vis
-                && (self.ctx.needs_render
-                    || self.ctx.state.narration.recording
-                    || self.ctx.state.playing
-                    || self.ctx.state.active_drag.is_some()
-                    || self.ctx.state.scene_dirty
-                    || self.ctx.gpu.has_unrendered_video_frame()
-                    || (self.ctx.state.mode == EditorWorkspaceMode::Edit
-                        && self.ctx.state.wallpaper_motion != WallpaperMotionKind::None
-                        && self.ctx.state.dialog == ActiveDialog::None));
+            let clip_reorder_animating = matches!(
+                &self.ctx.state.active_drag,
+                Some(ActiveDrag::ClipReorder(drag)) if drag.animating()
+            );
+            let wallpaper_motion_active = self.ctx.state.mode == EditorWorkspaceMode::Edit
+                && self.ctx.state.wallpaper_motion != WallpaperMotionKind::None
+                && self.ctx.state.dialog == ActiveDialog::None;
+            let active_editor = should_spin_editor_event_loop(
+                editor_vis,
+                self.ctx.needs_render,
+                self.ctx.state.narration.recording,
+                self.ctx.state.playing,
+                clip_reorder_animating,
+                self.ctx.state.scene_dirty,
+                self.ctx.gpu.has_unrendered_video_frame(),
+                wallpaper_motion_active,
+                self.ctx.state.export_running,
+            );
 
             let mut handles: [HANDLE; 2] = [HANDLE::default(); 2];
             let mut n_handles: usize = 0;
             let mut video_idx: Option<usize> = None;
-            if let Some(vev) = self.ctx.gpu.video_ready_event() {
-                video_idx = Some(n_handles);
-                handles[n_handles] = vev;
-                n_handles += 1;
+            if !self.ctx.state.export_running {
+                if let Some(vev) = self.ctx.gpu.video_ready_event() {
+                    video_idx = Some(n_handles);
+                    handles[n_handles] = vev;
+                    n_handles += 1;
+                }
             }
             if let Some(ref shm) = self.ctx.cam_shm {
                 handles[n_handles] = shm.ready_event_handle();
@@ -3827,14 +3981,17 @@ impl Win32PilotSession {
                     }
                 }
             } else {
-                // Idle or HUD-only: event-driven 0% CPU wait waking immediately on Win32 input,
-                // background video worker completion, OR live 30–60 FPS camera frame arrival!
+                // Idle, stationary drag, active export, or HUD-only: event-driven ~0% CPU wait
+                // waking immediately on Win32 input, background video worker completion, or camera arrival!
                 let mut timeout_ms = if self.ctx.rec_countdown_pending.is_some()
                     || hud_vis
                     || self.ctx.capture.is_some()
                     || self.ctx.hud.saving
                 {
                     16
+                } else if self.ctx.state.export_running {
+                    // ~10 Hz progress modal poll while export owns the GPU (`EXP-P0-1`).
+                    100
                 } else {
                     50
                 };
@@ -3906,10 +4063,41 @@ impl Drop for Win32PilotSession {
     }
 }
 
+#[cfg(feature = "compositor-bridge")]
+fn begin_export_preview_pause(ctx: &mut EditorWindowCtx) {
+    let was_playing = ctx.state.playing;
+    if was_playing {
+        ctx.state.playing = false;
+        ctx.audio_clock.set_playing(false, ctx.state.timeline_sec);
+        if !ctx.audio_clock.is_wasapi_active() {
+            if let Ok(mut g) = ctx.audio.lock() {
+                g.clock.playing = false;
+            }
+        }
+    }
+    ctx.gpu.set_export_preview_paused(true);
+    ctx.export_preview.begin_export(was_playing, Instant::now());
+}
+
+fn end_export_preview_pause(ctx: &mut EditorWindowCtx) {
+    let restore_playing = ctx.export_preview.end_export();
+    ctx.gpu.set_export_preview_paused(false);
+    if restore_playing {
+        ctx.state.playing = true;
+        ctx.audio_clock.set_playing(true, ctx.state.timeline_sec);
+        if !ctx.audio_clock.is_wasapi_active() {
+            if let Ok(mut g) = ctx.audio.lock() {
+                g.clock.seek(ctx.state.timeline_sec, &ctx.state.doc);
+                g.clock.playing = true;
+            }
+        }
+    }
+}
+
 fn ensure_cached_layout(
     ctx: &mut EditorWindowCtx,
     hwnd: HWND,
-) -> &crate::ui_model::EditorLayout {
+) -> &Rc<crate::ui_model::EditorLayout> {
     let dpi = window_dpi(hwnd);
     let dpi_tenths = (dpi * 10.0).round() as i32;
     let w = ctx.presenter.width;
@@ -3926,24 +4114,35 @@ fn ensure_cached_layout(
             // A resized window, new filter or removed asset can shorten the list.
             ctx.state.media_scroll_y = lay.media_grid.offset;
         }
-        ctx.cached_layout = Some((w, h, dpi_tenths, lay));
+        ctx.cached_layout = Some((w, h, dpi_tenths, Rc::new(lay)));
+        ctx.cached_layout_overlays_sec = Some(ctx.state.timeline_sec);
         ctx.layout_dirty = false;
-    } else if let Some((_, _, _, ref mut lay)) = ctx.cached_layout {
-        // Keep time-dependent layout fields live in O(1) without rebuilding the full layout!
-        lay.playhead_x = compute_playhead_x(&ctx.state, lay.scrub_track, lay.rtl);
-        if !ctx.state.doc.annotations.is_empty() {
-            lay.overlays = openscreen_core::surface::project_overlays_at_time(
-                &ctx.state.doc,
-                ctx.state.timeline_sec,
-                lay.viewport,
-            );
+    } else if let Some((_, _, _, ref mut lay_rc)) = ctx.cached_layout {
+        // Keep time-dependent layout fields live in O(1) without deep-cloning `EditorLayout`!
+        let next_ph = compute_playhead_x(&ctx.state, lay_rc.scrub_track, lay_rc.rtl);
+        let need_ph = (lay_rc.playhead_x - next_ph).abs() > 1e-4;
+        let need_ov = !ctx.state.doc.annotations.is_empty()
+            && ctx.cached_layout_overlays_sec != Some(ctx.state.timeline_sec);
+        if need_ph || need_ov {
+            let lay = Rc::make_mut(lay_rc);
+            if need_ph {
+                lay.playhead_x = next_ph;
+            }
+            if need_ov {
+                lay.overlays = openscreen_core::surface::project_overlays_at_time(
+                    &ctx.state.doc,
+                    ctx.state.timeline_sec,
+                    lay.viewport,
+                );
+                ctx.cached_layout_overlays_sec = Some(ctx.state.timeline_sec);
+            }
         }
     }
     &ctx.cached_layout.as_ref().expect("cached layout").3
 }
 
-fn current_layout(ctx: &mut EditorWindowCtx, hwnd: HWND) -> crate::ui_model::EditorLayout {
-    ensure_cached_layout(ctx, hwnd).clone()
+fn current_layout(ctx: &mut EditorWindowCtx, hwnd: HWND) -> Rc<crate::ui_model::EditorLayout> {
+    Rc::clone(ensure_cached_layout(ctx, hwnd))
 }
 
 fn maybe_sync_editor_uia(
@@ -6477,6 +6676,26 @@ unsafe extern "system" fn editor_wnd_proc(
                 }
                 let (x, y) = logical_coords(hwnd, lparam);
                 ctx.state.hover_point = Some((x, y));
+                // WIN-P1-1: Hoist ultra-fast zero-allocation `TimelineScrub` path ABOVE full UI
+                // cursor & tooltip hit-tests so 240-1000 Hz mouse-move scrubbing never pays linear scans!
+                if matches!(ctx.state.active_drag, Some(ActiveDrag::TimelineScrub)) {
+                    if ctx.cached_layout.is_none() || ctx.layout_dirty {
+                        let _ = ensure_cached_layout(ctx, hwnd);
+                    }
+                    let scale = (window_dpi(hwnd) / 96.0).max(1.0);
+                    let sec = {
+                        let layout = &ctx.cached_layout.as_ref().expect("layout").3;
+                        scrub_sec_from_x(&ctx.state, layout, x)
+                    };
+                    seek_timeline_lock_free(ctx, sec);
+                    ctx.last_scrub_mouse_instant = Some(Instant::now());
+                    if let Some((_, _, _, ref layout)) = ctx.cached_layout {
+                        ctx.gpu
+                            .submit_async_video_target(&ctx.state, layout, scale, false);
+                    }
+                    ctx.needs_render = true;
+                    return LRESULT(0);
+                }
                 let _ = ensure_cached_layout(ctx, hwnd);
                 let (next_cur, next_tip) = {
                     let layout = &ctx.cached_layout.as_ref().expect("layout").3;
@@ -6509,22 +6728,6 @@ unsafe extern "system" fn editor_wnd_proc(
                 }
                 if let Some(ActiveDrag::ClipReorder(reorder)) = &mut ctx.state.active_drag {
                     reorder.update(x, Instant::now());
-                    ctx.needs_render = true;
-                    return LRESULT(0);
-                }
-                // Ultra-fast zero-allocation path for timeline scrubbing (0 clones, 0 layout rebuilds, 0 mutex locks!).
-                if matches!(ctx.state.active_drag, Some(ActiveDrag::TimelineScrub)) {
-                    let scale = (window_dpi(hwnd) / 96.0).max(1.0);
-                    let sec = {
-                        let layout = &ctx.cached_layout.as_ref().expect("layout").3;
-                        scrub_sec_from_x(&ctx.state, layout, x)
-                    };
-                    seek_timeline_lock_free(ctx, sec);
-                    ctx.last_scrub_mouse_instant = Some(Instant::now());
-                    if let Some((_, _, _, ref layout)) = ctx.cached_layout {
-                        ctx.gpu
-                            .submit_async_video_target(&ctx.state, layout, scale, false);
-                    }
                     ctx.needs_render = true;
                     return LRESULT(0);
                 }
@@ -8924,6 +9127,9 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                             job.finished_msg = None;
                             job.error_msg = None;
                         }
+                        // Pause live preview playback & async GPU decode/composition so Export gets
+                        // 100% of the GPU 3D & video engines (`EXP-P0-1`).
+                        begin_export_preview_pause(ctx);
                         ctx.state.status_banner = Some("Exporting…".into());
                         std::thread::spawn(move || {
                             let req = crate::compositor_bridge::NativeExportRequest {
@@ -8938,11 +9144,22 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                                 out_path: &out_path,
                             };
                             let job_for_cb = Arc::clone(&job_arc);
+                            let mut last_progress_push: Option<Instant> = None;
                             let res = crate::compositor_bridge::export_project_native_cancellable(
                                 req,
                                 cancel_flag,
                                 export_ctrl,
                                 move |frames| {
+                                    let now = Instant::now();
+                                    let final_frame = total_frames > 0 && frames >= total_frames;
+                                    let due = last_progress_push.is_none_or(|t| {
+                                        now.saturating_duration_since(t)
+                                            >= EXPORT_PROGRESS_REPAINT_INTERVAL
+                                    });
+                                    if !due && !final_frame {
+                                        return;
+                                    }
+                                    last_progress_push = Some(now);
                                     if let Ok(mut j) = job_for_cb.lock() {
                                         j.progress_frames = frames;
                                         if j.total_frames > 0 && frames >= j.total_frames {
@@ -10040,6 +10257,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         }
                         ctx.state.export_running = false;
                         ctx.state.export_phase = ExportPhase::Idle;
+                        end_export_preview_pause(ctx);
                     }
                     let act = ctx.state.pending_unsaved_action.take();
                     ctx.state.dialog = ActiveDialog::None;
@@ -12467,21 +12685,21 @@ fn map_uia_action_to_hit(
                 let layout = current_layout(ctx, hwnd);
                 layout
                     .inspector_controls
-                    .into_iter()
-                    .chain(layout.dialog_controls)
-                    .chain(layout.presets_controls)
-                    .chain(layout.clip_picker_controls)
-                    .chain(layout.chat_controls)
+                    .iter()
+                    .chain(layout.dialog_controls.iter())
+                    .chain(layout.presets_controls.iter())
+                    .chain(layout.clip_picker_controls.iter())
+                    .chain(layout.chat_controls.iter())
                     .find(|ctrl| ctrl.id == rest)
-                    .map(|ctrl| UiControlHit::PanelControl(ctrl.action))
+                    .map(|ctrl| UiControlHit::PanelControl(ctrl.action.clone()))
             } else if let Some(rest) = automation_id.strip_prefix("timeline.pill.") {
                 let layout = current_layout(ctx, hwnd);
                 layout
                     .pills
-                    .into_iter()
+                    .iter()
                     .find(|pill| pill.id == rest)
                     .map(|pill| UiControlHit::TimelinePill {
-                        id: pill.id,
+                        id: pill.id.clone(),
                         kind: pill.kind,
                     })
             } else {
@@ -14893,5 +15111,125 @@ fn write_diagnostics_bundle(state: &EditorPilotState) -> String {
             format!("Diagnostics saved: {name}")
         }
         Err(err) => format!("Failed to write diagnostics ZIP: {err}"),
+    }
+}
+
+#[cfg(test)]
+mod perf_regression_tests {
+    use super::*;
+    use crate::ui_model::{compute_editor_layout, EditorPilotState};
+    use openscreen_core::document::create_empty_document;
+
+    #[test]
+    fn win_p0_3_rc_editor_layout_zero_clone_reuse() {
+        let doc = create_empty_document("rc_layout", "Rc Layout", "2026-12-19T00:00:00Z");
+        let state = EditorPilotState::new(doc, ThemeMode::Dark, "en");
+        let mut cached = Rc::new(compute_editor_layout(&state, 1280.0, 800.0));
+        let orig_ptr = Rc::as_ptr(&cached);
+
+        // Sharing layout across render/hit-test/UIA only bumps refcount (zero deep Vec/String clone!).
+        let shared = Rc::clone(&cached);
+        assert!(Rc::ptr_eq(&cached, &shared));
+        assert_eq!(Rc::strong_count(&cached), 2);
+        drop(shared);
+        assert_eq!(Rc::strong_count(&cached), 1);
+
+        // Live playhead update mutates in place via `Rc::make_mut` without reallocating!
+        let lay_mut = Rc::make_mut(&mut cached);
+        lay_mut.playhead_x += 42.0;
+        assert_eq!(
+            Rc::as_ptr(&cached),
+            orig_ptr,
+            "Rc::make_mut with strong_count == 1 must update playhead_x in place with 0 clones"
+        );
+    }
+
+    #[test]
+    fn win_p1_1_stationary_drag_and_export_idle_do_not_busy_spin_event_loop() {
+        // Stationary drag (`needs_render=false`, `!playing`, `!clip_reorder_animating`) -> MUST sleep!
+        assert!(
+            !should_spin_editor_event_loop(true, false, false, false, false, false, false, false, false),
+            "stationary drag when !needs_render must wait cleanly in MsgWaitForMultipleObjectsEx"
+        );
+        // Active render or playback or ClipReorder spring animation -> spin paced by VSync.
+        assert!(should_spin_editor_event_loop(true, true, false, false, false, false, false, false, false));
+        assert!(should_spin_editor_event_loop(true, false, false, true, false, false, false, false, false));
+        assert!(should_spin_editor_event_loop(true, false, false, false, true, false, false, false, false));
+
+        // During export (`export_running=true`), animated wallpaper & background video frames
+        // must NOT keep the editor spinning when `!needs_render` (`EXP-P0-1`).
+        assert!(
+            !should_spin_editor_event_loop(true, false, false, false, false, false, true, true, true),
+            "active export must suppress idle wallpaper/video spin while !needs_render"
+        );
+        // Only repaint on the 10 Hz progress tick (`needs_render=true`).
+        assert!(should_spin_editor_event_loop(true, true, false, false, false, false, false, false, true));
+    }
+
+    #[test]
+    fn exp_p0_1_export_preview_coordinator_pauses_throttles_10hz_and_restores() {
+        let mut coord = ExportPreviewCoordinator::default();
+        assert!(!coord.is_paused());
+
+        let t0 = Instant::now();
+        coord.begin_export(true, t0);
+        assert!(coord.is_paused());
+
+        // First Rendering tick triggers immediate repaint + layout update for phase transition.
+        let d0 = coord.poll_running_progress(
+            ExportPhase::Rendering,
+            1,
+            false,
+            t0 + Duration::from_millis(5),
+        );
+        assert!(d0.should_repaint);
+        assert!(d0.layout_changed);
+
+        // Rapid progress ticks within 100 ms MUST be throttled (no redraw / no layout_dirty storm!).
+        for ms in [15_u64, 30, 50, 75, 95] {
+            let d = coord.poll_running_progress(
+                ExportPhase::Rendering,
+                ms,
+                false,
+                t0 + Duration::from_millis(ms),
+            );
+            assert!(
+                !d.should_repaint && !d.layout_changed,
+                "tick at {ms}ms (<100ms) must be throttled without layout_dirty"
+            );
+        }
+
+        // At >=100 ms (~10 Hz), repaint progress bar WITHOUT triggering `layout_dirty`!
+        let d_10hz = coord.poll_running_progress(
+            ExportPhase::Rendering,
+            120,
+            false,
+            t0 + Duration::from_millis(106),
+        );
+        assert!(d_10hz.should_repaint, "must repaint at 10 Hz (>=100ms)");
+        assert!(
+            !d_10hz.layout_changed,
+            "same-phase progress repaint must NOT trigger layout_dirty storm"
+        );
+
+        // Phase change (`Rendering -> Writing`) immediately repaints AND updates layout.
+        let d_phase = coord.poll_running_progress(
+            ExportPhase::Writing,
+            120,
+            false,
+            t0 + Duration::from_millis(120),
+        );
+        assert!(d_phase.should_repaint);
+        assert!(d_phase.layout_changed);
+
+        // Ending export restores prior playing state cleanly.
+        assert!(coord.end_export(), "was_playing=true must restore playback");
+        assert!(!coord.is_paused());
+
+        // Export started while paused must NOT auto-start playback on cancel/finish.
+        coord.begin_export(false, t0);
+        assert!(coord.is_paused());
+        assert!(!coord.end_export(), "was_playing=false must stay paused");
+        assert!(!coord.is_paused());
     }
 }

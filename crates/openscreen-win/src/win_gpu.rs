@@ -2,9 +2,7 @@
 //! Single shared `ID3D11Device` -> HLSL Studio backdrop shader -> `DirectComposition` +
 //! `IDXGISwapChain1` -> `Direct2D` (`ID2D1DeviceContext`) -> `DirectWrite` (`IDWriteTextLayout`).
 
-#[cfg(feature = "compositor-bridge")]
-use std::cell::Cell;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 #[cfg(feature = "compositor-bridge")]
 use std::sync::Arc;
@@ -47,7 +45,7 @@ use windows::Win32::Graphics::DirectComposition::{
     DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
+    DWriteCreateFactory, IDWriteFactory, IDWriteInlineObject, IDWriteTextFormat, IDWriteTextLayout,
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
     DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_MEDIUM,
     DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_HIT_TEST_METRICS,
@@ -73,8 +71,7 @@ use openscreen_core::ffi_abi::{OsGpuBackend, OsGpuSurfaceDesc};
 use openscreen_core::surface::validate_zero_copy_surface;
 
 use crate::bitmap_cache::{
-    draw_fitted_frame_bitmap, draw_gaussian_blurred_cover_bitmap, draw_rounded_cover_bitmap,
-    resolve_public_dir, BitmapCache, WebcamSidebarAssets,
+    draw_gaussian_blurred_cover_bitmap, resolve_public_dir, BitmapCache, WebcamSidebarAssets,
 };
 use crate::icons::{round_stroke_style, IconGeometryCache};
 use crate::lucide_data::VectorIcon;
@@ -234,17 +231,314 @@ struct TextFormatKey {
     locale: String,
 }
 
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq)]
 struct TextLayoutKey {
     text: String,
-    format: TextFormatKey,
+    family: FontFamilyKind,
+    weight: i32,
+    size_tenths: u32,
+    rtl: bool,
+    locale: String,
     align: TextAlignKind,
     wrap: TextWrapMode,
     max_w_px: i32,
     max_h_px: i32,
+    ellipsized: bool,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+impl TextLayoutKey {
+    #[allow(clippy::too_many_arguments)]
+    fn matches_borrowed(
+        &self,
+        text: &str,
+        family: FontFamilyKind,
+        weight: i32,
+        size_tenths: u32,
+        rtl: bool,
+        locale: &str,
+        align: TextAlignKind,
+        wrap: TextWrapMode,
+        max_w_px: i32,
+        max_h_px: i32,
+        ellipsized: bool,
+    ) -> bool {
+        self.weight == weight
+            && self.size_tenths == size_tenths
+            && self.rtl == rtl
+            && self.family == family
+            && self.align == align
+            && self.wrap == wrap
+            && self.max_w_px == max_w_px
+            && self.max_h_px == max_h_px
+            && self.ellipsized == ellipsized
+            && self.locale == locale
+            && self.text == text
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn hash_borrowed(
+        text: &str,
+        family: FontFamilyKind,
+        weight: i32,
+        size_tenths: u32,
+        rtl: bool,
+        locale: &str,
+        align: TextAlignKind,
+        wrap: TextWrapMode,
+        max_w_px: i32,
+        max_h_px: i32,
+        ellipsized: bool,
+    ) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut mix = |v: u64| {
+            h ^= v;
+            h = h.wrapping_mul(0x100_0000_01b3);
+        };
+        mix(family as u64);
+        mix(weight as u64);
+        mix(size_tenths as u64);
+        mix(u64::from(rtl));
+        mix(align as u64);
+        mix(wrap as u64);
+        mix(max_w_px as u64);
+        mix(max_h_px as u64);
+        mix(u64::from(ellipsized));
+        mix(locale.len() as u64);
+        for &b in locale.as_bytes() {
+            mix(b as u64);
+        }
+        mix(0xff51_afd7_ed55_8ccd);
+        mix(text.len() as u64);
+        for &b in text.as_bytes() {
+            mix(b as u64);
+        }
+        h
+    }
+}
+
+/// Capacity of the DirectWrite `IDWriteTextLayout` true-LRU cache (`WIN-P0-3`: 512 wipe -> 2048 LRU).
+pub const TEXT_LAYOUT_CACHE_CAPACITY: usize = 2048;
+
+struct TextLayoutLruNode {
+    hash: u64,
+    key: TextLayoutKey,
+    layout: IDWriteTextLayout,
+    measured_w: f32,
+    prev: Option<usize>,
+    next: Option<usize>,
+}
+
+/// O(1) true-LRU cache for `IDWriteTextLayout` with zero-allocation borrowed `&str` lookup (`WIN-P0-3`).
+struct TextLayoutLruCache {
+    cap: usize,
+    nodes: Vec<TextLayoutLruNode>,
+    index: HashMap<u64, usize>,
+    head: Option<usize>,
+    tail: Option<usize>,
+}
+
+impl TextLayoutLruCache {
+    fn new(cap: usize) -> Self {
+        let cap = cap.max(16);
+        Self {
+            cap,
+            nodes: Vec::with_capacity(cap.min(256)),
+            index: HashMap::with_capacity(cap.min(256)),
+            head: None,
+            tail: None,
+        }
+    }
+
+    fn detach(&mut self, idx: usize) {
+        let prev = self.nodes[idx].prev;
+        let next = self.nodes[idx].next;
+        match prev {
+            Some(p) => self.nodes[p].next = next,
+            None => self.head = next,
+        }
+        match next {
+            Some(n) => self.nodes[n].prev = prev,
+            None => self.tail = prev,
+        }
+        self.nodes[idx].prev = None;
+        self.nodes[idx].next = None;
+    }
+
+    fn push_front(&mut self, idx: usize) {
+        self.nodes[idx].prev = None;
+        self.nodes[idx].next = self.head;
+        if let Some(old_head) = self.head {
+            self.nodes[old_head].prev = Some(idx);
+        } else {
+            self.tail = Some(idx);
+        }
+        self.head = Some(idx);
+    }
+
+    fn touch(&mut self, idx: usize) {
+        if self.head == Some(idx) {
+            return;
+        }
+        self.detach(idx);
+        self.push_front(idx);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn get_borrowed(
+        &mut self,
+        hash: u64,
+        text: &str,
+        family: FontFamilyKind,
+        weight: i32,
+        size_tenths: u32,
+        rtl: bool,
+        locale: &str,
+        align: TextAlignKind,
+        wrap: TextWrapMode,
+        max_w_px: i32,
+        max_h_px: i32,
+        ellipsized: bool,
+    ) -> Option<(IDWriteTextLayout, f32)> {
+        let idx = *self.index.get(&hash)?;
+        if !self.nodes[idx].key.matches_borrowed(
+            text,
+            family,
+            weight,
+            size_tenths,
+            rtl,
+            locale,
+            align,
+            wrap,
+            max_w_px,
+            max_h_px,
+            ellipsized,
+        ) {
+            return None;
+        }
+        self.touch(idx);
+        let node = &self.nodes[idx];
+        Some((node.layout.clone(), node.measured_w))
+    }
+
+    fn insert(&mut self, hash: u64, key: TextLayoutKey, layout: IDWriteTextLayout, measured_w: f32) {
+        if let Some(&existing_idx) = self.index.get(&hash) {
+            self.nodes[existing_idx].hash = hash;
+            self.nodes[existing_idx].key = key;
+            self.nodes[existing_idx].layout = layout;
+            self.nodes[existing_idx].measured_w = measured_w;
+            self.touch(existing_idx);
+            return;
+        }
+        let slot_idx = if self.nodes.len() < self.cap {
+            let idx = self.nodes.len();
+            self.nodes.push(TextLayoutLruNode {
+                hash,
+                key,
+                layout,
+                measured_w,
+                prev: None,
+                next: None,
+            });
+            idx
+        } else if let Some(evict_idx) = self.tail {
+            self.detach(evict_idx);
+            let old_hash = self.nodes[evict_idx].hash;
+            self.index.remove(&old_hash);
+            self.nodes[evict_idx].hash = hash;
+            self.nodes[evict_idx].key = key;
+            self.nodes[evict_idx].layout = layout;
+            self.nodes[evict_idx].measured_w = measured_w;
+            evict_idx
+        } else {
+            return;
+        };
+        self.push_front(slot_idx);
+        self.index.insert(hash, slot_idx);
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.index.len()
+    }
+}
+
+/// Quantized stop-palette key for caching `ID2D1LinearGradientBrush` (`WIN-P0-3`).
+/// Zero heap allocations (up to 8 stops covers all 2-stop, 3-stop, and rainbow hue gradients).
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct GradientBrushKey {
+    len: u8,
+    stops: [(u16, u32); 8],
+}
+
+impl GradientBrushKey {
+    fn from_stops(stops_in: &[(f32, RgbaColor)]) -> Option<Self> {
+        if stops_in.is_empty() || stops_in.len() > 8 {
+            return None;
+        }
+        let mut stops = [(0u16, 0u32); 8];
+        for (i, &(pos, col)) in stops_in.iter().enumerate() {
+            let p = (pos.clamp(0.0, 1.0) * 1000.0).round() as u16;
+            let r8 = (col.r.clamp(0.0, 1.0) * 255.0).round() as u32;
+            let g8 = (col.g.clamp(0.0, 1.0) * 255.0).round() as u32;
+            let b8 = (col.b.clamp(0.0, 1.0) * 255.0).round() as u32;
+            let a8 = (col.a.clamp(0.0, 1.0) * 255.0).round() as u32;
+            stops[i] = (p, (r8 << 24) | (g8 << 16) | (b8 << 8) | a8);
+        }
+        Some(Self {
+            len: stops_in.len() as u8,
+            stops,
+        })
+    }
+}
+
+const LINEAR_GRADIENT_CACHE_CAP: usize = 256;
+
+struct GradientBrushCache {
+    entries: HashMap<GradientBrushKey, (u64, ID2D1LinearGradientBrush)>,
+    tick: u64,
+}
+
+impl GradientBrushCache {
+    fn new() -> Self {
+        Self {
+            entries: HashMap::with_capacity(64),
+            tick: 0,
+        }
+    }
+
+    fn get(&mut self, key: &GradientBrushKey) -> Option<ID2D1LinearGradientBrush> {
+        self.tick = self.tick.wrapping_add(1);
+        let tick = self.tick;
+        let entry = self.entries.get_mut(key)?;
+        entry.0 = tick;
+        Some(entry.1.clone())
+    }
+
+    fn insert(&mut self, key: GradientBrushKey, brush: ID2D1LinearGradientBrush) {
+        self.tick = self.tick.wrapping_add(1);
+        if self.entries.len() >= LINEAR_GRADIENT_CACHE_CAP && !self.entries.contains_key(&key) {
+            if let Some(oldest_key) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (t, _))| *t)
+                .map(|(k, _)| *k)
+            {
+                self.entries.remove(&oldest_key);
+            }
+        }
+        self.entries.insert(key, (self.tick, brush));
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
+/// Multi-clip LRU capacity for timeline audio waveforms (`WIN-P0-3`: 1 -> 64).
+pub const WAVEFORM_CACHE_CAPACITY: usize = 64;
+
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) struct WaveformCacheKey {
     pub peaks_len: usize,
     pub peaks_hash: u64,
@@ -259,6 +553,61 @@ pub(crate) struct CachedWaveform {
     pub area_geom: ID2D1PathGeometry1,
     pub line_geom: ID2D1PathGeometry1,
     pub clip_geom: ID2D1RoundedRectangleGeometry,
+}
+
+/// Bounded LRU cache of `CachedWaveform` path geometries (`WIN-P0-3`: prevents multi-clip thrash).
+pub(crate) struct WaveformLruCache {
+    cap: usize,
+    entries: HashMap<WaveformCacheKey, (u64, CachedWaveform)>,
+    tick: u64,
+}
+
+impl WaveformLruCache {
+    pub(crate) fn new(cap: usize) -> Self {
+        let cap = cap.max(1);
+        Self {
+            cap,
+            entries: HashMap::with_capacity(cap.min(64)),
+            tick: 0,
+        }
+    }
+
+    pub(crate) fn get(
+        &mut self,
+        key: &WaveformCacheKey,
+    ) -> Option<(ID2D1PathGeometry1, ID2D1PathGeometry1, ID2D1RoundedRectangleGeometry)> {
+        self.tick = self.tick.wrapping_add(1);
+        let tick = self.tick;
+        let (t, c) = self.entries.get_mut(key)?;
+        *t = tick;
+        Some((c.area_geom.clone(), c.line_geom.clone(), c.clip_geom.clone()))
+    }
+
+    pub(crate) fn insert(&mut self, cached: CachedWaveform) {
+        self.tick = self.tick.wrapping_add(1);
+        let key = cached.key.clone();
+        if self.entries.len() >= self.cap && !self.entries.contains_key(&key) {
+            if let Some(oldest_key) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (t, _))| *t)
+                .map(|(k, _)| k.clone())
+            {
+                self.entries.remove(&oldest_key);
+            }
+        }
+        self.entries.insert(key, (self.tick, cached));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn capacity(&self) -> usize {
+        self.cap
+    }
 }
 
 /// Shared single-device GPU context hosting D3D11, Direct2D, DirectWrite, DirectComposition,
@@ -278,11 +627,13 @@ pub struct ZeroCopyGpuPipeline {
     dashed_stroke_style: Option<ID2D1StrokeStyle>,
     pub(crate) bitmap_cache: RefCell<BitmapCache>,
     brush_cache: RefCell<HashMap<u32, ID2D1SolidColorBrush>>,
-    text_format_cache: RefCell<HashMap<TextFormatKey, IDWriteTextFormat>>,
-    text_layout_cache: RefCell<HashMap<TextLayoutKey, (IDWriteTextLayout, f32)>>,
+    linear_gradient_cache: RefCell<GradientBrushCache>,
+    text_format_cache: RefCell<HashMap<TextFormatKey, (IDWriteTextFormat, Option<IDWriteInlineObject>)>>,
+    text_layout_cache: RefCell<TextLayoutLruCache>,
     icon_cache: RefCell<IconGeometryCache>,
     viewport_mask_cache: RefCell<Option<([i32; 4], ID2D1PathGeometry1)>>,
-    pub(crate) waveform_cache: RefCell<Option<CachedWaveform>>,
+    pub(crate) playhead_head_geom: RefCell<Option<ID2D1PathGeometry1>>,
+    pub(crate) waveform_cache: RefCell<WaveformLruCache>,
     public_dir: Option<std::path::PathBuf>,
     vs: ID3D11VertexShader,
     ps: ID3D11PixelShader,
@@ -292,6 +643,7 @@ pub struct ZeroCopyGpuPipeline {
     blit_sampler: ID3D11SamplerState,
     cbuffer: ID3D11Buffer,
     perf_telemetry: RefCell<PerfTelemetry>,
+    export_preview_paused: Cell<bool>,
     #[cfg(feature = "compositor-bridge")]
     compositor_session: RefCell<Option<crate::compositor_bridge::CompositorLiveSession>>,
     #[cfg(feature = "compositor-bridge")]
@@ -573,11 +925,13 @@ impl ZeroCopyGpuPipeline {
             dashed_stroke_style,
             bitmap_cache: RefCell::new(BitmapCache::default()),
             brush_cache: RefCell::new(HashMap::with_capacity(64)),
+            linear_gradient_cache: RefCell::new(GradientBrushCache::new()),
             text_format_cache: RefCell::new(HashMap::with_capacity(32)),
-            text_layout_cache: RefCell::new(HashMap::with_capacity(256)),
+            text_layout_cache: RefCell::new(TextLayoutLruCache::new(TEXT_LAYOUT_CACHE_CAPACITY)),
             icon_cache: RefCell::new(IconGeometryCache::default()),
             viewport_mask_cache: RefCell::new(None),
-            waveform_cache: RefCell::new(None),
+            playhead_head_geom: RefCell::new(None),
+            waveform_cache: RefCell::new(WaveformLruCache::new(WAVEFORM_CACHE_CAPACITY)),
             public_dir,
             vs: vs.context("missing VS")?,
             ps: ps.context("missing PS")?,
@@ -585,6 +939,7 @@ impl ZeroCopyGpuPipeline {
             blit_sampler: blit_sampler.context("missing blit sampler")?,
             cbuffer: cbuffer.context("missing constant buffer")?,
             perf_telemetry: RefCell::new(PerfTelemetry::disabled()),
+            export_preview_paused: Cell::new(false),
             #[cfg(feature = "compositor-bridge")]
             compositor_session: RefCell::new(None),
             #[cfg(feature = "compositor-bridge")]
@@ -608,6 +963,21 @@ impl ZeroCopyGpuPipeline {
 
     pub fn set_perf_telemetry(&self, telemetry: PerfTelemetry) {
         *self.perf_telemetry.borrow_mut() = telemetry;
+    }
+
+    /// Pause or resume live async video preview decoding & GPU composition during active export (`EXP-P0-1`).
+    pub fn set_export_preview_paused(&self, paused: bool) {
+        self.export_preview_paused.set(paused);
+        #[cfg(feature = "compositor-bridge")]
+        {
+            if let Some(worker) = self.async_video_worker.borrow().as_ref() {
+                worker.set_paused(paused);
+            }
+        }
+    }
+
+    pub fn is_export_preview_paused(&self) -> bool {
+        self.export_preview_paused.get()
     }
 
     /// Attach a low-latency zero-copy `DirectComposition` swapchain visual to `hwnd`
@@ -845,6 +1215,9 @@ impl ZeroCopyGpuPipeline {
         scale: f32,
         doc_changed: bool,
     ) {
+        if self.export_preview_paused.get() {
+            return;
+        }
         #[cfg(feature = "compositor-bridge")]
         {
             if state.mode != EditorWorkspaceMode::Edit || state.doc.timeline.clips.is_empty() {
@@ -1135,19 +1508,32 @@ impl ZeroCopyGpuPipeline {
         let tokens = state.tokens();
 
         #[cfg(feature = "compositor-bridge")]
+        let mut blitted_main_slot: Option<usize> = None;
+        #[cfg(feature = "compositor-bridge")]
+        let mut blitted_clip_slot: Option<usize> = None;
+
+        #[cfg(feature = "compositor-bridge")]
         let composited_via_bridge = if state.mode == EditorWorkspaceMode::Edit
             && !state.doc.timeline.clips.is_empty()
         {
             if use_async_video {
-                // Non-blocking live path: submit latest timestamp to background worker and
-                // immediately blit the latest published zero-copy GPU SRV (`< 0.1 ms`!).
-                self.submit_async_video_target(state, layout, scale, state.scene_dirty);
+                // Non-blocking live path: submit latest timestamp to background worker (unless
+                // live preview is paused for export, `EXP-P0-1`) and immediately blit the latest
+                // published zero-copy GPU SRV synchronized via D3D11.4 GPU fence (`WIN-P0-1`)!
+                if !self.export_preview_paused.get() {
+                    self.submit_async_video_target(state, layout, scale, state.scene_dirty);
+                }
                 let latest = self
                     .async_video_worker
                     .borrow()
                     .as_ref()
-                    .and_then(|w| w.latest_srv().map(|s| (s, w.published_generation())));
-                if let Some(((srv, _sw, _sh), pub_gen)) = latest {
+                    .and_then(|w| {
+                        let (srv, sw, sh, slot_idx, fence_val) = w.latest_srv_with_sync()?;
+                        w.wait_ui_gpu(&self.d3d_context, fence_val);
+                        Some(((srv, sw, sh, slot_idx), w.published_generation()))
+                    });
+                if let Some(((srv, _sw, _sh, slot_idx), pub_gen)) = latest {
+                    blitted_main_slot = Some(slot_idx);
                     unsafe {
                         // Direct2D leaves custom blend, depth/stencil, scissor, and rasterizer
                         // states bound after `EndDraw()` — reset them explicitly before raw D3D11!
@@ -1336,6 +1722,23 @@ impl ZeroCopyGpuPipeline {
             }
         }
 
+        // Queue GPU-side Wait before `BeginDraw()` when `EditClip` / `AvatarScriptStudio` will
+        // sample a cross-device shared VRAM texture via Direct2D (`WIN-P0-1`).
+        #[cfg(feature = "compositor-bridge")]
+        if use_async_video
+            && matches!(
+                state.dialog,
+                ActiveDialog::EditClip | ActiveDialog::AvatarScriptStudio
+            )
+        {
+            if let Some(w) = self.async_video_worker.borrow().as_ref() {
+                if let Some((_, _, _, clip_idx, clip_fence)) = w.latest_clip_tex_with_sync() {
+                    w.wait_ui_gpu(&self.d3d_context, clip_fence);
+                    blitted_clip_slot = Some(clip_idx);
+                }
+            }
+        }
+
         // Direct2D + DirectWrite overlay drawing onto the EXACT SAME GPU texture (`IDXGISurface`)
         // using logical DIP coordinates with the live monitor DPI applied.
         // Guarantee `EndDraw()` + `SetTarget(None)` ALWAYS run even if scene drawing errors,
@@ -1352,6 +1755,16 @@ impl ZeroCopyGpuPipeline {
                 .EndDraw(None, None)
                 .context("ID2D1DeviceContext::EndDraw failed");
             self.d2d_context.SetTarget(None);
+            #[cfg(feature = "compositor-bridge")]
+            if blitted_main_slot.is_some() || blitted_clip_slot.is_some() {
+                if let Some(w) = self.async_video_worker.borrow().as_ref() {
+                    w.signal_ui_read_complete(
+                        &self.d3d_context,
+                        blitted_main_slot,
+                        blitted_clip_slot,
+                    );
+                }
+            }
             draw_res?;
             end_res?;
         }
@@ -1584,15 +1997,15 @@ impl ZeroCopyGpuPipeline {
         }
         {
             let mut cache = self.bitmap_cache.borrow_mut();
-            if let Some(logo_bmp) = cache.get_brand_logo(&self.d2d_context) {
+            if let Some(logo_bmp) = cache.get_brand_logo(&self.d2d_context).cloned() {
                 let logo_x = if layout.rtl {
                     layout.brand_menu_btn.x + layout.brand_menu_btn.width - 31.0
                 } else {
                     layout.brand_menu_btn.x + 7.0
                 };
-                draw_rounded_cover_bitmap(
+                cache.draw_rounded_cover(
                     &self.d2d_context,
-                    logo_bmp,
+                    &logo_bmp,
                     RectF {
                         x: logo_x,
                         y: layout.brand_menu_btn.y + (layout.brand_menu_btn.height - 24.0) * 0.5,
@@ -3131,10 +3544,11 @@ impl ZeroCopyGpuPipeline {
         } else if !wp_trimmed.is_empty() {
             let resolved = crate::settings_store::resolve_bundled_asset_path(wp_trimmed);
             let mut cache = self.bitmap_cache.borrow_mut();
-            if let Some(bmp) =
-                cache.get_file_bitmap(&self.d2d_context, std::path::Path::new(&resolved))
+            if let Some(bmp) = cache
+                .get_file_bitmap(&self.d2d_context, std::path::Path::new(&resolved))
+                .cloned()
             {
-                draw_rounded_cover_bitmap(&self.d2d_context, bmp, vp_r, 10.0);
+                cache.draw_rounded_cover(&self.d2d_context, &bmp, vp_r, 10.0);
             }
         }
         if state.bg_blur_pct > 1.0 {
@@ -5249,10 +5663,12 @@ impl ZeroCopyGpuPipeline {
                         self.fill_round(ctrl.rect, 10.0, &card_bg);
                         {
                             let mut cache = self.bitmap_cache.borrow_mut();
-                            if let Some(bmp) = cache.get_guide_image(&self.d2d_context, *img_idx) {
-                                draw_rounded_cover_bitmap(
+                            if let Some(bmp) =
+                                cache.get_guide_image(&self.d2d_context, *img_idx).cloned()
+                            {
+                                cache.draw_rounded_cover(
                                     &self.d2d_context,
-                                    bmp,
+                                    &bmp,
                                     ctrl.rect,
                                     10.0,
                                 );
@@ -5314,11 +5730,11 @@ impl ZeroCopyGpuPipeline {
                     ControlVisual::AvatarStudioFrame => {
                         let mut drew_img = false;
                         if ctrl.active {
-                            let cache = self.bitmap_cache.borrow();
-                            if let Some(bmp) = cache.get_cached_bitmap("__live_cam__") {
-                                draw_fitted_frame_bitmap(
+                            let mut cache = self.bitmap_cache.borrow_mut();
+                            if let Some(bmp) = cache.get_cached_bitmap("__live_cam__").cloned() {
+                                cache.draw_fitted_frame(
                                     &self.d2d_context,
-                                    bmp,
+                                    &bmp,
                                     ctrl.rect,
                                     12.0,
                                     0,
@@ -5329,11 +5745,14 @@ impl ZeroCopyGpuPipeline {
                             }
                         } else if !ctrl.label.trim().is_empty() {
                             let mut cache = self.bitmap_cache.borrow_mut();
-                            if let Some(bmp) = cache.get_file_bitmap(
-                                &self.d2d_context,
-                                std::path::Path::new(&ctrl.label),
-                            ) {
-                                draw_rounded_cover_bitmap(&self.d2d_context, bmp, ctrl.rect, 12.0);
+                            if let Some(bmp) = cache
+                                .get_file_bitmap(
+                                    &self.d2d_context,
+                                    std::path::Path::new(&ctrl.label),
+                                )
+                                .cloned()
+                            {
+                                cache.draw_rounded_cover(&self.d2d_context, &bmp, ctrl.rect, 12.0);
                                 drew_img = true;
                             }
                         }
@@ -6532,9 +6951,9 @@ impl ZeroCopyGpuPipeline {
                         let mut drew_live_thumb = false;
                         if let Some(src_id) = src_id_opt {
                             let tkey = format!("__src_thumb__:{src_id}");
-                            let cache = self.bitmap_cache.borrow();
-                            if let Some(bmp) = cache.get_cached_bitmap(&tkey) {
-                                draw_rounded_cover_bitmap(&self.d2d_context, bmp, thumb_r, 7.0);
+                            let mut cache = self.bitmap_cache.borrow_mut();
+                            if let Some(bmp) = cache.get_cached_bitmap(&tkey).cloned() {
+                                cache.draw_rounded_cover(&self.d2d_context, &bmp, thumb_r, 7.0);
                                 drew_live_thumb = true;
                             }
                         }
@@ -6624,17 +7043,17 @@ impl ZeroCopyGpuPipeline {
                         let mut label_x = ctrl.rect.x + 12.0;
                         if let Some(src_id) = src_id_opt {
                             let ikey = format!("__src_icon__:{src_id}");
-                            let cache = self.bitmap_cache.borrow();
-                            if let Some(icon_bmp) = cache.get_cached_bitmap(&ikey) {
+                            let mut cache = self.bitmap_cache.borrow_mut();
+                            if let Some(icon_bmp) = cache.get_cached_bitmap(&ikey).cloned() {
                                 let ir = RectF {
                                     x: ctrl.rect.x + 10.0,
                                     y: ctrl.rect.y + ctrl.rect.height - 26.0,
                                     width: 16.0,
                                     height: 16.0,
                                 };
-                                draw_fitted_frame_bitmap(
+                                cache.draw_fitted_frame(
                                     &self.d2d_context,
-                                    icon_bmp,
+                                    &icon_bmp,
                                     ir,
                                     2.0,
                                     0,
@@ -7012,12 +7431,11 @@ impl ZeroCopyGpuPipeline {
                             let mut drew_bmp = false;
                             if let Some(ref pub_dir) = self.public_dir {
                                 let mut cache = self.bitmap_cache.borrow_mut();
-                                if let Some(bmp) = cache.get_wallpaper_thumb(
-                                    &self.d2d_context,
-                                    pub_dir,
-                                    *num,
-                                ) {
-                                    draw_rounded_cover_bitmap(&self.d2d_context, bmp, ctrl.rect, 5.0);
+                                if let Some(bmp) = cache
+                                    .get_wallpaper_thumb(&self.d2d_context, pub_dir, *num)
+                                    .cloned()
+                                {
+                                    cache.draw_rounded_cover(&self.d2d_context, &bmp, ctrl.rect, 5.0);
                                     drew_bmp = true;
                                 }
                             }
@@ -7029,11 +7447,14 @@ impl ZeroCopyGpuPipeline {
                             let mut drew_bmp = false;
                             {
                                 let mut cache = self.bitmap_cache.borrow_mut();
-                                if let Some(bmp) = cache.get_file_bitmap(
-                                    &self.d2d_context,
-                                    std::path::Path::new(path),
-                                ) {
-                                    draw_rounded_cover_bitmap(&self.d2d_context, bmp, ctrl.rect, 5.0);
+                                if let Some(bmp) = cache
+                                    .get_file_bitmap(
+                                        &self.d2d_context,
+                                        std::path::Path::new(path),
+                                    )
+                                    .cloned()
+                                {
+                                    cache.draw_rounded_cover(&self.d2d_context, &bmp, ctrl.rect, 5.0);
                                     drew_bmp = true;
                                 }
                             }
@@ -7079,12 +7500,15 @@ impl ZeroCopyGpuPipeline {
                             let mut drew_sprite = false;
                             if let Some(ref pub_dir) = self.public_dir {
                                 let mut cache = self.bitmap_cache.borrow_mut();
-                                if let Some(bmp) = cache.get_cursor_sprite(
-                                    &self.d2d_context,
-                                    pub_dir,
-                                    theme_id,
-                                    "arrow",
-                                ) {
+                                if let Some(bmp) = cache
+                                    .get_cursor_sprite(
+                                        &self.d2d_context,
+                                        pub_dir,
+                                        theme_id,
+                                        "arrow",
+                                    )
+                                    .cloned()
+                                {
                                     let icon_sz = (ctrl.rect.width * 0.54).clamp(20.0, 28.0);
                                     let icon_r = RectF {
                                         x: ctrl.rect.x + (ctrl.rect.width - icon_sz) * 0.5,
@@ -7092,9 +7516,9 @@ impl ZeroCopyGpuPipeline {
                                         width: icon_sz,
                                         height: icon_sz,
                                     };
-                                    draw_fitted_frame_bitmap(
+                                    cache.draw_fitted_frame(
                                         &self.d2d_context,
-                                        bmp,
+                                        &bmp,
                                         icon_r,
                                         0.0,
                                         0,
@@ -8367,9 +8791,9 @@ impl ZeroCopyGpuPipeline {
                 let bg = self.make_brush(RgbaColor::from_hex(0x0b1018, 1.0))?;
                 self.fill_round(r, 8.0, &bg);
                 if has_webcam_asset {
-                    let cache = self.bitmap_cache.borrow();
-                    if let Some(bmp) = cache.get_cached_bitmap("__cam_static__") {
-                        draw_fitted_frame_bitmap(&self.d2d_context, bmp, r, 8.0, 0, state.cam_mirror, true);
+                    let mut cache = self.bitmap_cache.borrow_mut();
+                    if let Some(bmp) = cache.get_cached_bitmap("__cam_static__").cloned() {
+                        cache.draw_fitted_frame(&self.d2d_context, &bmp, r, 8.0, 0, state.cam_mirror, true);
                         drew_real_webcam = true;
                     }
                 }
@@ -8398,9 +8822,9 @@ impl ZeroCopyGpuPipeline {
                 }
                 self.d2d_context.PopAxisAlignedClip();
                 if has_webcam_asset {
-                    let cache = self.bitmap_cache.borrow();
-                    if let Some(cutout) = cache.get_cached_bitmap("__cam_cutout__") {
-                        draw_fitted_frame_bitmap(&self.d2d_context, cutout, r, 8.0, 0, state.cam_mirror, true);
+                    let mut cache = self.bitmap_cache.borrow_mut();
+                    if let Some(cutout) = cache.get_cached_bitmap("__cam_cutout__").cloned() {
+                        cache.draw_fitted_frame(&self.d2d_context, &cutout, r, 8.0, 0, state.cam_mirror, true);
                         drew_real_webcam = true;
                     }
                 }
@@ -8410,17 +8834,17 @@ impl ZeroCopyGpuPipeline {
                 self.fill_round(r, 8.0, &bg);
                 let mut drew_bg = false;
                 if has_webcam_asset {
-                    let cache = self.bitmap_cache.borrow();
+                    let mut cache = self.bitmap_cache.borrow_mut();
                     // NEVER draw sharp `raw_bmp` behind blur (`#225`): run Direct2D GPU
                     // `CLSID_D2D1GaussianBlur` directly on `__cam_static__` so `Blur intensity`
                     // responds in real time (0..100%), falling back to the 3-pass `__cam_blur__`
                     // bitmap at 100% opacity if effect creation is ever unavailable.
-                    if let Some(raw_bmp) = cache.get_cached_bitmap("__cam_static__") {
+                    if let Some(raw_bmp) = cache.get_cached_bitmap("__cam_static__").cloned() {
                         let mut fx = self.cam_blur_effect.borrow_mut();
                         if draw_gaussian_blurred_cover_bitmap(
                             &self.d2d_context,
                             &mut fx,
-                            raw_bmp,
+                            &raw_bmp,
                             r,
                             8.0,
                             state.cam_mirror,
@@ -8430,10 +8854,10 @@ impl ZeroCopyGpuPipeline {
                         }
                     }
                     if !drew_bg {
-                        if let Some(blur_bmp) = cache.get_cached_bitmap("__cam_blur__") {
-                            draw_fitted_frame_bitmap(
+                        if let Some(blur_bmp) = cache.get_cached_bitmap("__cam_blur__").cloned() {
+                            cache.draw_fitted_frame(
                                 &self.d2d_context,
-                                blur_bmp,
+                                &blur_bmp,
                                 r,
                                 8.0,
                                 0,
@@ -8443,8 +8867,8 @@ impl ZeroCopyGpuPipeline {
                             drew_bg = true;
                         }
                     }
-                    if let Some(cutout) = cache.get_cached_bitmap("__cam_cutout__") {
-                        draw_fitted_frame_bitmap(&self.d2d_context, cutout, r, 8.0, 0, state.cam_mirror, true);
+                    if let Some(cutout) = cache.get_cached_bitmap("__cam_cutout__").cloned() {
+                        cache.draw_fitted_frame(&self.d2d_context, &cutout, r, 8.0, 0, state.cam_mirror, true);
                         drew_real_webcam = true;
                     }
                 }
@@ -8499,8 +8923,11 @@ impl ZeroCopyGpuPipeline {
                     {
                         if let Some(ref pub_dir) = self.public_dir {
                             let mut cache = self.bitmap_cache.borrow_mut();
-                            if let Some(bmp) = cache.get_wallpaper_thumb(&self.d2d_context, pub_dir, num) {
-                                draw_rounded_cover_bitmap(&self.d2d_context, bmp, r, 8.0);
+                            if let Some(bmp) = cache
+                                .get_wallpaper_thumb(&self.d2d_context, pub_dir, num)
+                                .cloned()
+                            {
+                                cache.draw_rounded_cover(&self.d2d_context, &bmp, r, 8.0);
                                 drew_custom_bg = true;
                             }
                         }
@@ -8509,8 +8936,8 @@ impl ZeroCopyGpuPipeline {
                     let p = std::path::Path::new(custom.trim_start_matches("file:///"));
                     if p.is_file() {
                         let mut cache = self.bitmap_cache.borrow_mut();
-                        if let Some(bmp) = cache.get_file_bitmap(&self.d2d_context, p) {
-                            draw_rounded_cover_bitmap(&self.d2d_context, bmp, r, 8.0);
+                        if let Some(bmp) = cache.get_file_bitmap(&self.d2d_context, p).cloned() {
+                            cache.draw_rounded_cover(&self.d2d_context, &bmp, r, 8.0);
                             drew_custom_bg = true;
                         }
                     }
@@ -8522,9 +8949,9 @@ impl ZeroCopyGpuPipeline {
                     self.fill_round(r, 8.0, &bg);
                 }
                 if has_webcam_asset {
-                    let cache = self.bitmap_cache.borrow();
-                    if let Some(cutout) = cache.get_cached_bitmap("__cam_cutout__") {
-                        draw_fitted_frame_bitmap(&self.d2d_context, cutout, r, 8.0, 0, state.cam_mirror, true);
+                    let mut cache = self.bitmap_cache.borrow_mut();
+                    if let Some(cutout) = cache.get_cached_bitmap("__cam_cutout__").cloned() {
+                        cache.draw_fitted_frame(&self.d2d_context, &cutout, r, 8.0, 0, state.cam_mirror, true);
                         drew_real_webcam = true;
                     }
                 }
@@ -9632,19 +10059,20 @@ impl ZeroCopyGpuPipeline {
         if state.rec_camera {
             let mut drew_live_cam = false;
             {
-                let cache = self.bitmap_cache.borrow();
-                if let Some(bmp) = cache.get_cached_bitmap("__live_cam__") {
-                    draw_fitted_frame_bitmap(&self.d2d_context, bmp, pv, 14.0, 0, true, true);
+                let mut cache = self.bitmap_cache.borrow_mut();
+                if let Some(bmp) = cache.get_cached_bitmap("__live_cam__").cloned() {
+                    cache.draw_fitted_frame(&self.d2d_context, &bmp, pv, 14.0, 0, true, true);
                     drew_live_cam = true;
                 }
             }
             if !drew_live_cam {
                 if let Some(ref bytes) = state.rec_camera_preview_png {
                     let mut cache = self.bitmap_cache.borrow_mut();
-                    if let Some(bmp) =
-                        cache.set_memory_png_bitmap(&self.d2d_context, "__rec_cam_preview__", bytes)
+                    if let Some(bmp) = cache
+                        .set_memory_png_bitmap(&self.d2d_context, "__rec_cam_preview__", bytes)
+                        .cloned()
                     {
-                        draw_rounded_cover_bitmap(&self.d2d_context, bmp, pv, 14.0);
+                        cache.draw_rounded_cover(&self.d2d_context, &bmp, pv, 14.0);
                         drew_live_cam = true;
                     }
                 }
@@ -9992,6 +10420,39 @@ impl ZeroCopyGpuPipeline {
         end: D2D_POINT_2F,
         stops_in: &[(f32, RgbaColor)],
     ) -> Option<ID2D1LinearGradientBrush> {
+        if let Some(key) = GradientBrushKey::from_stops(stops_in) {
+            if let Some(cached) = self.linear_gradient_cache.borrow_mut().get(&key) {
+                cached.SetStartPoint(start);
+                cached.SetEndPoint(end);
+                return Some(cached);
+            }
+            let rt: ID2D1RenderTarget = self.d2d_context.cast().ok()?;
+            let mut stops = [D2D1_GRADIENT_STOP::default(); 8];
+            let n = stops_in.len();
+            for (i, &(pos, col)) in stops_in.iter().enumerate() {
+                stops[i] = D2D1_GRADIENT_STOP {
+                    position: pos,
+                    color: D2D1_COLOR_F {
+                        r: col.r,
+                        g: col.g,
+                        b: col.b,
+                        a: col.a,
+                    },
+                };
+            }
+            let stop_col = rt
+                .CreateGradientStopCollection(&stops[..n], D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
+                .ok()?;
+            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: start,
+                endPoint: end,
+            };
+            let brush = rt.CreateLinearGradientBrush(&props, None, &stop_col).ok()?;
+            self.linear_gradient_cache
+                .borrow_mut()
+                .insert(key, brush.clone());
+            return Some(brush);
+        }
         let rt: ID2D1RenderTarget = self.d2d_context.cast().ok()?;
         let stops: Vec<D2D1_GRADIENT_STOP> = stops_in
             .iter()
@@ -10268,8 +10729,9 @@ impl ZeroCopyGpuPipeline {
         if rect.width <= 2.0 || rect.height <= 2.0 {
             return Ok(());
         }
-        let (format, _, _) = self.get_or_create_text_format(locale, font_size, weight, family)?;
-        let layout = self.create_styled_text_layout(
+        // `ellipsized = true` uses a dedicated cache key and applies the cached
+        // `IDWriteInlineObject` trimming sign ONCE at layout creation (`WIN-P0-3`).
+        let (layout, _) = self.get_or_create_styled_text_layout(
             text,
             locale,
             font_size,
@@ -10279,15 +10741,8 @@ impl ZeroCopyGpuPipeline {
             TextWrapMode::SingleLineCenter,
             rect.width,
             rect.height,
+            true,
         )?;
-        let trimming = DWRITE_TRIMMING {
-            granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-            delimiter: 0,
-            delimiterCount: 0,
-        };
-        if let Ok(sign) = self.dwrite_factory.CreateEllipsisTrimmingSign(&format) {
-            let _ = layout.SetTrimming(&trimming, &sign);
-        }
         let brush = self.make_brush(color)?;
         self.d2d_context.DrawTextLayout(
             D2D_POINT_2F {
@@ -10384,7 +10839,7 @@ impl ZeroCopyGpuPipeline {
         font_size: f32,
         weight: DWRITE_FONT_WEIGHT,
         family: FontFamilyKind,
-    ) -> Result<(IDWriteTextFormat, bool, bool)> {
+    ) -> Result<(IDWriteTextFormat, Option<IDWriteInlineObject>, bool, bool)> {
         let rtl = is_rtl_locale(locale);
         let use_tabular = matches!(family, FontFamilyKind::UiTabular | FontFamilyKind::Mono);
         let key = TextFormatKey {
@@ -10394,8 +10849,8 @@ impl ZeroCopyGpuPipeline {
             rtl,
             locale: locale.to_string(),
         };
-        if let Some(hit) = self.text_format_cache.borrow().get(&key) {
-            return Ok((hit.clone(), rtl, use_tabular));
+        if let Some((fmt, sign)) = self.text_format_cache.borrow().get(&key) {
+            return Ok((fmt.clone(), sign.clone(), rtl, use_tabular));
         }
         let wide_locale: Vec<u16> = locale.encode_utf16().chain(Some(0)).collect();
         let (font_name, font_collection) = match family {
@@ -10431,12 +10886,14 @@ impl ZeroCopyGpuPipeline {
                 PCWSTR(wide_locale.as_ptr()),
             )
         }?;
+        // Pre-cache one `CreateEllipsisTrimmingSign` COM object per `TextFormat` (`WIN-P0-3`).
+        let ellipsis_sign = unsafe { self.dwrite_factory.CreateEllipsisTrimmingSign(&format).ok() };
         let mut fc = self.text_format_cache.borrow_mut();
         if fc.len() >= 128 {
             fc.clear();
         }
-        fc.insert(key, format.clone());
-        Ok((format, rtl, use_tabular))
+        fc.insert(key, (format.clone(), ellipsis_sign.clone()));
+        Ok((format, ellipsis_sign, rtl, use_tabular))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -10453,7 +10910,7 @@ impl ZeroCopyGpuPipeline {
         max_h: f32,
     ) -> Result<IDWriteTextLayout> {
         let (layout, _) = self.get_or_create_styled_text_layout(
-            text, locale, font_size, weight, family, align, wrap_mode, max_w, max_h,
+            text, locale, font_size, weight, family, align, wrap_mode, max_w, max_h, false,
         )?;
         Ok(layout)
     }
@@ -10714,28 +11171,43 @@ impl ZeroCopyGpuPipeline {
         wrap_mode: TextWrapMode,
         max_w: f32,
         max_h: f32,
+        ellipsized: bool,
     ) -> Result<(IDWriteTextLayout, f32)> {
         let rtl = is_rtl_locale(locale);
-        let fmt_key = TextFormatKey {
+        let size_tenths = (font_size * 10.0).round().max(10.0) as u32;
+        let max_w_px = max_w.max(1.0).round() as i32;
+        let max_h_px = max_h.max(1.0).round() as i32;
+        let hash = TextLayoutKey::hash_borrowed(
+            text,
             family,
-            weight: weight.0,
-            size_tenths: (font_size * 10.0).round().max(10.0) as u32,
+            weight.0,
+            size_tenths,
             rtl,
-            locale: locale.to_string(),
-        };
-        let layout_key = TextLayoutKey {
-            text: text.to_string(),
-            format: fmt_key,
+            locale,
             align,
-            wrap: wrap_mode,
-            max_w_px: max_w.max(1.0).round() as i32,
-            max_h_px: max_h.max(1.0).round() as i32,
-        };
-        if let Some((hit, width)) = self.text_layout_cache.borrow().get(&layout_key) {
-            return Ok((hit.clone(), *width));
+            wrap_mode,
+            max_w_px,
+            max_h_px,
+            ellipsized,
+        );
+        if let Some(hit) = self.text_layout_cache.borrow_mut().get_borrowed(
+            hash,
+            text,
+            family,
+            weight.0,
+            size_tenths,
+            rtl,
+            locale,
+            align,
+            wrap_mode,
+            max_w_px,
+            max_h_px,
+            ellipsized,
+        ) {
+            return Ok(hit);
         }
 
-        let (format, rtl, use_tabular) =
+        let (format, ellipsis_sign, rtl, use_tabular) =
             self.get_or_create_text_format(locale, font_size, weight, family)?;
         let wide_text: Vec<u16> = text.encode_utf16().collect();
         let layout: IDWriteTextLayout = unsafe {
@@ -10798,6 +11270,16 @@ impl ZeroCopyGpuPipeline {
                     layout.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
                 }
             }
+            if ellipsized {
+                let trimming = DWRITE_TRIMMING {
+                    granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                    delimiter: 0,
+                    delimiterCount: 0,
+                };
+                if let Some(ref sign) = ellipsis_sign {
+                    let _ = layout.SetTrimming(&trimming, sign);
+                }
+            }
         }
         let mut metrics = DWRITE_TEXT_METRICS::default();
         let measured_w = if unsafe { layout.GetMetrics(&mut metrics) }.is_ok() {
@@ -10805,11 +11287,22 @@ impl ZeroCopyGpuPipeline {
         } else {
             (text.chars().count() as f32) * font_size * 0.56
         };
-        let mut lc = self.text_layout_cache.borrow_mut();
-        if lc.len() >= 512 {
-            lc.clear();
-        }
-        lc.insert(layout_key, (layout.clone(), measured_w));
+        let layout_key = TextLayoutKey {
+            text: text.to_string(),
+            family,
+            weight: weight.0,
+            size_tenths,
+            rtl,
+            locale: locale.to_string(),
+            align,
+            wrap: wrap_mode,
+            max_w_px,
+            max_h_px,
+            ellipsized,
+        };
+        self.text_layout_cache
+            .borrow_mut()
+            .insert(hash, layout_key, layout.clone(), measured_w);
         Ok((layout, measured_w))
     }
 
@@ -10831,6 +11324,7 @@ impl ZeroCopyGpuPipeline {
             TextWrapMode::SingleLineCenter,
             2048.0,
             64.0,
+            false,
         ) {
             Ok((_, w)) => w,
             Err(_) => (text.chars().count() as f32) * font_size * 0.56,
@@ -11507,4 +12001,339 @@ fn utf16_offset_to_char_idx(s: &str, target_u16: u32) -> usize {
         u16_pos += ch.len_utf16() as u32;
     }
     s.chars().count()
+}
+
+#[cfg(test)]
+mod perf_regression_tests {
+    use super::*;
+    use openscreen_core::document::{create_empty_document, AxcutClip, RegionOrigin};
+
+    #[test]
+    fn win_p0_3_waveform_cache_retains_64_multi_clip_entries_and_evicts_lru() {
+        let gpu = ZeroCopyGpuPipeline::new().expect("ZeroCopyGpuPipeline::new");
+        assert!(
+            gpu.waveform_cache.borrow().capacity() >= 64,
+            "waveform_cache capacity must be >= 64 for multi-clip timelines"
+        );
+
+        let make_entry = |idx: i32| -> CachedWaveform {
+            let key = WaveformCacheKey {
+                peaks_len: 128,
+                peaks_hash: 0x1000 + idx as u64,
+                wave_rect: [idx * 10, 400, 120, 40],
+                clip_rect: [idx * 10, 380, 120, 66],
+                radius_tenths: 120,
+                gain_tenths: 20,
+            };
+            unsafe {
+                let area_geom = gpu.d2d_factory.CreatePathGeometry().expect("area path");
+                let line_geom = gpu.d2d_factory.CreatePathGeometry().expect("line path");
+                let clip_geom = gpu
+                    .d2d_factory
+                    .CreateRoundedRectangleGeometry(&D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: 0.0,
+                            top: 0.0,
+                            right: 120.0,
+                            bottom: 66.0,
+                        },
+                        radiusX: 12.0,
+                        radiusY: 12.0,
+                    })
+                    .expect("clip rounded rect");
+                CachedWaveform {
+                    key,
+                    area_geom,
+                    line_geom,
+                    clip_geom,
+                }
+            }
+        };
+
+        // Insert 64 distinct multi-clip waveforms -> ALL 64 must be retained simultaneously.
+        let mut keys = Vec::with_capacity(65);
+        for i in 0..64 {
+            let entry = make_entry(i);
+            keys.push(entry.key.clone());
+            gpu.waveform_cache.borrow_mut().insert(entry);
+        }
+        assert_eq!(gpu.waveform_cache.borrow().len(), 64);
+        for k in &keys {
+            assert!(
+                gpu.waveform_cache.borrow_mut().get(k).is_some(),
+                "all 64 multi-clip waveforms must hit cache without thrashing"
+            );
+        }
+
+        // Touch key #0 so key #1 becomes LRU, then insert key #64 -> key #0 stays, key #1 evicts.
+        assert!(gpu.waveform_cache.borrow_mut().get(&keys[0]).is_some());
+        let extra = make_entry(64);
+        let extra_key = extra.key.clone();
+        gpu.waveform_cache.borrow_mut().insert(extra);
+        assert_eq!(gpu.waveform_cache.borrow().len(), 64);
+        assert!(
+            gpu.waveform_cache.borrow_mut().get(&keys[0]).is_some(),
+            "MRU key #0 must stay resident"
+        );
+        assert!(
+            gpu.waveform_cache.borrow_mut().get(&keys[1]).is_none(),
+            "LRU key #1 must be evicted when capacity 64 is exceeded"
+        );
+        assert!(gpu.waveform_cache.borrow_mut().get(&extra_key).is_some());
+    }
+
+    #[test]
+    fn win_p0_3_text_layout_cache_2048_lru_and_cached_ellipsis_sign() {
+        let gpu = ZeroCopyGpuPipeline::new().expect("ZeroCopyGpuPipeline::new");
+
+        // Hot static label created first.
+        let (hot_l1, _) = gpu
+            .get_or_create_styled_text_layout(
+                "OpenScreen",
+                "en",
+                15.0,
+                DWRITE_FONT_WEIGHT_BOLD,
+                FontFamilyKind::Ui,
+                TextAlignKind::Natural,
+                TextWrapMode::SingleLineCenter,
+                160.0,
+                32.0,
+                false,
+            )
+            .expect("hot label layout");
+        let hot_ptr = hot_l1.as_raw();
+
+        // Churn 600 unique timecode strings (> old 512 wipe-all cliff!).
+        for i in 0..600 {
+            let tc = format!("0:{:02}.{:02}", i / 100, i % 100);
+            let _ = gpu
+                .get_or_create_styled_text_layout(
+                    &tc,
+                    "en",
+                    13.0,
+                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                    FontFamilyKind::UiTabular,
+                    TextAlignKind::Natural,
+                    TextWrapMode::SingleLineCenter,
+                    120.0,
+                    24.0,
+                    false,
+                )
+                .expect("timecode layout");
+        }
+        assert_eq!(
+            gpu.text_layout_cache.borrow().len(),
+            601,
+            "601 layouts must all stay resident with no 512 wipe-all cliff"
+        );
+        let (hot_l2, _) = gpu
+            .get_or_create_styled_text_layout(
+                "OpenScreen",
+                "en",
+                15.0,
+                DWRITE_FONT_WEIGHT_BOLD,
+                FontFamilyKind::Ui,
+                TextAlignKind::Natural,
+                TextWrapMode::SingleLineCenter,
+                160.0,
+                32.0,
+                false,
+            )
+            .expect("hot label hit");
+        assert_eq!(
+            hot_l2.as_raw(),
+            hot_ptr,
+            "hot static layout must be reused from LRU cache without reallocation"
+        );
+
+        // Ellipsized vs non-ellipsized layouts must stay isolated (never mutating shared layout)
+        // and reuse the cached `IDWriteInlineObject` trimming sign per TextFormat.
+        let (ellip_1, _) = gpu
+            .get_or_create_styled_text_layout(
+                "OpenScreen",
+                "en",
+                15.0,
+                DWRITE_FONT_WEIGHT_BOLD,
+                FontFamilyKind::Ui,
+                TextAlignKind::Natural,
+                TextWrapMode::SingleLineCenter,
+                160.0,
+                32.0,
+                true,
+            )
+            .expect("ellipsized layout");
+        let (ellip_2, _) = gpu
+            .get_or_create_styled_text_layout(
+                "OpenScreen",
+                "en",
+                15.0,
+                DWRITE_FONT_WEIGHT_BOLD,
+                FontFamilyKind::Ui,
+                TextAlignKind::Natural,
+                TextWrapMode::SingleLineCenter,
+                160.0,
+                32.0,
+                true,
+            )
+            .expect("ellipsized layout hit");
+        assert_ne!(
+            ellip_1.as_raw(),
+            hot_ptr,
+            "ellipsized layout must not alias/mutate the non-ellipsized layout"
+        );
+        assert_eq!(
+            ellip_1.as_raw(),
+            ellip_2.as_raw(),
+            "repeated ellipsized text draws must hit the cached trimmed IDWriteTextLayout"
+        );
+
+        // Push past 2048 while touching `"OpenScreen"` -> cap stays 2048 and MRU label survives.
+        for i in 0..1600 {
+            let s = format!("clip_word_{i}");
+            let _ = gpu
+                .get_or_create_styled_text_layout(
+                    &s,
+                    "en",
+                    12.0,
+                    DWRITE_FONT_WEIGHT_NORMAL,
+                    FontFamilyKind::Ui,
+                    TextAlignKind::Natural,
+                    TextWrapMode::SingleLineCenter,
+                    100.0,
+                    20.0,
+                    false,
+                )
+                .expect("word layout");
+            if i == 1000 {
+                let _ = gpu.get_or_create_styled_text_layout(
+                    "OpenScreen",
+                    "en",
+                    15.0,
+                    DWRITE_FONT_WEIGHT_BOLD,
+                    FontFamilyKind::Ui,
+                    TextAlignKind::Natural,
+                    TextWrapMode::SingleLineCenter,
+                    160.0,
+                    32.0,
+                    false,
+                );
+            }
+        }
+        assert_eq!(gpu.text_layout_cache.borrow().len(), TEXT_LAYOUT_CACHE_CAPACITY);
+        let (hot_l3, _) = gpu
+            .get_or_create_styled_text_layout(
+                "OpenScreen",
+                "en",
+                15.0,
+                DWRITE_FONT_WEIGHT_BOLD,
+                FontFamilyKind::Ui,
+                TextAlignKind::Natural,
+                TextWrapMode::SingleLineCenter,
+                160.0,
+                32.0,
+                false,
+            )
+            .expect("hot label still MRU");
+        assert_eq!(
+            hot_l3.as_raw(),
+            hot_ptr,
+            "MRU static layout must survive LRU eviction past 2048 entries"
+        );
+    }
+
+    #[test]
+    fn win_p0_3_cached_gradient_playhead_and_bitmap_brushes_reuse_com_objects() {
+        let gpu = ZeroCopyGpuPipeline::new().expect("ZeroCopyGpuPipeline::new");
+
+        let top = RgbaColor::from_hex(0x64c99c, 1.0);
+        let bot = RgbaColor::from_hex(0x1db982, 1.0);
+        let (b1, b2) = unsafe {
+            let g1 = gpu
+                .make_linear_gradient_brush(
+                    D2D_POINT_2F { x: 0.0, y: 0.0 },
+                    D2D_POINT_2F { x: 0.0, y: 66.0 },
+                    top,
+                    bot,
+                )
+                .expect("gradient brush 1");
+            let g2 = gpu
+                .make_linear_gradient_brush(
+                    D2D_POINT_2F { x: 200.0, y: 10.0 },
+                    D2D_POINT_2F { x: 200.0, y: 76.0 },
+                    top,
+                    bot,
+                )
+                .expect("gradient brush 2");
+            (g1, g2)
+        };
+        assert_eq!(
+            b1.as_raw(),
+            b2.as_raw(),
+            "same stop palette must reuse cached ID2D1LinearGradientBrush via SetStartPoint/SetEndPoint"
+        );
+        assert_eq!(gpu.linear_gradient_cache.borrow().len(), 1);
+
+        // Render a full editor frame twice and verify playhead geometry & brand logo BitmapBrush
+        // are created once and reused across frames.
+        let mut doc = create_empty_document("perf_brushes", "Perf Brushes", "2026-12-19T00:00:00Z");
+        doc.timeline.clips.push(AxcutClip {
+            id: "c1".into(),
+            asset_id: "a1".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(10.0),
+            timeline_start_sec: 0.0,
+            timeline_end_sec: 10.0,
+            word_refs: Vec::new(),
+            origin: RegionOrigin::User,
+            reason: "clip".into(),
+            crop_region: None,
+            rotation: None,
+            inserted_speech: None,
+        });
+        let state = EditorPilotState::new(doc, crate::theme::ThemeMode::Dark, "en");
+        let _ = gpu
+            .render_to_bgra_pixels(1280, 720, 96.0, &state)
+            .expect("render frame 1");
+        let ph_ptr_1 = gpu
+            .playhead_head_geom
+            .borrow()
+            .as_ref()
+            .expect("playhead geometry cached")
+            .as_raw();
+        let bmp_brushes_1 = gpu.bitmap_cache.borrow().cached_brush_count();
+        assert!(
+            bmp_brushes_1 >= 1,
+            "TopBar brand logo must cache its ID2D1BitmapBrush1"
+        );
+        let grad_count_1 = gpu.linear_gradient_cache.borrow().len();
+        assert!(grad_count_1 >= 1);
+
+        let _ = gpu
+            .render_to_bgra_pixels(1280, 720, 96.0, &state)
+            .expect("render frame 2");
+        let ph_ptr_2 = gpu
+            .playhead_head_geom
+            .borrow()
+            .as_ref()
+            .expect("playhead geometry still cached")
+            .as_raw();
+        assert_eq!(ph_ptr_1, ph_ptr_2, "playhead geometry must be created once");
+        assert_eq!(
+            gpu.bitmap_cache.borrow().cached_brush_count(),
+            bmp_brushes_1,
+            "second frame must allocate 0 new ID2D1BitmapBrush1 COM objects"
+        );
+        assert_eq!(
+            gpu.linear_gradient_cache.borrow().len(),
+            grad_count_1,
+            "second frame must allocate 0 new ID2D1LinearGradientBrush COM objects"
+        );
+
+        // Verify export preview pause toggle cleanly.
+        assert!(!gpu.is_export_preview_paused());
+        gpu.set_export_preview_paused(true);
+        assert!(gpu.is_export_preview_paused());
+        gpu.set_export_preview_paused(false);
+        assert!(!gpu.is_export_preview_paused());
+    }
 }

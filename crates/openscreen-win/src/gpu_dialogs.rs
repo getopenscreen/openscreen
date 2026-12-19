@@ -10,7 +10,6 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_WEIGHT_SEMI_BOLD,
 };
 
-use crate::bitmap_cache::{draw_fitted_frame_bitmap, draw_rounded_cover_bitmap};
 use crate::lucide_data::VectorIcon;
 use crate::theme::RgbaColor;
 use crate::ui_model::{
@@ -673,7 +672,9 @@ impl ZeroCopyGpuPipeline {
         // Zero-copy D3D11VA decoded clip frame from `AsyncVideoWorker` (rotation already applied on GPU, `#201`).
         let mut drew_real_frame = false;
         if let Some(bmp) = self.latest_edit_clip_d2d_bitmap() {
-            draw_fitted_frame_bitmap(&self.d2d_context, &bmp, pv, 8.0, 0, false, false);
+            self.bitmap_cache
+                .borrow_mut()
+                .draw_fitted_frame(&self.d2d_context, &bmp, pv, 8.0, 0, false, false);
             drew_real_frame = true;
         }
         if !drew_real_frame {
@@ -961,7 +962,9 @@ impl ZeroCopyGpuPipeline {
 
             let mut drew_real_frame = false;
             if let Some(bmp) = self.latest_edit_clip_d2d_bitmap() {
-                draw_fitted_frame_bitmap(&self.d2d_context, &bmp, pv, 8.0, 0, false, false);
+                self.bitmap_cache
+                    .borrow_mut()
+                    .draw_fitted_frame(&self.d2d_context, &bmp, pv, 8.0, 0, false, false);
                 drew_real_frame = true;
             }
             if !drew_real_frame {
@@ -1002,10 +1005,11 @@ impl ZeroCopyGpuPipeline {
             if let Some(pp) = state.avatar_profile.portrait_path.as_deref() {
                 if !pp.trim().is_empty() {
                     let mut cache = self.bitmap_cache.borrow_mut();
-                    if let Some(bmp) =
-                        cache.get_file_bitmap(&self.d2d_context, std::path::Path::new(pp))
+                    if let Some(bmp) = cache
+                        .get_file_bitmap(&self.d2d_context, std::path::Path::new(pp))
+                        .cloned()
                     {
-                        draw_rounded_cover_bitmap(&self.d2d_context, bmp, pip_r, 12.0);
+                        cache.draw_rounded_cover(&self.d2d_context, &bmp, pip_r, 12.0);
                         drew_portrait = true;
                     }
                 }

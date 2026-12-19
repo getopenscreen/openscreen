@@ -1545,61 +1545,65 @@ impl ZeroCopyGpuPipeline {
                 None,
             );
 
-            // Map-pin polygon head (rounded top shoulders tapering to bottom tip at `(ph_x, head_bot)`)
-            if let Ok(geom) = self.d2d_factory.CreatePathGeometry() {
-                if let Ok(sink) = geom.Open() {
-                    let x0 = ph_x - head_w * 0.5;
-                    let x1 = ph_x + head_w * 0.5;
-                    let y_shoulder = head_top + head_h * 0.67;
-                    let r = 3.5_f32;
-                    sink.BeginFigure(
-                        D2D_POINT_2F {
-                            x: x0 + r,
-                            y: head_top,
-                        },
-                        D2D1_FIGURE_BEGIN_FILLED,
-                    );
-                    sink.AddLine(D2D_POINT_2F {
-                        x: x1 - r,
-                        y: head_top,
-                    });
-                    sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-                        point1: D2D_POINT_2F { x: x1, y: head_top },
-                        point2: D2D_POINT_2F { x: x1, y: head_top },
-                        point3: D2D_POINT_2F {
-                            x: x1,
-                            y: head_top + r,
-                        },
-                    });
-                    sink.AddLine(D2D_POINT_2F {
-                        x: x1,
-                        y: y_shoulder,
-                    });
-                    sink.AddLine(D2D_POINT_2F {
-                        x: ph_x,
-                        y: head_bot,
-                    });
-                    sink.AddLine(D2D_POINT_2F {
-                        x: x0,
-                        y: y_shoulder,
-                    });
-                    sink.AddLine(D2D_POINT_2F {
-                        x: x0,
-                        y: head_top + r,
-                    });
-                    sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-                        point1: D2D_POINT_2F { x: x0, y: head_top },
-                        point2: D2D_POINT_2F { x: x0, y: head_top },
-                        point3: D2D_POINT_2F {
-                            x: x0 + r,
-                            y: head_top,
-                        },
-                    });
-                    sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-                    if sink.Close().is_ok() {
-                        self.d2d_context.FillGeometry(&geom, &playhead_b, None);
+            // Cached map-pin polygon head at origin `(0, 0)` translated via `SetTransform` (`WIN-P0-3`:
+            // 0 `CreatePathGeometry` COM allocations per frame!).
+            let head_geom = {
+                let mut slot = self.playhead_head_geom.borrow_mut();
+                if slot.is_none() {
+                    if let Ok(geom) = self.d2d_factory.CreatePathGeometry() {
+                        if let Ok(sink) = geom.Open() {
+                            let x0 = -head_w * 0.5;
+                            let x1 = head_w * 0.5;
+                            let y_shoulder = head_h * 0.67;
+                            let r = 3.5_f32;
+                            sink.BeginFigure(
+                                D2D_POINT_2F { x: x0 + r, y: 0.0 },
+                                D2D1_FIGURE_BEGIN_FILLED,
+                            );
+                            sink.AddLine(D2D_POINT_2F { x: x1 - r, y: 0.0 });
+                            sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                                point1: D2D_POINT_2F { x: x1, y: 0.0 },
+                                point2: D2D_POINT_2F { x: x1, y: 0.0 },
+                                point3: D2D_POINT_2F { x: x1, y: r },
+                            });
+                            sink.AddLine(D2D_POINT_2F {
+                                x: x1,
+                                y: y_shoulder,
+                            });
+                            sink.AddLine(D2D_POINT_2F { x: 0.0, y: head_h });
+                            sink.AddLine(D2D_POINT_2F {
+                                x: x0,
+                                y: y_shoulder,
+                            });
+                            sink.AddLine(D2D_POINT_2F { x: x0, y: r });
+                            sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                                point1: D2D_POINT_2F { x: x0, y: 0.0 },
+                                point2: D2D_POINT_2F { x: x0, y: 0.0 },
+                                point3: D2D_POINT_2F { x: x0 + r, y: 0.0 },
+                            });
+                            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                            if sink.Close().is_ok() {
+                                *slot = Some(geom);
+                            }
+                        }
                     }
                 }
+                slot.clone()
+            };
+            if let Some(geom) = head_geom {
+                let mut prev_xf = windows::Foundation::Numerics::Matrix3x2::identity();
+                self.d2d_context.GetTransform(&mut prev_xf);
+                let xf = windows::Foundation::Numerics::Matrix3x2 {
+                    M11: prev_xf.M11,
+                    M12: prev_xf.M12,
+                    M21: prev_xf.M21,
+                    M22: prev_xf.M22,
+                    M31: prev_xf.M31 + ph_x * prev_xf.M11 + head_top * prev_xf.M21,
+                    M32: prev_xf.M32 + ph_x * prev_xf.M12 + head_top * prev_xf.M22,
+                };
+                self.d2d_context.SetTransform(&xf);
+                self.d2d_context.FillGeometry(&geom, &playhead_b, None);
+                self.d2d_context.SetTransform(&prev_xf);
             }
         }
 
@@ -1755,15 +1759,8 @@ impl ZeroCopyGpuPipeline {
 
         let cached_geoms = {
             let mut guard = self.waveform_cache.borrow_mut();
-            let hit = guard.as_ref().and_then(|c| {
-                if c.key == cache_key {
-                    Some((c.area_geom.clone(), c.line_geom.clone(), c.clip_geom.clone()))
-                } else {
-                    None
-                }
-            });
-            if let Some(g) = hit {
-                Some(g)
+            if let Some(hit) = guard.get(&cache_key) {
+                Some(hit)
             } else {
                 let ys: Vec<f32> = peaks
                     .iter()
@@ -1832,7 +1829,7 @@ impl ZeroCopyGpuPipeline {
                         lsink.EndFigure(D2D1_FIGURE_END_OPEN);
 
                         if asink.Close().is_ok() && lsink.Close().is_ok() {
-                            *guard = Some(crate::win_gpu::CachedWaveform {
+                            guard.insert(crate::win_gpu::CachedWaveform {
                                 key: cache_key,
                                 area_geom: area_geom.clone(),
                                 line_geom: line_geom.clone(),

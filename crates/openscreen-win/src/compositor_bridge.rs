@@ -19,6 +19,7 @@ use openscreen_compositor::compositor::Compositor;
 use openscreen_compositor::config::Cfg;
 use openscreen_compositor::cursor::CursorTrack;
 use openscreen_compositor::d3d::{Backend, Gpu};
+use openscreen_compositor::ffi::{av_frame_alloc, av_frame_free, AVColorRange, AVFrame};
 use openscreen_compositor::frame_geometry::{live_params_from_scene, webcam_is_real};
 use openscreen_compositor::pipeline_windows::Decoder;
 use openscreen_compositor::scene::Scene;
@@ -35,13 +36,15 @@ use openscreen_core::timeline::resolve_native_position;
 use windows::core::{Interface, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, BOOL, HANDLE};
 use windows::Win32::Graphics::Direct3D11::{
-    ID3D11Device, ID3D11Device1, ID3D11DeviceContext, ID3D11Query, ID3D11RenderTargetView,
-    ID3D11ShaderResourceView, ID3D11Texture2D, D3D11_ASYNC_GETDATA_DONOTFLUSH,
-    D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_QUERY_DESC, D3D11_QUERY_EVENT,
-    D3D11_RESOURCE_MISC_SHARED, D3D11_RESOURCE_MISC_SHARED_NTHANDLE, D3D11_TEXTURE2D_DESC,
-    D3D11_USAGE_DEFAULT,
+    ID3D11Device, ID3D11Device1, ID3D11Device5, ID3D11DeviceContext, ID3D11DeviceContext4,
+    ID3D11Fence, ID3D11Query, ID3D11RenderTargetView, ID3D11ShaderResourceView, ID3D11Texture2D,
+    D3D11_ASYNC_GETDATA_DONOTFLUSH, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE,
+    D3D11_FENCE_FLAG_SHARED, D3D11_QUERY_DESC, D3D11_QUERY_EVENT, D3D11_RESOURCE_MISC_SHARED,
+    D3D11_RESOURCE_MISC_SHARED_NTHANDLE, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
 };
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12, DXGI_FORMAT_P010, DXGI_SAMPLE_DESC,
+};
 use windows::Win32::Graphics::Dxgi::{
     IDXGIResource1, IDXGISwapChain1, DXGI_SHARED_RESOURCE_READ, DXGI_SHARED_RESOURCE_WRITE,
 };
@@ -447,11 +450,14 @@ pub struct VideoWorkerRequest {
 
 /// Latest-target coalescing mailbox: rapid scrub updates overwrite the pending slot in O(1)
 /// so the worker always decodes only the freshest mouse target and drops stale intermediates.
+/// Also supports a zero-CPU `paused` gate (`EXP-P0-1`) so live preview decoding & GPU composition
+/// park cleanly while video/GIF export owns the GPU.
 #[derive(Default)]
 pub struct LatestTargetMailbox {
     inner: Mutex<(u64, Option<VideoWorkerRequest>, Option<Arc<AxcutDocument>>)>,
     cvar: Condvar,
     stop: AtomicBool,
+    paused: AtomicBool,
 }
 
 impl LatestTargetMailbox {
@@ -470,7 +476,9 @@ impl LatestTargetMailbox {
         }
         let gen_now = g.0;
         drop(g);
-        self.cvar.notify_one();
+        if !self.paused.load(Ordering::Acquire) {
+            self.cvar.notify_one();
+        }
         gen_now
     }
 
@@ -481,6 +489,19 @@ impl LatestTargetMailbox {
             .unwrap_or(0)
     }
 
+    /// Pause or resume the background video worker (used by `EXP-P0-1` during export).
+    pub fn set_paused(&self, paused: bool) {
+        let prev = self.paused.swap(paused, Ordering::AcqRel);
+        if prev != paused {
+            let _g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            self.cvar.notify_all();
+        }
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::Acquire)
+    }
+
     /// Wake a paused worker to re-compose the latest submitted target (e.g. immediately after
     /// `SegmentationWorker` lands a new webcam cutout mask while the editor is paused, `#196`).
     pub fn wake_for_recompose(&self) {
@@ -488,7 +509,9 @@ impl LatestTargetMailbox {
         if g.1.is_some() {
             g.0 = g.0.saturating_add(1);
             drop(g);
-            self.cvar.notify_one();
+            if !self.paused.load(Ordering::Acquire) {
+                self.cvar.notify_one();
+            }
         }
     }
 
@@ -512,6 +535,11 @@ impl LatestTargetMailbox {
             if self.stop.load(Ordering::Acquire) {
                 return None;
             }
+            if self.paused.load(Ordering::Acquire) {
+                // Parked cleanly at 0% CPU while export owns the GPU (`EXP-P0-1`).
+                g = self.cvar.wait(g).unwrap_or_else(|e| e.into_inner());
+                continue;
+            }
             if g.0 != last_gen {
                 if let Some(req) = g.1.clone() {
                     let doc = g.2.take();
@@ -522,7 +550,7 @@ impl LatestTargetMailbox {
                 Some(dur) => {
                     let (ng, res) = self.cvar.wait_timeout(g, dur).unwrap_or_else(|e| e.into_inner());
                     g = ng;
-                    if res.timed_out() && g.0 == last_gen {
+                    if res.timed_out() && g.0 == last_gen && !self.paused.load(Ordering::Acquire) {
                         return None;
                     }
                 }
@@ -620,10 +648,257 @@ impl OutputSlot {
     }
 }
 
-/// Wait on `worker_ctx` until the GPU finishes writing `slot.worker_tex` so the UI device
-/// always reads completely written cross-device VRAM pixels (proven pattern from `shared_frames.rs`).
-unsafe fn flush_and_wait_gpu_query(ctx: &ID3D11DeviceContext, query: &ID3D11Query) {
-    ctx.OMSetRenderTargets(None, None);
+const GENERIC_ALL_ACCESS: u32 = 0x1000_0000;
+
+/// Shared cross-device D3D11.4 GPU fence bridge (`WIN-P0-1`).
+///
+/// Eliminates the per-frame `Flush() + GetData() + yield_now()` CPU busy-spin:
+/// - Worker signals `worker_to_ui` via `ID3D11DeviceContext4::Signal` + async `Flush()` (0 ms CPU wait!).
+/// - UI calls `ID3D11DeviceContext4::Wait` before blitting the shared SRV / drawing `EditClip`.
+/// - UI signals `ui_to_worker` after `EndDraw()` + `Flush()` so the worker GPU waits before reusing a slot.
+struct CrossDeviceFenceBridge {
+    ui_wait_fence: Mutex<Option<ID3D11Fence>>,
+    ui_done_fence: Mutex<Option<ID3D11Fence>>,
+    slot_ready_fence: [AtomicU64; 3],
+    clip_slot_ready_fence: [AtomicU64; 3],
+    slot_ui_read_fence: [AtomicU64; 3],
+    clip_slot_ui_read_fence: [AtomicU64; 3],
+    next_ui_done_val: AtomicU64,
+    gpu_fence_active: AtomicBool,
+}
+
+impl CrossDeviceFenceBridge {
+    fn new() -> Self {
+        Self {
+            ui_wait_fence: Mutex::new(None),
+            ui_done_fence: Mutex::new(None),
+            slot_ready_fence: [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)],
+            clip_slot_ready_fence: [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)],
+            slot_ui_read_fence: [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)],
+            clip_slot_ui_read_fence: [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)],
+            next_ui_done_val: AtomicU64::new(0),
+            gpu_fence_active: AtomicBool::new(false),
+        }
+    }
+
+    fn is_gpu_fence_active(&self) -> bool {
+        self.gpu_fence_active.load(Ordering::Acquire)
+    }
+
+    fn slot_fence_value(&self, idx: usize, is_clip: bool) -> u64 {
+        if idx >= 3 {
+            return 0;
+        }
+        if is_clip {
+            self.clip_slot_ready_fence[idx].load(Ordering::Acquire)
+        } else {
+            self.slot_ready_fence[idx].load(Ordering::Acquire)
+        }
+    }
+
+    /// Queue a GPU-side cross-device wait on `ui_ctx` so UI sampling executes strictly after the
+    /// worker's GPU commands up to `fence_val` complete (0 ms CPU stall!).
+    fn wait_ui_gpu(&self, ui_ctx: &ID3D11DeviceContext, fence_val: u64) {
+        if fence_val == 0 || !self.is_gpu_fence_active() {
+            return;
+        }
+        let Ok(ui_ctx4) = ui_ctx.cast::<ID3D11DeviceContext4>() else {
+            return;
+        };
+        if let Ok(guard) = self.ui_wait_fence.lock() {
+            if let Some(ref fence) = *guard {
+                unsafe {
+                    let _ = ui_ctx4.Wait(fence, fence_val);
+                }
+            }
+        }
+    }
+
+    /// Signal on `ui_ctx` + flush so the worker GPU knows it may safely overwrite the sampled slot(s).
+    fn signal_ui_read_complete(
+        &self,
+        ui_ctx: &ID3D11DeviceContext,
+        main_slot: Option<usize>,
+        clip_slot: Option<usize>,
+    ) {
+        if (main_slot.is_none() && clip_slot.is_none()) || !self.is_gpu_fence_active() {
+            return;
+        }
+        let Ok(ui_ctx4) = ui_ctx.cast::<ID3D11DeviceContext4>() else {
+            return;
+        };
+        let fence = match self.ui_done_fence.lock() {
+            Ok(g) => g.clone(),
+            Err(_) => None,
+        };
+        let Some(fence) = fence else {
+            return;
+        };
+        let next_val = self.next_ui_done_val.fetch_add(1, Ordering::AcqRel) + 1;
+        unsafe {
+            if ui_ctx4.Signal(&fence, next_val).is_err() {
+                return;
+            }
+            // Flush BEFORE publishing `next_val` so the worker can never Wait on an unsubmitted Signal.
+            ui_ctx.Flush();
+        }
+        if let Some(idx) = main_slot.filter(|&i| i < 3) {
+            self.slot_ui_read_fence[idx].store(next_val, Ordering::Release);
+        }
+        if let Some(idx) = clip_slot.filter(|&i| i < 3) {
+            self.clip_slot_ui_read_fence[idx].store(next_val, Ordering::Release);
+        }
+    }
+}
+
+/// Create a cross-device shared `ID3D11Fence` created on `src_dev` and opened on `dst_dev`.
+unsafe fn create_shared_cross_device_fence(
+    src_dev: &ID3D11Device,
+    dst_dev: &ID3D11Device,
+) -> Result<(ID3D11Fence, ID3D11Fence)> {
+    let src_dev5: ID3D11Device5 = src_dev.cast()?;
+    let dst_dev5: ID3D11Device5 = dst_dev.cast()?;
+    let mut src_fence: Option<ID3D11Fence> = None;
+    src_dev5.CreateFence(0, D3D11_FENCE_FLAG_SHARED, &mut src_fence)?;
+    let src_fence = src_fence.ok_or_else(|| anyhow::anyhow!("CreateFence returned None"))?;
+    let shared_handle = src_fence.CreateSharedHandle(None, GENERIC_ALL_ACCESS, PCWSTR::null())?;
+    let mut dst_fence: Option<ID3D11Fence> = None;
+    let open_res = dst_dev5.OpenSharedFence(shared_handle, &mut dst_fence);
+    let _ = CloseHandle(shared_handle);
+    open_res?;
+    let dst_fence = dst_fence.ok_or_else(|| anyhow::anyhow!("OpenSharedFence returned None"))?;
+    Ok((src_fence, dst_fence))
+}
+
+/// Worker-side GPU synchronization state (`ID3D11Fence` preferred; non-spinning query fallback).
+struct WorkerGpuSync {
+    fence_mode: Option<WorkerFenceMode>,
+    fallback_query: Option<ID3D11Query>,
+    next_worker_val: u64,
+}
+
+struct WorkerFenceMode {
+    worker_ctx4: ID3D11DeviceContext4,
+    worker_to_ui: ID3D11Fence,
+    ui_to_worker: Option<ID3D11Fence>,
+}
+
+impl WorkerGpuSync {
+    fn new(
+        worker_dev: &ID3D11Device,
+        worker_ctx: &ID3D11DeviceContext,
+        ui_dev: &ID3D11Device,
+        bridge: &CrossDeviceFenceBridge,
+    ) -> Result<Self> {
+        let fence_mode = unsafe {
+            let ctx4_res = worker_ctx.cast::<ID3D11DeviceContext4>();
+            let w2u_res = create_shared_cross_device_fence(worker_dev, ui_dev);
+            match (ctx4_res, w2u_res) {
+                (Ok(worker_ctx4), Ok((worker_to_ui, ui_wait_fence))) => {
+                    if let Ok(mut g) = bridge.ui_wait_fence.lock() {
+                        *g = Some(ui_wait_fence);
+                    }
+                    let ui_to_worker = match create_shared_cross_device_fence(ui_dev, worker_dev) {
+                        Ok((ui_done_fence, worker_wait_ui)) => {
+                            if let Ok(mut g) = bridge.ui_done_fence.lock() {
+                                *g = Some(ui_done_fence);
+                            }
+                            Some(worker_wait_ui)
+                        }
+                        Err(_) => None,
+                    };
+                    bridge.gpu_fence_active.store(true, Ordering::Release);
+                    Some(WorkerFenceMode {
+                        worker_ctx4,
+                        worker_to_ui,
+                        ui_to_worker,
+                    })
+                }
+                _ => None,
+            }
+        };
+
+        let fallback_query = if fence_mode.is_none() {
+            let qd = D3D11_QUERY_DESC {
+                Query: D3D11_QUERY_EVENT,
+                MiscFlags: 0,
+            };
+            let mut q = None;
+            unsafe { worker_dev.CreateQuery(&qd, Some(&mut q))? };
+            q
+        } else {
+            None
+        };
+
+        Ok(Self {
+            fence_mode,
+            fallback_query,
+            next_worker_val: 0,
+        })
+    }
+
+    /// Queue a GPU-side wait before reusing `slot_idx` if the UI GPU recently sampled it.
+    unsafe fn wait_before_slot_write(
+        &self,
+        bridge: &CrossDeviceFenceBridge,
+        slot_idx: usize,
+        is_clip: bool,
+    ) {
+        let Some(ref fm) = self.fence_mode else {
+            return;
+        };
+        let Some(ref u2w) = fm.ui_to_worker else {
+            return;
+        };
+        if slot_idx >= 3 {
+            return;
+        }
+        let uval = if is_clip {
+            bridge.clip_slot_ui_read_fence[slot_idx].load(Ordering::Acquire)
+        } else {
+            bridge.slot_ui_read_fence[slot_idx].load(Ordering::Acquire)
+        };
+        if uval > 0 {
+            let _ = fm.worker_ctx4.Wait(u2w, uval);
+        }
+    }
+
+    /// Finalize a worker write into `slot_idx` without CPU busy-spinning:
+    /// - D3D11.4 Fence path: GPU `Signal` + non-blocking `Flush()` -> **0 ms CPU stall**!
+    /// - Legacy fallback: `D3D11_QUERY_EVENT` with 1 ms sleep backoff (never 100% CPU `yield_now` spin).
+    unsafe fn finish_slot_write(
+        &mut self,
+        worker_ctx: &ID3D11DeviceContext,
+        bridge: &CrossDeviceFenceBridge,
+        slot_idx: usize,
+        is_clip: bool,
+    ) {
+        worker_ctx.OMSetRenderTargets(None, None);
+        if let Some(ref fm) = self.fence_mode {
+            self.next_worker_val = self.next_worker_val.saturating_add(1);
+            let val = self.next_worker_val;
+            if fm.worker_ctx4.Signal(&fm.worker_to_ui, val).is_ok() {
+                worker_ctx.Flush();
+                if slot_idx < 3 {
+                    if is_clip {
+                        bridge.clip_slot_ready_fence[slot_idx].store(val, Ordering::Release);
+                    } else {
+                        bridge.slot_ready_fence[slot_idx].store(val, Ordering::Release);
+                    }
+                }
+                return;
+            }
+        }
+        if let Some(ref query) = self.fallback_query {
+            wait_gpu_query_non_spinning(worker_ctx, query);
+        } else {
+            worker_ctx.Flush();
+        }
+    }
+}
+
+/// Non-spinning legacy fallback ONLY when `ID3D11Device5` / `ID3D11Fence` is unavailable.
+unsafe fn wait_gpu_query_non_spinning(ctx: &ID3D11DeviceContext, query: &ID3D11Query) {
     ctx.End(query);
     ctx.Flush();
     let deadline = Instant::now() + Duration::from_millis(250);
@@ -644,11 +919,684 @@ unsafe fn flush_and_wait_gpu_query(ctx: &ID3D11DeviceContext, query: &ID3D11Quer
         if Instant::now() > deadline {
             break;
         }
-        std::thread::yield_now();
+        std::thread::sleep(Duration::from_millis(1));
     }
 }
 
-/// Bounded GPU RGBA texture LRU cache for instant `< 0.1 ms` backward & intra-GOP scrubbing.
+/// Estimate GPU VRAM footprint in bytes for a decoded video texture (NV12 = 12 bpp, P010 = 24 bpp).
+fn estimate_video_tex_bytes(width: u32, height: u32, format: DXGI_FORMAT) -> usize {
+    let px = (width as usize).saturating_mul(height as usize);
+    if format == DXGI_FORMAT_NV12 {
+        px.saturating_mul(3) / 2
+    } else if format == DXGI_FORMAT_P010 {
+        px.saturating_mul(3)
+    } else {
+        px.saturating_mul(4)
+    }
+    .max(1)
+}
+
+struct CachedNv12Entry {
+    tex: ID3D11Texture2D,
+    tex_w: u32,
+    tex_h: u32,
+    format: DXGI_FORMAT,
+    visible_w: i32,
+    visible_h: i32,
+    color_range: AVColorRange::Type,
+    vram_bytes: usize,
+}
+
+/// Pre-composite NV12/P010 GPU GOP texture ring (`WIN-P0-2`).
+///
+/// Key advantages over the old 96 MB post-composite BGRA cache:
+/// - **2.67× more frames per MB** (12 bpp NV12 vs 32 bpp BGRA: 192 MB holds ~61× 1080p frames!).
+/// - **Survives `scene_gen` and viewport resize changes**: editing zoom, padding, shadow, cursor,
+///   or wallpaper re-composes from cached GPU NV12 VRAM in `< 0.5 ms` with **ZERO FFmpeg decode**!
+/// - **Single reusable `present_tex`**: `Compositor::srv_cache` keeps only 1 shadow entry no matter
+///   how many GOP frames are resident (zero hidden VRAM doubling).
+pub(crate) struct Nv12GopCache {
+    max_vram_bytes: usize,
+    max_slots: usize,
+    total_vram_bytes: usize,
+    entries: HashMap<(u64, i64), CachedNv12Entry>,
+    order: VecDeque<(u64, i64)>,
+    present_tex: Option<(u32, u32, DXGI_FORMAT, ID3D11Texture2D)>,
+    present_frame: *mut AVFrame,
+}
+
+// SAFETY: `Nv12GopCache` is owned exclusively by a single decode thread (`worker_loop` or
+// `WebcamDecodeWorker`); `present_frame` is a plain heap-allocated FFmpeg `AVFrame` container
+// freed on `Drop`.
+unsafe impl Send for Nv12GopCache {}
+
+impl Nv12GopCache {
+    const SCREEN_MAX_VRAM_BYTES: usize = 192 * 1024 * 1024;
+    const WEBCAM_MAX_VRAM_BYTES: usize = 64 * 1024 * 1024;
+    const CLIP_MAX_VRAM_BYTES: usize = 128 * 1024 * 1024;
+    const MAX_SLOTS: usize = 128;
+
+    fn new(max_vram_bytes: usize, max_slots: usize) -> Self {
+        let present_frame = unsafe { av_frame_alloc() };
+        Self {
+            max_vram_bytes: max_vram_bytes.max(16 * 1024 * 1024),
+            max_slots: max_slots.clamp(8, 256),
+            total_vram_bytes: 0,
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+            present_tex: None,
+            present_frame,
+        }
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    fn contains(&self, stream_hash: u64, frame_bucket: i64) -> bool {
+        self.entries.contains_key(&(stream_hash, frame_bucket))
+    }
+
+    /// Copy a decoded `AVFrame`'s D3D11 NV12/P010 texture slice GPU->GPU into the GOP ring.
+    unsafe fn insert_from_avframe(
+        &mut self,
+        device: &ID3D11Device,
+        ctx: &ID3D11DeviceContext,
+        frame: *const AVFrame,
+        stream_hash: u64,
+        frame_bucket: i64,
+    ) -> bool {
+        if frame.is_null() {
+            return false;
+        }
+        let tex_ptr = (*frame).data[0] as *mut c_void;
+        if tex_ptr.is_null() {
+            return false;
+        }
+        let slice = (*frame).data[1] as u32;
+        let Some(src_tex) = ID3D11Texture2D::from_raw_borrowed(&tex_ptr) else {
+            return false;
+        };
+        let src_tex = src_tex.clone();
+        self.insert_from_texture(
+            device,
+            ctx,
+            &src_tex,
+            slice,
+            (*frame).width,
+            (*frame).height,
+            (*frame).color_range,
+            stream_hash,
+            frame_bucket,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn insert_from_texture(
+        &mut self,
+        device: &ID3D11Device,
+        ctx: &ID3D11DeviceContext,
+        src_tex: &ID3D11Texture2D,
+        src_slice: u32,
+        visible_w: i32,
+        visible_h: i32,
+        color_range: AVColorRange::Type,
+        stream_hash: u64,
+        frame_bucket: i64,
+    ) -> bool {
+        if visible_w <= 0 || visible_h <= 0 {
+            return false;
+        }
+        let mut sd = D3D11_TEXTURE2D_DESC::default();
+        src_tex.GetDesc(&mut sd);
+        if sd.Width < 2 || sd.Height < 2 {
+            return false;
+        }
+        let vram_bytes = estimate_video_tex_bytes(sd.Width, sd.Height, sd.Format);
+        let key = (stream_hash, frame_bucket);
+
+        // Fast overwrite if this exact `(stream, bucket)` already exists with matching geometry.
+        if let Some(existing) = self.entries.get_mut(&key) {
+            if existing.tex_w == sd.Width
+                && existing.tex_h == sd.Height
+                && existing.format == sd.Format
+            {
+                ctx.CopySubresourceRegion(&existing.tex, 0, 0, 0, 0, src_tex, src_slice, None);
+                existing.visible_w = visible_w;
+                existing.visible_h = visible_h;
+                existing.color_range = color_range;
+                if let Some(pos) = self.order.iter().position(|k| *k == key) {
+                    self.order.remove(pos);
+                    self.order.push_back(key);
+                }
+                return true;
+            }
+            if let Some(removed) = self.entries.remove(&key) {
+                self.total_vram_bytes = self.total_vram_bytes.saturating_sub(removed.vram_bytes);
+            }
+            if let Some(pos) = self.order.iter().position(|k| *k == key) {
+                self.order.remove(pos);
+            }
+        }
+
+        // Evict oldest LRU entries to stay within VRAM budget & slot cap, reusing a matching texture.
+        let mut reused_tex: Option<ID3D11Texture2D> = None;
+        while !self.entries.is_empty()
+            && (self.entries.len() >= self.max_slots
+                || self.total_vram_bytes.saturating_add(vram_bytes) > self.max_vram_bytes)
+        {
+            let Some(old_key) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(evicted) = self.entries.remove(&old_key) {
+                self.total_vram_bytes = self.total_vram_bytes.saturating_sub(evicted.vram_bytes);
+                if reused_tex.is_none()
+                    && evicted.tex_w == sd.Width
+                    && evicted.tex_h == sd.Height
+                    && evicted.format == sd.Format
+                {
+                    reused_tex = Some(evicted.tex);
+                }
+            }
+        }
+
+        let dst_tex = match reused_tex {
+            Some(t) => t,
+            None => {
+                let td = D3D11_TEXTURE2D_DESC {
+                    Width: sd.Width,
+                    Height: sd.Height,
+                    MipLevels: 1,
+                    ArraySize: 1,
+                    Format: sd.Format,
+                    SampleDesc: DXGI_SAMPLE_DESC {
+                        Count: 1,
+                        Quality: 0,
+                    },
+                    Usage: D3D11_USAGE_DEFAULT,
+                    BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                    CPUAccessFlags: 0,
+                    MiscFlags: 0,
+                };
+                let mut t = None;
+                if device.CreateTexture2D(&td, None, Some(&mut t)).is_err() {
+                    return false;
+                }
+                let Some(t) = t else {
+                    return false;
+                };
+                t
+            }
+        };
+
+        ctx.CopySubresourceRegion(&dst_tex, 0, 0, 0, 0, src_tex, src_slice, None);
+        self.total_vram_bytes = self.total_vram_bytes.saturating_add(vram_bytes);
+        self.entries.insert(
+            key,
+            CachedNv12Entry {
+                tex: dst_tex,
+                tex_w: sd.Width,
+                tex_h: sd.Height,
+                format: sd.Format,
+                visible_w,
+                visible_h,
+                color_range,
+                vram_bytes,
+            },
+        );
+        self.order.push_back(key);
+        true
+    }
+
+    /// Retrieve a cached NV12/P010 frame as a compositor-ready `*const AVFrame` (`< 0.05 ms` GPU copy).
+    /// Survives `scene_gen` changes because pre-composite raw decoded frames are scene-independent!
+    unsafe fn get_as_avframe(
+        &mut self,
+        device: &ID3D11Device,
+        ctx: &ID3D11DeviceContext,
+        stream_hash: u64,
+        frame_bucket: i64,
+    ) -> Option<*const AVFrame> {
+        if self.present_frame.is_null() {
+            return None;
+        }
+        let key = (stream_hash, frame_bucket);
+        let (tex, tex_w, tex_h, fmt, vis_w, vis_h, color_range) = {
+            let entry = self.entries.get(&key)?;
+            (
+                entry.tex.clone(),
+                entry.tex_w,
+                entry.tex_h,
+                entry.format,
+                entry.visible_w,
+                entry.visible_h,
+                entry.color_range,
+            )
+        };
+        if let Some(pos) = self.order.iter().position(|k| *k == key) {
+            self.order.remove(pos);
+            self.order.push_back(key);
+        }
+
+        // Copy into our single reusable `present_tex` so `Compositor::srv_cache` stays at 1 entry.
+        let need_present = self
+            .present_tex
+            .as_ref()
+            .is_none_or(|(w, h, f, _)| *w != tex_w || *h != tex_h || *f != fmt);
+        if need_present {
+            let td = D3D11_TEXTURE2D_DESC {
+                Width: tex_w,
+                Height: tex_h,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: fmt,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                CPUAccessFlags: 0,
+                MiscFlags: 0,
+            };
+            let mut pt = None;
+            device.CreateTexture2D(&td, None, Some(&mut pt)).ok()?;
+            let pt = pt?;
+            self.present_tex = Some((tex_w, tex_h, fmt, pt));
+        }
+        let (_, _, _, ref ptex) = self.present_tex.as_ref()?;
+        ctx.CopyResource(ptex, &tex);
+
+        (*self.present_frame).data[0] = ptex.as_raw() as *mut u8;
+        (*self.present_frame).data[1] = std::ptr::null_mut();
+        (*self.present_frame).width = vis_w;
+        (*self.present_frame).height = vis_h;
+        (*self.present_frame).color_range = color_range;
+        Some(self.present_frame as *const AVFrame)
+    }
+}
+
+impl Drop for Nv12GopCache {
+    fn drop(&mut self) {
+        if !self.present_frame.is_null() {
+            unsafe {
+                // `data[]` points to COM-owned `present_tex`, not FFmpeg `buf[]`.
+                (*self.present_frame).data[0] = std::ptr::null_mut();
+                (*self.present_frame).data[1] = std::ptr::null_mut();
+                av_frame_free(&mut self.present_frame);
+            }
+        }
+    }
+}
+
+/// Decode a frame from `dec`, populating `nv12_cache` with **every** intermediate frame swept
+/// across the GOP on backward scrub misses so subsequent backward steps hit GPU VRAM in `< 1 ms`!
+#[allow(clippy::too_many_arguments)]
+unsafe fn decode_with_gop_sweep(
+    dec: &mut Decoder,
+    device: &ID3D11Device,
+    ctx: &ID3D11DeviceContext,
+    nv12_cache: &mut Nv12GopCache,
+    stream_hash: u64,
+    target_sec: f64,
+    approx_fps: f64,
+    playing: bool,
+    scrubbing: bool,
+    fast_keyframe: bool,
+    is_backward_step: bool,
+) -> Result<(f64, *mut AVFrame)> {
+    let fps = dec.fps().clamp(1.0, 240.0);
+    let frame_dur = 1.0 / fps;
+    let bucket_of = |t: f64| (t.max(0.0) * approx_fps).round() as i64;
+
+    if playing && !scrubbing {
+        let f = dec.advance_playback_to(target_sec)?;
+        if !f.is_null() {
+            let cur_t = dec.cur_time_sec();
+            nv12_cache.insert_from_avframe(device, ctx, f, stream_hash, bucket_of(cur_t));
+            let tb = bucket_of(target_sec);
+            if tb != bucket_of(cur_t) && (target_sec - cur_t).abs() <= frame_dur * 0.75 {
+                nv12_cache.insert_from_avframe(device, ctx, f, stream_hash, tb);
+            }
+        }
+        return Ok((fps, f));
+    }
+
+    if fast_keyframe {
+        let f = dec.seek_keyframe_fast(target_sec)?;
+        if !f.is_null() {
+            let cur_t = dec.cur_time_sec();
+            nv12_cache.insert_from_avframe(device, ctx, f, stream_hash, bucket_of(cur_t));
+        }
+        return Ok((fps, f));
+    }
+
+    if is_backward_step {
+        // Seek cleanly to the IDR preceding `target_sec`, bypassing `seek_keyframe_fast`'s
+        // `<= 2*frame_dur` hold path so even 1-frame backward steps sweep & populate the GOP!
+        let seek_hint = (target_sec - frame_dur * 2.5).max(0.0);
+        let mut f = dec.seek_keyframe_fast(seek_hint)?;
+        if f.is_null() {
+            f = dec.seek_to_or_last(target_sec)?;
+            if !f.is_null() {
+                let cur_t = dec.cur_time_sec();
+                nv12_cache.insert_from_avframe(device, ctx, f, stream_hash, bucket_of(cur_t));
+            }
+            return Ok((fps, f));
+        }
+
+        let mut cur_t = dec.cur_time_sec();
+        if cur_t > target_sec + frame_dur * 0.5 {
+            // Very near t=0 where `seek_keyframe_fast` held `cur_frame`: force exact backward seek.
+            f = dec.seek_to_or_last(target_sec)?;
+            if !f.is_null() {
+                let exact_t = dec.cur_time_sec();
+                nv12_cache.insert_from_avframe(device, ctx, f, stream_hash, bucket_of(exact_t));
+                let tb = bucket_of(target_sec);
+                if tb != bucket_of(exact_t) && (target_sec - exact_t).abs() <= frame_dur * 0.75 {
+                    nv12_cache.insert_from_avframe(device, ctx, f, stream_hash, tb);
+                }
+            }
+            return Ok((fps, f));
+        }
+        // For huge GOPs (>1.5s), skip straight to the 1.5s window immediately before `target_sec`
+        // so we cache the frames the user is about to scrub back into without thrashing VRAM.
+        if target_sec - cur_t > 1.5 {
+            let skip_f = dec.seek_to_or_last((target_sec - 1.5).max(cur_t))?;
+            if !skip_f.is_null() {
+                f = skip_f;
+                cur_t = dec.cur_time_sec();
+            }
+        }
+        nv12_cache.insert_from_avframe(device, ctx, f, stream_hash, bucket_of(cur_t));
+
+        // Sweep forward frame-by-frame up to `target_sec`, caching EVERY intermediate GOP frame!
+        let mut steps = 0usize;
+        while cur_t < target_sec - frame_dur * 0.45 && steps < 180 {
+            let next_step = cur_t + frame_dur * 0.55;
+            let next_f = dec.seek_to(next_step)?;
+            if next_f.is_null() {
+                break;
+            }
+            let next_t = dec.cur_time_sec();
+            f = next_f;
+            nv12_cache.insert_from_avframe(device, ctx, f, stream_hash, bucket_of(next_t));
+            if next_t <= cur_t + 1e-6 {
+                break;
+            }
+            cur_t = next_t;
+            steps += 1;
+        }
+
+        if cur_t < target_sec - frame_dur * 0.6 {
+            let exact_f = dec.seek_to_or_last(target_sec)?;
+            if !exact_f.is_null() {
+                f = exact_f;
+                cur_t = dec.cur_time_sec();
+                nv12_cache.insert_from_avframe(device, ctx, f, stream_hash, bucket_of(cur_t));
+            }
+        }
+        let tb = bucket_of(target_sec);
+        if !f.is_null() && tb != bucket_of(cur_t) && (target_sec - cur_t).abs() <= frame_dur * 0.75 {
+            nv12_cache.insert_from_avframe(device, ctx, f, stream_hash, tb);
+        }
+        return Ok((fps, f));
+    }
+
+    // Exact forward scrub / settle refine / initial seek.
+    let f = dec.seek_to_or_last(target_sec)?;
+    if !f.is_null() {
+        let cur_t = dec.cur_time_sec();
+        nv12_cache.insert_from_avframe(device, ctx, f, stream_hash, bucket_of(cur_t));
+        let tb = bucket_of(target_sec);
+        if tb != bucket_of(cur_t) && (target_sec - cur_t).abs() <= frame_dur * 0.75 {
+            nv12_cache.insert_from_avframe(device, ctx, f, stream_hash, tb);
+        }
+    }
+    Ok((fps, f))
+}
+
+struct SharedNv12TransferSlot {
+    cam_tex: ID3D11Texture2D,
+    worker_tex: ID3D11Texture2D,
+    width: u32,
+    height: u32,
+    format: DXGI_FORMAT,
+}
+
+impl SharedNv12TransferSlot {
+    unsafe fn new(
+        cam_dev: &ID3D11Device,
+        worker_dev: &ID3D11Device,
+        width: u32,
+        height: u32,
+        format: DXGI_FORMAT,
+    ) -> Result<Self> {
+        let mut td = D3D11_TEXTURE2D_DESC {
+            Width: width.max(2),
+            Height: height.max(2),
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: format,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: (D3D11_RESOURCE_MISC_SHARED.0 | D3D11_RESOURCE_MISC_SHARED_NTHANDLE.0)
+                as u32,
+        };
+        let mut cam_tex = None;
+        if cam_dev.CreateTexture2D(&td, None, Some(&mut cam_tex)).is_err() {
+            td.BindFlags = 0;
+            cam_dev.CreateTexture2D(&td, None, Some(&mut cam_tex))?;
+        }
+        let cam_tex = cam_tex.ok_or_else(|| anyhow::anyhow!("cam transfer CreateTexture2D failed"))?;
+        let dxgi_res: IDXGIResource1 = cam_tex.cast()?;
+        let shared_handle = dxgi_res.CreateSharedHandle(
+            None,
+            DXGI_SHARED_RESOURCE_READ.0 | DXGI_SHARED_RESOURCE_WRITE.0,
+            PCWSTR::null(),
+        )?;
+        let worker_dev1: ID3D11Device1 = worker_dev.cast()?;
+        let open_res: windows::core::Result<ID3D11Texture2D> =
+            worker_dev1.OpenSharedResource1(shared_handle);
+        let _ = CloseHandle(shared_handle);
+        let worker_tex = open_res?;
+        Ok(Self {
+            cam_tex,
+            worker_tex,
+            width: td.Width,
+            height: td.Height,
+            format,
+        })
+    }
+}
+
+struct WebcamDecodeReq {
+    cam_path: String,
+    cam_hash: u64,
+    target_sec: f64,
+    approx_fps: f64,
+    playing: bool,
+    scrubbing: bool,
+    fast_keyframe: bool,
+    is_backward: bool,
+}
+
+struct WebcamDecodeResp {
+    worker_tex: ID3D11Texture2D,
+    visible_w: i32,
+    visible_h: i32,
+    color_range: AVColorRange::Type,
+    fence_val: u64,
+    decoded_bucket: i64,
+}
+
+/// Dedicated parallel webcam decode thread (`WIN-P0-2`) with its own `ID3D11Device` + NV12 GOP
+/// cache + cross-device shared NT-handle NV12 transfer & `ID3D11Fence`, so webcam decode runs
+/// concurrently with screen decode without `ID3D11VideoContext` serialization or stalling screen scrub!
+struct WebcamDecodeWorker {
+    tx: Option<std::sync::mpsc::SyncSender<WebcamDecodeReq>>,
+    rx: std::sync::mpsc::Receiver<Option<WebcamDecodeResp>>,
+    worker_wait_fence: ID3D11Fence,
+    join: Option<JoinHandle<()>>,
+}
+
+impl WebcamDecodeWorker {
+    fn spawn(worker_dev: ID3D11Device) -> Result<Self> {
+        let cam_gpu = Gpu::create_backend(Backend::Hardware, false)?;
+        let cam_ctx4: ID3D11DeviceContext4 = cam_gpu.context.cast()?;
+        let (cam_fence, worker_wait_fence) =
+            unsafe { create_shared_cross_device_fence(&cam_gpu.device, &worker_dev)? };
+        // Probe shared NV12 texture support up front so unsupported drivers fall back cleanly.
+        let _probe =
+            unsafe { SharedNv12TransferSlot::new(&cam_gpu.device, &worker_dev, 64, 64, DXGI_FORMAT_NV12)? };
+
+        let (tx, req_rx) = std::sync::mpsc::sync_channel::<WebcamDecodeReq>(1);
+        let (resp_tx, rx) = std::sync::mpsc::sync_channel::<Option<WebcamDecodeResp>>(1);
+
+        let join = std::thread::Builder::new()
+            .name("openscreen-webcam-decoder".to_string())
+            .spawn(move || {
+                let mut pool = DecoderPool::new(3);
+                let mut cam_nv12_cache = Nv12GopCache::new(
+                    Nv12GopCache::WEBCAM_MAX_VRAM_BYTES,
+                    Nv12GopCache::MAX_SLOTS,
+                );
+                let mut slots: [Option<SharedNv12TransferSlot>; 2] = [None, None];
+                let mut next_slot: usize = 0;
+                let mut fence_val: u64 = 0;
+
+                while let Ok(req) = req_rx.recv() {
+                    let bucket = (req.target_sec.max(0.0) * req.approx_fps).round() as i64;
+                    let frame_ptr: Option<(*const AVFrame, i64)> = unsafe {
+                        if let Some(hit) = cam_nv12_cache.get_as_avframe(
+                            &cam_gpu.device,
+                            &cam_gpu.context,
+                            req.cam_hash,
+                            bucket,
+                        ) {
+                            Some((hit, bucket))
+                        } else if let Ok(wdec) = pool.get_or_open(&req.cam_path, &cam_gpu) {
+                            match decode_with_gop_sweep(
+                                wdec,
+                                &cam_gpu.device,
+                                &cam_gpu.context,
+                                &mut cam_nv12_cache,
+                                req.cam_hash,
+                                req.target_sec,
+                                req.approx_fps,
+                                req.playing,
+                                req.scrubbing,
+                                req.fast_keyframe,
+                                req.is_backward,
+                            ) {
+                                Ok((_, f)) if !f.is_null() => {
+                                    let b = (wdec.cur_time_sec().max(0.0) * req.approx_fps).round()
+                                        as i64;
+                                    Some((f as *const AVFrame, b))
+                                }
+                                _ => None,
+                            }
+                        } else {
+                            None
+                        }
+                    };
+
+                    let resp = frame_ptr.and_then(|(fp, decoded_bucket)| unsafe {
+                        let tex_ptr = (*fp).data[0] as *mut c_void;
+                        if tex_ptr.is_null() {
+                            return None;
+                        }
+                        let src_slice = (*fp).data[1] as u32;
+                        let src_tex = ID3D11Texture2D::from_raw_borrowed(&tex_ptr)?.clone();
+                        let mut sd = D3D11_TEXTURE2D_DESC::default();
+                        src_tex.GetDesc(&mut sd);
+
+                        let sidx = next_slot % 2;
+                        next_slot = next_slot.wrapping_add(1);
+                        let need_new = slots[sidx].as_ref().is_none_or(|s| {
+                            s.width != sd.Width || s.height != sd.Height || s.format != sd.Format
+                        });
+                        if need_new {
+                            slots[sidx] = SharedNv12TransferSlot::new(
+                                &cam_gpu.device,
+                                &worker_dev,
+                                sd.Width,
+                                sd.Height,
+                                sd.Format,
+                            )
+                            .ok();
+                        }
+                        let slot = slots[sidx].as_ref()?;
+                        cam_gpu.context.CopySubresourceRegion(
+                            &slot.cam_tex,
+                            0,
+                            0,
+                            0,
+                            0,
+                            &src_tex,
+                            src_slice,
+                            None,
+                        );
+                        fence_val = fence_val.saturating_add(1);
+                        if cam_ctx4.Signal(&cam_fence, fence_val).is_err() {
+                            return None;
+                        }
+                        cam_gpu.context.Flush();
+                        Some(WebcamDecodeResp {
+                            worker_tex: slot.worker_tex.clone(),
+                            visible_w: (*fp).width,
+                            visible_h: (*fp).height,
+                            color_range: (*fp).color_range,
+                            fence_val,
+                            decoded_bucket,
+                        })
+                    });
+
+                    if resp_tx.send(resp).is_err() {
+                        break;
+                    }
+                }
+            })?;
+
+        Ok(Self {
+            tx: Some(tx),
+            rx,
+            worker_wait_fence,
+            join: Some(join),
+        })
+    }
+
+    fn dispatch(&self, req: WebcamDecodeReq) -> bool {
+        self.tx.as_ref().is_some_and(|tx| tx.send(req).is_ok())
+    }
+
+    fn finish(&self, worker_ctx: &ID3D11DeviceContext) -> Option<WebcamDecodeResp> {
+        let resp = self.rx.recv().ok()??;
+        if let Ok(ctx4) = worker_ctx.cast::<ID3D11DeviceContext4>() {
+            unsafe {
+                let _ = ctx4.Wait(&self.worker_wait_fence, resp.fence_val);
+            }
+        }
+        Some(resp)
+    }
+}
+
+impl Drop for WebcamDecodeWorker {
+    fn drop(&mut self) {
+        self.tx.take();
+        if let Some(j) = self.join.take() {
+            let _ = j.join();
+        }
+    }
+}
+
+/// Bounded L1 GPU RGBA composited texture LRU cache for `< 0.15 ms` unchanged-scene hits.
 struct GopGpuCache {
     width: u32,
     height: u32,
@@ -660,7 +1608,7 @@ struct GopGpuCache {
 
 impl GopGpuCache {
     const MAX_VRAM_BYTES: usize = 96 * 1024 * 1024;
-    const MAX_SLOTS: usize = 48;
+    const MAX_SLOTS: usize = 64;
 
     fn new() -> Self {
         Self {
@@ -823,6 +1771,7 @@ pub struct AsyncVideoWorker {
     clip_slots: Arc<Mutex<[Option<OutputSlot>; 3]>>,
     clip_published_slot: Arc<AtomicUsize>,
     clip_published_gen: Arc<AtomicU64>,
+    fence_bridge: Arc<CrossDeviceFenceBridge>,
     ready_event: SendHandle,
     join: Option<JoinHandle<()>>,
 }
@@ -849,6 +1798,7 @@ impl AsyncVideoWorker {
             Arc::new(Mutex::new([None, None, None]));
         let clip_published_slot = Arc::new(AtomicUsize::new(usize::MAX));
         let clip_published_gen = Arc::new(AtomicU64::new(0));
+        let fence_bridge = Arc::new(CrossDeviceFenceBridge::new());
 
         let m_worker = Arc::clone(&mailbox);
         let s_worker = Arc::clone(&slots);
@@ -857,6 +1807,7 @@ impl AsyncVideoWorker {
         let cs_worker = Arc::clone(&clip_slots);
         let cp_slot = Arc::clone(&clip_published_slot);
         let cp_gen = Arc::clone(&clip_published_gen);
+        let f_worker = Arc::clone(&fence_bridge);
 
         let join = std::thread::Builder::new()
             .name("openscreen-video-worker".to_string())
@@ -873,6 +1824,7 @@ impl AsyncVideoWorker {
                     cs_worker,
                     cp_slot,
                     cp_gen,
+                    f_worker,
                     ready_event,
                     telemetry,
                 );
@@ -886,6 +1838,7 @@ impl AsyncVideoWorker {
             clip_slots,
             clip_published_slot,
             clip_published_gen,
+            fence_bridge,
             ready_event,
             join: Some(join),
         })
@@ -899,6 +1852,20 @@ impl AsyncVideoWorker {
         self.mailbox.submit(req)
     }
 
+    /// Pause or resume background decode & composition (used during export, `EXP-P0-1`).
+    pub fn set_paused(&self, paused: bool) {
+        self.mailbox.set_paused(paused);
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.mailbox.is_paused()
+    }
+
+    /// Returns true once the worker initialized D3D11.4 cross-device GPU fence sync (`WIN-P0-1`).
+    pub fn uses_gpu_fence(&self) -> bool {
+        self.fence_bridge.is_gpu_fence_active()
+    }
+
     pub fn published_generation(&self) -> u64 {
         self.published_gen
             .load(Ordering::Acquire)
@@ -907,24 +1874,57 @@ impl AsyncVideoWorker {
 
     /// Lock-free / sub-microsecond retrieval of the latest published zero-copy UI-device SRV.
     pub fn latest_srv(&self) -> Option<(ID3D11ShaderResourceView, u32, u32)> {
+        let (srv, w, h, _, _) = self.latest_srv_with_sync()?;
+        Some((srv, w, h))
+    }
+
+    /// Retrieve the latest published zero-copy UI-device SRV along with `(slot_idx, fence_val)`
+    /// for GPU-side `ID3D11DeviceContext4::Wait` synchronization (`WIN-P0-1`).
+    pub fn latest_srv_with_sync(
+        &self,
+    ) -> Option<(ID3D11ShaderResourceView, u32, u32, usize, u64)> {
         let idx = self.published_slot.load(Ordering::Acquire);
         if idx >= 3 {
             return None;
         }
+        let fence_val = self.fence_bridge.slot_fence_value(idx, false);
         let guard = self.slots.lock().ok()?;
         let slot = guard[idx].as_ref()?;
-        Some((slot.ui_srv.clone(), slot.width, slot.height))
+        Some((slot.ui_srv.clone(), slot.width, slot.height, idx, fence_val))
     }
 
     /// Lock-free retrieval of the latest zero-copy UI-device `ID3D11Texture2D` for `EditClip`.
     pub fn latest_clip_tex(&self) -> Option<(ID3D11Texture2D, u32, u32)> {
+        let (tex, w, h, _, _) = self.latest_clip_tex_with_sync()?;
+        Some((tex, w, h))
+    }
+
+    /// Retrieve the latest `EditClip` shared `ID3D11Texture2D` along with `(slot_idx, fence_val)`.
+    pub fn latest_clip_tex_with_sync(&self) -> Option<(ID3D11Texture2D, u32, u32, usize, u64)> {
         let idx = self.clip_published_slot.load(Ordering::Acquire);
         if idx >= 3 {
             return None;
         }
+        let fence_val = self.fence_bridge.slot_fence_value(idx, true);
         let guard = self.clip_slots.lock().ok()?;
         let slot = guard[idx].as_ref()?;
-        Some((slot.ui_tex.clone(), slot.width, slot.height))
+        Some((slot.ui_tex.clone(), slot.width, slot.height, idx, fence_val))
+    }
+
+    /// Queue a cross-device GPU-side `Wait` on the UI `ID3D11DeviceContext` before sampling `fence_val`.
+    pub fn wait_ui_gpu(&self, ui_ctx: &ID3D11DeviceContext, fence_val: u64) {
+        self.fence_bridge.wait_ui_gpu(ui_ctx, fence_val);
+    }
+
+    /// Signal on the UI `ID3D11DeviceContext` after sampling finishes so the worker GPU may reuse slots.
+    pub fn signal_ui_read_complete(
+        &self,
+        ui_ctx: &ID3D11DeviceContext,
+        main_slot: Option<usize>,
+        clip_slot: Option<usize>,
+    ) {
+        self.fence_bridge
+            .signal_ui_read_complete(ui_ctx, main_slot, clip_slot);
     }
 
     /// Clear published slot (used when project resets to empty workspace).
@@ -950,6 +1950,7 @@ impl AsyncVideoWorker {
         clip_slots: Arc<Mutex<[Option<OutputSlot>; 3]>>,
         clip_published_slot: Arc<AtomicUsize>,
         clip_published_gen: Arc<AtomicU64>,
+        fence_bridge: Arc<CrossDeviceFenceBridge>,
         ready_event: SendHandle,
         telemetry: PerfTelemetry,
     ) {
@@ -969,18 +1970,12 @@ impl AsyncVideoWorker {
         };
         let worker_dev = gpu.device.clone();
         let worker_ctx = gpu.context.clone();
-        let copied_query: ID3D11Query = {
-            let qd = D3D11_QUERY_DESC {
-                Query: D3D11_QUERY_EVENT,
-                MiscFlags: 0,
-            };
-            let mut q = None;
-            if let Err(err) = unsafe { worker_dev.CreateQuery(&qd, Some(&mut q)) } {
-                eprintln!("[video-worker] CreateQuery failed: {err:#}");
+        let mut gpu_sync = match WorkerGpuSync::new(&worker_dev, &worker_ctx, &ui_device, &fence_bridge) {
+            Ok(s) => s,
+            Err(err) => {
+                eprintln!("[video-worker] WorkerGpuSync init failed: {err:#}");
                 return;
             }
-            let Some(q) = q else { return };
-            q
         };
 
         let (mut cur_w, mut cur_h) = Compositor::normalize_render_size(initial_w, initial_h);
@@ -1001,12 +1996,27 @@ impl AsyncVideoWorker {
         let mut clip_comp_dims: (u32, u32) = (0, 0);
         let mut clip_scene_key: Option<(String, u16, u32, u32)> = None;
         let mut clip_gop_cache = GopGpuCache::new();
+        let mut clip_nv12_cache = Nv12GopCache::new(
+            Nv12GopCache::CLIP_MAX_VRAM_BYTES,
+            Nv12GopCache::MAX_SLOTS,
+        );
         let mut clip_last_src_sec: f64 = -10.0;
         let mut clip_last_path: String = String::new();
         let mut cfg = Cfg::c8();
         let mut full_mblur_n: u32 = 1;
         let mut screen_pool = DecoderPool::new(5);
         let mut webcam_pool = DecoderPool::new(3);
+        let mut webcam_worker: Option<WebcamDecodeWorker> = None;
+        let mut webcam_worker_failed = gpu.backend == Backend::Cpu;
+        let mut screen_nv12_cache = Nv12GopCache::new(
+            Nv12GopCache::SCREEN_MAX_VRAM_BYTES,
+            Nv12GopCache::MAX_SLOTS,
+        );
+        let mut webcam_nv12_cache = Nv12GopCache::new(
+            Nv12GopCache::WEBCAM_MAX_VRAM_BYTES,
+            Nv12GopCache::MAX_SLOTS,
+        );
+        let mut stream_fps_map: HashMap<u64, f64> = HashMap::new();
         let mut loaded_cursor_screen: Option<String> = None;
         let mut raw_cursor: Option<CursorTrack> = None;
         let mut loaded_cursor_show: bool = true;
@@ -1025,7 +2035,8 @@ impl AsyncVideoWorker {
         let mut playback_cache_skip: u64 = 0;
 
         loop {
-            let timeout = pending_refine.as_ref().map(|_| Duration::from_millis(45));
+            // 16 ms settle refine (down from 45 ms) so fast scrub sharpens on the next 60 Hz frame.
+            let timeout = pending_refine.as_ref().map(|_| Duration::from_millis(16));
             let next_item = mailbox.wait_for_next(last_gen, timeout);
             if mailbox.is_stopped() {
                 break;
@@ -1163,16 +2174,21 @@ impl AsyncVideoWorker {
                     let Some(s) = sg[write_idx].as_ref() else { continue };
                     (s.worker_tex.clone(), s.worker_rtv.clone())
                 };
+                unsafe {
+                    gpu_sync.wait_before_slot_write(&fence_bridge, write_idx, true);
+                }
 
-                let clip_hash = hash_str_u64(&screen_file)
+                let stream_hash = hash_str_u64(&screen_file);
+                let clip_hash = stream_hash
                     ^ ((cp.rotation_deg as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
-                let frame_bucket = (cp.source_time_sec.max(0.0) * 60.0).round() as i64;
+                let clip_fps = stream_fps_map.get(&stream_hash).copied().unwrap_or(60.0);
+                let frame_bucket = (cp.source_time_sec.max(0.0) * clip_fps).round() as i64;
                 clip_gop_cache.reset_if_needed(cw, ch, cp.rotation_deg as u64);
 
                 if let Some(cached_tex) = clip_gop_cache.get(clip_hash, frame_bucket) {
                     unsafe {
                         worker_ctx.CopyResource(&cslot_tex, cached_tex);
-                        flush_and_wait_gpu_query(&worker_ctx, &copied_query);
+                        gpu_sync.finish_slot_write(&worker_ctx, &fence_bridge, write_idx, true);
                     }
                     clip_published_slot.store(write_idx, Ordering::Release);
                     clip_published_gen.fetch_add(1, Ordering::Release);
@@ -1190,27 +2206,57 @@ impl AsyncVideoWorker {
                     continue;
                 }
 
-                let fast_keyframe = req.scrubbing
+                let clip_nv12_hit = clip_nv12_cache.contains(stream_hash, frame_bucket);
+                let fast_keyframe = !clip_nv12_hit
+                    && req.scrubbing
                     && !is_refine_pass
                     && (clip_last_path != screen_file
                         || (cp.source_time_sec - clip_last_src_sec).abs() > 0.35);
+                let is_backward = !req.playing
+                    && clip_last_path == screen_file
+                    && cp.source_time_sec < clip_last_src_sec - 1e-4;
 
-                let (fps, sf, is_hw) = match screen_pool.get_or_open(&screen_file, &gpu) {
-                    Ok(sdec) => unsafe {
-                        let f = if req.playing && !req.scrubbing {
-                            sdec.advance_playback_to(cp.source_time_sec)
-                        } else if fast_keyframe {
-                            sdec.seek_keyframe_fast(cp.source_time_sec)
+                let (fps, sf, is_hw, nv12_cached_hit): (f64, *const AVFrame, Option<bool>, bool) =
+                    if clip_nv12_hit {
+                        if let Some(cached_av) = unsafe {
+                            clip_nv12_cache.get_as_avframe(
+                                &worker_dev,
+                                &worker_ctx,
+                                stream_hash,
+                                frame_bucket,
+                            )
+                        } {
+                            (clip_fps, cached_av, None, true)
                         } else {
-                            sdec.seek_to_or_last(cp.source_time_sec)
-                        };
-                        match f {
-                            Ok(frame) => (sdec.fps(), frame, Some(sdec.is_hardware_d3d11va())),
+                            continue;
+                        }
+                    } else {
+                        match screen_pool.get_or_open(&screen_file, &gpu) {
+                            Ok(sdec) => unsafe {
+                                let hw = Some(sdec.is_hardware_d3d11va());
+                                match decode_with_gop_sweep(
+                                    sdec,
+                                    &worker_dev,
+                                    &worker_ctx,
+                                    &mut clip_nv12_cache,
+                                    stream_hash,
+                                    cp.source_time_sec,
+                                    clip_fps,
+                                    req.playing,
+                                    req.scrubbing,
+                                    fast_keyframe,
+                                    is_backward,
+                                ) {
+                                    Ok((real_fps, frame)) => {
+                                        stream_fps_map.insert(stream_hash, real_fps);
+                                        (real_fps, frame as *const AVFrame, hw, false)
+                                    }
+                                    Err(_) => continue,
+                                }
+                            },
                             Err(_) => continue,
                         }
-                    },
-                    Err(_) => continue,
-                };
+                    };
                 if sf.is_null() {
                     continue;
                 }
@@ -1224,17 +2270,13 @@ impl AsyncVideoWorker {
                 ccomp.set_cursor_time(Some(cp.source_time_sec as f32));
                 ccomp.set_has_webcam(false);
                 let frame_idx = (cp.source_time_sec.max(0.0) * fps.max(1.0)).round() as f32;
-                let composed_ok = unsafe {
-                    ccomp
-                        .compose_frame(sf as *const _, sf as *const _, frame_idx, &clip_cfg)
-                        .is_ok()
-                };
+                let composed_ok = unsafe { ccomp.compose_frame(sf, sf, frame_idx, &clip_cfg).is_ok() };
                 if !composed_ok {
                     continue;
                 }
                 unsafe {
                     ccomp.blit_to(&cslot_rtv, 0.0, 0.0, cw as f32, ch as f32);
-                    flush_and_wait_gpu_query(&worker_ctx, &copied_query);
+                    gpu_sync.finish_slot_write(&worker_ctx, &fence_bridge, write_idx, true);
                 }
                 if !fast_keyframe {
                     clip_gop_cache.insert_copy(
@@ -1257,7 +2299,7 @@ impl AsyncVideoWorker {
                 }
                 telemetry.record_video_decode(
                     t0.elapsed().as_secs_f64() * 1000.0,
-                    false,
+                    nv12_cached_hit,
                     fast_keyframe,
                     is_hw,
                 );
@@ -1361,6 +2403,9 @@ impl AsyncVideoWorker {
                 let Some(s) = sg[write_idx].as_ref() else { continue };
                 (s.worker_tex.clone(), s.worker_rtv.clone())
             };
+            unsafe {
+                gpu_sync.wait_before_slot_write(&fence_bridge, write_idx, false);
+            }
 
             let visible = resolve_visible_clips(doc);
             let pos = resolve_native_position(req.timeline_sec, &visible, &doc.timeline.clips);
@@ -1388,18 +2433,24 @@ impl AsyncVideoWorker {
                 continue;
             }
 
-            let clip_hash = hash_str_u64(&screen_file)
+            let screen_hash = hash_str_u64(&screen_file);
+            let clip_hash = screen_hash
                 ^ ((active_clip_idx as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
-            let approx_fps = asset
-                .video
-                .as_ref()
-                .map(|v| v.fps)
-                .filter(|f| *f >= 1.0 && *f <= 240.0)
+            let approx_fps = stream_fps_map
+                .get(&screen_hash)
+                .copied()
+                .or_else(|| {
+                    asset
+                        .video
+                        .as_ref()
+                        .map(|v| v.fps)
+                        .filter(|f| *f >= 1.0 && *f <= 240.0)
+                })
                 .unwrap_or(60.0);
-            let frame_bucket = (source_time_sec * approx_fps).round() as i64;
+            let frame_bucket = (source_time_sec.max(0.0) * approx_fps).round() as i64;
             gop_cache.reset_if_needed(cur_w, cur_h, req.scene_gen);
 
-            // Fast GPU GOP ring cache hit (`< 0.3 ms`, zero FFmpeg decode!) for scrubbing & pause.
+            // L1 fast GPU composited cache hit (`< 0.15 ms`, zero FFmpeg decode, zero CPU spin!).
             // Never return a stale-mask cached frame while a webcam segmentation effect is active
             // without a fresh mask (prevents stale silhouettes & allows first-click paused update!).
             let scene_has_webcam_effect = full_scene
@@ -1412,7 +2463,7 @@ impl AsyncVideoWorker {
                 if let Some(cached_tex) = gop_cache.get(clip_hash, frame_bucket) {
                     unsafe {
                         worker_ctx.CopyResource(&slot_tex, cached_tex);
-                        flush_and_wait_gpu_query(&worker_ctx, &copied_query);
+                        gpu_sync.finish_slot_write(&worker_ctx, &fence_bridge, write_idx, false);
                     }
                     published_slot.store(write_idx, Ordering::Release);
                     published_gen.fetch_add(1, Ordering::Release);
@@ -1464,57 +2515,198 @@ impl AsyncVideoWorker {
                 loaded_cursor_smoothing = scene_cursor_smoothing;
             }
 
-            let fast_keyframe = req.scrubbing
+            let screen_nv12_hit = screen_nv12_cache.contains(screen_hash, frame_bucket);
+            let fast_keyframe = !screen_nv12_hit
+                && req.scrubbing
                 && !is_refine_pass
                 && (last_decoded_clip != screen_file
                     || (source_time_sec - last_decoded_source_sec).abs() > 0.35);
-
-            let Ok(sdec) = screen_pool.get_or_open(&screen_file, &gpu) else {
-                continue;
-            };
-            let is_hw = Some(sdec.is_hardware_d3d11va());
-            let (fps, sf) = unsafe {
-                let f_res = if req.playing && !req.scrubbing {
-                    sdec.advance_playback_to(source_time_sec)
-                } else if fast_keyframe {
-                    sdec.seek_keyframe_fast(source_time_sec)
-                } else {
-                    sdec.seek_to_or_last(source_time_sec)
-                };
-                match f_res {
-                    Ok(f) => (sdec.fps(), f),
-                    Err(_) => continue,
-                }
-            };
-            if sf.is_null() {
-                continue;
-            }
+            let is_backward_step = !req.playing
+                && last_decoded_clip == screen_file
+                && source_time_sec < last_decoded_source_sec - 1e-4;
 
             let camera = openscreen_core::scene::clip_camera(asset, &clip);
             let cam_file = camera
                 .map(|c| resolve_scene_asset_path(c.path))
                 .filter(|p| webcam_is_real(p, &screen_file) && Path::new(p).is_file());
+            let cam_info = cam_file.as_ref().map(|cam_path| {
+                let offset_sec = camera.map_or(0.0, |c| c.offset_ms as f64 / 1000.0);
+                let wt = (source_time_sec - offset_sec).max(0.0);
+                let cam_hash = hash_str_u64(cam_path);
+                let cam_fps = stream_fps_map.get(&cam_hash).copied().unwrap_or(30.0);
+                let cam_bucket = (wt * cam_fps).round() as i64;
+                (cam_path.clone(), cam_hash, wt, cam_fps, cam_bucket)
+            });
 
-            let (has_cam, wf) = if let Some(ref cam_path) = cam_file {
-                if let Ok(wdec) = webcam_pool.get_or_open(cam_path, &gpu) {
-                    let offset_sec = camera.map_or(0.0, |c| c.offset_ms as f64 / 1000.0);
-                    let wt = (source_time_sec - offset_sec).max(0.0);
-                    let f = unsafe {
-                        if req.playing && !req.scrubbing {
-                            wdec.advance_playback_to(wt).unwrap_or(std::ptr::null_mut())
-                        } else if fast_keyframe {
-                            wdec.seek_keyframe_fast(wt).unwrap_or(std::ptr::null_mut())
-                        } else {
-                            wdec.seek_to_or_last(wt).unwrap_or(std::ptr::null_mut())
+            // WIN-P0-2: Dispatch webcam decode onto its dedicated thread BEFORE screen decode so
+            // dual-stream decode latency is `max(screen, cam)` instead of `screen + cam`!
+            let mut cam_dispatched = false;
+            if let Some((ref cam_path, cam_hash, wt, cam_fps, cam_bucket)) = cam_info {
+                if !webcam_nv12_cache.contains(cam_hash, cam_bucket) {
+                    if webcam_worker.is_none() && !webcam_worker_failed {
+                        match WebcamDecodeWorker::spawn(worker_dev.clone()) {
+                            Ok(w) => webcam_worker = Some(w),
+                            Err(_) => webcam_worker_failed = true,
                         }
-                    };
-                    (true, if f.is_null() { sf } else { f })
+                    }
+                    if let Some(ref ww) = webcam_worker {
+                        cam_dispatched = ww.dispatch(WebcamDecodeReq {
+                            cam_path: cam_path.clone(),
+                            cam_hash,
+                            target_sec: wt,
+                            approx_fps: cam_fps,
+                            playing: req.playing,
+                            scrubbing: req.scrubbing,
+                            fast_keyframe,
+                            is_backward: is_backward_step,
+                        });
+                    }
+                }
+            }
+
+            // Resolve screen frame: L2 pre-composite NV12 GOP ring hit (`< 0.1 ms`, survives `scene_gen`!)
+            // or D3D11VA / software decode with full backward GOP sweep caching.
+            let (fps, sf, is_hw, decoded_from_nv12_cache): (
+                f64,
+                *const AVFrame,
+                Option<bool>,
+                bool,
+            ) = if screen_nv12_hit {
+                if let Some(cached_av) = unsafe {
+                    screen_nv12_cache.get_as_avframe(
+                        &worker_dev,
+                        &worker_ctx,
+                        screen_hash,
+                        frame_bucket,
+                    )
+                } {
+                    (approx_fps, cached_av, None, true)
                 } else {
-                    (false, sf)
+                    continue;
                 }
             } else {
-                (false, sf)
+                let Ok(sdec) = screen_pool.get_or_open(&screen_file, &gpu) else {
+                    if cam_dispatched {
+                        if let Some(ref ww) = webcam_worker {
+                            let _ = ww.finish(&worker_ctx);
+                        }
+                    }
+                    continue;
+                };
+                let hw = Some(sdec.is_hardware_d3d11va());
+                match unsafe {
+                    decode_with_gop_sweep(
+                        sdec,
+                        &worker_dev,
+                        &worker_ctx,
+                        &mut screen_nv12_cache,
+                        screen_hash,
+                        source_time_sec,
+                        approx_fps,
+                        req.playing,
+                        req.scrubbing,
+                        fast_keyframe,
+                        is_backward_step,
+                    )
+                } {
+                    Ok((real_fps, f)) => {
+                        stream_fps_map.insert(screen_hash, real_fps);
+                        (real_fps, f as *const AVFrame, hw, false)
+                    }
+                    Err(_) => {
+                        if cam_dispatched {
+                            if let Some(ref ww) = webcam_worker {
+                                let _ = ww.finish(&worker_ctx);
+                            }
+                        }
+                        continue;
+                    }
+                }
             };
+            if sf.is_null() {
+                if cam_dispatched {
+                    if let Some(ref ww) = webcam_worker {
+                        let _ = ww.finish(&worker_ctx);
+                    }
+                }
+                continue;
+            }
+
+            // Collect webcam frame (from L2 cache, parallel worker completion, or same-device fallback).
+            let (has_cam, wf): (bool, *const AVFrame) =
+                if let Some((ref cam_path, cam_hash, wt, cam_fps, cam_bucket)) = cam_info {
+                    if cam_dispatched {
+                        let resp = webcam_worker
+                            .as_ref()
+                            .and_then(|ww| ww.finish(&worker_ctx));
+                        if let Some(r) = resp {
+                            unsafe {
+                                let store_bucket = if fast_keyframe {
+                                    r.decoded_bucket
+                                } else {
+                                    cam_bucket
+                                };
+                                webcam_nv12_cache.insert_from_texture(
+                                    &worker_dev,
+                                    &worker_ctx,
+                                    &r.worker_tex,
+                                    0,
+                                    r.visible_w,
+                                    r.visible_h,
+                                    r.color_range,
+                                    cam_hash,
+                                    store_bucket,
+                                );
+                                match webcam_nv12_cache.get_as_avframe(
+                                    &worker_dev,
+                                    &worker_ctx,
+                                    cam_hash,
+                                    store_bucket,
+                                ) {
+                                    Some(wf_ptr) => (true, wf_ptr),
+                                    None => (true, sf),
+                                }
+                            }
+                        } else {
+                            (true, sf)
+                        }
+                    } else if let Some(cached_cam) = unsafe {
+                        webcam_nv12_cache.get_as_avframe(
+                            &worker_dev,
+                            &worker_ctx,
+                            cam_hash,
+                            cam_bucket,
+                        )
+                    } {
+                        (true, cached_cam)
+                    } else if let Ok(wdec) = webcam_pool.get_or_open(cam_path, &gpu) {
+                        match unsafe {
+                            decode_with_gop_sweep(
+                                wdec,
+                                &worker_dev,
+                                &worker_ctx,
+                                &mut webcam_nv12_cache,
+                                cam_hash,
+                                wt,
+                                cam_fps,
+                                req.playing,
+                                req.scrubbing,
+                                fast_keyframe,
+                                is_backward_step,
+                            )
+                        } {
+                            Ok((real_cfps, f)) if !f.is_null() => {
+                                stream_fps_map.insert(cam_hash, real_cfps);
+                                (true, f as *const AVFrame)
+                            }
+                            _ => (true, sf),
+                        }
+                    } else {
+                        (false, sf)
+                    }
+                } else {
+                    (false, sf)
+                };
 
             let programme_t = req
                 .anim_override_sec
@@ -1532,19 +2724,17 @@ impl AsyncVideoWorker {
                 full_mblur_n
             };
             let frame_idx = (source_time_sec * fps.max(1.0)).round().max(0.0) as f32;
-            let composed_ok = unsafe {
-                comp.compose_frame(sf as *const _, wf as *const _, frame_idx, &cfg).is_ok()
-            };
+            let composed_ok = unsafe { comp.compose_frame(sf, wf, frame_idx, &cfg).is_ok() };
             if !composed_ok {
                 continue;
             }
 
             unsafe {
                 comp.blit_to(&slot_rtv, 0.0, 0.0, cur_w as f32, cur_h as f32);
-                flush_and_wait_gpu_query(&worker_ctx, &copied_query);
+                gpu_sync.finish_slot_write(&worker_ctx, &fence_bridge, write_idx, false);
             }
 
-            // Cache exact frames into the bounded GPU GOP ring cache on the worker's own device
+            // Cache exact composited frames into L1 GPU cache on the worker's own device
             // (skip fast-keyframe approx, stale/pending segmentation masks, and throttle playback writes).
             let allow_gop_insert = !fast_keyframe
                 && req.anim_override_sec.is_none()
@@ -1560,11 +2750,11 @@ impl AsyncVideoWorker {
                     true
                 };
                 if should_cache {
-                    let exact_bucket = (source_time_sec * approx_fps).round() as i64;
+                    let exact_bucket = (source_time_sec.max(0.0) * approx_fps).round() as i64;
                     gop_cache.insert_copy(&worker_dev, &worker_ctx, &slot_tex, clip_hash, exact_bucket);
                 }
             }
-            // During active webcam cutout scrubbing, schedule a 45 ms crisp refine pass once scrub settles
+            // During active webcam cutout scrubbing, schedule a 16 ms crisp refine pass once scrub settles
             // even on intra/keyframe hits so the final resting frame gets a fresh ONNX silhouette!
             let need_seg_refine =
                 scene_has_webcam_effect && req.scrubbing && !is_refine_pass;
@@ -1583,7 +2773,7 @@ impl AsyncVideoWorker {
 
             telemetry.record_video_decode(
                 t0.elapsed().as_secs_f64() * 1000.0,
-                false,
+                decoded_from_nv12_cache,
                 fast_keyframe,
                 is_hw,
             );
@@ -2209,6 +3399,231 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(last_was_clip.load(Ordering::SeqCst));
+
+        mailbox.stop();
+        let _ = worker.join();
+    }
+
+    fn create_test_d3d11_device() -> (ID3D11Device, ID3D11DeviceContext, bool) {
+        let mut device = None;
+        let mut context = None;
+        let mut used_warp = false;
+        let levels = [D3D_FEATURE_LEVEL_11_0];
+        let hw = unsafe {
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_HARDWARE,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                Some(&levels),
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            )
+        };
+        if hw.is_err() || device.is_none() {
+            used_warp = true;
+            unsafe {
+                D3D11CreateDevice(
+                    None,
+                    D3D_DRIVER_TYPE_WARP,
+                    HMODULE::default(),
+                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                    Some(&levels),
+                    D3D11_SDK_VERSION,
+                    Some(&mut device),
+                    None,
+                    Some(&mut context),
+                )
+            }
+            .expect("WARP D3D11 device");
+        }
+        (device.expect("device"), context.expect("context"), used_warp)
+    }
+
+    #[test]
+    fn win_p0_1_cross_device_d3d11_fence_synchronizes_without_cpu_busy_spin() {
+        let (worker_dev, worker_ctx, used_warp) = create_test_d3d11_device();
+        let (ui_dev, ui_ctx, _) = create_test_d3d11_device();
+        let bridge = CrossDeviceFenceBridge::new();
+        let mut sync =
+            WorkerGpuSync::new(&worker_dev, &worker_ctx, &ui_dev, &bridge).expect("WorkerGpuSync");
+
+        if !used_warp {
+            assert!(
+                bridge.is_gpu_fence_active(),
+                "modern Windows D3D11 hardware must activate ID3D11Fence GPU-side sync (zero CPU spin)"
+            );
+        }
+
+        unsafe {
+            sync.wait_before_slot_write(&bridge, 0, false);
+            sync.finish_slot_write(&worker_ctx, &bridge, 0, false);
+        }
+        if bridge.is_gpu_fence_active() {
+            let val = bridge.slot_fence_value(0, false);
+            assert_eq!(val, 1, "worker fence must advance to 1 on first slot write");
+            bridge.wait_ui_gpu(&ui_ctx, val);
+            bridge.signal_ui_read_complete(&ui_ctx, Some(0), None);
+            assert!(
+                bridge.slot_ui_read_fence[0].load(Ordering::Acquire) >= 1,
+                "UI completion fence must advance after sampling slot 0"
+            );
+            unsafe {
+                sync.wait_before_slot_write(&bridge, 0, false);
+                sync.finish_slot_write(&worker_ctx, &bridge, 0, false);
+            }
+            assert_eq!(bridge.slot_fence_value(0, false), 2);
+        }
+    }
+
+    #[test]
+    fn win_p0_2_nv12_gop_cache_survives_scene_gen_and_hits_backward_scrub_frames() {
+        let (dev, ctx, _) = create_test_d3d11_device();
+        let mut nv12_cache = Nv12GopCache::new(64 * 1024 * 1024, 64);
+
+        let td = D3D11_TEXTURE2D_DESC {
+            Width: 320,
+            Height: 180,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_NV12,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let mut src_tex = None;
+        unsafe { dev.CreateTexture2D(&td, None, Some(&mut src_tex)) }.expect("NV12 src texture");
+        let src_tex = src_tex.expect("NV12 src texture");
+
+        let stream_hash = hash_str_u64("demo_screen.mp4");
+        // Populate 30 consecutive GOP frames (simulating a backward GOP sweep).
+        for bucket in 0..30_i64 {
+            let ok = unsafe {
+                nv12_cache.insert_from_texture(
+                    &dev,
+                    &ctx,
+                    &src_tex,
+                    0,
+                    320,
+                    180,
+                    AVColorRange::AVCOL_RANGE_MPEG,
+                    stream_hash,
+                    bucket,
+                )
+            };
+            assert!(ok, "NV12 GOP insert must succeed for bucket {bucket}");
+        }
+        assert_eq!(nv12_cache.len(), 30);
+
+        // Simulate backward scrub across ALL 30 buckets while changing `scene_gen` every step!
+        // L1 BGRA cache resets on `scene_gen`, while L2 `Nv12GopCache` MUST keep 100% hit rate!
+        let mut bgra_l1 = GopGpuCache::new();
+        let mut first_present_ptr: Option<*mut u8> = None;
+        for (step, bucket) in (0..30_i64).rev().enumerate() {
+            bgra_l1.reset_if_needed(640, 360, (step as u64) + 1);
+            assert!(
+                bgra_l1.get(stream_hash, bucket).is_none(),
+                "L1 BGRA cache clears on scene_gen change"
+            );
+            let hit = unsafe { nv12_cache.get_as_avframe(&dev, &ctx, stream_hash, bucket) };
+            let frame_ptr = hit.expect("L2 Nv12GopCache MUST hit across scene_gen changes!");
+            unsafe {
+                assert!(!(*frame_ptr).data[0].is_null());
+                assert_eq!((*frame_ptr).width, 320);
+                assert_eq!((*frame_ptr).height, 180);
+                match first_present_ptr {
+                    None => first_present_ptr = Some((*frame_ptr).data[0]),
+                    Some(p) => assert_eq!(
+                        (*frame_ptr).data[0], p,
+                        "Nv12GopCache must reuse a single present_tex so Compositor::srv_cache stays 1 entry"
+                    ),
+                }
+            }
+        }
+
+        // Verify LRU eviction cap (8 slots, insert 12 -> oldest 4 evicted, newest 8 retained).
+        let mut small = Nv12GopCache::new(64 * 1024 * 1024, 8);
+        for bucket in 0..12_i64 {
+            assert!(unsafe {
+                small.insert_from_texture(
+                    &dev,
+                    &ctx,
+                    &src_tex,
+                    0,
+                    320,
+                    180,
+                    AVColorRange::AVCOL_RANGE_MPEG,
+                    stream_hash,
+                    bucket,
+                )
+            });
+        }
+        assert_eq!(small.len(), 8);
+        assert!(!small.contains(stream_hash, 0));
+        assert!(!small.contains(stream_hash, 3));
+        assert!(small.contains(stream_hash, 4));
+        assert!(small.contains(stream_hash, 11));
+    }
+
+    #[test]
+    fn exp_p0_1_mailbox_pause_parks_worker_during_export_and_resumes_cleanly() {
+        let mailbox = Arc::new(LatestTargetMailbox::new());
+        let processed = Arc::new(AtomicUsize::new(0));
+        let last_sec = Arc::new(Mutex::new(0.0_f64));
+
+        let mb_bg = Arc::clone(&mailbox);
+        let proc_bg = Arc::clone(&processed);
+        let sec_bg = Arc::clone(&last_sec);
+        let worker = std::thread::spawn(move || {
+            let mut last_gen = 0u64;
+            while let Some((g, req, _)) = mb_bg.wait_for_next(last_gen, None) {
+                last_gen = g;
+                proc_bg.fetch_add(1, Ordering::SeqCst);
+                if let Ok(mut s) = sec_bg.lock() {
+                    *s = req.timeline_sec;
+                }
+            }
+        });
+
+        // Pause before export starts: submitted requests must NOT wake the worker.
+        mailbox.set_paused(true);
+        assert!(mailbox.is_paused());
+        for i in 1..=5 {
+            mailbox.submit(VideoWorkerRequest {
+                timeline_sec: i as f64,
+                anim_override_sec: None,
+                playing: false,
+                scrubbing: false,
+                vp_w: 960,
+                vp_h: 540,
+                scene_gen: 1,
+                doc_update: None,
+                clip_preview: None,
+            });
+        }
+        std::thread::sleep(Duration::from_millis(40));
+        assert_eq!(
+            processed.load(Ordering::SeqCst),
+            0,
+            "paused worker must process 0 frames during export"
+        );
+
+        // Resume after export finishes: worker wakes immediately and processes the latest target.
+        mailbox.set_paused(false);
+        assert!(!mailbox.is_paused());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while processed.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(processed.load(Ordering::SeqCst), 1);
+        assert!((*last_sec.lock().unwrap() - 5.0).abs() < 1e-6);
 
         mailbox.stop();
         let _ = worker.join();

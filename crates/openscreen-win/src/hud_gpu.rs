@@ -17,7 +17,6 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_WEIGHT_SEMI_BOLD,
 };
 
-use crate::bitmap_cache::{draw_fitted_frame_bitmap, draw_rounded_cover_bitmap};
 use crate::camera_preview::{
     CameraPreviewButton, FloatingCameraState, CAMERA_PREVIEW_RADIUS, CAMERA_PREVIEW_SIZES,
 };
@@ -927,25 +926,26 @@ impl ZeroCopyGpuPipeline {
                     self.stroke_round_crisp(pvr, r_btn, &card_brd);
                     let mut drew = false;
                     {
-                        let cache = self.bitmap_cache.borrow();
-                        if let Some(bmp) = cache.get_cached_bitmap("__live_cam__") {
-                            draw_fitted_frame_bitmap(&self.d2d_context, bmp, pvr, r_btn, 0, true, true);
+                        let mut cache = self.bitmap_cache.borrow_mut();
+                        if let Some(bmp) = cache.get_cached_bitmap("__live_cam__").cloned() {
+                            cache.draw_fitted_frame(&self.d2d_context, &bmp, pvr, r_btn, 0, true, true);
                             drew = true;
                         }
                     }
                     if !drew {
                         if let Some(bytes) = cam_preview_png {
                             let mut cache = self.bitmap_cache.borrow_mut();
-                            if let Some(bmp) =
-                                cache.set_memory_png_bitmap(&self.d2d_context, "__hud_cam_preview__", bytes)
+                            if let Some(bmp) = cache
+                                .set_memory_png_bitmap(&self.d2d_context, "__hud_cam_preview__", bytes)
+                                .cloned()
                             {
-                                draw_rounded_cover_bitmap(&self.d2d_context, bmp, pvr, r_btn);
+                                cache.draw_rounded_cover(&self.d2d_context, &bmp, pvr, r_btn);
                                 drew = true;
                             }
                         } else {
-                            let cache = self.bitmap_cache.borrow();
-                            if let Some(bmp) = cache.get_cached_bitmap("__hud_cam_preview__") {
-                                draw_rounded_cover_bitmap(&self.d2d_context, bmp, pvr, r_btn);
+                            let mut cache = self.bitmap_cache.borrow_mut();
+                            if let Some(bmp) = cache.get_cached_bitmap("__hud_cam_preview__").cloned() {
+                                cache.draw_rounded_cover(&self.d2d_context, &bmp, pvr, r_btn);
                                 drew = true;
                             }
                         }
@@ -1114,9 +1114,9 @@ impl ZeroCopyGpuPipeline {
                     let mut drew_thumb = false;
                     if let Some(src_id) = src_id_opt {
                         let key = format!("__src_thumb__:{src_id}");
-                        let cache = self.bitmap_cache.borrow();
-                        if let Some(bmp) = cache.get_cached_bitmap(&key) {
-                            draw_rounded_cover_bitmap(&self.d2d_context, bmp, thumb, r_ctrl);
+                        let mut cache = self.bitmap_cache.borrow_mut();
+                        if let Some(bmp) = cache.get_cached_bitmap(&key).cloned() {
+                            cache.draw_rounded_cover(&self.d2d_context, &bmp, thumb, r_ctrl);
                             drew_thumb = true;
                         }
                     }
@@ -1187,15 +1187,15 @@ impl ZeroCopyGpuPipeline {
                     let mut label_x = r.x + 8.0;
                     if let Some(src_id) = src_id_opt {
                         let icon_key = format!("__src_icon__:{src_id}");
-                        let cache = self.bitmap_cache.borrow();
-                        if let Some(icon_bmp) = cache.get_cached_bitmap(&icon_key) {
+                        let mut cache = self.bitmap_cache.borrow_mut();
+                        if let Some(icon_bmp) = cache.get_cached_bitmap(&icon_key).cloned() {
                             let ir = RectF {
                                 x: r.x + 8.0,
                                 y: r.y + r.height - 21.0,
                                 width: 14.0,
                                 height: 14.0,
                             };
-                            draw_fitted_frame_bitmap(&self.d2d_context, icon_bmp, ir, 2.0, 0, false, false);
+                            cache.draw_fitted_frame(&self.d2d_context, &icon_bmp, ir, 2.0, 0, false, false);
                             label_x = r.x + 26.0;
                         }
                     }
@@ -1372,11 +1372,11 @@ impl ZeroCopyGpuPipeline {
 
         let mut drew = false;
         {
-            let cache = self.bitmap_cache.borrow();
-            if let Some(bmp) = cache.get_cached_bitmap("__live_cam__") {
-                draw_fitted_frame_bitmap(
+            let mut cache = self.bitmap_cache.borrow_mut();
+            if let Some(bmp) = cache.get_cached_bitmap("__live_cam__").cloned() {
+                cache.draw_fitted_frame(
                     &self.d2d_context,
-                    bmp,
+                    &bmp,
                     fr,
                     CAMERA_PREVIEW_RADIUS,
                     0,

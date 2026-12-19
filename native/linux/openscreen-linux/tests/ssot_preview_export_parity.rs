@@ -5,8 +5,9 @@
 //! through BOTH:
 //! - Live Preview (`openscreen_linux::compositor_bridge::render_document_frame_rgba_with_gpu` and
 //!   `AsyncCompositorWorker`), and
-//! - Native Export (`openscreen_app::openscreen_compositor::compositor::Compositor::compose_frame`),
-//! asserting pixel-level parity across the full frame plus real Off-Menu WGSL shader pixel impact.
+//! - Native Export (`openscreen_app::openscreen_compositor::compositor::Compositor::compose_frame`).
+//!
+//! Asserts pixel-level parity across the full frame plus real Off-Menu WGSL shader pixel impact.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -457,7 +458,7 @@ fn rgb_diff_stats(a: &[u8], b: &[u8]) -> (f64, u8) {
     let mut sum: u64 = 0;
     let mut max_d: u8 = 0;
     let mut channels: u64 = 0;
-    for (pa, pb) in a.chunks_exact(4).zip(b.chunks_exact(4)) {
+    for (pa, pb) in a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0.iter()) {
         for c in 0..3 {
             let d = pa[c].abs_diff(pb[c]);
             sum += u64::from(d);
@@ -476,7 +477,7 @@ fn rgb_diff_stats(a: &[u8], b: &[u8]) -> (f64, u8) {
 fn has_non_trivial_image_variance(rgba: &[u8]) -> bool {
     let mut min_luma = 255u8;
     let mut max_luma = 0u8;
-    for px in rgba.chunks_exact(4) {
+    for px in rgba.as_chunks::<4>().0 {
         let luma = ((u16::from(px[0]) + u16::from(px[1]) + u16::from(px[2])) / 3) as u8;
         min_luma = min_luma.min(luma);
         max_luma = max_luma.max(luma);

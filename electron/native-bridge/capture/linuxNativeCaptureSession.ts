@@ -251,8 +251,8 @@ export class LinuxNativeCaptureSession {
 				this.onInterrupted?.();
 			}
 		});
-		child.once("error", (error) => {
-			this.process = null;
+		child.on("error", (error) => {
+			if (child.pid === undefined) this.process = null;
 			this.rejectReady(error);
 		});
 
@@ -562,9 +562,15 @@ export class LinuxNativeCaptureSession {
 	}
 
 	/** Kills the helper and discards whatever it wrote. */
-	discard() {
+	async discard(): Promise<void> {
 		this.stopRequested = true;
+		const child = this.process;
+		if (!child || child.pid === undefined) return;
+		const exited = new Promise<void>((resolve) => {
+			child.once("exit", () => resolve());
+		});
 		this.kill();
+		await exited;
 	}
 
 	private write(command: string) {
@@ -581,11 +587,12 @@ export class LinuxNativeCaptureSession {
 			return;
 		}
 		child.kill("SIGTERM");
-		setTimeout(() => {
-			if (!child.killed) {
+		const timer = setTimeout(() => {
+			if (child.exitCode === null && child.signalCode === null) {
 				child.kill("SIGKILL");
 			}
 		}, 500).unref();
+		child.once("exit", () => clearTimeout(timer));
 	}
 
 	private handleStdout(chunk: string) {

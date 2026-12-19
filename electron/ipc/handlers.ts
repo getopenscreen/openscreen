@@ -146,7 +146,7 @@ import {
 	linuxCaptureBackend,
 	linuxPortalOwnsSources,
 	resetLinuxCaptureBackendProbe,
-	resolveX11CaptureSource,
+	resolveLiveX11CaptureSource,
 } from "../recording/linuxCaptureBackend";
 import {
 	describeSalvagedTake,
@@ -946,6 +946,7 @@ let nativeMacStartInFlight = false;
 // Seeded from the source frame before the first sample, then replaced by the
 // helper's `recording-started.captureBounds` for a window take.
 let activeMacCaptureBounds: Rectangle | null = null;
+let linuxNativeCaptureStarting = false;
 let linuxNativeCaptureSession: LinuxNativeCaptureSession | null = null;
 /**
  * The Linux capture helper spawned last, kept after its take ends for Save Diagnostics'
@@ -2542,10 +2543,29 @@ export function registerIpcHandlers(
 	});
 
 	/** The selection the direct X11 backend records; the portal path takes none. */
-	async function linuxX11Source(): Promise<{ source?: NativeLinuxCaptureSource }> {
+	async function linuxX11Source(
+		picked: SelectedSource | null,
+	): Promise<{ source?: NativeLinuxCaptureSource }> {
 		const helperPath = findLinuxCaptureHelperPath();
 		if (!helperPath || (await linuxCaptureBackend(helperPath, process.env)) !== "x11") return {};
-		return { source: resolveX11CaptureSource(selectedSource, screen.getAllDisplays()) };
+		return {
+			source: await resolveLiveX11CaptureSource(
+				picked,
+				async () =>
+					(
+						await withDeadline(
+							desktopCapturer.getSources({
+								types: ["screen"],
+								thumbnailSize: { width: 0, height: 0 },
+								fetchWindowIcons: false,
+							}),
+							GET_SOURCES_TIMEOUT_MS,
+							`Desktop source enumeration did not return within ${GET_SOURCES_TIMEOUT_MS}ms.`,
+						)
+					).map((live) => ({ id: live.id, display_id: live.display_id })),
+				() => screen.getAllDisplays(),
+			),
+		};
 	}
 
 	ipcMain.handle("open-source-selector", async () => {
@@ -2798,7 +2818,7 @@ export function registerIpcHandlers(
 			if (process.platform !== "linux") {
 				return { success: false, reason: "unsupported-platform" };
 			}
-			if (linuxNativeCaptureSession) {
+			if (linuxNativeCaptureStarting || linuxNativeCaptureSession) {
 				return { success: false, reason: "already-recording" };
 			}
 			discardPreparedLinuxCapture("superseded by a new prepare");
@@ -2876,6 +2896,7 @@ export function registerIpcHandlers(
 				const superseded =
 					(preparingLinuxCaptureToken !== null && preparingLinuxCaptureToken !== token) ||
 					preparedLinuxCapture !== null ||
+					linuxNativeCaptureStarting ||
 					linuxNativeCaptureSession !== null;
 				if (!superseded) {
 					discardPreparedLinuxCapture("prepare failed");
@@ -2891,6 +2912,7 @@ export function registerIpcHandlers(
 
 	/** Drops a prepared session, e.g. when the countdown was cancelled. */
 	ipcMain.handle("cancel-native-linux-prepare", async () => {
+		if (linuxNativeCaptureStarting) return { success: true };
 		discardPreparedLinuxCapture("cancelled by the renderer");
 		if (!linuxNativeCaptureSession && !appRecording) cameraPreview.setCaptureAllowed(true);
 		return { success: true };
@@ -2899,18 +2921,23 @@ export function registerIpcHandlers(
 	ipcMain.handle(
 		"start-native-linux-recording",
 		async (_, request: NativeLinuxRecordingRequest) => {
-			let outputPath: string | null = null;
-			try {
-				if (process.platform !== "linux") {
-					return { success: false, error: "Native Linux capture requires Linux." };
-				}
-				if (linuxNativeCaptureSession) {
-					return { success: false, error: "Native Linux capture is already running." };
-				}
-				if (!findLinuxCaptureHelperPath()) {
-					return { success: false, error: "Native Linux capture helper is not available." };
-				}
+			if (process.platform !== "linux") {
+				return { success: false, error: "Native Linux capture requires Linux." };
+			}
+			if (linuxNativeCaptureStarting || linuxNativeCaptureSession) {
+				return { success: false, error: "Native Linux capture is already running." };
+			}
+			if (!findLinuxCaptureHelperPath()) {
+				return { success: false, error: "Native Linux capture helper is not available." };
+			}
 
+			// Reserve the capture slot before filesystem, source and helper awaits.
+			linuxNativeCaptureStarting = true;
+			preparingLinuxCaptureToken = null;
+			const picked = selectedSource;
+			let outputPath: string | null = null;
+			let session: LinuxNativeCaptureSession | null = null;
+			try {
 				const recordingId =
 					typeof request?.recordingId === "number" && Number.isFinite(request.recordingId)
 						? request.recordingId
@@ -2927,10 +2954,10 @@ export function registerIpcHandlers(
 				// below, just with the picker after its countdown instead of
 				// before. Nothing has to know which path it is on.
 				const prepared = takePreparedLinuxSession(outputPath, request);
-				const session =
+				session =
 					prepared ??
 					new LinuxNativeCaptureSession({
-						...(await linuxX11Source()),
+						...(await linuxX11Source(picked)),
 						outputPath,
 						cursorMode: portalCursorMode(cursorCaptureMode),
 						fps: request.video.fps,
@@ -2998,6 +3025,7 @@ export function registerIpcHandlers(
 			} catch (error) {
 				console.error("Failed to start native Linux recording:", error);
 				resetLinuxCaptureBackendProbe();
+				await session?.discard();
 				cameraPreview.setCaptureAllowed(true);
 				linuxNativeCaptureSession = null;
 				linuxNativeCaptureRecordingId = null;
@@ -3009,6 +3037,8 @@ export function registerIpcHandlers(
 				}
 				if (isPortalCancelled(error)) return { success: false, cancelled: true };
 				return { success: false, error: error instanceof Error ? error.message : String(error) };
+			} finally {
+				linuxNativeCaptureStarting = false;
 			}
 		},
 	);
@@ -3029,7 +3059,10 @@ export function registerIpcHandlers(
 		return { success: true };
 	});
 
-	ipcMain.handle("stop-native-linux-recording", async (_, discard?: boolean) => {
+	ipcMain.handle("stop-native-linux-recording", async (_, discard?: boolean, id?: number) => {
+		if (id !== undefined && id !== linuxNativeCaptureRecordingId) {
+			return { success: false, error: "Native Linux recording has changed." };
+		}
 		const session = linuxNativeCaptureSession;
 		const recordingId = linuxNativeCaptureRecordingId ?? Date.now();
 		const cursorCaptureMode = linuxNativeCaptureCursorMode;
@@ -3040,7 +3073,7 @@ export function registerIpcHandlers(
 
 		try {
 			if (discard) {
-				session.discard();
+				await session.discard();
 				const discarded = path.join(RECORDINGS_DIR, `${RECORDING_FILE_PREFIX}${recordingId}.mp4`);
 				await Promise.all([
 					fs.rm(discarded, { force: true }),

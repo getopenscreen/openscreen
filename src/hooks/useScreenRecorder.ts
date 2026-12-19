@@ -423,6 +423,7 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 			}),
 		[],
 	);
+	const nativeLinuxStartInFlight = useRef(false);
 	const nativeLinuxRecording = useRef<NativeLinuxRecordingHandle | null>(null);
 	const stream = useRef<MediaStream | null>(null);
 	const screenStream = useRef<MediaStream | null>(null);
@@ -1671,6 +1672,7 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 	) => {
 		// Out here so the `finally` sees it: a recorder not handed over to a take is discarded.
 		let nativeWebcamRecorder: RecorderHandle | null = null;
+		let ownsStart = false;
 		try {
 			const platform = window.electronAPI.getPlatform();
 			if (platform !== "linux") {
@@ -1693,8 +1695,12 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 			}
 
 			if (!isCountdownRunActive(countdownRunToken)) {
-				return true;
+				return "cancelled" as const;
 			}
+
+			if (nativeLinuxStartInFlight.current) return "cancelled" as const;
+			nativeLinuxStartInFlight.current = true;
+			ownsStart = true;
 
 			// Reuse the prepared recording's id, or the main process cannot match
 			// the session it is holding to the recording being started and would
@@ -1705,7 +1711,7 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 			if (webcamEnabled) {
 				await waitForWebcamReady();
 				if (!isCountdownRunActive(countdownRunToken)) {
-					return true;
+					return "cancelled" as const;
 				}
 				if (webcamStream.current) {
 					nativeWebcamRecorderStartedAtMs = performance.now();
@@ -1732,10 +1738,12 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 				throw new Error(result.error ?? "Native Linux capture failed.");
 			}
 			if (!isCountdownRunActive(countdownRunToken)) {
-				await window.electronAPI.stopNativeLinuxRecording(true);
-				// The main process already counted this take as started.
-				await reportUnfinishedRecording(result.recordingId, true);
-				return true;
+				try {
+					await window.electronAPI.stopNativeLinuxRecording(true, result.recordingId);
+				} finally {
+					await reportUnfinishedRecording(result.recordingId, true);
+				}
+				return "cancelled" as const;
 			}
 
 			// Resolved only after the helper's first encoded frame, so this is the
@@ -1762,17 +1770,24 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 			setElapsedSeconds(0);
 			return true;
 		} catch (error) {
+			if (!isCountdownRunActive(countdownRunToken)) return "cancelled" as const;
 			if (!(error instanceof RecordingStartCancelled)) {
 				console.error("Native Linux capture failed:", error);
 			}
 			throw error;
 		} finally {
 			if (nativeWebcamRecorder) discardUnstartedRecorder(nativeWebcamRecorder);
+			if (ownsStart) nativeLinuxStartInFlight.current = false;
 		}
 	};
 
 	const startRecordCountdown = async () => {
-		if (countdownActive || recording || countdownStarting.current) {
+		if (
+			countdownActive ||
+			recording ||
+			countdownStarting.current ||
+			nativeLinuxStartInFlight.current
+		) {
 			return;
 		}
 		const starting = {};
@@ -1998,15 +2013,13 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 			// question this platform never asks the app. It returns false when the
 			// native helper is missing, and the browser fallback below does need a
 			// source, so the gate still guards the path that uses one.
-			if (
-				await startNativeLinuxRecordingIfAvailable(
-					recordMicrophone,
-					countdownRunToken,
-					preparedRecordingId,
-				)
-			) {
-				return { kind: "started" };
-			}
+			const linuxStart = await startNativeLinuxRecordingIfAvailable(
+				recordMicrophone,
+				countdownRunToken,
+				preparedRecordingId,
+			);
+			if (linuxStart === "cancelled") return { kind: "cancelled" };
+			if (linuxStart) return { kind: "started" };
 
 			const selectedSource = await window.electronAPI.getSelectedSource();
 			if (!selectedSource) {
@@ -2314,7 +2327,8 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 			return { kind: "started" };
 		} catch (error) {
 			const startCancelled = error instanceof RecordingStartCancelled;
-			window.electronAPI?.setRecordingState?.(false);
+			// Linux native starts own the main-process state. Browser claims are released below.
+			if (platform !== "linux") window.electronAPI?.setRecordingState?.(false);
 			const errorMsg = error instanceof Error ? error.message : "Failed to start recording";
 			if (!startCancelled) {
 				console.error("Failed to start recording:", error);

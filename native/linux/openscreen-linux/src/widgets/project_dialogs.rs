@@ -128,6 +128,7 @@ pub fn build_unsaved_changes_dialog(
     title_lbl.set_xalign(0.0);
     let close_b = gtk4::Button::new();
     close_b.add_css_class("flat");
+    close_b.set_tooltip_text(Some(&catalog.t_or("common.actions.close", "Close")));
     close_b.set_child(Some(&lucide_image(
         VectorIcon::Close,
         15,
@@ -213,6 +214,7 @@ pub fn build_unsaved_changes_dialog(
     actions.append(&save_btn);
     root.append(&actions);
 
+    crate::theme::apply_interactive_cursors(&root);
     dialog.set_child(Some(&root));
     dialog
 }
@@ -252,6 +254,7 @@ pub fn build_new_project_dialog(
     title_lbl.set_xalign(0.0);
     let close_b = gtk4::Button::new();
     close_b.add_css_class("flat");
+    close_b.set_tooltip_text(Some(&catalog.t_or("common.actions.close", "Close")));
     close_b.set_child(Some(&lucide_image(
         VectorIcon::Close,
         15,
@@ -396,6 +399,7 @@ pub fn build_new_project_dialog(
     footer.append(&create_btn);
     root.append(&footer);
 
+    crate::theme::apply_interactive_cursors(&root);
     dialog.set_child(Some(&root));
     dialog
 }
@@ -445,6 +449,7 @@ pub fn build_open_project_dialog(
     title_lbl.set_xalign(0.0);
     let close_b = gtk4::Button::new();
     close_b.add_css_class("flat");
+    close_b.set_tooltip_text(Some(&catalog.t_or("common.actions.close", "Close")));
     close_b.set_child(Some(&lucide_image(
         VectorIcon::Close,
         15,
@@ -753,6 +758,7 @@ pub fn build_open_project_dialog(
 
                 lb.append(&card);
             }
+            crate::theme::apply_interactive_cursors(&lb);
         })
     };
     *rebuild_slot.borrow_mut() = Some(Rc::clone(&rebuild));
@@ -816,6 +822,7 @@ pub fn build_open_project_dialog(
     footer.append(&cancel_btn);
     root.append(&footer);
 
+    crate::theme::apply_interactive_cursors(&root);
     dialog.set_child(Some(&root));
     dialog
 }

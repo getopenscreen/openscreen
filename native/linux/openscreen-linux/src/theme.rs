@@ -6,13 +6,23 @@
 use std::cell::{Cell, RefCell};
 
 use gtk4::gdk;
-use gtk4::glib::prelude::ObjectExt;
+use gtk4::prelude::*;
 use libadwaita as adw;
+use openscreen_app::lucide_data::VectorIcon;
 pub use openscreen_app::theme::{
     concentric_inner, design_profile_for, AccessibilityPrefs, CornerRadiusScale, DesignPlatform,
     DesignProfile, InkPolarity, PillWeight, RgbaColor, SurfaceMaterial, ThemeMode, ThemeTokens,
     TintedGlassSpec,
 };
+
+use crate::icons::lucide_image;
+
+/// Marker CSS class for widgets whose pointer cursor is managed dynamically via
+/// `EventControllerMotion` (timeline canvas, crop canvases, transcript gutter/text, stage).
+pub const CUSTOM_CURSOR_CLASS: &str = "os-custom-cursor";
+const MANAGED_POINTER_CLASS: &str = "os-cursor-pointer";
+const MANAGED_TEXT_CLASS: &str = "os-cursor-text";
+const MANAGED_RESIZE_CLASS: &str = "os-cursor-resize";
 
 thread_local! {
     static ACTIVE_THEME_MODE: Cell<ThemeMode> = const { Cell::new(ThemeMode::Dark) };
@@ -836,6 +846,32 @@ window.openscreen-hud-window {{
     color: #f5f7fa;
     box-shadow: {osd_shadow};
 }}
+.openscreen-hud-bar-vertical,
+.osd.openscreen-hud-bar-vertical {{
+    padding: 5px 5px;
+}}
+.openscreen-hud-bar-vertical .openscreen-hud-btn,
+.openscreen-hud-bar-vertical .openscreen-hud-btn > button.toggle,
+.openscreen-hud-bar-vertical .openscreen-hud-pill-btn,
+.openscreen-hud-bar-vertical .openscreen-hud-pill-btn > button.toggle {{
+    min-width: 28px;
+    min-height: 28px;
+    padding: 0;
+}}
+.openscreen-hud-bar-vertical .openscreen-hud-cursor-active {{
+    min-width: 30px;
+    min-height: 30px;
+}}
+.openscreen-hud-bar-vertical .openscreen-record-btn {{
+    min-width: 32px;
+    min-height: 32px;
+}}
+.openscreen-hud-bar-vertical .openscreen-hud-divider-h {{
+    margin: 1px 4px;
+}}
+.openscreen-hud-bar-vertical .openscreen-hud-capsule {{
+    padding: 2px 2px;
+}}
 window.openscreen-camera-bubble,
 window.osd.openscreen-camera-bubble,
 .openscreen-camera-bubble {{
@@ -1048,6 +1084,38 @@ window.osd.openscreen-camera-bubble,
     font-weight: 600;
     color: {fg_emph};
 }}
+.openscreen-help-btn,
+.openscreen-help-btn > button.toggle {{
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    border: none;
+    border-radius: {r_control}px;
+    min-width: 24px;
+    min-height: 24px;
+    padding: 2px;
+    color: {muted};
+}}
+.openscreen-help-btn:hover,
+.openscreen-help-btn > button.toggle:hover {{
+    background-color: {surface_2};
+    color: {fg_emph};
+}}
+.openscreen-transcript-menu {{
+    background-color: {surface_1};
+    border: {panel_border_w} solid {panel_border_color};
+    border-radius: {r_control_lg}px;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+    padding: 3px 4px;
+}}
+paned.openscreen-split > separator {{
+    background-color: transparent;
+    min-width: 6px;
+    min-height: 6px;
+}}
+paned.openscreen-split > separator:hover {{
+    background-color: {accent_soft};
+}}
 "#
         )
     }
@@ -1067,6 +1135,240 @@ pub fn apply_adwaita_theme(mode: ThemeMode) -> ThemeTokens {
     ensure_high_contrast_theme_sync();
     reload_live_theme_css(mode, style_manager.is_high_contrast());
     ThemeTokens::for_mode(mode)
+}
+
+/// Mark a widget whose cursor is driven dynamically (e.g. `EventControllerMotion`) so
+/// [`apply_interactive_cursors`] will not overwrite its custom cursor.
+pub fn mark_custom_cursor<W: IsA<gtk4::Widget>>(widget: &W) {
+    widget.as_ref().add_css_class(CUSTOM_CURSOR_CLASS);
+}
+
+/// Set `"pointer"` (hand) cursor on a clickable widget when enabled and `"default"` when
+/// insensitive, updating automatically whenever `notify::sensitive` fires.
+///
+/// GTK4 CSS does not support a `cursor:` property, so interactive cursors are enforced
+/// in Rust via `WidgetExt::set_cursor_from_name`.
+pub fn set_interactive_cursor<W: IsA<gtk4::Widget>>(widget: &W) {
+    let w: &gtk4::Widget = widget.as_ref();
+    w.set_cursor_from_name(Some(if w.is_sensitive() {
+        "pointer"
+    } else {
+        "default"
+    }));
+    if !w.has_css_class(MANAGED_POINTER_CLASS) {
+        w.add_css_class(MANAGED_POINTER_CLASS);
+        w.connect_notify_local(Some("sensitive"), |target, _| {
+            target.set_cursor_from_name(Some(if target.is_sensitive() {
+                "pointer"
+            } else {
+                "default"
+            }));
+        });
+    }
+}
+
+/// Set `"text"` (I-Beam) cursor on a text input widget when enabled and `"default"` when
+/// insensitive, updating automatically on `notify::sensitive`.
+pub fn set_text_cursor<W: IsA<gtk4::Widget>>(widget: &W) {
+    let w: &gtk4::Widget = widget.as_ref();
+    w.set_cursor_from_name(Some(if w.is_sensitive() {
+        "text"
+    } else {
+        "default"
+    }));
+    if !w.has_css_class(MANAGED_TEXT_CLASS) {
+        w.add_css_class(MANAGED_TEXT_CLASS);
+        w.connect_notify_local(Some("sensitive"), |target, _| {
+            target.set_cursor_from_name(Some(if target.is_sensitive() {
+                "text"
+            } else {
+                "default"
+            }));
+        });
+    }
+}
+
+/// Set a resize cursor (e.g. `"ew-resize"`, `"ns-resize"`, `"col-resize"`, `"row-resize"`)
+/// on a divider or resize handle, falling back to `"default"` when insensitive.
+pub fn set_resize_cursor<W: IsA<gtk4::Widget>>(widget: &W, cursor_name: &'static str) {
+    let w: &gtk4::Widget = widget.as_ref();
+    w.set_cursor_from_name(Some(if w.is_sensitive() {
+        cursor_name
+    } else {
+        "default"
+    }));
+    if !w.has_css_class(MANAGED_RESIZE_CLASS) {
+        w.add_css_class(MANAGED_RESIZE_CLASS);
+        w.connect_notify_local(Some("sensitive"), move |target, _| {
+            target.set_cursor_from_name(Some(if target.is_sensitive() {
+                cursor_name
+            } else {
+                "default"
+            }));
+        });
+    }
+}
+
+/// Explicitly set the standard `"default"` arrow cursor on non-interactive surfaces or popovers
+/// (preventing cursor inheritance from a parent clickable widget such as a `MenuButton`).
+pub fn set_default_cursor<W: IsA<gtk4::Widget>>(widget: &W) {
+    widget.as_ref().set_cursor_from_name(Some("default"));
+}
+
+/// Configure a `gtk4::Paned`'s internal separator handle with `"col-resize"` (horizontal split)
+/// or `"row-resize"` (vertical split).
+pub fn set_paned_resize_cursor(paned: &gtk4::Paned) {
+    let cursor_name = if paned.orientation() == gtk4::Orientation::Horizontal {
+        "col-resize"
+    } else {
+        "row-resize"
+    };
+    let mut child = paned.first_child();
+    while let Some(ch) = child {
+        if ch.css_name() == "separator" {
+            set_resize_cursor(&ch, cursor_name);
+        }
+        child = ch.next_sibling();
+    }
+}
+
+/// Recursively enforce OpenScreen's app-wide GTK4 cursor policy across a widget subtree:
+/// - Clickable controls (`Button`, `ToggleButton`, `MenuButton`, `LinkButton`, `CheckButton`,
+///   `Switch`, `DropDown`, `Scale`, activatable/selectable `ListBoxRow`, `FlowBoxChild`,
+///   `Expander` title) -> `"pointer"` when enabled, `"default"` when insensitive
+/// - Text inputs (`Entry`, `SearchEntry`, `PasswordEntry`, `Text`, `TextView`, `EditableLabel`)
+///   -> `"text"` when enabled, `"default"` when insensitive
+/// - `Paned` separator dividers -> `"col-resize"` / `"row-resize"`
+/// - `Popover` surfaces -> `"default"` (so popovers don't inherit `"pointer"` from `MenuButton`),
+///   with their inner controls styled recursively
+/// - Widgets tagged with [`CUSTOM_CURSOR_CLASS`] keep their custom dynamic cursor untouched.
+pub fn apply_interactive_cursors<W: IsA<gtk4::Widget>>(root: &W) {
+    apply_interactive_cursors_widget(root.as_ref());
+}
+
+fn apply_interactive_cursors_widget(w: &gtk4::Widget) {
+    if !w.has_css_class(CUSTOM_CURSOR_CLASS) {
+        if w.is::<gtk4::Window>() {
+            set_default_cursor(w);
+        } else if let Some(paned) = w.downcast_ref::<gtk4::Paned>() {
+            set_paned_resize_cursor(paned);
+        } else if let Some(popover) = w.downcast_ref::<gtk4::Popover>() {
+            set_default_cursor(popover);
+            if let Some(ch) = popover.child() {
+                apply_interactive_cursors_widget(&ch);
+            }
+        } else if w.is::<gtk4::Entry>()
+            || w.is::<gtk4::SearchEntry>()
+            || w.is::<gtk4::PasswordEntry>()
+            || w.is::<gtk4::Text>()
+            || w.is::<gtk4::TextView>()
+            || w.is::<gtk4::EditableLabel>()
+        {
+            set_text_cursor(w);
+        } else if w.is::<gtk4::Button>()
+            || w.is::<gtk4::MenuButton>()
+            || w.is::<gtk4::CheckButton>()
+            || w.is::<gtk4::Switch>()
+            || w.is::<gtk4::DropDown>()
+            || w.is::<gtk4::Scale>()
+            || w.is::<gtk4::FlowBoxChild>()
+        {
+            set_interactive_cursor(w);
+        } else if let Some(row) = w.downcast_ref::<gtk4::ListBoxRow>() {
+            if row.is_activatable() || row.is_selectable() {
+                set_interactive_cursor(row);
+            }
+        } else if let Some(expander) = w.downcast_ref::<gtk4::Expander>() {
+            let mut ch = expander.first_child();
+            while let Some(c) = ch {
+                if c.css_name() == "title" {
+                    set_interactive_cursor(&c);
+                }
+                ch = c.next_sibling();
+            }
+        }
+    }
+
+    if let Some(mb) = w.downcast_ref::<gtk4::MenuButton>() {
+        if let Some(pop) = mb.popover() {
+            apply_interactive_cursors_widget(pop.upcast_ref::<gtk4::Widget>());
+        }
+    }
+
+    let mut child = w.first_child();
+    while let Some(ch) = child {
+        apply_interactive_cursors_widget(&ch);
+        child = ch.next_sibling();
+    }
+}
+
+/// Interactive `?` help `MenuButton` + `Popover` bundle so help buttons always open a real
+/// GTK4 popover, carry a tooltip + `"pointer"` cursor, and support live locale updates.
+#[derive(Clone)]
+pub struct HelpPopoverButton {
+    pub button: gtk4::MenuButton,
+    pub popover: gtk4::Popover,
+    pub title_label: gtk4::Label,
+    pub body_label: gtk4::Label,
+}
+
+impl HelpPopoverButton {
+    pub fn set_content(&self, tooltip: &str, title: &str, body: &str) {
+        self.button.set_tooltip_text(Some(tooltip));
+        self.title_label.set_text(title);
+        self.body_label.set_text(body);
+    }
+}
+
+/// Build an interactive `?` help `MenuButton` wired to a real `gtk4::Popover`.
+pub fn build_help_popover_button(tooltip: &str, title: &str, body: &str) -> HelpPopoverButton {
+    let button = gtk4::MenuButton::new();
+    button.add_css_class("flat");
+    button.add_css_class("openscreen-help-btn");
+    button.set_valign(gtk4::Align::Center);
+    button.set_child(Some(&lucide_image(
+        VectorIcon::HelpCircle,
+        15,
+        "#8b95a3",
+        "help-about-symbolic",
+    )));
+    button.set_tooltip_text(Some(tooltip));
+    set_interactive_cursor(&button);
+
+    let popover = gtk4::Popover::new();
+    popover.set_autohide(true);
+    set_default_cursor(&popover);
+
+    let box_col = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+    box_col.set_margin_top(10);
+    box_col.set_margin_bottom(10);
+    box_col.set_margin_start(12);
+    box_col.set_margin_end(12);
+    box_col.set_width_request(264);
+
+    let title_label = gtk4::Label::new(Some(title));
+    title_label.add_css_class("heading");
+    title_label.set_xalign(0.0);
+    title_label.set_wrap(true);
+
+    let body_label = gtk4::Label::new(Some(body));
+    body_label.add_css_class("caption");
+    body_label.add_css_class("openscreen-muted");
+    body_label.set_xalign(0.0);
+    body_label.set_wrap(true);
+    body_label.set_max_width_chars(38);
+
+    box_col.append(&title_label);
+    box_col.append(&body_label);
+    popover.set_child(Some(&box_col));
+    button.set_popover(Some(&popover));
+
+    HelpPopoverButton {
+        button,
+        popover,
+        title_label,
+        body_label,
+    }
 }
 
 #[cfg(test)]

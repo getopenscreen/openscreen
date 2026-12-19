@@ -36,6 +36,7 @@ use crate::i18n::{
     SUPPORTED_LOCALES,
 };
 use crate::icons::lucide_image;
+use crate::theme::{apply_interactive_cursors, mark_custom_cursor};
 use crate::webcam::{enumerate_v4l2_devices, LiveCameraPreviewStream, WebcamDevice};
 use crate::widgets::app::RecordOptions;
 
@@ -107,6 +108,7 @@ pub struct HudWindowWidget {
     pub rec_dir_label: gtk4::Label,
     pub mic_btn: gtk4::ToggleButton,
     pub mic_vu_area: gtk4::DrawingArea,
+    pub cam_quality_row: gtk4::Box,
     pub cam_quality_dropdown: gtk4::DropDown,
     pub check_updates_btn: gtk4::Button,
     pub camera_toggle_btn: gtk4::ToggleButton,
@@ -248,19 +250,29 @@ impl HudWindowWidget {
             "#64748b",
             "view-grid-symbolic",
         ));
+        drag_handle.set_size_request(24, 24);
+        drag_handle.set_halign(gtk4::Align::Center);
+        drag_handle.set_valign(gtk4::Align::Center);
         drag_handle.set_margin_start(4);
         drag_handle.set_margin_end(2);
         drag_handle.set_tooltip_text(Some("Drag HUD bar"));
+        mark_custom_cursor(&drag_handle);
+        drag_handle.set_cursor_from_name(Some("grab"));
         let drag_click = gtk4::GestureClick::new();
         {
             let win_ref = window.clone();
+            let handle_ref = drag_handle.clone();
             drag_click.connect_pressed(move |gesture, _n, x, y| {
                 if let (Some(surface), Some(device)) = (
                     win_ref.surface().and_downcast::<gdk::Toplevel>(),
                     gesture.current_event_device(),
                 ) {
                     let ts = gesture.current_event_time();
-                    surface.begin_move(&device, 1, x, y, ts);
+                    let (sx, sy) = handle_ref
+                        .compute_point(&win_ref, &gtk4::graphene::Point::new(x as f32, y as f32))
+                        .map(|pt| (f64::from(pt.x()), f64::from(pt.y())))
+                        .unwrap_or((x, y));
+                    surface.begin_move(&device, 1, sx, sy, ts);
                 }
             });
         }
@@ -539,6 +551,8 @@ impl HudWindowWidget {
         cam_q_lbl.set_xalign(0.0);
         let cam_quality_dropdown = gtk4::DropDown::from_strings(&["1080p", "1440p", "4K"]);
         cam_quality_dropdown.set_selected(camera_quality_to_index(&initial_cam_quality));
+        cam_quality_dropdown.set_sensitive(!real_cams.is_empty());
+        cam_q_row.set_visible(!real_cams.is_empty());
         {
             let rt_ref = Rc::clone(&runtime);
             let cfg_dir = opts.config_dir.clone();
@@ -1339,6 +1353,8 @@ impl HudWindowWidget {
         camera_preview.set_content_width(0);
         camera_preview.set_content_height(0);
         camera_preview.set_visible(false);
+        mark_custom_cursor(&camera_preview);
+        camera_preview.set_cursor_from_name(Some("grab"));
         {
             let rt_ref = Rc::clone(&runtime);
             camera_preview.set_draw_func(move |_area, cr, w, h| {
@@ -1358,13 +1374,21 @@ impl HudWindowWidget {
         {
             let cam_drag = gtk4::GestureClick::new();
             let cam_win_drag = floating_camera_win.clone();
+            let cam_area_drag = camera_preview.clone();
             cam_drag.connect_pressed(move |gesture, _n, x, y| {
                 if let (Some(surface), Some(device)) = (
                     cam_win_drag.surface().and_downcast::<gdk::Toplevel>(),
                     gesture.current_event_device(),
                 ) {
                     let ts = gesture.current_event_time();
-                    surface.begin_move(&device, 1, x, y, ts);
+                    let (sx, sy) = cam_area_drag
+                        .compute_point(
+                            &cam_win_drag,
+                            &gtk4::graphene::Point::new(x as f32, y as f32),
+                        )
+                        .map(|pt| (f64::from(pt.x()), f64::from(pt.y())))
+                        .unwrap_or((x, y));
+                    surface.begin_move(&device, 1, sx, sy, ts);
                 }
             });
             camera_preview.add_controller(cam_drag);
@@ -1632,12 +1656,15 @@ impl HudWindowWidget {
         // Wire orientation H <-> V toggle (centering all controls cleanly in vertical mode)
         {
             let rt_ref = Rc::clone(&runtime);
+            let win_ref = window.clone();
             let bar_ref = bar_box.clone();
             let cap_ref = capsule.clone();
             let src_lbl_ref = source_lbl.clone();
             let lng_lbl_ref = lang_code_lbl.clone();
             let lng_inner_ref = lang_inner.clone();
             let drag_ref = drag_handle.clone();
+            let set_pop_ref = settings_popover.clone();
+            let lng_pop_ref = lang_popover.clone();
             let divs = [div1, div2, div3, div4, div5];
             let center_widgets: Vec<gtk4::Widget> = vec![
                 orient_btn.clone().upcast(),
@@ -1669,7 +1696,14 @@ impl HudWindowWidget {
                     gtk4::Orientation::Horizontal
                 };
                 bar_ref.set_orientation(orient);
+                bar_ref.set_spacing(if vert { 2 } else { 4 });
                 cap_ref.set_orientation(orient);
+                cap_ref.set_spacing(if vert { 1 } else { 2 });
+                if vert {
+                    bar_ref.add_css_class("openscreen-hud-bar-vertical");
+                } else {
+                    bar_ref.remove_css_class("openscreen-hud-bar-vertical");
+                }
                 src_lbl_ref.set_visible(!vert);
                 lng_lbl_ref.set_visible(!vert);
                 let align = if vert {
@@ -1677,11 +1711,21 @@ impl HudWindowWidget {
                 } else {
                     gtk4::Align::Fill
                 };
+                drag_ref.set_size_request(if vert { 20 } else { 24 }, if vert { 18 } else { 24 });
                 drag_ref.set_halign(gtk4::Align::Center);
                 drag_ref.set_margin_start(if vert { 0 } else { 4 });
                 drag_ref.set_margin_end(if vert { 0 } else { 2 });
+                drag_ref.set_margin_top(if vert { 1 } else { 0 });
+                drag_ref.set_margin_bottom(if vert { 1 } else { 0 });
                 cap_ref.set_halign(align);
                 lng_inner_ref.set_halign(gtk4::Align::Center);
+                let pop_pos = if vert {
+                    gtk4::PositionType::Right
+                } else {
+                    gtk4::PositionType::Top
+                };
+                set_pop_ref.set_position(pop_pos);
+                lng_pop_ref.set_position(pop_pos);
                 for w in &center_widgets {
                     w.set_halign(if vert {
                         gtk4::Align::Center
@@ -1700,6 +1744,8 @@ impl HudWindowWidget {
                         d.set_halign(gtk4::Align::Fill);
                     }
                 }
+                // Release cached size so the non-resizable HUD shrinks/expands cleanly on H <-> V pivot
+                win_ref.set_default_size(-1, -1);
             });
         }
 
@@ -2383,6 +2429,10 @@ impl HudWindowWidget {
             });
         }
 
+        apply_interactive_cursors(&window);
+        apply_interactive_cursors(&floating_camera_win);
+        apply_interactive_cursors(&notes_win);
+
         Self {
             window,
             bar_box,
@@ -2395,6 +2445,7 @@ impl HudWindowWidget {
             rec_dir_label: rec_dir_lbl,
             mic_btn,
             mic_vu_area,
+            cam_quality_row: cam_q_row,
             cam_quality_dropdown,
             check_updates_btn,
             camera_toggle_btn,

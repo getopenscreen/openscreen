@@ -29,6 +29,7 @@ use crate::capture::{
 use crate::desktop::{detect_session_kind, DesktopSessionKind};
 use crate::i18n::{LocaleCatalog, LocaleRegistry};
 use crate::icons::lucide_image;
+use crate::theme::apply_interactive_cursors;
 use crate::webcam::{enumerate_v4l2_devices, LiveCameraPreviewStream};
 
 pub struct RecordTabDeps {
@@ -1322,6 +1323,7 @@ pub fn build_record_tab(deps: RecordTabDeps) -> RecordTabWidget {
     rec_footer_wrap.append(&rec_footer);
     rec_footer_wrap.append(&footer_hint_label);
     rec_root.append(&rec_footer_wrap);
+    apply_interactive_cursors(&rec_root);
 
     RecordTabWidget {
         root: rec_root,

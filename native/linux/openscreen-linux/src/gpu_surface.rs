@@ -2,7 +2,7 @@
 //! `GdkDmabufTextureBuilder`, `GtkGLArea` fallback, and interactive `GtkOverlay`
 //! annotation / zoom-focus / PiP layer driven by `openscreen_core::surface`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::os::fd::RawFd;
@@ -25,7 +25,7 @@ use openscreen_core::surface::{
     validate_zero_copy_surface, OverlayHitBox, OverlayKind, ViewportRect,
 };
 
-use crate::theme::{RgbaColorGtkExt, ThemeTokens};
+use crate::theme::{mark_custom_cursor, RgbaColorGtkExt, ThemeTokens};
 use crate::ui_state::{display_crop, move_annotation_pct, move_zoom_focus, FULL_FRAME};
 use crate::video_player::{sample_cursor_detailed_at, CursorPreviewSample, DecodedFrame};
 
@@ -340,6 +340,22 @@ pub enum StageDragTarget {
     Annotation(String),
 }
 
+/// Resolve the hover cursor for the interactive stage overlay canvas.
+pub fn stage_hover_cursor_name(
+    model: &InteractiveStageModel,
+    doc: &AxcutDocument,
+    x: f32,
+    y: f32,
+) -> &'static str {
+    if model.pick_drag_target(doc, x, y).is_some() {
+        "grab"
+    } else if model.hit_test(doc, x, y).is_some() {
+        "pointer"
+    } else {
+        "default"
+    }
+}
+
 /// Interactive GTK4 preview host combining `GtkPicture` (for zero-copy DMA-BUF `gdk4::Texture`),
 /// `GtkGLArea` (OpenGL ES/desktop fallback), and `GtkOverlay` interactive annotation/zoom/PiP layer.
 pub struct InteractivePreviewStage {
@@ -396,6 +412,8 @@ impl InteractivePreviewStage {
         let overlay_canvas = gtk4::DrawingArea::new();
         overlay_canvas.set_hexpand(true);
         overlay_canvas.set_vexpand(true);
+        mark_custom_cursor(&overlay_canvas);
+        overlay_canvas.set_cursor_from_name(Some("default"));
         root.add_overlay(&overlay_canvas);
 
         let model = Rc::new(RefCell::new(InteractiveStageModel::default()));
@@ -1036,8 +1054,21 @@ impl InteractivePreviewStage {
             });
         }
 
-        // Interactive click hit-testing over `GtkOverlay`
+        // Interactive click + drag gestures for PiP webcam / zoom focus / annotations
+        // grouped so click and drag never fight each other, with live hover/drag cursors.
+        let last_stage_cur = Rc::new(Cell::new("default"));
+        let apply_stage_cur: Rc<dyn Fn(&'static str)> = {
+            let slot = Rc::clone(&last_stage_cur);
+            let cv = overlay_canvas.clone();
+            Rc::new(move |name: &'static str| {
+                if slot.replace(name) != name {
+                    cv.set_cursor_from_name(Some(name));
+                }
+            })
+        };
+
         let click = gtk4::GestureClick::new();
+        click.set_button(1);
         {
             let model_ref = Rc::clone(&model);
             let doc_ref = Rc::clone(&doc);
@@ -1054,10 +1085,9 @@ impl InteractivePreviewStage {
                 canvas_ref.queue_draw();
             });
         }
-        overlay_canvas.add_controller(click);
 
-        // Interactive drag gesture for PiP webcam / zoom focus / annotations
         let drag = gtk4::GestureDrag::new();
+        drag.set_button(1);
         let active_drag: Rc<RefCell<Option<(StageDragTarget, f64, f64)>>> =
             Rc::new(RefCell::new(None));
         {
@@ -1065,17 +1095,20 @@ impl InteractivePreviewStage {
             let doc_ref = Rc::clone(&doc);
             let drag_ref = Rc::clone(&active_drag);
             let mut_cb = Rc::clone(&on_stage_mutated);
-            drag.connect_drag_begin(move |_g, start_x, start_y| {
+            let set_cur = Rc::clone(&apply_stage_cur);
+            drag.connect_drag_begin(move |g, start_x, start_y| {
                 let target = {
                     let m = model_ref.borrow();
                     let d = doc_ref.borrow();
                     m.pick_drag_target(&d, start_x as f32, start_y as f32)
                 };
                 if let Some(t) = target {
+                    g.set_state(gtk4::EventSequenceState::Claimed);
                     if !matches!(t, StageDragTarget::Pip) {
                         mut_cb(false); // push undo snapshot before mutating document
                     }
                     *drag_ref.borrow_mut() = Some((t, 0.0, 0.0));
+                    set_cur("grabbing");
                 }
             });
         }
@@ -1102,15 +1135,55 @@ impl InteractivePreviewStage {
         {
             let drag_ref = Rc::clone(&active_drag);
             let mut_cb = Rc::clone(&on_stage_mutated);
+            let set_cur = Rc::clone(&apply_stage_cur);
             drag.connect_drag_end(move |_g, _ox, _oy| {
                 if let Some((target, _, _)) = drag_ref.borrow_mut().take() {
                     if !matches!(target, StageDragTarget::Pip) {
                         mut_cb(true); // mark document dirty after drag completes
                     }
                 }
+                set_cur("default");
             });
         }
-        overlay_canvas.add_controller(drag);
+        {
+            let drag_ref = Rc::clone(&active_drag);
+            let set_cur = Rc::clone(&apply_stage_cur);
+            drag.connect_cancel(move |_g, _seq| {
+                drag_ref.borrow_mut().take();
+                set_cur("default");
+            });
+        }
+        overlay_canvas.add_controller(click.clone());
+        overlay_canvas.add_controller(drag.clone());
+        drag.group_with(&click);
+
+        {
+            let motion = gtk4::EventControllerMotion::new();
+            {
+                let model_ref = Rc::clone(&model);
+                let doc_ref = Rc::clone(&doc);
+                let drag_ref = Rc::clone(&active_drag);
+                let set_cur = Rc::clone(&apply_stage_cur);
+                motion.connect_motion(move |_, x, y| {
+                    if drag_ref.borrow().is_some() {
+                        return;
+                    }
+                    let m = model_ref.borrow();
+                    let d = doc_ref.borrow();
+                    set_cur(stage_hover_cursor_name(&m, &d, x as f32, y as f32));
+                });
+            }
+            {
+                let drag_ref = Rc::clone(&active_drag);
+                let set_cur = Rc::clone(&apply_stage_cur);
+                motion.connect_leave(move |_| {
+                    if drag_ref.borrow().is_none() {
+                        set_cur("default");
+                    }
+                });
+            }
+            overlay_canvas.add_controller(motion);
+        }
 
         let captions = gtk4::Label::new(None);
         captions.set_can_target(false);

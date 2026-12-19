@@ -16,13 +16,65 @@ use openscreen_core::{
     narration::{source, Action, Editor, Mode, Session, Sheet, EPS},
 };
 
+use crate::theme::{
+    apply_interactive_cursors, build_help_popover_button, mark_custom_cursor, set_default_cursor,
+    set_interactive_cursor, HelpPopoverButton,
+};
 use crate::{audio::LiveAudioWorker, i18n::LocaleCatalog, secrets_linux::LinuxSecretServiceStore};
 
 mod media;
 mod recording;
 pub(super) mod setup;
 
-const GUTTER: i32 = 110;
+pub const GUTTER: i32 = 124;
+pub const GUTTER_SLOT_RADIUS: f64 = 7.0;
+pub const GUTTER_VOICE_X: f64 = 16.0;
+pub const GUTTER_CAMERA_X: f64 = 33.0;
+pub const GUTTER_CUT_X: f64 = 50.0;
+pub const GUTTER_CLIP_X: f64 = 64.0;
+pub const GUTTER_TIME_RIGHT_X: f64 = 114.0;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MarkerKind {
+    Voice,
+    Camera,
+    Cut,
+}
+
+/// Decide whether a click at window coordinates should dismiss the Transcript floating menu.
+pub fn should_dismiss_menu_on_click(inside_view: bool, inside_menu: bool) -> bool {
+    !inside_view && !inside_menu
+}
+
+/// Resolve the cursor name over the Transcript `TextView` (gutter markers -> `"pointer"`,
+/// left gutter background or locked state -> `"default"`, editable text prose -> `"text"`).
+pub fn transcript_hover_cursor_name(locked: bool, over_marker: bool, x: f64) -> &'static str {
+    if locked {
+        "default"
+    } else if over_marker {
+        "pointer"
+    } else if x < f64::from(GUTTER) {
+        "default"
+    } else {
+        "text"
+    }
+}
+
+fn transcript_help_strings(fr: bool) -> (&'static str, &'static str, &'static str) {
+    if fr {
+        (
+            "Aide sur l’édition de la transcription",
+            "Éditer via la transcription",
+            "Cliquez dans le texte pour placer le curseur et la tête de lecture. Saisissez pour éditer ou insérer, Retour arrière efface la voix, Ctrl+Retour arrière coupe la vidéo. Utilisez la barre contextuelle pour basculer Insertion/Refrappe, Voix et Caméra, ou cliquez les pastilles de gauche pour rétablir.",
+        )
+    } else {
+        (
+            "Transcript editing help",
+            "Editing with Transcript",
+            "Click anywhere in the transcript to place the caret and seek. Type to edit or insert words, Backspace erases speech, Ctrl+Backspace cuts video. Use the floating bar to toggle Insert/Overtype, Voice, and Camera, or click left-gutter badges to restore.",
+        )
+    }
+}
 
 pub struct TranscriptPaneWidget {
     pub root: gtk4::Box,
@@ -45,6 +97,7 @@ struct Pane {
     gutter: gtk4::DrawingArea,
     markers: RefCell<Vec<Marker>>,
     title: gtk4::Label,
+    help: HelpPopoverButton,
     preferences: gtk4::Button,
     cut: gtk4::Button,
     fill_voice: gtk4::Button,
@@ -68,6 +121,7 @@ struct Pane {
     programmatic: Cell<bool>,
     placement_queued: Cell<bool>,
     own_change: Cell<bool>,
+    outside_click_bound: Cell<bool>,
     rendered: Cell<u64>,
     recording: RefCell<Option<recording::Take>>,
     cancel: RefCell<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>>,
@@ -113,8 +167,8 @@ fn button(label: &str) -> gtk4::Button {
     let b = gtk4::Button::with_label(label);
     b.add_css_class("flat");
     b.add_css_class("compact");
-
     b.set_focus_on_click(false);
+    set_interactive_cursor(&b);
     b
 }
 
@@ -122,6 +176,7 @@ fn new_toggle(label: &str) -> gtk4::ToggleButton {
     let b = gtk4::ToggleButton::with_label(label);
     b.set_focus_on_click(false);
     b.add_css_class("openscreen-seg-btn");
+    set_interactive_cursor(&b);
     b
 }
 
@@ -150,8 +205,14 @@ impl TranscriptPaneWidget {
         header.append(&captions);
         let transcribe = button("");
         header.append(&transcribe);
+        let (help_tip, help_title, help_body) =
+            transcript_help_strings(catalog.borrow().locale.starts_with("fr"));
+        let help = build_help_popover_button(help_tip, help_title, help_body);
+        header.append(&help.button);
         let preferences = gtk4::Button::from_icon_name("emblem-system-symbolic");
         preferences.add_css_class("flat");
+        preferences.set_tooltip_text(Some("Voice & Lip-Sync"));
+        set_interactive_cursor(&preferences);
         let on_settings = Rc::clone(&open_preferences);
         preferences.connect_clicked(move |_| on_settings());
         header.append(&preferences);
@@ -171,6 +232,8 @@ impl TranscriptPaneWidget {
             .cursor_visible(true)
             .accepts_tab(false)
             .build();
+        mark_custom_cursor(&view);
+        view.set_cursor_from_name(Some("text"));
         let buf = view.buffer();
         buf.set_enable_undo(false);
         for (name, color) in [
@@ -197,12 +260,21 @@ impl TranscriptPaneWidget {
         let gutter = gtk4::DrawingArea::new();
         gutter.set_can_target(false);
         overlay.add_overlay(&gutter);
-        let menu = gtk4::Box::new(gtk4::Orientation::Horizontal, 1);
+        let menu = gtk4::Box::new(gtk4::Orientation::Horizontal, 3);
         menu.add_css_class("toolbar");
         menu.add_css_class("background");
+        menu.add_css_class("openscreen-transcript-menu");
         menu.set_valign(gtk4::Align::Start);
         menu.set_halign(gtk4::Align::Start);
         menu.set_visible(false);
+        set_default_cursor(&menu);
+        // Absorb clicks on small inter-button gaps so clicking the toolbar background
+        // never passes through to the TextView to move the caret or dismiss the menu.
+        let menu_absorb = gtk4::GestureClick::new();
+        menu_absorb.connect_pressed(|g, _, _, _| {
+            g.set_state(gtk4::EventSequenceState::Claimed);
+        });
+        menu.add_controller(menu_absorb);
         let insert = new_toggle("");
         let overtype = new_toggle("");
         overtype.set_group(Some(&insert));
@@ -261,6 +333,7 @@ impl TranscriptPaneWidget {
             cursor: RefCell::default(),
             view,
             title,
+            help,
             preferences,
             fill_voice,
             fill_cam,
@@ -286,6 +359,7 @@ impl TranscriptPaneWidget {
             programmatic: Cell::new(false),
             placement_queued: Cell::new(false),
             own_change: Cell::new(false),
+            outside_click_bound: Cell::new(false),
             rendered: Cell::new(0),
             recording: RefCell::default(),
             cancel: RefCell::default(),
@@ -313,7 +387,15 @@ impl TranscriptPaneWidget {
             let weak = Rc::downgrade(&pane);
             b.connect_clicked(move |_| {
                 if let Some(p) = weak.upgrade() {
-                    p.cursor.borrow_mut().switch(m);
+                    if p.programmatic.get() {
+                        return;
+                    }
+                    {
+                        let mut n = p.cursor.borrow_mut();
+                        n.focused = true;
+                        n.menu_dismissed = false;
+                        n.switch(m);
+                    }
                     p.show_menu();
                     p.view.grab_focus();
                 }
@@ -363,20 +445,93 @@ impl TranscriptPaneWidget {
         scroll.vadjustment().connect_value_changed(move |_| {
             if let Some(p) = weak.upgrade() {
                 p.gutter.queue_draw();
-                p.menu.set_visible(false);
+                p.show_menu();
             }
         });
         let weak = Rc::downgrade(&pane);
         pane.view.connect_map(move |_| {
             if let Some(p) = weak.upgrade() {
+                p.bind_outside_click();
                 p.refresh(false);
             }
         });
         pane.refresh(false);
         pane.schedule_holds();
+        apply_interactive_cursors(&root);
         let widget = Self { root, ui: pane };
         widget.apply_locale();
         widget
+    }
+
+    pub fn view(&self) -> &gtk4::TextView {
+        &self.ui.view
+    }
+
+    pub fn floating_menu(&self) -> &gtk4::Box {
+        &self.ui.menu
+    }
+
+    pub fn help_button(&self) -> &gtk4::MenuButton {
+        &self.ui.help.button
+    }
+
+    pub fn insert_button(&self) -> &gtk4::ToggleButton {
+        &self.ui.insert
+    }
+
+    pub fn overtype_button(&self) -> &gtk4::ToggleButton {
+        &self.ui.overtype
+    }
+
+    pub fn voice_button(&self) -> &gtk4::Button {
+        &self.ui.voice
+    }
+
+    pub fn camera_button(&self) -> &gtk4::Button {
+        &self.ui.camera
+    }
+
+    pub fn erase_button(&self) -> &gtk4::Button {
+        &self.ui.erase
+    }
+
+    pub fn cut_button(&self) -> &gtk4::Button {
+        &self.ui.cut
+    }
+
+    pub fn is_menu_active(&self) -> bool {
+        let n = self.ui.cursor.borrow();
+        !self.ui.locked() && n.focused && !n.menu_dismissed
+    }
+
+    pub fn simulate_focus_and_place(&self, caret: usize) {
+        let s = self.ui.snapshot();
+        let clamped = caret.min(s.text.len());
+        {
+            let mut n = self.ui.cursor.borrow_mut();
+            n.anchor = clamped;
+            n.place(&s, clamped, true);
+            n.focused = true;
+            n.menu_dismissed = false;
+        }
+        self.ui.show_menu();
+    }
+
+    pub fn simulate_focus_leave(&self) {
+        self.ui.cursor.borrow_mut().focused = false;
+        self.ui.menu.set_visible(false);
+    }
+
+    pub fn simulate_escape(&self) {
+        self.ui.cursor.borrow_mut().menu_dismissed = true;
+        self.ui.menu.set_visible(false);
+    }
+
+    pub fn simulate_outside_click(&self) {
+        if should_dismiss_menu_on_click(false, false) {
+            self.ui.cursor.borrow_mut().focused = false;
+            self.ui.menu.set_visible(false);
+        }
     }
 
     pub(super) fn apply_locale(&self) {
@@ -384,6 +539,8 @@ impl TranscriptPaneWidget {
         let fr = p.fr();
         let choose =
             |french: &'static str, english: &'static str| if fr { french } else { english };
+        let (help_tip, help_title, help_body) = transcript_help_strings(fr);
+        p.help.set_content(help_tip, help_title, help_body);
         p.title.set_text(choose("Transcription", "Transcript"));
         p.captions.set_label("CC");
         p.captions.set_tooltip_text(Some(choose(
@@ -392,7 +549,15 @@ impl TranscriptPaneWidget {
         )));
         p.transcribe.set_label(choose("Transcrire", "Transcribe"));
         p.insert.set_label(choose("Insertion", "Insert"));
+        p.insert.set_tooltip_text(Some(choose(
+            "Mode insertion : insérer du texte sans écraser (Inser)",
+            "Insert mode: insert words without overwriting (Insert)",
+        )));
         p.overtype.set_label(choose("Refrappe", "Overtype"));
+        p.overtype.set_tooltip_text(Some(choose(
+            "Mode refrappe : remplacer les mots existants (Inser)",
+            "Overtype mode: replace existing words (Insert)",
+        )));
         p.fill_voice.set_label(choose("+ Voix", "+ Voice"));
         p.fill_cam.set_label(choose("+ Caméra", "+ Camera"));
         p.extend.set_label(choose("Prolonger", "Extend"));
@@ -548,10 +713,13 @@ impl Pane {
         drop(n);
         self.sheet.replace(s);
         self.gutter.queue_draw();
-        self.menu.set_visible(false);
+        if !local || self.locked() {
+            self.menu.set_visible(false);
+        }
         self.programmatic.set(false);
         if local {
             self.view.scroll_mark_onscreen(&b.get_insert());
+            self.show_menu();
         }
     }
     fn position(&self, offset: usize) -> (i32, i32, i32) {
@@ -568,48 +736,102 @@ impl Pane {
         let doc = self.doc.borrow();
         let mut markers = self.markers.borrow_mut();
         markers.clear();
-        cr.set_font_size(10.);
+        cr.set_font_size(10.5);
         let mut last_y = i32::MIN;
         let mut clip = None;
-        let mut add_marker =
-            |i: usize, x: f64, action: Action, label: &'static str, colour: (f64, f64, f64)| {
-                let (_, y, h) = self.position(i);
-                let cy = (y + h / 2) as f64;
-                if markers.iter().any(|m| m.y == cy && m.x == x) {
-                    return;
+        let mut add_marker = |i: usize,
+                              x: f64,
+                              kind: MarkerKind,
+                              action: Action,
+                              label: &'static str,
+                              colour: (f64, f64, f64)| {
+            let (_, y, h) = self.position(i);
+            let cy = f64::from(y) + f64::from(h.max(12)) * 0.5;
+            if markers.iter().any(|m| (m.y - cy).abs() < 1.0 && (m.x - x).abs() < 1.0) {
+                return;
+            }
+            let r = GUTTER_SLOT_RADIUS;
+            cr.set_source_rgb(colour.0, colour.1, colour.2);
+            cr.arc(x, cy, r, 0., std::f64::consts::TAU);
+            let _ = cr.fill();
+
+            cr.set_source_rgb(0.08, 0.09, 0.12);
+            match kind {
+                MarkerKind::Voice => {
+                    // Pure Cairo vector undo-arrow (avoids missing-glyph tofu boxes on Linux toy fonts).
+                    cr.set_line_width(1.45);
+                    cr.set_line_cap(gtk4::cairo::LineCap::Round);
+                    cr.arc(x + 0.3, cy + 0.5, 3.1, -2.55, 0.95);
+                    let _ = cr.stroke();
+                    // Arrowhead at top-left end of arc (~ -2.55 rad)
+                    cr.move_to(x - 3.9, cy - 1.3);
+                    cr.line_to(x - 1.2, cy - 3.4);
+                    cr.line_to(x - 1.3, cy - 0.5);
+                    cr.close_path();
+                    let _ = cr.fill();
                 }
-                cr.set_source_rgb(colour.0, colour.1, colour.2);
-                cr.arc(x, cy, 6., 0., std::f64::consts::TAU);
-                let _ = cr.fill();
-                cr.set_source_rgb(0.08, 0.09, 0.12);
-                cr.move_to(x - 4., cy + 3.);
-                let _ = cr.show_text("↶");
-                markers.push(Marker {
-                    x,
-                    y: cy,
-                    action,
-                    label,
-                });
-            };
+                MarkerKind::Camera => {
+                    // Centered camera body + lens dot glyph
+                    cr.rectangle(x - 3.6, cy - 2.3, 5.2, 4.6);
+                    let _ = cr.fill();
+                    cr.move_to(x + 1.8, cy - 1.2);
+                    cr.line_to(x + 4.0, cy - 2.4);
+                    cr.line_to(x + 4.0, cy + 2.4);
+                    cr.line_to(x + 1.8, cy + 1.2);
+                    cr.close_path();
+                    let _ = cr.fill();
+                }
+                MarkerKind::Cut => {
+                    // Centered crisp scissors/cut cross glyph
+                    cr.set_line_width(1.5);
+                    cr.move_to(x - 3.2, cy - 3.2);
+                    cr.line_to(x + 3.2, cy + 3.2);
+                    cr.move_to(x + 3.2, cy - 3.2);
+                    cr.line_to(x - 3.2, cy + 3.2);
+                    let _ = cr.stroke();
+                }
+            }
+            markers.push(Marker {
+                x,
+                y: cy,
+                action,
+                label,
+            });
+        };
         let speeds = openscreen_core::audio_live::doc_speed_spans(&doc);
         for (idx, p) in s.pieces.iter().enumerate() {
             let (_, y, h) = self.position(p.range.start);
             if y != last_y {
                 last_y = y;
+                let cy = f64::from(y) + f64::from(h.max(12)) * 0.5;
+                cr.set_font_size(10.0);
                 cr.set_source_rgb(0.59, 0.63, 0.70);
-                cr.move_to(52., (y + h - 2) as f64);
                 if clip != Some(p.clip) {
-                    let _ = cr.show_text(&(p.clip + 1).to_string());
+                    let clip_txt = (p.clip + 1).to_string();
+                    let baseline_y = cr
+                        .text_extents(&clip_txt)
+                        .map(|ext| cy - ext.height() * 0.5 - ext.y_bearing())
+                        .unwrap_or((y + h - 3) as f64);
+                    cr.move_to(GUTTER_CLIP_X, baseline_y);
+                    let _ = cr.show_text(&clip_txt);
                     clip = Some(p.clip);
                 }
-                cr.move_to(69., (y + h - 2) as f64);
                 let elapsed = openscreen_core::timeline::project_raw_timeline_sec_to_playback(
                     &doc.timeline.clips,
                     &doc.timeline.trim_ranges,
                     p.time.start,
                     &speeds,
                 );
-                let _ = cr.show_text(&format!("{elapsed:.1}s"));
+                let time_txt = format!("{elapsed:.1}s");
+                if let Ok(ext) = cr.text_extents(&time_txt) {
+                    let tx = (GUTTER_TIME_RIGHT_X - ext.width() - ext.x_bearing())
+                        .max(GUTTER_CLIP_X + 14.0);
+                    let ty = cy - ext.height() * 0.5 - ext.y_bearing();
+                    cr.move_to(tx, ty);
+                } else {
+                    cr.move_to(GUTTER_CLIP_X + 16.0, (y + h - 3) as f64);
+                }
+                let _ = cr.show_text(&time_txt);
                 let row = || {
                     s.pieces[idx..]
                         .iter()
@@ -620,7 +842,8 @@ impl Pane {
                     let end = row().last().unwrap_or(p);
                     add_marker(
                         p.range.start,
-                        10.,
+                        GUTTER_VOICE_X,
+                        MarkerKind::Voice,
                         Action::RestoreRow {
                             clip_id: c.id.clone(),
                             span: source(c, p.time.start)..source(c, end.time.end),
@@ -650,7 +873,8 @@ impl Pane {
                 let t = openscreen_core::narration::raw(c, span.start);
                 add_marker(
                     s.at_time(t),
-                    26.,
+                    GUTTER_CAMERA_X,
+                    MarkerKind::Camera,
                     Action::RestoreCamera {
                         clip_id: c.id.clone(),
                         span,
@@ -667,7 +891,8 @@ impl Pane {
         for cut in &s.cuts {
             add_marker(
                 s.at_time(cut.end),
-                41.,
+                GUTTER_CUT_X,
+                MarkerKind::Cut,
                 Action::RestoreCut { start: cut.start },
                 if self.fr() {
                     "Rétablir la coupure"
@@ -697,12 +922,13 @@ impl Pane {
     }
     fn show_menu(&self) {
         let n = self.cursor.borrow();
-        if self.locked() || n.menu_dismissed || !n.focused || !self.view.is_mapped() {
+        if self.locked() || n.menu_dismissed || !n.focused {
             self.menu.set_visible(false);
             return;
         }
         let s = self.snapshot();
         if s.pieces.is_empty() {
+            self.menu.set_visible(false);
             return;
         }
         let range = n.selection();
@@ -724,8 +950,14 @@ impl Pane {
             },
         );
         self.erase.set_visible(speech);
+        let prev = self.programmatic.replace(true);
         self.insert.set_active(n.mode == Mode::Insert);
         self.overtype.set_active(n.mode == Mode::Overtype);
+        self.programmatic.set(prev);
+        if !self.view.is_mapped() {
+            self.menu.set_visible(false);
+            return;
+        }
         let (_, y, h) = self.position(n.caret);
         self.menu.set_margin_start(3);
         self.menu
@@ -745,6 +977,9 @@ impl Pane {
         let anchor = b.iter_at_mark(&b.selection_bound()).offset() as usize;
         let s = self.snapshot();
         let mut n = self.cursor.borrow_mut();
+        if self.view.has_focus() {
+            n.focused = true;
+        }
         n.anchor = anchor;
         let at = n.place(&s, caret, true);
         drop(n);
@@ -854,6 +1089,10 @@ impl Pane {
         }
     }
     fn action(self: &Rc<Self>, a: Action) {
+        let keep_open = matches!(
+            a,
+            Action::Retake | Action::RetakeCamera | Action::Erase | Action::Cut
+        );
         self.edit(|tx, s| {
             if matches!(a, Action::Erase | Action::Cut) {
                 if tx.narration.selection().is_empty() {
@@ -868,16 +1107,68 @@ impl Pane {
                 tx.apply(s, a)
             }
         });
+        if keep_open && !self.locked() {
+            {
+                let mut n = self.cursor.borrow_mut();
+                n.focused = true;
+                n.menu_dismissed = false;
+            }
+            self.show_menu();
+        }
         self.view.grab_focus();
     }
     fn type_text(self: &Rc<Self>, text: &str) {
         self.edit(|tx, _| tx.narration_type(text));
     }
+    fn bind_outside_click(self: &Rc<Self>) {
+        if self.outside_click_bound.get() {
+            return;
+        }
+        let Some(win) = self
+            .view
+            .root()
+            .and_then(|r| r.downcast::<gtk4::Window>().ok())
+        else {
+            return;
+        };
+        self.outside_click_bound.set(true);
+        let outside = gtk4::GestureClick::new();
+        outside.set_button(0);
+        outside.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let weak = Rc::downgrade(self);
+        let win_weak = win.downgrade();
+        outside.connect_pressed(move |_, _, x, y| {
+            let (Some(p), Some(w)) = (weak.upgrade(), win_weak.upgrade()) else {
+                return;
+            };
+            if !p.menu.is_visible() && !p.cursor.borrow().focused {
+                return;
+            }
+            let pt = gtk4::graphene::Point::new(x as f32, y as f32);
+            let inside = |target: &gtk4::Widget| {
+                target.is_mapped()
+                    && w.compute_point(target, &pt).is_some_and(|local| {
+                        (0.0..=target.width() as f32).contains(&local.x())
+                            && (0.0..=target.height() as f32).contains(&local.y())
+                    })
+            };
+            let in_view = inside(p.view.upcast_ref::<gtk4::Widget>());
+            let in_menu = inside(p.menu.upcast_ref::<gtk4::Widget>());
+            if should_dismiss_menu_on_click(in_view, in_menu) {
+                p.cursor.borrow_mut().focused = false;
+                p.menu.set_visible(false);
+            }
+        });
+        win.add_controller(outside);
+    }
     fn marker(&self, x: f64, y: f64) -> Option<Marker> {
         self.markers
             .borrow()
             .iter()
-            .find(|m| (x - m.x).abs() <= 7. && (y - m.y).abs() <= 8.)
+            .find(|m| {
+                (x - m.x).abs() <= GUTTER_SLOT_RADIUS + 1.5
+                    && (y - m.y).abs() <= GUTTER_SLOT_RADIUS + 2.0
+            })
             .cloned()
     }
     fn connect_input(self: &Rc<Self>) {
@@ -907,6 +1198,7 @@ impl Pane {
                     g.set_state(gtk4::EventSequenceState::Claimed);
                     p.action(m.action);
                 } else {
+                    p.cursor.borrow_mut().menu_dismissed = false;
                     p.menu.set_visible(false);
                 }
             }
@@ -922,11 +1214,80 @@ impl Pane {
                     {
                         b.place_cursor(&b.iter_at_offset(at as i32));
                     }
+                    {
+                        let mut n = p.cursor.borrow_mut();
+                        n.focused = true;
+                        n.menu_dismissed = false;
+                    }
                     p.queue_place();
                 }
             }
         });
         self.view.add_controller(gesture);
+
+        // Track hover cursor across TextView: gutter badges -> pointer, empty gutter -> default, prose -> text
+        let motion = gtk4::EventControllerMotion::new();
+        let last_cur = Rc::new(Cell::new("text"));
+        {
+            let weak = Rc::downgrade(self);
+            let cur_slot = Rc::clone(&last_cur);
+            motion.connect_motion(move |_, x, y| {
+                if let Some(p) = weak.upgrade() {
+                    let cur = transcript_hover_cursor_name(
+                        p.locked(),
+                        p.marker(x, y).is_some(),
+                        x,
+                    );
+                    if cur_slot.replace(cur) != cur {
+                        p.view.set_cursor_from_name(Some(cur));
+                    }
+                }
+            });
+        }
+        {
+            let weak = Rc::downgrade(self);
+            let cur_slot = Rc::clone(&last_cur);
+            motion.connect_leave(move |_| {
+                if let Some(p) = weak.upgrade() {
+                    if cur_slot.replace("default") != "default" {
+                        p.view.set_cursor_from_name(Some("default"));
+                    }
+                }
+            });
+        }
+        self.view.add_controller(motion);
+
+        // Dismiss the floating contextual menu ONLY when focus genuinely leaves the Transcript view
+        // (clicking Audio / Camera / Insert / Overtype keeps focus in `view` and keeps the menu open).
+        let focus_ctrl = gtk4::EventControllerFocus::new();
+        {
+            let weak = Rc::downgrade(self);
+            focus_ctrl.connect_enter(move |_| {
+                if let Some(p) = weak.upgrade() {
+                    p.cursor.borrow_mut().focused = true;
+                }
+            });
+        }
+        {
+            let weak = Rc::downgrade(self);
+            focus_ctrl.connect_leave(move |_| {
+                if let Some(p) = weak.upgrade() {
+                    let inside_menu = p
+                        .view
+                        .root()
+                        .and_then(|r| r.downcast::<gtk4::Window>().ok())
+                        .and_then(|win| gtk4::prelude::GtkWindowExt::focus(&win))
+                        .is_some_and(|w| {
+                            &w == p.menu.upcast_ref::<gtk4::Widget>() || w.is_ancestor(&p.menu)
+                        });
+                    if !inside_menu {
+                        p.cursor.borrow_mut().focused = false;
+                        p.menu.set_visible(false);
+                    }
+                }
+            });
+        }
+        self.view.add_controller(focus_ctrl);
 
         // IM commits cover composed accents and multi-codepoint input. GTK
         // still owns native movement, drag selection, clipboard copy and IME.
@@ -1006,7 +1367,10 @@ impl Pane {
                     p.audio.set_playing(!playing, at);
                 }
                 Key::Escape if p.locked() => recording::cancel(&p),
-                Key::Escape => p.menu.set_visible(false),
+                Key::Escape => {
+                    p.cursor.borrow_mut().menu_dismissed = true;
+                    p.menu.set_visible(false);
+                }
                 _ => return Proceed,
             }
             Stop

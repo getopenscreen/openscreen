@@ -575,12 +575,14 @@ final class InteractionBehaviorTests: XCTestCase {
             backing: .buffered,
             defer: false
         )
+        standaloneHud.isReleasedWhenClosed = false
         let standalonePopover = FloatingHUDPopoverPanel(
             contentRect: NSRect(x: 0, y: 0, width: 360, height: 500),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
+        standalonePopover.isReleasedWhenClosed = false
 
         for panel in [standaloneHud as NSPanel, standalonePopover as NSPanel] {
             XCTAssertTrue(panel.allowsToolTipsWhenApplicationIsInactive)
@@ -612,6 +614,7 @@ final class InteractionBehaviorTests: XCTestCase {
         let services = AppServicesStore(configDir: configDir, secretStore: InMemorySecretStore())
 
         hud.show(capture: capture, webcam: webcam, i18n: i18n, services: services)
+        hud.panel?.isReleasedWhenClosed = false
         hud.panel?.alphaValue = 0
         defer { hud.hide() }
 
@@ -622,6 +625,7 @@ final class InteractionBehaviorTests: XCTestCase {
         XCTAssertLessThanOrEqual(livePanel.frame.height, 64.0)
 
         hud.togglePopover(.language)
+        hud.popoverPanel?.isReleasedWhenClosed = false
         hud.popoverPanel?.alphaValue = 0
         let livePopover = try XCTUnwrap(hud.popoverPanel)
         XCTAssertEqual(hud.activePopover, .language)
@@ -654,6 +658,7 @@ final class InteractionBehaviorTests: XCTestCase {
 
         // Orientation toggle switches live panel geometry cleanly and dismisses any open popover.
         hud.togglePopover(.language)
+        hud.popoverPanel?.isReleasedWhenClosed = false
         hud.popoverPanel?.alphaValue = 0
         XCTAssertEqual(hud.activePopover, .language)
         hud.toggleOrientation()
@@ -1433,12 +1438,14 @@ final class InteractionBehaviorTests: XCTestCase {
         _ = NSApplication.shared
         let windowController = EditorMainWindowController()
         windowController.show()
+        windowController.window?.isReleasedWhenClosed = false
         windowController.window?.alphaValue = 0
         defer {
             windowController.controller.dirty = false
+            windowController.window?.isReleasedWhenClosed = false
+            windowController.window?.delegate = nil
             windowController.hide()
             windowController.window?.contentView = nil
-            windowController.window?.close()
         }
 
         let win = try XCTUnwrap(windowController.window)

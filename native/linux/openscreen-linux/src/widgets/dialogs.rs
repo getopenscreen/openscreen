@@ -68,6 +68,7 @@ use crate::gpu_surface::paint_clip_frame;
 use crate::i18n::LocaleCatalog;
 use crate::icons::lucide_image;
 use crate::secrets_linux::{LinuxPreferencesBundle, LinuxSecretServiceStore};
+use crate::theme::{apply_interactive_cursors, build_help_popover_button, mark_custom_cursor};
 use crate::ui_state::{
     apply_clip_edit_with_history, display_crop, remove_legacy_editor_field,
     set_legacy_editor_field, ExportDialogState, UiExportQuality, UiGifSize, FULL_FRAME,
@@ -447,6 +448,7 @@ pub fn build_export_dialog(
     let close_btn = gtk4::Button::new();
     close_btn.add_css_class("flat");
     close_btn.set_valign(gtk4::Align::Start);
+    close_btn.set_tooltip_text(Some(&catalog.t_or("common.actions.close", "Close")));
     close_btn.set_child(Some(&lucide_image(
         VectorIcon::Close,
         16,
@@ -880,11 +882,12 @@ pub fn build_export_dialog(
         });
     }
 
-    // Escape closes Export modal cleanly
+    // Escape closes Export modal cleanly before, during, and after Export Complete
     {
         let c_flag = Arc::clone(&cancel_flag);
         let d_weak = dialog.downgrade();
         let esc = gtk4::EventControllerKey::new();
+        esc.set_propagation_phase(gtk4::PropagationPhase::Capture);
         esc.connect_key_pressed(move |_, keyval, _, _| {
             if keyval == gdk::Key::Escape {
                 c_flag.store(true, Ordering::Relaxed);
@@ -895,7 +898,7 @@ pub fn build_export_dialog(
             }
             gtk4::glib::Propagation::Proceed
         });
-        content.add_controller(esc);
+        dialog.add_controller(esc);
     }
 
     {
@@ -909,6 +912,7 @@ pub fn build_export_dialog(
         let post_row_ref = post_actions_row.clone();
         let last_path_ref = Rc::clone(&last_exported_path);
         let start_ref = start_btn.clone();
+        let cancel_ref = cancel_btn.clone();
         let c_flag = Arc::clone(&cancel_flag);
         let cancelled_msg = catalog.t_or("editor.export.canceled", "Export cancelled.");
         let complete_prefix = catalog.t_or("dialogs.export.complete", "Export complete");
@@ -987,6 +991,7 @@ pub fn build_export_dialog(
 
             c_flag.store(false, Ordering::Relaxed);
             start_ref.set_sensitive(false);
+            cancel_ref.grab_focus();
             sum_ref.set_text(&format!(
                 "{}×{} @ {}fps ({} clips) → {}",
                 plan.scene.output.width,
@@ -1048,12 +1053,14 @@ pub fn build_export_dialog(
                                 post_poll.set_visible(true);
                             }
                             start_poll.set_sensitive(true);
+                            start_poll.grab_focus();
                             return gtk4::glib::ControlFlow::Break;
                         }
                         ExportMsg::Finished(Err(err)) => {
                             st_poll.borrow_mut().exporting = false;
                             sum_poll.set_text(&format!("{failed_c}: {err}"));
                             start_poll.set_sensitive(true);
+                            start_poll.grab_focus();
                             return gtk4::glib::ControlFlow::Break;
                         }
                     }
@@ -1064,6 +1071,7 @@ pub fn build_export_dialog(
     }
 
     content.append(&actions_row);
+    apply_interactive_cursors(&content);
     dialog.set_child(Some(&content));
     dialog
 }
@@ -1084,6 +1092,53 @@ enum CropDragMode {
     TopRight,
     BottomLeft,
     BottomRight,
+}
+
+fn classify_crop_drag_mode(
+    vp: (f64, f64, f64, f64),
+    r: AxcutClipCropRegion,
+    x: f64,
+    y: f64,
+) -> CropDragMode {
+    let rx = vp.0 + r.x * vp.2;
+    let ry = vp.1 + r.y * vp.3;
+    let rw = r.width * vp.2;
+    let rh = r.height * vp.3;
+    let tol = 18.0;
+    let near_l = (x - rx).abs() <= tol;
+    let near_r = (x - (rx + rw)).abs() <= tol;
+    let near_t = (y - ry).abs() <= tol;
+    let near_b = (y - (ry + rh)).abs() <= tol;
+    let inside = (rx..=rx + rw).contains(&x) && (ry..=ry + rh).contains(&y);
+    match (near_l, near_r, near_t, near_b, inside) {
+        (true, _, true, _, _) => CropDragMode::TopLeft,
+        (_, true, true, _, _) => CropDragMode::TopRight,
+        (true, _, _, true, _) => CropDragMode::BottomLeft,
+        (_, true, _, true, _) => CropDragMode::BottomRight,
+        (true, _, _, _, _) => CropDragMode::Left,
+        (_, true, _, _, _) => CropDragMode::Right,
+        (_, _, true, _, _) => CropDragMode::Top,
+        (_, _, _, true, _) => CropDragMode::Bottom,
+        (_, _, _, _, true) => CropDragMode::Move,
+        _ => CropDragMode::None,
+    }
+}
+
+fn crop_drag_cursor_name(mode: CropDragMode, dragging: bool) -> &'static str {
+    match mode {
+        CropDragMode::TopLeft | CropDragMode::BottomRight => "nwse-resize",
+        CropDragMode::TopRight | CropDragMode::BottomLeft => "nesw-resize",
+        CropDragMode::Left | CropDragMode::Right => "ew-resize",
+        CropDragMode::Top | CropDragMode::Bottom => "ns-resize",
+        CropDragMode::Move => {
+            if dragging {
+                "grabbing"
+            } else {
+                "grab"
+            }
+        }
+        CropDragMode::None => "default",
+    }
 }
 
 fn compute_ratio_crop(source_w: f64, source_h: f64, target_ratio: f64) -> AxcutClipCropRegion {
@@ -1149,7 +1204,7 @@ pub fn build_edit_clip_dialog(deps: EditClipDialogDeps, catalog: &LocaleCatalog)
     let title_str = catalog.t_or("editor.editClipDialog.title", "Edit clip");
     dialog.set_title(&title_str);
     dialog.set_content_width(740);
-    dialog.set_content_height(810);
+    dialog.set_content_height(660);
 
     let read_clip_meta = |d: &AxcutDocument, cid: &str| {
         let clip = d.timeline.clips.iter().find(|c| c.id == cid);
@@ -1216,8 +1271,8 @@ pub fn build_edit_clip_dialog(deps: EditClipDialogDeps, catalog: &LocaleCatalog)
 
     let root = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
     root.add_css_class("openscreen-modal-card");
-    root.set_margin_top(14);
-    root.set_margin_bottom(14);
+    root.set_margin_top(18);
+    root.set_margin_bottom(16);
     root.set_margin_start(22);
     root.set_margin_end(22);
 
@@ -1237,6 +1292,7 @@ pub fn build_edit_clip_dialog(deps: EditClipDialogDeps, catalog: &LocaleCatalog)
     let close_b = gtk4::Button::new();
     close_b.add_css_class("flat");
     close_b.set_valign(gtk4::Align::Start);
+    close_b.set_tooltip_text(Some(&catalog.t_or("common.actions.close", "Close")));
     close_b.set_child(Some(&lucide_image(
         VectorIcon::Close,
         16,
@@ -1252,6 +1308,18 @@ pub fn build_edit_clip_dialog(deps: EditClipDialogDeps, catalog: &LocaleCatalog)
     hdr.append(&h_txt);
     hdr.append(&close_b);
     root.append(&hdr);
+
+    // Scrollable body between fixed header and pinned footer so 720p screens never clip bottom controls
+    let body_scroll = gtk4::ScrolledWindow::new();
+    body_scroll.set_hscrollbar_policy(gtk4::PolicyType::Never);
+    body_scroll.set_vscrollbar_policy(gtk4::PolicyType::Automatic);
+    body_scroll.set_propagate_natural_height(true);
+    body_scroll.set_min_content_height(0);
+    body_scroll.set_vexpand(true);
+    let body_box = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+    body_box.set_vexpand(true);
+    body_scroll.set_child(Some(&body_box));
+    root.append(&body_scroll);
 
     // Multi-clip picker strip (when project has multiple clips)
     let clip_list: Vec<(String, String)> = doc
@@ -1281,14 +1349,16 @@ pub fn build_edit_clip_dialog(deps: EditClipDialogDeps, catalog: &LocaleCatalog)
             clip_picker_buttons.borrow_mut().push((cid.clone(), b.clone()));
             clip_row.append(&b);
         }
-        root.append(&clip_row);
+        body_box.append(&clip_row);
     }
 
     // Video preview canvas with white L-shaped crop handles + dim exterior mask + live drag
     let crop_canvas = gtk4::DrawingArea::new();
     crop_canvas.set_content_height(if clip_list.len() > 1 { 218 } else { 244 });
     crop_canvas.set_hexpand(true);
-    let viewport_rect = move |wf: f64, hf: f64, (sw, sh): (f64, f64)| {
+    mark_custom_cursor(&crop_canvas);
+    crop_canvas.set_cursor_from_name(Some("default"));
+    fn viewport_rect(wf: f64, hf: f64, (sw, sh): (f64, f64)) -> (f64, f64, f64, f64) {
         let aspect = (sw / sh.max(1.0)).max(0.1);
         let (vw, vh) = if wf / hf.max(1.0) > aspect {
             (hf * aspect, hf)
@@ -1296,7 +1366,7 @@ pub fn build_edit_clip_dialog(deps: EditClipDialogDeps, catalog: &LocaleCatalog)
             (wf, wf / aspect)
         };
         ((wf - vw) * 0.5, (hf - vh) * 0.5, vw, vh)
-    };
+    }
     {
         let frame_rc = Rc::clone(&preview_frame_state);
         let cs_ref = Rc::clone(&crop_state);
@@ -1365,7 +1435,7 @@ pub fn build_edit_clip_dialog(deps: EditClipDialogDeps, catalog: &LocaleCatalog)
             let _ = cr.stroke();
         });
     }
-    root.append(&crop_canvas);
+    body_box.append(&crop_canvas);
 
     let fmt_t = |s: f64| {
         let mins = (s / 60.0).floor() as u64;
@@ -1436,12 +1506,19 @@ pub fn build_edit_clip_dialog(deps: EditClipDialogDeps, catalog: &LocaleCatalog)
     transport_row.append(&orig_box);
     transport_row.append(&range_box);
     transport_row.append(&final_box);
-    root.append(&transport_row);
+    body_box.append(&transport_row);
 
     // Trim range visual bar with live playhead marker & interactive scrub
     let trim_bar = gtk4::DrawingArea::new();
     trim_bar.set_content_height(46);
     trim_bar.set_hexpand(true);
+    mark_custom_cursor(&trim_bar);
+    trim_bar.set_cursor_from_name(Some("ew-resize"));
+    trim_bar.set_tooltip_text(Some(if fr {
+        "Cliquer ou glisser pour parcourir l'aperçu du clip"
+    } else {
+        "Click or drag to scrub clip preview"
+    }));
     {
         let ts_ref = Rc::clone(&trim_state);
         let dur_ref = Rc::clone(&orig_dur_state);
@@ -1492,7 +1569,7 @@ pub fn build_edit_clip_dialog(deps: EditClipDialogDeps, catalog: &LocaleCatalog)
             let _ = cr.stroke();
         });
     }
-    root.append(&trim_bar);
+    body_box.append(&trim_bar);
 
     let set_play_visual = {
         let icon_b = play_icon_box.clone();
@@ -1661,23 +1738,56 @@ pub fn build_edit_clip_dialog(deps: EditClipDialogDeps, catalog: &LocaleCatalog)
         play_btn.connect_clicked(move |_| toggle_cb());
     }
 
-    // Click on trim_bar scrubs preview playhead cleanly
+    // Click & drag on trim_bar scrubs preview playhead cleanly
     {
         let click = gtk4::GestureClick::new();
-        let dur_ref = Rc::clone(&orig_dur_state);
-        let ph_ref = Rc::clone(&clip_playhead);
-        let req_frame = Rc::clone(&request_preview_frame);
-        let stop_cb = Rc::clone(&stop_clip_playback);
-        let tb_c = trim_bar.clone();
-        click.connect_pressed(move |_, _, x, _| {
-            stop_cb();
-            let wf = tb_c.width().max(1) as f64;
-            let orig = dur_ref.get().max(0.1);
-            let sec = (x / wf).clamp(0.0, 1.0) * orig;
-            ph_ref.set(sec);
-            req_frame(sec, true);
-        });
-        trim_bar.add_controller(click);
+        click.set_button(1);
+        let drag = gtk4::GestureDrag::new();
+        drag.set_button(1);
+        let drag_x0 = Rc::new(Cell::new(0.0_f64));
+        {
+            let dur_ref = Rc::clone(&orig_dur_state);
+            let ph_ref = Rc::clone(&clip_playhead);
+            let req_frame = Rc::clone(&request_preview_frame);
+            let stop_cb = Rc::clone(&stop_clip_playback);
+            let tb_c = trim_bar.clone();
+            let x0_c = Rc::clone(&drag_x0);
+            click.connect_pressed(move |_, _, x, _| {
+                stop_cb();
+                x0_c.set(x);
+                let wf = tb_c.width().max(1) as f64;
+                let orig = dur_ref.get().max(0.1);
+                let sec = (x / wf).clamp(0.0, 1.0) * orig;
+                ph_ref.set(sec);
+                req_frame(sec, true);
+            });
+        }
+        {
+            let stop_cb = Rc::clone(&stop_clip_playback);
+            let x0_b = Rc::clone(&drag_x0);
+            drag.connect_drag_begin(move |g, x, _| {
+                g.set_state(gtk4::EventSequenceState::Claimed);
+                stop_cb();
+                x0_b.set(x);
+            });
+        }
+        {
+            let dur_ref = Rc::clone(&orig_dur_state);
+            let ph_ref = Rc::clone(&clip_playhead);
+            let req_frame = Rc::clone(&request_preview_frame);
+            let tb_u = trim_bar.clone();
+            let x0_u = Rc::clone(&drag_x0);
+            drag.connect_drag_update(move |_, ox, _| {
+                let wf = tb_u.width().max(1) as f64;
+                let orig = dur_ref.get().max(0.1);
+                let sec = ((x0_u.get() + ox) / wf).clamp(0.0, 1.0) * orig;
+                ph_ref.set(sec);
+                req_frame(sec, true);
+            });
+        }
+        trim_bar.add_controller(click.clone());
+        trim_bar.add_controller(drag.clone());
+        drag.group_with(&click);
     }
 
     // Cleanup playback & restore main document video worker when dialog closes
@@ -1740,7 +1850,7 @@ pub fn build_edit_clip_dialog(deps: EditClipDialogDeps, catalog: &LocaleCatalog)
     trim_ctrl_row.append(&trim_start_spin);
     trim_ctrl_row.append(&end_lbl);
     trim_ctrl_row.append(&trim_end_spin);
-    root.append(&trim_ctrl_row);
+    body_box.append(&trim_ctrl_row);
 
     let update_trim_ui = {
         let ts_ref = Rc::clone(&trim_state);
@@ -1855,7 +1965,7 @@ pub fn build_edit_clip_dialog(deps: EditClipDialogDeps, catalog: &LocaleCatalog)
     rot180.set_active(was_turned);
     rr_row.append(&rot0);
     rr_row.append(&rot180);
-    root.append(&rr_row);
+    body_box.append(&rr_row);
 
     // X / Y / Width / Height numeric inputs in display pixels
     let xy_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
@@ -1891,7 +2001,7 @@ pub fn build_edit_clip_dialog(deps: EditClipDialogDeps, catalog: &LocaleCatalog)
     xy_row.append(&by);
     xy_row.append(&bw);
     xy_row.append(&bh);
-    root.append(&xy_row);
+    body_box.append(&xy_row);
 
     let fields = [ex, ey, ew, eh];
     let show_crop: Rc<dyn Fn(AxcutClipCropRegion)> = {
@@ -1952,12 +2062,22 @@ pub fn build_edit_clip_dialog(deps: EditClipDialogDeps, catalog: &LocaleCatalog)
         });
     }
 
-    // Wire interactive drag on crop_canvas
+    // Wire interactive drag + dynamic resize/grab hover cursor on crop_canvas
     {
         let drag = gtk4::GestureDrag::new();
         let drag_mode = Rc::new(Cell::new(CropDragMode::None));
         let start_crop = Rc::new(Cell::new(FULL_FRAME));
         let start_vp = Rc::new(Cell::new((0.0_f64, 0.0_f64, 1.0_f64, 1.0_f64)));
+        let last_crop_cur = Rc::new(Cell::new("default"));
+        let apply_crop_cur: Rc<dyn Fn(&'static str)> = {
+            let slot = Rc::clone(&last_crop_cur);
+            let cv = crop_canvas.clone();
+            Rc::new(move |name: &'static str| {
+                if slot.replace(name) != name {
+                    cv.set_cursor_from_name(Some(name));
+                }
+            })
+        };
 
         let cs_b = Rc::clone(&crop_state);
         let ds_b = Rc::clone(&dims_state);
@@ -1965,34 +2085,15 @@ pub fn build_edit_clip_dialog(deps: EditClipDialogDeps, catalog: &LocaleCatalog)
         let sc_b = Rc::clone(&start_crop);
         let vp_b = Rc::clone(&start_vp);
         let area_b = crop_canvas.clone();
+        let cur_b = Rc::clone(&apply_crop_cur);
         drag.connect_drag_begin(move |_, x, y| {
             let vp = viewport_rect(area_b.width() as f64, area_b.height() as f64, ds_b.get());
             vp_b.set(vp);
             let r = cs_b.get();
             sc_b.set(r);
-            let rx = vp.0 + r.x * vp.2;
-            let ry = vp.1 + r.y * vp.3;
-            let rw = r.width * vp.2;
-            let rh = r.height * vp.3;
-            let tol = 18.0;
-            let near_l = (x - rx).abs() <= tol;
-            let near_r = (x - (rx + rw)).abs() <= tol;
-            let near_t = (y - ry).abs() <= tol;
-            let near_b = (y - (ry + rh)).abs() <= tol;
-            let inside = x >= rx && x <= rx + rw && y >= ry && y <= ry + rh;
-            let mode = match (near_l, near_r, near_t, near_b, inside) {
-                (true, _, true, _, _) => CropDragMode::TopLeft,
-                (_, true, true, _, _) => CropDragMode::TopRight,
-                (true, _, _, true, _) => CropDragMode::BottomLeft,
-                (_, true, _, true, _) => CropDragMode::BottomRight,
-                (true, _, _, _, _) => CropDragMode::Left,
-                (_, true, _, _, _) => CropDragMode::Right,
-                (_, _, true, _, _) => CropDragMode::Top,
-                (_, _, _, true, _) => CropDragMode::Bottom,
-                (_, _, _, _, true) => CropDragMode::Move,
-                _ => CropDragMode::None,
-            };
+            let mode = classify_crop_drag_mode(vp, r, x, y);
             dm_b.set(mode);
+            cur_b(crop_drag_cursor_name(mode, true));
         });
 
         let dm_u = Rc::clone(&drag_mode);
@@ -2059,7 +2160,50 @@ pub fn build_edit_clip_dialog(deps: EditClipDialogDeps, catalog: &LocaleCatalog)
             }
             show_u(next);
         });
+        {
+            let dm_e = Rc::clone(&drag_mode);
+            let cur_e = Rc::clone(&apply_crop_cur);
+            drag.connect_drag_end(move |_, _, _| {
+                dm_e.set(CropDragMode::None);
+                cur_e("default");
+            });
+        }
+        {
+            let dm_c = Rc::clone(&drag_mode);
+            let cur_c = Rc::clone(&apply_crop_cur);
+            drag.connect_cancel(move |_, _| {
+                dm_c.set(CropDragMode::None);
+                cur_c("default");
+            });
+        }
         crop_canvas.add_controller(drag);
+
+        let motion = gtk4::EventControllerMotion::new();
+        {
+            let cs_m = Rc::clone(&crop_state);
+            let ds_m = Rc::clone(&dims_state);
+            let dm_m = Rc::clone(&drag_mode);
+            let area_m = crop_canvas.clone();
+            let cur_m = Rc::clone(&apply_crop_cur);
+            motion.connect_motion(move |_, x, y| {
+                if dm_m.get() != CropDragMode::None {
+                    return;
+                }
+                let vp = viewport_rect(area_m.width() as f64, area_m.height() as f64, ds_m.get());
+                let mode = classify_crop_drag_mode(vp, cs_m.get(), x, y);
+                cur_m(crop_drag_cursor_name(mode, false));
+            });
+        }
+        {
+            let dm_l = Rc::clone(&drag_mode);
+            let cur_l = Rc::clone(&apply_crop_cur);
+            motion.connect_leave(move |_| {
+                if dm_l.get() == CropDragMode::None {
+                    cur_l("default");
+                }
+            });
+        }
+        crop_canvas.add_controller(motion);
     }
 
     // Wire Ratio preset toggles
@@ -2233,6 +2377,7 @@ pub fn build_edit_clip_dialog(deps: EditClipDialogDeps, catalog: &LocaleCatalog)
     foot.append(&apply_b);
     root.append(&foot);
 
+    apply_interactive_cursors(&root);
     dialog.set_child(Some(&root));
     dialog
 }
@@ -2270,7 +2415,7 @@ pub fn build_ai_settings_dialog(deps: AiSettingsDialogDeps, catalog: &LocaleCata
     let dlg_title = catalog.t_or("editor.providerSettings.title", "AI settings");
     dialog.set_title(&dlg_title);
     dialog.set_content_width(760);
-    dialog.set_content_height(720);
+    dialog.set_content_height(660);
 
     let outer = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
     outer.add_css_class("openscreen-modal-card");
@@ -2299,6 +2444,7 @@ pub fn build_ai_settings_dialog(deps: AiSettingsDialogDeps, catalog: &LocaleCata
     let close_ai = gtk4::Button::new();
     close_ai.add_css_class("flat");
     close_ai.set_valign(gtk4::Align::Start);
+    close_ai.set_tooltip_text(Some(&catalog.t_or("common.actions.close", "Close")));
     close_ai.set_child(Some(&lucide_image(
         VectorIcon::Close,
         16,
@@ -3741,6 +3887,7 @@ pub fn build_ai_settings_dialog(deps: AiSettingsDialogDeps, catalog: &LocaleCata
 
                 list_b.append(&row);
             }
+            apply_interactive_cursors(&list_b);
 
             let stt_probe = probe_stt_runtime(&dir_ref);
             let disk_str = if stt_probe.models_disk_bytes > 0 {
@@ -3934,7 +4081,8 @@ pub fn build_ai_settings_dialog(deps: AiSettingsDialogDeps, catalog: &LocaleCata
     }
     fal_card.append(&res_row);
 
-    // Sync Mode segmented buttons: Bounce | Loop | Cut off
+    // Sync Mode segmented buttons: Bounce | Loop | Cut off + interactive `?` help popover
+    let sm_hdr = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
     let sm_lbl = gtk4::Label::new(Some(if fr {
         "Mode de synchronisation"
     } else {
@@ -3942,7 +4090,27 @@ pub fn build_ai_settings_dialog(deps: AiSettingsDialogDeps, catalog: &LocaleCata
     }));
     sm_lbl.add_css_class("heading");
     sm_lbl.set_xalign(0.0);
-    fal_card.append(&sm_lbl);
+    sm_lbl.set_hexpand(true);
+    let sm_help = build_help_popover_button(
+        if fr {
+            "Aide sur le mode de synchronisation labiale"
+        } else {
+            "Sync mode help"
+        },
+        if fr {
+            "Mode de synchronisation"
+        } else {
+            "Lip-Sync Mode"
+        },
+        if fr {
+            "Définit le comportement lorsque l'audio généré est plus long que l'extrait vidéo de référence : Rebond (aller-retour fluide), Boucle (reprend au début) ou Couper (arrête à la fin du clip)."
+        } else {
+            "Controls what happens when generated speech is longer than the reference video: Bounce (plays smoothly forward and reverse), Loop (restarts from the beginning), or Cut off (stops at clip end)."
+        },
+    );
+    sm_hdr.append(&sm_lbl);
+    sm_hdr.append(&sm_help.button);
+    fal_card.append(&sm_hdr);
     let sm_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
     let mut sm_buttons: Vec<(&'static str, gtk4::ToggleButton)> = Vec::new();
     let mut first_sm: Option<gtk4::ToggleButton> = None;
@@ -4212,6 +4380,7 @@ pub fn build_ai_settings_dialog(deps: AiSettingsDialogDeps, catalog: &LocaleCata
     }
 
     outer.append(&tab_stack);
+    apply_interactive_cursors(&outer);
     dialog.set_child(Some(&outer));
     dialog
 }
@@ -4233,7 +4402,7 @@ pub fn build_shortcuts_dialog(
     let title = catalog.t_or("shortcuts.title", "Keyboard Shortcuts");
     dialog.set_title(&title);
     dialog.set_content_width(480);
-    dialog.set_content_height(700);
+    dialog.set_content_height(640);
 
     let outer = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
     outer.add_css_class("openscreen-modal-card");
@@ -4255,6 +4424,7 @@ pub fn build_shortcuts_dialog(
     sc_title.set_hexpand(true);
     let close_sc = gtk4::Button::new();
     close_sc.add_css_class("flat");
+    close_sc.set_tooltip_text(Some(&catalog.t_or("common.actions.close", "Close")));
     close_sc.set_child(Some(&lucide_image(
         VectorIcon::Close,
         15,
@@ -4581,6 +4751,7 @@ pub fn build_shortcuts_dialog(
     footer.append(&save_btn);
     outer.append(&footer);
 
+    apply_interactive_cursors(&outer);
     dialog.set_child(Some(&outer));
     dialog
 }
@@ -5034,6 +5205,11 @@ pub fn build_recordings_manager_dialog(
 
                     let trash_b = gtk4::Button::from_icon_name("user-trash-symbolic");
                     trash_b.add_css_class("flat");
+                    trash_b.set_tooltip_text(Some(if fr {
+                        "Supprimer l'enregistrement"
+                    } else {
+                        "Delete recording"
+                    }));
                     trash_b.set_sensitive(!bundle.in_open_project);
                     {
                         let target_bundle = bundle.clone();
@@ -5047,6 +5223,7 @@ pub fn build_recordings_manager_dialog(
                     lb.append(&row);
                 }
             }
+            apply_interactive_cursors(&lb);
             upd_sum();
         })
     };
@@ -5221,6 +5398,7 @@ pub fn build_recordings_manager_dialog(
         });
     }
 
+    apply_interactive_cursors(&outer);
     toolbar_view.set_content(Some(&outer));
     dialog.set_child(Some(&toolbar_view));
     dialog

@@ -37,6 +37,7 @@ use crate::ai_client::{resolve_provider_auth, ResolvedProviderAuth};
 use crate::i18n::{configure_widget_pango_locale, LocaleCatalog, LocaleRegistry};
 use crate::icons::lucide_image;
 use crate::secrets_linux::LinuxSecretServiceStore;
+use crate::theme::apply_interactive_cursors;
 use crate::ui_state::markdown_to_pango_markup;
 
 const REASONING_CHOICES: &[(&str, &str, Option<ReasoningEffort>)] = &[
@@ -1222,6 +1223,7 @@ impl ChatStripPanelWidget {
             composer.add_controller(key_ctrl);
         }
 
+        apply_interactive_cursors(&root);
         let panel = Self {
             root,
             session_dropdown,
@@ -1376,6 +1378,7 @@ fn rebuild_history_popover(
         row.append(&del_btn);
         list_ref.append(&row);
     }
+    apply_interactive_cursors(list_ref);
 }
 
 fn refresh_chat_view(ctx: &ChatViewCtx, catalog: &LocaleCatalog) {
@@ -1531,6 +1534,7 @@ fn refresh_chat_view(ctx: &ChatViewCtx, catalog: &LocaleCatalog) {
 
         ctx.messages_box.append(&card);
     }
+    apply_interactive_cursors(&ctx.messages_box);
 }
 
 #[cfg(test)]

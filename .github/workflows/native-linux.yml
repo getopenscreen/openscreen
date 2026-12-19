@@ -18,6 +18,7 @@ on:
       - "scripts/fetch-ffmpeg.mjs"
       - "scripts/fetch-onnxruntime.mjs"
       - "scripts/stage-whisper-stt.sh"
+      - "scripts/verify-native-interactions.mjs"
       - "crates/compositor/**"
       - "crates/Cargo.lock"
       - "electron/native/pipewire-capture/**"
@@ -40,6 +41,7 @@ on:
       - "scripts/fetch-ffmpeg.mjs"
       - "scripts/fetch-onnxruntime.mjs"
       - "scripts/stage-whisper-stt.sh"
+      - "scripts/verify-native-interactions.mjs"
       - "crates/compositor/**"
       - "crates/Cargo.lock"
       - "electron/native/pipewire-capture/**"
@@ -63,6 +65,9 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
+
+      - name: Verify native interaction invariants
+        run: node scripts/verify-native-interactions.mjs --platform=linux
 
       - name: Install GTK4, Libadwaita, pkg-config, Xvfb, and packaging validators
         run: |

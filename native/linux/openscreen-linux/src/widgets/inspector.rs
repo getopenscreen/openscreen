@@ -53,6 +53,7 @@ use crate::gpu_surface::{
 use crate::i18n::{LocaleCatalog, LocaleRegistry};
 use crate::icons::{cursor_sprite_image, lucide_image};
 use crate::secrets_linux::LinuxSecretServiceStore;
+use crate::theme::{apply_interactive_cursors, build_help_popover_button, mark_custom_cursor};
 use crate::ui_state::{
     display_crop, extract_transcript_words, is_recording_muted, remove_legacy_editor_field,
     set_clip_crop_region, set_legacy_editor_field, InspectorFacet, TimelineSelection, FULL_FRAME,
@@ -141,6 +142,7 @@ struct EditSession {
     history: Rc<RefCell<CommandHistory>>,
     on_doc_changed: Rc<dyn Fn()>,
     syncing: Rc<Cell<bool>>,
+    in_commit: Rc<Cell<bool>>,
     last_slider_undo: Rc<RefCell<Option<(String, Instant)>>>,
 }
 
@@ -155,6 +157,7 @@ impl EditSession {
             history,
             on_doc_changed,
             syncing: Rc::new(Cell::new(false)),
+            in_commit: Rc::new(Cell::new(false)),
             last_slider_undo: Rc::new(RefCell::new(None)),
         }
     }
@@ -173,7 +176,9 @@ impl EditSession {
             self.history.borrow_mut().push_snapshot(label, before);
             *self.last_slider_undo.borrow_mut() = None;
         }
+        let prev = self.in_commit.replace(true);
         (self.on_doc_changed)();
+        self.in_commit.set(prev);
         true
     }
 
@@ -197,7 +202,9 @@ impl EditSession {
             }
             *self.last_slider_undo.borrow_mut() = Some((label.to_string(), now));
         }
+        let prev = self.in_commit.replace(true);
         (self.on_doc_changed)();
+        self.in_commit.set(prev);
         true
     }
 
@@ -490,6 +497,8 @@ impl FloatingInspectorWidget {
         selection_label.set_xalign(0.0);
         let close_sel_btn = gtk4::Button::new();
         close_sel_btn.add_css_class("flat");
+        close_sel_btn.set_tooltip_text(Some(&catalog_snap.t_or("common.actions.close", "Close")));
+        locale_reg.bind_tooltip(&close_sel_btn, "common.actions.close", "Close");
         close_sel_btn.set_child(Some(&lucide_image(
             VectorIcon::Close,
             14,
@@ -722,6 +731,7 @@ impl FloatingInspectorWidget {
         };
         let initial_doc = widget.session.doc.borrow().clone();
         widget.sync_from_doc(&initial_doc);
+        apply_interactive_cursors(&widget.root);
         widget
     }
 
@@ -790,6 +800,17 @@ impl FloatingInspectorWidget {
             self.sync_cursor_controls(doc);
             self.sync_captions_controls(doc);
         });
+        if !self.session.in_commit.get()
+            && self.stack.visible_child_name().as_deref() == Some("selection")
+        {
+            if let Some(sel) = self.active_selection.borrow().clone() {
+                if selection_exists_in_doc(doc, &sel) {
+                    self.show_selection(Some(&sel));
+                } else {
+                    self.show_selection(None);
+                }
+            }
+        }
     }
 
     fn sync_effects_controls(&self, doc: &AxcutDocument) {
@@ -1399,6 +1420,7 @@ impl FloatingInspectorWidget {
                     self.populate_layout_region_controls(&cat, region_id);
                 }
             }
+            apply_interactive_cursors(&self.selection_body);
             self.stack.set_visible_child_name("selection");
         } else {
             let facet = *self.active_facet.borrow();
@@ -3303,6 +3325,7 @@ fn rebuild_cursor_types_grid(
     }
 
     host.append(&grid);
+    apply_interactive_cursors(host);
     out
 }
 
@@ -3529,6 +3552,26 @@ fn wrap_scroll(child: &impl IsA<gtk4::Widget>) -> gtk4::ScrolledWindow {
 
 /// Prevent scroll-wheel scrolling over the inspector panel from accidentally mutating `GtkScale`
 /// slider values (`P1-1` / `P2-7`), forwarding wheel scroll smoothly to the parent `ScrolledWindow`.
+fn selection_exists_in_doc(doc: &AxcutDocument, sel: &TimelineSelection) -> bool {
+    match sel {
+        TimelineSelection::Clip(id) => doc.timeline.clips.iter().any(|c| c.id == *id),
+        TimelineSelection::Zoom(id) => doc.zoom_ranges.iter().any(|z| z.id == *id),
+        TimelineSelection::Speed(idx) => *idx < doc.timeline.speed_ranges.len(),
+        TimelineSelection::Trim(id) => {
+            doc.timeline.trim_ranges.iter().any(|t| t.id == *id)
+                || pills::trim_pills(doc)
+                    .iter()
+                    .any(|p| p.ids.iter().any(|x| x == id))
+        }
+        TimelineSelection::Annotation(id) => doc.annotations.iter().any(|a| a.id == *id),
+        TimelineSelection::AudioTrack(id) => doc.audio_tracks.iter().any(|t| t.id == *id),
+        TimelineSelection::LayoutRegion(id) => doc
+            .layout_regions
+            .as_ref()
+            .is_some_and(|v| v.iter().any(|r| r.id == *id)),
+    }
+}
+
 fn disable_scale_scroll(scale: &gtk4::Scale) {
     let ctrl = gtk4::EventControllerScroll::new(gtk4::EventControllerScrollFlags::BOTH_AXES);
     ctrl.set_propagation_phase(gtk4::PropagationPhase::Capture);
@@ -3547,6 +3590,61 @@ fn disable_scale_scroll(scale: &gtk4::Scale) {
         gtk4::glib::Propagation::Stop
     });
     scale.add_controller(ctrl);
+}
+
+fn facet_help_copy(key: &'static str, fr: bool) -> (&'static str, &'static str, &'static str) {
+    match (key, fr) {
+        ("settings.effects.title", true) => (
+            "Aide sur la composition",
+            "Composition & Arrière-plan",
+            "Choisissez un fond (image, dégradé ou couleur), réglez le cadre, le flou, l’ombre, la marge, les coins arrondis et le flou de mouvement de la vidéo exportée.",
+        ),
+        ("settings.effects.title", false) => (
+            "Composition help",
+            "Composition & Background",
+            "Choose a wallpaper, gradient, or solid color backdrop and tune aspect ratio, device frame, padding, roundness, shadow, and motion blur.",
+        ),
+        ("settings.layout.title", true) => (
+            "Aide sur la disposition caméra",
+            "Disposition caméra",
+            "Basculez entre incrustation (PiP), double cadre, pile verticale ou caméra seule. Ajustez la forme, la taille, l’arrière-plan IA et recadrez directement la webcam à la souris.",
+        ),
+        ("settings.layout.title", false) => (
+            "Camera layout help",
+            "Camera Layout",
+            "Switch between Picture-in-Picture, Dual Frame, Vertical Stack, or Camera Only. Tune shape, size, AI background cutout/blur, and drag the webcam crop frame directly.",
+        ),
+        ("settings.audio.title", true) => (
+            "Aide audio",
+            "Audio de l’enregistrement",
+            "Ajustez le gain de sortie en dB, coupez le son principal ou réinitialisez les niveaux audio. Chaque réglage est annulable avec Ctrl+Z.",
+        ),
+        ("settings.audio.title", false) => (
+            "Audio help",
+            "Recording Audio",
+            "Adjust output level in dB, mute the primary recording track, or reset audio levels. Every adjustment is undoable with Ctrl+Z.",
+        ),
+        ("settings.cursor.title", true) => (
+            "Aide sur le curseur",
+            "Curseur & Auto-zoom",
+            "Personnalisez le thème, la taille, le lissage, le rebond et le son de clic du curseur enregistré, remplacez certains curseurs par la flèche, ou lancez Auto-zoom.",
+        ),
+        ("settings.cursor.title", false) => (
+            "Cursor help",
+            "Cursor & Auto-zoom",
+            "Customize cursor sprite theme, size, smoothing, click bounce, click sound, per-shape overrides, or automatically generate zoom regions from recorded clicks.",
+        ),
+        ("settings.captions.title", true) => (
+            "Aide sur les sous-titres",
+            "Sous-titres",
+            "Activez les sous-titres incrustés, choisissez un préréglage de style, personnalisez police/position/fond, traduisez par IA ou exportez en SRT / WebVTT.",
+        ),
+        _ => (
+            "Captions help",
+            "Captions",
+            "Enable burned-in captions, pick a style preset, customize font, position, and plate opacity, translate via AI, or export SRT / WebVTT subtitles.",
+        ),
+    }
 }
 
 fn make_facet_header(
@@ -3569,18 +3667,16 @@ fn make_facet_header(
     lbl.set_hexpand(true);
     reg.bind_label(&lbl, key, fallback);
     hdr.append(&lbl);
-    hdr.append(&lucide_image(
-        VectorIcon::HelpCircle,
-        15,
-        "#64748b",
-        "help-about-symbolic",
-    ));
-    hdr.append(&lucide_image(
-        VectorIcon::ChevronRight,
-        15,
-        "#64748b",
-        "go-next-symbolic",
-    ));
+    let (help_tip, help_title, help_body) = facet_help_copy(key, cat.locale.starts_with("fr"));
+    let help = build_help_popover_button(help_tip, help_title, help_body);
+    {
+        let help_ref = help.clone();
+        reg.bind_custom(move |next_cat| {
+            let (tip, title, body) = facet_help_copy(key, next_cat.locale.starts_with("fr"));
+            help_ref.set_content(tip, title, body);
+        });
+    }
+    hdr.append(&help.button);
     hdr
 }
 
@@ -5346,6 +5442,8 @@ fn build_layout_page(
 
     let crop_box = gtk4::DrawingArea::new();
     crop_box.set_content_height(136);
+    mark_custom_cursor(&crop_box);
+    crop_box.set_cursor_from_name(Some("default"));
     let no_webcam_text = Rc::new(RefCell::new(
         cat.t_or("settings.layout.noWebcam", "No webcam"),
     ));
@@ -5473,13 +5571,69 @@ fn build_layout_page(
         });
     }
 
-    // GestureDrag for interactive pan & corner zoom resize directly on crop_box
+    // GestureDrag + EventControllerMotion for interactive pan, corner zoom resize & cursor feedback
     {
         let drag = gtk4::GestureDrag::new();
         let drag_mode = Rc::new(Cell::new(WebcamCropDragMode::None));
         let start_crop = Rc::new(Cell::new(FULL_FRAME));
         let start_vp = Rc::new(Cell::new((0.0_f64, 0.0_f64, 1.0_f64, 1.0_f64)));
         let start_mirrored = Rc::new(Cell::new(false));
+        let last_crop_cur = Rc::new(Cell::new("default"));
+        let apply_crop_cur: Rc<dyn Fn(&'static str)> = {
+            let slot = Rc::clone(&last_crop_cur);
+            let box_c = crop_box.clone();
+            Rc::new(move |name: &'static str| {
+                if slot.replace(name) != name {
+                    box_c.set_cursor_from_name(Some(name));
+                }
+            })
+        };
+        fn hit_crop_mode(
+            vp: (f64, f64, f64, f64),
+            crop: AxcutClipCropRegion,
+            mirrored: bool,
+            x: f64,
+            y: f64,
+        ) -> WebcamCropDragMode {
+            let (ox, oy, dw, dh) = vp;
+            let vis_x = if mirrored {
+                (1.0 - crop.x - crop.width).clamp(0.0, (1.0 - crop.width).max(0.0))
+            } else {
+                crop.x
+            };
+            let rx = ox + vis_x * dw;
+            let ry = oy + crop.y * dh;
+            let rw = crop.width * dw;
+            let rh = crop.height * dh;
+            let tol = 14.0;
+            let near_l = (x - rx).abs() <= tol;
+            let near_r = (x - (rx + rw)).abs() <= tol;
+            let near_t = (y - ry).abs() <= tol;
+            let near_b = (y - (ry + rh)).abs() <= tol;
+            let inside = (rx..=rx + rw).contains(&x) && (ry..=ry + rh).contains(&y);
+            match (near_l, near_r, near_t, near_b, inside) {
+                (true, _, true, _, _) => WebcamCropDragMode::Nw,
+                (_, true, true, _, _) => WebcamCropDragMode::Ne,
+                (true, _, _, true, _) => WebcamCropDragMode::Sw,
+                (_, true, _, true, _) => WebcamCropDragMode::Se,
+                (_, _, _, _, true) => WebcamCropDragMode::Move,
+                _ => WebcamCropDragMode::None,
+            }
+        }
+        fn crop_cur_for(mode: WebcamCropDragMode, dragging: bool) -> &'static str {
+            match mode {
+                WebcamCropDragMode::Nw | WebcamCropDragMode::Se => "nwse-resize",
+                WebcamCropDragMode::Ne | WebcamCropDragMode::Sw => "nesw-resize",
+                WebcamCropDragMode::Move => {
+                    if dragging {
+                        "grabbing"
+                    } else {
+                        "grab"
+                    }
+                }
+                WebcamCropDragMode::None => "default",
+            }
+        }
 
         {
             let doc_ref = Rc::clone(&session.doc);
@@ -5489,6 +5643,7 @@ fn build_layout_page(
             let sc_b = Rc::clone(&start_crop);
             let vp_b = Rc::clone(&start_vp);
             let mir_b = Rc::clone(&start_mirrored);
+            let set_cur = Rc::clone(&apply_crop_cur);
             drag.connect_drag_begin(move |_, x, y| {
                 let vp = webcam_preview_viewport(
                     area_b.width() as f64,
@@ -5502,31 +5657,9 @@ fn build_layout_page(
                 vp_b.set(vp);
                 sc_b.set(crop);
                 mir_b.set(mirrored);
-                let (ox, oy, dw, dh) = vp;
-                let vis_x = if mirrored {
-                    (1.0 - crop.x - crop.width).clamp(0.0, (1.0 - crop.width).max(0.0))
-                } else {
-                    crop.x
-                };
-                let rx = ox + vis_x * dw;
-                let ry = oy + crop.y * dh;
-                let rw = crop.width * dw;
-                let rh = crop.height * dh;
-                let tol = 14.0;
-                let near_l = (x - rx).abs() <= tol;
-                let near_r = (x - (rx + rw)).abs() <= tol;
-                let near_t = (y - ry).abs() <= tol;
-                let near_b = (y - (ry + rh)).abs() <= tol;
-                let inside = (rx..=rx + rw).contains(&x) && (ry..=ry + rh).contains(&y);
-                let mode = match (near_l, near_r, near_t, near_b, inside) {
-                    (true, _, true, _, _) => WebcamCropDragMode::Nw,
-                    (_, true, true, _, _) => WebcamCropDragMode::Ne,
-                    (true, _, _, true, _) => WebcamCropDragMode::Sw,
-                    (_, true, _, true, _) => WebcamCropDragMode::Se,
-                    (_, _, _, _, true) => WebcamCropDragMode::Move,
-                    _ => WebcamCropDragMode::None,
-                };
+                let mode = hit_crop_mode(vp, crop, mirrored, x, y);
                 dm_b.set(mode);
+                set_cur(crop_cur_for(mode, true));
             });
         }
         {
@@ -5558,11 +5691,56 @@ fn build_layout_page(
         }
         {
             let dm_e = Rc::clone(&drag_mode);
+            let set_cur = Rc::clone(&apply_crop_cur);
             drag.connect_drag_end(move |_, _, _| {
                 dm_e.set(WebcamCropDragMode::None);
+                set_cur("default");
+            });
+        }
+        {
+            let dm_c = Rc::clone(&drag_mode);
+            let set_cur = Rc::clone(&apply_crop_cur);
+            drag.connect_cancel(move |_, _| {
+                dm_c.set(WebcamCropDragMode::None);
+                set_cur("default");
             });
         }
         crop_box.add_controller(drag);
+
+        let motion = gtk4::EventControllerMotion::new();
+        {
+            let doc_ref = Rc::clone(&session.doc);
+            let cam_ref = Rc::clone(&latest_webcam);
+            let area_m = crop_box.clone();
+            let dm_m = Rc::clone(&drag_mode);
+            let set_cur = Rc::clone(&apply_crop_cur);
+            motion.connect_motion(move |_, x, y| {
+                if dm_m.get() != WebcamCropDragMode::None {
+                    return;
+                }
+                let vp = webcam_preview_viewport(
+                    area_m.width() as f64,
+                    area_m.height() as f64,
+                    cam_ref.borrow().as_ref(),
+                );
+                let (mirrored, crop) = {
+                    let d = doc_ref.borrow();
+                    (read_webcam_mirrored(&d), read_webcam_crop(&d))
+                };
+                let mode = hit_crop_mode(vp, crop, mirrored, x, y);
+                set_cur(crop_cur_for(mode, false));
+            });
+        }
+        {
+            let dm_l = Rc::clone(&drag_mode);
+            let set_cur = Rc::clone(&apply_crop_cur);
+            motion.connect_leave(move |_| {
+                if dm_l.get() == WebcamCropDragMode::None {
+                    set_cur("default");
+                }
+            });
+        }
+        crop_box.add_controller(motion);
     }
 
     // EventControllerScroll for smooth wheel-zoom over the webcam crop preview

@@ -21,7 +21,7 @@ use crate::i18n::{
     SUPPORTED_LOCALES,
 };
 use crate::icons::{brand_logo_image, lucide_image};
-use crate::theme::{apply_adwaita_theme, ThemeMode};
+use crate::theme::{apply_adwaita_theme, apply_interactive_cursors, ThemeMode};
 use crate::ui_state::EditorMode;
 
 type PresetRebuildSlot = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
@@ -117,6 +117,7 @@ impl HeaderBarWidget {
         // OpenScreen Logo + Wordmark Dropdown Menu
         let wordmark_btn = gtk4::MenuButton::new();
         wordmark_btn.add_css_class("flat");
+        wordmark_btn.set_tooltip_text(Some("OpenScreen menu"));
         let wm_inner = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
         wm_inner.append(&brand_logo_image(20));
         let wm_lbl = gtk4::Label::new(Some("OpenScreen"));
@@ -668,6 +669,9 @@ impl HeaderBarWidget {
         let preset_store = Rc::new(RefCell::new(StylePresetStore::new(&config_dir)));
         let presets_btn = gtk4::MenuButton::new();
         presets_btn.add_css_class("flat");
+        presets_btn.set_tooltip_text(Some(
+            &initial_locale.t_or("settings.stylePresets.menuLabel", "Style Presets"),
+        ));
         let pres_inner = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
         pres_inner.append(&lucide_image(
             VectorIcon::SwatchBook,
@@ -1063,6 +1067,7 @@ impl HeaderBarWidget {
                     }
                     list_ref.append(&row);
                 }
+                apply_interactive_cursors(&list_ref);
             })
         };
         *rebuild_slot.borrow_mut() = Some(Rc::clone(&rebuild_presets_list));
@@ -1207,6 +1212,7 @@ impl HeaderBarWidget {
             undo_btn.connect_clicked(move |_| cb());
         }
         bar.pack_end(&undo_btn);
+        apply_interactive_cursors(&bar);
 
         Self {
             bar,
@@ -1363,6 +1369,7 @@ pub fn present_about_dialog(anchor: &impl IsA<gtk4::Widget>, catalog: &LocaleCat
     }
     card.add_controller(key_c);
 
+    apply_interactive_cursors(&card);
     dialog.set_child(Some(&card));
     dialog.present(Some(anchor));
 }
@@ -1491,6 +1498,7 @@ pub fn trigger_linux_update_install(
     actions.append(&install_btn);
     card.append(&actions);
 
+    apply_interactive_cursors(&card);
     dialog.set_child(Some(&card));
     dialog.present(Some(anchor));
 }
@@ -1618,6 +1626,7 @@ pub fn present_update_check_dialog(
                                 }
                             });
                             lbox.append(&action_btn);
+                            apply_interactive_cursors(&lbox);
                             lbox.set_visible(true);
                         }
                         Ok(None) => {
@@ -1638,6 +1647,7 @@ pub fn present_update_check_dialog(
         }
     });
 
+    apply_interactive_cursors(&card);
     dialog.set_child(Some(&card));
     dialog.present(Some(anchor));
 }

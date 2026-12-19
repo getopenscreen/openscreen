@@ -16,7 +16,10 @@ use openscreen_core::document::AxcutDocument;
 
 use crate::i18n::LocaleCatalog;
 use crate::icons::lucide_image;
-use crate::theme::{RgbaColorGtkExt, ThemeTokens};
+use crate::theme::{
+    apply_interactive_cursors, mark_custom_cursor, set_interactive_cursor, RgbaColorGtkExt,
+    ThemeTokens,
+};
 use crate::ui_state::{
     timeline_span_duration_sec, TimelinePill, TimelineSelection, TimelineTrackLane, V4TimelineModel,
 };
@@ -106,8 +109,9 @@ enum TimelineDragMode {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-enum TimelinePressTarget {
+pub enum TimelinePressTarget {
     OpenClipEditor(String),
+    DeleteClip(String),
     SelectPill {
         selection: TimelineSelection,
         clip_id: Option<String>,
@@ -184,7 +188,7 @@ impl V4TimelineWidget {
             b.add_css_class("openscreen-timeline-btn");
             b.set_child(Some(&lucide_image(icon, 16, "#8b95a3", fallback)));
             b.set_tooltip_text(Some(tip));
-            b.set_cursor_from_name(Some("pointer"));
+            set_interactive_cursor(&b);
             b
         };
 
@@ -211,7 +215,7 @@ impl V4TimelineWidget {
                 let btn = gtk4::Button::new();
                 btn.add_css_class("flat");
                 btn.set_child(Some(&row));
-                btn.set_cursor_from_name(Some("pointer"));
+                set_interactive_cursor(&btn);
                 btn
             };
 
@@ -219,7 +223,7 @@ impl V4TimelineWidget {
         let auto_enhance_btn = gtk4::MenuButton::new();
         auto_enhance_btn.add_css_class("flat");
         auto_enhance_btn.add_css_class("openscreen-timeline-btn");
-        auto_enhance_btn.set_cursor_from_name(Some("pointer"));
+        set_interactive_cursor(&auto_enhance_btn);
         auto_enhance_btn.set_child(Some(&lucide_image(
             VectorIcon::Wand2,
             16,
@@ -307,7 +311,7 @@ impl V4TimelineWidget {
         let add_audio_btn = gtk4::MenuButton::new();
         add_audio_btn.add_css_class("flat");
         add_audio_btn.add_css_class("openscreen-timeline-btn");
-        add_audio_btn.set_cursor_from_name(Some("pointer"));
+        set_interactive_cursor(&add_audio_btn);
         add_audio_btn.set_child(Some(&lucide_image(
             VectorIcon::AudioLines,
             16,
@@ -432,7 +436,7 @@ impl V4TimelineWidget {
 
         let mute_btn = gtk4::ToggleButton::new();
         mute_btn.add_css_class("openscreen-timeline-btn");
-        mute_btn.set_cursor_from_name(Some("pointer"));
+        set_interactive_cursor(&mute_btn);
         mute_btn.set_child(Some(&lucide_image(
             VectorIcon::VolumeX,
             15,
@@ -471,7 +475,7 @@ impl V4TimelineWidget {
         center_box.set_valign(gtk4::Align::Center);
         let play_btn = gtk4::Button::new();
         play_btn.add_css_class("openscreen-play-circle");
-        play_btn.set_cursor_from_name(Some("pointer"));
+        set_interactive_cursor(&play_btn);
         play_btn.set_child(Some(&lucide_image(
             VectorIcon::Play,
             15,
@@ -505,6 +509,7 @@ impl V4TimelineWidget {
         zoom_scale.set_draw_value(false);
         zoom_scale.set_width_request(92);
         zoom_scale.set_tooltip_text(Some("Timeline zoom (1× – 12×)"));
+        set_interactive_cursor(&zoom_scale);
         let zoom_in_btn = make_tool_btn(
             VectorIcon::Plus,
             "zoom-in-symbolic",
@@ -526,7 +531,7 @@ impl V4TimelineWidget {
         let (fit_label, fit_tip) = fit_button_strings(&init_locale);
         let zoom_fit_btn = gtk4::Button::with_label(fit_label);
         zoom_fit_btn.add_css_class("openscreen-seg-btn");
-        zoom_fit_btn.set_cursor_from_name(Some("pointer"));
+        set_interactive_cursor(&zoom_fit_btn);
         zoom_fit_btn.set_tooltip_text(Some(fit_tip));
         TIMELINE_FIT_BUTTONS.with(|slot| {
             slot.borrow_mut().push(zoom_fit_btn.downgrade());
@@ -553,6 +558,8 @@ impl V4TimelineWidget {
         drawing_area.set_vexpand(true);
         drawing_area.set_content_height(153);
         drawing_area.set_focusable(true);
+        drawing_area.set_has_tooltip(true);
+        mark_custom_cursor(&drawing_area);
 
         let timeline_scroll = gtk4::ScrolledWindow::new();
         timeline_scroll.set_hexpand(true);
@@ -570,6 +577,7 @@ impl V4TimelineWidget {
         navigator_area.set_tooltip_text(Some(
             "Drag thumb to pan · Drag edges to zoom · Double-click to fit",
         ));
+        mark_custom_cursor(&navigator_area);
 
         let apply_viewport: Rc<dyn Fn(f64, Option<f64>)> = {
             let zoom_ref = Rc::clone(&zoom_level);
@@ -846,6 +854,7 @@ impl V4TimelineWidget {
             let scrub_cb = Rc::clone(&on_scrub_state);
             let select_cb = Rc::clone(&on_select);
             let edit_clip_cb = Rc::clone(&on_edit_clip);
+            let on_edit_click = Rc::clone(&callbacks.on_edit);
             let selected = Rc::clone(&clip_selection);
             let movement_ref = Rc::clone(&movement);
             let mode_ref = Rc::clone(&drag_mode);
@@ -874,6 +883,13 @@ impl V4TimelineWidget {
                         mode_ref.set(TimelineDragMode::Ignored);
                         select_cb(Some(TimelineSelection::Clip(cid.clone())));
                         edit_clip_cb(cid);
+                    }
+                    TimelinePressTarget::DeleteClip(cid) => {
+                        selected.replace(None);
+                        movement_ref.replace(None);
+                        mode_ref.set(TimelineDragMode::Ignored);
+                        select_cb(None);
+                        on_edit_click(TimelineEdit::Delete(cid));
                     }
                     TimelinePressTarget::SelectPill {
                         selection,
@@ -958,13 +974,14 @@ impl V4TimelineWidget {
                     return;
                 };
                 let menu = gtk4::Popover::new();
+                crate::theme::set_default_cursor(&menu);
                 menu.set_parent(&area);
                 menu.set_pointing_to(Some(&gtk4::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
                 let buttons = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
                 {
                     let edit_btn = gtk4::Button::with_label("Edit clip…");
                     edit_btn.add_css_class("flat");
-                    edit_btn.set_cursor_from_name(Some("pointer"));
+                    set_interactive_cursor(&edit_btn);
                     let id = p.id.clone();
                     let cb = Rc::clone(&edit_clip_ctx);
                     let weak = menu.downgrade();
@@ -979,7 +996,7 @@ impl V4TimelineWidget {
                 for (title, duplicate) in [("Duplicate   Ctrl+D", true), ("Delete   Del", false)] {
                     let b = gtk4::Button::with_label(title);
                     b.add_css_class("flat");
-                    b.set_cursor_from_name(Some("pointer"));
+                    set_interactive_cursor(&b);
                     let id = p.id.clone();
                     let edit = Rc::clone(&edit);
                     let weak = menu.downgrade();
@@ -1041,7 +1058,8 @@ impl V4TimelineWidget {
                         classify_timeline_press(&model, width, 1, start_x, start_y)
                     };
                     match target {
-                        TimelinePressTarget::OpenClipEditor(_) => {
+                        TimelinePressTarget::OpenClipEditor(_)
+                        | TimelinePressTarget::DeleteClip(_) => {
                             movement_ref.replace(None);
                             mode_ref.set(TimelineDragMode::Ignored);
                             return;
@@ -1216,6 +1234,60 @@ impl V4TimelineWidget {
                 });
             }
             drawing_area.add_controller(motion);
+        }
+
+        // Dynamic hover tooltips on clip Edit (pencil) / Delete (trash) badges, resize edges & playhead
+        {
+            let doc_ref = Rc::clone(&doc);
+            let sec_ref = Rc::clone(&timeline_sec);
+            let rtl_ref = Rc::clone(&rtl);
+            let zoom_ref = Rc::clone(&zoom_level);
+            drawing_area.connect_query_tooltip(move |area, x, y, _, tip| {
+                let width = f64::from(area.width().max(1));
+                let height = f64::from(area.height().max(1));
+                let mut model = V4TimelineModel::build(
+                    &doc_ref.borrow(),
+                    *sec_ref.borrow(),
+                    width,
+                    *rtl_ref.borrow(),
+                    zoom_ref.get(),
+                );
+                fit_lanes(&mut model, height);
+                let fr = ACTIVE_TIMELINE_LOCALE.with(|loc| {
+                    loc.borrow().to_ascii_lowercase().starts_with("fr")
+                });
+                let xf = f64::from(x);
+                let yf = f64::from(y);
+                if let Some(pill) = model.hit_test_pill(xf, yf) {
+                    if clip_trash_badge_hit(pill, xf, yf) {
+                        tip.set_text(Some(if fr { "Supprimer le clip" } else { "Delete clip" }));
+                        return true;
+                    }
+                    if clip_pencil_badge_hit(pill, xf, yf) {
+                        tip.set_text(Some(if fr { "Modifier le clip" } else { "Edit clip" }));
+                        return true;
+                    }
+                    if edit::is_resizable_edge_in_model(&model, pill, xf) {
+                        tip.set_text(Some(if fr {
+                            "Glisser pour ajuster la durée"
+                        } else {
+                            "Drag to trim duration"
+                        }));
+                        return true;
+                    }
+                } else {
+                    let px = model.playhead_x(width);
+                    if yf <= 18.0 && (xf - px).abs() <= 8.0 {
+                        tip.set_text(Some(if fr {
+                            "Glisser pour parcourir"
+                        } else {
+                            "Drag to scrub"
+                        }));
+                        return true;
+                    }
+                }
+                false
+            });
         }
 
         // Interactive bottom Navigator bar (`DrawingArea` + `GestureDrag` + double-click Fit)
@@ -1400,6 +1472,7 @@ impl V4TimelineWidget {
 
         root.append(&timeline_scroll);
         root.append(&navigator_area);
+        apply_interactive_cursors(&root);
 
         Self {
             root,
@@ -1497,7 +1570,33 @@ fn timeline_sec_from_x(duration_sec: f64, rtl: bool, x: f64, width_px: f64) -> f
     frac * duration_sec.max(1.0)
 }
 
-fn classify_timeline_press(
+pub fn clip_pencil_badge_hit(pill: &TimelinePill, x: f64, y: f64) -> bool {
+    pill.lane == TimelineTrackLane::Clip
+        && pill.width >= 44.0
+        && (pill.x + 8.0..=pill.x + 40.0).contains(&x)
+        && (pill.y..=pill.y + pill.height).contains(&y)
+}
+
+pub fn clip_trash_badge_center(pill: &TimelinePill) -> Option<(f64, f64, f64)> {
+    if pill.lane == TimelineTrackLane::Clip && pill.width >= 76.0 {
+        Some((
+            pill.x + pill.width - 20.0,
+            pill.y + (pill.height * 0.5).min(24.0),
+            12.0,
+        ))
+    } else {
+        None
+    }
+}
+
+pub fn clip_trash_badge_hit(pill: &TimelinePill, x: f64, y: f64) -> bool {
+    let Some((cx, cy, r)) = clip_trash_badge_center(pill) else {
+        return false;
+    };
+    (x - cx).abs() <= r + 3.0 && (y - cy).abs() <= r + 6.0
+}
+
+pub fn classify_timeline_press(
     model: &V4TimelineModel,
     width: f64,
     n_press: i32,
@@ -1507,8 +1606,10 @@ fn classify_timeline_press(
     if let Some(pill) = model.hit_test_pill(x, y) {
         let selection = match pill.lane {
             TimelineTrackLane::Clip => {
-                let hit_pencil = x >= pill.x + 8.0 && x <= pill.x + 40.0;
-                if n_press >= 2 || hit_pencil {
+                if clip_trash_badge_hit(pill, x, y) {
+                    return TimelinePressTarget::DeleteClip(pill.id.clone());
+                }
+                if n_press >= 2 || clip_pencil_badge_hit(pill, x, y) {
                     return TimelinePressTarget::OpenClipEditor(pill.id.clone());
                 }
                 TimelineSelection::Clip(pill.id.clone())
@@ -1536,14 +1637,14 @@ fn classify_timeline_press(
     }
 }
 
-fn timeline_hover_cursor_name(
+pub fn timeline_hover_cursor_name(
     model: &V4TimelineModel,
     width: f64,
     x: f64,
     y: f64,
 ) -> &'static str {
     if let Some(pill) = model.hit_test_pill(x, y) {
-        if edit::is_resize_edge(pill, x) {
+        if edit::is_resizable_edge_in_model(model, pill, x) {
             "ew-resize"
         } else {
             "pointer"
@@ -1558,7 +1659,7 @@ fn timeline_hover_cursor_name(
     }
 }
 
-fn nav_hover_cursor_name(width: f64, zoom: f64, scroll_frac: f64, x: f64) -> &'static str {
+pub fn nav_hover_cursor_name(width: f64, zoom: f64, scroll_frac: f64, x: f64) -> &'static str {
     let usable_w = (width - NAV_MARGIN_X * 2.0).max(120.0);
     let z = zoom.clamp(ZOOM_MIN, ZOOM_MAX);
     let span = 1.0 / z;
@@ -1759,7 +1860,7 @@ fn lane_count(model: &V4TimelineModel) -> u32 {
     }
 }
 
-fn fit_lanes(model: &mut V4TimelineModel, height: f64) -> (f64, f64) {
+pub fn fit_lanes(model: &mut V4TimelineModel, height: f64) -> (f64, f64) {
     let scale = ((height - 153.) / (318. - 153.)).clamp(0., 1.);
     let count = f64::from(lane_count(model));
     let top = 38. + 42. * scale;
@@ -1954,29 +2055,78 @@ pub fn draw_timeline_cairo(
             cr.set_line_width(1.0);
             let _ = cr.stroke();
 
-            // Circular dark pencil badge + duration label (`0:06.0`) matching 02_editor_dark.png
+            // Circular dark Edit (pencil) badge + duration label + right Trash (delete) badge
             let badge_cx = pill.x + 24.0;
             let badge_cy = pill.y + (pill.height * 0.5).min(24.0);
-            if is_light {
-                cr.set_source_rgba(1.0, 1.0, 1.0, 0.92);
-            } else {
-                cr.set_source_rgba(0.07, 0.10, 0.14, 0.82);
-            }
-            cr.arc(badge_cx, badge_cy, 13.0, 0.0, std::f64::consts::TAU);
-            let _ = cr.fill();
+            if pill.width >= 44.0 {
+                if is_light {
+                    cr.set_source_rgba(1.0, 1.0, 1.0, 0.92);
+                } else {
+                    cr.set_source_rgba(0.07, 0.10, 0.14, 0.82);
+                }
+                cr.arc(badge_cx, badge_cy, 12.5, 0.0, std::f64::consts::TAU);
+                let _ = cr.fill();
 
-            // Tiny diagonal pencil stroke inside badge
-            if is_light {
-                cr.set_source_rgba(0.10, 0.14, 0.20, 0.90);
-            } else {
-                cr.set_source_rgba(0.92, 0.96, 0.98, 0.90);
+                // Crisp diagonal pencil icon inside Edit badge
+                if is_light {
+                    cr.set_source_rgba(0.10, 0.14, 0.20, 0.92);
+                } else {
+                    cr.set_source_rgba(0.92, 0.96, 0.98, 0.92);
+                }
+                cr.set_line_width(1.6);
+                cr.move_to(badge_cx - 4.0, badge_cy + 4.0);
+                cr.line_to(badge_cx + 3.5, badge_cy - 3.5);
+                let _ = cr.stroke();
+                cr.move_to(badge_cx - 4.5, badge_cy + 4.5);
+                cr.line_to(badge_cx - 2.2, badge_cy + 4.2);
+                cr.line_to(badge_cx - 4.2, badge_cy + 2.2);
+                cr.close_path();
+                let _ = cr.fill();
             }
-            cr.set_line_width(1.5);
-            cr.move_to(badge_cx - 4.0, badge_cy + 4.0);
-            cr.line_to(badge_cx + 4.0, badge_cy - 4.0);
-            let _ = cr.stroke();
 
-            if pill.width > 64.0 {
+            let trash_badge = clip_trash_badge_center(pill);
+            if let Some((tcx, tcy, tr)) = trash_badge {
+                if is_light {
+                    cr.set_source_rgba(1.0, 0.94, 0.94, 0.94);
+                } else {
+                    cr.set_source_rgba(0.14, 0.07, 0.09, 0.84);
+                }
+                cr.arc(tcx, tcy, tr, 0.0, std::f64::consts::TAU);
+                let _ = cr.fill_preserve();
+                cr.set_source_rgba(0.95, 0.36, 0.36, 0.65);
+                cr.set_line_width(1.0);
+                let _ = cr.stroke();
+
+                // Crisp trash can glyph (handle + lid + bin + slats)
+                if is_light {
+                    cr.set_source_rgba(0.86, 0.15, 0.15, 0.95);
+                } else {
+                    cr.set_source_rgba(0.99, 0.65, 0.65, 0.95);
+                }
+                cr.set_line_width(1.3);
+                cr.move_to(tcx - 2.0, tcy - 4.5);
+                cr.line_to(tcx + 2.0, tcy - 4.5);
+                cr.move_to(tcx - 4.5, tcy - 2.8);
+                cr.line_to(tcx + 4.5, tcy - 2.8);
+                cr.move_to(tcx - 3.4, tcy - 2.8);
+                cr.line_to(tcx - 2.8, tcy + 4.2);
+                cr.line_to(tcx + 2.8, tcy + 4.2);
+                cr.line_to(tcx + 3.4, tcy - 2.8);
+                cr.move_to(tcx - 1.2, tcy - 1.0);
+                cr.line_to(tcx - 1.2, tcy + 2.5);
+                cr.move_to(tcx + 1.2, tcy - 1.0);
+                cr.line_to(tcx + 1.2, tcy + 2.5);
+                let _ = cr.stroke();
+            }
+
+            let label_right = trash_badge
+                .map(|(tcx, _, tr)| tcx - tr - 6.0)
+                .unwrap_or(pill.x + pill.width - 6.0);
+            let label_left = pill.x + 44.0;
+            if label_right - label_left > 24.0 {
+                let _ = cr.save();
+                cr.rectangle(label_left, pill.y, label_right - label_left, pill.height);
+                cr.clip();
                 cr.set_source_rgba(0.04, 0.07, 0.10, 0.92);
                 cr.select_font_face(
                     "Sans",
@@ -1984,8 +2134,9 @@ pub fn draw_timeline_cairo(
                     gtk4::cairo::FontWeight::Normal,
                 );
                 cr.set_font_size(12.0);
-                cr.move_to(pill.x + 44.0, badge_cy + 4.0);
+                cr.move_to(label_left, badge_cy + 4.0);
                 let _ = cr.show_text(&pill.label);
+                let _ = cr.restore();
             }
             continue;
         }
@@ -2254,6 +2405,15 @@ mod zoom_navigator_tests {
         assert_eq!(
             classify_timeline_press(&model, width, 2, c_body_x, c_body_y),
             TimelinePressTarget::OpenClipEditor("c1".into())
+        );
+        let (tcx, tcy, _) = clip_trash_badge_center(&c_pill).expect("clip trash badge");
+        assert_eq!(
+            classify_timeline_press(&model, width, 1, tcx, tcy),
+            TimelinePressTarget::DeleteClip("c1".into())
+        );
+        assert_eq!(
+            timeline_hover_cursor_name(&model, width, tcx, tcy),
+            "pointer"
         );
 
         // 5. Playhead cap hover -> pointer; navigator resize grips -> ew-resize; RTL math matches model.

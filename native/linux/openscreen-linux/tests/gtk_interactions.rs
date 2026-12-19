@@ -1,0 +1,1138 @@
+//! Headless GTK4 + Libadwaita behavioral interaction test suite (executed under `xvfb-run`
+//! in `Native Linux GTK4 / Libadwaita CI`).
+//!
+//! Guards against regressions in:
+//! 1. App-wide cursor consistency (`pointer` on enabled clickables, `default` on disabled/chrome,
+//!    `text` on text inputs, `col-resize`/`row-resize`/`ew-resize` on dividers & handles).
+//! 2. Icon-only button tooltips and real interactive `?` help `MenuButton` + `Popover`s.
+//! 3. Timeline interactions (empty-lane scrub, pill move/trim, clip Edit pencil & Delete trash).
+//! 4. Transcript floating contextual toolbar cursors, stay-open toggles, dismiss on blur/Esc,
+//!    and unclipped left-gutter geometry.
+//! 5. HUD H↔V pivot, Inspector bottom breathing margin, and Edit Clip 720p scrollable layout.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use adw::prelude::*;
+use libadwaita as adw;
+use openscreen_app::mcp_runtime::McpRuntimeController;
+use openscreen_app::settings_store::PersistedNativeSettings;
+use openscreen_app::shortcuts_store::ShortcutMap;
+use openscreen_core::commands::CommandHistory;
+use openscreen_core::document::{
+    create_empty_document, AssetKind, AudioTrackKind, AxcutAsset, AxcutAudioTrack, AxcutClip,
+    AxcutDocument, AxcutTranscript, AxcutTranscriptSegment, AxcutWord, AxcutZoomRegion,
+    LayoutPreset, RegionOrigin, TranscriptSegmentKind, WordSource, ZoomFocus,
+};
+use openscreen_core::store::next_unique_id;
+use openscreen_core::timeline::SpanBounds;
+
+use openscreen_linux::gpu_surface::{stage_hover_cursor_name, InteractiveStageModel};
+use openscreen_linux::i18n::LocaleCatalog;
+use openscreen_linux::secrets_linux::{LinuxPreferencesBundle, LinuxSecretServiceStore};
+use openscreen_linux::theme::CUSTOM_CURSOR_CLASS;
+use openscreen_linux::ui_state::{
+    add_trim_with_history, ExportDialogState, TimelineSelection, TimelineTrackLane, V4TimelineModel,
+};
+use openscreen_linux::widgets::app::OpenScreenAppWindow;
+use openscreen_linux::widgets::avatar_studio::{build_avatar_studio_dialog, AvatarStudioDeps};
+use openscreen_linux::widgets::dialogs::{
+    build_ai_settings_dialog, build_edit_clip_dialog, build_export_dialog, build_shortcuts_dialog,
+    AiSettingsDialogDeps, EditClipDialogDeps,
+};
+use openscreen_linux::widgets::hud::HudWindowWidget;
+use openscreen_linux::widgets::project_dialogs::{
+    build_new_project_dialog, build_open_project_dialog, build_unsaved_changes_dialog,
+    OpenProjectDialogDeps,
+};
+use openscreen_linux::widgets::timeline::{
+    classify_timeline_press, clip_pencil_badge_hit, clip_trash_badge_center, clip_trash_badge_hit,
+    fit_lanes, nav_hover_cursor_name, timeline_hover_cursor_name, TimelineEdit,
+    TimelinePressTarget,
+};
+use openscreen_linux::widgets::transcript::{
+    should_dismiss_menu_on_click, transcript_hover_cursor_name, GUTTER, GUTTER_CAMERA_X,
+    GUTTER_CLIP_X, GUTTER_CUT_X, GUTTER_SLOT_RADIUS, GUTTER_TIME_RIGHT_X, GUTTER_VOICE_X,
+};
+
+fn init_gtk_app() -> Option<adw::Application> {
+    if gtk4::init().is_err() || adw::init().is_err() {
+        return None;
+    }
+    let app = adw::Application::builder()
+        .application_id("com.getopenscreen.OpenScreen.GtkInteractionsTest")
+        .flags(gtk4::gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    let _ = app.register(gtk4::gio::Cancellable::NONE);
+    Some(app)
+}
+
+fn cursor_name<W: IsA<gtk4::Widget>>(w: &W) -> Option<String> {
+    w.as_ref()
+        .cursor()
+        .and_then(|c| c.name())
+        .map(|s| s.to_string())
+}
+
+fn paned_separator_cursor(paned: &gtk4::Paned) -> Option<String> {
+    let mut ch = paned.first_child();
+    while let Some(w) = ch {
+        if w.css_name() == "separator" {
+            return cursor_name(&w);
+        }
+        ch = w.next_sibling();
+    }
+    None
+}
+
+fn make_two_clip_transcribed_doc() -> AxcutDocument {
+    let mut doc = create_empty_document("gtk_qa", "Linux QA Fixture", "2026-12-19T00:00:00Z");
+    doc.assets.push(AxcutAsset {
+        id: "a1".into(),
+        kind: AssetKind::Video,
+        label: "screen.mp4".into(),
+        original_path: "/tmp/screen.mp4".into(),
+        proxy_path: None,
+        waveform_path: None,
+        duration_sec: Some(10.0),
+        size_bytes: Some(2_048_000),
+        video: None,
+        audio: None,
+        transcription_failure: None,
+        camera_track: None,
+    });
+    doc.timeline.clips.push(AxcutClip {
+        id: "c1".into(),
+        asset_id: "a1".into(),
+        source_start_sec: 0.0,
+        source_end_sec: Some(5.0),
+        timeline_start_sec: 0.0,
+        timeline_end_sec: 5.0,
+        word_refs: vec!["w1".into(), "w2".into()],
+        origin: RegionOrigin::User,
+        reason: "Clip 1".into(),
+        crop_region: None,
+        rotation: None,
+        inserted_speech: None,
+    });
+    doc.timeline.clips.push(AxcutClip {
+        id: "c2".into(),
+        asset_id: "a1".into(),
+        source_start_sec: 5.0,
+        source_end_sec: Some(10.0),
+        timeline_start_sec: 5.0,
+        timeline_end_sec: 10.0,
+        word_refs: vec!["w3".into()],
+        origin: RegionOrigin::User,
+        reason: "Clip 2".into(),
+        crop_region: None,
+        rotation: None,
+        inserted_speech: None,
+    });
+    doc.zoom_ranges.push(AxcutZoomRegion {
+        id: "z1".into(),
+        start_ms: 2000.0,
+        end_ms: 4500.0,
+        clip_id: None,
+        source_start_sec: None,
+        source_end_sec: None,
+        depth: 2,
+        focus: ZoomFocus { cx: 0.5, cy: 0.5 },
+        focus_mode: None,
+        rotation_preset: None,
+        custom_scale: None,
+        source: None,
+        hide_cursor: None,
+    });
+    doc.transcripts.push(AxcutTranscript {
+        asset_id: "a1".into(),
+        language: "en".into(),
+        source_dsl_path: None,
+        source_json_path: None,
+        segments: vec![AxcutTranscriptSegment {
+            id: "s1".into(),
+            kind: TranscriptSegmentKind::Speech,
+            start_sec: 0.0,
+            end_sec: 6.5,
+            text: "Hello OpenScreen Linux".into(),
+            word_ids: vec!["w1".into(), "w2".into(), "w3".into()],
+        }],
+        words: vec![
+            AxcutWord {
+                fragment_of: None,
+                id: "w1".into(),
+                segment_id: "s1".into(),
+                start_sec: 0.0,
+                end_sec: 1.0,
+                text: "Hello".into(),
+                original_text: None,
+                source: Some(WordSource::Asr),
+                camera_requested: None,
+                keep_voice: false,
+            },
+            AxcutWord {
+                fragment_of: None,
+                id: "w2".into(),
+                segment_id: "s1".into(),
+                start_sec: 1.2,
+                end_sec: 2.0,
+                text: "OpenScreen".into(),
+                original_text: None,
+                source: Some(WordSource::Asr),
+                camera_requested: None,
+                keep_voice: false,
+            },
+            AxcutWord {
+                fragment_of: None,
+                id: "w3".into(),
+                segment_id: "s1".into(),
+                start_sec: 5.2,
+                end_sec: 6.2,
+                text: "Linux".into(),
+                original_text: None,
+                source: Some(WordSource::Asr),
+                camera_requested: None,
+                keep_voice: false,
+            },
+        ],
+    });
+    doc
+}
+
+fn collect_widgets<W: IsA<gtk4::Widget>>(root: &W, out: &mut Vec<gtk4::Widget>) {
+    fn walk(w: &gtk4::Widget, out: &mut Vec<gtk4::Widget>) {
+        if out.contains(w) {
+            return;
+        }
+        out.push(w.clone());
+        if let Some(pop) = w
+            .downcast_ref::<gtk4::MenuButton>()
+            .and_then(|mb| mb.popover())
+        {
+            walk(pop.upcast_ref::<gtk4::Widget>(), out);
+            if let Some(ch) = pop.child() {
+                walk(&ch, out);
+            }
+        }
+        let mut child = w.first_child();
+        while let Some(ch) = child {
+            walk(&ch, out);
+            child = ch.next_sibling();
+        }
+    }
+    walk(root.as_ref(), out);
+}
+
+fn has_non_empty_label_descendant(w: &gtk4::Widget) -> bool {
+    if w.downcast_ref::<gtk4::Label>()
+        .is_some_and(|lbl| !lbl.text().trim().is_empty())
+    {
+        return true;
+    }
+    let mut ch = w.first_child();
+    while let Some(c) = ch {
+        if has_non_empty_label_descendant(&c) {
+            return true;
+        }
+        ch = c.next_sibling();
+    }
+    false
+}
+
+fn has_image_descendant(w: &gtk4::Widget) -> bool {
+    if w.is::<gtk4::Image>() {
+        return true;
+    }
+    let mut ch = w.first_child();
+    while let Some(c) = ch {
+        if has_image_descendant(&c) {
+            return true;
+        }
+        ch = c.next_sibling();
+    }
+    false
+}
+
+fn is_gtk_internal_button(w: &gtk4::Widget) -> bool {
+    let mut cur = w.parent();
+    while let Some(p) = cur {
+        if p.is::<gtk4::SpinButton>()
+            || p.is::<gtk4::DropDown>()
+            || p.is::<gtk4::MenuButton>()
+            || p.is::<gtk4::Entry>()
+            || p.is::<gtk4::SearchEntry>()
+            || p.is::<gtk4::PasswordEntry>()
+            || p.css_name() == "windowcontrols"
+        {
+            return true;
+        }
+        cur = p.parent();
+    }
+    false
+}
+
+fn assert_all_icon_buttons_have_tooltips<W: IsA<gtk4::Widget>>(root: &W, context: &str) {
+    let mut all = Vec::new();
+    collect_widgets(root, &mut all);
+    for w in &all {
+        if is_gtk_internal_button(w) {
+            continue;
+        }
+        let is_btn = w.is::<gtk4::Button>() || w.is::<gtk4::MenuButton>();
+        if !is_btn {
+            continue;
+        }
+        if !w.can_target() {
+            continue;
+        }
+        // Check icon-only buttons (have an Image child or icon_name, no visible text Label).
+        let is_icon_only = if let Some(b) = w.downcast_ref::<gtk4::Button>() {
+            let has_text = b
+                .label()
+                .is_some_and(|l| !l.trim().is_empty())
+                || has_non_empty_label_descendant(w);
+            let has_icon = b.icon_name().is_some() || has_image_descendant(w);
+            has_icon && !has_text
+        } else if let Some(mb) = w.downcast_ref::<gtk4::MenuButton>() {
+            let has_text = mb
+                .label()
+                .is_some_and(|l| !l.trim().is_empty())
+                || has_non_empty_label_descendant(w);
+            let has_icon = mb.icon_name().is_some() || has_image_descendant(w);
+            has_icon && !has_text
+        } else {
+            false
+        };
+        if is_icon_only {
+            let tip = w.tooltip_text().map(|s| s.to_string()).unwrap_or_default();
+            assert!(
+                !tip.trim().is_empty(),
+                "icon-only button in {context} (css={}) is missing a tooltip",
+                w.css_name()
+            );
+        }
+    }
+}
+
+fn collect_help_buttons<W: IsA<gtk4::Widget>>(root: &W) -> Vec<gtk4::MenuButton> {
+    let mut all = Vec::new();
+    collect_widgets(root, &mut all);
+    all.into_iter()
+        .filter(|w| w.has_css_class("openscreen-help-btn"))
+        .map(|w| {
+            w.downcast::<gtk4::MenuButton>()
+                .expect("every .openscreen-help-btn must be a real interactive gtk4::MenuButton")
+        })
+        .collect()
+}
+
+fn assert_help_button_popover_contract(btn: &gtk4::MenuButton, context: &str) {
+    assert_eq!(
+        cursor_name(btn).as_deref(),
+        Some("pointer"),
+        "help button in {context} must use pointer cursor"
+    );
+    let tip = btn
+        .tooltip_text()
+        .map(|s| s.to_string())
+        .unwrap_or_default();
+    assert!(
+        !tip.trim().is_empty(),
+        "help button in {context} must carry a tooltip"
+    );
+    let popover = btn
+        .popover()
+        .unwrap_or_else(|| panic!("help button in {context} must have a real gtk4::Popover"));
+    assert_eq!(
+        cursor_name(&popover).as_deref(),
+        Some("default"),
+        "help popover in {context} must reset cursor to default"
+    );
+    let pop_child = popover
+        .child()
+        .unwrap_or_else(|| panic!("help popover in {context} must have content child"));
+    let mut desc = Vec::new();
+    collect_widgets(&pop_child, &mut desc);
+    let label_texts: Vec<String> = desc
+        .iter()
+        .filter_map(|w| w.downcast_ref::<gtk4::Label>())
+        .map(|l| l.text().trim().to_string())
+        .filter(|t| !t.is_empty())
+        .collect();
+    assert!(
+        label_texts.len() >= 2,
+        "help popover in {context} must show title + body labels, got {label_texts:?}"
+    );
+}
+
+#[test]
+fn cursor_consistency_across_app_window_hud_and_dialogs() {
+    let Some(app) = init_gtk_app() else {
+        return;
+    };
+    let root = std::env::temp_dir().join(format!("os_gtk_cur_{}", next_unique_id("c")));
+    let doc = make_two_clip_transcribed_doc();
+    let win = OpenScreenAppWindow::build(&app, Some(doc), root.clone());
+
+    // 1. HeaderBar clickable controls -> "pointer" when enabled, "default" when insensitive.
+    for btn in [
+        win.header.mode_media_btn.upcast_ref::<gtk4::Widget>(),
+        win.header.mode_edit_btn.upcast_ref::<gtk4::Widget>(),
+        win.header.mode_rec_btn.upcast_ref::<gtk4::Widget>(),
+        win.header.chat_toggle_btn.upcast_ref::<gtk4::Widget>(),
+        win.header.wordmark_btn.upcast_ref::<gtk4::Widget>(),
+        win.header.presets_btn.upcast_ref::<gtk4::Widget>(),
+        win.header.export_btn.upcast_ref::<gtk4::Widget>(),
+    ] {
+        assert_eq!(cursor_name(btn).as_deref(), Some("pointer"));
+    }
+    // Undo/Redo start insensitive -> "default", and flip to "pointer" automatically when enabled!
+    assert!(!win.header.undo_btn.is_sensitive());
+    assert_eq!(cursor_name(&win.header.undo_btn).as_deref(), Some("default"));
+    assert!(!win.header.redo_btn.is_sensitive());
+    assert_eq!(cursor_name(&win.header.redo_btn).as_deref(), Some("default"));
+
+    win.timeline.zoom_btn.emit_clicked();
+    assert!(win.header.undo_btn.is_sensitive());
+    assert_eq!(cursor_name(&win.header.undo_btn).as_deref(), Some("pointer"));
+    assert!(win.timeline.clear_timeline_btn.is_sensitive());
+    assert_eq!(
+        cursor_name(&win.timeline.clear_timeline_btn).as_deref(),
+        Some("pointer")
+    );
+
+    win.header.undo_btn.emit_clicked();
+    assert!(!win.header.undo_btn.is_sensitive());
+    assert_eq!(cursor_name(&win.header.undo_btn).as_deref(), Some("default"));
+    assert!(win.header.redo_btn.is_sensitive());
+    assert_eq!(cursor_name(&win.header.redo_btn).as_deref(), Some("pointer"));
+
+    // 2. Inspector rail buttons + Edit Clip button -> "pointer".
+    for (_, btn) in &win.inspector.rail_facet_buttons {
+        assert_eq!(cursor_name(btn).as_deref(), Some("pointer"));
+    }
+    assert_eq!(
+        cursor_name(&win.inspector.edit_clip_btn).as_deref(),
+        Some("pointer")
+    );
+
+    // 3. Timeline controls + zoom scale -> "pointer".
+    for w in [
+        win.timeline.play_btn.upcast_ref::<gtk4::Widget>(),
+        win.timeline.trim_btn.upcast_ref::<gtk4::Widget>(),
+        win.timeline.zoom_btn.upcast_ref::<gtk4::Widget>(),
+        win.timeline.annotate_btn.upcast_ref::<gtk4::Widget>(),
+        win.timeline.split_btn.upcast_ref::<gtk4::Widget>(),
+        win.timeline.zoom_out_btn.upcast_ref::<gtk4::Widget>(),
+        win.timeline.zoom_scale.upcast_ref::<gtk4::Widget>(),
+        win.timeline.zoom_in_btn.upcast_ref::<gtk4::Widget>(),
+        win.timeline.zoom_fit_btn.upcast_ref::<gtk4::Widget>(),
+        win.timeline.auto_enhance_btn.upcast_ref::<gtk4::Widget>(),
+        win.timeline.add_audio_btn.upcast_ref::<gtk4::Widget>(),
+    ] {
+        assert_eq!(cursor_name(w).as_deref(), Some("pointer"));
+    }
+
+    // 4. Text inputs -> "text" (I-Beam).
+    assert_eq!(cursor_name(&win.chat.composer).as_deref(), Some("text"));
+    assert_eq!(
+        cursor_name(&win.media_tab.search_entry).as_deref(),
+        Some("text")
+    );
+    assert_eq!(
+        cursor_name(&win.media_tab.detail_vocab_entry).as_deref(),
+        Some("text")
+    );
+
+    // 5. Resize dividers (Inspector horizontal Paned & Timeline vertical Paned).
+    assert_eq!(
+        paned_separator_cursor(&win.workspace_paned).as_deref(),
+        Some("col-resize")
+    );
+    assert_eq!(
+        paned_separator_cursor(&win.timeline_paned).as_deref(),
+        Some("row-resize")
+    );
+
+    // 6. Non-interactive chrome/labels must NOT show "pointer" or "text".
+    for lbl in [
+        &win.header.title_label,
+        &win.timeline.timecode_label,
+        &win.timeline.zoom_label,
+    ] {
+        let cur = cursor_name(lbl);
+        assert!(
+            cur.is_none() || cur.as_deref() == Some("default"),
+            "non-interactive label should keep default cursor, got {cur:?}"
+        );
+    }
+
+    // 7. Custom dynamic cursor canvases are tagged so recursive policy never clobbers them.
+    for canvas in [
+        win.timeline.drawing_area.upcast_ref::<gtk4::Widget>(),
+        win.timeline.navigator_area.upcast_ref::<gtk4::Widget>(),
+        win.stage.overlay_canvas.upcast_ref::<gtk4::Widget>(),
+        win.media_tab.arrange_canvas.upcast_ref::<gtk4::Widget>(),
+        win.inspector.transcript_pane.view().upcast_ref::<gtk4::Widget>(),
+    ] {
+        assert!(canvas.has_css_class(CUSTOM_CURSOR_CLASS));
+    }
+
+    // 8. HUD clickable controls -> "pointer", camera bubble drag -> "grab", disabled -> "default".
+    let hud = HudWindowWidget::new(
+        &app,
+        &LocaleCatalog::load_default("en"),
+        Rc::new(|| {}),
+        Rc::new(|_| {}),
+    );
+    for w in [
+        hud.orient_btn.upcast_ref::<gtk4::Widget>(),
+        hud.sys_audio_btn.upcast_ref::<gtk4::Widget>(),
+        hud.mic_btn.upcast_ref::<gtk4::Widget>(),
+        hud.camera_toggle_btn.upcast_ref::<gtk4::Widget>(),
+        hud.settings_btn.upcast_ref::<gtk4::Widget>(),
+        hud.cursor_btn.upcast_ref::<gtk4::Widget>(),
+        hud.record_btn.upcast_ref::<gtk4::Widget>(),
+        hud.studio_btn.upcast_ref::<gtk4::Widget>(),
+        hud.notes_btn.upcast_ref::<gtk4::Widget>(),
+        hud.lang_btn.upcast_ref::<gtk4::Widget>(),
+        hud.hide_btn.upcast_ref::<gtk4::Widget>(),
+        hud.quit_btn.upcast_ref::<gtk4::Widget>(),
+        hud.countdown_switch.upcast_ref::<gtk4::Widget>(),
+        hud.auto_zoom_switch.upcast_ref::<gtk4::Widget>(),
+    ] {
+        assert_eq!(cursor_name(w).as_deref(), Some("pointer"));
+    }
+    // Camera quality row is hidden & dropdown insensitive when no camera exists (LIN-11).
+    assert_eq!(
+        hud.cam_quality_row.is_visible(),
+        hud.cam_quality_dropdown.is_sensitive()
+    );
+    assert_eq!(
+        cursor_name(&hud.cam_quality_dropdown).as_deref(),
+        Some(if hud.cam_quality_dropdown.is_sensitive() {
+            "pointer"
+        } else {
+            "default"
+        })
+    );
+    assert_eq!(cursor_name(&hud.camera_preview).as_deref(), Some("grab"));
+    hud.mic_btn.set_sensitive(false);
+    assert_eq!(cursor_name(&hud.mic_btn).as_deref(), Some("default"));
+    hud.mic_btn.set_sensitive(true);
+    assert_eq!(cursor_name(&hud.mic_btn).as_deref(), Some("pointer"));
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn icon_buttons_carry_tooltips_and_help_buttons_open_real_popovers() {
+    let Some(app) = init_gtk_app() else {
+        return;
+    };
+    let root = std::env::temp_dir().join(format!("os_gtk_tips_{}", next_unique_id("t")));
+    let cfg = root.join("config");
+    let catalog = LocaleCatalog::load_default("en");
+    let doc = make_two_clip_transcribed_doc();
+    let win = OpenScreenAppWindow::build(&app, Some(doc), root.clone());
+    let hud = HudWindowWidget::new(&app, &catalog, Rc::new(|| {}), Rc::new(|_| {}));
+
+    // 1. Every icon-only button across Main Window & HUD has a non-empty tooltip.
+    assert_all_icon_buttons_have_tooltips(&win.window, "OpenScreenAppWindow");
+    assert_all_icon_buttons_have_tooltips(&hud.window, "HudWindowWidget");
+    assert_all_icon_buttons_have_tooltips(&hud.floating_camera_win, "HudCameraBubble");
+    assert_all_icon_buttons_have_tooltips(&hud.notes_win, "HudNotesWindow");
+
+    // 2. Inspector has real `?` help MenuButton + Popover on all 5 facet pages + Transcript header = 6!
+    let inspector_help_btns = collect_help_buttons(&win.inspector.root);
+    assert_eq!(
+        inspector_help_btns.len(),
+        6,
+        "expected 5 inspector facet `?` help popovers + 1 transcript header `?` help popover"
+    );
+    for (idx, btn) in inspector_help_btns.iter().enumerate() {
+        assert_help_button_popover_contract(btn, &format!("InspectorHelp[{idx}]"));
+    }
+    assert_help_button_popover_contract(
+        win.inspector.transcript_pane.help_button(),
+        "TranscriptHeaderHelp",
+    );
+
+    // 3. Build every major modal dialog and verify icon tooltips, cursors, and Settings Sync Mode `?` popover!
+    let vault = Rc::new(LinuxSecretServiceStore::new(
+        "openscreen-gtk-test",
+        root.join("vault.json"),
+    ));
+    let settings = Rc::new(RefCell::new(PersistedNativeSettings::default()));
+    let legacy_bundle = Rc::new(RefCell::new(LinuxPreferencesBundle::default()));
+    let mcp = Rc::new(RefCell::new(McpRuntimeController::new(root.clone())));
+
+    let ai_dlg = build_ai_settings_dialog(
+        AiSettingsDialogDeps {
+            vault: Rc::clone(&vault),
+            settings: Rc::clone(&settings),
+            legacy_bundle,
+            mcp_runtime: mcp,
+            doc: Rc::clone(&win.doc),
+            config_dir: cfg.clone(),
+            on_doc_changed: Rc::new(|| {}),
+            on_open_avatar_studio: Rc::new(|| {}),
+        },
+        &catalog,
+    );
+    let ai_child = ai_dlg.child().expect("AI Settings dialog child");
+    assert_all_icon_buttons_have_tooltips(&ai_child, "AiSettingsDialog");
+    let ai_help_btns = collect_help_buttons(&ai_child);
+    assert!(
+        !ai_help_btns.is_empty(),
+        "AI Settings Sync Mode must include a real `?` help popover"
+    );
+    for btn in &ai_help_btns {
+        assert_help_button_popover_contract(btn, "AiSettingsSyncModeHelp");
+    }
+
+    let edit_clip_dlg = build_edit_clip_dialog(
+        EditClipDialogDeps {
+            doc: Rc::clone(&win.doc),
+            history: Rc::clone(&win.history),
+            clip_id: "c1".into(),
+            preview_frame: None,
+            crop_override: None,
+            video_worker: None,
+            audio_worker: None,
+            on_doc_changed: Rc::new(|| {}),
+        },
+        &catalog,
+    );
+    assert_all_icon_buttons_have_tooltips(
+        &edit_clip_dlg.child().expect("EditClip child"),
+        "EditClipDialog",
+    );
+
+    let export_dlg = build_export_dialog(
+        Rc::clone(&win.doc),
+        Rc::new(RefCell::new(ExportDialogState::default())),
+        &catalog,
+    );
+    assert_all_icon_buttons_have_tooltips(
+        &export_dlg.child().expect("Export child"),
+        "ExportDialog",
+    );
+
+    let shortcuts_dlg = build_shortcuts_dialog(
+        Rc::new(RefCell::new(ShortcutMap::default())),
+        cfg.clone(),
+        &catalog,
+    );
+    assert_all_icon_buttons_have_tooltips(
+        &shortcuts_dlg.child().expect("Shortcuts child"),
+        "ShortcutsDialog",
+    );
+
+    let new_proj_dlg = build_new_project_dialog(&catalog, Rc::new(|_, _| {}));
+    assert_all_icon_buttons_have_tooltips(
+        &new_proj_dlg.child().expect("NewProject child"),
+        "NewProjectDialog",
+    );
+
+    let open_proj_dlg = build_open_project_dialog(
+        OpenProjectDialogDeps {
+            projects_root: root.clone(),
+            recordings_dir: root.clone(),
+            config_dir: cfg.clone(),
+            open_project_path: Rc::new(RefCell::new(None)),
+            doc: Rc::clone(&win.doc),
+            on_open_path: Rc::new(|_| {}),
+        },
+        &catalog,
+    );
+    assert_all_icon_buttons_have_tooltips(
+        &open_proj_dlg.child().expect("OpenProject child"),
+        "OpenProjectDialog",
+    );
+
+    let unsaved_dlg = build_unsaved_changes_dialog(
+        "Linux QA Fixture",
+        &catalog,
+        Rc::new(|| {}),
+        Rc::new(|| {}),
+    );
+    assert_all_icon_buttons_have_tooltips(
+        &unsaved_dlg.child().expect("UnsavedChanges child"),
+        "UnsavedChangesDialog",
+    );
+
+    let avatar_dlg = build_avatar_studio_dialog(
+        AvatarStudioDeps {
+            doc: Rc::clone(&win.doc),
+            history: Rc::clone(&win.history),
+            vault,
+            settings,
+            config_dir: cfg,
+            preview_frame: None,
+            on_doc_changed: Rc::new(|| {}),
+        },
+        &catalog,
+    );
+    assert_all_icon_buttons_have_tooltips(
+        &avatar_dlg.child().expect("AvatarStudio child"),
+        "AvatarStudioDialog",
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn timeline_empty_scrub_pill_edit_and_clip_pencil_trash_dispatch() {
+    let mut doc = make_two_clip_transcribed_doc();
+    let mut history = CommandHistory::new(20);
+    let width = 1040.0;
+    let height = 220.0;
+    let mut model = V4TimelineModel::build(&doc, 1.5, width, false, 1.0);
+    let (top, step) = fit_lanes(&mut model, height);
+
+    // 1. Empty track lane press -> immediate ScrubPlayhead + default arrow cursor.
+    let empty_y = top + step * 0.5;
+    let empty_x = 120.0;
+    assert!(matches!(
+        classify_timeline_press(&model, width, 1, empty_x, empty_y),
+        TimelinePressTarget::ScrubPlayhead(sec) if (sec - 1.0).abs() < 1e-6
+    ));
+    assert_eq!(
+        timeline_hover_cursor_name(&model, width, empty_x, empty_y),
+        "default"
+    );
+
+    // 2. Zoom pill body -> SelectPill + pointer; trim edges -> ew-resize.
+    let z_pill = model
+        .pills
+        .iter()
+        .find(|p| p.id == "z1")
+        .expect("z1 zoom pill")
+        .clone();
+    let z_mid_y = z_pill.y + z_pill.height * 0.5;
+    assert!(matches!(
+        classify_timeline_press(&model, width, 1, z_pill.x + z_pill.width * 0.5, z_mid_y),
+        TimelinePressTarget::SelectPill {
+            selection: TimelineSelection::Zoom(ref id),
+            ..
+        } if id == "z1"
+    ));
+    assert_eq!(
+        timeline_hover_cursor_name(&model, width, z_pill.x + z_pill.width * 0.5, z_mid_y),
+        "pointer"
+    );
+    assert_eq!(
+        timeline_hover_cursor_name(&model, width, z_pill.x + 2.0, z_mid_y),
+        "ew-resize"
+    );
+    assert_eq!(
+        timeline_hover_cursor_name(&model, width, z_pill.x + z_pill.width - 2.0, z_mid_y),
+        "ew-resize"
+    );
+
+    // 3. Clip pill has BOTH disjoint Edit (pencil) AND Delete (trash) badges!
+    let c1_pill = model
+        .pills
+        .iter()
+        .find(|p| p.id == "c1")
+        .expect("c1 clip pill")
+        .clone();
+    let c1_mid_y = c1_pill.y + c1_pill.height * 0.5;
+    let pencil_x = c1_pill.x + 24.0;
+    let (trash_x, trash_y, _) =
+        clip_trash_badge_center(&c1_pill).expect("clip pill must render trash badge");
+
+    assert!(clip_pencil_badge_hit(&c1_pill, pencil_x, c1_mid_y));
+    assert!(!clip_trash_badge_hit(&c1_pill, pencil_x, c1_mid_y));
+    assert!(clip_trash_badge_hit(&c1_pill, trash_x, trash_y));
+    assert!(!clip_pencil_badge_hit(&c1_pill, trash_x, trash_y));
+
+    assert_eq!(
+        classify_timeline_press(&model, width, 1, pencil_x, c1_mid_y),
+        TimelinePressTarget::OpenClipEditor("c1".into())
+    );
+    assert_eq!(
+        classify_timeline_press(&model, width, 1, trash_x, trash_y),
+        TimelinePressTarget::DeleteClip("c1".into())
+    );
+    assert_eq!(
+        timeline_hover_cursor_name(&model, width, trash_x, trash_y),
+        "pointer"
+    );
+
+    // 4. Executing TimelineEdit::Delete deletes c1 cleanly and Undo restores both clips.
+    TimelineEdit::Delete("c1".into())
+        .apply(&mut doc, &mut history)
+        .unwrap();
+    assert_eq!(doc.timeline.clips.len(), 1);
+    assert_eq!(doc.timeline.clips[0].id, "c2");
+    assert!(history.undo(&mut doc).is_some());
+    assert_eq!(doc.timeline.clips.len(), 2);
+
+    // 5. Reordering clips works and undoes cleanly.
+    TimelineEdit::Reorder("c2".into(), 0)
+        .apply(&mut doc, &mut history)
+        .unwrap();
+    assert_eq!(doc.timeline.clips[0].id, "c2");
+    assert!(history.undo(&mut doc).is_some());
+    assert_eq!(doc.timeline.clips[0].id, "c1");
+
+    // 6. Navigator hover cursors.
+    assert_eq!(nav_hover_cursor_name(width, 2.0, 0.25, 270.0), "ew-resize");
+    assert_eq!(nav_hover_cursor_name(width, 2.0, 0.25, 520.0), "pointer");
+    assert_eq!(nav_hover_cursor_name(width, 2.0, 0.25, 4.0), "default");
+
+    // 7. Layout shared boundary slides contiguously with zero gap (LIN-06) + AudioTrack edge-trim handles (LIN-07).
+    TimelineEdit::Layout(5.0, LayoutPreset::DualFrame)
+        .apply(&mut doc, &mut history)
+        .unwrap();
+    doc.assets.push(AxcutAsset {
+        id: "aud1".into(),
+        kind: AssetKind::Audio,
+        label: "bgm.wav".into(),
+        original_path: "/tmp/bgm.wav".into(),
+        proxy_path: None,
+        waveform_path: None,
+        duration_sec: Some(5.0),
+        size_bytes: None,
+        video: None,
+        audio: None,
+        transcription_failure: None,
+        camera_track: None,
+    });
+    doc.audio_tracks.push(AxcutAudioTrack {
+        id: "trk1".into(),
+        track_id: None,
+        start_ms: 1000.0,
+        end_ms: 6000.0,
+        clip_id: None,
+        source_start_sec: None,
+        source_end_sec: None,
+        asset_id: "aud1".into(),
+        kind: AudioTrackKind::Music,
+        duration_sec: 5.0,
+        offset_ms: 0,
+        gain_db: 0.0,
+        loop_enabled: false,
+        fade_in_ms: 0,
+        fade_out_ms: 0,
+        end_overflow_ms: None,
+        muted: false,
+        label: "bgm.wav".into(),
+        origin: RegionOrigin::User,
+    });
+    let mut model2 = V4TimelineModel::build(&doc, 1.0, width, false, 1.0);
+    fit_lanes(&mut model2, height);
+    let lay0 = model2
+        .pills
+        .iter()
+        .find(|p| p.lane == TimelineTrackLane::Layout && p.start_sec < 0.1)
+        .expect("first layout pill")
+        .clone();
+    let lay0_y = lay0.y + lay0.height * 0.5;
+    // Outer pinned left edge stays pointer; shared interior right edge shows ew-resize!
+    assert_eq!(
+        timeline_hover_cursor_name(&model2, width, lay0.x + 2.0, lay0_y),
+        "pointer"
+    );
+    assert_eq!(
+        timeline_hover_cursor_name(&model2, width, lay0.x + lay0.width - 2.0, lay0_y),
+        "ew-resize"
+    );
+    TimelineEdit::Resize(
+        TimelineTrackLane::Layout,
+        lay0.id.clone(),
+        SpanBounds {
+            start: 0.0,
+            end: 3.5,
+        },
+    )
+    .apply(&mut doc, &mut history)
+    .unwrap();
+    let lay_runs = openscreen_core::layout_regions::layout_runs(&doc);
+    assert_eq!(lay_runs.len(), 2);
+    assert!((lay_runs[0].end - 3.5).abs() < 1e-3);
+    assert!(
+        (lay_runs[1].start - 3.5).abs() < 1e-3,
+        "layout boundary slide must keep adjacent segment flush with zero gap"
+    );
+
+    let aud_pill = model2
+        .pills
+        .iter()
+        .find(|p| p.lane == TimelineTrackLane::AudioTrack && p.id == "trk1")
+        .expect("audio track pill")
+        .clone();
+    let aud_y = aud_pill.y + aud_pill.height * 0.5;
+    assert_eq!(
+        timeline_hover_cursor_name(&model2, width, aud_pill.x + 2.0, aud_y),
+        "ew-resize"
+    );
+    assert_eq!(
+        timeline_hover_cursor_name(&model2, width, aud_pill.x + aud_pill.width - 2.0, aud_y),
+        "ew-resize"
+    );
+    assert_eq!(
+        timeline_hover_cursor_name(&model2, width, aud_pill.x + aud_pill.width * 0.5, aud_y),
+        "pointer"
+    );
+    TimelineEdit::Resize(
+        TimelineTrackLane::AudioTrack,
+        "trk1".into(),
+        SpanBounds {
+            start: 1.0,
+            end: 4.0,
+        },
+    )
+    .apply(&mut doc, &mut history)
+    .unwrap();
+    assert_eq!(
+        (doc.audio_tracks[0].start_ms, doc.audio_tracks[0].end_ms),
+        (1000.0, 4000.0)
+    );
+}
+
+#[test]
+fn transcript_floating_popup_stay_open_cursors_and_gutter_layout() {
+    // 1. Left-gutter layout geometry: unclipped (>= 8px left margin), strictly ordered, zero overlap.
+    assert!(GUTTER_VOICE_X - GUTTER_SLOT_RADIUS >= 8.0);
+    assert!(GUTTER_CAMERA_X - GUTTER_VOICE_X > GUTTER_SLOT_RADIUS * 2.0);
+    assert!(GUTTER_CUT_X - GUTTER_CAMERA_X > GUTTER_SLOT_RADIUS * 2.0);
+    assert!(GUTTER_CLIP_X > GUTTER_CUT_X + GUTTER_SLOT_RADIUS + 4.0);
+    assert!(GUTTER_TIME_RIGHT_X > GUTTER_CLIP_X + 30.0);
+    assert!(f64::from(GUTTER) >= GUTTER_TIME_RIGHT_X + 8.0);
+
+    // 2. Transcript TextView hover cursor resolution.
+    assert_eq!(transcript_hover_cursor_name(false, true, GUTTER_VOICE_X), "pointer");
+    assert_eq!(transcript_hover_cursor_name(false, false, 40.0), "default");
+    assert_eq!(
+        transcript_hover_cursor_name(false, false, f64::from(GUTTER) + 24.0),
+        "text"
+    );
+    assert_eq!(
+        transcript_hover_cursor_name(true, false, f64::from(GUTTER) + 24.0),
+        "default"
+    );
+
+    let Some(app) = init_gtk_app() else {
+        return;
+    };
+    let root = std::env::temp_dir().join(format!("os_gtk_tr_{}", next_unique_id("tr")));
+    let doc = make_two_clip_transcribed_doc();
+    let win = OpenScreenAppWindow::build(&app, Some(doc), root.clone());
+    let tp = &win.inspector.transcript_pane;
+
+    // 3. Floating contextual toolbar container has "default" (NOT "text" I-Beam!),
+    //    and every toolbar button has "pointer" cursor + non-empty tooltip.
+    assert_eq!(cursor_name(tp.floating_menu()).as_deref(), Some("default"));
+    for btn in [
+        tp.insert_button().upcast_ref::<gtk4::Widget>(),
+        tp.overtype_button().upcast_ref::<gtk4::Widget>(),
+        tp.voice_button().upcast_ref::<gtk4::Widget>(),
+        tp.camera_button().upcast_ref::<gtk4::Widget>(),
+        tp.erase_button().upcast_ref::<gtk4::Widget>(),
+        tp.cut_button().upcast_ref::<gtk4::Widget>(),
+    ] {
+        assert_eq!(cursor_name(btn).as_deref(), Some("pointer"));
+        assert!(
+            btn.tooltip_text()
+                .is_some_and(|t| !t.trim().is_empty()),
+            "transcript floating menu button must have a tooltip"
+        );
+    }
+
+    // 4. Focusing & placing caret activates floating toolbar; clicking Overtype / Insert /
+    //    Voice / Camera MUST keep the popup active (NOT dismiss it)!
+    tp.simulate_focus_and_place(0);
+    assert!(tp.is_menu_active());
+
+    tp.overtype_button().emit_clicked();
+    assert!(
+        tp.is_menu_active(),
+        "clicking Overtype must keep Transcript floating menu open"
+    );
+    assert!(tp.overtype_button().is_active());
+
+    tp.insert_button().emit_clicked();
+    assert!(
+        tp.is_menu_active(),
+        "clicking Insert must keep Transcript floating menu open"
+    );
+    assert!(tp.insert_button().is_active());
+
+    tp.voice_button().emit_clicked();
+    assert!(
+        tp.is_menu_active(),
+        "clicking Voice toggle must keep Transcript floating menu open"
+    );
+    assert!(
+        tp.voice_button()
+            .label()
+            .is_some_and(|l| l.contains('✓')),
+        "clicking Voice on speech word should toggle voice retake state"
+    );
+
+    tp.camera_button().emit_clicked();
+    assert!(
+        tp.is_menu_active(),
+        "clicking Camera toggle must keep Transcript floating menu open"
+    );
+    assert!(
+        tp.camera_button()
+            .label()
+            .is_some_and(|l| l.contains('✓')),
+        "clicking Camera on speech word should toggle camera retake state"
+    );
+
+    // 5. Escape, focus-leave, and outside-click (even on non-focusable canvas) dismiss the popup.
+    assert!(!should_dismiss_menu_on_click(true, false));
+    assert!(!should_dismiss_menu_on_click(false, true));
+    assert!(should_dismiss_menu_on_click(false, false));
+
+    tp.simulate_escape();
+    assert!(!tp.is_menu_active());
+    assert!(!tp.floating_menu().is_visible());
+
+    tp.simulate_focus_and_place(0);
+    assert!(tp.is_menu_active());
+    tp.simulate_focus_leave();
+    assert!(!tp.is_menu_active());
+    assert!(!tp.floating_menu().is_visible());
+
+    tp.simulate_focus_and_place(0);
+    assert!(tp.is_menu_active());
+    tp.simulate_outside_click();
+    assert!(!tp.is_menu_active());
+    assert!(!tp.floating_menu().is_visible());
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn hud_orientation_pivot_inspector_margin_and_edit_clip_720p_layout() {
+    let Some(app) = init_gtk_app() else {
+        return;
+    };
+    let root = std::env::temp_dir().join(format!("os_gtk_lay_{}", next_unique_id("l")));
+    let catalog = LocaleCatalog::load_default("en");
+    let doc = make_two_clip_transcribed_doc();
+    let win = OpenScreenAppWindow::build(&app, Some(doc.clone()), root.clone());
+    let hud = HudWindowWidget::new(&app, &catalog, Rc::new(|| {}), Rc::new(|_| {}));
+
+    // 1. HUD H <-> V pivot updates bar orientation & compact vertical class cleanly both ways (LIN-10).
+    assert!(!hud.is_vertical());
+    assert_eq!(hud.bar_box.orientation(), gtk4::Orientation::Horizontal);
+    assert!(!hud.bar_box.has_css_class("openscreen-hud-bar-vertical"));
+    hud.orient_btn.emit_clicked();
+    assert!(hud.is_vertical());
+    assert_eq!(hud.bar_box.orientation(), gtk4::Orientation::Vertical);
+    assert!(hud.bar_box.has_css_class("openscreen-hud-bar-vertical"));
+    hud.orient_btn.emit_clicked();
+    assert!(!hud.is_vertical());
+    assert_eq!(hud.bar_box.orientation(), gtk4::Orientation::Horizontal);
+    assert!(!hud.bar_box.has_css_class("openscreen-hud-bar-vertical"));
+
+    // 1b. Open Inspector Trim card refreshes live duration text when Trim pill is resized externally (LIN-08).
+    {
+        let mut d = win.doc.borrow_mut();
+        let mut h = win.history.borrow_mut();
+        add_trim_with_history(&mut h, &mut d, 1.0, 2.5).unwrap();
+    }
+    let trim_id = win.doc.borrow().timeline.trim_ranges[0].id.clone();
+    win.inspector
+        .show_selection(Some(&TimelineSelection::Trim(trim_id.clone())));
+    let mut sel_widgets = Vec::new();
+    collect_widgets(&win.inspector.selection_body, &mut sel_widgets);
+    assert!(
+        sel_widgets
+            .iter()
+            .filter_map(|w| w.downcast_ref::<gtk4::Label>())
+            .any(|l| l.text().contains("1.5s")),
+        "Trim selection card should initially display 1.5s"
+    );
+    {
+        let mut d = win.doc.borrow_mut();
+        let mut h = win.history.borrow_mut();
+        TimelineEdit::Resize(
+            TimelineTrackLane::Trim,
+            trim_id,
+            SpanBounds {
+                start: 1.0,
+                end: 5.0,
+            },
+        )
+        .apply(&mut d, &mut h)
+        .unwrap();
+    }
+    let snap = win.doc.borrow().clone();
+    win.inspector.sync_from_doc(&snap);
+    let mut sel_widgets_after = Vec::new();
+    collect_widgets(&win.inspector.selection_body, &mut sel_widgets_after);
+    assert!(
+        sel_widgets_after
+            .iter()
+            .filter_map(|w| w.downcast_ref::<gtk4::Label>())
+            .any(|l| l.text().contains("4.0s")),
+        "Trim selection card must update to 4.0s live after timeline pill resize"
+    );
+
+    // 2. Inspector has clean bottom breathing margin above Timeline.
+    assert!(
+        win.inspector.root.margin_bottom() >= 12,
+        "inspector bottom margin ({}) should not be glued to timeline",
+        win.inspector.root.margin_bottom()
+    );
+
+    // 3. Edit Clip modal fits 720p (<= 700px height), has top padding, and wraps body in ScrolledWindow.
+    let edit_dlg = build_edit_clip_dialog(
+        EditClipDialogDeps {
+            doc: Rc::clone(&win.doc),
+            history: Rc::clone(&win.history),
+            clip_id: "c1".into(),
+            preview_frame: None,
+            crop_override: None,
+            video_worker: None,
+            audio_worker: None,
+            on_doc_changed: Rc::new(|| {}),
+        },
+        &catalog,
+    );
+    assert!(
+        edit_dlg.content_height() <= 700,
+        "Edit Clip modal content height ({}) must fit 720p without clipping bottom controls",
+        edit_dlg.content_height()
+    );
+    let child = edit_dlg.child().expect("EditClip dialog child");
+    assert!(
+        child.margin_top() >= 16,
+        "Edit Clip modal top padding ({}) should provide clear breathing room",
+        child.margin_top()
+    );
+    let mut widgets = Vec::new();
+    collect_widgets(&child, &mut widgets);
+    assert!(
+        widgets.iter().any(|w| w.is::<gtk4::ScrolledWindow>()),
+        "Edit Clip modal must wrap body controls in a ScrolledWindow so footer never clips at 720p"
+    );
+    assert!(
+        widgets
+            .iter()
+            .filter(|w| w.is::<gtk4::Entry>())
+            .all(|e| cursor_name(e).as_deref() == Some("text")),
+        "all Edit Clip numeric entries must have text cursor"
+    );
+
+    // 4. Stage hover cursor returns default on empty canvas and grab over PiP overlay.
+    let stage_model = InteractiveStageModel::default();
+    assert_eq!(stage_hover_cursor_name(&stage_model, &doc, 10.0, 10.0), "default");
+    let vp = stage_model.viewport();
+    let pip_cx = vp.x + (0.76 + 0.10) * vp.width;
+    let pip_cy = vp.y + (0.72 + 0.11) * vp.height;
+    assert_eq!(
+        stage_hover_cursor_name(&stage_model, &doc, pip_cx, pip_cy),
+        "grab"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}

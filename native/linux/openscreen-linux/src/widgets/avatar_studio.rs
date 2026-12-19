@@ -37,6 +37,7 @@ use crate::gpu_surface::paint_clip_frame;
 use crate::i18n::LocaleCatalog;
 use crate::icons::lucide_image;
 use crate::secrets_linux::LinuxSecretServiceStore;
+use crate::theme::{apply_interactive_cursors, mark_custom_cursor};
 use crate::ui_state::FULL_FRAME;
 use crate::video_player::DecodedFrame;
 
@@ -260,6 +261,7 @@ pub fn build_avatar_studio_dialog(deps: AvatarStudioDeps, catalog: &LocaleCatalo
     let close_btn = gtk4::Button::new();
     close_btn.add_css_class("flat");
     close_btn.set_valign(gtk4::Align::Start);
+    close_btn.set_tooltip_text(Some(&catalog.t_or("common.actions.close", "Close")));
     close_btn.set_child(Some(&lucide_image(
         VectorIcon::Close,
         16,
@@ -562,6 +564,8 @@ pub fn build_avatar_studio_dialog(deps: AvatarStudioDeps, catalog: &LocaleCatalo
     let timeline_canvas = gtk4::DrawingArea::new();
     timeline_canvas.set_hexpand(true);
     timeline_canvas.set_content_height(86);
+    mark_custom_cursor(&timeline_canvas);
+    timeline_canvas.set_cursor_from_name(Some("default"));
     {
         let cues_ref = Rc::clone(&cues);
         let sel_ref = Rc::clone(&selected_idx);
@@ -881,6 +885,7 @@ pub fn build_avatar_studio_dialog(deps: AvatarStudioDeps, catalog: &LocaleCatalo
                 });
                 pills_box.append(&pb);
             }
+            apply_interactive_cursors(&pills_box);
 
             // Stats + overflow hint
             let (non_empty, total_speech, idle_sec, _) =
@@ -1159,9 +1164,21 @@ pub fn build_avatar_studio_dialog(deps: AvatarStudioDeps, catalog: &LocaleCatalo
         });
     }
 
-    // Interactive timeline click / double-click / drag
+    // Interactive timeline click / double-click / drag (grouped) + hover/drag cursors
     {
+        let last_tl_cur = Rc::new(Cell::new("default"));
+        let apply_tl_cur: Rc<dyn Fn(&'static str)> = {
+            let slot = Rc::clone(&last_tl_cur);
+            let cv = timeline_canvas.clone();
+            Rc::new(move |name: &'static str| {
+                if slot.replace(name) != name {
+                    cv.set_cursor_from_name(Some(name));
+                }
+            })
+        };
+
         let click = gtk4::GestureClick::new();
+        click.set_button(1);
         let cues_c = Rc::clone(&cues);
         let sel_c = Rc::clone(&selected_idx);
         let dur_c = Rc::clone(&clip_dur_state);
@@ -1187,21 +1204,26 @@ pub fn build_avatar_studio_dialog(deps: AvatarStudioDeps, catalog: &LocaleCatalo
                 ref_ui(false);
             }
         });
-        timeline_canvas.add_controller(click);
 
         let drag = gtk4::GestureDrag::new();
+        drag.set_button(1);
         let drag_cue: Rc<Cell<Option<(usize, f64)>>> = Rc::new(Cell::new(None));
         {
             let cues_b = Rc::clone(&cues);
             let dur_b = Rc::clone(&clip_dur_state);
             let area_b = timeline_canvas.clone();
             let dc_b = Rc::clone(&drag_cue);
-            drag.connect_drag_begin(move |_, x, _y| {
+            let set_cur = Rc::clone(&apply_tl_cur);
+            drag.connect_drag_begin(move |g, x, _y| {
                 let wf = area_b.width().max(1) as f64;
                 let cues_list = cues_b.borrow();
                 let (_, _, _, scale_dur) = compute_studio_stats(&cues_list, dur_b.get());
                 let sec = (((x - 4.0) / (wf - 8.0).max(1.0)).clamp(0.0, 1.0)) * scale_dur;
                 let hit = active_cue_at(&cues_list, sec).map(|i| (i, cues_list[i].start_sec));
+                if hit.is_some() {
+                    g.set_state(gtk4::EventSequenceState::Claimed);
+                    set_cur("grabbing");
+                }
                 dc_b.set(hit);
             });
         }
@@ -1226,9 +1248,56 @@ pub fn build_avatar_studio_dialog(deps: AvatarStudioDeps, catalog: &LocaleCatalo
         }
         {
             let dc_e = Rc::clone(&drag_cue);
-            drag.connect_drag_end(move |_, _, _| dc_e.set(None));
+            let set_cur = Rc::clone(&apply_tl_cur);
+            drag.connect_drag_end(move |_, _, _| {
+                dc_e.set(None);
+                set_cur("default");
+            });
         }
-        timeline_canvas.add_controller(drag);
+        {
+            let dc_c = Rc::clone(&drag_cue);
+            let set_cur = Rc::clone(&apply_tl_cur);
+            drag.connect_cancel(move |_, _| {
+                dc_c.set(None);
+                set_cur("default");
+            });
+        }
+        timeline_canvas.add_controller(click.clone());
+        timeline_canvas.add_controller(drag.clone());
+        drag.group_with(&click);
+
+        let motion = gtk4::EventControllerMotion::new();
+        {
+            let cues_m = Rc::clone(&cues);
+            let dur_m = Rc::clone(&clip_dur_state);
+            let dc_m = Rc::clone(&drag_cue);
+            let area_m = timeline_canvas.clone();
+            let set_cur = Rc::clone(&apply_tl_cur);
+            motion.connect_motion(move |_, x, _y| {
+                if dc_m.get().is_some() {
+                    return;
+                }
+                let wf = area_m.width().max(1) as f64;
+                let cues_list = cues_m.borrow();
+                let (_, _, _, scale_dur) = compute_studio_stats(&cues_list, dur_m.get());
+                let sec = (((x - 4.0) / (wf - 8.0).max(1.0)).clamp(0.0, 1.0)) * scale_dur;
+                set_cur(if active_cue_at(&cues_list, sec).is_some() {
+                    "pointer"
+                } else {
+                    "default"
+                });
+            });
+        }
+        {
+            let dc_l = Rc::clone(&drag_cue);
+            let set_cur = Rc::clone(&apply_tl_cur);
+            motion.connect_leave(move |_| {
+                if dc_l.get().is_none() {
+                    set_cur("default");
+                }
+            });
+        }
+        timeline_canvas.add_controller(motion);
     }
 
     // Generate Idle Loop button (background thread via `avatar_store::ensure_avatar_idle_loop`)
@@ -1542,6 +1611,7 @@ pub fn build_avatar_studio_dialog(deps: AvatarStudioDeps, catalog: &LocaleCatalo
         });
     }
 
+    apply_interactive_cursors(&root);
     dialog.set_child(Some(&root));
     dialog
 }

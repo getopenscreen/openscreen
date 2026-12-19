@@ -124,9 +124,33 @@ impl TimelineEdit {
                     Lane::Annotation => replace_region(clips, &mut next.annotations, &id, span)?,
                     Lane::Zoom => replace_region(clips, &mut next.zoom_ranges, &id, span)?,
                     Lane::Layout => {
-                        if let Some(regions) = &mut next.layout_regions {
-                            replace_region(clips, regions, &id, span)?;
+                        let runs = openscreen_core::layout_regions::layout_runs(&next);
+                        let Some(index) = runs
+                            .iter()
+                            .position(|r| r.ids.iter().any(|x| x == &id))
+                        else {
+                            return Ok(());
+                        };
+                        let cur = &runs[index];
+                        let updated = if (span.start - cur.start).abs() > 1e-4 && index > 0 {
+                            openscreen_core::layout_regions::move_layout_boundary(
+                                &next,
+                                &runs[index].member.id,
+                                span.start,
+                            )
+                        } else if (span.end - cur.end).abs() > 1e-4 && index + 1 < runs.len() {
+                            openscreen_core::layout_regions::move_layout_boundary(
+                                &next,
+                                &runs[index + 1].member.id,
+                                span.end,
+                            )
+                        } else {
+                            return Ok(());
+                        };
+                        if updated.layout_regions == doc.layout_regions {
+                            return Ok(());
                         }
+                        next = updated;
                     }
                     Lane::Speed => {
                         let group = pills::speed_pills(&next.timeline.speed_ranges)
@@ -149,15 +173,67 @@ impl TimelineEdit {
                         pills::sync_speed_cache(&mut next);
                     }
                     Lane::AudioTrack => {
+                        let asset_dur_ms = next
+                            .audio_tracks
+                            .iter()
+                            .find(|t| t.id == id)
+                            .and_then(|t| {
+                                next.assets
+                                    .iter()
+                                    .find(|a| a.id == t.asset_id)
+                                    .and_then(|a| a.duration_sec)
+                                    .filter(|d| *d > 0.0)
+                                    .or_else(|| (t.duration_sec > 0.0).then_some(t.duration_sec))
+                            })
+                            .map(|d| d * 1000.0)
+                            .unwrap_or(0.0);
                         let track = next
                             .audio_tracks
                             .iter_mut()
                             .find(|t| t.id == id && !openscreen_core::audio_live::is_narration(t))
                             .ok_or_else(|| anyhow::anyhow!("Audio track unavailable"))?;
-                        // Moving an independent music/effects pill keeps its media offset.
-                        let duration = track.end_ms - track.start_ms;
-                        track.start_ms = span.start * 1000.;
-                        track.end_ms = track.start_ms + duration;
+                        let old_start = track.start_ms;
+                        let old_end = track.end_ms;
+                        let old_dur = (old_end - old_start).max(50.0);
+                        let old_off = track.offset_ms as f64;
+                        let new_start = (span.start * 1000.0).max(0.0);
+                        let new_end = (span.end * 1000.0).max(new_start + 50.0);
+                        let new_dur = new_end - new_start;
+
+                        if (new_dur - old_dur).abs() < 1.0 {
+                            // Body translation preserves media in-point offset and duration.
+                            track.start_ms = new_start;
+                            track.end_ms = new_start + old_dur;
+                        } else if (new_end - old_end).abs() < 1.0 {
+                            // Left-edge trim shifts in-point offset while anchoring `end_ms`.
+                            let delta_ms = new_start - old_start;
+                            let applied_delta = if track.loop_enabled {
+                                delta_ms
+                            } else {
+                                (old_off + delta_ms).max(0.0) - old_off
+                            };
+                            let clamped_start =
+                                (old_start + applied_delta).clamp(0.0, (old_end - 50.0).max(0.0));
+                            let final_delta = clamped_start - old_start;
+                            track.start_ms = clamped_start;
+                            track.end_ms = old_end;
+                            track.offset_ms = (old_off + final_delta).max(0.0).round() as u64;
+                            if track.clip_id.is_none() {
+                                track.source_start_sec = None;
+                            }
+                        } else {
+                            // Right-edge trim adjusts duration without moving `start_ms` or `offset_ms`.
+                            let mut clamped_end = new_end.max(old_start + 50.0);
+                            if !track.loop_enabled && asset_dur_ms > 0.0 {
+                                let max_end = old_start + (asset_dur_ms - old_off).max(50.0);
+                                clamped_end = clamped_end.min(max_end);
+                            }
+                            track.start_ms = old_start;
+                            track.end_ms = clamped_end;
+                            if track.clip_id.is_none() {
+                                track.source_end_sec = None;
+                            }
+                        }
                     }
                     Lane::Clip => return Ok(()),
                 }
@@ -177,7 +253,7 @@ enum Handle {
 
 fn handle_for(pill: &TimelinePill, pointer: f64) -> Handle {
     let edge = 6_f64.min(0.45 * pill.width);
-    if matches!(pill.lane, Lane::Clip | Lane::AudioTrack) {
+    if pill.lane == Lane::Clip {
         Handle::Body
     } else if pointer < pill.x + edge {
         Handle::Left
@@ -188,8 +264,32 @@ fn handle_for(pill: &TimelinePill, pointer: f64) -> Handle {
     }
 }
 
-pub(super) fn is_resize_edge(pill: &TimelinePill, pointer: f64) -> bool {
-    handle_for(pill, pointer) != Handle::Body
+pub(super) fn is_resizable_edge_in_model(
+    model: &V4TimelineModel,
+    pill: &TimelinePill,
+    pointer: f64,
+) -> bool {
+    let handle = handle_for(pill, pointer);
+    if handle == Handle::Body {
+        return false;
+    }
+    if pill.lane != Lane::Layout {
+        return true;
+    }
+    let mut peers: Vec<&TimelinePill> = model
+        .pills
+        .iter()
+        .filter(|q| q.lane == Lane::Layout)
+        .collect();
+    peers.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
+    let Some(idx) = peers.iter().position(|q| q.id == pill.id) else {
+        return false;
+    };
+    if (handle == Handle::Left) != model.rtl {
+        idx > 0
+    } else {
+        idx + 1 < peers.len()
+    }
 }
 
 pub(super) struct Drag {
@@ -233,6 +333,38 @@ impl Drag {
             end: p.end_sec,
         };
         let mut target = from;
+        if p.lane == Lane::Layout {
+            let mut peers: Vec<&TimelinePill> = model
+                .pills
+                .iter()
+                .filter(|q| q.lane == Lane::Layout)
+                .collect();
+            peers.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
+            let Some(idx) = peers.iter().position(|q| q.id == p.id) else {
+                return from;
+            };
+            let eps = 0.05;
+            if self.handle == Handle::Body {
+                return from;
+            } else if (self.handle == Handle::Left) != model.rtl {
+                if idx == 0 {
+                    return from;
+                }
+                let prev = peers[idx - 1];
+                let min_b = prev.start_sec + eps;
+                let max_b = (p.end_sec - eps).max(min_b);
+                target.start = (p.start_sec + delta).clamp(min_b, max_b);
+            } else {
+                if idx + 1 >= peers.len() {
+                    return from;
+                }
+                let next = peers[idx + 1];
+                let min_b = p.start_sec + eps;
+                let max_b = (next.end_sec - eps).max(min_b);
+                target.end = (p.end_sec + delta).clamp(min_b, max_b);
+            }
+            return target;
+        }
         let min = 0.02_f64.min(p.end_sec - p.start_sec);
         if self.handle == Handle::Body {
             let shift = delta.clamp(-p.start_sec, (model.duration_sec - p.end_sec).max(0.));
@@ -260,6 +392,9 @@ impl Drag {
         if self.delta.abs() < 3. {
             return None;
         }
+        if self.pill.lane == Lane::Layout && self.handle == Handle::Body {
+            return None;
+        }
         if self.pill.lane == Lane::Clip {
             let index = self.destination(model, width);
             Some(TimelineEdit::Reorder(self.pill.id, index))
@@ -271,6 +406,9 @@ impl Drag {
 
     pub fn draw(&self, model: &V4TimelineModel, cr: &gtk4::cairo::Context, width: f64) {
         if self.delta.abs() < 3. {
+            return;
+        }
+        if self.pill.lane == Lane::Layout && self.handle == Handle::Body {
             return;
         }
         let p = &self.pill;
@@ -598,5 +736,95 @@ mod tests {
 
         history.undo(&mut doc);
         assert_eq!(doc, before_clear);
+    }
+
+    #[test]
+    fn layout_edge_resize_slides_shared_boundary_without_gap_and_audio_pill_trims_both_edges() {
+        let mut doc = three_clips();
+        let mut history = CommandHistory::new(20);
+
+        // 1. Contiguous layout split at 6s -> [0..6] PiP, [6..12] DualFrame.
+        TimelineEdit::Layout(6.0, LayoutPreset::DualFrame)
+            .apply(&mut doc, &mut history)
+            .unwrap();
+        let runs = openscreen_core::layout_regions::layout_runs(&doc);
+        assert_eq!(runs.len(), 2);
+        let pip_id = runs[0].member.id.clone();
+
+        // Drag right edge of PiP left to 4s -> DualFrame MUST slide left to 4s (zero gap!).
+        TimelineEdit::Resize(Lane::Layout, pip_id.clone(), SpanBounds { start: 0.0, end: 4.0 })
+            .apply(&mut doc, &mut history)
+            .unwrap();
+        let runs_shrunk = openscreen_core::layout_regions::layout_runs(&doc);
+        assert_eq!(runs_shrunk.len(), 2);
+        assert!((runs_shrunk[0].end - 4.0).abs() < 1e-3);
+        assert!(
+            (runs_shrunk[1].start - runs_shrunk[0].end).abs() < 1e-3,
+            "adjacent layout segments must share seam with zero gap"
+        );
+
+        // Drag right edge of PiP right to 8s -> expands into DualFrame with zero gap!
+        TimelineEdit::Resize(Lane::Layout, pip_id, SpanBounds { start: 0.0, end: 8.0 })
+            .apply(&mut doc, &mut history)
+            .unwrap();
+        let runs_expanded = openscreen_core::layout_regions::layout_runs(&doc);
+        assert_eq!(runs_expanded.len(), 2);
+        assert!((runs_expanded[0].end - 8.0).abs() < 1e-3);
+        assert!((runs_expanded[1].start - 8.0).abs() < 1e-3);
+
+        // 2. Audio pill supports both left & right edge trim + body move.
+        let asset = AxcutAsset {
+            id: "bgm".into(),
+            kind: openscreen_core::document::AssetKind::Audio,
+            label: "music.wav".into(),
+            original_path: "music.wav".into(),
+            proxy_path: None,
+            waveform_path: None,
+            duration_sec: Some(6.0),
+            size_bytes: None,
+            video: None,
+            audio: None,
+            transcription_failure: None,
+            camera_track: None,
+        };
+        TimelineEdit::ImportAudio(2.0, Box::new(asset))
+            .apply(&mut doc, &mut history)
+            .unwrap();
+        let track_id = doc.audio_tracks[0].id.clone();
+        assert_eq!((doc.audio_tracks[0].start_ms, doc.audio_tracks[0].end_ms), (2000.0, 8000.0));
+
+        // Right-edge trim: 2..8s -> 2..6s (preserves start_ms & offset_ms = 0).
+        TimelineEdit::Resize(
+            Lane::AudioTrack,
+            track_id.clone(),
+            SpanBounds { start: 2.0, end: 6.0 },
+        )
+        .apply(&mut doc, &mut history)
+        .unwrap();
+        assert_eq!(
+            (
+                doc.audio_tracks[0].start_ms,
+                doc.audio_tracks[0].end_ms,
+                doc.audio_tracks[0].offset_ms
+            ),
+            (2000.0, 6000.0, 0)
+        );
+
+        // Left-edge trim: 2..6s -> 3.5..6s (shifts start_ms AND offset_ms by +1500ms, anchors end_ms).
+        TimelineEdit::Resize(
+            Lane::AudioTrack,
+            track_id,
+            SpanBounds { start: 3.5, end: 6.0 },
+        )
+        .apply(&mut doc, &mut history)
+        .unwrap();
+        assert_eq!(
+            (
+                doc.audio_tracks[0].start_ms,
+                doc.audio_tracks[0].end_ms,
+                doc.audio_tracks[0].offset_ms
+            ),
+            (3500.0, 6000.0, 1500)
+        );
     }
 }

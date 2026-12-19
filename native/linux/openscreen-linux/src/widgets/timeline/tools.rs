@@ -33,6 +33,7 @@ use openscreen_core::{
 
 use super::TimelineEdit;
 use crate::capture::{cursor_sidecar_path_for, enumerate_linux_microphones};
+use crate::theme::apply_interactive_cursors;
 
 const VOICEOVER_SAMPLE_RATE: u32 = 48_000;
 const VOICEOVER_CHANNELS: u8 = 1;
@@ -160,6 +161,7 @@ pub fn tool_callback(
             }
             card.add_controller(esc);
 
+            apply_interactive_cursors(&card);
             dialog.set_child(Some(&card));
             dialog.present(Some(&parent));
         }
@@ -666,6 +668,7 @@ fn open_voiceover_dialog(parent: &gtk4::Window, sec: f64, edit: Rc<dyn Fn(Timeli
     }
     card.add_controller(esc);
 
+    apply_interactive_cursors(&card);
     dialog.set_child(Some(&card));
     dialog.present(Some(parent));
 }
@@ -694,6 +697,7 @@ fn show_error(parent: &gtk4::Window, message: &str) {
     }
     card.append(&lbl);
     card.append(&ok);
+    apply_interactive_cursors(&card);
     dlg.set_child(Some(&card));
     dlg.present(Some(parent));
 }

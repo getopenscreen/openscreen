@@ -180,6 +180,7 @@ pub(in crate::widgets) fn present(
     action_row.append(&save);
     root.append(&status);
     root.append(&action_row);
+    crate::theme::apply_interactive_cursors(&root);
     let scroll = gtk4::ScrolledWindow::builder()
         .hscrollbar_policy(gtk4::PolicyType::Never)
         .child(&root)

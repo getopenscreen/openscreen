@@ -35,6 +35,7 @@ use openscreen_core::{
 use super::{timeline_span_duration_sec, TimelineEdit};
 use crate::i18n::{LocaleCatalog, LocaleRegistry};
 use crate::icons::lucide_image;
+use crate::theme::{apply_interactive_cursors, mark_custom_cursor};
 use crate::widgets::timeline::attach_audio;
 
 pub struct MediaTabDeps {
@@ -452,6 +453,40 @@ pub(super) fn bind_strip(
         }
     });
     canvas.add_controller(drop);
+
+    mark_custom_cursor(canvas);
+    canvas.set_cursor_from_name(Some("default"));
+    let motion = gtk4::EventControllerMotion::new();
+    let last_cur = Rc::new(Cell::new("default"));
+    {
+        let doc_m = Rc::clone(&doc);
+        let area_m = canvas.clone();
+        let cur_m = Rc::clone(&last_cur);
+        motion.connect_motion(move |_, x, y| {
+            let over_clip = (TOP..=TOP + HEIGHT).contains(&y) && {
+                let d = doc_m.borrow();
+                let at = time_at(&d, f64::from(area_m.width().max(1)), x);
+                d.timeline
+                    .clips
+                    .iter()
+                    .any(|c| (c.timeline_start_sec..c.timeline_end_sec).contains(&at))
+            };
+            let next = if over_clip { "grab" } else { "default" };
+            if cur_m.replace(next) != next {
+                area_m.set_cursor_from_name(Some(next));
+            }
+        });
+    }
+    {
+        let area_l = canvas.clone();
+        let cur_l = Rc::clone(&last_cur);
+        motion.connect_leave(move |_| {
+            if cur_l.replace("default") != "default" {
+                area_l.set_cursor_from_name(Some("default"));
+            }
+        });
+    }
+    canvas.add_controller(motion);
 }
 
 fn draw_arrange_strip(cr: &gtk4::cairo::Context, wf: f64, hf: f64, d: &AxcutDocument) {
@@ -1423,6 +1458,7 @@ pub fn build_media_tab(deps: MediaTabDeps) -> MediaTabWidget {
                 bind_card(&card, &asset.id);
                 flow.insert(&card, -1);
             }
+            apply_interactive_cursors(&flow);
             let matched_empty = matched.is_empty();
             drop(matched);
             drop(d);
@@ -1793,6 +1829,7 @@ pub fn build_media_tab(deps: MediaTabDeps) -> MediaTabWidget {
     }
 
     refresh_all();
+    apply_interactive_cursors(&root);
 
     MediaTabWidget {
         root,

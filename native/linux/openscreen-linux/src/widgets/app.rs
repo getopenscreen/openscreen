@@ -36,7 +36,9 @@ use crate::gpu_surface::InteractivePreviewStage;
 use crate::i18n::{apply_gtk_locale_direction, LocaleCatalog, LocaleRegistry};
 use crate::icons::{brand_logo_image, lucide_image};
 use crate::secrets_linux::{LinuxPreferencesBundle, LinuxSecretServiceStore};
-use crate::theme::{apply_adwaita_theme, ThemeMode, ThemeTokens, ThemeTokensGtkExt};
+use crate::theme::{
+    apply_adwaita_theme, apply_interactive_cursors, ThemeMode, ThemeTokens, ThemeTokensGtkExt,
+};
 use crate::ui_state::{
     add_text_annotation_with_history, add_trim_with_history, add_zoom_with_history,
     apply_style_preset_to_doc, extract_style_preset_from_doc, rename_project_with_history,
@@ -142,6 +144,8 @@ pub struct OpenScreenAppWindow {
     pub chat: Rc<ChatStripPanelWidget>,
     pub media_tab: Rc<MediaTabWidget>,
     pub record_tab: Rc<RecordTabWidget>,
+    pub workspace_paned: gtk4::Paned,
+    pub timeline_paned: gtk4::Paned,
     pub mode_stack: gtk4::Stack,
     pub shortcuts: Rc<RefCell<ShortcutMap>>,
     pub settings: Rc<RefCell<PersistedNativeSettings>>,
@@ -936,6 +940,7 @@ impl OpenScreenAppWindow {
                     });
                     card.append(&lbl);
                     card.append(&ok);
+                    apply_interactive_cursors(&card);
                     dlg.set_child(Some(&card));
                     dlg.present(Some(&parent));
                 } else {
@@ -1193,6 +1198,8 @@ impl OpenScreenAppWindow {
         main_hbox.set_vexpand(true);
         main_hbox.append(&chat.root);
         let workspace = gtk4::Paned::new(gtk4::Orientation::Horizontal);
+        workspace.add_css_class("openscreen-split");
+        workspace.set_wide_handle(true);
         workspace.set_hexpand(true);
         workspace.set_start_child(Some(&stage_stack));
         workspace.set_end_child(Some(&inspector.root));
@@ -1201,6 +1208,8 @@ impl OpenScreenAppWindow {
         workspace.set_resize_end_child(false);
         main_hbox.append(&workspace);
         let split = gtk4::Paned::new(gtk4::Orientation::Vertical);
+        split.add_css_class("openscreen-split");
+        split.set_wide_handle(true);
         split.set_start_child(Some(&main_hbox));
         split.set_end_child(Some(&timeline.root));
         split.set_shrink_start_child(false);
@@ -1732,6 +1741,8 @@ impl OpenScreenAppWindow {
             });
         }
 
+        apply_interactive_cursors(&window);
+
         Rc::new(Self {
             window,
             doc,
@@ -1746,6 +1757,8 @@ impl OpenScreenAppWindow {
             chat,
             media_tab,
             record_tab,
+            workspace_paned: workspace,
+            timeline_paned: split,
             mode_stack,
             shortcuts,
             settings,

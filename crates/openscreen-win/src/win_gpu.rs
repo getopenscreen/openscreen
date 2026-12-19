@@ -1725,9 +1725,9 @@ impl ZeroCopyGpuPipeline {
                 RgbaColor::from_hex(0x2563eb, 0.96)
             })?;
             self.fill_round(ub, 8.0, &blue_fill);
-            let ulbl = format!(
-                "Update to v{}",
-                state.available_update_version.as_deref().unwrap_or("")
+            let ulbl = crate::ui_model::format_update_available_label(
+                &state.locale,
+                state.available_update_version.as_deref().unwrap_or(""),
             );
             if ub.width < 50.0 {
                 self.draw_vec_icon(
@@ -5871,6 +5871,7 @@ impl ZeroCopyGpuPipeline {
                             ctrl.label.clone()
                         };
                         let left_pad = if ctrl.id.starts_with("autoEnhance.")
+                            || ctrl.id.starts_with("addAudio.")
                         {
                             30.0
                         } else {
@@ -6685,15 +6686,34 @@ impl ZeroCopyGpuPipeline {
                             badge_col,
                             &state.locale,
                         )?;
-                    } else {
-                        self.draw_text(
+                    } else if ctrl.rect.width >= 32.0 {
+                        self.draw_text_ellipsized(
                             &ctrl.label,
                             RectF {
                                 x: ctrl.rect.x + 6.0,
                                 y: ctrl.rect.y,
-                                width: ctrl.rect.width - 12.0,
+                                width: (ctrl.rect.width - 12.0).max(8.0),
                                 height: ctrl.rect.height,
                             },
+                            11.5,
+                            if ctrl.active {
+                                DWRITE_FONT_WEIGHT_SEMI_BOLD
+                            } else {
+                                DWRITE_FONT_WEIGHT_MEDIUM
+                            },
+                            FontFamilyKind::Ui,
+                            TextAlignKind::Center,
+                            if ctrl.active {
+                                tokens.fg_emphasis
+                            } else {
+                                tokens.fg_2
+                            },
+                            &state.locale,
+                        )?;
+                    } else {
+                        self.draw_text(
+                            &ctrl.label,
+                            ctrl.rect,
                             11.5,
                             if ctrl.active {
                                 DWRITE_FONT_WEIGHT_SEMI_BOLD

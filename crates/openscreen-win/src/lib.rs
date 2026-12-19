@@ -6955,4 +6955,163 @@ mod tests {
             .render_to_bgra_pixels(1440, 900, 96.0, &state)
             .expect("Media detail transcript preview D2D render failed");
     }
+
+    #[cfg(windows)]
+    #[test]
+    fn win_visual_qa_fixes_gif_small_source_avatar_trigger_edit_clip_ellipsis_and_menu_fit() {
+        use crate::ui_model::{
+            format_update_available_label, AppMenuAction, HudHitAction, HudPilotState, SettingsTab,
+        };
+
+        // 1. [P0] Export GIF on <1280px source (`640×360` and `320×240`) must never panic
+        for (vw, vh) in [(640u32, 360u32), (320u32, 240u32)] {
+            let mut small_doc = pilot_sample_doc();
+            small_doc.assets[0].video = Some(openscreen_core::document::AxcutAssetVideo {
+                codec: "h264".into(),
+                width: vw,
+                height: vh,
+                fps: 30.0,
+            });
+            let mut st = EditorPilotState::new(small_doc, ThemeMode::Dark, "en");
+            st.dialog = ActiveDialog::Export;
+            st.apply_panel_action(InspectorControlAction::DialogSelectFormat("gif"));
+            st.export_gif_size = openscreen_core::export::GifSizePreset::Large;
+            let lay = compute_editor_layout(&st, 1280.0, 720.0);
+            let loop_ctrl = lay
+                .dialog_controls
+                .iter()
+                .find(|c| c.id == "dlg.gifLoop")
+                .expect("GIF Loop control must render for small source");
+            assert!(loop_ctrl.value_label.contains("FPS"));
+        }
+
+        // 2. [P1] AI Settings -> Voice & Lip-Sync exposes clickable `OpenAvatarScriptStudio` trigger
+        let mut st = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "en");
+        st.dialog = ActiveDialog::Settings;
+        st.settings_tab = SettingsTab::VoiceLipSync;
+        let voice_lay = compute_editor_layout(&st, 1440.0, 900.0);
+        let av_btn = voice_lay
+            .dialog_controls
+            .iter()
+            .find(|c| c.action == InspectorControlAction::OpenAvatarScriptStudio)
+            .expect("Voice & Lip-Sync tab must contain a clickable OpenAvatarScriptStudio button");
+        assert!(av_btn.rect.width > 120.0 && av_btn.rect.height >= 30.0);
+        st.apply_panel_action(InspectorControlAction::OpenAvatarScriptStudio);
+        assert_eq!(st.dialog, ActiveDialog::AvatarScriptStudio);
+
+        // 3. [P1] Edit Clip multi-clip switcher truncates long clip names cleanly inside pill bounds
+        let mut multi_doc = pilot_sample_doc();
+        multi_doc.assets[0].label = "Screen + Camera Take Very Long Recording Title 2026".into();
+        multi_doc.assets.push(AxcutAsset {
+            id: "a2".into(),
+            kind: AssetKind::Video,
+            label: "Second Long Recording Label For Truncation Check".into(),
+            original_path: "take2.mp4".into(),
+            proxy_path: None,
+            waveform_path: None,
+            duration_sec: Some(10.0),
+            size_bytes: None,
+            video: None,
+            audio: None,
+            transcription_failure: None,
+            camera_track: None,
+        });
+        multi_doc.timeline.clips.push(AxcutClip {
+            id: "clip_2".into(),
+            asset_id: "a2".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(10.0),
+            timeline_start_sec: 20.0,
+            timeline_end_sec: 30.0,
+            word_refs: Vec::new(),
+            origin: RegionOrigin::User,
+            reason: "Clip 2".into(),
+            crop_region: None,
+            rotation: None,
+            inserted_speech: None,
+        });
+        let mut st_ec = EditorPilotState::new(multi_doc, ThemeMode::Dark, "en");
+        st_ec.open_edit_clip(Some("clip_1"));
+        let ec_lay = compute_editor_layout(&st_ec, 1440.0, 900.0);
+        let sw0 = ec_lay
+            .dialog_controls
+            .iter()
+            .find(|c| c.id == "dlg.clip.switch.0")
+            .expect("clip 0 switcher pill");
+        assert!(
+            sw0.label.ends_with('…') && sw0.label.chars().count() <= 24,
+            "long switcher label must be ellipsized to fit pill: {:?}",
+            sw0.label
+        );
+
+        // 4. [P2] Open Project currently-open row uses `"Current"` / `"Actuel"` (never duplicate `"Open"`)
+        st_ec.dialog = ActiveDialog::OpenProject;
+        st_ec.open_project_entries = vec![crate::recordings_store::OpenProjectEntry {
+            path: std::path::PathBuf::from("active.openscreen"),
+            project_id: Some("proj_active".into()),
+            title: "Active Project".into(),
+            modified_epoch_secs: 1_700_000_000,
+            size_bytes: 2048,
+            is_currently_open: true,
+            owned_recordings: Vec::new(),
+            owned_recordings_bytes: 0,
+            shared_recordings_count: 0,
+        }];
+        let op_en = compute_editor_layout(&st_ec, 1280.0, 720.0);
+        assert_eq!(
+            op_en.dialog_controls.iter().find(|c| c.id == "dlg.op.del.0").map(|c| c.label.as_str()),
+            Some("Current")
+        );
+        st_ec.set_locale("fr");
+        let op_fr = compute_editor_layout(&st_ec, 1280.0, 720.0);
+        assert_eq!(
+            op_fr.dialog_controls.iter().find(|c| c.id == "dlg.op.del.0").map(|c| c.label.as_str()),
+            Some("Actuel")
+        );
+
+        // 5. [P2] FR Update label localization across TopBar, Wordmark menu, and HUD tooltip
+        assert_eq!(format_update_available_label("en", "3.1.0"), "Update to v3.1.0");
+        assert_eq!(format_update_available_label("fr", "3.1.0"), "Mettre à jour v3.1.0");
+        let mut hud_fr = HudPilotState::bottom_centered(1920.0, 1080.0, false);
+        hud_fr.active_locale = "fr".into();
+        hud_fr.available_update_version = Some("3.1.0".into());
+        assert_eq!(
+            hud_fr.tooltip_text_for(&HudHitAction::UpdateAvailable).as_deref(),
+            Some("Mettre à jour v3.1.0")
+        );
+
+        // 6. [P2] Wordmark menu at 1024×768 & 1024×720 with Language accordion + Update row keeps Quit inside window
+        st_ec.dialog = ActiveDialog::None;
+        st_ec.available_update_version = Some("3.1.0".into());
+        st_ec.available_update_url = Some("https://example.com/openscreen.exe".into());
+        st_ec.app_menu_open = true;
+        st_ec.app_menu_lang_open = true;
+        for (ww, wh) in [(1024.0_f32, 768.0_f32), (1024.0_f32, 720.0_f32)] {
+            let lay = compute_editor_layout(&st_ec, ww, wh);
+            let panel = lay.app_menu_panel.expect("wordmark menu panel");
+            assert!(
+                panel.y + panel.height <= wh,
+                "Wordmark menu overflowed {ww}×{wh}: y={} h={}",
+                panel.y,
+                panel.height
+            );
+            let quit_rect = lay
+                .app_menu_items
+                .iter()
+                .find(|(a, _, _, _)| *a == AppMenuAction::Quit)
+                .map(|(_, _, r, _)| *r)
+                .expect("Quit item present");
+            assert!(
+                quit_rect.y + quit_rect.height <= wh - 2.0,
+                "Quit item clipped at {ww}×{wh}: {quit_rect:?}"
+            );
+            let upd_lbl = lay
+                .app_menu_items
+                .iter()
+                .find(|(a, _, _, _)| *a == AppMenuAction::UpdateAvailable)
+                .map(|(_, l, _, _)| l.as_str())
+                .expect("Update item present");
+            assert_eq!(upd_lbl, "Mettre à jour v3.1.0");
+        }
+    }
 }

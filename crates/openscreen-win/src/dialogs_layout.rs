@@ -210,7 +210,8 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                         },
                     });
                 }
-                y += 116.0;
+                let size_rows = choices.len().div_ceil(2).max(1);
+                y += (size_rows as f32) * 56.0 + 4.0;
             } else {
                 // Row 2 (MP4): Quality (exact v2.5.0 label `"Quality"`, y=207, cards y=230..282)
                 ctrls.push(PanelControl {
@@ -312,10 +313,12 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                     Some(&state.aspect_ratio),
                 );
                 let choices = openscreen_core::export::compute_gif_size_choices(base_w, base_h);
-                let &(picked_preset, picked_w, picked_h) = choices
+                let (picked_preset, picked_w, picked_h) = choices
                     .iter()
-                    .find(|&&(p, _, _)| p == state.export_gif_size)
-                    .unwrap_or(&choices[2]);
+                    .copied()
+                    .find(|&(p, _, _)| p == state.export_gif_size)
+                    .or_else(|| choices.last().copied())
+                    .unwrap_or((openscreen_core::export::GifSizePreset::Original, base_w, base_h));
                 let summary = format!(
                     "{} FPS · {} ({picked_w} × {picked_h}) · {}",
                     state.export_fps,
@@ -1746,6 +1749,36 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                         y += 46.0;
                     }
 
+                    // Reachable GUI entry point to Avatar Script Studio (`dlg.avatar_studio`)
+                    body_ctrls.push(PanelControl {
+                        id: "dlg.set.tts.div.avatarStudio".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 1.0 },
+                        kind: PanelControlKind::SectionHeader,
+                        label: String::new(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::DividerLine,
+                        action: InspectorControlAction::None,
+                    });
+                    y += 14.0;
+                    body_ctrls.push(PanelControl {
+                        id: "dlg.set.tts.avatarStudio".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 34.0 },
+                        kind: PanelControlKind::ActionButton,
+                        label: tr("Avatar Script Studio…", "Studio de script avatar…").into(),
+                        value_label: String::new(),
+                        active: true,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::PrimaryIconButton(
+                            crate::lucide_data::VectorIcon::Film,
+                        ),
+                        action: InspectorControlAction::OpenAvatarScriptStudio,
+                    });
+                    y += 44.0;
+
                     // Only show engine selector when >1 TTS engine is enabled (`#314` ElevenLabs-only focus).
                     let enabled_tts = crate::settings_store::enabled_tts_provider_specs();
                     if enabled_tts.len() > 1 {
@@ -2290,10 +2323,21 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                         .find(|a| a.id == clip.asset_id)
                         .map(|a| a.label.as_str())
                         .unwrap_or("");
-                    let label = if pill_w >= 116.0 && !asset_label.trim().is_empty() {
-                        format!("Clip {} · {}", clip_idx + 1, asset_label.trim())
+                    let max_chars = (((pill_w - 16.0) / 6.8).floor() as usize).max(6);
+                    let raw_label = if pill_w >= 116.0 && !asset_label.trim().is_empty() {
+                        format!("{}. {}", clip_idx + 1, asset_label.trim())
                     } else {
                         format!("Clip {}", clip_idx + 1)
+                    };
+                    let label = if raw_label.chars().count() > max_chars {
+                        let mut truncated: String = raw_label
+                            .chars()
+                            .take(max_chars.saturating_sub(1))
+                            .collect();
+                        truncated.push('…');
+                        truncated
+                    } else {
+                        raw_label
                     };
                     ctrls.push(PanelControl {
                         id: format!("dlg.clip.switch.{clip_idx}"),
@@ -3699,7 +3743,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                         crate::recordings_store::format_bytes_human(entry.size_bytes)
                     };
                     let open_w = 58.0;
-                    let del_w = 60.0;
+                    let del_w = 66.0;
                     let main_w = (iw - open_w - del_w - 12.0).max(180.0);
                     body_ctrls.push(PanelControl {
                         id: format!("dlg.op.row.{fi}"),
@@ -3717,7 +3761,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                         id: format!("dlg.op.open.{fi}"),
                         rect: RectF { x: ix + main_w + 6.0, y, width: open_w, height: 36.0 },
                         kind: PanelControlKind::ActionButton,
-                        label: "Open".into(),
+                        label: state.tr_bi("common.actions.open", "Open", "Ouvrir").into(),
                         value_label: String::new(),
                         active: is_sel,
                         slider_frac: 0.0,
@@ -3729,7 +3773,12 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                         id: format!("dlg.op.del.{fi}"),
                         rect: RectF { x: ix + main_w + open_w + 12.0, y, width: del_w, height: 36.0 },
                         kind: PanelControlKind::PillButton,
-                        label: if entry.is_currently_open { "Open" } else { "Delete" }.into(),
+                        label: if entry.is_currently_open {
+                            state.tr_bi("dialogs.openProject.current", "Current", "Actuel")
+                        } else {
+                            state.tr_bi("common.actions.delete", "Delete", "Supprimer")
+                        }
+                        .into(),
                         value_label: String::new(),
                         active: confirming,
                         slider_frac: 0.0,

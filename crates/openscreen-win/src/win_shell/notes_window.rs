@@ -28,7 +28,7 @@ use windows::Win32::UI::Controls::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetClientRect, GetDlgItem, GetScrollInfo, GetWindowLongPtrW,
-    GetWindowTextLengthW, GetWindowTextW, IsWindowVisible, KillTimer, MoveWindow,
+    GetWindowTextLengthW, GetWindowTextW, IsWindowVisible, KillTimer, MoveWindow, PostMessageW,
     RegisterClassExW, SendMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
     SetWindowTextW, ShowWindow, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, HMENU, MINMAXINFO, SB_VERT,
     SCROLLINFO, SIF_PAGE, SIF_POS, SIF_RANGE, SW_HIDE, SW_SHOW, WINDOW_STYLE, WM_APP, WM_CLOSE,
@@ -54,6 +54,7 @@ use crate::theme::ThemeMode;
 
 pub(super) const WM_NOTES_SYNC_THEME: u32 = WM_APP + 61;
 const WM_NOTES_PAUSE: u32 = WM_APP + 62;
+pub(super) const WM_NOTES_WINDOW_CLOSED: u32 = WM_APP + 63;
 
 const NOTES_TIMER_ID: usize = 0x4E4F_5445;
 const NOTES_TIMER_INTERVAL_MS: u32 = 16; // ~60 Hz smooth scroll
@@ -206,6 +207,7 @@ impl NotesPalette {
 }
 
 struct NotesWindowState {
+    editor_hwnd: HWND,
     edit_hwnd: HWND,
     is_richedit: bool,
     settings_dir: PathBuf,
@@ -799,7 +801,7 @@ pub(super) fn sync_notes_window_theme(ctx: &EditorWindowCtx) {
     }
 }
 
-pub(super) fn toggle_notes_window(_editor_hwnd: HWND, ctx: &mut EditorWindowCtx) {
+pub(super) fn toggle_notes_window(editor_hwnd: HWND, ctx: &mut EditorWindowCtx) {
     if let Some(nh) = ctx.notes_hwnd {
         unsafe {
             if IsWindowVisible(nh).as_bool() {
@@ -946,6 +948,7 @@ pub(super) fn toggle_notes_window(_editor_hwnd: HWND, ctx: &mut EditorWindowCtx)
 
         let pal = NotesPalette::for_theme(ctx.state.theme);
         let st = Box::new(NotesWindowState {
+            editor_hwnd,
             edit_hwnd,
             is_richedit,
             settings_dir: ctx.state.settings_dir.clone(),
@@ -1278,6 +1281,7 @@ unsafe extern "system" fn notes_wnd_proc(
                 st.teleprompter.pause();
                 st.stop_timer(hwnd);
                 st.save_text();
+                let _ = PostMessageW(st.editor_hwnd, WM_NOTES_WINDOW_CLOSED, WPARAM(0), LPARAM(0));
             }
             let _ = ShowWindow(hwnd, SW_HIDE);
             LRESULT(0)

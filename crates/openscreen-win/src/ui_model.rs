@@ -2541,9 +2541,9 @@ impl HudPilotState {
             }
             HudHitAction::HideHud => "Hide recording bar (click tray icon to restore)".into(),
             HudHitAction::CloseHud => "Quit OpenScreen".into(),
-            HudHitAction::UpdateAvailable => format!(
-                "Update to v{}",
-                self.available_update_version.as_deref().unwrap_or("")
+            HudHitAction::UpdateAvailable => format_update_available_label(
+                &self.active_locale,
+                self.available_update_version.as_deref().unwrap_or(""),
             ),
             HudHitAction::PopoverItem(_) => return None,
         };
@@ -4634,8 +4634,14 @@ impl EditorPilotState {
             .or_else(|| self.doc.timeline.clips.iter().find(|c| !c.is_synth_speech()))
             .cloned();
         let Some(clip) = clip else {
-            self.layout_avatar_error =
-                "Add or record a clip first to open the Avatar Script Timeline.".into();
+            let msg = if self.locale.starts_with("fr") {
+                "Ajoutez ou enregistrez d'abord un clip pour ouvrir le Studio de script avatar."
+            } else {
+                "Add or record a clip first to open the Avatar Script Studio."
+            };
+            self.layout_avatar_error = msg.into();
+            self.settings_status_line = msg.into();
+            self.status_banner = Some(msg.into());
             return;
         };
         let clip_dur = (clip.timeline_end_sec - clip.timeline_start_sec).max(1.0);
@@ -11595,6 +11601,14 @@ pub enum UiControlHit {
 
 pub const TIMELINE_VOICEOVER_TRACK_ID: &str = "timeline-voiceover";
 
+pub fn format_update_available_label(locale: &str, version: &str) -> String {
+    if locale.starts_with("fr") {
+        format!("Mettre à jour v{version}")
+    } else {
+        format!("Update to v{version}")
+    }
+}
+
 /// Audio tracks that appear as user-editable pills on the timeline audio lane:
 /// imported music/SFX tracks and standalone voiceovers recorded via the Add Audio menu.
 /// Clip-local transcript narration takes and legacy/agent voice takes stay hidden.
@@ -12069,7 +12083,13 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         || state.available_update_version.is_some())
         && state.install_channel.offers_update_check(false);
     let topbar_update_w = if show_topbar_update {
-        if w < 1200.0 { 32.0 } else { 134.0 }
+        if w < 1200.0 {
+            32.0
+        } else if state.locale.starts_with("fr") {
+            156.0
+        } else {
+            134.0
+        }
     } else {
         0.0
     };
@@ -13619,6 +13639,9 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
                 !state.app_menu_lang_open,
             ),
         ];
+        let has_update_row = !state.install_channel.platform_owns_updates()
+            && state.available_update_version.is_some();
+        let has_check_updates_row = !state.install_channel.platform_owns_updates();
         if state.app_menu_lang_open {
             const LOCALE_LABELS: &[(&str, &str)] = &[
                 ("en", "English"),
@@ -13640,7 +13663,13 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
                 ("tr", "Türkçe"),
                 ("zh", "中文"),
             ];
-            let visible_count = 7usize;
+            let base_rows = entries.len()
+                + usize::from(has_update_row)
+                + usize::from(has_check_updates_row)
+                + 4;
+            let base_h = (base_rows as f32) * 31.0 + 40.0;
+            let avail_h = (h - my - 8.0).max(240.0);
+            let visible_count = (((avail_h - base_h).max(0.0) / 29.0).floor() as usize).clamp(3, 7);
             let max_start = LOCALE_LABELS.len().saturating_sub(visible_count);
             let start = (state.app_menu_lang_scroll.round() as usize).min(max_start);
             let slice = &LOCALE_LABELS[start..(start + visible_count).min(LOCALE_LABELS.len())];
@@ -13656,7 +13685,7 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
             if let Some(ref ver) = state.available_update_version {
                 entries.push((
                     AppMenuAction::UpdateAvailable,
-                    format!("Update to v{ver}"),
+                    format_update_available_label(&state.locale, ver),
                     false,
                 ));
             }
@@ -13710,11 +13739,31 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
             8.0,
             w - mw - 8.0,
         );
+        let nom_rows_h: f32 = entries
+            .iter()
+            .map(|(act, _, sep_after)| {
+                let step = if matches!(act, AppMenuAction::SelectLocale(_)) {
+                    29.0
+                } else {
+                    31.0
+                };
+                step + if *sep_after { 8.0 } else { 0.0 }
+            })
+            .sum();
+        let max_menu_h = (h - my - 8.0).max(180.0);
+        let scale_y = if nom_rows_h + 16.0 > max_menu_h {
+            ((max_menu_h - 16.0) / nom_rows_h.max(1.0)).clamp(0.68, 1.0)
+        } else {
+            1.0
+        };
         let mut cy = my + 8.0;
         let mut items = Vec::with_capacity(entries.len());
         for (act, lbl, sep_after) in entries {
             let is_sub_locale = matches!(act, AppMenuAction::SelectLocale(_));
-            let row_h = 29.0_f32;
+            let row_h = (29.0_f32 * scale_y).floor().max(20.0);
+            let step = ((if is_sub_locale { 29.0 } else { 31.0 }) * scale_y)
+                .floor()
+                .max(row_h);
             items.push((
                 act,
                 lbl,
@@ -13726,9 +13775,9 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
                 },
                 sep_after,
             ));
-            cy += if is_sub_locale { 29.0 } else { 31.0 };
+            cy += step;
             if sep_after {
-                cy += 8.0;
+                cy += (8.0 * scale_y).floor().max(4.0);
             }
         }
         let mh = (cy - my) + 8.0;

@@ -1229,7 +1229,8 @@ fn show_tray_context_menu(ctx: &mut EditorWindowCtx) {
             let _ = AppendMenuW(menu, MF_STRING, 202, w!("Open Studio"));
             if !ctx.state.install_channel.platform_owns_updates() {
                 if let Some(ref ver) = ctx.state.available_update_version {
-                    let lbl: Vec<u16> = format!("Update to v{ver}\0").encode_utf16().collect();
+                    let lbl_str = crate::ui_model::format_update_available_label(&ctx.state.locale, ver);
+                    let lbl: Vec<u16> = format!("{lbl_str}\0").encode_utf16().collect();
                     let _ = AppendMenuW(menu, MF_STRING, 206, PCWSTR(lbl.as_ptr()));
                 }
                 let _ = AppendMenuW(menu, MF_STRING, 207, w!("Check for Updates"));
@@ -4305,6 +4306,13 @@ unsafe extern "system" fn editor_wnd_proc(
                 cancel_countdown(ctx);
                 return LRESULT(0);
             }
+            notes_window::WM_NOTES_WINDOW_CLOSED => {
+                ctx.state.notes_window_open = false;
+                ctx.hud.notes_open = false;
+                ctx.hud_needs_paint = true;
+                ctx.needs_render = true;
+                return LRESULT(0);
+            }
             WM_APP_CAPTURE_STOPPED
             | WM_APP_DEVICES_READY
             | WM_APP_THUMBS_READY
@@ -6776,7 +6784,7 @@ unsafe extern "system" fn editor_wnd_proc(
                     && ctx.state.app_menu_lang_open
                     && layout.app_menu_panel.is_some_and(|r| r.contains(x, y))
                 {
-                    let next = (ctx.state.app_menu_lang_scroll - delta_lines * 2.0).clamp(0.0, 11.0);
+                    let next = (ctx.state.app_menu_lang_scroll - delta_lines * 2.0).clamp(0.0, 15.0);
                     if (next - ctx.state.app_menu_lang_scroll).abs() > 0.01 {
                         ctx.state.app_menu_lang_scroll = next;
                         mutated = true;
@@ -8582,10 +8590,16 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                             );
                             let choices =
                                 openscreen_core::export::compute_gif_size_choices(base_w, base_h);
-                            let &(_, picked_w, picked_h) = choices
+                            let (_, picked_w, picked_h) = choices
                                 .iter()
-                                .find(|&&(p, _, _)| p == ctx.state.export_gif_size)
-                                .unwrap_or(&choices[2]);
+                                .copied()
+                                .find(|&(p, _, _)| p == ctx.state.export_gif_size)
+                                .or_else(|| choices.last().copied())
+                                .unwrap_or((
+                                    openscreen_core::export::GifSizePreset::Original,
+                                    base_w,
+                                    base_h,
+                                ));
                             (picked_w, picked_h)
                         } else {
                             openscreen_core::scene::compute_export_dimensions(

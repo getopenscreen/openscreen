@@ -1121,3 +1121,20 @@ packaged ZIP.
   - Standalone `openscreen-mcp.exe` stdio `initialize`: prepended `"OpenScreen 9.9.9 is available; this is 3.0.0-rc.1..."` on `nsis` channel and suppressed it on `store` and `dev`.
   - Deterministic `ui-spec` SSOT parity & EN/FR geometry test (`crates/openscreen-win/tests/ui_spec_parity.rs`): passed in `0.43 s` (`2 P0`, `9 P1` tracked in `known_ui_parity_gaps()`).
 - **Still open (`Partial / Hold RC`):** close remaining tracked `ui-spec` P0/P1 parity gaps (`notes.toolbar`, `notes.teleprompter_scroll`, GIF FPS alignment, topbar/HUD update placement) and interactive GUI click-to-upgrade NSIS take.
+
+## Integration packages at 15c9c8b59 & e4135485d (100% UI ISO Live Computer-Use Visual Audit & Re-Verification)
+
+- **Baseline Audit (`15c9c8b59` / `b4c7cc105`, [Windows CI 50413623796](https://github.com/getopenscreen/openscreen/actions/runs/50413623796), `windows-qa` VM `1440×900` + `1024×768`, loopback update feed `v3.9.9`, `OPENSCREEN_DISABLE_CONTENT_PROTECTION=1`, `allowPaid=false`):**
+  - Verified all 8 canonical `ui-spec` surfaces against v2.5.0 visual references (`OpenScreen-3-Windows-x64.zip` SHA-256 `bcf2e09eae14343e9028fc3e007c0e19285827d5f4acd9eae3fd55f00c901662`, `openscreen-win.exe` SHA-256 `f2d3447b746604108c1a20a738cd166f19fed65081e8ab55c6b7e73a9569edad`, 244/244 deployed files hash-verified).
+  - Uncovered **6 actionable defects**: (1) **P0 crash** in Export → GIF on `640×360` (`<1280px`) sources (`dialogs_layout.rs:318` panicking on `&choices[2]` inside `WndProc`), (2) **P1** Add Audio popover icons overlapping `"Import Audio File"` / `"Record Voiceover"`, (3) **P1** Edit Clip multi-clip switcher labels clipping past both pill edges, (4) **P1** `Avatar Script Studio` modal unreachable via GUI clicks, (5) **P2** HUD Notes icon stuck green after closing Notes via `×`, (6) **P2** duplicate `[Open] [Open]` buttons in Open Project, untranslated FR `"Update to v3.9.9"`, and Wordmark `Quit` clipped at `1024×768` when Language accordion expanded.
+- **Converged Post-Fix Package ([Windows CI 50473197456](https://github.com/getopenscreen/openscreen/actions/runs/50473197456), `e4135485d`, 197 `openscreen-win` + `ui_spec_parity` tests & clippy `-D warnings` GREEN): 6/6 Targeted Visual Re-Verification PASS (0 remaining actionable defects):**
+
+| Artifact (`e4135485d`) | SHA-256 |
+| --- | --- |
+| `OpenScreen-3-Windows-x64.zip` | `569d3321ec96291f76d553257bf5b4cd09593b2448fbc3d6bad082c518349738` |
+| `Openscreen.Setup.3.0.0-rc.1-x64.exe` | `54ef8bd5e955181cc20d41a759e9861f83a0a73c88c26b55f5d81a6251cbcff4` |
+| `openscreen-win.exe` | `aec10666b5791bd72f371c837da741b96c4f218468b132970d97436f814b24c1` |
+
+  - Verified live on `windows-qa`: Export → GIF on `640×360` renders zero crash (`Original 640×360`, `Small 480×270`, canonical `15/20/25/30` FPS, `Loop GIF`); Add Audio popover icons cleanly padded left of labels; Edit Clip multi-clip switcher pills ellipsize cleanly (`1. Screen + Camera Ta…`); AI Settings → Voice & Lip-Sync `Avatar Script Studio…` button opens full `Avatar Script Timeline` modal cleanly; closing Speaker Notes via `×` resets HUD Notes icon to inactive; Open Project shows `[Open] [Current]`; FR loopback update shows `"Mettre à jour v3.9.9"` unclipped; and `1024×720` Wordmark menu keeps `× Quitter` inside window bounds with Language expanded.
+  - VM cleaned (`PROCS=0`, temp scripts removed, `pass14`/`passCI2928` untouched, Rusuban lease released & probed `FREE`).
+- **Environment / Scope Boundary (`Partial / Hold RC`):** `windows-qa` VM has no camera (`No camera found`), and `allowPaid=false`. Real physical hardware (RTX 4070 Ti + Logitech StreamCam + PRO X + live `fal.ai`) was verified separately at `e25d7b5b7`/`b9b2fe305`.

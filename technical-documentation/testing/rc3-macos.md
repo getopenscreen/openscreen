@@ -1434,3 +1434,19 @@ separate from the frozen `rc.1` (`79b926b6`) image.
   - Live M1 loopback `latest-v3.json` (`9.9.9`) self-updater: `OpenScreenApp` background-downloaded & SHA-256-verified `OpenScreen-macOS-arm64-9.9.9.zip` (`53,806,966 B`) into `OPENSCREEN_UPDATER_CACHE_DIR/9.9.9/`, and **did NOT alter or replace the app bundle on quit (`MAC_NO_INSTALL_ON_QUIT_OK`)**.
   - Added Developer ID signing + Apple `notarytool` notarization + stapling support to `package-macos-native.sh` and manual `.github/workflows/release-native.yml` (reusing the 6 existing v2 release secrets; awaits explicit user approval to dispatch).
 - **Still open (`Partial / Hold RC`):** dispatch signed/notarized `release-native.yml` (so TCC grants stay sticky across updates), human M1 live capture pass with OBS Virtual Camera + BlackHole 2ch, and close remaining tracked `ui-spec` macOS P0/P1 gaps (`16 P0` including Record `recAutoZoom`/`recHideDesktopIcons` wiring, Media detail drawer, Timeline Layout lane & zoom/navigator, interactive Webcam Crop, Captions customize/translate/SRT, Edit Clip end-trim).
+
+## Integration packages at 15c9c8b59 & 0e2486842 (100% UI ISO Live Computer-Use Visual Audit & Re-Verification)
+
+- **Baseline Audit (`15c9c8b59`, [macOS CI 50417711793](https://github.com/getopenscreen/openscreen/actions/runs/50417711793), real Apple M1 `macOS 27.0.1` `1920×1080`, FR AZERTY, staged in `/tmp/os3-visual-iso/OpenScreen.app`, `OPENSCREEN_DISABLE_CONTENT_PROTECTION=1`, `allowPaid=false`, `/Applications/Openscreen.app` untouched):**
+  - Verified all 8 canonical `ui-spec` surfaces across 53 full-desktop screenshots against v2.5.0 visual references (`OpenScreen-macOS-arm64-3.0.0-rc.1.zip` SHA-256 `4fdc460fa87eb9429bd4c299da17101aac80f9a8c22460bbf7aee77e7a41994d`, `OpenScreenApp` SHA-256 `3542083a8a0d82aa483805437f5721039f52c6a250bce0386b8ef0b71765a71b`, `codesign --verify --deep --strict` PASS).
+  - Uncovered **4 actionable defects**: (1) **P1** `Webcam crop` header `↻ Reset` button unresponsive due to `.scaledToFill()` thumbnail hit-test overflow above `.clipped()`, (2) **P1** Edit Clip Clip 2 (`6.0s` at `[8..14]`) showing `0:14.0 Original duration` from raw `timelineEndSec`, (3) **P1/P2** Notes window collapsing to `390px` and clipping `▶ Teleprompter` → `▶ Telepromp...`, (4) **P2** Permissions window truncating 3 descriptions with `...` and rendering Light Aqua in Dark mode.
+- **Converged Post-Fix Package ([macOS CI 50470545481](https://github.com/getopenscreen/openscreen/actions/runs/50470545481), `0e2486842`, full Swift XCTest suite incl. `testEditClipSecondClipUsesSourceDurationInsteadOfTimelineEnd` GREEN): 4/4 Targeted Visual Re-Verification PASS (0 remaining actionable defects):**
+
+| Artifact (`0e2486842`) | SHA-256 |
+| --- | --- |
+| `OpenScreen-macOS-arm64-3.0.0-rc.1.zip` | `1ea8f59f76e0ce3429d93dc1a1e6c8cc160f38806686d7f591f5d554f09aee7f` |
+| `OpenScreenApp` (`codesign --verify --deep --strict` PASS) | `6de9a272795a7ce1a2bbeb993a069f7c085c92135fb09377c6c2aaecefea7706` |
+
+  - Verified live on M1: single click on `Webcam crop` header `↻ Reset` immediately resets `1.98×`/`198%` crop and live PiP back to `1.00×`/`100%`; Edit Clip Clip 2 displays `0:06.0 Original duration` & full-width `0:06.0` trim bar; Notes opens with unclipped `▶ Teleprompter`; Dark Aqua Permissions modal wraps all descriptions cleanly with zero `...`.
+  - Cleaned `/tmp/os3-visual-iso` and released Rusuban lease (`mac` probed `FREE`).
+- **Honest TCC / Hardware Boundary (`Partial / Hold RC`):** `OBS Virtual Camera` and `BlackHole 2ch` were detected and selectable in HUD Device Settings & Record tab (Accessibility `Granted`), while live camera preview stayed black and mic VU stayed at `0` because Camera & Microphone TCC remain `Grant Access` for the temporary `/tmp` bundle (zero TCC bypass). Dispatch signed/notarized `release-native.yml` and run human M1 live capture pass before RC promotion.

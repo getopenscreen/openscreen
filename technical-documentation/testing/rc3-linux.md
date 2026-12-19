@@ -1450,3 +1450,22 @@ built the packaged tarball from `e25d7b5b7af320a96bd79e5c2b63e332538f99af`.
   - Live `.AppImage` (`APPIMAGE_EXTRACT_AND_RUN=1`) on Vivobook reported `OpenScreen 3.0.0-rc.1`, polled local loopback `latest-v3.json` (`9.9.9`), background-downloaded & SHA-256-verified `OpenScreen-Linux-9.9.9-x86_64.AppImage` into `$XDG_CACHE_HOME/openscreen-updater/9.9.9/`, and **did NOT modify or swap the AppImage on quit (`NO_INSTALL_ON_QUIT_CONFIRMED`)**.
   - Unified Record tab (`record.rs`: 16:9 live camera preview, live 12-segment Mic VU equalizer, PipeWire `LC_ALL=C` default-first mic cleanup + OS-muted warning/Unmute button, immediate XDG `ScreenCast` portal `auto_start`, `Add to current project` toggle) + GTK4 Xvfb `--test-threads=1` suite passed.
 - **Still open (`Partial / Hold RC`):** close remaining tracked `ui-spec` Linux P0/P1 parity gaps (`22 P0` including SNI `dbusmenu` tray context menu, Notes toolbar, Media drawer, Timeline tools/zoom, ONNX inspector toggle, Click sound, Whisper model manager).
+
+## Integration packages at 15c9c8b59 & 6de8f6497 (100% UI ISO Live Computer-Use Visual Audit & Re-Verification)
+
+- **Baseline Audit (`15c9c8b59`, [Linux CI 50417711682](https://github.com/getopenscreen/openscreen/actions/runs/50417711682), Vivobook Ubuntu 24.04.4 isolated X11 `1280×720`, staged in `/tmp/os3-visual-iso/`, `allowPaid=false`):**
+  - Verified all 8 canonical `ui-spec` surfaces against v2.5.0 visual references (`openscreen-linux-native-3.0.0-rc.1-x86_64.tar.gz` SHA-256 `a331c9dcc6807e411ceb07ab7ba6fd85eea77683e20884a3838efb36ac0e6462`, `openscreen-linux` SHA-256 `c0791bd58956560fb80a2a4a226c5e5b659a9640aa1b2cce3ad2671be9ce7287`).
+  - Live D-Bus `com.canonical.dbusmenu` `/MenuBar` `GetLayout` confirmed all 5 idle menu entries (`Open OpenScreen`, `Check for Updates`, `About OpenScreen`, `Save Diagnostics`, `Quit`) + live `Event(6)` opening `About OpenScreen`.
+  - Uncovered **3 primary 720p defects + 1 batched polish group**: (1) **P0/P1** HUD Device Settings popover (`406×718` unscrollable) stayed `IsUnMapped` at `1280×720`, (2) **P1** AI Chat sidebar clipped `Configure AI Model` / `Reasoning` and hid `Send` off-bottom at `1280×720`, (3) **P1/P2** Avatar Script Studio footer sliced at `y=720`, (4) **P2** Media Source Detail pushed `Arrange clips` off-bottom at 720p, card dot stretched vertically, and `New recording`/`In timeline`/`Fit` did not refresh live on FR switch.
+- **Converged Post-Fix Package ([Linux CI 50472452078](https://github.com/getopenscreen/openscreen/actions/runs/50472452078), `6de8f6497`, clippy `-D warnings` + GTK4 Xvfb + `ui_parity` tests GREEN): 4/4 Targeted Visual Re-Verification PASS (0 remaining actionable defects):**
+
+| Artifact (`6de8f6497`) | SHA-256 |
+| --- | --- |
+| `openscreen-linux-native-3.0.0-rc.1-x86_64.tar.gz` | `0c432049769e56506c9b5265b14d5e0ee576664cc2ec87889bd058ef533de784` |
+| `openscreen-linux` | `c61e2b514e1aae1b0812b25138bc35a5ca6fac8b07c9582e7f58785545ca3fd5` |
+| `OpenScreen-Linux-3.0.0-rc.1-x86_64.AppImage` | `280d9bb33af21cd04f507ccef1fcf83a1516b331bf681fdec697a4e6774977fc` |
+| `OpenScreen-Linux-3.0.0-rc.1-amd64.deb` | `97bcff1fb0a32138fe793f16da323047ed8f6733c17505480280f92f22e318fd` |
+
+  - Verified live on `vivobook` (`1280×720` X11): HUD Device Settings maps cleanly above HUD showing 12-segment Mic VU meter, interactive Camera quality (`1080p/1440p/4K`), Countdown, Auto-zoom, and `Check for Updates`; AI Chat empty & expanded-steps states keep composer + `Send` 100% visible above timeline; Avatar Script Studio footer fits cleanly inside 720p; Media Source Detail keeps both bottom `Arrange clips` green pills visible with crisp circular status dot and live FR updates (`Nouvel enregistrement`, `Dans la timeline`, Timeline `Ajuster`).
+  - Cleaned `/tmp/os3-visual-iso` + `/dev/shm/os3-visual-iso` and released Rusuban lease (`vivobook` probed `FREE`).
+- **Environment / Scope Boundary (`Partial / Hold RC`):** Isolated X11 desktop QA session has no PipeWire hardware devices (`No microphone found` / `No camera detected` handled cleanly; real V4L2 `/dev/video0`, PipeWire mic, and GNOME Wayland `tty2` captures were separately verified at `e25d7b5b7`/`b9b2fe305`), and `allowPaid=false`.

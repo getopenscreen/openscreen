@@ -1280,12 +1280,34 @@ public struct EditClipModalView: View {
         min(0.5, max(0.1, maxDurationSec * 0.25))
     }
 
+    nonisolated public static func resolvedSourceEndSec(for clip: AxcutClipModel, asset: AxcutAssetModel? = nil) -> Double {
+        if let explicitEnd = clip.sourceEndSec, explicitEnd.isFinite, explicitEnd > clip.sourceStartSec {
+            return explicitEnd
+        }
+        let clipSpan = max(0.0, clip.timelineEndSec - clip.timelineStartSec)
+        let assetDur = (asset?.durationSec).flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? 0.0
+        if clipSpan > 0 {
+            return clip.sourceStartSec + clipSpan
+        }
+        return assetDur > 0 ? assetDur : max(clip.sourceStartSec + 1.0, 1.0)
+    }
+
+    nonisolated public static func resolvedOriginalDurationSec(for clip: AxcutClipModel, asset: AxcutAssetModel? = nil) -> Double {
+        let clipSpan = max(0.0, clip.timelineEndSec - clip.timelineStartSec)
+        let assetDur = (asset?.durationSec).flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? 0.0
+        let explicitEnd = (clip.sourceEndSec).flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? 0.0
+        let baseDur = assetDur > 0 ? assetDur : (clip.sourceStartSec + clipSpan)
+        return max(1.0, baseDur, explicitEnd)
+    }
+
     private func clipDiffers(_ targetClip: AxcutClipModel, edit: StagedClipEdit) -> Bool {
         let original = targetClip.cropRegion ?? .fullFrame
+        let targetAsset = controller.document.assets.first(where: { $0.id == targetClip.assetId })
+        let origSourceEnd = Self.resolvedSourceEndSec(for: targetClip, asset: targetAsset)
         return abs(original.x - edit.crop.x) > 1e-6 || abs(original.y - edit.crop.y) > 1e-6 ||
             abs(original.width - edit.crop.width) > 1e-6 || abs(original.height - edit.crop.height) > 1e-6 ||
             abs(targetClip.sourceStartSec - edit.sourceStartSec) > 1e-4 ||
-            abs((targetClip.sourceEndSec ?? targetClip.timelineEndSec) - edit.sourceEndSec) > 1e-4 ||
+            abs(origSourceEnd - edit.sourceEndSec) > 1e-4 ||
             edit.rotated180 != (targetClip.rotation == 180)
     }
 
@@ -1326,8 +1348,9 @@ public struct EditClipModalView: View {
 
     private func reset() {
         guard let clip else { return }
-        sourceStartSec = clip.sourceStartSec
-        sourceEndSec = clip.sourceEndSec ?? clip.timelineEndSec
+        maxDurationSec = Self.resolvedOriginalDurationSec(for: clip, asset: asset)
+        sourceStartSec = max(0, min(maxDurationSec - 0.1, clip.sourceStartSec))
+        sourceEndSec = max(sourceStartSec + 0.1, min(maxDurationSec, Self.resolvedSourceEndSec(for: clip, asset: asset)))
         crop = clip.cropRegion ?? .fullFrame
         rotated180 = (clip.rotation == 180)
         stagedEdits.removeValue(forKey: clip.id)
@@ -1817,7 +1840,7 @@ public struct EditClipModalView: View {
         }
         activeClipId = target.id
         let targetAsset = controller.document.assets.first(where: { $0.id == target.assetId })
-        maxDurationSec = max(1.0, targetAsset?.durationSec ?? 0, target.sourceEndSec ?? 0, target.timelineEndSec)
+        maxDurationSec = Self.resolvedOriginalDurationSec(for: target, asset: targetAsset)
 
         if let staged = stagedEdits[target.id] {
             sourceStartSec = max(0, min(maxDurationSec - 0.1, staged.sourceStartSec))
@@ -1825,8 +1848,9 @@ public struct EditClipModalView: View {
             crop = staged.crop
             rotated180 = staged.rotated180
         } else {
+            let defaultSourceEnd = Self.resolvedSourceEndSec(for: target, asset: targetAsset)
             sourceStartSec = max(0, min(maxDurationSec - 0.1, target.sourceStartSec))
-            sourceEndSec = max(sourceStartSec + 0.1, min(maxDurationSec, target.sourceEndSec ?? target.timelineEndSec))
+            sourceEndSec = max(sourceStartSec + 0.1, min(maxDurationSec, defaultSourceEnd))
             crop = target.cropRegion ?? .fullFrame
             rotated180 = (target.rotation == 180)
             if applyDemo {

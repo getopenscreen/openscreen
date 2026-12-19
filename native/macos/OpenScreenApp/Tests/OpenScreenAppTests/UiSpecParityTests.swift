@@ -291,4 +291,81 @@ final class UiSpecParityTests: XCTestCase {
             "macOS wired unknown control IDs (declare in ui_spec.rs first): \(unknownIds.joined(separator: ", "))"
         )
     }
+
+    func testEditClipSecondClipUsesSourceDurationInsteadOfTimelineEnd() {
+        let asset2 = AxcutAssetModel(
+            id: "asset_2",
+            kind: .video,
+            label: "Clip 2",
+            originalPath: "/tmp/clip2.mp4",
+            proxyPath: nil,
+            waveformPath: nil,
+            durationSec: 6.0,
+            sizeBytes: 1_500_000,
+            video: AxcutAssetVideoModel(codec: "h264", width: 1920, height: 1080, fps: 30),
+            audio: nil,
+            cameraTrack: nil
+        )
+        let clip2 = AxcutClipModel(
+            id: "clip_2",
+            assetId: "asset_2",
+            sourceStartSec: 0.0,
+            sourceEndSec: nil,
+            timelineStartSec: 8.0,
+            timelineEndSec: 14.0,
+            wordRefs: [],
+            origin: .user,
+            reason: "Second clip",
+            cropRegion: nil,
+            rotation: nil
+        )
+
+        // Must resolve 6.0s source duration (never timelineEndSec 14.0s).
+        XCTAssertEqual(
+            EditClipModalView.resolvedOriginalDurationSec(for: clip2, asset: asset2),
+            6.0,
+            accuracy: 0.001
+        )
+        XCTAssertEqual(
+            EditClipModalView.resolvedSourceEndSec(for: clip2, asset: asset2),
+            6.0,
+            accuracy: 0.001
+        )
+        // Even without asset metadata, clipSpan (14.0 - 8.0 = 6.0) must be used instead of 14.0.
+        XCTAssertEqual(
+            EditClipModalView.resolvedOriginalDurationSec(for: clip2, asset: nil),
+            6.0,
+            accuracy: 0.001
+        )
+        XCTAssertEqual(
+            EditClipModalView.resolvedSourceEndSec(for: clip2, asset: nil),
+            6.0,
+            accuracy: 0.001
+        )
+
+        // Trimmed 2nd clip preserves full asset duration as original max while keeping explicit sourceEndSec.
+        let trimmedClip2 = AxcutClipModel(
+            id: "clip_2_trimmed",
+            assetId: "asset_2",
+            sourceStartSec: 1.0,
+            sourceEndSec: 5.0,
+            timelineStartSec: 8.0,
+            timelineEndSec: 12.0,
+            wordRefs: [],
+            origin: .user,
+            reason: "Trimmed second clip",
+            cropRegion: nil,
+            rotation: nil
+        )
+        XCTAssertEqual(
+            EditClipModalView.resolvedOriginalDurationSec(for: trimmedClip2, asset: asset2),
+            6.0,
+            accuracy: 0.001
+        )
+        XCTAssertEqual(
+            EditClipModalView.resolvedSourceEndSec(for: trimmedClip2, asset: asset2),
+            5.0,
+            accuracy: 0.001
+        )
+    }
 }

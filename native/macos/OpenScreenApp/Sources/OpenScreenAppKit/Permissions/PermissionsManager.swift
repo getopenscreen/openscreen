@@ -289,11 +289,17 @@ public final class PermissionsManager: ObservableObject {
 public struct PermissionsView: View {
     @ObservedObject var manager: PermissionsManager
     @ObservedObject var i18n: LocalizationManager
+    @ObservedObject var services: AppServicesStore
 
     @MainActor
-    public init(manager: PermissionsManager = .shared, i18n: LocalizationManager = .shared) {
+    public init(
+        manager: PermissionsManager = .shared,
+        i18n: LocalizationManager = .shared,
+        services: AppServicesStore? = nil
+    ) {
         self.manager = manager
         self.i18n = i18n
+        self.services = services ?? AppServicesStore.shared
     }
 
     private var rows: [(kind: PermissionKind, title: String, subtitle: String, icon: String, level: PermissionLevel)] {
@@ -315,10 +321,12 @@ public struct PermissionsView: View {
             Text("Grant native macOS access for capture, cursor telemetry, mic, and camera. OpenScreen excludes its own HUD via SCContentFilter(excludingWindows:) without hiding windows.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
 
             ForEach(rows, id: \.kind) { row in
                 let status = manager.snapshot.status(for: row.kind)
-                HStack(spacing: 12) {
+                HStack(alignment: .center, spacing: 12) {
                     Image(systemName: row.icon)
                         .font(.title3)
                         .foregroundStyle(Color(red: 0x10 / 255.0, green: 0xb9 / 255.0, blue: 0x81 / 255.0))
@@ -326,9 +334,12 @@ public struct PermissionsView: View {
 
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
-                            Text(row.title).font(.headline)
+                            Text(row.title)
+                                .font(.headline)
+                                .lineLimit(1)
                             Text(row.level.rawValue.capitalized)
                                 .font(.caption2.weight(.medium))
+                                .lineLimit(1)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
                                 .background(Color.secondary.opacity(0.18), in: Capsule())
@@ -336,67 +347,79 @@ public struct PermissionsView: View {
                         Text(row.subtitle)
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
-                    Spacer()
-
-                    if status == .granted {
-                        Label("Granted", systemImage: "checkmark.circle.fill")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.green)
-                    } else if status == .requested {
-                        HStack(spacing: 8) {
-                            Label("Requested", systemImage: "checkmark.circle")
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(.teal)
+                    Group {
+                        if status == .granted {
+                            Label("Granted", systemImage: "checkmark.circle.fill")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.green)
+                        } else if status == .requested {
+                            HStack(spacing: 8) {
+                                Label("Requested", systemImage: "checkmark.circle")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.teal)
+                                Button("Open Settings") {
+                                    manager.openSystemSettings(for: row.kind)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                        } else if status == .denied {
                             Button("Open Settings") {
                                 manager.openSystemSettings(for: row.kind)
                             }
                             .buttonStyle(.bordered)
-                            .controlSize(.small)
+                        } else if status == .restricted {
+                            Text("Restricted")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Button("Grant Access") {
+                                Task { await manager.request(row.kind) }
+                            }
+                            .buttonStyle(.borderedProminent)
                         }
-                    } else if status == .denied {
-                        Button("Open Settings") {
-                            manager.openSystemSettings(for: row.kind)
-                        }
-                        .buttonStyle(.bordered)
-                    } else if status == .restricted {
-                        Text("Restricted")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.secondary)
-                    } else {
-                        Button("Grant Access") {
-                            Task { await manager.request(row.kind) }
-                        }
-                        .buttonStyle(.borderedProminent)
                     }
+                    .fixedSize(horizontal: true, vertical: false)
                 }
                 .padding(12)
                 .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
             }
 
             if manager.snapshot.screenRequiresRelaunch {
-                HStack(spacing: 8) {
+                HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "arrow.clockwise.circle.fill")
                         .foregroundStyle(.green)
+                        .padding(.top, 1)
                     Text("Screen Recording is granted. Quit and reopen OpenScreen for macOS to apply the new permission.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(.top, 4)
             } else if manager.snapshot.macOSMajorVersion >= 15 {
-                HStack(spacing: 8) {
+                HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "info.circle")
                         .foregroundStyle(.orange)
+                        .padding(.top, 1)
                     Text("macOS 15+: System Audio uses macOS's 'System Audio Recording Only' list (macOS does not expose a live read-back API). Once enabled in System Settings, audio records normally.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(.top, 4)
             }
         }
         .padding(24)
-        .frame(width: 580)
+        .frame(width: 600)
+        .fixedSize(horizontal: false, vertical: true)
+        .preferredColorScheme(services.darkMode ? .dark : .light)
         .onAppear {
             manager.startPolling()
         }
@@ -412,7 +435,9 @@ public final class PermissionsWindowController: NSObject, NSWindowDelegate {
     private var window: NSWindow?
 
     public func show() {
+        let appearance = NSAppearance(named: AppServicesStore.shared.darkMode ? .darkAqua : .aqua)
         if let existing = window {
+            existing.appearance = appearance
             PermissionsManager.shared.startPolling()
             existing.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
@@ -422,8 +447,12 @@ public final class PermissionsWindowController: NSObject, NSWindowDelegate {
         let win = NSWindow(contentViewController: hosting)
         win.title = "OpenScreen Permissions"
         win.styleMask = [.titled, .closable]
+        win.appearance = appearance
         win.isReleasedWhenClosed = false
         win.delegate = self
+        hosting.view.layoutSubtreeIfNeeded()
+        let fitting = hosting.sizeThatFits(in: CGSize(width: 600, height: 900))
+        win.setContentSize(NSSize(width: max(600, ceil(fitting.width)), height: max(420, ceil(fitting.height))))
         win.center()
         PermissionsManager.shared.startPolling()
         win.makeKeyAndOrderFront(nil)

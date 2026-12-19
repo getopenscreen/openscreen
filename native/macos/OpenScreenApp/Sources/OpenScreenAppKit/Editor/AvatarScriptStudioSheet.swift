@@ -1370,7 +1370,9 @@ public struct AvatarScriptStudioSheet: View {
 
     private var clipDurationSec: Double {
         if let clip = activeClip {
-            return max(1.0, (clip.sourceEndSec ?? clip.timelineEndSec) - clip.sourceStartSec)
+            let span = max(0.0, clip.timelineEndSec - clip.timelineStartSec)
+            let srcEnd = clip.sourceEndSec ?? (clip.sourceStartSec + span)
+            return max(1.0, srcEnd - clip.sourceStartSec)
         }
         return 10.0
     }

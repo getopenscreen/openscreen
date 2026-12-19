@@ -967,6 +967,9 @@ public struct FloatingInspectorView: View {
                     .foregroundStyle(p.fg2)
                 Spacer()
                 Button {
+                    webcamCropPanStart = nil
+                    webcamCropCornerStart = nil
+                    webcamCropPinchStartZoom = nil
                     controller.mutateComposition { $0.resetWebcamCrop() }
                 } label: {
                     HStack(spacing: 4) {
@@ -978,11 +981,17 @@ public struct FloatingInspectorView: View {
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3)
                     .background(p.surface2, in: RoundedRectangle(cornerRadius: 6))
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border, lineWidth: 1))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6)
+                            .stroke(p.border, lineWidth: 1)
+                            .allowsHitTesting(false)
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: 6))
                 }
                 .buttonStyle(.plain)
                 .disabled(!comp.hasCustomWebcamCrop)
             }
+            .zIndex(2)
 
             GeometryReader { geo in
                 let boxW = max(1, geo.size.width)
@@ -994,22 +1003,27 @@ public struct FloatingInspectorView: View {
                 let cropCGRect = CGRect(x: rectX, y: rectY, width: rectW, height: rectH)
 
                 ZStack(alignment: .topLeading) {
-                    // Underlying webcam thumbnail or styled framing canvas (raw source coordinates)
-                    Group {
-                        if let thumb = webcamCropThumb {
-                            Image(nsImage: thumb)
-                                .resizable()
-                                .scaledToFill()
-                        } else {
-                            LinearGradient(
-                                colors: [Color(hex: "#263c5e"), Color(hex: "#16243b")],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
+                    // Underlying webcam thumbnail or styled framing canvas (raw source coordinates).
+                    // SwiftUI `.clipped()`/`.clipShape()` clip painting only, NOT hit-testing; keep
+                    // hit-testing disabled on the aspect-filled image so its vertical overflow can
+                    // never occlude the `Reset` button above the crop box.
+                    Color.clear
+                        .frame(width: boxW, height: boxH)
+                        .overlay {
+                            if let thumb = webcamCropThumb {
+                                Image(nsImage: thumb)
+                                    .resizable()
+                                    .scaledToFill()
+                            } else {
+                                LinearGradient(
+                                    colors: [Color(hex: "#263c5e"), Color(hex: "#16243b")],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            }
                         }
-                    }
-                    .frame(width: boxW, height: boxH)
-                    .clipped()
+                        .clipped()
+                        .allowsHitTesting(false)
 
                     // Darkened scrim outside the active framing rect
                     Path { path in
@@ -1080,11 +1094,11 @@ public struct FloatingInspectorView: View {
                                 .overlay(Circle().stroke(p.brand, lineWidth: 1.5))
                                 .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
                         }
-                        .frame(width: 22, height: 22)
+                        .frame(width: 18, height: 18)
                         .contentShape(Rectangle())
                         .position(
-                            x: min(boxW - 5, max(5, handlePos.x)),
-                            y: min(boxH - 5, max(5, handlePos.y))
+                            x: min(boxW - 6, max(6, handlePos.x)),
+                            y: min(boxH - 6, max(6, handlePos.y))
                         )
                         .gesture(
                             DragGesture(minimumDistance: 1, coordinateSpace: .named("webcamCropBox"))
@@ -1151,7 +1165,13 @@ public struct FloatingInspectorView: View {
             }
             .frame(height: 136)
             .clipShape(RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.55), lineWidth: 1.25))
+            .contentShape(RoundedRectangle(cornerRadius: 10))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10)
+                    .stroke(Color.white.opacity(0.55), lineWidth: 1.25)
+                    .allowsHitTesting(false)
+            )
+            .zIndex(1)
 
             // Crop zoom slider (`1.00×` .. `3.00×`)
             sliderRow(

@@ -563,12 +563,12 @@ public final class NotesWindowController: NSObject, ObservableObject, NSWindowDe
         if panel == nil {
             let hosting = NSHostingController(rootView: NotesTeleprompterView(controller: self))
             let p = FloatingHUDPanel(
-                contentRect: NSRect(x: 100, y: 180, width: 472, height: 348),
+                contentRect: NSRect(x: 100, y: 180, width: 484, height: 348),
                 styleMask: [.titled, .closable, .resizable, .utilityWindow, .nonactivatingPanel],
                 backing: .buffered,
                 defer: false
             )
-            p.minSize = NSSize(width: 390, height: 260)
+            p.minSize = NSSize(width: 460, height: 280)
             p.title = "OpenScreen Notes"
             p.level = .floating
             p.appearance = NSAppearance(named: .darkAqua)
@@ -576,6 +576,7 @@ public final class NotesWindowController: NSObject, ObservableObject, NSWindowDe
             p.isReleasedWhenClosed = false
             p.delegate = self
             p.contentViewController = hosting
+            p.setContentSize(NSSize(width: 484, height: 348))
             self.panel = p
         }
         panel?.orderFrontRegardless()
@@ -962,6 +963,8 @@ private struct NotesTeleprompterView: View {
                             .font(.system(size: 11, weight: .semibold))
                         Text("Mirror")
                             .font(.system(size: 11, weight: .medium))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                     .foregroundStyle(controller.state.isMirrored ? Color(hex: "#0a0d12") : Color(hex: "#e6e9ef"))
                     .padding(.horizontal, 8)
@@ -995,6 +998,8 @@ private struct NotesTeleprompterView: View {
                             .font(.system(size: 11, weight: .bold))
                         Text(controller.state.isAutoScrolling ? "Pause" : "Teleprompter")
                             .font(.system(size: 11.5, weight: .semibold))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                     .foregroundStyle(controller.state.isAutoScrolling ? Color(hex: "#0a0d12") : .white)
                     .padding(.horizontal, 10)
@@ -1017,7 +1022,9 @@ private struct NotesTeleprompterView: View {
                     Text("\(Int(controller.state.scrollSpeedPxPerSec))px/s")
                         .font(.system(size: 10.5, design: .monospaced))
                         .foregroundStyle(muted)
-                        .frame(width: 44, alignment: .trailing)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .frame(minWidth: 44, alignment: .trailing)
                 }
 
                 Spacer()
@@ -1030,6 +1037,8 @@ private struct NotesTeleprompterView: View {
                             .font(.system(size: 11, weight: .semibold))
                         Text("Top")
                             .font(.system(size: 11, weight: .medium))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                     .foregroundStyle(Color(hex: "#e6e9ef"))
                     .padding(.horizontal, 8)
@@ -1049,6 +1058,7 @@ private struct NotesTeleprompterView: View {
                 .scaleEffect(x: controller.state.isMirrored ? -1 : 1, y: 1)
                 .background(surface)
         }
+        .frame(minWidth: 460, idealWidth: 484, minHeight: 280, idealHeight: 348)
         .background(Color(hex: "#0a0d12"))
         .preferredColorScheme(.dark)
         .onReceive(timer) { _ in

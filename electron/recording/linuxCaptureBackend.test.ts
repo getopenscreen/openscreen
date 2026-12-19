@@ -215,20 +215,21 @@ describe("X11 source resolution at the start of a take", () => {
 		).resolves.toEqual({ kind: "window", windowId: 12345 });
 		expect(listScreens).not.toHaveBeenCalled();
 	});
-	it("reads the displays after the screens are listed", async () => {
-		const order: string[] = [];
-		await resolveLiveX11CaptureSource(
-			{ id: "screen:411:0", display_id: "7" },
-			async () => {
-				order.push("screens");
-				return liveScreens;
-			},
-			() => {
-				order.push("displays");
-				return displays;
-			},
-		);
-		expect(order).toEqual(["screens", "displays"]);
+	it("rejects a layout change during screen enumeration", async () => {
+		let currentDisplays = displays;
+		await expect(
+			resolveLiveX11CaptureSource(
+				{ id: "screen:411:0", display_id: "7" },
+				async () => {
+					currentDisplays = displays.map((display) => ({
+						...display,
+						bounds: { ...display.bounds, x: 1920 - display.bounds.x },
+					}));
+					return liveScreens;
+				},
+				() => currentDisplays,
+			),
+		).rejects.toThrow("display layout changed");
 	});
 	it("fails the take when listing the screens fails", async () => {
 		await expect(

@@ -104,19 +104,34 @@ function displayForX11DisplayId(
 	return matches[0];
 }
 
+function x11DisplayLayout(displays: readonly Display[]): string {
+	return displays
+		.map(({ id, bounds, scaleFactor }) =>
+			[id, bounds.x, bounds.y, bounds.width, bounds.height, scaleFactor].join(","),
+		)
+		.sort()
+		.join(";");
+}
+
 /**
  * Resolve `picked` against what is live when the take starts. The caller passes one
  * snapshot of its selection: a pick committed while the screens are being listed must
  * not retarget a take that already began. Screens are listed only for a screen pick,
- * and the displays are read after that listing, so both describe the same moment.
+ * and display geometry must stay stable across that listing.
  */
 export async function resolveLiveX11CaptureSource(
 	picked: { id?: string; display_id?: string } | null,
 	listScreens: () => Promise<readonly LiveScreenSource[]>,
 	listDisplays: () => readonly Display[],
 ): Promise<NativeLinuxCaptureSource> {
-	const liveScreens = picked?.id?.startsWith("screen:") ? await listScreens() : [];
-	return resolveX11CaptureSource(picked, listDisplays(), liveScreens);
+	if (!picked?.id?.startsWith("screen:")) return resolveX11CaptureSource(picked, [], []);
+	const layout = x11DisplayLayout(listDisplays());
+	const liveScreens = await listScreens();
+	const displays = listDisplays();
+	if (layout !== x11DisplayLayout(displays)) {
+		throw new Error("The X11 display layout changed while starting recording. Try again.");
+	}
+	return resolveX11CaptureSource(picked, displays, liveScreens);
 }
 
 /**

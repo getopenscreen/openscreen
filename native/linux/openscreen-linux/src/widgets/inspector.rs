@@ -803,7 +803,8 @@ impl FloatingInspectorWidget {
         if !self.session.in_commit.get()
             && self.stack.visible_child_name().as_deref() == Some("selection")
         {
-            if let Some(sel) = self.active_selection.borrow().clone() {
+            let active = self.active_selection.borrow().clone();
+            if let Some(sel) = active {
                 if selection_exists_in_doc(doc, &sel) {
                     self.show_selection(Some(&sel));
                 } else {

@@ -1399,89 +1399,91 @@ public struct EditClipModalView: View {
         let compactHeight = (bounds.maxHeight ?? 800) < 700
         let previewHeight: CGFloat = compactHeight ? 210 : 280
 
-        VStack(alignment: .leading, spacing: compactHeight ? 10 : 12) {
-            // Pinned Header (`18_edit_clip_open.png` & `19_edit_clip_dragged.png`)
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(i18n.string("inspector.editClip"))
-                        .font(.system(size: 19, weight: .semibold))
-                        .foregroundStyle(p.fgEmphasis)
-                    Text(asset?.label ?? "screen.mp4")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(p.muted)
-                }
-                Spacer()
-                Button {
-                    stopPlayback()
-                    closeEditorModal(onClose, fallback: dismiss)
-                } label: {
-                    LucideIconView("close", size: 15, strokeWidth: 2.0, fallback: "xmark")
-                        .foregroundStyle(p.muted)
-                        .frame(width: 28, height: 28)
-                }
-                .buttonStyle(.osPlain)
-                .help(i18n.string("settings.cancel"))
-            }
-
-            if hostSize != nil {
-                ViewThatFits(in: .vertical) {
-                    editClipMiddleContent(previewHeight: previewHeight, palette: p)
-                    ScrollView(.vertical) {
-                        editClipMiddleContent(previewHeight: previewHeight, palette: p)
-                            .padding(.trailing, 4)
+        CappedModalHeightLayout(maxHeight: bounds.maxHeight) {
+            VStack(alignment: .leading, spacing: compactHeight ? 10 : 12) {
+                // Pinned Header (`18_edit_clip_open.png` & `19_edit_clip_dragged.png`)
+                HStack(alignment: .top) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(i18n.string("inspector.editClip"))
+                            .font(.system(size: 19, weight: .semibold))
+                            .foregroundStyle(p.fgEmphasis)
+                        Text(asset?.label ?? "screen.mp4")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(p.muted)
                     }
+                    Spacer()
+                    Button {
+                        stopPlayback()
+                        closeEditorModal(onClose, fallback: dismiss)
+                    } label: {
+                        LucideIconView("close", size: 15, strokeWidth: 2.0, fallback: "xmark")
+                            .foregroundStyle(p.muted)
+                            .frame(width: 28, height: 28)
+                    }
+                    .buttonStyle(.osPlain)
+                    .help(i18n.string("settings.cancel"))
                 }
-            } else {
-                editClipMiddleContent(previewHeight: previewHeight, palette: p)
-            }
 
-            // Pinned Footer
-            HStack(spacing: 10) {
-                Button(i18n.string("clip.reset"), action: reset)
-                    .disabled(!isActiveClipDirty)
+                if hostSize != nil {
+                    ViewThatFits(in: .vertical) {
+                        editClipMiddleContent(previewHeight: previewHeight, palette: p)
+                            .fixedSize(horizontal: false, vertical: true)
+                        ScrollView(.vertical) {
+                            editClipMiddleContent(previewHeight: previewHeight, palette: p)
+                                .padding(.trailing, 4)
+                        }
+                    }
+                } else {
+                    editClipMiddleContent(previewHeight: previewHeight, palette: p)
+                }
+
+                // Pinned Footer
+                HStack(spacing: 10) {
+                    Button(i18n.string("clip.reset"), action: reset)
+                        .disabled(!isActiveClipDirty)
+                        .buttonStyle(.osPlain)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(isActiveClipDirty ? p.fg2 : p.muted)
+                        .padding(.horizontal, 14)
+                        .frame(height: 36)
+                        .background(p.surface2, in: RoundedRectangle(cornerRadius: 9))
+
+                    Spacer()
+
+                    Button(i18n.string("settings.cancel")) {
+                        stopPlayback()
+                        closeEditorModal(onClose, fallback: dismiss)
+                    }
                     .buttonStyle(.osPlain)
                     .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(isActiveClipDirty ? p.fg2 : p.muted)
+                    .foregroundStyle(p.fg2)
                     .padding(.horizontal, 14)
                     .frame(height: 36)
                     .background(p.surface2, in: RoundedRectangle(cornerRadius: 9))
 
-                Spacer()
-
-                Button(i18n.string("settings.cancel")) {
-                    stopPlayback()
-                    closeEditorModal(onClose, fallback: dismiss)
-                }
-                .buttonStyle(.osPlain)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(p.fg2)
-                .padding(.horizontal, 14)
-                .frame(height: 36)
-                .background(p.surface2, in: RoundedRectangle(cornerRadius: 9))
-
-                Button {
-                    applyAllEditsAndClose()
-                } label: {
-                    HStack(spacing: 6) {
-                        LucideIconView("pencil", size: 13, strokeWidth: 2.0, fallback: "pencil")
-                        Text(i18n.string("clip.apply"))
+                    Button {
+                        applyAllEditsAndClose()
+                    } label: {
+                        HStack(spacing: 6) {
+                            LucideIconView("pencil", size: 13, strokeWidth: 2.0, fallback: "pencil")
+                            Text(i18n.string("clip.apply"))
+                        }
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(isDirty ? p.accentOn : p.muted)
+                        .padding(.horizontal, 16)
+                        .frame(height: 36)
+                        .background(isDirty ? p.brand : p.surface2, in: RoundedRectangle(cornerRadius: 9))
+                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(isDirty ? Color.clear : p.border, lineWidth: 1))
                     }
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(isDirty ? p.accentOn : p.muted)
-                    .padding(.horizontal, 16)
-                    .frame(height: 36)
-                    .background(isDirty ? p.brand : p.surface2, in: RoundedRectangle(cornerRadius: 9))
-                    .overlay(RoundedRectangle(cornerRadius: 9).stroke(isDirty ? Color.clear : p.border, lineWidth: 1))
+                    .buttonStyle(.osPlain)
+                    .disabled(!isDirty)
                 }
-                .buttonStyle(.osPlain)
-                .disabled(!isDirty)
             }
+            .padding(.horizontal, 22)
+            .padding(.top, 14)
+            .padding(.bottom, 16)
+            .frame(width: bounds.width, alignment: .top)
         }
-        .padding(.horizontal, 22)
-        .padding(.top, 14)
-        .padding(.bottom, 16)
-        .frame(width: bounds.width, alignment: .top)
-        .frame(maxHeight: bounds.maxHeight)
         .background(p.surface)
         .osDefaultCursor()
         .onAppear {

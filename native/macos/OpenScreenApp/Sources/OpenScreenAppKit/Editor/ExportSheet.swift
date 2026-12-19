@@ -240,84 +240,86 @@ public struct ExportSheetView: View {
     public var body: some View {
         let p = services.palette
         let bounds = EditorResponsiveLayout.modalBounds(idealWidth: 960, idealHeight: nil, hostSize: hostSize)
-        VStack(alignment: .leading, spacing: 20) {
-            // Pinned Header (`20_dialog_export.png`, top-aligned 960x389 card)
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(i18n.string("export.heading"))
-                        .font(.system(size: 20, weight: .semibold))
-                        .foregroundStyle(p.fgEmphasis)
-                    Text(i18n.string("export.subtitle"))
-                        .font(.system(size: 13))
-                        .foregroundStyle(p.muted)
-                }
-                Spacer()
-                Button {
-                    if coordinator.isExporting {
-                        coordinator.cancel()
-                    } else {
-                        closeEditorModal(onClose, fallback: dismiss)
+        CappedModalHeightLayout(maxHeight: bounds.maxHeight) {
+            VStack(alignment: .leading, spacing: 20) {
+                // Pinned Header (`20_dialog_export.png`, top-aligned 960x389 card)
+                HStack(alignment: .top) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(i18n.string("export.heading"))
+                            .font(.system(size: 20, weight: .semibold))
+                            .foregroundStyle(p.fgEmphasis)
+                        Text(i18n.string("export.subtitle"))
+                            .font(.system(size: 13))
+                            .foregroundStyle(p.muted)
                     }
-                } label: {
-                    LucideIconView("close", size: 15, strokeWidth: 2.0, fallback: "xmark")
-                        .foregroundStyle(p.muted)
-                        .frame(width: 28, height: 28)
-                        .contentShape(Rectangle())
+                    Spacer()
+                    Button {
+                        if coordinator.isExporting {
+                            coordinator.cancel()
+                        } else {
+                            closeEditorModal(onClose, fallback: dismiss)
+                        }
+                    } label: {
+                        LucideIconView("close", size: 15, strokeWidth: 2.0, fallback: "xmark")
+                            .foregroundStyle(p.muted)
+                            .frame(width: 28, height: 28)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.osPlain)
+                    .help(i18n.string("export.cancel"))
                 }
-                .buttonStyle(.osPlain)
-                .help(i18n.string("export.cancel"))
-            }
 
-            // Middle controls: adaptive vertical scroll ONLY if host window is shorter than content
-            if hostSize != nil {
-                ViewThatFits(in: .vertical) {
-                    exportMiddleBody(palette: p)
-                    ScrollView(.vertical) {
+                // Middle controls: adaptive vertical scroll ONLY if host window is shorter than content
+                if hostSize != nil {
+                    ViewThatFits(in: .vertical) {
                         exportMiddleBody(palette: p)
-                            .padding(.trailing, 4)
+                            .fixedSize(horizontal: false, vertical: true)
+                        ScrollView(.vertical) {
+                            exportMiddleBody(palette: p)
+                                .padding(.trailing, 4)
+                        }
                     }
+                } else {
+                    exportMiddleBody(palette: p)
                 }
-            } else {
-                exportMiddleBody(palette: p)
-            }
 
-            // Pinned Footer: right-aligned Cancel + solid mint Export MP4 / GIF
-            HStack(spacing: 10) {
-                Spacer()
-                Button(coordinator.isExporting ? i18n.string("export.cancelExport") : i18n.string("export.cancel")) {
-                    if coordinator.isExporting {
-                        coordinator.cancel()
-                    } else {
-                        closeEditorModal(onClose, fallback: dismiss)
+                // Pinned Footer: right-aligned Cancel + solid mint Export MP4 / GIF
+                HStack(spacing: 10) {
+                    Spacer()
+                    Button(coordinator.isExporting ? i18n.string("export.cancelExport") : i18n.string("export.cancel")) {
+                        if coordinator.isExporting {
+                            coordinator.cancel()
+                        } else {
+                            closeEditorModal(onClose, fallback: dismiss)
+                        }
                     }
-                }
-                .buttonStyle(.osPlain)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(p.fg2)
-                .padding(.horizontal, 16)
-                .frame(height: 36)
-                .background(p.surface2, in: RoundedRectangle(cornerRadius: 9))
-
-                Button {
-                    chooseSavePathAndExport()
-                } label: {
-                    HStack(spacing: 7) {
-                        LucideIconView("download", size: 14, strokeWidth: 2.0, fallback: "square.and.arrow.up")
-                        Text(format == .mp4 ? i18n.string("export.exportMp4") : i18n.string("export.exportGif"))
-                    }
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(p.accentOn)
+                    .buttonStyle(.osPlain)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(p.fg2)
                     .padding(.horizontal, 16)
                     .frame(height: 36)
-                    .background(p.brand, in: RoundedRectangle(cornerRadius: 9))
+                    .background(p.surface2, in: RoundedRectangle(cornerRadius: 9))
+
+                    Button {
+                        chooseSavePathAndExport()
+                    } label: {
+                        HStack(spacing: 7) {
+                            LucideIconView("download", size: 14, strokeWidth: 2.0, fallback: "square.and.arrow.up")
+                            Text(format == .mp4 ? i18n.string("export.exportMp4") : i18n.string("export.exportGif"))
+                        }
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(p.accentOn)
+                        .padding(.horizontal, 16)
+                        .frame(height: 36)
+                        .background(p.brand, in: RoundedRectangle(cornerRadius: 9))
+                    }
+                    .buttonStyle(.osPlain)
+                    .disabled(coordinator.isExporting || controller.isEmptyProject)
                 }
-                .buttonStyle(.osPlain)
-                .disabled(coordinator.isExporting || controller.isEmptyProject)
             }
+            .padding(24)
+            .frame(width: bounds.width)
         }
-        .padding(24)
-        .frame(width: bounds.width)
-        .frame(maxHeight: bounds.maxHeight)
         .background(p.surface)
         .osDefaultCursor()
         .background {

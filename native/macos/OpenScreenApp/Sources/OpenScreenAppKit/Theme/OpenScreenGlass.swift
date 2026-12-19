@@ -248,6 +248,8 @@ public enum OpenScreenFloatingGlassHost {
         rootView.needsLayout = true
         embeddedView.needsLayout = true
         rootView.layoutSubtreeIfNeeded()
+        rootView.needsDisplay = true
+        embeddedView.needsDisplay = true
     }
 
     /// Creates the tight panel's root `contentView` wrapping `embeddedView` (e.g. a transparent `NSHostingView`).

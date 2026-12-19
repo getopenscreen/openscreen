@@ -36,13 +36,38 @@ public enum EditorTimelineHotkey: Equatable, Sendable {
 
 /// Pure, layout-independent keyboard router for Escape dismissal and single-key timeline hotkeys.
 public enum EditorKeyboardRouter {
+    @MainActor
+    public static func isAppKitPopoverWindow(_ window: NSWindow) -> Bool {
+        if window is FloatingHUDPopoverPanel {
+            return false
+        }
+        return window.className.localizedCaseInsensitiveContains("popover")
+    }
+
+    @MainActor
+    public static func hasVisibleAppKitPopover(
+        for eventWindow: NSWindow?,
+        allWindows: [NSWindow]? = nil
+    ) -> Bool {
+        if let eventWindow, isAppKitPopoverWindow(eventWindow) {
+            return true
+        }
+        if let children = eventWindow?.childWindows,
+           children.contains(where: { $0.isVisible && isAppKitPopoverWindow($0) }) {
+            return true
+        }
+        let windows = allWindows ?? (NSApp?.windows ?? [])
+        return windows.contains { $0.isVisible && isAppKitPopoverWindow($0) }
+    }
+
     public static func routeEscape(
         isCapturingShortcut: Bool,
+        hasVisiblePopover: Bool = false,
         activeModal: EditorModalKind,
         openMenu: TopBarMenuKind,
         hasSelection: Bool
     ) -> EditorEscapeAction {
-        if isCapturingShortcut { return .passThrough }
+        if isCapturingShortcut || hasVisiblePopover { return .passThrough }
         if activeModal != .none { return .closeModal }
         if openMenu != .none { return .closeMenu }
         if hasSelection { return .clearSelection }
@@ -226,6 +251,65 @@ public struct EditorResponsiveLayout: Equatable, Sendable {
     }
 }
 
+/// Shrink-wraps a modal card to its natural intrinsic height when shorter than `maxHeight`,
+/// while capping cleanly to `maxHeight` on compact windows so internal `ViewThatFits` / `ScrollView`
+/// containers scroll without SwiftUI `.frame(maxHeight:)` stretching blank bands on tall windows.
+public struct CappedModalHeightLayout: Layout {
+    public let maxHeight: CGFloat?
+
+    public init(maxHeight: CGFloat?) {
+        self.maxHeight = maxHeight
+    }
+
+    public func sizeThatFits(
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) -> CGSize {
+        guard let first = subviews.first else { return .zero }
+        let cappedHeight: CGFloat? = {
+            switch (proposal.height, maxHeight) {
+            case let (p?, m?): return min(p, m)
+            case let (p?, nil): return p
+            case let (nil, m?): return m
+            case (nil, nil): return nil
+            }
+        }()
+        let childSize = first.sizeThatFits(
+            ProposedViewSize(width: proposal.width, height: cappedHeight)
+        )
+        let finalHeight = cappedHeight.map { min(childSize.height, $0) } ?? childSize.height
+        return CGSize(width: childSize.width, height: finalHeight)
+    }
+
+    public func placeSubviews(
+        in bounds: CGRect,
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) {
+        guard let first = subviews.first else { return }
+        first.place(
+            at: bounds.origin,
+            anchor: .topLeading,
+            proposal: ProposedViewSize(width: bounds.width, height: bounds.height)
+        )
+    }
+}
+
+/// Lightweight signal allowing `EditorShellView` to notify its hosting `EditorToolTipHostingView`
+/// when structural UI state (mode, facet, modal, menu, locale) changes without a window resize.
+@MainActor
+public final class EditorToolTipRefreshSignal {
+    public var onNeedsSync: (@MainActor () -> Void)?
+
+    public init() {}
+
+    public func requestSync() {
+        onNeedsSync?()
+    }
+}
+
 private struct EditorResizePointerModifier: ViewModifier {
     let horizontal: Bool
 
@@ -381,6 +465,7 @@ public struct EditorShellView: View {
     }
 
     public var onHandoffToHudRecord: ((Bool) -> Void)?
+    public var toolTipRefreshSignal: EditorToolTipRefreshSignal?
 
     public init(
         controller: AppDocumentController,
@@ -392,6 +477,7 @@ public struct EditorShellView: View {
         initialMenu: TopBarMenuKind = .none,
         initialInspectorScrollBottom: Bool = false,
         initialCaptionsOpen: Bool = false,
+        toolTipRefreshSignal: EditorToolTipRefreshSignal? = nil,
         onHandoffToHudRecord: ((Bool) -> Void)? = nil
     ) {
         self.controller = controller
@@ -403,6 +489,7 @@ public struct EditorShellView: View {
         self._openMenu = State(initialValue: initialMenu)
         self._inspectorScrollBottom = State(initialValue: initialInspectorScrollBottom)
         self._showCaptionsSubpane = State(initialValue: initialCaptionsOpen)
+        self.toolTipRefreshSignal = toolTipRefreshSignal
         self.onHandoffToHudRecord = onHandoffToHudRecord
     }
 
@@ -616,9 +703,35 @@ public struct EditorShellView: View {
             if newMenu != .wordmark {
                 wordmarkHighlightIndex = -1
             }
+            toolTipRefreshSignal?.requestSync()
+        }
+        .onChange(of: activeModal) { _ in
+            toolTipRefreshSignal?.requestSync()
+        }
+        .onChange(of: controller.mode) { _ in
+            toolTipRefreshSignal?.requestSync()
+        }
+        .onChange(of: controller.selectedFacet) { _ in
+            toolTipRefreshSignal?.requestSync()
+        }
+        .onChange(of: controller.inspectorOpen) { _ in
+            toolTipRefreshSignal?.requestSync()
+        }
+        .onChange(of: controller.chatOpen) { _ in
+            toolTipRefreshSignal?.requestSync()
+        }
+        .onChange(of: controller.selection) { _ in
+            toolTipRefreshSignal?.requestSync()
+        }
+        .onChange(of: i18n.currentLocale) { _ in
+            toolTipRefreshSignal?.requestSync()
+        }
+        .onChange(of: controller.document.project.id) { _ in
+            toolTipRefreshSignal?.requestSync()
         }
         .onAppear {
             installKeyboardMonitor()
+            toolTipRefreshSignal?.requestSync()
         }
         .onDisappear {
             removeKeyboardMonitor()
@@ -667,8 +780,10 @@ public struct EditorShellView: View {
                 return event
             }
             if event.keyCode == 53 {
+                let hasPopover = EditorKeyboardRouter.hasVisibleAppKitPopover(for: event.window)
                 let action = EditorKeyboardRouter.routeEscape(
                     isCapturingShortcut: services.isCapturingShortcut,
+                    hasVisiblePopover: hasPopover,
                     activeModal: activeModal,
                     openMenu: openMenu,
                     hasSelection: controller.selection != nil
@@ -2007,6 +2122,295 @@ public struct EditorShellView: View {
 }
 
 @MainActor
+private final class EditorToolTipOwner: NSObject, NSViewToolTipOwner {
+    struct Key: Hashable {
+        let viewId: ObjectIdentifier
+        let tag: NSView.ToolTipTag
+    }
+
+    private var textByKey: [Key: String] = [:]
+
+    func setText(_ text: String, forView view: NSView, tag: NSView.ToolTipTag) {
+        textByKey[Key(viewId: ObjectIdentifier(view), tag: tag)] = text
+    }
+
+    func removeAll() {
+        textByKey.removeAll()
+    }
+
+    func removeEntries(forView view: NSView) {
+        let targetId = ObjectIdentifier(view)
+        textByKey = textByKey.filter { $0.key.viewId != targetId }
+    }
+
+    @objc func view(
+        _ view: NSView,
+        stringForToolTip tag: NSView.ToolTipTag,
+        point: NSPoint,
+        userData data: UnsafeMutableRawPointer?
+    ) -> String {
+        textByKey[Key(viewId: ObjectIdentifier(view), tag: tag)] ?? ""
+    }
+}
+
+/// Pure-native AppKit `NSHostingView` subclass that bridges SwiftUI `.help(...)` accessibility
+/// regions to explicit AppKit `NSView.addToolTip(_:owner:userData:)` tags on the exact hit-tested
+/// target views. Uses zero repeating timers (debounced idle sync only), skips playback/scrubbing,
+/// and never resets AppKit's tooltip hover countdown when registered rects are unchanged.
+@MainActor
+final class EditorToolTipHostingView<Content: View>: NSHostingView<Content> {
+    private struct ToolTipSpec {
+        let targetView: NSView
+        let targetId: ObjectIdentifier
+        let rect: NSRect
+        let text: String
+    }
+
+    private struct RegisteredEntry {
+        weak var targetView: NSView?
+        let targetId: ObjectIdentifier
+        let tag: NSView.ToolTipTag
+        let rect: NSRect
+        let text: String
+    }
+
+    var shouldDeferToolTipSync: (@MainActor () -> Bool)?
+
+    private let toolTipOwner = EditorToolTipOwner()
+    private var registeredEntries: [RegisteredEntry] = []
+    private var pendingSyncWorkItem: DispatchWorkItem?
+    private var scrollObserver: NSObjectProtocol?
+
+    var registeredToolTipCount: Int {
+        registeredEntries.count
+    }
+
+    var registeredToolTipTexts: [String] {
+        registeredEntries.map(\.text)
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            pendingSyncWorkItem?.cancel()
+            pendingSyncWorkItem = nil
+            if let scrollObserver {
+                NotificationCenter.default.removeObserver(scrollObserver)
+                self.scrollObserver = nil
+            }
+            clearRegisteredToolTips()
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil else { return }
+        if scrollObserver == nil {
+            scrollObserver = NotificationCenter.default.addObserver(
+                forName: NSScrollView.didEndLiveScrollNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] note in
+                MainActor.assumeIsolated {
+                    guard let self, let win = self.window else { return }
+                    let scrollView = note.object as? NSView
+                    if scrollView?.window === win {
+                        self.scheduleToolTipSync(delay: 0.12)
+                    }
+                }
+            }
+        }
+        scheduleToolTipSync(delay: 0.12)
+    }
+
+    override func layout() {
+        super.layout()
+        scheduleToolTipSync()
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        super.mouseUp(with: event)
+        scheduleToolTipSync()
+    }
+
+    override func removeAllToolTips() {
+        super.removeAllToolTips()
+        let selfId = ObjectIdentifier(self)
+        registeredEntries.removeAll { $0.targetId == selfId }
+        toolTipOwner.removeEntries(forView: self)
+        scheduleToolTipSync()
+    }
+
+    func scheduleToolTipSync(delay: TimeInterval = 0.15) {
+        pendingSyncWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                self?.syncToolTipsNow()
+            }
+        }
+        pendingSyncWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+    }
+
+    func syncToolTipsNow(allowHiddenWindow: Bool = false) {
+        pendingSyncWorkItem?.cancel()
+        pendingSyncWorkItem = nil
+        guard let window,
+              (allowHiddenWindow || window.isVisible),
+              !(shouldDeferToolTipSync?() ?? false),
+              bounds.width >= 2,
+              bounds.height >= 2 else {
+            return
+        }
+
+        let requireHitMatch = !allowHiddenWindow && window.alphaValue > 0.01
+        let nextSpecs = collectAccessibleToolTipSpecs(in: window, requireHitTestMatch: requireHitMatch)
+        if specsMatchRegistered(nextSpecs) {
+            return
+        }
+
+        clearRegisteredToolTips()
+        var nextEntries: [RegisteredEntry] = []
+        nextEntries.reserveCapacity(nextSpecs.count)
+        for spec in nextSpecs {
+            let tag = spec.targetView.addToolTip(spec.rect, owner: toolTipOwner, userData: nil)
+            toolTipOwner.setText(spec.text, forView: spec.targetView, tag: tag)
+            nextEntries.append(
+                RegisteredEntry(
+                    targetView: spec.targetView,
+                    targetId: spec.targetId,
+                    tag: tag,
+                    rect: spec.rect,
+                    text: spec.text
+                )
+            )
+        }
+        registeredEntries = nextEntries
+    }
+
+    private func clearRegisteredToolTips() {
+        for entry in registeredEntries {
+            entry.targetView?.removeToolTip(entry.tag)
+        }
+        registeredEntries.removeAll()
+        toolTipOwner.removeAll()
+    }
+
+    private func specsMatchRegistered(_ specs: [ToolTipSpec]) -> Bool {
+        guard specs.count == registeredEntries.count else { return false }
+        for (lhs, rhs) in zip(specs, registeredEntries) {
+            if lhs.targetId != rhs.targetId || lhs.text != rhs.text {
+                return false
+            }
+            if abs(lhs.rect.minX - rhs.rect.minX) > 0.5
+                || abs(lhs.rect.minY - rhs.rect.minY) > 0.5
+                || abs(lhs.rect.width - rhs.rect.width) > 0.5
+                || abs(lhs.rect.height - rhs.rect.height) > 0.5 {
+                return false
+            }
+        }
+        return true
+    }
+
+    private func collectAccessibleToolTipSpecs(
+        in window: NSWindow,
+        requireHitTestMatch: Bool
+    ) -> [ToolTipSpec] {
+        var specs: [ToolTipSpec] = []
+        var seenDedupKeys = Set<String>()
+        var visited = Set<ObjectIdentifier>()
+        var queue: [(element: Any, depth: Int)] = []
+        var head = 0
+        let maxDepth = 18
+        let maxVisited = 800
+
+        if let roots = accessibilityChildren() {
+            for root in roots {
+                queue.append((root, 0))
+            }
+        }
+
+        while head < queue.count && visited.count < maxVisited {
+            let (raw, depth) = queue[head]
+            head += 1
+            let obj = raw as AnyObject
+            if !visited.insert(ObjectIdentifier(obj)).inserted {
+                continue
+            }
+            guard let ax = raw as? any NSAccessibilityProtocol else { continue }
+
+            if let rawHelp = ax.accessibilityHelp() {
+                let help = rawHelp.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !help.isEmpty {
+                    let screenFrame = ax.accessibilityFrame()
+                    if screenFrame.width >= 4 && screenFrame.height >= 4 {
+                        let windowRect = window.convertFromScreen(screenFrame)
+                        let hostRect = convert(windowRect, from: nil).intersection(bounds)
+                        if hostRect.width >= 4 && hostRect.height >= 4 {
+                            let visible = !requireHitTestMatch || accessibilityHitMatches(
+                                screenCenter: NSPoint(x: screenFrame.midX, y: screenFrame.midY),
+                                expectedHelp: help
+                            )
+                            if visible {
+                                let windowCenter = NSPoint(x: windowRect.midX, y: windowRect.midY)
+                                let superviewPoint = superview?.convert(windowCenter, from: nil) ?? windowCenter
+                                let targetView = hitTest(superviewPoint) ?? self
+                                if !(targetView is NarrationTextView) && (targetView.toolTip ?? "").isEmpty {
+                                    let targetRect = targetView.convert(windowRect, from: nil).intersection(targetView.bounds)
+                                    if targetRect.width >= 4 && targetRect.height >= 4 {
+                                        let targetId = ObjectIdentifier(targetView)
+                                        let dedupKey = "\(targetId)|\(Int(targetRect.minX.rounded()))|\(Int(targetRect.minY.rounded()))|\(Int(targetRect.width.rounded()))|\(Int(targetRect.height.rounded()))|\(help)"
+                                        if seenDedupKeys.insert(dedupKey).inserted {
+                                            specs.append(
+                                                ToolTipSpec(
+                                                    targetView: targetView,
+                                                    targetId: targetId,
+                                                    rect: targetRect,
+                                                    text: help
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if depth < maxDepth, let children = ax.accessibilityChildren() {
+                for child in children {
+                    queue.append((child, depth + 1))
+                }
+            }
+        }
+
+        return specs
+    }
+
+    private func accessibilityHitMatches(screenCenter: NSPoint, expectedHelp: String) -> Bool {
+        var current: Any? = accessibilityHitTest(screenCenter)
+        var hops = 0
+        while let node = current, hops < 6 {
+            if let ax = node as? any NSAccessibilityProtocol {
+                if let h = ax.accessibilityHelp()?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   h == expectedHelp {
+                    return true
+                }
+                if (node as AnyObject) === self {
+                    break
+                }
+                current = ax.accessibilityParent()
+            } else {
+                break
+            }
+            hops += 1
+        }
+        return false
+    }
+}
+
+@MainActor
 public final class EditorMainWindowController: NSObject, NSWindowDelegate {
     public static let shared = EditorMainWindowController()
 
@@ -2014,9 +2418,57 @@ public final class EditorMainWindowController: NSObject, NSWindowDelegate {
     public private(set) var window: NSWindow?
     public var onHandoffToHudRecord: ((Bool) -> Void)?
     private var themeCancellable: AnyCancellable?
+    private weak var toolTipHostingView: EditorToolTipHostingView<EditorShellView>?
 
     public var isVisible: Bool {
         window?.isVisible ?? false
+    }
+
+    public var registeredToolTipCount: Int {
+        toolTipHostingView?.registeredToolTipCount ?? 0
+    }
+
+    public var registeredToolTipTexts: [String] {
+        toolTipHostingView?.registeredToolTipTexts ?? []
+    }
+
+    public func syncToolTipsImmediatelyForTesting() {
+        toolTipHostingView?.layoutSubtreeIfNeeded()
+        toolTipHostingView?.syncToolTipsNow(allowHiddenWindow: true)
+    }
+
+    private func makeEditorHostingView(
+        initialModal: EditorModalKind,
+        initialMenu: TopBarMenuKind,
+        initialInspectorScrollBottom: Bool,
+        initialCaptionsOpen: Bool
+    ) -> EditorToolTipHostingView<EditorShellView> {
+        let signal = EditorToolTipRefreshSignal()
+        let hv = EditorToolTipHostingView(
+            rootView: EditorShellView(
+                controller: controller,
+                initialModal: initialModal,
+                initialMenu: initialMenu,
+                initialInspectorScrollBottom: initialInspectorScrollBottom,
+                initialCaptionsOpen: initialCaptionsOpen,
+                toolTipRefreshSignal: signal,
+                onHandoffToHudRecord: onHandoffToHudRecord
+            )
+        )
+        hv.sizingOptions = []
+        hv.autoresizingMask = [.width, .height]
+        if #available(macOS 13.3, *) {
+            hv.safeAreaRegions = []
+        }
+        let ctrl = controller
+        hv.shouldDeferToolTipSync = { [weak ctrl] in
+            (ctrl?.playing ?? false) || (ctrl?.isScrubbing ?? false)
+        }
+        signal.onNeedsSync = { [weak hv] in
+            hv?.scheduleToolTipSync()
+        }
+        toolTipHostingView = hv
+        return hv
     }
 
     public func show(
@@ -2027,25 +2479,18 @@ public final class EditorMainWindowController: NSObject, NSWindowDelegate {
     ) {
         if let existing = window {
             if initialModal != .none || initialMenu != .none || initialInspectorScrollBottom || initialCaptionsOpen {
-                let hv = NSHostingView(
-                    rootView: EditorShellView(
-                        controller: controller,
-                        initialModal: initialModal,
-                        initialMenu: initialMenu,
-                        initialInspectorScrollBottom: initialInspectorScrollBottom,
-                        initialCaptionsOpen: initialCaptionsOpen,
-                        onHandoffToHudRecord: onHandoffToHudRecord
-                    )
+                existing.contentView = makeEditorHostingView(
+                    initialModal: initialModal,
+                    initialMenu: initialMenu,
+                    initialInspectorScrollBottom: initialInspectorScrollBottom,
+                    initialCaptionsOpen: initialCaptionsOpen
                 )
-                hv.sizingOptions = []
-                if #available(macOS 13.3, *) {
-                    hv.safeAreaRegions = []
-                }
-                existing.contentView = hv
             }
             existing.allowsToolTipsWhenApplicationIsInactive = true
+            existing.acceptsMouseMovedEvents = true
             existing.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
+            toolTipHostingView?.scheduleToolTipSync(delay: 0.12)
             return
         }
 
@@ -2070,25 +2515,17 @@ public final class EditorMainWindowController: NSObject, NSWindowDelegate {
         win.toolbarStyle = .unified
         win.isMovableByWindowBackground = false
         win.allowsToolTipsWhenApplicationIsInactive = true
+        win.acceptsMouseMovedEvents = true
         win.appearance = NSAppearance(named: AppServicesStore.shared.darkMode ? .darkAqua : .aqua)
         win.minSize = EditorResponsiveLayout.minWindowSize
         win.center()
         win.delegate = self
-        let hv = NSHostingView(
-            rootView: EditorShellView(
-                controller: controller,
-                initialModal: initialModal,
-                initialMenu: initialMenu,
-                initialInspectorScrollBottom: initialInspectorScrollBottom,
-                initialCaptionsOpen: initialCaptionsOpen,
-                onHandoffToHudRecord: onHandoffToHudRecord
-            )
+        win.contentView = makeEditorHostingView(
+            initialModal: initialModal,
+            initialMenu: initialMenu,
+            initialInspectorScrollBottom: initialInspectorScrollBottom,
+            initialCaptionsOpen: initialCaptionsOpen
         )
-        hv.sizingOptions = []
-        if #available(macOS 13.3, *) {
-            hv.safeAreaRegions = []
-        }
-        win.contentView = hv
         win.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         self.window = win

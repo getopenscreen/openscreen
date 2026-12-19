@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import Metal
 import OpenScreenCoreBridge
 import SwiftUI
 import XCTest
@@ -760,5 +761,266 @@ final class ResponsiveLayoutTests: XCTestCase {
         let previewOutsidePoint = NSPoint(x: 180, y: 420)
         XCTAssertTrue(textView.dismissToolbarIfOutsideWindowPoint(previewOutsidePoint))
         XCTAssertFalse(textView.isToolbarVisible)
+    }
+
+    // MARK: - 13. MAC-L2: HUD Dynamic Camera Eye Expansion & Shrink-Back Without Clipping
+
+    func testMACL2HUDExpandsForCameraEyeAndShrinksBackWithoutRightEdgeClip() throws {
+        let sigOff = HUDPanelGeometry.contentSignature(
+            isVertical: false,
+            compactVertical: false,
+            captureWebcam: false,
+            isRecording: false,
+            isSaving: false,
+            sourceTitle: "Screen",
+            updateVersion: nil,
+            localeCode: "EN"
+        )
+        let sigOn = HUDPanelGeometry.contentSignature(
+            isVertical: false,
+            compactVertical: false,
+            captureWebcam: true,
+            isRecording: false,
+            isSaving: false,
+            sourceTitle: "Screen",
+            updateVersion: nil,
+            localeCode: "EN"
+        )
+        XCTAssertNotEqual(sigOff, sigOn, "Camera Eye toggle must change HUD layout signature")
+
+        let (configDir, services) = try makeIsolatedServices()
+        defer { try? FileManager.default.removeItem(at: configDir) }
+        let hud = FloatingHUDController()
+        let capture = NativeScreenCaptureManager()
+        let webcam = WebcamCaptureManager()
+        let i18n = LocalizationManager(locale: "en")
+
+        capture.captureWebcam = false
+        hud.show(capture: capture, webcam: webcam, i18n: i18n, services: services)
+        hud.panel?.isReleasedWhenClosed = false
+        hud.panel?.alphaValue = 0
+        defer { hud.hide() }
+
+        let panel = try XCTUnwrap(hud.panel)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.06))
+        hud.syncPanelSizeToFittingContent()
+        let widthWithoutEye = panel.frame.width
+
+        // Toggle Camera ON while idle (inserts 34pt Eye button) + trigger concurrent Combine sync
+        capture.captureWebcam = true
+        hud.schedulePanelSizeSync()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+        hud.syncPanelSizeToFittingContent()
+        let widthWithEye = panel.frame.width
+        XCTAssertGreaterThan(
+            widthWithEye,
+            widthWithoutEye + 25,
+            "Enabling Camera Eye while idle must widen FloatingHUDPanel & glass host by >= 25pt"
+        )
+
+        // Toggle Camera OFF -> panel must shrink cleanly back to idle width without getting stuck wide
+        capture.captureWebcam = false
+        hud.schedulePanelSizeSync()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+        hud.syncPanelSizeToFittingContent()
+        XCTAssertLessThan(
+            panel.frame.width,
+            widthWithEye - 20,
+            "Disabling Camera Eye must shrink FloatingHUDPanel cleanly back toward idle width"
+        )
+        XCTAssertEqual(panel.frame.width, widthWithoutEye, accuracy: 4.0)
+    }
+
+    // MARK: - 14. MAC-L3: Dual Frame / Vertical / PiP / CamOnly Strict Stage Bounds & Atomic Viewport
+
+    func testMACL3DualFrameAndAllLayoutsStayStrictlyInsideStageAcrossClipTransitions() throws {
+        var doc = AppDocumentController.makeSampleDemoDocument()
+        let baseAsset = try XCTUnwrap(doc.assets.first)
+
+        // Asset C (no webcam) + Asset D (4K webcam + 640x360 screen clip) inside the SAME Dual Frame region
+        var assetNoCam = baseAsset
+        assetNoCam.id = "asset_nocam"
+        assetNoCam.cameraTrack = nil
+        assetNoCam.video = AxcutAssetVideoModel(codec: "h264", width: 1920, height: 1080, fps: 30)
+
+        var assetWithCam = baseAsset
+        assetWithCam.id = "asset_withcam"
+        assetWithCam.video = AxcutAssetVideoModel(codec: "h264", width: 640, height: 360, fps: 30)
+        assetWithCam.cameraTrack = AxcutCameraTrackModel(
+            sourcePath: "/tmp/qa-webcam-clipd.mp4",
+            startMs: 0,
+            offsetMs: 0,
+            visible: true
+        )
+
+        doc.assets = [assetNoCam, assetWithCam]
+        doc.timeline.clips = [
+            AxcutClipModel(
+                id: "clip_c",
+                assetId: assetNoCam.id,
+                sourceStartSec: 0,
+                sourceEndSec: 10,
+                timelineStartSec: 0,
+                timelineEndSec: 10,
+                wordRefs: [],
+                origin: .user,
+                reason: "qa-nocam",
+                cropRegion: nil,
+                rotation: nil,
+                insertedSpeech: nil
+            ),
+            AxcutClipModel(
+                id: "clip_d",
+                assetId: assetWithCam.id,
+                sourceStartSec: 0,
+                sourceEndSec: 10,
+                timelineStartSec: 10,
+                timelineEndSec: 20,
+                wordRefs: [],
+                origin: .user,
+                reason: "qa-withcam",
+                cropRegion: nil,
+                rotation: nil,
+                insertedSpeech: nil
+            ),
+        ]
+        doc.layoutRegions = [
+            LayoutRegionModel(id: "lay_dual", startMs: 0, endMs: 20_000, clipId: nil, preset: .dualFrame),
+        ]
+
+        let controller = AppDocumentController(document: doc)
+        let stageSizes = [CGSize(width: 760, height: 420), CGSize(width: 1280, height: 720)]
+
+        for stageSize in stageSizes {
+            // 1) Seek onto Clip C (Dual Frame, no cam -> full-width screen, no webcam)
+            controller.seek(to: 5.0)
+            let paramsC = MetalSceneParamsBuilder.build(from: controller, stageSize: stageSize)
+            let vpC = try XCTUnwrap(paramsC.screenViewportRect)
+            let stageC = try XCTUnwrap(paramsC.stageCanvasRect)
+            XCTAssertEqual(paramsC.webcamRectNorm, .zero)
+            XCTAssertGreaterThanOrEqual(vpC.x, stageC.x - 0.5)
+            XCTAssertLessThanOrEqual(vpC.x + vpC.z, stageC.x + stageC.z + 0.5)
+
+            // 2) Seek directly onto Clip D (Dual Frame, WITH cam) -> viewport MUST shrink atomically
+            //    with webcamRectNorm so the webcam tile NEVER overflows past the right edge of stageCanvasRect!
+            controller.seek(to: 15.0)
+            let paramsD = MetalSceneParamsBuilder.build(from: controller, stageSize: stageSize)
+            let vpD = try XCTUnwrap(paramsD.screenViewportRect)
+            let stageD = try XCTUnwrap(paramsD.stageCanvasRect)
+            XCTAssertLessThan(
+                vpD.z,
+                vpC.z - 20,
+                "Dual Frame screen viewport must narrow atomically when transitioning from no-cam Clip C to cam Clip D"
+            )
+            XCTAssertGreaterThan(paramsD.webcamRectNorm.z, 0.1)
+
+            let camMinX = vpD.x + paramsD.webcamRectNorm.x * vpD.z
+            let camMaxX = camMinX + paramsD.webcamRectNorm.z * vpD.z
+            let camMinY = vpD.y + paramsD.webcamRectNorm.y * vpD.w
+            let camMaxY = camMinY + paramsD.webcamRectNorm.w * vpD.w
+            XCTAssertGreaterThanOrEqual(camMinX, stageD.x - 0.5, "Dual Frame webcam left edge must stay inside stage")
+            XCTAssertLessThanOrEqual(camMaxX, stageD.x + stageD.z + 0.5, "Dual Frame webcam right edge must NEVER overflow stage")
+            XCTAssertGreaterThanOrEqual(camMinY, stageD.y - 0.5, "Dual Frame webcam top edge must stay inside stage")
+            XCTAssertLessThanOrEqual(camMaxY, stageD.y + stageD.w + 0.5, "Dual Frame webcam bottom edge must stay inside stage")
+        }
+
+        // 3) Verify EVERY layout preset across wide/narrow/square/portrait ratios stays inside canvasRect
+        let clip = try XCTUnwrap(controller.previewClip)
+        let presets: [LayoutPresetModel] = [.dualFrame, .verticalStack, .pictureInPicture, .cameraOnly, .noWebcam]
+        let ratios = ["16:9", "4:3", "1:1", "9:16", "21:9", "auto"]
+        for preset in presets {
+            for ratio in ratios {
+                var comp = controller.composition
+                comp.layoutPreset = preset
+                comp.aspectRatio = ratio
+                let layout = PreviewStageLayout(
+                    size: CGSize(width: 800, height: 480),
+                    composition: comp,
+                    clip: clip,
+                    hasCamera: true
+                )
+                let stage = layout.canvasRect
+                XCTAssertGreaterThanOrEqual(layout.screen.minX, stage.minX - 0.5)
+                XCTAssertLessThanOrEqual(layout.screen.maxX, stage.maxX + 0.5)
+                XCTAssertGreaterThanOrEqual(layout.screen.minY, stage.minY - 0.5)
+                XCTAssertLessThanOrEqual(layout.screen.maxY, stage.maxY + 0.5)
+                if layout.cameraVisible {
+                    let cam = layout.cameraInHost
+                    XCTAssertGreaterThanOrEqual(cam.minX, stage.minX - 0.5, "preset=\(preset) ratio=\(ratio)")
+                    XCTAssertLessThanOrEqual(cam.maxX, stage.maxX + 0.5, "preset=\(preset) ratio=\(ratio)")
+                    XCTAssertGreaterThanOrEqual(cam.minY, stage.minY - 0.5, "preset=\(preset) ratio=\(ratio)")
+                    XCTAssertLessThanOrEqual(cam.maxY, stage.maxY + 0.5, "preset=\(preset) ratio=\(ratio)")
+                }
+            }
+        }
+
+        // 4) Verify updated MSL shader (with stageCanvasNorm & stageClipAlpha) compiles cleanly on Metal GPU
+        if let device = MTLCreateSystemDefaultDevice() {
+            XCTAssertNotNil(
+                MetalZeroCopyPipelines(device: device),
+                "Updated MetalZeroCopyPipelines MSL shader with stage rounded-rect clip must compile cleanly"
+            )
+        }
+    }
+
+    // MARK: - 15. MAC-L5: ExportSheet & EditClipModal Shrink-Wrap Intrinsic Height On Tall Windows
+
+    func testMACL5ExportAndEditClipModalsShrinkWrapNaturalHeightOnTallWindows() throws {
+        let (configDir, services) = try makeIsolatedServices()
+        defer { try? FileManager.default.removeItem(at: configDir) }
+        let controller = AppDocumentController(document: AppDocumentController.makeSampleDemoDocument())
+        let i18n = LocalizationManager(locale: "en")
+        let tallHostSize = CGSize(width: 1438, height: 898)
+
+        // Mount ExportSheet inside a 1438x898 host and measure its natural card height via intrinsicContentSize
+        let exportView = ExportSheetView(
+            controller: controller,
+            i18n: i18n,
+            services: services,
+            hostSize: tallHostSize
+        )
+        let exportHost = NSHostingView(rootView: exportView)
+        exportHost.sizingOptions = [.intrinsicContentSize]
+        exportHost.layoutSubtreeIfNeeded()
+        let exportSize = exportHost.fittingSize
+        XCTAssertLessThanOrEqual(exportSize.width, 961)
+        XCTAssertGreaterThan(exportSize.height, 260)
+        XCTAssertLessThan(
+            exportSize.height,
+            520,
+            "ExportSheet must shrink-wrap its natural ~390pt card height at 1438x898 instead of stretching to 850pt"
+        )
+
+        // Compact 960x680 window must remain 100% unclipped inside bounds.maxHeight (632pt)
+        let compactSize = CGSize(width: 960, height: 680)
+        let (expWin, _, expCompactFit) = runOffscreenLayoutPass(
+            ExportSheetView(controller: controller, i18n: i18n, services: services, hostSize: compactSize),
+            size: compactSize
+        )
+        defer {
+            expWin.contentView = nil
+            expWin.orderOut(nil)
+        }
+        XCTAssertLessThanOrEqual(expCompactFit.width, compactSize.width - 48 + 1)
+        XCTAssertLessThanOrEqual(expCompactFit.height, compactSize.height - 48 + 1)
+
+        // EditClipModalView must also cap cleanly without over-stretching on tall windows
+        let firstClipId = try XCTUnwrap(controller.document.timeline.clips.first?.id)
+        let editHost = NSHostingView(
+            rootView: EditClipModalView(
+                controller: controller,
+                i18n: i18n,
+                services: services,
+                clipId: firstClipId,
+                hostSize: tallHostSize
+            )
+        )
+        editHost.sizingOptions = [.intrinsicContentSize]
+        editHost.layoutSubtreeIfNeeded()
+        XCTAssertLessThan(
+            editHost.fittingSize.height,
+            800,
+            "EditClipModalView must shrink-wrap naturally at 1438x898 instead of stretching to 850pt"
+        )
     }
 }

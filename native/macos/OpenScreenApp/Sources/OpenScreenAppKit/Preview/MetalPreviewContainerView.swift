@@ -1130,6 +1130,7 @@ public final class WebcamSegmentationController: ObservableObject, @unchecked Se
 /// hit testing. Camera coordinates are relative to the background canvas.
 struct PreviewStageLayout {
     let canvas: CGSize
+    let canvasOrigin: CGPoint
     let screen: CGRect
     let border: CGFloat
     let camera: CGRect
@@ -1138,6 +1139,20 @@ struct PreviewStageLayout {
     let screenCover: Bool
     let cameraVisible: Bool
     let cameraCornerRadius: CGFloat
+
+    var canvasRect: CGRect {
+        CGRect(origin: canvasOrigin, size: canvas)
+    }
+
+    /// Camera rectangle in the same host coordinate space as `screen` and `canvasRect`.
+    var cameraInHost: CGRect {
+        CGRect(
+            x: canvasOrigin.x + camera.minX,
+            y: canvasOrigin.y + camera.minY,
+            width: camera.width,
+            height: camera.height
+        )
+    }
 
     init(
         size: CGSize,
@@ -1183,6 +1198,7 @@ struct PreviewStageLayout {
         let effectivePreset: LayoutPresetModel = effectiveHasCamera ? comp.layoutPreset : .noWebcam
 
         canvas = CGSize(width: canvasW, height: canvasH)
+        self.canvasOrigin = canvasOrigin
         border = borderPx
 
         switch effectivePreset {
@@ -1221,14 +1237,14 @@ struct PreviewStageLayout {
             let bw = isRow ? (1.0 + gap + camAlong) : 1.0
             let bh = isRow ? unitSH : (unitSH + gap + camAlong)
             let scale = min(contentW / bw, contentH / bh)
-            let ox = (canvasW - bw * scale) * 0.5
-            let oy = (canvasH - bh * scale) * 0.5
-            let sw = max(1, scale)
-            let sh = max(1, unitSH * scale)
-            let cw = max(1, unitCW * scale)
-            let ch = max(1, unitCH * scale)
-            let cx = isRow ? (ox + (1.0 + gap) * scale) : ox
-            let cy = isRow ? oy : (oy + (unitSH + gap) * scale)
+            let ox = max(0, (canvasW - bw * scale) * 0.5)
+            let oy = max(0, (canvasH - bh * scale) * 0.5)
+            let sw = max(1, min(canvasW - ox, scale))
+            let sh = max(1, min(canvasH - oy, unitSH * scale))
+            let cx = isRow ? min(canvasW, ox + (1.0 + gap) * scale) : ox
+            let cy = isRow ? oy : min(canvasH, oy + (unitSH + gap) * scale)
+            let cw = max(1, min(canvasW - cx, unitCW * scale))
+            let ch = max(1, min(canvasH - cy, unitCH * scale))
 
             screenOrigin = CGPoint(x: ox, y: oy)
             screen = CGRect(x: canvasOrigin.x + ox, y: canvasOrigin.y + oy, width: sw, height: sh)
@@ -1384,6 +1400,19 @@ public enum MetalSceneParamsBuilder {
             clip: controller.previewClip,
             hasCamera: hasCamera
         )
+        params.screenViewportRect = SIMD4<Float>(
+            Float(stageLayout.screen.minX),
+            Float(stageLayout.screen.minY),
+            Float(stageLayout.screen.width),
+            Float(stageLayout.screen.height)
+        )
+        params.stageCanvasRect = SIMD4<Float>(
+            Float(stageLayout.canvasRect.minX),
+            Float(stageLayout.canvasRect.minY),
+            Float(stageLayout.canvasRect.width),
+            Float(stageLayout.canvasRect.height)
+        )
+        params.stageCornerRadiusPx = 16
         params.hideScreenLayer = !stageLayout.screenVisible || controller.isEmptyProject
 
         if stageLayout.cameraVisible {
@@ -1822,7 +1851,17 @@ public struct MetalPreviewContainerView: View {
     @State private var reticleDragStart: (id: String, cx: Double, cy: Double)?
     @State private var annotationDragStart: (id: String, x: Double, y: Double, w: Double, h: Double)?
     @State private var annotationResizeStart: (id: String, x: Double, y: Double, w: Double, h: Double)?
+    private struct LiveClipStageKey: Equatable {
+        let startSec: Double?
+        let path: String?
+        let hasCamera: Bool
+        let cropRegion: AxcutClipCropRegionModel?
+        let sourceWidth: UInt32?
+        let sourceHeight: UInt32?
+    }
+
     @State private var liveLayoutPreset: LayoutPresetModel?
+    @State private var liveClipStageKey: LiveClipStageKey?
     @State private var activeCaptionText: String?
     @State private var activeAnnotationIds: [String] = []
     @State private var hasSyncedPlayheadOverlays: Bool = false
@@ -1851,6 +1890,18 @@ public struct MetalPreviewContainerView: View {
         if liveLayoutPreset != nextLayout {
             liveLayoutPreset = nextLayout
         }
+        let clip = controller.previewClip
+        let nextClipKey = LiveClipStageKey(
+            startSec: clip?.startSec,
+            path: clip?.path,
+            hasCamera: clip?.camera != nil,
+            cropRegion: clip?.cropRegion,
+            sourceWidth: clip?.sourceVideo?.width,
+            sourceHeight: clip?.sourceVideo?.height
+        )
+        if liveClipStageKey != nextClipKey {
+            liveClipStageKey = nextClipKey
+        }
         let nextCaption = controller.previewPlan?.caption(at: sec)
         if activeCaptionText != nextCaption {
             activeCaptionText = nextCaption
@@ -1865,8 +1916,11 @@ public struct MetalPreviewContainerView: View {
     }
 
     public var body: some View {
+        let clipStageKey = liveClipStageKey
         GeometryReader { geo in
-            let hasCamera = controller.previewClip?.camera != nil
+            let hasCamera = hasSyncedPlayheadOverlays
+                ? (clipStageKey?.hasCamera ?? (controller.previewClip?.camera != nil))
+                : (controller.previewClip?.camera != nil)
             let effectiveComp: EditorCompositionSettings = {
                 var c = controller.composition
                 c.layoutPreset = hasSyncedPlayheadOverlays

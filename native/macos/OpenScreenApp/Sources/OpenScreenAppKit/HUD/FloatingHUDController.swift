@@ -1,8 +1,119 @@
 import AppKit
 import Combine
+import Darwin
 import Foundation
 import OpenScreenCoreBridge
 import SwiftUI
+
+/// Enables macOS WindowServer background cursor updates (`SetsCursorInBackground`) via
+/// safe runtime lookup so `.nonactivatingPanel` HUD controls display `openHand` / `pointingHand`
+/// even while another application (e.g. OBS) is frontmost.
+@MainActor
+public enum HUDBackgroundCursorSupport {
+    private static var attempted: Bool = false
+    private static var enabled: Bool = false
+
+    @discardableResult
+    public static func enableIfAvailable() -> Bool {
+        if attempted { return enabled }
+        attempted = true
+        typealias CGSConnectionID = Int32
+        typealias DefaultConnFn = @convention(c) () -> CGSConnectionID
+        typealias SetConnPropFn = @convention(c) (CGSConnectionID, CGSConnectionID, CFString, CFTypeRef) -> Int32
+
+        guard let handle = dlopen(nil, RTLD_LAZY) else { return false }
+        defer { dlclose(handle) }
+        let connSym = dlsym(handle, "CGSMainConnectionID") ?? dlsym(handle, "_CGSDefaultConnection")
+        let propSym = dlsym(handle, "CGSSetConnectionProperty")
+        guard let connSym, let propSym else { return false }
+
+        let getConn = unsafeBitCast(connSym, to: DefaultConnFn.self)
+        let setProp = unsafeBitCast(propSym, to: SetConnPropFn.self)
+        let cid = getConn()
+        guard cid != 0, let trueVal = kCFBooleanTrue else { return false }
+        let status = setProp(cid, cid, "SetsCursorInBackground" as CFString, trueVal)
+        enabled = (status == 0)
+        return enabled
+    }
+}
+
+/// Shared panel-level cursor coordinator for `.nonactivatingPanel` HUD windows so hovering
+/// adjacent buttons, the grip handle, disabled buttons, and empty glass chrome resolves cleanly
+/// via a single `.activeAlways` pass without competing `mouseExited -> arrow` races.
+@MainActor
+final class HUDPanelCursorCoordinator {
+    private struct WeakRegion {
+        weak var view: NSView?
+        let provider: @MainActor () -> OSCursorKind
+    }
+
+    private var regions: [ObjectIdentifier: WeakRegion] = [:]
+    private var lastAppliedCursor: OSCursorKind?
+
+    func register(view: NSView, provider: @escaping @MainActor () -> OSCursorKind) {
+        pruneDeadRegions()
+        regions[ObjectIdentifier(view)] = WeakRegion(view: view, provider: provider)
+    }
+
+    func unregister(view: NSView) {
+        regions.removeValue(forKey: ObjectIdentifier(view))
+    }
+
+    func resolveCursorKind(atWindowPoint windowPoint: NSPoint, in window: NSWindow) -> OSCursorKind {
+        pruneDeadRegions()
+        // Prioritize active drag handles (`.grabActive` / `.grabIdle`), then enabled interactive controls.
+        var fallbackMatch: OSCursorKind = .default
+        for entry in regions.values {
+            guard let view = entry.view,
+                  view.window === window,
+                  !view.isHiddenOrHasHiddenAncestor,
+                  view.bounds.width > 0,
+                  view.bounds.height > 0 else {
+                continue
+            }
+            let local = view.convert(windowPoint, from: nil)
+            guard view.bounds.contains(local) else { continue }
+            let kind = entry.provider()
+            if kind == .grabActive || kind == .grabIdle {
+                return kind
+            }
+            if kind != .default {
+                fallbackMatch = kind
+            }
+        }
+        return fallbackMatch
+    }
+
+    func applyCursor(atWindowPoint windowPoint: NSPoint, in window: NSWindow) {
+        let resolved = resolveCursorKind(atWindowPoint: windowPoint, in: window)
+        // Re-apply whenever inactive because the frontmost app may restore arrow on mouse movement.
+        if lastAppliedCursor != resolved || !NSApp.isActive {
+            resolved.legacyNSCursor.set()
+            lastAppliedCursor = resolved
+        }
+    }
+
+    func resetOnPanelExit(in window: NSWindow) {
+        pruneDeadRegions()
+        // Never interrupt an active grip drag if the mouse temporarily leaves bounds.
+        for entry in regions.values {
+            if entry.view?.window === window, entry.provider() == .grabActive {
+                return
+            }
+        }
+        NSCursor.arrow.set()
+        lastAppliedCursor = nil
+    }
+
+    private func pruneDeadRegions() {
+        regions = regions.filter { $0.value.view != nil }
+    }
+}
+
+@MainActor
+protocol HUDCursorTrackablePanel: NSWindow {
+    var cursorCoordinator: HUDPanelCursorCoordinator { get }
+}
 
 /// Pure click-through geometry tester retained for hit-testing parity and unit test coverage.
 public enum HUDHitTester {
@@ -66,7 +177,23 @@ public enum HUDPanelGeometry {
     /// Extra safety margin along the HUD's growth axis so `.continuous` trailing corners and
     /// 1pt glass rim borders never clip flat when dynamic controls (Camera Eye, Recording timer,
     /// Update pill) appear.
-    public static let glassBorderSafetyPad: CGFloat = 2
+    public static let glassBorderSafetyPad: CGFloat = 4
+
+    /// Deterministic layout signature for dynamic HUD bar width/height changes so stale
+    /// measurements from a previous state (e.g. before Camera Eye appeared) never mask a resize.
+    public static func contentSignature(
+        isVertical: Bool,
+        compactVertical: Bool,
+        captureWebcam: Bool,
+        isRecording: Bool,
+        isSaving: Bool,
+        sourceTitle: String,
+        updateVersion: String?,
+        localeCode: String
+    ) -> String {
+        let orient = isVertical ? (compactVertical ? "Vc" : "V") : "H"
+        return "\(orient)|cam=\(captureWebcam ? 1 : 0)|rec=\(isRecording ? 1 : 0)|sav=\(isSaving ? 1 : 0)|src=\(sourceTitle)|upd=\(updateVersion ?? "")|loc=\(localeCode)"
+    }
 
     public static func verticalMetrics(forVisibleHeight visibleHeight: CGFloat) -> HUDVerticalMetrics {
         if visibleHeight <= 740 {
@@ -256,10 +383,11 @@ public enum HUDPanelGeometry {
     }
 }
 
-public final class FloatingHUDPanel: NSPanel {
+public final class FloatingHUDPanel: NSPanel, HUDCursorTrackablePanel {
     public override var canBecomeKey: Bool { true }
     public override var canBecomeMain: Bool { false }
     public var onCancelOperation: (() -> Void)?
+    let cursorCoordinator = HUDPanelCursorCoordinator()
 
     public override init(
         contentRect: NSRect,
@@ -270,6 +398,11 @@ public final class FloatingHUDPanel: NSPanel {
         super.init(contentRect: contentRect, styleMask: style, backing: backingStoreType, defer: flag)
         allowsToolTipsWhenApplicationIsInactive = true
         acceptsMouseMovedEvents = true
+        HUDBackgroundCursorSupport.enableIfAvailable()
+    }
+
+    public func resolveCursorKind(atWindowPoint point: NSPoint) -> OSCursorKind {
+        cursorCoordinator.resolveCursorKind(atWindowPoint: point, in: self)
     }
 
     public override func cancelOperation(_ sender: Any?) {
@@ -277,10 +410,11 @@ public final class FloatingHUDPanel: NSPanel {
     }
 }
 
-public final class FloatingHUDPopoverPanel: NSPanel {
+public final class FloatingHUDPopoverPanel: NSPanel, HUDCursorTrackablePanel {
     public override var canBecomeKey: Bool { true }
     public override var canBecomeMain: Bool { false }
     public var onCancelOperation: (() -> Void)?
+    let cursorCoordinator = HUDPanelCursorCoordinator()
 
     public override init(
         contentRect: NSRect,
@@ -291,6 +425,11 @@ public final class FloatingHUDPopoverPanel: NSPanel {
         super.init(contentRect: contentRect, styleMask: style, backing: backingStoreType, defer: flag)
         allowsToolTipsWhenApplicationIsInactive = true
         acceptsMouseMovedEvents = true
+        HUDBackgroundCursorSupport.enableIfAvailable()
+    }
+
+    public func resolveCursorKind(atWindowPoint point: NSPoint) -> OSCursorKind {
+        cursorCoordinator.resolveCursorKind(atWindowPoint: point, in: self)
     }
 
     public override func cancelOperation(_ sender: Any?) {
@@ -302,6 +441,21 @@ public enum HUDPopoverKind: Equatable, Sendable {
     case none
     case deviceSettings
     case language
+}
+
+private struct HUDMeasuredBar: Equatable {
+    let size: CGSize
+    let signature: String
+}
+
+private struct HUDMeasuredBarPreferenceKey: PreferenceKey {
+    static var defaultValue: HUDMeasuredBar? { nil }
+
+    static func reduce(value: inout HUDMeasuredBar?, nextValue: () -> HUDMeasuredBar?) {
+        if let next = nextValue(), next.size.width > 0, next.size.height > 0 {
+            value = next
+        }
+    }
 }
 
 private struct HUDMeasuredSizePreferenceKey: PreferenceKey {
@@ -342,6 +496,7 @@ public final class FloatingHUDController: ObservableObject {
     private var popoverHostingView: NSHostingView<FloatingHUDPopoverContentView>?
     private var lastMeasuredHorizontalSize: CGSize?
     private var lastMeasuredVerticalSize: CGSize?
+    private var latestMeasuredBar: HUDMeasuredBar?
     private var contentResizeCancellables = Set<AnyCancellable>()
     private var pendingSizeSyncTask: Task<Void, Never>?
 
@@ -385,6 +540,7 @@ public final class FloatingHUDController: ObservableObject {
         boundWebcam = webcam
         boundI18n = i18n
         boundServices = services
+        HUDBackgroundCursorSupport.enableIfAvailable()
 
         if panel == nil {
             let screenFrame = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
@@ -398,9 +554,7 @@ public final class FloatingHUDController: ObservableObject {
             )
             let hosting = NSHostingView(rootView: content)
             hosting.sizingOptions = []
-            hosting.layoutSubtreeIfNeeded()
-
-            let measured = hosting.fittingSize
+            let measured = measureIntrinsicBarSize(of: hosting)
             let initialSize: CGSize
             if isMeasuredSizeValid(measured, forVertical: isVertical) {
                 initialSize = HUDPanelGeometry.paddedBarSize(measured, isVertical: isVertical)
@@ -495,6 +649,7 @@ public final class FloatingHUDController: ObservableObject {
     public func toggleOrientation() {
         dismissActivePopover()
         isVertical.toggle()
+        latestMeasuredBar = nil
         guard let panel else { return }
         let visibleFrame = activeVisibleFrame(for: panel)
         compactVertical = visibleFrame.height <= 740
@@ -552,25 +707,67 @@ public final class FloatingHUDController: ObservableObject {
         installPopoverDismissMonitors()
     }
 
-    func updatePanelSizeIfNeeded(_ measured: CGSize) {
-        guard isMeasuredSizeValid(measured, forVertical: isVertical) else { return }
-        // Apply frame updates outside SwiftUI's in-flight `onPreferenceChange` layout transaction so
-        // `NSGlassEffectView` never caches a stale backing rect or clips the trailing rounded corner.
-        schedulePanelSizeSync(measuredHint: measured)
+    func currentContentSignature() -> String {
+        let updater = NativeUpdateController.shared
+        let rawTitle = boundCapture.selectedSource?.title ?? boundI18n.string("hud.source")
+        let sourceTitle = rawTitle.count > 24 ? (String(rawTitle.prefix(23)) + "…") : rawTitle
+        let updateVersion: String? = (!updater.isManagedChannel && !boundCapture.isRecording && !boundCapture.isSaving)
+            ? updater.preparedUpdate?.version
+            : nil
+        return HUDPanelGeometry.contentSignature(
+            isVertical: isVertical,
+            compactVertical: compactVertical,
+            captureWebcam: boundCapture.captureWebcam,
+            isRecording: boundCapture.isRecording,
+            isSaving: boundCapture.isSaving,
+            sourceTitle: sourceTitle,
+            updateVersion: updateVersion,
+            localeCode: boundI18n.descriptor.shortCode
+        )
     }
 
-    private func schedulePanelSizeSync(measuredHint: CGSize? = nil) {
+    func updatePanelSizeIfNeeded(_ measured: HUDMeasuredBar) {
+        guard isMeasuredSizeValid(measured.size, forVertical: isVertical) else { return }
+        latestMeasuredBar = measured
+        // Apply frame updates outside SwiftUI's in-flight `onPreferenceChange` layout transaction so
+        // `NSGlassEffectView` never caches a stale backing rect or clips the trailing rounded corner.
+        schedulePanelSizeSync()
+    }
+
+    func schedulePanelSizeSync() {
         pendingSizeSyncTask?.cancel()
         pendingSizeSyncTask = Task { @MainActor [weak self] in
             await Task.yield()
-            guard !Task.isCancelled else { return }
-            self?.syncPanelSizeToFittingContent(measuredHint: measuredHint)
+            guard !Task.isCancelled, let self else { return }
+            self.syncPanelSizeToFittingContent()
+            // If SwiftUI has not yet committed the new layout pass for a Combine property toggle
+            // (e.g. `captureWebcam` toggled ON while idle), run one follow-up pass after the next
+            // display frame so the panel and `NSGlassEffectView` are guaranteed to expand/shrink.
+            if self.latestMeasuredBar?.signature != self.currentContentSignature() {
+                try? await Task.sleep(nanoseconds: 35_000_000)
+                guard !Task.isCancelled else { return }
+                self.syncPanelSizeToFittingContent()
+            }
         }
     }
 
-    /// Synchronously recomputes the HUD panel frame from the live SwiftUI bar's fitting size +
-    /// measured hint and updates `NSGlassEffectView` / `NSHostingView` bounds so dynamic controls
-    /// (Camera Eye, Recording controls, Update badge, Source name) NEVER clip the right rounded corner.
+    private func measureIntrinsicBarSize(of hostingView: NSHostingView<FloatingHUDView>) -> CGSize {
+        let prevOptions = hostingView.sizingOptions
+        hostingView.sizingOptions = [.intrinsicContentSize]
+        hostingView.invalidateIntrinsicContentSize()
+        hostingView.layoutSubtreeIfNeeded()
+        let intrinsic = hostingView.intrinsicContentSize
+        let fit = hostingView.fittingSize
+        hostingView.sizingOptions = prevOptions
+        let resolvedW = intrinsic.width > 0 ? intrinsic.width : fit.width
+        let resolvedH = intrinsic.height > 0 ? intrinsic.height : fit.height
+        return CGSize(width: resolvedW, height: resolvedH)
+    }
+
+    /// Synchronously recomputes the HUD panel frame from the live SwiftUI bar's measured size /
+    /// intrinsic content size and updates `NSGlassEffectView` / `NSHostingView` bounds so dynamic
+    /// controls (Camera Eye, Recording controls, Update badge, Source name) NEVER clip the right
+    /// rounded corner and cleanly shrink back when removed.
     public func syncPanelSizeToFittingContent(measuredHint: CGSize? = nil) {
         guard let panel, let hudHostingView else { return }
         let visibleFrame = activeVisibleFrame(for: panel)
@@ -578,21 +775,30 @@ public final class FloatingHUDController: ObservableObject {
         if compactVertical != shouldCompactVertical {
             compactVertical = shouldCompactVertical
         }
-        hudHostingView.layoutSubtreeIfNeeded()
-        let fit = hudHostingView.fittingSize
-        let validFit = isMeasuredSizeValid(fit, forVertical: isVertical) ? fit : nil
+        let currentSig = currentContentSignature()
         let validHint = measuredHint.flatMap { isMeasuredSizeValid($0, forVertical: isVertical) ? $0 : nil }
+        let authoritativeMeasured: CGSize? = {
+            guard let bar = latestMeasuredBar,
+                  bar.signature == currentSig,
+                  isMeasuredSizeValid(bar.size, forVertical: isVertical) else {
+                return nil
+            }
+            return bar.size
+        }()
+        let fit = measureIntrinsicBarSize(of: hudHostingView)
+        let validFit = isMeasuredSizeValid(fit, forVertical: isVertical) ? fit : nil
+
         let rawSize: CGSize
-        switch (validFit, validHint) {
-        case let (f?, h?):
-            rawSize = CGSize(width: max(f.width, h.width), height: max(f.height, h.height))
-        case let (f?, nil):
-            rawSize = f
-        case let (nil, h?):
-            rawSize = h
-        case (nil, nil):
+        if let hint = validHint {
+            rawSize = hint
+        } else if let measured = authoritativeMeasured {
+            rawSize = measured
+        } else if let fit = validFit {
+            rawSize = fit
+        } else {
             return
         }
+
         let target = HUDPanelGeometry.paddedBarSize(rawSize, isVertical: isVertical)
         storeMeasuredSize(target, forVertical: isVertical)
         let nextFrame = HUDPanelGeometry.resizedFrame(
@@ -1028,10 +1234,22 @@ private final class HUDDragHandleNSView: NSView {
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
+        if let oldPanel = window as? HUDCursorTrackablePanel {
+            oldPanel.cursorCoordinator.unregister(view: self)
+        }
         if newWindow == nil, dragStartMouse != nil {
             NSCursor.pop()
             dragStartMouse = nil
             dragStartOrigin = nil
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let panel = window as? HUDCursorTrackablePanel {
+            panel.cursorCoordinator.register(view: self) { [weak self] in
+                (self?.dragStartMouse != nil) ? .grabActive : .grabIdle
+            }
         }
     }
 
@@ -1068,7 +1286,11 @@ private final class HUDDragHandleNSView: NSView {
 
     override func mouseExited(with event: NSEvent) {
         if dragStartMouse == nil {
-            NSCursor.arrow.set()
+            if let panel = window as? HUDCursorTrackablePanel {
+                panel.cursorCoordinator.applyCursor(atWindowPoint: event.locationInWindow, in: panel)
+            } else {
+                NSCursor.arrow.set()
+            }
         }
     }
 
@@ -1162,16 +1384,38 @@ public struct FloatingHUDView: View {
     private let amber = Color(hex: "#fbbf24")
 
     public var body: some View {
+        let updateVersion: String? = (!updater.isManagedChannel && !capture.isRecording && !capture.isSaving)
+            ? updater.preparedUpdate?.version
+            : nil
+        let layoutSignature = HUDPanelGeometry.contentSignature(
+            isVertical: hud.isVertical,
+            compactVertical: hud.compactVertical,
+            captureWebcam: capture.captureWebcam,
+            isRecording: capture.isRecording,
+            isSaving: capture.isSaving,
+            sourceTitle: sourceButtonTitle,
+            updateVersion: updateVersion,
+            localeCode: i18n.descriptor.shortCode
+        )
         hudBar
             .fixedSize()
+            .background(HUDPanelCursorTrackingRepresentable())
             .background(
                 GeometryReader { proxy in
                     Color.clear
-                        .preference(key: HUDMeasuredSizePreferenceKey.self, value: proxy.size)
+                        .preference(
+                            key: HUDMeasuredBarPreferenceKey.self,
+                            value: HUDMeasuredBar(size: proxy.size, signature: layoutSignature)
+                        )
                 }
             )
-            .onPreferenceChange(HUDMeasuredSizePreferenceKey.self) { measured in
-                hud.updatePanelSizeIfNeeded(measured)
+            .onPreferenceChange(HUDMeasuredBarPreferenceKey.self) { measured in
+                if let measured {
+                    hud.updatePanelSizeIfNeeded(measured)
+                }
+            }
+            .onChange(of: layoutSignature) { _ in
+                hud.schedulePanelSizeSync()
             }
             .preferredColorScheme(.dark)
     }
@@ -1629,6 +1873,7 @@ private struct FloatingHUDPopoverContentView: View {
             }
         }
         .fixedSize(horizontal: false, vertical: true)
+        .background(HUDPanelCursorTrackingRepresentable())
         .background(
             GeometryReader { proxy in
                 Color.clear
@@ -1925,19 +2170,92 @@ private struct FloatingHUDPopoverContentView: View {
     }
 }
 
-/// Non-hit-testing AppKit `.activeAlways` tracking-area cursor view so floating `.nonactivatingPanel`
-/// HUD buttons and chrome update `NSCursor` reliably even when OpenScreen is NOT the active app.
+/// Full-panel `.activeAlways` tracking surface driving `HUDPanelCursorCoordinator` so hovering
+/// the floating `.nonactivatingPanel` HUD updates `NSCursor` reliably even when another app is frontmost.
+private final class HUDPanelCursorTrackingNSView: NSView {
+    private var trackingArea: NSTrackingArea?
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea {
+            removeTrackingArea(trackingArea)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .mouseMoved, .cursorUpdate, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        guard let panel = window as? HUDCursorTrackablePanel else { return }
+        panel.cursorCoordinator.applyCursor(atWindowPoint: event.locationInWindow, in: panel)
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        guard let panel = window as? HUDCursorTrackablePanel else { return }
+        panel.cursorCoordinator.applyCursor(atWindowPoint: event.locationInWindow, in: panel)
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        guard let panel = window as? HUDCursorTrackablePanel else { return }
+        panel.cursorCoordinator.applyCursor(atWindowPoint: event.locationInWindow, in: panel)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        guard let panel = window as? HUDCursorTrackablePanel else { return }
+        panel.cursorCoordinator.resetOnPanelExit(in: panel)
+    }
+}
+
+private struct HUDPanelCursorTrackingRepresentable: NSViewRepresentable {
+    func makeNSView(context: Context) -> HUDPanelCursorTrackingNSView {
+        HUDPanelCursorTrackingNSView(frame: .zero)
+    }
+
+    func updateNSView(_ nsView: HUDPanelCursorTrackingNSView, context: Context) {}
+}
+
+/// Non-hit-testing AppKit `.activeAlways` cursor region registered with `HUDPanelCursorCoordinator`
+/// so floating `.nonactivatingPanel` HUD buttons update `NSCursor` reliably even when OpenScreen is NOT active.
 private final class HUDActiveAlwaysCursorNSView: NSView {
     var cursorKind: OSCursorKind = .default {
         didSet {
             if oldValue != cursorKind {
                 window?.invalidateCursorRects(for: self)
+                if let panel = window as? HUDCursorTrackablePanel {
+                    let pt = panel.mouseLocationOutsideOfEventStream
+                    if bounds.contains(convert(pt, from: nil)) {
+                        panel.cursorCoordinator.applyCursor(atWindowPoint: pt, in: panel)
+                    }
+                }
             }
         }
     }
     private var trackingArea: NSTrackingArea?
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if let oldPanel = window as? HUDCursorTrackablePanel {
+            oldPanel.cursorCoordinator.unregister(view: self)
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let panel = window as? HUDCursorTrackablePanel {
+            panel.cursorCoordinator.register(view: self) { [weak self] in
+                self?.cursorKind ?? .default
+            }
+        }
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -1959,23 +2277,33 @@ private final class HUDActiveAlwaysCursorNSView: NSView {
     }
 
     override func mouseEntered(with event: NSEvent) {
-        cursorKind.legacyNSCursor.set()
+        if let panel = window as? HUDCursorTrackablePanel {
+            panel.cursorCoordinator.applyCursor(atWindowPoint: event.locationInWindow, in: panel)
+        } else {
+            cursorKind.legacyNSCursor.set()
+        }
     }
 
     override func mouseMoved(with event: NSEvent) {
-        if cursorKind != .default {
+        if let panel = window as? HUDCursorTrackablePanel {
+            panel.cursorCoordinator.applyCursor(atWindowPoint: event.locationInWindow, in: panel)
+        } else if cursorKind != .default {
             cursorKind.legacyNSCursor.set()
         }
     }
 
     override func cursorUpdate(with event: NSEvent) {
-        if cursorKind != .default {
+        if let panel = window as? HUDCursorTrackablePanel {
+            panel.cursorCoordinator.applyCursor(atWindowPoint: event.locationInWindow, in: panel)
+        } else if cursorKind != .default {
             cursorKind.legacyNSCursor.set()
         }
     }
 
     override func mouseExited(with event: NSEvent) {
-        if cursorKind != .default {
+        if let panel = window as? HUDCursorTrackablePanel {
+            panel.cursorCoordinator.applyCursor(atWindowPoint: event.locationInWindow, in: panel)
+        } else if cursorKind != .default {
             NSCursor.arrow.set()
         }
     }

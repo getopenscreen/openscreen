@@ -179,6 +179,14 @@ public struct MetalSceneRenderParams: Equatable, Sendable {
     }
 
     public var webcamRectNorm: SIMD4<Float> = .zero // x, y, w, h relative to viewport; w=0 hidden
+    /// Authoritative logical screen viewport rect (`x, y, width, height` in host view points)
+    /// computed atomically alongside `webcamRectNorm` so screen and webcam layers stay in sync
+    /// across clip and layout transitions during high-frequency scrubbing.
+    public var screenViewportRect: SIMD4<Float>? = nil
+    /// Authoritative logical preview stage canvas rect (`x, y, width, height` in host view points)
+    /// matching the rounded wallpaper card so every Metal layer stays clipped inside stage bounds.
+    public var stageCanvasRect: SIMD4<Float>? = nil
+    public var stageCornerRadiusPx: Float = 16
     public var webcamShape: UInt32 = 1 // 0=circle, 1=rounded, 2=square, 3=block-rounded (no ring), 4=fullscreen (no ring)
     public var webcamMirror: Bool = true
     public var webcamBgMode: UInt32 = 0 // 0=original, 1=cutout, 2=blur, 3=custom
@@ -222,6 +230,7 @@ public final class MetalZeroCopyPipelines {
         float4 webcamNorm;
         float4 cursorState;
         float4 screenUV;
+        float4 stageCanvasNorm;
         float2 canvasSize;
         float cornerRadiusPx;
         float shadowIntensity;
@@ -230,7 +239,7 @@ public final class MetalZeroCopyPipelines {
         uint webcamShape;
         uint webcamMirror;
         uint screenColorRange;
-        uint _pad0;
+        float stageCornerRadiusPx;
         uint _pad1;
         uint _pad2;
     };
@@ -299,6 +308,17 @@ public final class MetalZeroCopyPipelines {
         return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
     }
 
+    float stageClipAlpha(float2 fragPosPx, constant SceneUniforms &u) {
+        if (u.stageCanvasNorm.z <= 0.0001 || u.stageCanvasNorm.w <= 0.0001) {
+            return 1.0;
+        }
+        float2 stageOrigin = u.stageCanvasNorm.xy * u.canvasSize;
+        float2 stageSize = max(float2(1.0), u.stageCanvasNorm.zw * u.canvasSize);
+        float2 localPx = fragPosPx - stageOrigin;
+        float d = sdRoundedBox(localPx - stageSize * 0.5, stageSize * 0.5, u.stageCornerRadiusPx);
+        return 1.0 - smoothstep(-1.0, 1.0, d);
+    }
+
     vertex QuadOut os_fullscreen_vertex(uint vid [[vertex_id]]) {
         const float2 pos[4] = { float2(-1, 1), float2(1, 1), float2(-1, -1), float2(1, -1) };
         const float2 uvs[4] = { float2(0, 0), float2(1, 0), float2(0, 1), float2(1, 1) };
@@ -353,7 +373,7 @@ public final class MetalZeroCopyPipelines {
         float2 vpSize = max(float2(1.0), u.viewportNorm.zw * u.canvasSize);
         float2 localPx = in.position.xy - vpOrigin;
         float d = sdRoundedBox(localPx - vpSize * 0.5, vpSize * 0.5, u.cornerRadiusPx);
-        float alpha = 1.0 - smoothstep(-1.0, 1.0, d);
+        float alpha = (1.0 - smoothstep(-1.0, 1.0, d)) * stageClipAlpha(in.position.xy, u);
         return float4(col.rgb, col.a * alpha);
     }
 
@@ -383,7 +403,7 @@ public final class MetalZeroCopyPipelines {
         float2 vpSize = max(float2(1.0), u.viewportNorm.zw * u.canvasSize);
         float2 localPx = in.position.xy - vpOrigin;
         float d = sdRoundedBox(localPx - vpSize * 0.5, vpSize * 0.5, u.cornerRadiusPx);
-        float alpha = 1.0 - smoothstep(-1.0, 1.0, d);
+        float alpha = (1.0 - smoothstep(-1.0, 1.0, d)) * stageClipAlpha(in.position.xy, u);
         return float4(rgb, alpha);
     }
 
@@ -424,7 +444,7 @@ public final class MetalZeroCopyPipelines {
                      : (u.webcamShape == 3u ? clamp(minDim * 0.06, 8.0, 24.0)
                      : 0.0));
         float d = sdRoundedBox(localPx - pipSize * 0.5, pipSize * 0.5, radius);
-        float shapeMask = 1.0 - smoothstep(-1.0, 1.0, d);
+        float shapeMask = (1.0 - smoothstep(-1.0, 1.0, d)) * stageClipAlpha(in.position.xy, u);
         float showRing = (u.webcamShape <= 2u) ? 1.0 : 0.0;
         float ring = showRing * smoothstep(-2.5, -1.0, d) * (1.0 - smoothstep(-1.0, 0.5, d));
 
@@ -963,7 +983,25 @@ public final class MetalZeroCopyHostView: NSView {
 
         let logicalW = max(1.0, Float(bounds.width))
         let logicalH = max(1.0, Float(bounds.height))
-        let vp = lastViewportRect ?? OsViewportRect(x: 0, y: 0, width: logicalW, height: logicalH, scale: 1)
+        let vp: OsViewportRect
+        if let rawVP = params.screenViewportRect,
+           rawVP.z > 0.5,
+           rawVP.w > 0.5 {
+            let authoritativeVP = OsViewportRect(x: rawVP.x, y: rawVP.y, width: rawVP.z, height: rawVP.w, scale: 1)
+            vp = authoritativeVP
+            let changed = lastViewportRect.map { prev in
+                abs(prev.x - authoritativeVP.x) > 0.25
+                    || abs(prev.y - authoritativeVP.y) > 0.25
+                    || abs(prev.width - authoritativeVP.width) > 0.25
+                    || abs(prev.height - authoritativeVP.height) > 0.25
+            } ?? true
+            if changed {
+                lastViewportRect = authoritativeVP
+                onViewportChanged?(authoritativeVP)
+            }
+        } else {
+            vp = lastViewportRect ?? OsViewportRect(x: 0, y: 0, width: logicalW, height: logicalH, scale: 1)
+        }
         let canvasW = Float(drawable.texture.width)
         let canvasH = Float(drawable.texture.height)
         let scaleFactor = Float(metalLayer.contentsScale)
@@ -975,6 +1013,7 @@ public final class MetalZeroCopyHostView: NSView {
             var webcamNorm: SIMD4<Float>
             var cursorState: SIMD4<Float>
             var screenUV: SIMD4<Float>
+            var stageCanvasNorm: SIMD4<Float>
             var canvasSize: SIMD2<Float>
             var cornerRadiusPx: Float
             var shadowIntensity: Float
@@ -983,7 +1022,7 @@ public final class MetalZeroCopyHostView: NSView {
             var webcamShape: UInt32
             var webcamMirror: UInt32
             var screenColorRange: UInt32
-            var _pad0: UInt32
+            var stageCornerRadiusPx: Float
             var _pad1: UInt32
             var _pad2: UInt32
         }
@@ -994,6 +1033,17 @@ public final class MetalZeroCopyHostView: NSView {
         let screenColorRange: UInt32 = (screenFmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange) ? 1 : 0
 
         let vpNorm = SIMD4<Float>(vp.x / logicalW, vp.y / logicalH, vp.width / logicalW, vp.height / logicalH)
+        let stageCanvasNorm: SIMD4<Float> = {
+            guard let rect = params.stageCanvasRect, rect.z > 0.5, rect.w > 0.5 else {
+                return .zero
+            }
+            return SIMD4<Float>(
+                rect.x / logicalW,
+                rect.y / logicalH,
+                rect.z / logicalW,
+                rect.w / logicalH
+            )
+        }()
         var uniforms = SceneUniforms(
             viewportNorm: vpNorm,
             bgColorTop: params.bgColorTop,
@@ -1001,6 +1051,7 @@ public final class MetalZeroCopyHostView: NSView {
             webcamNorm: params.webcamRectNorm,
             cursorState: SIMD4<Float>(params.cursorNorm.x, params.cursorNorm.y, params.cursorScale, params.cursorClickPulse),
             screenUV: params.screenUV,
+            stageCanvasNorm: stageCanvasNorm,
             canvasSize: SIMD2<Float>(canvasW, canvasH),
             cornerRadiusPx: params.cornerRadiusPx * scaleFactor,
             shadowIntensity: params.shadowIntensity,
@@ -1009,7 +1060,7 @@ public final class MetalZeroCopyHostView: NSView {
             webcamShape: params.webcamShape,
             webcamMirror: params.webcamMirror ? 1 : 0,
             screenColorRange: screenColorRange,
-            _pad0: 0,
+            stageCornerRadiusPx: params.stageCornerRadiusPx * scaleFactor,
             _pad1: 0,
             _pad2: 0
         )
@@ -1019,6 +1070,22 @@ public final class MetalZeroCopyHostView: NSView {
             enc.setRenderPipelineState(pipelines.backgroundPipeline)
             enc.setFragmentBytes(&uniforms, length: MemoryLayout<SceneUniforms>.stride, index: 0)
             enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        }
+
+        // Enforce hard GPU scissor bounds to the preview stage card so neither Dual Frame / Vertical
+        // webcam tiles nor cursor/annotation overlays can ever bleed outside the stage rectangle.
+        if let stageRect = params.stageCanvasRect, stageRect.z > 0.5, stageRect.w > 0.5 {
+            let texW = drawable.texture.width
+            let texH = drawable.texture.height
+            let sx = max(0, min(texW - 1, Int(floor(Double(stageRect.x * scaleFactor)))))
+            let sy = max(0, min(texH - 1, Int(floor(Double(stageRect.y * scaleFactor)))))
+            let sMaxX = max(sx, min(texW, Int(ceil(Double((stageRect.x + stageRect.z) * scaleFactor)))))
+            let sMaxY = max(sy, min(texH, Int(ceil(Double((stageRect.y + stageRect.w) * scaleFactor)))))
+            let sw = max(0, sMaxX - sx)
+            let sh = max(0, sMaxY - sy)
+            if sw > 0 && sh > 0 {
+                enc.setScissorRect(MTLScissorRect(x: sx, y: sy, width: sw, height: sh))
+            }
         }
 
         // 2. Screen Video Texture Zero-Copy pass (CVPixelBuffer -> CVMetalTextureCache -> MTLTexture)

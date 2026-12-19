@@ -1450,6 +1450,7 @@ final class InteractionBehaviorTests: XCTestCase {
 
         let win = try XCTUnwrap(windowController.window)
         XCTAssertTrue(win.allowsToolTipsWhenApplicationIsInactive, "Main editor window must enable tooltips when inactive")
+        XCTAssertTrue(win.acceptsMouseMovedEvents, "Main editor window must accept mouseMoved events for reliable tooltips")
         XCTAssertFalse(win.isMovableByWindowBackground)
         XCTAssertEqual(win.title, "OpenScreen Studio")
         XCTAssertNotNil(win.toolbar)
@@ -1457,6 +1458,129 @@ final class InteractionBehaviorTests: XCTestCase {
 
         windowController.hide()
         XCTAssertFalse(windowController.isVisible)
+    }
+
+    func testMACL4EditorMainWindowRegistersNativeAppKitToolTips() throws {
+        _ = NSApplication.shared
+        let windowController = EditorMainWindowController()
+        windowController.controller.document = AppDocumentController.makeSampleDemoDocument()
+        windowController.show()
+        windowController.window?.isReleasedWhenClosed = false
+        windowController.window?.alphaValue = 0
+        defer {
+            windowController.controller.dirty = false
+            windowController.window?.isReleasedWhenClosed = false
+            windowController.window?.delegate = nil
+            windowController.hide()
+            windowController.window?.contentView = nil
+        }
+
+        let win = try XCTUnwrap(windowController.window)
+        XCTAssertTrue(win.acceptsMouseMovedEvents)
+        XCTAssertTrue(win.allowsToolTipsWhenApplicationIsInactive)
+
+        RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+        windowController.syncToolTipsImmediatelyForTesting()
+        let firstCount = windowController.registeredToolTipCount
+        XCTAssertGreaterThan(
+            firstCount,
+            0,
+            "EditorToolTipHostingView must register native AppKit ToolTipTags for Studio .help() controls"
+        )
+
+        // Second sync with unchanged layout must be idempotent (never drops or churns tooltip tags)
+        windowController.syncToolTipsImmediatelyForTesting()
+        XCTAssertEqual(windowController.registeredToolTipCount, firstCount)
+    }
+
+    func testMACL1InactiveHUDPanelCursorCoordinatorResolvesGripButtonsAndChrome() throws {
+        _ = NSApplication.shared
+        _ = HUDBackgroundCursorSupport.enableIfAvailable()
+
+        let configDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("os3-hud-cursor-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: configDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: configDir) }
+
+        let services = AppServicesStore(configDir: configDir, secretStore: InMemorySecretStore())
+        let hud = FloatingHUDController()
+        let capture = NativeScreenCaptureManager()
+        let webcam = WebcamCaptureManager()
+        let i18n = LocalizationManager(locale: "en")
+
+        hud.show(capture: capture, webcam: webcam, i18n: i18n, services: services)
+        hud.panel?.isReleasedWhenClosed = false
+        hud.panel?.alphaValue = 0
+        defer { hud.hide() }
+
+        let panel = try XCTUnwrap(hud.panel)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.06))
+        hud.syncPanelSizeToFittingContent()
+
+        // Far outside panel bounds resolves cleanly to `.default` arrow
+        XCTAssertEqual(panel.resolveCursorKind(atWindowPoint: NSPoint(x: -20, y: -20)), .default)
+
+        // Left grip handle area resolves to `.grabIdle` (openHand) even without activating NSApp
+        let midY = panel.frame.height * 0.5
+        let gripKind = panel.resolveCursorKind(atWindowPoint: NSPoint(x: 24, y: midY))
+        XCTAssertEqual(gripKind, .grabIdle, "HUD drag grip must resolve to .grabIdle even while inactive")
+
+        // Sweep across button row to confirm enabled buttons resolve to `.interactive` (pointingHand)
+        var sawInteractive = false
+        var x: CGFloat = 55
+        while x < panel.frame.width - 20 {
+            if panel.resolveCursorKind(atWindowPoint: NSPoint(x: x, y: midY)) == .interactive {
+                sawInteractive = true
+                break
+            }
+            x += 12
+        }
+        XCTAssertTrue(sawInteractive, "Enabled HUD buttons must resolve to .interactive even while inactive")
+    }
+
+    func testMACL5EscapeClosesVisiblePopoverBeforeSettingsModal() {
+        _ = NSApplication.shared
+
+        // 1) When an AppKit/SwiftUI popover (e.g. Sync Mode `?`) is visible inside Settings,
+        //    first Escape must pass through so ONLY the popover closes while Settings stays open!
+        let firstPress = EditorKeyboardRouter.routeEscape(
+            isCapturingShortcut: false,
+            hasVisiblePopover: true,
+            activeModal: .aiSettings,
+            openMenu: .none,
+            hasSelection: false
+        )
+        XCTAssertEqual(firstPress, .passThrough)
+
+        // 2) Once the popover is dismissed, second Escape closes the Settings modal.
+        let secondPress = EditorKeyboardRouter.routeEscape(
+            isCapturingShortcut: false,
+            hasVisiblePopover: false,
+            activeModal: .aiSettings,
+            openMenu: .none,
+            hasSelection: false
+        )
+        XCTAssertEqual(secondPress, .closeModal)
+
+        // 3) Ordinary NSWindow and FloatingHUDPopoverPanel must NOT be mistaken for a SwiftUI NSPopover.
+        let regularWin = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 200, height: 120),
+            styleMask: .borderless,
+            backing: .buffered,
+            defer: false
+        )
+        regularWin.isReleasedWhenClosed = false
+        XCTAssertFalse(EditorKeyboardRouter.isAppKitPopoverWindow(regularWin))
+
+        let hudPop = FloatingHUDPopoverPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 200, height: 120),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        hudPop.isReleasedWhenClosed = false
+        XCTAssertFalse(EditorKeyboardRouter.isAppKitPopoverWindow(hudPop))
+        XCTAssertFalse(EditorKeyboardRouter.hasVisibleAppKitPopover(for: regularWin, allWindows: [regularWin, hudPop]))
     }
 
     func testFloatingInspectorHelpContentCoversAllFiveFacetsInEnglishAndFrench() throws {

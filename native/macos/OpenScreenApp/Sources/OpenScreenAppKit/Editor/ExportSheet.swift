@@ -266,7 +266,7 @@ public struct ExportSheetView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.osPlain)
-                    .help(i18n.string("export.cancel"))
+                    .help(osNative: i18n.string("export.cancel"))
                 }
 
                 // Middle controls: adaptive vertical scroll ONLY if host window is shorter than content

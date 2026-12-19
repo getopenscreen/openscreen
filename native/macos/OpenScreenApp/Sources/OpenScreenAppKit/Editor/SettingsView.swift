@@ -562,7 +562,7 @@ public struct SettingsView: View {
                         .background(p.surface2.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
                 }
                 .buttonStyle(.osPlain)
-                .help(i18n.string("settings.cancel"))
+                .help(osNative: i18n.string("settings.cancel"))
             }
             .padding(.horizontal, 24)
             .padding(.top, 18)
@@ -1000,7 +1000,7 @@ public struct SettingsView: View {
                                     .foregroundStyle(p.danger)
                             }
                             .buttonStyle(.osPlain)
-                            .help(i18n.string("presets.delete"))
+                            .help(osNative: i18n.string("presets.delete"))
                         } else {
                             Button(i18n.string("settings.download")) {
                                 vm.downloadWhisperModel(opt)
@@ -1303,7 +1303,7 @@ public struct SettingsView: View {
                         }
                         .buttonStyle(.osPlain)
                         .disabled(!vm.hasCachedClonedVoice)
-                        .help(isFr
+                        .help(osNative: isFr
                             ? "Efface l'identifiant de voix clonée en cache pour re-cloner depuis votre référence."
                             : "Clears cached cloned voice IDs so the next synthesis re-clones from your voice reference.")
                     }
@@ -1379,7 +1379,7 @@ public struct SettingsView: View {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.osPlain)
-                        .help(isFr
+                        .help(osNative: isFr
                             ? "Explique comment la vidéo de référence s'adapte à la durée audio"
                             : "Explains how the reference video adapts to the synthesized audio duration")
                         .popover(isPresented: $showSyncModeHelpPopover, arrowEdge: .trailing) {

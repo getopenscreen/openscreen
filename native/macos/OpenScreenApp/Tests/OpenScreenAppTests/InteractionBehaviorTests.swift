@@ -1482,15 +1482,51 @@ final class InteractionBehaviorTests: XCTestCase {
         RunLoop.main.run(until: Date().addingTimeInterval(0.08))
         windowController.syncToolTipsImmediatelyForTesting()
         let firstCount = windowController.registeredToolTipCount
+        let texts = Set(windowController.registeredToolTipTexts)
         XCTAssertGreaterThan(
             firstCount,
-            0,
-            "EditorToolTipContainerView must register native AppKit ToolTipTags for Studio .help() controls (\(windowController.lastToolTipSyncDiagnostics))"
+            10,
+            "EditorToolTipContainerView must register native AppKit ToolTipTags for Studio .help(osNative:) controls (\(windowController.lastToolTipSyncDiagnostics))"
+        )
+        let i18n = LocalizationManager.shared
+        XCTAssertTrue(
+            texts.contains(i18n.string("topbar.aiChat")),
+            "TopBar AI Chat tooltip must be registered (\(windowController.lastToolTipSyncDiagnostics))"
+        )
+        XCTAssertTrue(
+            texts.contains(i18n.string("topbar.presets")),
+            "TopBar Presets tooltip must be registered (\(windowController.lastToolTipSyncDiagnostics))"
+        )
+        XCTAssertTrue(
+            texts.contains(i18n.string("timeline.addAudio")),
+            "Timeline toolbar tooltip must be registered (\(windowController.lastToolTipSyncDiagnostics))"
+        )
+        let panelHelp = i18n.currentLocale.hasPrefix("fr") ? "Aide du panneau" : "Panel help"
+        XCTAssertTrue(
+            texts.contains(panelHelp),
+            "Inspector Panel help tooltip must be registered (\(windowController.lastToolTipSyncDiagnostics))"
         )
 
         // Second sync with unchanged layout must be idempotent (never drops or churns tooltip tags)
         windowController.syncToolTipsImmediatelyForTesting()
         XCTAssertEqual(windowController.registeredToolTipCount, firstCount)
+
+        // Overlay layer isolation: opening Export modal must only expose layer-2 modal tooltips,
+        // never leaking base Editor tooltips behind the dark scrim.
+        windowController.show(initialModal: .export)
+        windowController.window?.isReleasedWhenClosed = false
+        windowController.window?.alphaValue = 0
+        RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+        windowController.syncToolTipsImmediatelyForTesting()
+        let modalTexts = Set(windowController.registeredToolTipTexts)
+        XCTAssertFalse(
+            modalTexts.contains(i18n.string("topbar.aiChat")),
+            "Base Editor tooltips behind modal scrim must be suppressed while Export modal is open"
+        )
+        XCTAssertTrue(
+            modalTexts.contains(i18n.string("export.cancel")),
+            "Export modal close tooltip must remain registered on modal layer (\(windowController.lastToolTipSyncDiagnostics))"
+        )
     }
 
     func testMACL1InactiveHUDPanelCursorCoordinatorResolvesGripButtonsAndChrome() throws {

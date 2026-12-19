@@ -477,7 +477,7 @@ private struct EditorTopBarContentView: View, Equatable {
                             )
                     }
                     .buttonStyle(.osPlain)
-                    .help(i18n.string("topbar.aiChat"))
+                    .help(osNative: i18n.string("topbar.aiChat"))
 
                     Rectangle()
                         .fill(capsuleDivider)
@@ -510,7 +510,7 @@ private struct EditorTopBarContentView: View, Equatable {
                     )
                 }
                 .buttonStyle(.osPlain)
-                .help("OpenScreen")
+                .help(osNative: "OpenScreen")
             }
             .padding(.horizontal, 4)
             .padding(.vertical, 3)
@@ -553,13 +553,13 @@ private struct EditorTopBarContentView: View, Equatable {
                         .onTapGesture {
                             onStartEditingTitle()
                         }
-                        .help(i18n.string("topbar.projectTitle"))
+                        .help(osNative: i18n.string("topbar.projectTitle"))
                 }
 
                 Circle()
                     .fill(snapshot.dirty ? p.warn : p.brand)
                     .frame(width: 7, height: 7)
-                    .help(snapshot.dirty ? i18n.string("topbar.unsaved") : i18n.string("topbar.saved"))
+                    .help(osNative: snapshot.dirty ? i18n.string("topbar.unsaved") : i18n.string("topbar.saved"))
             }
             .frame(maxWidth: layout.maxTitleWidth, alignment: .leading)
             .padding(.leading, layout.titleLeadingPadding)
@@ -587,7 +587,7 @@ private struct EditorTopBarContentView: View, Equatable {
                 }
                 .buttonStyle(.osPlain)
                 .disabled(!snapshot.canUndo)
-                .help(i18n.string("topbar.undo"))
+                .help(osNative: i18n.string("topbar.undo"))
 
                 Button {
                     onRedo()
@@ -599,7 +599,7 @@ private struct EditorTopBarContentView: View, Equatable {
                 }
                 .buttonStyle(.osPlain)
                 .disabled(!snapshot.canRedo)
-                .help(i18n.string("topbar.redo"))
+                .help(osNative: i18n.string("topbar.redo"))
 
                 Rectangle()
                     .fill(capsuleDivider)
@@ -629,7 +629,7 @@ private struct EditorTopBarContentView: View, Equatable {
                     )
                 }
                 .buttonStyle(.osPlain)
-                .help(i18n.string("topbar.presets"))
+                .help(osNative: i18n.string("topbar.presets"))
             }
             .padding(.horizontal, 4)
             .padding(.vertical, 3)
@@ -670,7 +670,7 @@ private struct EditorTopBarContentView: View, Equatable {
                     )
                 }
                 .buttonStyle(.osPlain)
-                .help(snapshot.locale.hasPrefix("fr")
+                .help(osNative: snapshot.locale.hasPrefix("fr")
                     ? "Installer OpenScreen v\(preparedVersion)"
                     : "Install OpenScreen v\(preparedVersion)")
             }
@@ -701,7 +701,7 @@ private struct EditorTopBarContentView: View, Equatable {
             }
             .buttonStyle(.osPlain)
             .disabled(snapshot.isEmptyProject)
-            .help(i18n.string("topbar.export"))
+            .help(osNative: i18n.string("topbar.export"))
         }
         .fixedSize(horizontal: true, vertical: false)
     }

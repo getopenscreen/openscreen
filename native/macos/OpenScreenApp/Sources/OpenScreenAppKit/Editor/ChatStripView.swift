@@ -830,7 +830,7 @@ public struct ChatStripView: View {
                 }
                 .buttonStyle(.osPlain)
                 .disabled(!viewModel.canUndoLastAiEdit || viewModel.isThinking)
-                .help(fr ? "Annuler la dernière modification IA" : "Undo last AI edit")
+                .help(osNative: fr ? "Annuler la dernière modification IA" : "Undo last AI edit")
 
                 // Compact conversation (`os_app_chat_compact_json`)
                 Button {
@@ -843,7 +843,7 @@ public struct ChatStripView: View {
                 }
                 .buttonStyle(.osPlain)
                 .disabled(viewModel.messages.count < 2 || viewModel.isThinking)
-                .help("Compact conversation")
+                .help(osNative: "Compact conversation")
 
                 // AI Settings
                 Button(action: onOpenProviderSettings) {
@@ -852,7 +852,7 @@ public struct ChatStripView: View {
                         .frame(width: 28, height: 28)
                 }
                 .buttonStyle(.osPlain)
-                .help("AI settings")
+                .help(osNative: "AI settings")
 
                 // Chat history popover
                 Button {
@@ -863,7 +863,7 @@ public struct ChatStripView: View {
                         .frame(width: 28, height: 28)
                 }
                 .buttonStyle(.osPlain)
-                .help("Chat history")
+                .help(osNative: "Chat history")
                 .popover(isPresented: $showHistoryPopover) {
                     chatHistoryPopover(palette: p)
                 }
@@ -877,7 +877,7 @@ public struct ChatStripView: View {
                         .frame(width: 28, height: 28)
                 }
                 .buttonStyle(.osPlain)
-                .help("New chat")
+                .help(osNative: "New chat")
             }
             .padding(.horizontal, 12)
             .frame(height: 47)
@@ -947,7 +947,7 @@ public struct ChatStripView: View {
                         .background(p.surface2, in: Capsule())
                     }
                     .buttonStyle(.osPlain)
-                    .help(fr ? "Configurer le modèle IA" : "Configure AI Model")
+                    .help(osNative: fr ? "Configurer le modèle IA" : "Configure AI Model")
 
                     // Reasoning effort selector (`Off` / `Low` / `Medium` / `High`)
                     Menu {
@@ -987,7 +987,7 @@ public struct ChatStripView: View {
                     .menuStyle(.borderlessButton)
                     .fixedSize()
                     .osInteractiveCursor()
-                    .help(i18n.string("settings.reasoningEffort"))
+                    .help(osNative: i18n.string("settings.reasoningEffort"))
 
                     Spacer(minLength: 4)
 
@@ -1003,7 +1003,7 @@ public struct ChatStripView: View {
                                 .background(p.danger, in: Circle())
                         }
                         .buttonStyle(.osPlain)
-                        .help(fr ? "Arrêter le streaming" : "Stop streaming")
+                        .help(osNative: fr ? "Arrêter le streaming" : "Stop streaming")
                     } else {
                         let canSend = !viewModel.draftPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         Button {
@@ -1017,7 +1017,7 @@ public struct ChatStripView: View {
                         }
                         .buttonStyle(.osPlain)
                         .disabled(!canSend)
-                        .help(i18n.string("chat.send"))
+                        .help(osNative: i18n.string("chat.send"))
                     }
                 }
             }
@@ -1125,7 +1125,7 @@ public struct ChatStripView: View {
                             .foregroundStyle(p.muted)
                     }
                     .buttonStyle(.osPlain)
-                    .help(i18n.currentLocale.hasPrefix("fr") ? "Supprimer la conversation" : "Delete chat")
+                    .help(osNative: i18n.currentLocale.hasPrefix("fr") ? "Supprimer la conversation" : "Delete chat")
                 }
                 .padding(6)
                 .background(active ? p.accentSoft : Color.clear, in: RoundedRectangle(cornerRadius: 7))
@@ -1164,7 +1164,7 @@ public struct ChatStripView: View {
                     }
                     .buttonStyle(.osPlain)
                     .disabled(viewModel.isThinking)
-                    .help(isFrench ? "Revenir avant cette modification IA" : "Revert changes from this AI reply")
+                    .help(osNative: isFrench ? "Revenir avant cette modification IA" : "Revert changes from this AI reply")
                 }
 
                 // Copy message to macOS pasteboard
@@ -1184,7 +1184,7 @@ public struct ChatStripView: View {
                         .foregroundStyle(isCopied ? p.brand : p.muted)
                 }
                 .buttonStyle(.osPlain)
-                .help(isFrench ? "Copier le message" : "Copy message")
+                .help(osNative: isFrench ? "Copier le message" : "Copy message")
 
                 if msg.role == .user {
                     Button {
@@ -1195,7 +1195,7 @@ public struct ChatStripView: View {
                             .foregroundStyle(p.muted)
                     }
                     .buttonStyle(.osPlain)
-                    .help(isFrench ? "Revenir ici" : "Rewind here")
+                    .help(osNative: isFrench ? "Revenir ici" : "Rewind here")
                 }
             }
 

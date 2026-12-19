@@ -361,7 +361,7 @@ public struct FloatingInspectorView: View {
                 }
                 .buttonStyle(.osPlain)
                 .fixedSize()
-                .help(i18n.string("facet.captions"))
+                .help(osNative: i18n.string("facet.captions"))
             }
 
             if isCaptions {
@@ -373,7 +373,7 @@ public struct FloatingInspectorView: View {
                         .frame(width: 26, height: 26)
                 }
                 .buttonStyle(.osPlain)
-                .help(i18n.string("inspector.backToTranscript"))
+                .help(osNative: i18n.string("inspector.backToTranscript"))
             } else {
                 let fr = i18n.currentLocale.hasPrefix("fr")
                 Button {
@@ -386,7 +386,7 @@ public struct FloatingInspectorView: View {
                         .background(showFacetHelpPopover ? p.accentSoft : Color.clear, in: RoundedRectangle(cornerRadius: 6))
                 }
                 .buttonStyle(.osPlain)
-                .help(fr ? "Aide du panneau" : "Panel help")
+                .help(osNative: fr ? "Aide du panneau" : "Panel help")
                 .popover(isPresented: $showFacetHelpPopover, arrowEdge: .bottom) {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(facetHelpTitle(for: controller.selectedFacet))
@@ -412,7 +412,7 @@ public struct FloatingInspectorView: View {
                     .frame(width: 26, height: 26)
             }
             .buttonStyle(.osPlain)
-            .help(i18n.string("inspector.collapse"))
+            .help(osNative: i18n.string("inspector.collapse"))
         }
         .padding(.horizontal, 16)
         .frame(height: 54)
@@ -481,7 +481,7 @@ public struct FloatingInspectorView: View {
                     .frame(width: 26, height: 26)
             }
             .buttonStyle(.osPlain)
-            .help(i18n.string("inspector.collapse"))
+            .help(osNative: i18n.string("inspector.collapse"))
         }
         .padding(.horizontal, 16)
         .frame(height: 54)
@@ -555,7 +555,7 @@ public struct FloatingInspectorView: View {
                         .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(p.borderHi, style: StrokeStyle(lineWidth: 1, dash: [3])))
                     }
                     .buttonStyle(.osPlain)
-                    .help(i18n.string("inspector.chooseImage"))
+                    .help(osNative: i18n.string("inspector.chooseImage"))
 
                     ForEach(Array(wallpaperNames.enumerated()), id: \.offset) { idx, wp in
                         let val = "/wallpapers/\(wp)"
@@ -603,7 +603,7 @@ public struct FloatingInspectorView: View {
                                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: active ? 2 : 1))
                         }
                         .buttonStyle(.osPlain)
-                        .help(name)
+                        .help(osNative: name)
                     }
                 }
             } else {
@@ -864,7 +864,7 @@ public struct FloatingInspectorView: View {
                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
         }
         .buttonStyle(.osPlain)
-        .help(help)
+        .help(osNative: help)
     }
 
     private func bgTabButton(_ label: String, kind: BackgroundKind, palette p: ResolvedThemePalette) -> some View {
@@ -910,7 +910,7 @@ public struct FloatingInspectorView: View {
                             .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
                     }
                     .buttonStyle(.osPlain)
-                    .help(i18n.layoutPresetLabel(preset))
+                    .help(osNative: i18n.layoutPresetLabel(preset))
                 }
             }
 
@@ -1442,7 +1442,7 @@ public struct FloatingInspectorView: View {
                         .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(p.borderHi, style: StrokeStyle(lineWidth: 1, dash: [3])))
                     }
                     .buttonStyle(.osPlain)
-                    .help(i18n.string("inspector.chooseImage"))
+                    .help(osNative: i18n.string("inspector.chooseImage"))
 
                     ForEach(Array(wallpaperNames.prefix(11).enumerated()), id: \.offset) { idx, wp in
                         let val = "/wallpapers/\(wp)"
@@ -1487,7 +1487,7 @@ public struct FloatingInspectorView: View {
                                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: active ? 2 : 1))
                         }
                         .buttonStyle(.osPlain)
-                        .help(item.name)
+                        .help(osNative: item.name)
                     }
                 }
             } else {
@@ -1646,7 +1646,7 @@ public struct FloatingInspectorView: View {
                             .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: active ? 1.5 : 1))
                         }
                         .buttonStyle(.osPlain)
-                        .help(theme.label)
+                        .help(osNative: theme.label)
                     }
                 }
             }
@@ -1684,7 +1684,7 @@ public struct FloatingInspectorView: View {
                             .frame(maxWidth: .infinity, minHeight: 34)
                             .background(p.accentSoft, in: RoundedRectangle(cornerRadius: 8))
                             .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.brand, lineWidth: 1))
-                            .help("Arrow")
+                            .help(osNative: "Arrow")
 
                             ForEach(recordedTypes, id: \.self) { shape in
                                 let shown = !controller.composition.cursorAsArrow.contains(shape)
@@ -1718,7 +1718,7 @@ public struct FloatingInspectorView: View {
                                     .overlay(RoundedRectangle(cornerRadius: 8).stroke(shown ? p.brand : p.border, lineWidth: 1))
                                 }
                                 .buttonStyle(.osPlain)
-                                .help(shown ? shape : "\(shape) (drawn as arrow)")
+                                .help(osNative: shown ? shape : "\(shape) (drawn as arrow)")
                             }
                         }
                     }
@@ -1977,7 +1977,7 @@ public struct FloatingInspectorView: View {
                                     .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
                             }
                             .buttonStyle(.osPlain)
-                            .help(i18n.layoutPresetLabel(preset))
+                            .help(osNative: i18n.layoutPresetLabel(preset))
                         }
                     }
                     deleteElementButton(
@@ -2068,7 +2068,7 @@ public struct FloatingInspectorView: View {
                                 .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border, lineWidth: 1))
                         }
                         .buttonStyle(.osPlain)
-                        .help(isFrench ? "Diminuer le zoom" : "Decrease zoom scale")
+                        .help(osNative: isFrench ? "Diminuer le zoom" : "Decrease zoom scale")
 
                         Button {
                             let stepped = min(5.0, ((zoom.effectiveScale + 0.10) * 20.0).rounded() / 20.0)
@@ -2082,7 +2082,7 @@ public struct FloatingInspectorView: View {
                                 .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border, lineWidth: 1))
                         }
                         .buttonStyle(.osPlain)
-                        .help(isFrench ? "Augmenter le zoom" : "Increase zoom scale")
+                        .help(osNative: isFrench ? "Augmenter le zoom" : "Increase zoom scale")
 
                         if zoom.customScale != nil {
                             Button {
@@ -2093,7 +2093,7 @@ public struct FloatingInspectorView: View {
                                     .frame(width: 20, height: 20)
                             }
                             .buttonStyle(.osPlain)
-                            .help(isFrench ? "Réinitialiser l’échelle personnalisée" : "Reset custom scale")
+                            .help(osNative: isFrench ? "Réinitialiser l’échelle personnalisée" : "Reset custom scale")
                         }
                     }
 
@@ -2151,7 +2151,7 @@ public struct FloatingInspectorView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.osPlain)
-                        .help(preset.label(french: isFrench))
+                        .help(osNative: preset.label(french: isFrench))
                     }
                 }
             }
@@ -2265,7 +2265,7 @@ public struct FloatingInspectorView: View {
                             .frame(width: 18, height: 18)
                     }
                     .buttonStyle(.osPlain)
-                    .help(isFrench ? "Réinitialiser le gain" : "Reset gain")
+                    .help(osNative: isFrench ? "Réinitialiser le gain" : "Reset gain")
                 }
                 V4SliderView(
                     value: Binding(
@@ -2304,7 +2304,7 @@ public struct FloatingInspectorView: View {
                             .frame(width: 18, height: 18)
                     }
                     .buttonStyle(.osPlain)
-                    .help(isFrench ? "Réinitialiser le fondu d’entrée" : "Reset fade in")
+                    .help(osNative: isFrench ? "Réinitialiser le fondu d’entrée" : "Reset fade in")
                 }
                 V4SliderView(
                     value: Binding(
@@ -2344,7 +2344,7 @@ public struct FloatingInspectorView: View {
                             .frame(width: 18, height: 18)
                     }
                     .buttonStyle(.osPlain)
-                    .help(isFrench ? "Réinitialiser le fondu de sortie" : "Reset fade out")
+                    .help(osNative: isFrench ? "Réinitialiser le fondu de sortie" : "Reset fade out")
                 }
                 V4SliderView(
                     value: Binding(
@@ -2555,7 +2555,7 @@ public struct FloatingInspectorView: View {
                                     .overlay(RoundedRectangle(cornerRadius: 7).stroke(active ? p.brand : p.border, lineWidth: 1))
                             }
                             .buttonStyle(.osPlain)
-                            .help(alignHelp)
+                            .help(osNative: alignHelp)
                         }
                     }
 
@@ -2839,7 +2839,7 @@ public struct FloatingInspectorView: View {
                             .frame(width: 18, height: 18)
                     }
                     .buttonStyle(.osPlain)
-                    .help("Reset \(label.lowercased())")
+                    .help(osNative: "Reset \(label.lowercased())")
                 }
             }
             V4SliderView(value: value, range: range, palette: p) { editing in
@@ -3120,7 +3120,7 @@ private struct FloatingFacetRailView: View, Equatable {
             }
             .buttonStyle(.osPlain)
             .disabled(snapshot.clips.isEmpty)
-            .help(i18n.string("inspector.editClip"))
+            .help(osNative: i18n.string("inspector.editClip"))
             .popover(isPresented: $showClipPickerMenu, arrowEdge: .leading) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(i18n.string("inspector.pickClip"))
@@ -3189,6 +3189,6 @@ private struct FloatingFacetRailView: View, Equatable {
                 )
         }
         .buttonStyle(.osPlain)
-        .help(help)
+        .help(osNative: help)
     }
 }

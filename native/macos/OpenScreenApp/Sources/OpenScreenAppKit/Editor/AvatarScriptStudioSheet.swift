@@ -1524,7 +1524,7 @@ public struct AvatarScriptStudioSheet: View {
                         .background(p.surface2.opacity(0.6), in: RoundedRectangle(cornerRadius: 7))
                 }
                 .buttonStyle(.osPlain)
-                .help(i18n.string("settings.cancel"))
+                .help(osNative: i18n.string("settings.cancel"))
             }
 
             if orderedClips.count > 1 {
@@ -1732,7 +1732,7 @@ public struct AvatarScriptStudioSheet: View {
                             .background(p.danger.opacity(0.12), in: RoundedRectangle(cornerRadius: 7))
                     }
                     .buttonStyle(.osPlain)
-                    .help(isFr ? "Supprimer ce bloc" : "Delete cue")
+                    .help(osNative: isFr ? "Supprimer ce bloc" : "Delete cue")
                 }
 
                 // Start time nudge & snap row

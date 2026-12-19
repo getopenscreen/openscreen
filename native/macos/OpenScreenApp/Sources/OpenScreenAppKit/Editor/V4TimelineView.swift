@@ -546,7 +546,7 @@ public struct V4TimelineView: View {
             }
             .buttonStyle(.osPlain)
             .keyboardShortcut(.space, modifiers: [])
-            .help(controller.playing ? (fr ? "Pause (Espace)" : "Pause (Space)") : (fr ? "Lire (Espace)" : "Play (Space)"))
+            .help(osNative: controller.playing ? (fr ? "Pause (Espace)" : "Pause (Space)") : (fr ? "Lire (Espace)" : "Play (Space)"))
 
             TimelineTimecodeReadoutView(
                 controller: controller,
@@ -576,7 +576,7 @@ public struct V4TimelineView: View {
                     .background(showAutoEnhancePopover ? p.accentSoft : Color.clear, in: RoundedRectangle(cornerRadius: 8))
             }
             .buttonStyle(.osPlain)
-            .help(i18n.string("timeline.autoEnhance"))
+            .help(osNative: i18n.string("timeline.autoEnhance"))
             .popover(isPresented: $showAutoEnhancePopover, arrowEdge: .top) {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(i18n.string("timeline.autoEnhance")).font(.caption.weight(.semibold)).foregroundStyle(p.muted)
@@ -665,7 +665,7 @@ public struct V4TimelineView: View {
                 )
             }
             .buttonStyle(.osPlain)
-            .help(i18n.string("timeline.addAudio"))
+            .help(osNative: i18n.string("timeline.addAudio"))
             .popover(isPresented: $showAddAudioPopover, arrowEdge: .top) {
                 addAudioPopoverContent(palette: p, isFrench: fr)
             }
@@ -699,7 +699,7 @@ public struct V4TimelineView: View {
                         }
                     }
                     .buttonStyle(.osPlain)
-                    .help(fr ? "Arrêter et insérer la voix off" : "Stop & insert voiceover")
+                    .help(osNative: fr ? "Arrêter et insérer la voix off" : "Stop & insert voiceover")
                     Button {
                         voiceoverRecorder.cancelRecording()
                     } label: {
@@ -708,7 +708,7 @@ public struct V4TimelineView: View {
                             .foregroundStyle(p.muted)
                     }
                     .buttonStyle(.osPlain)
-                    .help(fr ? "Annuler la voix off" : "Cancel voiceover")
+                    .help(osNative: fr ? "Annuler la voix off" : "Cancel voiceover")
                 }
                 .padding(.horizontal, 7)
                 .padding(.vertical, 4)
@@ -760,7 +760,7 @@ public struct V4TimelineView: View {
                     )
             }
             .buttonStyle(.osPlain)
-            .help(i18n.string("timeline.changeLayout"))
+            .help(osNative: i18n.string("timeline.changeLayout"))
             .popover(isPresented: $showLayoutPopover, arrowEdge: .top) {
                 changeLayoutPopoverContent(palette: p, isFrench: fr)
             }
@@ -1084,7 +1084,7 @@ public struct V4TimelineView: View {
             }
             .buttonStyle(.osPlain)
             .disabled(viewport.zoomMultiplier <= 1.001)
-            .help(isFrench ? "Dézoomer la timeline" : "Zoom out timeline")
+            .help(osNative: isFrench ? "Dézoomer la timeline" : "Zoom out timeline")
 
             V4SliderView(
                 value: zoomBinding,
@@ -1092,7 +1092,7 @@ public struct V4TimelineView: View {
                 palette: p
             )
             .frame(width: tbLayout.zoomSliderWidth)
-            .help(String(format: "%.1f×", viewport.zoomMultiplier))
+            .help(osNative: String(format: "%.1f×", viewport.zoomMultiplier))
 
             Button {
                 viewport.zoomIn(anchorViewportFrac: playheadViewportAnchorFrac())
@@ -1105,7 +1105,7 @@ public struct V4TimelineView: View {
             }
             .buttonStyle(.osPlain)
             .disabled(viewport.zoomMultiplier >= 11.999)
-            .help(isFrench ? "Zoomer la timeline" : "Zoom in timeline")
+            .help(osNative: isFrench ? "Zoomer la timeline" : "Zoom in timeline")
 
             Text(String(format: "%.1f×", viewport.zoomMultiplier))
                 .font(.system(size: 11, weight: .medium, design: .monospaced))
@@ -1129,7 +1129,7 @@ public struct V4TimelineView: View {
                     )
             }
             .buttonStyle(.osPlain)
-            .help(isFrench ? "Ajuster la timeline (1×)" : "Fit timeline (1×)")
+            .help(osNative: isFrench ? "Ajuster la timeline (1×)" : "Fit timeline (1×)")
         }
     }
 
@@ -1150,7 +1150,7 @@ public struct V4TimelineView: View {
                 .background(bg, in: RoundedRectangle(cornerRadius: 8))
         }
         .buttonStyle(.osPlain)
-        .help(help)
+        .help(osNative: help)
     }
 
     // MARK: - Ruler (`h=36px`, `MIN_LABEL_GAP_PX=76`, 5 minor subdivisions, viewport-culled)
@@ -1653,7 +1653,7 @@ public struct V4TimelineView: View {
                         controller.changeTrim(index)
                     }
                 }
-                .help(formatDetailedTimecode(dur))
+                .help(osNative: formatDetailedTimecode(dur))
                 .offset(x: x)
             }
         }
@@ -1906,7 +1906,7 @@ public struct V4TimelineView: View {
                                 }
                                 .buttonStyle(.osPlain)
                                 .padding(.trailing, 12)
-                                .help(fr ? "Supprimer la disposition" : "Delete layout")
+                                .help(osNative: fr ? "Supprimer la disposition" : "Delete layout")
                             }
                             .frame(width: w, height: height)
                         }
@@ -1928,7 +1928,7 @@ public struct V4TimelineView: View {
                             controller.deleteLayoutRegion(id: region.id)
                         }
                     }
-                    .help("\(title) · \(formatDetailedTimecode(span.endSec - span.startSec))")
+                    .help(osNative: "\(title) · \(formatDetailedTimecode(span.endSec - span.startSec))")
                     .offset(x: x)
                 }
             }
@@ -2211,7 +2211,7 @@ public struct V4TimelineView: View {
                         }
                     }
                 }
-                .help("#\(idx + 1) · \(formatDetailedTimecode(dur))")
+                .help(osNative: "#\(idx + 1) · \(formatDetailedTimecode(dur))")
                 .offset(x: x + (lifted ? clipShift : 0), y: lifted ? -7 : 0)
                 .zIndex(lifted ? 2 : 0)
             }
@@ -2590,7 +2590,7 @@ private struct ClipActionCircleButton: View {
         }
         .buttonStyle(.osPlain)
         .onHover { isHovered = $0 }
-        .help(help)
+        .help(osNative: help)
     }
 }
 

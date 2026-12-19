@@ -248,3 +248,135 @@ public extension PrimitiveButtonStyle where Self == OSInteractiveBorderedPromine
 public extension PrimitiveButtonStyle where Self == OSInteractiveBorderlessButtonStyle {
     static var osBorderless: OSInteractiveBorderlessButtonStyle { OSInteractiveBorderlessButtonStyle() }
 }
+
+// MARK: - Native AppKit Tooltip Anchors (Deterministic Studio Tooltips on macOS 13–27)
+
+@MainActor
+public protocol OSNativeToolTipHost: AnyObject {
+    func registerToolTipAnchor(_ anchor: OSNativeToolTipAnchorNSView)
+    func unregisterToolTipAnchor(_ anchor: OSNativeToolTipAnchorNSView)
+    func scheduleToolTipSyncFromAnchor()
+}
+
+private struct OSToolTipLayerEnvironmentKey: EnvironmentKey {
+    static let defaultValue: Int = 0
+}
+
+public extension EnvironmentValues {
+    /// Overlay layer index for `EditorToolTipContainerView` (`0` = base Editor, `1` = in-window
+    /// menu, `2` = in-window modal) so controls behind modal/menu scrims never leak tooltips.
+    var osToolTipLayer: Int {
+        get { self[OSToolTipLayerEnvironmentKey.self] }
+        set { self[OSToolTipLayerEnvironmentKey.self] = newValue }
+    }
+}
+
+/// Zero-overhead non-hit-testing AppKit anchor view attached behind `.help(osNative:)` controls
+/// so `EditorToolTipContainerView` registers real native AppKit `NSView.addToolTip(_:owner:userData:)`
+/// rects directly from SwiftUI layout — zero Accessibility/VoiceOver dependency, zero timers.
+@MainActor
+public final class OSNativeToolTipAnchorNSView: NSView {
+    public var toolTipText: String = "" {
+        didSet {
+            guard toolTipText != oldValue else { return }
+            registeredHost?.scheduleToolTipSyncFromAnchor()
+        }
+    }
+
+    public var toolTipLayer: Int = 0 {
+        didSet {
+            guard toolTipLayer != oldValue else { return }
+            registeredHost?.scheduleToolTipSyncFromAnchor()
+        }
+    }
+
+    private weak var registeredHost: (any OSNativeToolTipHost)?
+
+    public override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
+    }
+
+    public override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil, let host = registeredHost {
+            host.unregisterToolTipAnchor(self)
+            registeredHost = nil
+        }
+    }
+
+    public override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let oldHost = registeredHost {
+            oldHost.unregisterToolTipAnchor(self)
+            registeredHost = nil
+        }
+        if let host = enclosingHost {
+            registeredHost = host
+            host.registerToolTipAnchor(self)
+        }
+    }
+
+    public override func layout() {
+        super.layout()
+        registeredHost?.scheduleToolTipSyncFromAnchor()
+    }
+
+    public override func setFrameSize(_ newSize: NSSize) {
+        let changed = frame.size != newSize
+        super.setFrameSize(newSize)
+        if changed {
+            registeredHost?.scheduleToolTipSyncFromAnchor()
+        }
+    }
+
+    public override func setFrameOrigin(_ newOrigin: NSPoint) {
+        let changed = frame.origin != newOrigin
+        super.setFrameOrigin(newOrigin)
+        if changed {
+            registeredHost?.scheduleToolTipSyncFromAnchor()
+        }
+    }
+
+    private var enclosingHost: (any OSNativeToolTipHost)? {
+        var current = superview
+        while let view = current {
+            if let host = view as? any OSNativeToolTipHost {
+                return host
+            }
+            current = view.superview
+        }
+        return window?.contentView as? any OSNativeToolTipHost
+    }
+}
+
+private struct OSNativeToolTipAnchorRepresentable: NSViewRepresentable {
+    let text: String
+    @Environment(\.osToolTipLayer) private var layer
+
+    func makeNSView(context: Context) -> OSNativeToolTipAnchorNSView {
+        let view = OSNativeToolTipAnchorNSView(frame: .zero)
+        view.toolTipText = text
+        view.toolTipLayer = layer
+        return view
+    }
+
+    func updateNSView(_ nsView: OSNativeToolTipAnchorNSView, context: Context) {
+        if nsView.toolTipText != text {
+            nsView.toolTipText = text
+        }
+        if nsView.toolTipLayer != layer {
+            nsView.toolTipLayer = layer
+        }
+    }
+}
+
+public extension View {
+    /// Attaches BOTH SwiftUI `.help(Text(verbatim: text))` (for `AXHelp` Accessibility parity and
+    /// auxiliary/popover windows) AND a lightweight `OSNativeToolTipAnchorNSView` so
+    /// `EditorToolTipContainerView` registers deterministic native AppKit `NSToolTipPanel` tracking
+    /// rects without depending on an active Accessibility/VoiceOver client.
+    func help(osNative text: String) -> some View {
+        background(OSNativeToolTipAnchorRepresentable(text: text))
+            .help(Text(verbatim: text))
+    }
+}

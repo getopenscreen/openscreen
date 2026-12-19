@@ -185,7 +185,7 @@ public struct StylePresetsPopoverView: View {
                             .frame(width: 24, height: 24)
                     }
                     .buttonStyle(.osPlain)
-                    .help(i18n.currentLocale.hasPrefix("fr") ? "Actions du préréglage" : "Preset actions")
+                    .help(osNative: i18n.currentLocale.hasPrefix("fr") ? "Actions du préréglage" : "Preset actions")
                 }
             }
 
@@ -524,7 +524,7 @@ public struct ShortcutsModalView: View {
                                 }
                                 .buttonStyle(.osPlain)
                                 .disabled(!isCustomized)
-                                .help(isFr ? "Réinitialiser ce raccourci (\(defaultVal.macOSKeycap))" : "Reset to default (\(defaultVal.macOSKeycap))")
+                                .help(osNative: isFr ? "Réinitialiser ce raccourci (\(defaultVal.macOSKeycap))" : "Reset to default (\(defaultVal.macOSKeycap))")
                             }
                             .padding(.vertical, 2)
                         }
@@ -842,7 +842,7 @@ public struct ManageRecordingsModalView: View {
                             .frame(width: 28, height: 28)
                     }
                     .buttonStyle(.osPlain)
-                    .help(i18n.string("settings.cancel"))
+                    .help(osNative: i18n.string("settings.cancel"))
                 }
                 .padding(.horizontal, 18)
                 .padding(.vertical, 14)
@@ -1421,7 +1421,7 @@ public struct EditClipModalView: View {
                             .frame(width: 28, height: 28)
                     }
                     .buttonStyle(.osPlain)
-                    .help(i18n.string("settings.cancel"))
+                    .help(osNative: i18n.string("settings.cancel"))
                 }
 
                 if hostSize != nil {
@@ -1650,7 +1650,7 @@ public struct EditClipModalView: View {
                         .background(p.surface2, in: RoundedRectangle(cornerRadius: 7))
                 }
                 .buttonStyle(.osPlain)
-                .help(isMuted ? (isFr ? "Activer le son" : "Unmute preview") : (isFr ? "Couper le son" : "Mute preview"))
+                .help(osNative: isMuted ? (isFr ? "Activer le son" : "Unmute preview") : (isFr ? "Couper le son" : "Mute preview"))
             }
 
             // Duration / Trim Range / Final Duration readout row
@@ -1737,7 +1737,7 @@ public struct EditClipModalView: View {
                                 }
                                 .onEnded { _ in trimInDragOrigin = nil }
                         )
-                        .help(isFr ? "Poignée de début (In)" : "Trim In handle")
+                        .help(osNative: isFr ? "Poignée de début (In)" : "Trim In handle")
                         .offset(x: x0 - 4)
 
                         // Right Out trim handle
@@ -1769,7 +1769,7 @@ public struct EditClipModalView: View {
                                 }
                                 .onEnded { _ in trimOutDragOrigin = nil }
                         )
-                        .help(isFr ? "Poignée de fin (Out)" : "Trim Out handle")
+                        .help(osNative: isFr ? "Poignée de fin (Out)" : "Trim Out handle")
                         .offset(x: max(x0 + handleW, x0 + bw - handleW) - 4)
 
                         // Playhead needle
@@ -2295,7 +2295,7 @@ public struct NewProjectModalView: View {
                             .frame(width: 28, height: 28)
                     }
                     .buttonStyle(.osPlain)
-                    .help(i18n.string("settings.cancel"))
+                    .help(osNative: i18n.string("settings.cancel"))
                 }
 
                 Divider().overlay(p.borderSoft)
@@ -2561,7 +2561,7 @@ public struct OpenProjectModalView: View {
                             .frame(width: 28, height: 28)
                     }
                     .buttonStyle(.osPlain)
-                    .help(i18n.string("settings.cancel"))
+                    .help(osNative: i18n.string("settings.cancel"))
                 }
                 .padding(.horizontal, 18)
                 .padding(.top, 16)
@@ -2584,7 +2584,7 @@ public struct OpenProjectModalView: View {
                                 .foregroundStyle(p.muted)
                         }
                         .buttonStyle(.osPlain)
-                        .help(isFr ? "Effacer la recherche" : "Clear search")
+                        .help(osNative: isFr ? "Effacer la recherche" : "Clear search")
                     }
                 }
                 .padding(.horizontal, 10)
@@ -2656,7 +2656,7 @@ public struct OpenProjectModalView: View {
                                     }
                                     .buttonStyle(.osPlain)
                                     .disabled(current)
-                                    .help(current
+                                    .help(osNative: current
                                         ? (isFr ? "Impossible de supprimer le projet ouvert" : "Cannot delete the currently open project")
                                         : (isFr ? "Supprimer le projet" : "Delete project"))
                                 }

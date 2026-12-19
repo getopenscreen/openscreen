@@ -297,16 +297,20 @@ public struct CappedModalHeightLayout: Layout {
     }
 }
 
-/// Lightweight signal allowing `EditorShellView` to notify its hosting `EditorToolTipHostingView`
+/// Lightweight signal allowing `EditorShellView` to notify its enclosing `EditorToolTipContainerView`
 /// when structural UI state (mode, facet, modal, menu, locale) changes without a window resize.
 @MainActor
 public final class EditorToolTipRefreshSignal {
-    public var onNeedsSync: (@MainActor () -> Void)?
+    public var onNeedsSync: (@MainActor (Int) -> Void)?
+    public private(set) var activeLayer: Int = 0
 
     public init() {}
 
-    public func requestSync() {
-        onNeedsSync?()
+    public func requestSync(activeLayer: Int? = nil) {
+        if let activeLayer {
+            self.activeLayer = activeLayer
+        }
+        onNeedsSync?(self.activeLayer)
     }
 }
 
@@ -658,6 +662,7 @@ public struct EditorShellView: View {
                     )
                     .padding(.leading, 122)
                     .padding(.top, 52)
+                    .environment(\.osToolTipLayer, 1)
                 } else if openMenu == .presets {
                     HStack {
                         Spacer()
@@ -667,6 +672,7 @@ public struct EditorShellView: View {
                     }
                     .padding(.trailing, 118)
                     .padding(.top, 49)
+                    .environment(\.osToolTipLayer, 1)
                 }
             }
 
@@ -684,6 +690,7 @@ public struct EditorShellView: View {
                         }
 
                     modalSheetContent
+                        .environment(\.osToolTipLayer, 2)
                         .clipShape(RoundedRectangle(cornerRadius: 16))
                         .overlay(
                             RoundedRectangle(cornerRadius: 16)
@@ -703,10 +710,10 @@ public struct EditorShellView: View {
             if newMenu != .wordmark {
                 wordmarkHighlightIndex = -1
             }
-            toolTipRefreshSignal?.requestSync()
+            toolTipRefreshSignal?.requestSync(activeLayer: activeModal != .none ? 2 : (newMenu != .none ? 1 : 0))
         }
-        .onChange(of: activeModal) { _ in
-            toolTipRefreshSignal?.requestSync()
+        .onChange(of: activeModal) { newModal in
+            toolTipRefreshSignal?.requestSync(activeLayer: newModal != .none ? 2 : (openMenu != .none ? 1 : 0))
         }
         .onChange(of: controller.mode) { _ in
             toolTipRefreshSignal?.requestSync()
@@ -723,6 +730,16 @@ public struct EditorShellView: View {
         .onChange(of: controller.selection) { _ in
             toolTipRefreshSignal?.requestSync()
         }
+        .onChange(of: controller.playing) { isPlaying in
+            if !isPlaying {
+                toolTipRefreshSignal?.requestSync()
+            }
+        }
+        .onChange(of: controller.isScrubbing) { isScrubbing in
+            if !isScrubbing {
+                toolTipRefreshSignal?.requestSync()
+            }
+        }
         .onChange(of: i18n.currentLocale) { _ in
             toolTipRefreshSignal?.requestSync()
         }
@@ -731,7 +748,8 @@ public struct EditorShellView: View {
         }
         .onAppear {
             installKeyboardMonitor()
-            toolTipRefreshSignal?.requestSync()
+            let layer = activeModal != .none ? 2 : (openMenu != .none ? 1 : 0)
+            toolTipRefreshSignal?.requestSync(activeLayer: layer)
         }
         .onDisappear {
             removeKeyboardMonitor()
@@ -1207,7 +1225,7 @@ public struct EditorShellView: View {
                         .frame(width: 24, height: 24)
                 }
                 .buttonStyle(.osPlain)
-                .help(i18n.string("export.cancel"))
+                .help(osNative: i18n.string("export.cancel"))
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 12)
@@ -1306,7 +1324,7 @@ public struct EditorShellView: View {
                                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.danger.opacity(0.35), lineWidth: 1))
                             }
                             .buttonStyle(.osPlain)
-                            .help(isFr ? "Supprimer du projet" : "Delete from Project")
+                            .help(osNative: isFr ? "Supprimer du projet" : "Delete from Project")
                         }
                     }
 
@@ -1578,7 +1596,7 @@ public struct EditorShellView: View {
                                 Image(systemName: "xmark.circle.fill")
                             }
                             .buttonStyle(.osPlain)
-                            .help(i18n.string("export.cancel"))
+                            .help(osNative: i18n.string("export.cancel"))
                         }
                     }
                     .padding(.horizontal, 14)
@@ -1652,7 +1670,7 @@ public struct EditorShellView: View {
                                                 .background(.black.opacity(0.65), in: Circle())
                                         }
                                         .buttonStyle(.osPlain)
-                                        .help(isFr ? "Ajouter au montage" : "Add to timeline")
+                                        .help(osNative: isFr ? "Ajouter au montage" : "Add to timeline")
                                         .accessibilityLabel(isFr ? "Ajouter au montage" : "Add to timeline")
                                         .padding(12)
                                     }
@@ -1930,7 +1948,7 @@ public struct EditorShellView: View {
                                 .background(p.surface2, in: RoundedRectangle(cornerRadius: 8))
                             }
                             .buttonStyle(.osPlain)
-                            .help(services.recordingsDirectory.path)
+                            .help(osNative: services.recordingsDirectory.path)
 
                             let hasCustomFolder = !(services.settings.recordingsDir?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
                             Button {
@@ -1945,7 +1963,7 @@ public struct EditorShellView: View {
                             }
                             .buttonStyle(.osPlain)
                             .disabled(!hasCustomFolder)
-                            .help(i18n.currentLocale.hasPrefix("fr") ? "Réinitialiser le dossier des enregistrements" : "Reset recordings folder")
+                            .help(osNative: i18n.currentLocale.hasPrefix("fr") ? "Réinitialiser le dossier des enregistrements" : "Reset recordings folder")
                         }
                         .padding(.horizontal, 16)
                         .frame(height: 54)
@@ -2067,7 +2085,7 @@ public struct EditorShellView: View {
                 .background(p.surface2, in: RoundedRectangle(cornerRadius: 8))
             }
             .buttonStyle(.osPlain)
-            .help(value)
+            .help(osNative: value)
         }
         .padding(.horizontal, 16)
         .frame(height: 54)
@@ -2122,114 +2140,8 @@ public struct EditorShellView: View {
 }
 
 @MainActor
-private enum EditorAccessibilityBridge {
-    private static let helpSelector = Selector(("accessibilityHelp"))
-    private static let childrenSelector = Selector(("accessibilityChildren"))
-    private static let navChildrenSelector = Selector(("accessibilityChildrenInNavigationOrder"))
-    private static let parentSelector = Selector(("accessibilityParent"))
-    private static let attrValueSelector = Selector(("accessibilityAttributeValue:"))
-
-    static func helpText(of raw: Any) -> String? {
-        if let proto = raw as? any NSAccessibilityProtocol,
-           let text = proto.accessibilityHelp() {
-            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty { return trimmed }
-        }
-        guard let obj = raw as? NSObject else { return nil }
-        if obj.responds(to: helpSelector),
-           let text = obj.perform(helpSelector)?.takeUnretainedValue() as? String {
-            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty { return trimmed }
-        }
-        if obj.responds(to: attrValueSelector),
-           let text = obj.perform(
-               attrValueSelector,
-               with: NSAccessibility.Attribute.help.rawValue as NSString
-           )?.takeUnretainedValue() as? String {
-            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty { return trimmed }
-        }
-        return nil
-    }
-
-    static func frame(of raw: Any) -> NSRect? {
-        if let proto = raw as? any NSAccessibilityProtocol {
-            let r = proto.accessibilityFrame()
-            if r.width > 0 && r.height > 0 { return r }
-        }
-        if let elem = raw as? any NSAccessibilityElementProtocol {
-            let r = elem.accessibilityFrame()
-            if r.width > 0 && r.height > 0 { return r }
-        }
-        guard let obj = raw as? NSObject else { return nil }
-        if obj.responds(to: attrValueSelector),
-           let posVal = obj.perform(
-               attrValueSelector,
-               with: NSAccessibility.Attribute.position.rawValue as NSString
-           )?.takeUnretainedValue() as? NSValue,
-           let sizeVal = obj.perform(
-               attrValueSelector,
-               with: NSAccessibility.Attribute.size.rawValue as NSString
-           )?.takeUnretainedValue() as? NSValue {
-            let r = NSRect(origin: posVal.pointValue, size: sizeVal.sizeValue)
-            if r.width > 0 && r.height > 0 { return r }
-        }
-        return nil
-    }
-
-    static func children(of raw: Any) -> [Any] {
-        var result: [Any] = []
-        if let proto = raw as? any NSAccessibilityProtocol,
-           let kids = proto.accessibilityChildren(),
-           !kids.isEmpty {
-            result.append(contentsOf: kids)
-        } else if let obj = raw as? NSObject {
-            if obj.responds(to: childrenSelector),
-               let kids = obj.perform(childrenSelector)?.takeUnretainedValue() as? [Any],
-               !kids.isEmpty {
-                result.append(contentsOf: kids)
-            } else if obj.responds(to: navChildrenSelector),
-                      let navKids = obj.perform(navChildrenSelector)?.takeUnretainedValue() as? [Any],
-                      !navKids.isEmpty {
-                result.append(contentsOf: navKids)
-            } else if obj.responds(to: attrValueSelector),
-                      let kids = obj.perform(
-                          attrValueSelector,
-                          with: NSAccessibility.Attribute.children.rawValue as NSString
-                      )?.takeUnretainedValue() as? [Any],
-                      !kids.isEmpty {
-                result.append(contentsOf: kids)
-            }
-        }
-        if let view = raw as? NSView, !view.subviews.isEmpty {
-            result.append(contentsOf: view.subviews)
-        }
-        return result
-    }
-
-    static func parent(of raw: Any) -> Any? {
-        if let proto = raw as? any NSAccessibilityProtocol {
-            return proto.accessibilityParent()
-        }
-        if let elem = raw as? any NSAccessibilityElementProtocol {
-            return elem.accessibilityParent()
-        }
-        guard let obj = raw as? NSObject else { return nil }
-        if obj.responds(to: parentSelector) {
-            return obj.perform(parentSelector)?.takeUnretainedValue()
-        }
-        if obj.responds(to: attrValueSelector) {
-            return obj.perform(
-                attrValueSelector,
-                with: NSAccessibility.Attribute.parent.rawValue as NSString
-            )?.takeUnretainedValue()
-        }
-        return nil
-    }
-}
-
-@MainActor
 private final class EditorToolTipOwner: NSObject, NSViewToolTipOwner {
+    weak var container: EditorToolTipContainerView?
     private var textByTag: [NSView.ToolTipTag: String] = [:]
 
     func setText(_ text: String, forTag tag: NSView.ToolTipTag) {
@@ -2246,14 +2158,89 @@ private final class EditorToolTipOwner: NSObject, NSViewToolTipOwner {
         point: NSPoint,
         userData data: UnsafeMutableRawPointer?
     ) -> String {
-        textByTag[tag] ?? ""
+        if let resolved = container?.toolTipText(atContainerPoint: point), !resolved.isEmpty {
+            return resolved
+        }
+        return textByTag[tag] ?? ""
+    }
+}
+
+@MainActor
+@objc protocol OSInformalToolTipOwner {
+    @objc(view:stringForToolTip:point:userData:)
+    func os_informalToolTipString(
+        _ view: NSView,
+        stringForToolTip tag: NSView.ToolTipTag,
+        point: NSPoint,
+        userData data: UnsafeMutableRawPointer?
+    ) -> String?
+}
+
+@MainActor
+private final class FallbackToolTipOwnerProxy: NSObject, NSViewToolTipOwner {
+    private let staticString: String?
+    private weak var primaryOwner: (any NSViewToolTipOwner)?
+    private weak var informalOwner: NSObject?
+    private weak var container: EditorToolTipContainerView?
+
+    init(
+        staticString: String?,
+        primaryOwner: (any NSViewToolTipOwner)?,
+        informalOwner: NSObject?,
+        container: EditorToolTipContainerView?
+    ) {
+        self.staticString = staticString
+        self.primaryOwner = primaryOwner
+        self.informalOwner = informalOwner
+        self.container = container
+        super.init()
+    }
+
+    @objc func view(
+        _ view: NSView,
+        stringForToolTip tag: NSView.ToolTipTag,
+        point: NSPoint,
+        userData data: UnsafeMutableRawPointer?
+    ) -> String {
+        if let staticString, !staticString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return staticString
+        }
+        if let primaryOwner {
+            let native = primaryOwner.view(view, stringForToolTip: tag, point: point, userData: data)
+            if !native.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return native
+            }
+        }
+        if let informalOwner {
+            let anyObj: AnyObject = informalOwner
+            let native: String? = anyObj.os_informalToolTipString?(
+                view,
+                stringForToolTip: tag,
+                point: point,
+                userData: data
+            ) ?? nil
+            if let native, !native.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return native
+            }
+        }
+        let windowPoint = view.convert(point, to: nil)
+        return container?.toolTipText(atWindowPoint: windowPoint) ?? ""
     }
 }
 
 @MainActor
 private final class EditorToolTipHostingView<Content: View>: NSHostingView<Content> {
+    weak var toolTipContainer: EditorToolTipContainerView?
     var onLayoutDidComplete: (@MainActor () -> Void)?
     var onMouseUpDidComplete: (@MainActor () -> Void)?
+    private var ownerProxies: [NSView.ToolTipTag: FallbackToolTipOwnerProxy] = [:]
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            ownerProxies.removeAll()
+        }
+    }
 
     override func layout() {
         super.layout()
@@ -2264,16 +2251,70 @@ private final class EditorToolTipHostingView<Content: View>: NSHostingView<Conte
         super.mouseUp(with: event)
         onMouseUpDidComplete?()
     }
+
+    override func addToolTip(
+        _ rect: NSRect,
+        owner: Any,
+        userData data: UnsafeMutableRawPointer?
+    ) -> NSView.ToolTipTag {
+        if let str = owner as? String {
+            let proxy = FallbackToolTipOwnerProxy(
+                staticString: str,
+                primaryOwner: nil,
+                informalOwner: nil,
+                container: toolTipContainer
+            )
+            let tag = super.addToolTip(rect, owner: proxy, userData: data)
+            ownerProxies[tag] = proxy
+            return tag
+        }
+        if let typedOwner = owner as? any NSViewToolTipOwner {
+            let proxy = FallbackToolTipOwnerProxy(
+                staticString: nil,
+                primaryOwner: typedOwner,
+                informalOwner: nil,
+                container: toolTipContainer
+            )
+            let tag = super.addToolTip(rect, owner: proxy, userData: data)
+            ownerProxies[tag] = proxy
+            return tag
+        }
+        if let objOwner = owner as? NSObject {
+            let proxy = FallbackToolTipOwnerProxy(
+                staticString: nil,
+                primaryOwner: nil,
+                informalOwner: objOwner,
+                container: toolTipContainer
+            )
+            let tag = super.addToolTip(rect, owner: proxy, userData: data)
+            ownerProxies[tag] = proxy
+            return tag
+        }
+        return super.addToolTip(rect, owner: owner, userData: data)
+    }
+
+    override func removeToolTip(_ tag: NSView.ToolTipTag) {
+        ownerProxies.removeValue(forKey: tag)
+        super.removeToolTip(tag)
+    }
+
+    override func removeAllToolTips() {
+        ownerProxies.removeAll()
+        super.removeAllToolTips()
+    }
 }
 
 /// Pure-native AppKit container view (`window.contentView`) wrapping the Studio `NSHostingView`
-/// and bridging SwiftUI `.help(...)` accessibility elements (including `SwiftUI.AccessibilityNode`
-/// instances that conform to `NSAccessibilityElementProtocol` rather than `NSAccessibilityProtocol`)
-/// to explicit AppKit `NSView.addToolTip(_:owner:userData:)` tags. Hosting tags on the enclosing
-/// AppKit container insulates AppKit's hover countdown from internal `NSHostingView.removeAllToolTips()`
-/// churn while keeping zero repeating timers and skipping playback/scrubbing.
+/// and mapping registered `.help(osNative:)` anchor views (`OSNativeToolTipAnchorNSView`) directly
+/// to native AppKit `NSView.addToolTip(_:owner:userData:)` tracking rects. Completely independent
+/// of VoiceOver / Accessibility client activation, insulated from `NSHostingView.removeAllToolTips()`
+/// hover churn, using zero repeating timers and skipping playback/scrubbing.
 @MainActor
-final class EditorToolTipContainerView: NSView {
+final class EditorToolTipContainerView: NSView, OSNativeToolTipHost {
+    private struct WeakAnchor {
+        weak var view: OSNativeToolTipAnchorNSView?
+    }
+
     private struct ToolTipSpec {
         let rect: NSRect
         let text: String
@@ -2287,8 +2328,16 @@ final class EditorToolTipContainerView: NSView {
 
     let hostingView: NSView
     var shouldDeferToolTipSync: (@MainActor () -> Bool)?
+    var activeToolTipLayer: Int = 0 {
+        didSet {
+            if activeToolTipLayer != oldValue {
+                scheduleToolTipSync(delay: 0.04)
+            }
+        }
+    }
 
     private let toolTipOwner = EditorToolTipOwner()
+    private var anchors: [ObjectIdentifier: WeakAnchor] = [:]
     private var registeredEntries: [RegisteredEntry] = []
     private var pendingSyncWorkItem: DispatchWorkItem?
     private var scrollObserver: NSObjectProtocol?
@@ -2305,6 +2354,7 @@ final class EditorToolTipContainerView: NSView {
     init(frame: NSRect, hostingView: NSView) {
         self.hostingView = hostingView
         super.init(frame: frame)
+        toolTipOwner.container = self
         autoresizingMask = [.width, .height]
         hostingView.frame = bounds
         hostingView.autoresizingMask = [.width, .height]
@@ -2316,8 +2366,36 @@ final class EditorToolTipContainerView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func primeAccessibilityTree() {
-        _ = hostingView.accessibilityChildren()
+    func registerToolTipAnchor(_ anchor: OSNativeToolTipAnchorNSView) {
+        anchors[ObjectIdentifier(anchor)] = WeakAnchor(view: anchor)
+        scheduleToolTipSync()
+    }
+
+    func unregisterToolTipAnchor(_ anchor: OSNativeToolTipAnchorNSView) {
+        anchors.removeValue(forKey: ObjectIdentifier(anchor))
+        scheduleToolTipSync()
+    }
+
+    func scheduleToolTipSyncFromAnchor() {
+        scheduleToolTipSync()
+    }
+
+    func toolTipText(atWindowPoint windowPoint: NSPoint) -> String {
+        let pt = convert(windowPoint, from: nil)
+        return toolTipText(atContainerPoint: pt) ?? ""
+    }
+
+    func toolTipText(atContainerPoint point: NSPoint) -> String? {
+        var bestText: String?
+        var bestArea = CGFloat.greatestFiniteMagnitude
+        for entry in registeredEntries where entry.rect.contains(point) {
+            let area = entry.rect.width * entry.rect.height
+            if area < bestArea {
+                bestArea = area
+                bestText = entry.text
+            }
+        }
+        return bestText
     }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
@@ -2336,7 +2414,6 @@ final class EditorToolTipContainerView: NSView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         guard window != nil else { return }
-        primeAccessibilityTree()
         if scrollObserver == nil {
             scrollObserver = NotificationCenter.default.addObserver(
                 forName: NSScrollView.didEndLiveScrollNotification,
@@ -2385,15 +2462,7 @@ final class EditorToolTipContainerView: NSView {
             return
         }
 
-        let requireHitMatch = !allowHiddenWindow && window.alphaValue > 0.01
-        var nextSpecs = collectAccessibleToolTipSpecs(in: window, requireHitTestMatch: requireHitMatch)
-        if nextSpecs.isEmpty {
-            // Wake SwiftUI's lazy AccessibilityBridge if the first query activated it.
-            primeAccessibilityTree()
-            hostingView.needsLayout = true
-            hostingView.layoutSubtreeIfNeeded()
-            nextSpecs = collectAccessibleToolTipSpecs(in: window, requireHitTestMatch: requireHitMatch)
-        }
+        let nextSpecs = collectRegisteredAnchorToolTipSpecs(in: window)
         if specsMatchRegistered(nextSpecs) {
             return
         }
@@ -2439,110 +2508,71 @@ final class EditorToolTipContainerView: NSView {
         return true
     }
 
-    private func collectAccessibleToolTipSpecs(
-        in window: NSWindow,
-        requireHitTestMatch: Bool
-    ) -> [ToolTipSpec] {
+    private func collectRegisteredAnchorToolTipSpecs(in window: NSWindow) -> [ToolTipSpec] {
+        anchors = anchors.filter { $0.value.view != nil }
+
         var specs: [ToolTipSpec] = []
         var seenDedupKeys = Set<String>()
-        var visited = Set<ObjectIdentifier>()
-        var queue: [(element: Any, depth: Int)] = []
-        var head = 0
-        let maxDepth = 40
-        let maxVisited = 4000
+        var rejLayer = 0
+        var rejHidden = 0
+        var rejVisible = 0
+        var rejBounds = 0
+        var rejNative = 0
 
-        let roots = EditorAccessibilityBridge.children(of: hostingView)
-        for root in roots {
-            queue.append((root, 0))
-        }
-
-        var helpNodesFound = 0
-        var rejectedFrame = 0
-        var rejectedHit = 0
-        var rejectedNative = 0
-
-        while head < queue.count && visited.count < maxVisited {
-            let (raw, depth) = queue[head]
-            head += 1
-            let obj = raw as AnyObject
-            if !visited.insert(ObjectIdentifier(obj)).inserted {
+        for weakAnchor in anchors.values {
+            guard let anchor = weakAnchor.view, anchor.window === window else {
+                rejHidden += 1
                 continue
             }
-
-            if let help = EditorAccessibilityBridge.helpText(of: raw) {
-                helpNodesFound += 1
-                if let screenFrame = EditorAccessibilityBridge.frame(of: raw),
-                   screenFrame.width >= 4 && screenFrame.height >= 4 {
-                    let windowRect = window.convertFromScreen(screenFrame)
-                    let containerRect = convert(windowRect, from: nil).intersection(bounds)
-                    if containerRect.width >= 4 && containerRect.height >= 4 {
-                        let visible = !requireHitTestMatch || accessibilityHitMatches(
-                            screenCenter: NSPoint(x: screenFrame.midX, y: screenFrame.midY),
-                            expectedNode: obj,
-                            expectedHelp: help
-                        )
-                        if visible {
-                            let windowCenter = NSPoint(x: windowRect.midX, y: windowRect.midY)
-                            // `self` is `hostingView.superview`, so local `convert(_:from:nil)` is
-                            // directly in `hostingView`'s superview coordinate space for `hitTest(_:)`.
-                            let hostingSuperviewPoint = convert(windowCenter, from: nil)
-                            let hitView = hostingView.hitTest(hostingSuperviewPoint)
-                            let hasDedicatedNativeToolTip = (hitView is NarrationTextView)
-                                || !((hitView?.toolTip ?? "").isEmpty)
-                            if !hasDedicatedNativeToolTip {
-                                let dedupKey = "\(Int(containerRect.minX.rounded()))|\(Int(containerRect.minY.rounded()))|\(Int(containerRect.width.rounded()))|\(Int(containerRect.height.rounded()))|\(help)"
-                                if seenDedupKeys.insert(dedupKey).inserted {
-                                    specs.append(ToolTipSpec(rect: containerRect, text: help))
-                                }
-                            } else {
-                                rejectedNative += 1
-                            }
-                        } else {
-                            rejectedHit += 1
-                        }
-                    } else {
-                        rejectedFrame += 1
-                    }
-                } else {
-                    rejectedFrame += 1
-                }
+            guard anchor.toolTipLayer == activeToolTipLayer else {
+                rejLayer += 1
+                continue
             }
-
-            if depth < maxDepth {
-                let kids = EditorAccessibilityBridge.children(of: raw)
-                for child in kids {
-                    queue.append((child, depth + 1))
-                }
+            guard !anchor.isHiddenOrHasHiddenAncestor else {
+                rejHidden += 1
+                continue
+            }
+            let text = anchor.toolTipText.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else {
+                continue
+            }
+            let visibleLocal = anchor.visibleRect
+            guard visibleLocal.width >= 4 && visibleLocal.height >= 4 else {
+                rejVisible += 1
+                continue
+            }
+            let containerRect = convert(visibleLocal, from: anchor).intersection(bounds)
+            guard containerRect.width >= 4 && containerRect.height >= 4 else {
+                rejBounds += 1
+                continue
+            }
+            let centerInContainer = NSPoint(x: containerRect.midX, y: containerRect.midY)
+            let hitView = hostingView.hitTest(centerInContainer)
+            let hasDedicatedNativeToolTip = (hitView is NarrationTextView)
+                || !((hitView?.toolTip ?? "").isEmpty)
+            if hasDedicatedNativeToolTip {
+                rejNative += 1
+                continue
+            }
+            let dedupKey = "\(Int(containerRect.minX.rounded()))|\(Int(containerRect.minY.rounded()))|\(Int(containerRect.width.rounded()))|\(Int(containerRect.height.rounded()))|\(text)"
+            if seenDedupKeys.insert(dedupKey).inserted {
+                specs.append(ToolTipSpec(rect: containerRect, text: text))
             }
         }
 
-        let rootTypes = roots.prefix(4).map { String(describing: type(of: $0)) }.joined(separator: ",")
-        lastSyncDiagnostics = "roots=\(roots.count)[\(rootTypes)] visited=\(visited.count) help=\(helpNodesFound) specs=\(specs.count) rejFrame=\(rejectedFrame) rejHit=\(rejectedHit) rejNative=\(rejectedNative)"
+        // Deterministic descending-area order (so nested inner controls register last and win
+        // priority, and `specsMatchRegistered` never churns on Dictionary hash ordering).
+        specs.sort { lhs, rhs in
+            let areaL = lhs.rect.width * lhs.rect.height
+            let areaR = rhs.rect.width * rhs.rect.height
+            if abs(areaL - areaR) > 1.0 { return areaL > areaR }
+            if abs(lhs.rect.minY - rhs.rect.minY) > 0.5 { return lhs.rect.minY < rhs.rect.minY }
+            if abs(lhs.rect.minX - rhs.rect.minX) > 0.5 { return lhs.rect.minX < rhs.rect.minX }
+            return lhs.text < rhs.text
+        }
+
+        lastSyncDiagnostics = "anchors=\(anchors.count) layer=\(activeToolTipLayer) specs=\(specs.count) rejLayer=\(rejLayer) rejHidden=\(rejHidden) rejVisible=\(rejVisible) rejBounds=\(rejBounds) rejNative=\(rejNative)"
         return specs
-    }
-
-    private func accessibilityHitMatches(
-        screenCenter: NSPoint,
-        expectedNode: AnyObject,
-        expectedHelp: String
-    ) -> Bool {
-        var current: Any? = hostingView.accessibilityHitTest(screenCenter)
-        var hops = 0
-        while let node = current, hops < 10 {
-            let obj = node as AnyObject
-            if obj === expectedNode {
-                return true
-            }
-            if let h = EditorAccessibilityBridge.helpText(of: node), h == expectedHelp {
-                return true
-            }
-            if obj === hostingView || obj === self {
-                break
-            }
-            current = EditorAccessibilityBridge.parent(of: node)
-            hops += 1
-        }
-        return false
     }
 }
 
@@ -2572,11 +2602,12 @@ public final class EditorMainWindowController: NSObject, NSWindowDelegate {
         toolTipContainerView?.lastSyncDiagnostics ?? "no-container"
     }
 
+    public func toolTipTextForTesting(atWindowPoint point: NSPoint) -> String {
+        toolTipContainerView?.toolTipText(atWindowPoint: point) ?? ""
+    }
+
     public func syncToolTipsImmediatelyForTesting() {
         guard let container = toolTipContainerView else { return }
-        container.primeAccessibilityTree()
-        container.layoutSubtreeIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         container.layoutSubtreeIfNeeded()
         container.syncToolTipsNow(allowHiddenWindow: true)
     }
@@ -2609,6 +2640,8 @@ public final class EditorMainWindowController: NSObject, NSWindowDelegate {
             frame: NSRect(origin: .zero, size: size),
             hostingView: hv
         )
+        container.activeToolTipLayer = initialModal != .none ? 2 : (initialMenu != .none ? 1 : 0)
+        hv.toolTipContainer = container
         let ctrl = controller
         container.shouldDeferToolTipSync = { [weak ctrl] in
             (ctrl?.playing ?? false) || (ctrl?.isScrubbing ?? false)
@@ -2619,7 +2652,8 @@ public final class EditorMainWindowController: NSObject, NSWindowDelegate {
         hv.onMouseUpDidComplete = { [weak container] in
             container?.scheduleToolTipSync()
         }
-        signal.onNeedsSync = { [weak container] in
+        signal.onNeedsSync = { [weak container] layer in
+            container?.activeToolTipLayer = layer
             container?.scheduleToolTipSync()
         }
         toolTipContainerView = container

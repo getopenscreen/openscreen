@@ -550,8 +550,10 @@ impl OpenScreenAppWindow {
                         if let Some(s) = stg_cb.borrow().as_ref() {
                             s.set_timeline_sec(cur_sec);
                         }
-                        if let Some(i) = insp_cb.borrow().as_ref() {
-                            i.transcript_pane.follow_playback(cur_sec);
+                        if !is_scrubbing {
+                            if let Some(i) = insp_cb.borrow().as_ref() {
+                                i.transcript_pane.follow_playback(cur_sec);
+                            }
                         }
                         if let Some(t) = tl_cb.borrow().as_ref() {
                             t.refresh_playhead_fast(cur_sec);
@@ -692,6 +694,10 @@ impl OpenScreenAppWindow {
                 let t0 = Instant::now();
                 let is_scrub = *scrub_ref.borrow();
                 *sec_ref.borrow_mut() = sec;
+                // Update the playhead needle immediately before audio/compositor handoff.
+                if let Some(t) = tl_slot.borrow().as_ref() {
+                    t.refresh_playhead_fast(sec);
+                }
                 aud_ref.request_seek(sec);
                 if is_scrub {
                     *scrub_ts.borrow_mut() = Some(t0);
@@ -711,23 +717,24 @@ impl OpenScreenAppWindow {
                     }
                     start_clk();
                 }
-                if let Some(s) = stg_slot.borrow().as_ref() {
-                    if let Some(cframe) = comp_ref.take_latest_frame() {
-                        if matches!(
-                            s.present_composited_frame(cframe),
-                            PresentCompositedOutcome::DmabufRejected
-                        ) {
-                            comp_ref.disable_dmabuf();
-                            start_clk();
+                // During active drag scrubbing, defer frame texture upload and overlay
+                // updates to the frame clock tick so raw pointer motion stays zero-latency.
+                if !is_scrub {
+                    if let Some(s) = stg_slot.borrow().as_ref() {
+                        if let Some(cframe) = comp_ref.take_latest_frame() {
+                            if matches!(
+                                s.present_composited_frame(cframe),
+                                PresentCompositedOutcome::DmabufRejected
+                            ) {
+                                comp_ref.disable_dmabuf();
+                                start_clk();
+                            }
+                        } else if !comp_ref.is_available() {
+                            let (frame, cam, cur) = vid_ref.latest_snapshot();
+                            s.update_decoded_frames(frame, cam, cur);
                         }
-                    } else if !comp_ref.is_available() {
-                        let (frame, cam, cur) = vid_ref.latest_snapshot();
-                        s.update_decoded_frames(frame, cam, cur);
+                        s.set_timeline_sec(sec);
                     }
-                    s.set_timeline_sec(sec);
-                }
-                if let Some(t) = tl_slot.borrow().as_ref() {
-                    t.refresh_playhead_fast(sec);
                 }
                 if is_scrub {
                     let ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -1547,6 +1554,7 @@ impl OpenScreenAppWindow {
                     let comp_ref = Rc::clone(&compositor_worker);
                     let vid_ref = Rc::clone(&video_worker);
                     let stg_slot = Rc::clone(&stage_slot);
+                    let insp_slot = Rc::clone(&inspector_slot);
                     let doc_ref = Rc::clone(&doc);
                     let sec_ref = Rc::clone(&timeline_sec);
                     let export_flag = Rc::clone(&export_active);
@@ -1561,9 +1569,12 @@ impl OpenScreenAppWindow {
                             start_clk();
                         } else if !export_flag.get() && !crate::exporter::is_export_active() {
                             // Settle onto the exact final frame after scrub release, then drop to 0 Hz.
+                            let cur_sec = *sec_ref.borrow();
+                            if let Some(i) = insp_slot.borrow().as_ref() {
+                                i.transcript_pane.follow_playback(cur_sec);
+                            }
                             let doc_b = doc_ref.borrow();
                             if !doc_b.timeline.clips.is_empty() {
-                                let cur_sec = *sec_ref.borrow();
                                 if comp_ref.is_available() {
                                     let (vp_w, vp_h, scene_w, scene_h) =
                                         stage_preview_render_dims(&stg_slot, &doc_b);

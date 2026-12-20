@@ -175,6 +175,18 @@ public final class PlaybackClockStore: ObservableObject {
     }
 }
 
+/// Scrub-only playhead coordinate store observed exclusively by `TimelinePlayheadOverlayView`
+/// so pointer drags move the playhead 1:1 at 120 Hz without re-evaluating `V4TimelineView`,
+/// ruler `Canvas`, or any track/pill hierarchy.
+@MainActor
+public final class TimelinePlayheadClock: ObservableObject {
+    @Published public var activeLocalX: CGFloat?
+
+    public init(activeLocalX: CGFloat? = nil) {
+        self.activeLocalX = activeLocalX
+    }
+}
+
 /// Pre-sorted `O(log N)` cursor track index replacing per-frame linear scans (`MAC-P0-4`).
 public struct CursorTrackIndex: Sendable {
     public let samples: [RecordedCursorSample]
@@ -299,6 +311,7 @@ public final class AppDocumentController: ObservableObject {
     public let store: OpenScreenProjectStore?
     public let perfTelemetry: OpenScreenPerfTelemetry
     public let clockStore = PlaybackClockStore()
+    public let playheadClock = TimelinePlayheadClock()
     public private(set) var playbackClock: OpenScreenPlaybackClock
     private var coreDocument: OpenScreenDocument? {
         didSet {
@@ -398,6 +411,9 @@ public final class AppDocumentController: ObservableObject {
         set {
             if clockStore.isScrubbing != newValue {
                 clockStore.isScrubbing = newValue
+                if !newValue {
+                    playheadClock.activeLocalX = nil
+                }
                 onTransportActivityChanged?()
                 if !newValue {
                     onPreviewNeedsRender?()
@@ -2187,7 +2203,25 @@ public final class AppDocumentController: ObservableObject {
         autoTranscribeClipIfEnabled(clipId: clipId, overrideEnabled: autoTranscribe)
     }
 
-    /// Runs `os_app_plan_auto_zooms_json` against a clip's `.cursor.json` sidecar and adds the planned zoom regions.
+    /// Filters out any planned zoom that overlaps an existing zoom region or an earlier accepted planned zoom.
+    public static func filterNonOverlappingZooms(
+        existing: [AxcutZoomRegionModel],
+        planned: [PlannedZoomRegionDTO]
+    ) -> [PlannedZoomRegionDTO] {
+        var occupied = existing.map { (startMs: $0.startMs, endMs: $0.endMs) }
+        var accepted: [PlannedZoomRegionDTO] = []
+        accepted.reserveCapacity(planned.count)
+        for z in planned {
+            let overlaps = occupied.contains { $0.startMs < z.endMs && $0.endMs > z.startMs }
+            if !overlaps {
+                accepted.append(z)
+                occupied.append((startMs: z.startMs, endMs: z.endMs))
+            }
+        }
+        return accepted
+    }
+
+    /// Runs `os_app_plan_auto_zooms_json` against a clip's `.cursor.json` sidecar and adds the non-overlapping planned zoom regions.
     @discardableResult
     public func planAndApplyAutoZooms(forClipId targetClipId: String? = nil, cursorURLOverride: URL? = nil) -> Int {
         guard let clip = targetClipId.flatMap({ cid in document.timeline.clips.first(where: { $0.id == cid }) })
@@ -2229,8 +2263,13 @@ public final class AppDocumentController: ObservableObject {
             return 0
         }
 
+        let toAdd = Self.filterNonOverlappingZooms(existing: document.zoomRanges, planned: planned)
+        guard !toAdd.isEmpty else {
+            return 0
+        }
+
         mutate { doc in
-            for z in planned {
+            for z in toAdd {
                 doc.zoomRanges.append(
                     AxcutZoomRegionModel(
                         id: z.id,
@@ -2247,7 +2286,7 @@ public final class AppDocumentController: ObservableObject {
                 )
             }
         }
-        return planned.count
+        return toAdd.count
     }
 
     // MARK: - Rust Transcript Operations (`os_app_transcript_*`)
@@ -2814,30 +2853,16 @@ public final class AppDocumentController: ObservableObject {
         }
     }
 
-    /// Removes a layout change through `openscreen-core::commands::RemoveLayoutChange` (or merges
-    /// segment 0 into segment 1 via `SetLayoutPreset` when deleting the opening segment).
+    /// Removes a layout change (`idx > 0`) through `openscreen-core::commands::RemoveLayoutChange`.
+    /// Segment 0 represents the clip's opening/default layout and cannot be deleted directly.
     public func deleteLayoutRegion(id: String) {
         let pills = coalescedLayoutPills
-        guard let idx = pills.firstIndex(where: { $0.contains(id: id) }) else { return }
+        guard let idx = pills.firstIndex(where: { $0.contains(id: id) }), idx > 0 else { return }
         let pill = pills[idx]
-        if idx > 0 {
-            _ = applyCoreCommand([
-                "type": "removeLayoutChange",
-                "id": pill.id,
-            ])
-        } else if pills.count > 1 {
-            _ = applyCoreCommand([
-                "type": "setLayoutPreset",
-                "id": pill.id,
-                "preset": pills[1].preset.rawValue,
-            ])
-        } else {
-            _ = applyCoreCommand([
-                "type": "setLayoutPreset",
-                "id": pill.id,
-                "preset": composition.layoutPreset.rawValue,
-            ])
-        }
+        _ = applyCoreCommand([
+            "type": "removeLayoutChange",
+            "id": pill.id,
+        ])
         if case let .layoutRegion(selId) = selection, pill.contains(id: selId) {
             selection = nil
         }

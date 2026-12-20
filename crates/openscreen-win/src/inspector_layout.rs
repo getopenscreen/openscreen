@@ -1560,44 +1560,6 @@ pub(crate) fn build_inspector_controls(
                     });
                     y += 66.0;
 
-                    let cur_sz = ann.style.font_size.round() as i32;
-                    controls.push(PanelControl {
-                        id: "sel.ann.sizeHdr".into(),
-                        rect: RectF { x: ix, y, width: iw, height: 18.0 },
-                        kind: PanelControlKind::SectionHeader,
-                        label: state
-                            .tr("settings.annotation.fontSize", "Font size")
-                            .to_string(),
-                        value_label: format!("{cur_sz}px"),
-                        active: false,
-                        slider_frac: 0.0,
-                        swatch_colors: None,
-                        visual: ControlVisual::InlineSectionHeader,
-                        action: InspectorControlAction::None,
-                    });
-                    y += 22.0;
-                    let sz_w = (iw - 12.0) / 4.0;
-                    for (idx, sz) in [24_u32, 32, 48, 72].into_iter().enumerate() {
-                        controls.push(PanelControl {
-                            id: format!("sel.ann.fontSize.{sz}"),
-                            rect: RectF {
-                                x: ix + (idx as f32) * (sz_w + 4.0),
-                                y,
-                                width: sz_w,
-                                height: 30.0,
-                            },
-                            kind: PanelControlKind::PillButton,
-                            label: format!("{sz}"),
-                            value_label: String::new(),
-                            active: (ann.style.font_size - f64::from(sz)).abs() < 0.6,
-                            slider_frac: 0.0,
-                            swatch_colors: None,
-                            visual: ControlVisual::Default,
-                            action: InspectorControlAction::SetAnnotationFontSize(sz as f32),
-                        });
-                    }
-                    y += 42.0;
-
                     controls.push(PanelControl {
                         id: "sel.ann.colorHdr".into(),
                         rect: RectF { x: ix, y, width: iw, height: 18.0 },

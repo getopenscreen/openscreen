@@ -1113,10 +1113,10 @@ impl V4TimelineWidget {
                         mode_ref.set(TimelineDragMode::PlayheadScrub);
                         scrub_cb(true);
                         *sec_ref.borrow_mut() = next_sec;
-                        select_cb(None);
-                        // `seek_cb` already updates timecode and queues timeline/navigator redraws once.
-                        seek_cb(next_sec);
+                        area_ref.queue_draw();
                         set_cur("ew-resize");
+                        seek_cb(next_sec);
+                        select_cb(None);
                     }
                 }
             });
@@ -1287,8 +1287,9 @@ impl V4TimelineWidget {
                             mode_ref.set(TimelineDragMode::PlayheadScrub);
                             scrub_cb(true);
                             *sec_ref.borrow_mut() = next_sec;
-                            select_cb(None);
+                            area.queue_draw();
                             seek_cb(next_sec);
+                            select_cb(None);
                         }
                     }
                 }
@@ -1342,7 +1343,9 @@ impl V4TimelineWidget {
                             return;
                         }
                         *sec_ref.borrow_mut() = next_sec;
-                        // Single coalesced handoff: `seek_cb` calls `refresh_playhead_fast`.
+                        // Queue the playhead repaint immediately on every pointer motion event
+                        // so needle tracking stays 1:1 with the cursor before async seek handoff.
+                        area_ref.queue_draw();
                         seek_cb(next_sec);
                     }
                     TimelineDragMode::Idle | TimelineDragMode::Ignored => {}
@@ -1805,8 +1808,8 @@ impl V4TimelineWidget {
     /// Lightweight playhead-only redraw used during live 60fps playback / scrub without touching buttons
     /// or invalidating the cached `V4TimelineModel` / static track-lane surface.
     pub fn refresh_playhead_fast(&self, sec: f64) {
-        self.update_timecode_if_changed(&self.doc.borrow(), sec);
         self.drawing_area.queue_draw();
+        self.update_timecode_if_changed(&self.doc.borrow(), sec);
         self.navigator_area.queue_draw();
     }
 }

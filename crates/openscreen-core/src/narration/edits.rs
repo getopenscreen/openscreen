@@ -23,14 +23,20 @@ fn estimate(text: &str) -> f64 {
 fn transcript<'a>(doc: &'a mut AxcutDocument, id: &str) -> Result<&'a mut AxcutTranscript> {
     let aid = isolate_clip(doc, id)?;
     if !doc.transcripts.iter().any(|t| t.asset_id == aid) {
-        doc.transcripts.push(AxcutTranscript {
-            asset_id: aid.clone(),
-            language: "auto".into(),
-            source_dsl_path: None,
-            source_json_path: None,
-            segments: vec![],
-            words: vec![],
-        });
+        let seed = doc
+            .transcript
+            .as_ref()
+            .filter(|t| t.asset_id == aid)
+            .cloned()
+            .unwrap_or_else(|| AxcutTranscript {
+                asset_id: aid.clone(),
+                language: "auto".into(),
+                source_dsl_path: None,
+                source_json_path: None,
+                segments: vec![],
+                words: vec![],
+            });
+        doc.transcripts.push(seed);
     }
     let tr = doc
         .transcripts
@@ -79,54 +85,94 @@ fn clip(doc: &AxcutDocument, id: &str) -> Result<AxcutClip> {
 
 fn sync(doc: &mut AxcutDocument, id: &str) -> Result<()> {
     let c = clip(doc, id)?;
-    let tr = doc
-        .transcripts
-        .iter_mut()
-        .find(|t| t.asset_id == c.asset_id)
-        .unwrap();
-    tr.words.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
-    // Rebuild contiguous segments in timeline order. Editing in the middle of
-    // a cue leaves two disjoint runs, never one segment spanning the new cue.
-    let mut seen = std::collections::HashSet::new();
-    let mut previous = None;
-    let mut segments = Vec::<AxcutTranscriptSegment>::new();
-    let mut prior_word = None;
-    for w in &mut tr.words {
-        if previous.as_ref() != Some(&w.segment_id) {
-            previous = Some(w.segment_id.clone());
-            let id = if seen.insert(w.segment_id.clone()) {
-                w.segment_id.clone()
-            } else {
-                uid("seg")
-            };
-            segments.push(AxcutTranscriptSegment {
-                id,
-                kind: TranscriptSegmentKind::Speech,
-                start_sec: w.start_sec,
-                end_sec: w.end_sec,
-                text: String::new(),
-                word_ids: Vec::new(),
-            });
+    let stale_seg_ids: Vec<String>;
+    let updated_tr: AxcutTranscript;
+    {
+        let tr = doc
+            .transcripts
+            .iter_mut()
+            .find(|t| t.asset_id == c.asset_id)
+            .unwrap();
+        let prev_seg_texts: std::collections::HashMap<String, String> = tr
+            .segments
+            .iter()
+            .map(|s| (s.id.clone(), s.text.clone()))
+            .collect();
+        tr.words.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
+        // Rebuild contiguous segments in timeline order. Editing in the middle of
+        // a cue leaves two disjoint runs, never one segment spanning the new cue.
+        let mut seen = std::collections::HashSet::new();
+        let mut previous = None;
+        let mut segments = Vec::<AxcutTranscriptSegment>::new();
+        let mut prior_word = None;
+        for w in &mut tr.words {
+            if previous.as_ref() != Some(&w.segment_id) {
+                previous = Some(w.segment_id.clone());
+                let id = if seen.insert(w.segment_id.clone()) {
+                    w.segment_id.clone()
+                } else {
+                    uid("seg")
+                };
+                segments.push(AxcutTranscriptSegment {
+                    id,
+                    kind: TranscriptSegmentKind::Speech,
+                    start_sec: w.start_sec,
+                    end_sec: w.end_sec,
+                    text: String::new(),
+                    word_ids: Vec::new(),
+                });
+            }
+            let seg = segments.last_mut().unwrap();
+            w.segment_id.clone_from(&seg.id);
+            if seg.word_ids.is_empty() {
+                prior_word = None;
+            }
+            w.append_text(&mut seg.text, prior_word);
+            seg.end_sec = w.end_sec;
+            seg.word_ids.push(w.id.clone());
+            prior_word = Some(&*w);
         }
-        let seg = segments.last_mut().unwrap();
-        w.segment_id.clone_from(&seg.id);
-        if seg.word_ids.is_empty() {
-            prior_word = None;
-        }
-        w.append_text(&mut seg.text, prior_word);
-        seg.end_sec = w.end_sec;
-        seg.word_ids.push(w.id.clone());
-        prior_word = Some(&*w);
+        stale_seg_ids = prev_seg_texts
+            .into_iter()
+            .filter(|(seg_id, old_text)| {
+                !segments
+                    .iter()
+                    .any(|s| s.id == *seg_id && s.text == *old_text)
+            })
+            .map(|(seg_id, _)| seg_id)
+            .collect();
+        tr.segments = segments;
+        updated_tr = tr.clone();
     }
-    tr.segments = segments;
     let target = doc.timeline.clips.iter_mut().find(|v| v.id == id).unwrap();
-    crate::timeline::sync_clip_words(target, tr);
+    crate::timeline::sync_clip_words(target, &updated_tr);
     if doc
         .transcript
         .as_ref()
         .is_some_and(|t| t.asset_id == c.asset_id)
     {
-        doc.transcript = Some(tr.clone());
+        doc.transcript = Some(updated_tr);
+    }
+    if !stale_seg_ids.is_empty() {
+        if let Some(translations) = doc
+            .legacy_editor
+            .as_mut()
+            .and_then(|v| v.get_mut("captionTranslations"))
+            .and_then(|v| v.as_object_mut())
+        {
+            for tr in translations.values_mut() {
+                if let Some(by_asset) = tr.get_mut("byAsset").and_then(|v| v.as_object_mut()) {
+                    if let Some(seg_map) = by_asset
+                        .get_mut(&c.asset_id)
+                        .and_then(|v| v.as_object_mut())
+                    {
+                        for seg_id in &stale_seg_ids {
+                            seg_map.remove(seg_id);
+                        }
+                    }
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -464,14 +510,25 @@ fn attach_recorded_voice(doc: &mut AxcutDocument, at: f64, dt: f64, path: &Path)
         .collect();
     ensure!(!parts.is_empty(), "Plage de narration introuvable");
     for (id, asset, start, end, offset) in parts {
+        let mut updated_legacy = None;
         if let Some(tr) = doc.transcripts.iter_mut().find(|t| t.asset_id == asset) {
+            let mut changed = false;
             for word in &mut tr.words {
                 if word.start_sec >= start - EPS
                     && word.end_sec <= end + EPS
                     && word.source == Some(WordSource::Synth)
                 {
                     word.source = Some(WordSource::User);
+                    changed = true;
                 }
+            }
+            if changed {
+                updated_legacy = Some(tr.clone());
+            }
+        }
+        if let Some(tr) = updated_legacy {
+            if doc.transcript.as_ref().is_some_and(|t| t.asset_id == asset) {
+                doc.transcript = Some(tr);
             }
         }
         bind_take(doc, &id, start, end, path, offset)?;
@@ -2014,5 +2071,135 @@ mod tests {
         }
         assert!(shortage(&doc, &editor) <= EPS);
         assert!(crate::document::validate_document(&doc).is_ok());
+    }
+
+    #[test]
+    fn captions_update_immediately_on_overtype_insert_and_erase_without_regenerate() {
+        use crate::captions::{
+            derive_caption_cues, scene_caption_cues, write_caption_settings,
+            write_caption_translation, CaptionSettings,
+        };
+        use std::collections::BTreeMap;
+
+        let mut doc = make_narrated_doc(&[(
+            "clip_1",
+            3.0,
+            &[
+                ("Hello", 0.0, 1.0),
+                ("world", 1.0, 2.0),
+                ("today", 2.0, 3.0),
+            ],
+        )]);
+        let mut settings = CaptionSettings {
+            enabled: true,
+            max_words_per_line: 10,
+            ..Default::default()
+        };
+        write_caption_settings(&mut doc, &settings);
+
+        // Attach a translation to the first two segments to verify stale
+        // translations are invalidated ONLY for edited segments.
+        let mut segs = BTreeMap::new();
+        segs.insert("clip_1_s0".to_owned(), "Bonjour".to_owned());
+        segs.insert("clip_1_s1".to_owned(), "monde".to_owned());
+        segs.insert("clip_1_s2".to_owned(), "aujourd'hui".to_owned());
+        write_caption_translation(&mut doc, "fr", "Français", "asset_0", segs, None);
+        settings.language = Some("fr".to_owned());
+        write_caption_settings(&mut doc, &settings);
+
+        let cues_text = |d: &AxcutDocument, s: &CaptionSettings| {
+            let visible = crate::scene::resolve_visible_clips(d);
+            let derived = derive_caption_cues(d, s);
+            let scene = scene_caption_cues(d, s, &visible);
+            assert_eq!(scene, derived);
+            derived
+                .into_iter()
+                .map(|c| c.text)
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+
+        assert_eq!(cues_text(&doc, &settings), "Bonjour monde aujourd'hui");
+
+        // 1. Overtype mode edit updates derive_caption_cues, scene_caption_cues,
+        //    and doc.transcript immediately without calling Regenerate.
+        let mut editor = Editor::<Option<()>>::default();
+        let s0 = Sheet::new(&doc);
+        let world_piece = s0
+            .pieces
+            .iter()
+            .find(|p| s0.slice(p.range.clone()) == "world")
+            .unwrap();
+        editor.place(&s0, world_piece.range.start, false);
+        editor.switch(Mode::Overtype);
+        for ch in "EARTH".chars() {
+            let mut session = Session::new(&mut doc, &mut editor, "en");
+            session.narration_type(&ch.to_string()).unwrap();
+        }
+        assert_eq!(cues_text(&doc, &settings), "Bonjour EARTH aujourd'hui");
+        assert!(doc
+            .transcript
+            .as_ref()
+            .unwrap()
+            .words
+            .iter()
+            .any(|w| w.text == "EARTH"));
+
+        // Untranslated view also reflects the overtype immediately.
+        settings.language = None;
+        write_caption_settings(&mut doc, &settings);
+        assert_eq!(cues_text(&doc, &settings), "Hello EARTH today");
+
+        // 2. Insert mode edit (creating a WordSource::Synth hold clip) updates
+        //    captions immediately without calling Regenerate.
+        let s1 = Sheet::new(&doc);
+        let today_piece = s1
+            .pieces
+            .iter()
+            .find(|p| s1.slice(p.range.clone()) == "today")
+            .unwrap();
+        editor.place(&s1, today_piece.range.start, false);
+        editor.switch(Mode::Insert);
+        {
+            let mut session = Session::new(&mut doc, &mut editor, "en");
+            session.narration_type("fresh ").unwrap();
+        }
+        let after_insert = cues_text(&doc, &settings);
+        assert!(
+            after_insert.contains("fresh"),
+            "inserted synth text missing from live captions: {after_insert}"
+        );
+        assert!(
+            after_insert.contains("EARTH") && after_insert.contains("today"),
+            "surrounding words missing from live captions: {after_insert}"
+        );
+
+        // 3. Erase/delete removes the deleted word from captions immediately.
+        let s2 = Sheet::new(&doc);
+        let earth_piece = s2
+            .pieces
+            .iter()
+            .find(|p| s2.slice(p.range.clone()) == "EARTH")
+            .unwrap();
+        editor.place(&s2, earth_piece.range.start, false);
+        editor.place(&s2, earth_piece.range.end, true);
+        {
+            let mut session = Session::new(&mut doc, &mut editor, "en");
+            session.narration_erase(true, false).unwrap();
+        }
+        let after_erase = cues_text(&doc, &settings);
+        assert!(
+            !after_erase.contains("EARTH"),
+            "erased word still present in live captions: {after_erase}"
+        );
+        assert!(after_erase.contains("Hello") && after_erase.contains("today"));
+        // Step 2 split clip_1 across a hold, isolating the edited occurrence onto its own asset.
+        let edited_asset = &doc.timeline.clips[0].asset_id;
+        let edited_tr = doc
+            .transcripts
+            .iter()
+            .find(|t| t.asset_id == *edited_asset)
+            .unwrap();
+        assert!(!edited_tr.words.iter().any(|w| w.text == "EARTH"));
     }
 }

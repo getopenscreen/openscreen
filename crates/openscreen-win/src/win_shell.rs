@@ -4227,6 +4227,25 @@ fn toggle_play_pause(ctx: &mut EditorWindowCtx) {
     ctx.needs_render = true;
 }
 
+/// Append planned auto-zoom regions while rejecting any region that overlaps an
+/// already-present zoom (including previously accepted regions from the same batch).
+fn append_non_overlapping_zooms(
+    zoom_ranges: &mut Vec<openscreen_core::document::AxcutZoomRegion>,
+    planned: impl IntoIterator<Item = openscreen_core::document::AxcutZoomRegion>,
+) -> usize {
+    let mut added = 0usize;
+    for z in planned {
+        let overlaps = zoom_ranges
+            .iter()
+            .any(|existing| existing.start_ms < z.end_ms && existing.end_ms > z.start_ms);
+        if !overlaps {
+            zoom_ranges.push(z);
+            added += 1;
+        }
+    }
+    added
+}
+
 fn seek_timeline_lock_free(ctx: &mut EditorWindowCtx, sec: f64) {
     ctx.state.timeline_sec = sec;
     ctx.audio_clock.request_seek(sec);
@@ -10757,18 +10776,10 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                                 clip.timeline_start_sec,
                                 clip.source_start_sec,
                             );
-                            for z in planned {
-                                let overlaps = ctx
-                                    .state
-                                    .doc
-                                    .zoom_ranges
-                                    .iter()
-                                    .any(|e| e.end_ms > z.start_ms && e.start_ms < z.end_ms);
-                                if !overlaps {
-                                    ctx.state.doc.zoom_ranges.push(z);
-                                    added += 1;
-                                }
-                            }
+                            added += append_non_overlapping_zooms(
+                                &mut ctx.state.doc.zoom_ranges,
+                                planned,
+                            );
                         }
                     }
                     if added == 0 {
@@ -13298,7 +13309,7 @@ fn complete_wgc_recording_stop(
                             clip.timeline_start_sec,
                             clip.source_start_sec,
                         );
-                        new_doc.zoom_ranges.extend(auto_zooms);
+                        append_non_overlapping_zooms(&mut new_doc.zoom_ranges, auto_zooms);
                     }
                 }
                 // Configure default v2.5.0 appearance (`aspectRatio: "auto"`) & enable webcam layer if captured.
@@ -13376,7 +13387,7 @@ fn complete_wgc_recording_stop(
                             clip.timeline_start_sec,
                             clip.source_start_sec,
                         );
-                        ctx.state.doc.zoom_ranges.extend(auto_zooms);
+                        append_non_overlapping_zooms(&mut ctx.state.doc.zoom_ranges, auto_zooms);
                     }
                 }
                 ctx.state.history.push_snapshot("Add recorded clip", prev);
@@ -15483,5 +15494,39 @@ mod perf_regression_tests {
         st.wallpaper_value = "linear-gradient(135deg, #0f172a, #1e293b)".into();
         st.wallpaper_motion = WallpaperMotionKind::None;
         assert!(!is_wallpaper_motion_active(&st));
+    }
+
+    #[test]
+    fn append_non_overlapping_zooms_filters_existing_and_batch_overlaps() {
+        use openscreen_core::document::{AxcutZoomRegion, ZoomFocus, ZoomFocusMode, ZoomSource};
+        let mk = |id: &str, start_ms: f64, end_ms: f64| AxcutZoomRegion {
+            id: id.into(),
+            start_ms,
+            end_ms,
+            clip_id: None,
+            source_start_sec: None,
+            source_end_sec: None,
+            depth: 2,
+            focus: ZoomFocus { cx: 0.5, cy: 0.5 },
+            focus_mode: Some(ZoomFocusMode::Manual),
+            rotation_preset: None,
+            custom_scale: None,
+            source: Some(ZoomSource::Auto),
+            hide_cursor: None,
+        };
+        let mut existing = vec![mk("z_exist", 2_000.0, 4_000.0)];
+        let planned = vec![
+            mk("z_overlap_left", 1_500.0, 2_500.0),
+            mk("z_overlap_inside", 2_200.0, 3_500.0),
+            mk("z_overlap_right", 3_900.0, 5_000.0),
+            mk("z_touch_left", 1_000.0, 2_000.0),
+            mk("z_touch_right", 4_000.0, 6_000.0),
+            mk("z_batch_overlap", 5_500.0, 7_000.0),
+            mk("z_clean", 7_000.0, 8_500.0),
+        ];
+        let added = append_non_overlapping_zooms(&mut existing, planned);
+        assert_eq!(added, 3);
+        let ids: Vec<&str> = existing.iter().map(|z| z.id.as_str()).collect();
+        assert_eq!(ids, vec!["z_exist", "z_touch_left", "z_touch_right", "z_clean"]);
     }
 }

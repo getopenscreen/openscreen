@@ -372,6 +372,53 @@ final class PreviewPerfTests: XCTestCase {
         )
     }
 
+    @MainActor
+    func testTimelinePlayheadClockTracksScrubPositionWithoutControllerInvalidation() {
+        let controller = AppDocumentController(document: AppDocumentController.makeSampleDemoDocument())
+        var controllerEmissions = 0
+        var playheadClockEmissions = 0
+        let c1 = controller.objectWillChange.sink { _ in controllerEmissions += 1 }
+        let c2 = controller.playheadClock.objectWillChange.sink { _ in playheadClockEmissions += 1 }
+        defer {
+            c1.cancel()
+            c2.cancel()
+        }
+
+        // Verify exact 1:1 coordinate parity across 1x and 4x zoom + scroll offset.
+        let duration = 24.0
+        let insetLeft: CGFloat = 22
+        let pps4x = (1200.0 / duration) * 4.0
+        let scrollPx4x = CGFloat((0.5 * duration) * pps4x)
+        let pointerX: CGFloat = insetLeft + 432.5
+        let sec = V4TimelineView.scrubTimeSec(
+            viewportX: pointerX,
+            trackInsetLeft: insetLeft,
+            scrollOffsetPx: scrollPx4x,
+            pixelsPerSecond: pps4x,
+            timelineDuration: duration
+        )
+        let overlayLocalX = V4TimelineView.scrubOverlayLocalX(
+            timeSec: sec,
+            scrollOffsetPx: scrollPx4x,
+            pixelsPerSecond: pps4x
+        )
+        XCTAssertEqual(overlayLocalX, pointerX - insetLeft, accuracy: 0.001)
+
+        // Driving playheadClock directly must emit ZERO AppDocumentController.objectWillChange events.
+        controller.isScrubbing = true
+        controllerEmissions = 0
+        playheadClockEmissions = 0
+        for step in 1...60 {
+            controller.playheadClock.activeLocalX = CGFloat(step) * 8.0
+        }
+        XCTAssertEqual(controllerEmissions, 0, "Playhead scrub overlay updates must not invalidate AppDocumentController")
+        XCTAssertEqual(playheadClockEmissions, 60, "TimelinePlayheadClock must notify TimelinePlayheadOverlayView on each scrub move")
+
+        // Ending scrub clears activeLocalX so playhead seamlessly returns to PlaybackClockStore.
+        controller.isScrubbing = false
+        XCTAssertNil(controller.playheadClock.activeLocalX)
+    }
+
     // MARK: - 5. MAC-P1-1 & EXP-P0-1: 0 Hz Idle CADisplayLink & Unconditional Export Pause
 
     @MainActor

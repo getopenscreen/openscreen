@@ -319,10 +319,12 @@ public struct V4TimelineView: View {
                     .frame(width: geo.size.width, height: geo.size.height, alignment: .bottomLeading)
 
                     // Violet #6c55ff map-pin playhead + vertical needle (Edit mode)
-                    // Isolated to `PlaybackClockStore` so 60–120 Hz ticks never re-diff the 6 lanes (`MAC-P0-1`).
+                    // Isolated to `PlaybackClockStore` + `TimelinePlayheadClock` so 60–120 Hz ticks
+                    // and pointer drags never re-diff the 6 lanes (`MAC-P0-1`).
                     if controller.mode == .edit {
                         TimelinePlayheadOverlayView(
                             clock: controller.clockStore,
+                            playheadClock: controller.playheadClock,
                             pixelsPerSecond: pixelsPerSecond,
                             scrollOffsetPx: scrollOffsetPx,
                             trackInsetLeft: trackInsetLeft,
@@ -372,13 +374,19 @@ public struct V4TimelineView: View {
             syncPlayheadBoundaryFlags(at: controller.timelineSec)
         }
         .onReceive(controller.clockStore.$timelineSec) { newSec in
-            syncPlayheadBoundaryFlags(at: newSec)
+            if !controller.isScrubbing {
+                syncPlayheadBoundaryFlags(at: newSec)
+            }
             if controller.playing && viewport.zoomMultiplier > 1.001 {
                 let frac = newSec / max(0.001, timelineDuration)
                 viewport.revealTimeFractionIfOutside(frac)
             }
         }
         .onDisappear {
+            controller.playheadClock.activeLocalX = nil
+            if controller.isScrubbing {
+                controller.isScrubbing = false
+            }
             if voiceoverRecorder.isRecording {
                 voiceoverRecorder.cancelRecording()
             }
@@ -419,13 +427,21 @@ public struct V4TimelineView: View {
             : max(0, min(timelineDuration, raw))
     }
 
+    static func scrubOverlayLocalX(
+        timeSec: Double,
+        scrollOffsetPx: CGFloat,
+        pixelsPerSecond: Double
+    ) -> CGFloat {
+        CGFloat(timeSec * max(1.0, pixelsPerSecond)) - scrollOffsetPx
+    }
+
     private func scrubTimeline(atViewportX x: CGFloat, clearSelection: Bool) {
-        resignTextFocus()
-        if clearSelection && !controller.isScrubbing {
-            controller.selection = nil
-        }
-        if !controller.isScrubbing {
-            controller.isScrubbing = true
+        let wasScrubbing = controller.isScrubbing
+        if !wasScrubbing {
+            resignTextFocus()
+            if clearSelection {
+                controller.selection = nil
+            }
         }
         let sec = Self.scrubTimeSec(
             viewportX: x,
@@ -435,6 +451,17 @@ public struct V4TimelineView: View {
             timelineDuration: timelineDuration,
             isRTL: i18n.isRTL
         )
+        let nextLocalX = Self.scrubOverlayLocalX(
+            timeSec: sec,
+            scrollOffsetPx: scrollOffsetPx,
+            pixelsPerSecond: pixelsPerSecond
+        )
+        if controller.playheadClock.activeLocalX != nextLocalX {
+            controller.playheadClock.activeLocalX = nextLocalX
+        }
+        if !wasScrubbing {
+            controller.isScrubbing = true
+        }
         controller.seek(to: sec)
     }
 
@@ -444,7 +471,9 @@ public struct V4TimelineView: View {
                 scrubTimeline(atViewportX: val.location.x, clearSelection: clearSelection)
             }
             .onEnded { _ in
+                controller.playheadClock.activeLocalX = nil
                 controller.isScrubbing = false
+                syncPlayheadBoundaryFlags(at: controller.timelineSec)
             }
     }
 
@@ -1902,7 +1931,8 @@ public struct V4TimelineView: View {
                             }
                         }
 
-                        if selected && w >= 92 {
+                        let canDelete = (controller.coalescedLayoutPills.firstIndex(where: { $0.contains(id: region.id) }) ?? 0) > 0
+                        if canDelete && selected && w >= 92 {
                             HStack(spacing: 0) {
                                 Spacer(minLength: 0)
                                 Button {
@@ -1915,26 +1945,25 @@ public struct V4TimelineView: View {
                                 }
                                 .buttonStyle(.osPlain)
                                 .padding(.trailing, 12)
-                                .help(osNative: fr ? "Supprimer la disposition" : "Delete layout")
+                                .help(osNative: fr ? "Retirer ce changement" : "Remove this change")
                             }
                             .frame(width: w, height: height)
                         }
                     }
                     .contextMenu {
+                        let canDelete = (controller.coalescedLayoutPills.firstIndex(where: { $0.contains(id: region.id) }) ?? 0) > 0
                         ForEach(LayoutPresetModel.allCases, id: \.self) { preset in
                             Button {
-                                controller.mutate { doc in
-                                    if let idx = doc.layoutRegions?.firstIndex(where: { $0.id == region.id }) {
-                                        doc.layoutRegions?[idx].preset = preset
-                                    }
-                                }
+                                controller.setLayoutRegionPreset(id: region.id, preset: preset)
                             } label: {
                                 Text(i18n.layoutPresetLabel(preset))
                             }
                         }
-                        Divider()
-                        Button(fr ? "Supprimer la disposition" : "Delete layout", role: .destructive) {
-                            controller.deleteLayoutRegion(id: region.id)
+                        if canDelete {
+                            Divider()
+                            Button(fr ? "Retirer ce changement" : "Remove this change", role: .destructive) {
+                                controller.deleteLayoutRegion(id: region.id)
+                            }
                         }
                     }
                     .help(osNative: "\(title) · \(formatDetailedTimecode(span.endSec - span.startSec))")
@@ -2421,11 +2450,13 @@ private struct TimelineTimecodeReadoutView: View {
     }
 }
 
-/// Isolated playhead pin & needle observing ONLY `PlaybackClockStore` so 60–120 Hz movement
-/// never invalidates the 6 static timeline lanes or ruler `Canvas` (`MAC-P0-1`).
+/// Isolated playhead pin & needle observing ONLY `PlaybackClockStore` and `TimelinePlayheadClock`
+/// so 60–120 Hz movement and pointer drags track 1:1 without invalidating the 6 static timeline
+/// lanes or ruler `Canvas` (`MAC-P0-1`).
 @MainActor
 private struct TimelinePlayheadOverlayView: View {
     @ObservedObject var clock: PlaybackClockStore
+    @ObservedObject var playheadClock: TimelinePlayheadClock
     let pixelsPerSecond: Double
     let scrollOffsetPx: CGFloat
     let trackInsetLeft: CGFloat
@@ -2434,7 +2465,8 @@ private struct TimelinePlayheadOverlayView: View {
     let color: Color
 
     var body: some View {
-        let localX = CGFloat(clock.timelineSec * pixelsPerSecond) - scrollOffsetPx
+        let localX = playheadClock.activeLocalX
+            ?? (CGFloat(clock.timelineSec * pixelsPerSecond) - scrollOffsetPx)
         if localX >= -2 && localX <= usableTrackWidth + 2 {
             let x = trackInsetLeft + localX
             VStack(spacing: 0) {
@@ -2448,6 +2480,7 @@ private struct TimelinePlayheadOverlayView: View {
             }
             .offset(x: x - 8, y: -4)
             .allowsHitTesting(false)
+            .transaction { $0.animation = nil }
         }
     }
 }

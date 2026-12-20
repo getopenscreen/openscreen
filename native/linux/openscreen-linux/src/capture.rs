@@ -1231,7 +1231,15 @@ pub fn append_recording_to_document(doc: &mut AxcutDocument, rec: &FinishedRecor
                 start_sec,
                 0.0,
             );
-            doc.zoom_ranges.extend(zooms);
+            for zoom in zooms {
+                if !doc
+                    .zoom_ranges
+                    .iter()
+                    .any(|z| z.start_ms < zoom.end_ms && z.end_ms > zoom.start_ms)
+                {
+                    doc.zoom_ranges.push(zoom);
+                }
+            }
         }
     }
 

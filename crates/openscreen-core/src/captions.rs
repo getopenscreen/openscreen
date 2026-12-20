@@ -444,6 +444,29 @@ fn collect_transcript_map(doc: &AxcutDocument) -> HashMap<&str, &AxcutTranscript
     map
 }
 
+fn segment_words_match_text(
+    transcript: &AxcutTranscript,
+    seg: &crate::document::AxcutTranscriptSegment,
+) -> bool {
+    let mut seg_words = transcript
+        .words
+        .iter()
+        .filter(|w| w.segment_id == seg.id)
+        .peekable();
+    if seg_words.peek().is_none() {
+        return true;
+    }
+    let mut seg_tokens = seg.text.split_whitespace();
+    let mut word_tokens = seg_words.flat_map(|w| w.text.split_whitespace());
+    loop {
+        match (seg_tokens.next(), word_tokens.next()) {
+            (Some(a), Some(b)) if a == b => continue,
+            (None, None) => return true,
+            _ => return false,
+        }
+    }
+}
+
 fn transcript_tokens_for_window(
     transcript: &AxcutTranscript,
     translations: &BTreeMap<String, CaptionTranslation>,
@@ -484,6 +507,7 @@ fn transcript_tokens_for_window(
                 if text.is_empty()
                     || seg.end_sec <= win_start_sec
                     || seg.start_sec >= win_end_sec
+                    || !segment_words_match_text(transcript, seg)
                 {
                     continue;
                 }
@@ -1108,5 +1132,54 @@ mod tests {
         write_caption_translation(&mut doc, "es", "Español", "a1", segs, None);
         let es_srt = format_subtitle_file(&doc, Some("es"), SubtitleFormat::Srt);
         assert!(es_srt.contains("Hola mundo"));
+    }
+
+    #[test]
+    fn direct_word_edit_immediately_overrides_stale_segment_translation_in_captions() {
+        let mut doc = sample_doc_with_transcript();
+        let mut settings = CaptionSettings {
+            enabled: true,
+            language: Some("fr".to_owned()),
+            max_words_per_line: 8,
+            ..Default::default()
+        };
+        write_caption_settings(&mut doc, &settings);
+        let mut segs = BTreeMap::new();
+        segs.insert("seg1".to_owned(), "Bonjour monde entier".to_owned());
+        write_caption_translation(&mut doc, "fr", "Français", "a1", segs, None);
+
+        let before = derive_caption_cues(&doc, &settings);
+        assert_eq!(before.len(), 1);
+        assert_eq!(before[0].text, "Bonjour monde entier");
+
+        // Direct word edit without rebuilding segment.text or touching translations:
+        // live caption derivation MUST reflect the edited transcript immediately.
+        doc.transcripts[0].words[1].text = "galaxie".to_owned();
+        let visible = caption_clips(&doc);
+        let after = derive_caption_cues(&doc, &settings);
+        let scene_after = scene_caption_cues(&doc, &settings, &visible);
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].text, "Hello galaxie from native captions");
+        assert_eq!(scene_after, after);
+
+        // Erasing a word directly also updates immediately (split at the resulting pause).
+        doc.transcripts[0].words.remove(2);
+        let after_delete = derive_caption_cues(&doc, &settings);
+        let joined = after_delete
+            .iter()
+            .map(|c| c.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(joined, "Hello galaxie native captions");
+        assert_eq!(scene_caption_cues(&doc, &settings, &visible), after_delete);
+
+        // Switching back to original language stays in sync as well.
+        settings.language = None;
+        let orig_joined = derive_caption_cues(&doc, &settings)
+            .into_iter()
+            .map(|c| c.text)
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(orig_joined, "Hello galaxie native captions");
     }
 }

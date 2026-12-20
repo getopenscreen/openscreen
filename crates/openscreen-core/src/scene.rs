@@ -1927,6 +1927,11 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
         0.0
     };
 
+    let resolved_webcam_reactive_zoom = resolve_webcam_reactive_zoom(
+        parse_layout_preset(preset.as_str()).unwrap_or(LayoutPreset::PictureInPicture),
+        webcam_reactive_zoom,
+    );
+
     SceneDescription {
         clips,
         layout: SceneLayout {
@@ -1935,7 +1940,7 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
             webcam_shape: resolved_webcam_shape,
             webcam_mirror,
             webcam_position: resolved_webcam_pos,
-            webcam_reactive_zoom,
+            webcam_reactive_zoom: resolved_webcam_reactive_zoom,
             webcam_anchor: Some(webcam_anchor),
             webcam_crop,
             webcam_rect: resolved_webcam_rect,
@@ -4549,5 +4554,37 @@ mod tests {
         doc.legacy_editor.as_mut().unwrap()["padding"] = serde_json::json!(100);
         let ar_100 = compute_auto_aspect_ratio(&doc);
         assert!((ar_1 - ar_100).abs() > 0.05, "padding=1 must not behave like padding=100 ({ar_1} vs {ar_100})");
+    }
+
+    #[test]
+    fn shrink_on_zoom_applies_only_to_picture_in_picture_layout() {
+        let mut doc = create_empty_document("shrink_pip", "Shrink PiP", "2026-12-20T00:00:00Z");
+        let legacy = doc
+            .legacy_editor
+            .get_or_insert_with(|| serde_json::json!({}));
+        legacy["webcamReactiveZoom"] = serde_json::json!(true);
+
+        for (preset, expected) in [
+            ("picture-in-picture", true),
+            ("vertical-stack", false),
+            ("dual-frame", false),
+            ("camera-only", false),
+            ("no-webcam", false),
+        ] {
+            doc.legacy_editor.as_mut().unwrap()["webcamLayoutPreset"] = serde_json::json!(preset);
+            doc.layout_regions = Some(Vec::new());
+            let scene = build_scene_description(
+                &doc,
+                SceneOutput {
+                    width: 1920,
+                    height: 1080,
+                    fps: Some(60.0),
+                },
+            );
+            assert_eq!(
+                scene.layout.webcam_reactive_zoom, expected,
+                "preset '{preset}' expected webcam_reactive_zoom={expected}"
+            );
+        }
     }
 }

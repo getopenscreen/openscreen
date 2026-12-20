@@ -1820,4 +1820,73 @@ final class InteractionBehaviorTests: XCTestCase {
         XCTAssertEqual(popRoot.frame.size.width, popPanel.frame.size.width, accuracy: 0.5)
         XCTAssertEqual(popRoot.frame.size.height, popPanel.frame.size.height, accuracy: 0.5)
     }
+
+    @MainActor
+    func testFilterNonOverlappingZoomsDropsOverlapsAndKeepsAdjacentOrSeparate() throws {
+        let existing: [AxcutZoomRegionModel] = [
+            AxcutZoomRegionModel(id: "z_1", startMs: 2000, endMs: 4000),
+            AxcutZoomRegionModel(id: "z_2", startMs: 8000, endMs: 10000),
+        ]
+        let plannedJSON = """
+        [
+          {"id":"p_partial_left","startMs":1500,"endMs":2500,"clipId":"clip_1","depth":2,"focus":{"cx":0.5,"cy":0.5}},
+          {"id":"p_inside","startMs":2500,"endMs":3500,"clipId":"clip_1","depth":2,"focus":{"cx":0.5,"cy":0.5}},
+          {"id":"p_touching_right","startMs":4000,"endMs":5500,"clipId":"clip_1","depth":2,"focus":{"cx":0.5,"cy":0.5}},
+          {"id":"p_intra_overlap","startMs":5000,"endMs":6200,"clipId":"clip_1","depth":2,"focus":{"cx":0.5,"cy":0.5}},
+          {"id":"p_separate","startMs":6000,"endMs":7500,"clipId":"clip_1","depth":2,"focus":{"cx":0.5,"cy":0.5}},
+          {"id":"p_exact","startMs":8000,"endMs":10000,"clipId":"clip_1","depth":2,"focus":{"cx":0.5,"cy":0.5}},
+          {"id":"p_touching_left","startMs":7500,"endMs":8000,"clipId":"clip_1","depth":2,"focus":{"cx":0.5,"cy":0.5}}
+        ]
+        """
+        let planned = try JSONDecoder().decode([PlannedZoomRegionDTO].self, from: Data(plannedJSON.utf8))
+        let accepted = AppDocumentController.filterNonOverlappingZooms(existing: existing, planned: planned)
+        XCTAssertEqual(accepted.map(\.id), ["p_touching_right", "p_separate", "p_touching_left"])
+        XCTAssertEqual(accepted.count, 3)
+    }
+
+    @MainActor
+    func testNarrationOvertypeRefreshesLiveCaptionsAndCoreDocumentSynchronously() throws {
+        let controller = AppDocumentController(document: AppDocumentController.makeSampleDemoDocument())
+        controller.updateCaptionSettings { $0.enabled = true }
+
+        var previewRenders = 0
+        controller.onPreviewNeedsRender = {
+            previewRenders += 1
+        }
+
+        let editor = controller.narration
+        editor.reload(controller)
+        let sheet = try XCTUnwrap(editor.sheet)
+        let scalars = Array(sheet.text.unicodeScalars)
+        let wordPiece = try XCTUnwrap(sheet.pieces.first { piece in
+            guard !piece.silence, piece.start >= 0, piece.end <= scalars.count else { return false }
+            let slice = String(String.UnicodeScalarView(scalars[piece.start..<piece.end]))
+            return slice == "Welcome"
+        })
+
+        let revisionBefore = controller.coreDocumentRevision
+        previewRenders = 0
+
+        let nextSheet = editor.perform([
+            "edit": [
+                "op": "write",
+                "mode": "overtype",
+                "target": ["start": wordPiece.start, "end": wordPiece.end],
+                "text": "Zebra",
+            ],
+            "continue": false,
+            "forward": false,
+        ])
+        XCTAssertNotNil(nextSheet)
+        XCTAssertNil(editor.notice)
+        XCTAssertTrue(controller.captionSettings.enabled, "Overtype edit must preserve legacyEditor.captions")
+        XCTAssertGreaterThan(controller.coreDocumentRevision, revisionBefore, "Overtype edit must rebuild coreDocument and bump coreDocumentRevision")
+        XCTAssertGreaterThan(previewRenders, 0, "Overtype edit must request an immediate live preview repaint")
+        XCTAssertTrue(
+            controller.document.transcripts.flatMap(\.words).contains { $0.text.contains("Zebra") },
+            "Overtype edit must update controller.document.transcripts synchronously without clicking Regenerate"
+        )
+        let coreJSON = try XCTUnwrap(try controller.currentCoreDocument?.toJSON())
+        XCTAssertTrue(coreJSON.contains("Zebra"), "Rebuilt coreDocument must contain overtyped text for live caption rendering")
+    }
 }

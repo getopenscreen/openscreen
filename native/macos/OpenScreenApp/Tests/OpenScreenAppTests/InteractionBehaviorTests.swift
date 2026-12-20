@@ -118,7 +118,15 @@ final class InteractionBehaviorTests: XCTestCase {
     }
 
     private func toolbarButtons(in textView: NarrationTextView) -> [NSButton] {
-        toolbarStack(in: textView)?.arrangedSubviews.compactMap { $0 as? NSButton } ?? []
+        guard let root = toolbarStack(in: textView) else { return [] }
+        func collect(from view: NSView) -> [NSButton] {
+            if let button = view as? NSButton { return [button] }
+            if let stack = view as? NSStackView {
+                return stack.arrangedSubviews.flatMap(collect)
+            }
+            return view.subviews.flatMap(collect)
+        }
+        return collect(from: root)
     }
 
     private func makeKeyEvent(

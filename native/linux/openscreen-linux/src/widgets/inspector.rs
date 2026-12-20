@@ -319,7 +319,7 @@ fn hsl_to_hex(h: f64, s: f64, l: f64) -> String {
     let a = sat * lig.min(1.0 - lig);
     let chan = |k: f64| -> u8 {
         let p = (k + h / 30.0).rem_euclid(12.0);
-        let v = lig - a * (p - 3.0).min(9.0 - p).min(1.0).max(-1.0);
+        let v = lig - a * (p - 3.0).min(9.0 - p).clamp(-1.0, 1.0);
         (v * 255.0).round().clamp(0.0, 255.0) as u8
     };
     format!("#{:02x}{:02x}{:02x}", chan(0.0), chan(8.0), chan(4.0))
@@ -1364,7 +1364,6 @@ impl FloatingInspectorWidget {
             let mut next_btns = Vec::with_capacity(native_formats.len());
             let cols = native_formats.len().clamp(1, 2) as i32;
             let show_counts = native_formats.len() > 1;
-            let is_fr = cat.locale.starts_with("fr");
             for (idx, entry) in native_formats.iter().enumerate() {
                 let label = format!("{} · {}×{}", entry.token, entry.width, entry.height);
                 let btn = gtk4::ToggleButton::with_label(&label);
@@ -1372,11 +1371,7 @@ impl FloatingInspectorWidget {
                 btn.set_hexpand(true);
                 if show_counts {
                     let count_str = if entry.clip_count == 1 {
-                        if is_fr {
-                            "1 clip".to_string()
-                        } else {
-                            "1 clip".to_string()
-                        }
+                        "1 clip".to_string()
                     } else {
                         format!("{} clips", entry.clip_count)
                     };

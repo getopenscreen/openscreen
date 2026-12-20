@@ -81,13 +81,16 @@ static LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lP
     if (nCode >= 0) {
         const KBDLLHOOKSTRUCT* info = reinterpret_cast<KBDLLHOOKSTRUCT*>(lParam);
         if (info && (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN)) {
-            const DWORD vk = normalizeModifierVk(info->vkCode);
+            // Down state is tracked per PHYSICAL key, so pressing right Shift while
+            // left Shift is still held counts as a new press. Only the queued label
+            // is normalised (L/R modifiers share the generic code the renderer knows).
+            const DWORD physical = info->vkCode;
+            const DWORD vk = normalizeModifierVk(physical);
             // The LL hook keeps firing while a key is held; the overlay wants one
             // badge per press, so only that key's up-to-down transition passes.
             // Tracking each key separately keeps Shift tapped while A is held from
-            // re-arming A's autorepeat. The normalised code is used so L/R variants
-            // of a modifier share one state.
-            if (vk < 256 && !g_keyDown[vk].exchange(true, std::memory_order_relaxed)) {
+            // re-arming A's autorepeat.
+            if (physical < 256 && !g_keyDown[physical].exchange(true, std::memory_order_relaxed)) {
                 // Capture the modifier state here, at event time, not when the
                 // sampling loop drains the queue (#1633).
                 const DWORD mods = modifierMask();
@@ -95,8 +98,8 @@ static LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lP
                 g_keyQueue.push_back({vk, mods});
             }
         } else if (info && (wParam == WM_KEYUP || wParam == WM_SYSKEYUP)) {
-            const DWORD vk = normalizeModifierVk(info->vkCode);
-            if (vk < 256) g_keyDown[vk].store(false, std::memory_order_relaxed);
+            const DWORD physical = info->vkCode;
+            if (physical < 256) g_keyDown[physical].store(false, std::memory_order_relaxed);
         }
     }
     return CallNextHookEx(g_keyHook, nCode, wParam, lParam);

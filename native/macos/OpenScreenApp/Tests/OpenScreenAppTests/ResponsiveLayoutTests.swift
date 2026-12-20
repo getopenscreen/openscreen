@@ -894,34 +894,49 @@ final class ResponsiveLayoutTests: XCTestCase {
         for stageSize in stageSizes {
             // 1) Seek onto Clip C (Dual Frame, no cam -> full-width screen, no webcam)
             controller.seek(to: 5.0)
-            let paramsC = MetalSceneParamsBuilder.build(from: controller, stageSize: stageSize)
-            let vpC = try XCTUnwrap(paramsC.screenViewportRect)
-            let stageC = try XCTUnwrap(paramsC.stageCanvasRect)
-            XCTAssertEqual(paramsC.webcamRectNorm, .zero)
-            XCTAssertGreaterThanOrEqual(vpC.x, stageC.x - 0.5)
-            XCTAssertLessThanOrEqual(vpC.x + vpC.z, stageC.x + stageC.z + 0.5)
+            var compC = controller.composition
+            compC.layoutPreset = controller.activeLayoutPreset(at: controller.timelineSec)
+            let layoutC = PreviewStageLayout(
+                size: stageSize,
+                composition: compC,
+                clip: controller.previewClip,
+                hasCamera: controller.previewClip?.camera != nil
+            )
+            let vpC = layoutC.screen
+            let stageC = layoutC.canvasRect
+            XCTAssertFalse(layoutC.cameraVisible)
+            XCTAssertGreaterThanOrEqual(vpC.minX, stageC.minX - 0.5)
+            XCTAssertLessThanOrEqual(vpC.maxX, stageC.maxX + 0.5)
 
             // 2) Seek directly onto Clip D (Dual Frame, WITH cam) -> viewport MUST shrink atomically
             //    with webcamRectNorm so the webcam tile NEVER overflows past the right edge of stageCanvasRect!
             controller.seek(to: 15.0)
-            let paramsD = MetalSceneParamsBuilder.build(from: controller, stageSize: stageSize)
-            let vpD = try XCTUnwrap(paramsD.screenViewportRect)
-            let stageD = try XCTUnwrap(paramsD.stageCanvasRect)
+            var compD = controller.composition
+            compD.layoutPreset = controller.activeLayoutPreset(at: controller.timelineSec)
+            let layoutD = PreviewStageLayout(
+                size: stageSize,
+                composition: compD,
+                clip: controller.previewClip,
+                hasCamera: controller.previewClip?.camera != nil
+            )
+            let vpD = layoutD.screen
+            let stageD = layoutD.canvasRect
+            let camNormD = layoutD.normalizedCamera
             XCTAssertLessThan(
-                vpD.z,
-                vpC.z - 20,
+                vpD.width,
+                vpC.width - 20,
                 "Dual Frame screen viewport must narrow atomically when transitioning from no-cam Clip C to cam Clip D"
             )
-            XCTAssertGreaterThan(paramsD.webcamRectNorm.z, 0.1)
+            XCTAssertGreaterThan(camNormD.z, 0.1)
 
-            let camMinX = vpD.x + paramsD.webcamRectNorm.x * vpD.z
-            let camMaxX = camMinX + paramsD.webcamRectNorm.z * vpD.z
-            let camMinY = vpD.y + paramsD.webcamRectNorm.y * vpD.w
-            let camMaxY = camMinY + paramsD.webcamRectNorm.w * vpD.w
-            XCTAssertGreaterThanOrEqual(camMinX, stageD.x - 0.5, "Dual Frame webcam left edge must stay inside stage")
-            XCTAssertLessThanOrEqual(camMaxX, stageD.x + stageD.z + 0.5, "Dual Frame webcam right edge must NEVER overflow stage")
-            XCTAssertGreaterThanOrEqual(camMinY, stageD.y - 0.5, "Dual Frame webcam top edge must stay inside stage")
-            XCTAssertLessThanOrEqual(camMaxY, stageD.y + stageD.w + 0.5, "Dual Frame webcam bottom edge must stay inside stage")
+            let camMinX = vpD.minX + CGFloat(camNormD.x) * vpD.width
+            let camMaxX = camMinX + CGFloat(camNormD.z) * vpD.width
+            let camMinY = vpD.minY + CGFloat(camNormD.y) * vpD.height
+            let camMaxY = camMinY + CGFloat(camNormD.w) * vpD.height
+            XCTAssertGreaterThanOrEqual(camMinX, stageD.minX - 0.5, "Dual Frame webcam left edge must stay inside stage")
+            XCTAssertLessThanOrEqual(camMaxX, stageD.maxX + 0.5, "Dual Frame webcam right edge must NEVER overflow stage")
+            XCTAssertGreaterThanOrEqual(camMinY, stageD.minY - 0.5, "Dual Frame webcam top edge must stay inside stage")
+            XCTAssertLessThanOrEqual(camMaxY, stageD.maxY + 0.5, "Dual Frame webcam bottom edge must stay inside stage")
         }
 
         // 3) Verify EVERY layout preset across wide/narrow/square/portrait ratios stays inside canvasRect

@@ -31,6 +31,7 @@ const PATHS = {
 
 	coreDocument: "crates/openscreen-core/src/document.rs",
 	coreScene: "crates/openscreen-core/src/scene.rs",
+	coreAudioDsp: "crates/openscreen-core/src/audio_dsp.rs",
 	compositorAudio: "crates/compositor/src/audio.rs",
 
 	winUiModel: "crates/openscreen-win/src/ui_model.rs",
@@ -960,9 +961,9 @@ function checkVoiceEnhanceDsp(root, opts, rep) {
 	const targets = [
 		{
 			plat: "core",
-			file: PATHS.compositorAudio,
-			hpfRe: /TAU\s*\*\s*([0-9]+(?:\.[0-9]+)?)/,
-			boostRe: /BOOST\s*:\s*f32\s*=\s*([0-9]+(?:\.[0-9]+)?)/,
+			file: PATHS.coreAudioDsp,
+			hpfRe: /VOICE_ENHANCE_HPF_HZ\s*:\s*f32\s*=\s*([0-9]+(?:\.[0-9]+)?)/,
+			boostRe: /VOICE_ENHANCE_BOOST\s*:\s*f32\s*=\s*([0-9]+(?:\.[0-9]+)?)/,
 		},
 		{
 			plat: "windows",

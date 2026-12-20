@@ -256,10 +256,6 @@ impl CompositorLiveSession {
         self.clock.playing
     }
 
-    pub fn set_mute_recording(&mut self, mute: bool) {
-        self.clock.mute_recording = mute;
-    }
-
     pub fn timeline_sec(&self) -> f64 {
         self.clock.timeline_sec
     }
@@ -539,13 +535,6 @@ impl LatestTargetMailbox {
             self.cvar.notify_one();
         }
         gen_now
-    }
-
-    pub fn current_gen(&self) -> u64 {
-        self.inner
-            .lock()
-            .map(|g| g.0)
-            .unwrap_or(0)
     }
 
     /// Pause or resume the background video worker (used by `EXP-P0-1` during export).
@@ -1918,11 +1907,6 @@ impl AsyncVideoWorker {
 
     pub fn is_paused(&self) -> bool {
         self.mailbox.is_paused()
-    }
-
-    /// Returns true once the worker initialized D3D11.4 cross-device GPU fence sync (`WIN-P0-1`).
-    pub fn uses_gpu_fence(&self) -> bool {
-        self.fence_bridge.is_gpu_fence_active()
     }
 
     pub fn published_generation(&self) -> u64 {

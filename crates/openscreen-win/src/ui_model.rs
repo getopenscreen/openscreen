@@ -19,9 +19,6 @@ use openscreen_core::document::{
     ZoomFocus, ZoomFocusMode,
 };
 use openscreen_core::export::{build_export_plan, ExportConfig, ExportFormat, ExportPlan, ExportQuality};
-use openscreen_core::stt::{
-    normalize_whisper_inference, parse_backend, SttTiming, SttTranscribeResponse, SttTransport,
-};
 use openscreen_core::surface::{
     compute_preview_viewport, hit_test_overlays, project_overlays_at_time, OverlayHitBox,
     ViewportRect,
@@ -1539,14 +1536,6 @@ pub fn format_layout_from_until(state: &EditorPilotState, start_sec: f64, end_se
     );
     raw.replace("{{start}}", &format_timecode(start_sec))
         .replace("{{end}}", &format_timecode(end_sec))
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct LabeledButtonRect {
-    pub id: String,
-    pub label: String,
-    pub rect: RectF,
-    pub active: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -7412,41 +7401,6 @@ impl EditorPilotState {
         Some((token, label))
     }
 
-    pub fn friendly_selection_label(&self, sel_id: &str) -> String {
-        for (kind, label) in [
-            (TimelinePillKind::Zoom, self.tr("settings.zoom.level", "Zoom level")),
-            (TimelinePillKind::Annotation, "Annotation"),
-            (TimelinePillKind::Trim, "Trim"),
-            (TimelinePillKind::Speed, "Speed"),
-        ] {
-            if let Some(span) = pill_ops::lookup(&self.doc, sel_id, kind) {
-                return format!("{label} · {} – {}", format_timecode(span.start), format_timecode(span.end));
-            }
-        }
-        if let Some(c) = self.doc.timeline.clips.iter().find(|c| c.id == sel_id) {
-            return format!(
-                "Clip · {} – {}",
-                format_timecode(c.timeline_start_sec),
-                format_timecode(c.timeline_end_sec)
-            );
-        }
-        if let Some(a) = self.doc.audio_tracks.iter().find(|a| a.id == sel_id) {
-            let kind_lbl = if a.id.starts_with("tts_track") || a.origin == RegionOrigin::Agent {
-                "AI Speech"
-            } else if a.kind == openscreen_core::document::AudioTrackKind::Voiceover {
-                "Voiceover"
-            } else {
-                "Audio"
-            };
-            return format!(
-                "{kind_lbl} · {} – {}",
-                format_timecode(a.start_ms / 1000.0),
-                format_timecode(a.end_ms / 1000.0)
-            );
-        }
-        sel_id.to_string()
-    }
-
     pub fn set_locale(&mut self, next_locale: &str) {
         self.locale = next_locale.to_string();
         let root = self.locale_bundle.locales_root.clone();
@@ -8321,34 +8275,6 @@ impl EditorPilotState {
                 ffmpeg_binary: None,
             },
         )
-    }
-
-    /// Transcribe an audio/WAV file via [`SttTransport`] (`TcpWhisperTransport`) and align with VAD.
-    pub fn transcribe_via_stt(
-        &self,
-        wav_path: PathBuf,
-        wav_bytes: &[u8],
-        language: Option<&str>,
-        transport: &dyn SttTransport,
-    ) -> Result<SttTranscribeResponse> {
-        let fname = wav_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("audio.wav");
-        let raw = transport.infer(
-            wav_bytes,
-            fname,
-            language,
-            self.doc.project.vocabulary.as_deref(),
-        )?;
-        Ok(normalize_whisper_inference(
-            wav_path,
-            parse_backend(None),
-            raw,
-            None,
-            self.doc.assets.first().and_then(|a| a.duration_sec),
-            SttTiming::default(),
-        ))
     }
 }
 
@@ -11790,21 +11716,6 @@ impl EditorPilotState {
                         }
                     };
                     self.history.push_snapshot(label, prev_doc);
-                }
-            }
-        }
-        if self.focused_input == Some(InputFocusTarget::ColorPickerHex) {
-            self.focused_input = None;
-        }
-    }
-
-    pub fn cancel_color_picker(&mut self) {
-        if let Some(cp) = self.color_picker.take() {
-            if let Some(prev_doc) = cp.undo_snapshot {
-                if self.doc != prev_doc {
-                    self.doc = prev_doc;
-                    self.sync_cached_fields_from_doc();
-                    self.scene_dirty = true;
                 }
             }
         }

@@ -548,22 +548,6 @@ mod win_impl {
             self.bitmaps.get(&key)
         }
 
-        pub fn get_data_url_bitmap(
-            &mut self,
-            d2d: &ID2D1DeviceContext,
-            data_url: &str,
-        ) -> Option<&ID2D1Bitmap1> {
-            let key = format!("data:{}", data_url.len());
-            if !self.bitmaps.contains_key(&key) && !self.failed_keys.contains(&key) {
-                // Fast check for data:image/...;base64,... or fallback file path
-                if let Some(path) = data_url.strip_prefix("file:///") {
-                    return self.get_file_bitmap(d2d, Path::new(path));
-                }
-                self.failed_keys.insert(key.clone());
-            }
-            self.bitmaps.get(&key)
-        }
-
         pub fn get_wallpaper_thumb(
             &mut self,
             d2d: &ID2D1DeviceContext,

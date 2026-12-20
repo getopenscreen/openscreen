@@ -2,7 +2,6 @@ import AVFoundation
 import ImageIO
 import Metal
 import AppKit
-import Network
 import OpenScreenCoreBridge
 import XCTest
 @testable import OpenScreenAppKit
@@ -486,7 +485,6 @@ final class OpenScreenAppTests: XCTestCase {
             XCTAssertEqual(live.x * viewport.width + Float(frame.border), Float(frame.camera.minX), accuracy: 0.01)
             XCTAssertEqual(live.y * viewport.height + Float(frame.border), Float(frame.camera.minY), accuracy: 0.01)
         }
-        XCTAssertEqual(MetalSceneParamsBuilder.build(from: controller).cursorNorm.x, -1)
     }
 
     func testCandidateVersionUsesTheFullPackagedLabel() {
@@ -504,11 +502,6 @@ final class OpenScreenAppTests: XCTestCase {
 
         let rtlCodes = LocalizationManager.supportedLocales.filter(\.isRTL).map(\.code)
         XCTAssertEqual(Set(rtlCodes), Set(["ar", "fa"]))
-
-        XCTAssertTrue(TranscriptDirectionHelper.isRTL(languageCode: "ar"))
-        XCTAssertTrue(TranscriptDirectionHelper.isRTL(languageCode: "fa-IR"))
-        XCTAssertTrue(TranscriptDirectionHelper.isRTL(languageCode: "en", textSample: "مرحبا"))
-        XCTAssertFalse(TranscriptDirectionHelper.isRTL(languageCode: "fr", textSample: "Bonjour"))
     }
 
     @MainActor
@@ -764,9 +757,6 @@ final class OpenScreenAppTests: XCTestCase {
         let cursor = controller.cursorSample(at: 1.0)
         XCTAssertEqual(cursor.x, 0.7, accuracy: 0.01)
         XCTAssertEqual(cursor.clickPulse, 1.0, accuracy: 0.01)
-
-        let sceneParams = MetalSceneParamsBuilder.build(from: controller)
-        XCTAssertGreaterThanOrEqual(sceneParams.cursorNorm.x, 0.0)
     }
 
     @MainActor
@@ -863,39 +853,6 @@ final class OpenScreenAppTests: XCTestCase {
 
         chat.rewind(toMessageId: chat.messages[1].id)
         XCTAssertEqual(chat.messages.count, 2)
-    }
-
-    func testWhisperSTTLoopbackClient() async throws {
-        let readyExp = expectation(description: "NWListener ready")
-        let listener = try NWListener(using: .tcp, on: .any)
-        var boundPort: UInt16 = 0
-        listener.stateUpdateHandler = { state in
-            if case .ready = state, let port = listener.port?.rawValue {
-                boundPort = port
-                readyExp.fulfill()
-            }
-        }
-        listener.newConnectionHandler = { conn in
-            conn.start(queue: .global())
-            conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, _, _ in
-                let payload = #"{"text":"Bonjour OpenScreen","language":"fr","segments":[{"id":0,"start":0.0,"end":1.5,"text":"Bonjour OpenScreen","words":[{"word":"Bonjour","start":0.0,"end":0.7,"probability":0.99},{"word":"OpenScreen","start":0.8,"end":1.5,"probability":0.98}]}]}"#
-                let http = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(payload.utf8.count)\r\nConnection: close\r\n\r\n\(payload)"
-                conn.send(content: Data(http.utf8), completion: .contentProcessed { _ in
-                    conn.cancel()
-                })
-            }
-        }
-        listener.start(queue: .global())
-        await fulfillment(of: [readyExp], timeout: 5.0)
-        defer { listener.cancel() }
-
-        let client = WhisperSTTLoopbackClient(host: "127.0.0.1", port: boundPort)
-        let response = try await client.infer(audioData: Data("RIFFdemo".utf8), filename: "clip.wav", language: "fr", glossaryPrompt: "OpenScreen")
-        XCTAssertEqual(response.language, "fr")
-
-        let transcript = WhisperSTTLoopbackClient.toTranscriptModel(response: response, assetId: "a_1", fallbackLanguage: "fr")
-        XCTAssertEqual(transcript.words.map(\.text), ["Bonjour", "OpenScreen"])
-        XCTAssertEqual(transcript.segments.count, 1)
     }
 
     @MainActor
@@ -1214,16 +1171,11 @@ final class OpenScreenAppTests: XCTestCase {
         controller.composition.cornerRadius = 18
         controller.composition.shadowIntensity = 0.72
         controller.composition.padding = 48
-        var sceneParams = MetalSceneParamsBuilder.build(from: controller)
-        XCTAssertEqual(sceneParams.cornerRadiusPx, 18, accuracy: 0.01)
-        XCTAssertEqual(sceneParams.shadowIntensity, 0.72, accuracy: 0.01)
 
         controller.composition.backgroundKind = .gradient
         controller.composition.backgroundGradientIndex = 2
         controller.composition.backgroundKind = .solid
         controller.composition.backgroundColorHex = "#1e1b4b"
-        sceneParams = MetalSceneParamsBuilder.build(from: controller)
-        XCTAssertGreaterThan(sceneParams.bgColorTop.z, 0.2)
 
         // S02: Camera Layout — Preset switching, Shape/Anchor, Cutout/Blur & Framing crop
         controller.selectedFacet = .layout
@@ -1236,9 +1188,8 @@ final class OpenScreenAppTests: XCTestCase {
         controller.composition.webcamSize = 0.28
         controller.composition.webcamNormalizedX = 0.18
         controller.composition.webcamNormalizedY = 0.82
-        sceneParams = MetalSceneParamsBuilder.build(from: controller)
-        XCTAssertEqual(sceneParams.webcamMirror, true)
-        XCTAssertEqual(sceneParams.webcamShape, 1)
+        XCTAssertEqual(controller.composition.webcamMirror, true)
+        XCTAssertEqual(controller.composition.webcamShape, .rounded)
 
         // S03: Transcript & Captions — v9 transcript word stream, seek, non-destructive trim, inline edit, revert, filler/silence cuts
         let v9FixtureURL = URL(fileURLWithPath: "/Users/m1/openscreen-oracle/fixture/evidence-project-with-v9-transcripts.openscreen")

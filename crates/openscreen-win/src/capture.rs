@@ -1360,69 +1360,6 @@ pub fn is_valid_recorded_mp4(path: &Path) -> bool {
     false
 }
 
-/// Enumerate REAL Windows video cameras & audio microphones natively (never spawns `ffmpeg.exe`!).
-pub fn enumerate_dshow_devices() -> (Vec<MediaDeviceOption>, Vec<MediaDeviceOption>) {
-    enumerate_native_devices()
-}
-
-/// Capture one real live PNG frame from the selected DirectShow camera for HUD Device Settings
-/// and Editor Record preview. Returns `None` cleanly if camera is unavailable/busy.
-pub fn capture_webcam_preview_png(camera_name: &str) -> Option<Vec<u8>> {
-    let name = camera_name.trim();
-    if name.is_empty() {
-        return None;
-    }
-    let ffmpeg = crate::settings_store::resolve_ffmpeg_executable()?;
-    let mut cmd = Command::new(ffmpeg);
-    cmd.args([
-        "-hide_banner",
-        "-v",
-        "error",
-        "-f",
-        "dshow",
-        "-i",
-        &format!("video={name}"),
-        "-frames:v",
-        "1",
-        "-vf",
-        "scale='min(480,iw)':'min(270,ih)':force_original_aspect_ratio=decrease",
-        "-c:v",
-        "png",
-        "-f",
-        "image2pipe",
-        "-",
-    ])
-    .stdin(Stdio::null())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    let mut child = cmd.spawn().ok()?;
-    let stdout = child.stdout.take()?;
-    let (tx, rx) = mpsc::channel::<Vec<u8>>();
-    std::thread::spawn(move || {
-        use std::io::Read;
-        let mut buf = Vec::new();
-        let mut r = stdout;
-        let _ = r.read_to_end(&mut buf);
-        let _ = tx.send(buf);
-    });
-    match rx.recv_timeout(Duration::from_millis(2500)) {
-        Ok(bytes) if bytes.len() > 64 => {
-            let _ = child.wait();
-            Some(bytes)
-        }
-        _ => {
-            let _ = child.kill();
-            let _ = child.wait();
-            None
-        }
-    }
-}
-
 // ── Project Import & Document Append (Probed Real Metadata!) ─────────────────
 
 /// Import a finished WGC recording directly into [`ProjectStore`], wiring the primary

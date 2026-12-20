@@ -32,14 +32,17 @@ use windows::Win32::Graphics::Direct3D::{
 };
 use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Buffer, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread,
-    ID3D11PixelShader, ID3D11RenderTargetView, ID3D11SamplerState, ID3D11Texture2D,
-    ID3D11VertexShader, D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_RENDER_TARGET,
-    D3D11_BIND_SHADER_RESOURCE, D3D11_BUFFER_DESC, D3D11_COMPARISON_NEVER,
-    D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
-    D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ,
-    D3D11_MAP_WRITE_DISCARD, D3D11_SAMPLER_DESC, D3D11_SDK_VERSION,
-    D3D11_TEXTURE2D_DESC, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_USAGE_DEFAULT,
+    ID3D11PixelShader, ID3D11RenderTargetView, ID3D11Texture2D, ID3D11VertexShader,
+    D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE,
+    D3D11_BUFFER_DESC, D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+    D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ,
+    D3D11_MAP_WRITE_DISCARD, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
     D3D11_USAGE_DYNAMIC, D3D11_USAGE_STAGING, D3D11_VIEWPORT,
+};
+#[cfg(feature = "compositor-bridge")]
+use windows::Win32::Graphics::Direct3D11::{
+    ID3D11SamplerState, D3D11_COMPARISON_NEVER, D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+    D3D11_SAMPLER_DESC, D3D11_TEXTURE_ADDRESS_CLAMP,
 };
 use windows::Win32::Graphics::DirectComposition::{
     DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
@@ -637,9 +640,9 @@ pub struct ZeroCopyGpuPipeline {
     public_dir: Option<std::path::PathBuf>,
     vs: ID3D11VertexShader,
     ps: ID3D11PixelShader,
-    #[allow(dead_code)]
+    #[cfg(feature = "compositor-bridge")]
     ps_blit: ID3D11PixelShader,
-    #[allow(dead_code)]
+    #[cfg(feature = "compositor-bridge")]
     blit_sampler: ID3D11SamplerState,
     cbuffer: ID3D11Buffer,
     perf_telemetry: RefCell<PerfTelemetry>,
@@ -857,9 +860,11 @@ impl ZeroCopyGpuPipeline {
 
         let vs_blob = compile_hlsl("VSMain\0", "vs_5_0\0")?;
         let ps_blob = compile_hlsl("PSMain\0", "ps_5_0\0")?;
+        #[cfg(feature = "compositor-bridge")]
         let ps_blit_blob = compile_hlsl("PSBlit\0", "ps_5_0\0")?;
         let mut vs = None;
         let mut ps = None;
+        #[cfg(feature = "compositor-bridge")]
         let mut ps_blit = None;
         unsafe {
             d3d_device.CreateVertexShader(
@@ -878,6 +883,7 @@ impl ZeroCopyGpuPipeline {
                 None,
                 Some(&mut ps),
             )?;
+            #[cfg(feature = "compositor-bridge")]
             d3d_device.CreatePixelShader(
                 std::slice::from_raw_parts(
                     ps_blit_blob.GetBufferPointer() as *const u8,
@@ -887,17 +893,21 @@ impl ZeroCopyGpuPipeline {
                 Some(&mut ps_blit),
             )?;
         }
-        let samp_desc = D3D11_SAMPLER_DESC {
-            Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,
-            AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
-            AddressV: D3D11_TEXTURE_ADDRESS_CLAMP,
-            AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
-            ComparisonFunc: D3D11_COMPARISON_NEVER,
-            MaxLOD: f32::MAX,
-            ..Default::default()
+        #[cfg(feature = "compositor-bridge")]
+        let blit_sampler = {
+            let samp_desc = D3D11_SAMPLER_DESC {
+                Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+                AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
+                AddressV: D3D11_TEXTURE_ADDRESS_CLAMP,
+                AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
+                ComparisonFunc: D3D11_COMPARISON_NEVER,
+                MaxLOD: f32::MAX,
+                ..Default::default()
+            };
+            let mut sampler = None;
+            unsafe { d3d_device.CreateSamplerState(&samp_desc, Some(&mut sampler)) }?;
+            sampler
         };
-        let mut blit_sampler = None;
-        unsafe { d3d_device.CreateSamplerState(&samp_desc, Some(&mut blit_sampler)) }?;
 
         let cb_desc = D3D11_BUFFER_DESC {
             ByteWidth: std::mem::size_of::<PreviewConstants>() as u32,
@@ -935,7 +945,9 @@ impl ZeroCopyGpuPipeline {
             public_dir,
             vs: vs.context("missing VS")?,
             ps: ps.context("missing PS")?,
+            #[cfg(feature = "compositor-bridge")]
             ps_blit: ps_blit.context("missing PSBlit")?,
+            #[cfg(feature = "compositor-bridge")]
             blit_sampler: blit_sampler.context("missing blit sampler")?,
             cbuffer: cbuffer.context("missing constant buffer")?,
             perf_telemetry: RefCell::new(PerfTelemetry::disabled()),

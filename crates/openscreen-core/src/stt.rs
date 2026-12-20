@@ -71,6 +71,80 @@ pub const CTC_ALIGNER_FR: SttModelSpec = SttModelSpec {
 pub const STT_MODELS: &[SttModelSpec] = &[WHISPER_MODEL, SILERO_VAD_MODEL];
 pub const CTC_ALIGNERS: &[SttModelSpec] = &[CTC_ALIGNER_EN, CTC_ALIGNER_FR];
 
+/// Downloadable Whisper GGML model catalog entry shared across Windows, Linux, and macOS UIs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WhisperCatalogEntry {
+    pub id: &'static str,
+    pub display_name: &'static str,
+    pub filename_prefix: &'static str,
+    pub target_filename: &'static str,
+    pub size_label: &'static str,
+    pub shared_index: Option<usize>,
+    pub download_url: &'static str,
+    pub approximate_bytes: u64,
+    /// Whether this model produces reliable DTW word timestamps in `whisper.cpp`.
+    pub dtw_compatible: bool,
+}
+
+pub const WHISPER_DOWNLOAD_CATALOG: &[WhisperCatalogEntry] = &[
+    WhisperCatalogEntry {
+        id: "tiny",
+        display_name: "Tiny",
+        filename_prefix: "ggml-tiny",
+        target_filename: "ggml-tiny.bin",
+        size_label: "75 MB",
+        shared_index: Some(0),
+        download_url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin",
+        approximate_bytes: 77_700_000,
+        dtw_compatible: false,
+    },
+    WhisperCatalogEntry {
+        id: "base",
+        display_name: "Base",
+        filename_prefix: "ggml-base",
+        target_filename: "ggml-base.bin",
+        size_label: "142 MB",
+        shared_index: Some(1),
+        download_url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin",
+        approximate_bytes: 147_900_000,
+        dtw_compatible: false,
+    },
+    WhisperCatalogEntry {
+        id: "small",
+        display_name: "Small",
+        filename_prefix: "ggml-small",
+        target_filename: WHISPER_MODEL.file,
+        size_label: "264 MB",
+        shared_index: Some(2),
+        download_url: WHISPER_MODEL.url,
+        approximate_bytes: WHISPER_MODEL.approximate_bytes,
+        dtw_compatible: true,
+    },
+    WhisperCatalogEntry {
+        id: "medium",
+        display_name: "Medium",
+        filename_prefix: "ggml-medium",
+        target_filename: "ggml-medium.bin",
+        size_label: "769 MB",
+        shared_index: Some(3),
+        download_url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium.bin",
+        approximate_bytes: 769_000_000,
+        dtw_compatible: false,
+    },
+    WhisperCatalogEntry {
+        id: "large-v3-turbo",
+        display_name: "Large v3 Turbo",
+        filename_prefix: "ggml-large-v3-turbo",
+        target_filename: "ggml-large-v3-turbo-q5_0.bin",
+        size_label: "574 MB",
+        shared_index: None,
+        download_url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
+        approximate_bytes: 574_000_000,
+        dtw_compatible: false,
+    },
+];
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SttModelPaths {
@@ -108,10 +182,12 @@ pub fn model_manifest_json() -> Result<String> {
     struct Manifest<'a> {
         models: &'a [SttModelSpec],
         ctc_aligners: &'a [SttModelSpec],
+        whisper_catalog: &'a [WhisperCatalogEntry],
     }
     Ok(serde_json::to_string_pretty(&Manifest {
         models: STT_MODELS,
         ctc_aligners: CTC_ALIGNERS,
+        whisper_catalog: WHISPER_DOWNLOAD_CATALOG,
     })?)
 }
 

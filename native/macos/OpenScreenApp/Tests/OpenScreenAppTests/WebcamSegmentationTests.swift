@@ -148,7 +148,7 @@ final class WebcamSegmentationTests: XCTestCase {
     }
 
     @MainActor
-    func testMetalSceneParamsBuilderAndLegacyEditorRoundTripWebcamBackground() throws {
+    func testLegacyEditorRoundTripWebcamBackground() throws {
         let tmpDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("os3-cam-bg-ctrl-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
@@ -156,31 +156,10 @@ final class WebcamSegmentationTests: XCTestCase {
 
         let controller = AppDocumentController(projectsDirectory: tmpDir)
         controller.mutateComposition { comp in
-            comp.webcamBackgroundMode = "Blur"
+            comp.webcamBackgroundMode = "Transparent"
             comp.webcamBlurIntensity = 0.72
             comp.webcamWallpaper = "linear-gradient(135deg, #10b981 0%, #0f172a 100%)"
         }
-
-        // Disabled when ONNX runtime/model unavailable -> zero segmentation mode
-        let disabledParams = MetalSceneParamsBuilder.build(from: controller, onnxAvailable: false)
-        XCTAssertEqual(disabledParams.webcamBgMode, 0)
-
-        // Enabled when ONNX available -> Blur mode with exact intensity
-        let blurParams = MetalSceneParamsBuilder.build(from: controller, onnxAvailable: true)
-        XCTAssertEqual(blurParams.webcamBgMode, WebcamBackgroundEffectMode.blur.rawValue)
-        XCTAssertEqual(blurParams.webcamBlurIntensity, 0.72, accuracy: 0.001)
-
-        // Custom gradient maps cleanly to top/bottom colors
-        controller.mutateComposition { $0.webcamBackgroundMode = "Custom" }
-        let customParams = MetalSceneParamsBuilder.build(from: controller, onnxAvailable: true)
-        XCTAssertEqual(customParams.webcamBgMode, WebcamBackgroundEffectMode.custom.rawValue)
-        XCTAssertGreaterThan(customParams.webcamBgColorTop.y, 0.65)
-        XCTAssertLessThan(customParams.webcamBgColorBottom.x, 0.15)
-
-        // Cutout maps cleanly
-        controller.mutateComposition { $0.webcamBackgroundMode = "Transparent" }
-        let cutoutParams = MetalSceneParamsBuilder.build(from: controller, onnxAvailable: true)
-        XCTAssertEqual(cutoutParams.webcamBgMode, WebcamBackgroundEffectMode.cutout.rawValue)
 
         // Verify legacyEditor round-trip into a fresh controller preserves blur intensity & custom wallpaper for Rust export parity
         controller.syncCompositionToLegacyEditor()

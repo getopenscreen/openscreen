@@ -33,21 +33,9 @@ final class ClipPreviewTests: XCTestCase {
                                   cropRegion: crop, rotation: 180)
         let projected = try XCTUnwrap(controller.previewClip)
         XCTAssertEqual(projected.cropRegion, crop)
-        let metal = MetalSceneParamsBuilder.build(from: controller)
-        let still = MetalSceneParamsBuilder.screen(from: controller)
-        XCTAssertEqual(metal.screenUV, SIMD4(1, 0.75, 0.5, 0.25))
-        XCTAssertEqual(metal.screenUV, still.screenUV)
-        let transform = PausedScreenTransform(uv: still.screenUV, size: CGSize(width: 640, height: 360))
-        XCTAssertEqual(transform.scale, CGSize(width: -2, height: -2))
-        XCTAssertEqual(transform.offset, CGSize(width: 320, height: 0))
-        XCTAssertEqual(metal.screenPoint(SIMD2(0.875, 0.625)), SIMD2(0.25, 0.25))
-        XCTAssertNil(metal.screenPoint(SIMD2(0.125, 0.5)))
-        var zoom = metal
-        zoom.zoomScale = 2
-        zoom.focusCenter = SIMD2(0, 0)
-        XCTAssertEqual(zoom.screenUV, SIMD4(1, 0.75, 0.75, 0.5))
+        XCTAssertEqual(projected.rotation, 180)
         controller.undo()
-        XCTAssertEqual(MetalSceneParamsBuilder.build(from: controller).screenUV, SIMD4(0, 0, 1, 1))
+        XCTAssertNil(controller.previewClip?.cropRegion)
     }
 
     @MainActor

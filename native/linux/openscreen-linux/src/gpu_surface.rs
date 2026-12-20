@@ -117,45 +117,6 @@ pub(crate) fn paint_clip_frame(
 }
 
 /// Unpadded source rect and full padded texture draw rect in stage pixel coordinates.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct VideoTextureRects {
-    pub unpadded: (f64, f64, f64, f64),
-    pub draw: (f64, f64, f64, f64),
-}
-
-/// Compute unpadded and padded texture rects in stage pixel coordinates for GPU GSK presentation,
-/// algebraically matching `paint_clip_frame`'s unpadding and crop math without CPU rasterization.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn compute_video_texture_draw_rect(
-    viewport: (f64, f64, f64, f64),
-    tex_size: (f64, f64),
-    source_aspect: f64,
-    crop: AxcutClipCropRegion,
-) -> Option<VideoTextureRects> {
-    let (x, y, w, h) = viewport;
-    let (tw, th) = tex_size;
-    if tw <= 0.0 || th <= 0.0 || w <= 0.0 || h <= 0.0 || source_aspect <= 0.0 {
-        return None;
-    }
-    let src_w = tw.min(th * source_aspect);
-    let src_h = th.min(tw / source_aspect);
-    if src_w <= 0.0 || src_h <= 0.0 || crop.width <= 0.0 || crop.height <= 0.0 {
-        return None;
-    }
-    let uw = w / crop.width;
-    let uh = h / crop.height;
-    let ux = x - crop.x * uw;
-    let uy = y - crop.y * uh;
-    let dx = ux + ((src_w - tw) * 0.5 / src_w) * uw;
-    let dy = uy + ((src_h - th) * 0.5 / src_h) * uh;
-    let dw = (tw / src_w) * uw;
-    let dh = (th / src_h) * uh;
-    Some(VideoTextureRects {
-        unpadded: (ux, uy, uw, uh),
-        draw: (dx, dy, dw, dh),
-    })
-}
-
 mod stage_gpu_paintable {
     use std::cell::RefCell;
 
@@ -2048,7 +2009,6 @@ fn anchor_rect_in_bounds(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui_state::FULL_FRAME;
     use openscreen_core::document::{
         create_empty_document, AnnotationStyle, AnnotationType, AxcutAnnotationRegion,
         AxcutZoomRegion, FontStyleKind, FontWeightKind, Point2D, Size2D, TextAlignKind,
@@ -2203,27 +2163,6 @@ mod tests {
                 ..
             }
         ));
-    }
-
-    #[test]
-    fn gpu_video_texture_draw_rect_unpads_portrait_and_applies_crop() {
-        let rects = compute_video_texture_draw_rect(
-            (100.0, 50.0, 270.0, 480.0),
-            (960.0, 540.0),
-            9.0 / 16.0,
-            FULL_FRAME,
-        )
-        .expect("valid draw rect");
-        let unpadded = rects.unpadded;
-        let draw = rects.draw;
-        assert!((unpadded.0 - 100.0).abs() < 1e-6);
-        assert!((unpadded.1 - 50.0).abs() < 1e-6);
-        assert!((unpadded.2 - 270.0).abs() < 1e-6);
-        assert!((unpadded.3 - 480.0).abs() < 1e-6);
-        assert!(draw.2 > 270.0);
-        assert!((draw.0 + draw.2 * 0.5 - (100.0 + 135.0)).abs() < 1e-4);
-        assert!((draw.1 - 50.0).abs() < 1e-6);
-        assert!((draw.3 - 480.0).abs() < 1e-6);
     }
 
     #[test]

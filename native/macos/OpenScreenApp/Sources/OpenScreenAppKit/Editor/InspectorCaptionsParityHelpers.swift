@@ -4,7 +4,6 @@ import Foundation
 import OpenScreenCoreBridge
 import SwiftUI
 import UniformTypeIdentifiers
-import Vision
 
 // MARK: - Recording Fill & Original Format (`fx.format_and_fill`)
 
@@ -53,20 +52,6 @@ public extension AppDocumentController {
         }
         let g = max(1, a)
         return "\(rw / g):\(rh / g) · \(rw)×\(rh)"
-    }
-
-    /// Updates the zoom 3D camera tilt preset for a zoom region (or all coalesced siblings).
-    /// Selecting `.orbit` automatically sets `focusMode = "auto"` (matching v2.5 & Windows).
-    func setZoom3DTiltPreset(id: String, preset: Zoom3DTiltPreset, siblingIds: [String]? = nil) {
-        let ids = (siblingIds?.isEmpty == false ? siblingIds! : [id])
-        mutate { doc in
-            for idx in doc.zoomRanges.indices where ids.contains(doc.zoomRanges[idx].id) {
-                doc.zoomRanges[idx].rotationPreset = preset.modelValue
-                if preset == .orbit {
-                    doc.zoomRanges[idx].focusMode = "auto"
-                }
-            }
-        }
     }
 
     /// Safely mutates a zoom region by stable ID (avoiding stale array indices).
@@ -244,68 +229,6 @@ public enum WebcamCropMath {
             return WebcamCropRect(x: region.x, y: region.y, width: region.width, height: region.height)
         }
         return .full
-    }
-
-    /// Pans a free-aspect crop rect inside `[0, 1] × [0, 1]` without changing its width or height.
-    public static func panRect(
-        start: WebcamCropRect,
-        deltaX: Double,
-        deltaY: Double
-    ) -> WebcamCropRect {
-        let w = min(1.0, max(minFreeSide, start.width.isFinite ? start.width : 1.0))
-        let h = min(1.0, max(minFreeSide, start.height.isFinite ? start.height : 1.0))
-        let dx = deltaX.isFinite ? deltaX : 0.0
-        let dy = deltaY.isFinite ? deltaY : 0.0
-        let nx = min(max(0.0, 1.0 - w), max(0.0, start.x + dx))
-        let ny = min(max(0.0, 1.0 - h), max(0.0, start.y + dy))
-        return WebcamCropRect(x: nx, y: ny, width: w, height: h)
-    }
-
-    /// Resizes a free-aspect crop rect by dragging any of the 4 corners or 4 edges independently.
-    /// Enforces `minFreeSide` (`0.15`) on width and height and clamps strictly within `[0, 1]`.
-    public static func resizeRect(
-        start: WebcamCropRect,
-        handle: WebcamCropHandle,
-        deltaX: Double,
-        deltaY: Double
-    ) -> WebcamCropRect {
-        let dx = deltaX.isFinite ? deltaX : 0.0
-        let dy = deltaY.isFinite ? deltaY : 0.0
-
-        var left = min(1.0 - minFreeSide, max(0.0, start.x))
-        var top = min(1.0 - minFreeSide, max(0.0, start.y))
-        var right = min(1.0, max(left + minFreeSide, start.x + start.width))
-        var bottom = min(1.0, max(top + minFreeSide, start.y + start.height))
-
-        switch handle {
-        case .left:
-            left = min(right - minFreeSide, max(0.0, left + dx))
-        case .right:
-            right = max(left + minFreeSide, min(1.0, right + dx))
-        case .top:
-            top = min(bottom - minFreeSide, max(0.0, top + dy))
-        case .bottom:
-            bottom = max(top + minFreeSide, min(1.0, bottom + dy))
-        case .topLeft:
-            left = min(right - minFreeSide, max(0.0, left + dx))
-            top = min(bottom - minFreeSide, max(0.0, top + dy))
-        case .topRight:
-            right = max(left + minFreeSide, min(1.0, right + dx))
-            top = min(bottom - minFreeSide, max(0.0, top + dy))
-        case .bottomLeft:
-            left = min(right - minFreeSide, max(0.0, left + dx))
-            bottom = max(top + minFreeSide, min(1.0, bottom + dy))
-        case .bottomRight:
-            right = max(left + minFreeSide, min(1.0, right + dx))
-            bottom = max(top + minFreeSide, min(1.0, bottom + dy))
-        }
-
-        return WebcamCropRect(
-            x: left,
-            y: top,
-            width: max(minFreeSide, right - left),
-            height: max(minFreeSide, bottom - top)
-        )
     }
 
     /// Computes normalized crop rect (`0...1`) matching `EditorCompositionSettings.webcamCropRegion`
@@ -1233,21 +1156,6 @@ public enum BackgroundPaletteCatalog {
         let parsed = gradientStops(css)
         return "\(Int(parsed.angleDeg.rounded()))|\(parsed.startHex)|\(parsed.endHex)"
     }
-
-    /// Renders a CSS `linear-gradient(...)` into a SwiftUI `LinearGradient` respecting angle and stops.
-    public static func swiftUIGradient(from css: String) -> LinearGradient {
-        let stops = gradientStops(css)
-        let rad = stops.angleDeg * .pi / 180.0
-        let dx = sin(rad)
-        let dy = -cos(rad)
-        let start = UnitPoint(x: 0.5 - dx * 0.5, y: 0.5 - dy * 0.5)
-        let end = UnitPoint(x: 0.5 + dx * 0.5, y: 0.5 + dy * 0.5)
-        return LinearGradient(
-            colors: [swiftUIColor(hex: stops.startHex), swiftUIColor(hex: stops.endHex)],
-            startPoint: start,
-            endPoint: end
-        )
-    }
 }
 
 // MARK: - v2.5 Aspect Ratio `Auto` / `Original` & Recording Fill Availability
@@ -1432,120 +1340,5 @@ public enum OutputFormatHelper {
             }
         }
         return foundAnyClip ? .sameAspect : .sameAspect
-    }
-}
-
-// MARK: - Cached One-Shot Webcam Thumbnail Segmentation (Inspector Live Preview)
-
-/// Computes a one-shot transparent-background subject cutout `NSImage` for the Webcam Inspector
-/// framing preview so Cutout, Blur, and Custom Wallpaper update live with zero re-segmentation
-/// during interactive crop dragging.
-/// Primary path: `NativeWebcamSegmenter` (ONNX, identical to export).
-/// Fallback path: Apple Vision `VNGeneratePersonSegmentationRequest` (built into macOS 13+).
-public enum WebcamThumbnailEffectCompositor {
-    public static func segmentCutout(from image: NSImage, configDir: URL?) -> NSImage? {
-        var rect = CGRect(origin: .zero, size: image.size)
-        guard let cgImage = image.cgImage(forProposedRect: &rect, context: nil, hints: nil),
-              cgImage.width > 0, cgImage.height > 0 else {
-            return nil
-        }
-
-        if let onnxCutout = segmentViaOnnx(cgImage: cgImage, configDir: configDir) {
-            return onnxCutout
-        }
-        return segmentViaVision(cgImage: cgImage)
-    }
-
-    private static func segmentViaOnnx(cgImage: CGImage, configDir: URL?) -> NSImage? {
-        let modelPath = OnnxSegmentationProbe.resolveModelPath(configDir: configDir)
-        let runtimePath = OnnxSegmentationProbe.resolveRuntimeDylibPath()
-        guard let segmenter = try? NativeWebcamSegmenter(modelPath: modelPath, runtimePath: runtimePath) else {
-            return nil
-        }
-        let width = cgImage.width
-        let height = cgImage.height
-        let bytesPerRow = width * 4
-        var bgra = [UInt8](repeating: 0, count: bytesPerRow * height)
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-        let bitmapInfo = CGBitmapInfo(
-            rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-        )
-        let drew: Bool = bgra.withUnsafeMutableBytes { rawBuf in
-            guard let base = rawBuf.baseAddress,
-                  let ctx = CGContext(
-                    data: base,
-                    width: width,
-                    height: height,
-                    bitsPerComponent: 8,
-                    bytesPerRow: bytesPerRow,
-                    space: colorSpace,
-                    bitmapInfo: bitmapInfo.rawValue
-                  ) else {
-                return false
-            }
-            ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
-            return true
-        }
-        guard drew else { return nil }
-        var mask: [UInt8] = []
-        do {
-            try bgra.withUnsafeBufferPointer { buf in
-                guard let base = buf.baseAddress else { return }
-                try segmenter.segmentBGRA(
-                    bytes: base,
-                    width: width,
-                    height: height,
-                    bytesPerRow: bytesPerRow,
-                    into: &mask
-                )
-            }
-        } catch {
-            return nil
-        }
-        guard mask.count == NativeWebcamSegmenter.maskByteCount else { return nil }
-        return WebcamSegmentationController.applyMask(
-            to: cgImage,
-            mask: mask,
-            maskWidth: NativeWebcamSegmenter.maskWidth,
-            maskHeight: NativeWebcamSegmenter.maskHeight
-        )
-    }
-
-    private static func segmentViaVision(cgImage: CGImage) -> NSImage? {
-        let request = VNGeneratePersonSegmentationRequest()
-        request.qualityLevel = .balanced
-        request.outputPixelFormat = kCVPixelFormatType_OneComponent8
-        let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-        do {
-            try handler.perform([request])
-        } catch {
-            return nil
-        }
-        guard let maskBuffer = request.results?.first?.pixelBuffer else {
-            return nil
-        }
-        CVPixelBufferLockBaseAddress(maskBuffer, .readOnly)
-        defer { CVPixelBufferUnlockBaseAddress(maskBuffer, .readOnly) }
-        let maskW = CVPixelBufferGetWidth(maskBuffer)
-        let maskH = CVPixelBufferGetHeight(maskBuffer)
-        let bpr = CVPixelBufferGetBytesPerRow(maskBuffer)
-        guard maskW > 0, maskH > 0,
-              let base = CVPixelBufferGetBaseAddress(maskBuffer)?.assumingMemoryBound(to: UInt8.self) else {
-            return nil
-        }
-        var packed = [UInt8](repeating: 0, count: maskW * maskH)
-        for row in 0..<maskH {
-            let srcOffset = row * bpr
-            let dstOffset = row * maskW
-            for col in 0..<maskW {
-                packed[dstOffset + col] = base[srcOffset + col]
-            }
-        }
-        return WebcamSegmentationController.applyMask(
-            to: cgImage,
-            mask: packed,
-            maskWidth: maskW,
-            maskHeight: maskH
-        )
     }
 }

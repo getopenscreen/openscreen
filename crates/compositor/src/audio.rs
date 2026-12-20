@@ -72,22 +72,12 @@ pub fn finish_audio(mut pcm: PlanarPcm, settings: SceneAudio) -> PlanarPcm {
     }
 
     if settings.voice_enhance {
-        // Studio Voice Enhance DSP (exact parity with Windows WASAPI live preview):
-        // 85 Hz 1st-order high-pass rumble removal + +3.5 dB vocal presence lift + tanh soft-clip.
-        let dt = 1.0_f32 / AUDIO_OUTPUT_SAMPLE_RATE as f32;
-        let rc = 1.0_f32 / (std::f32::consts::TAU * 85.0);
-        let alpha = rc / (rc + dt);
-        const BOOST: f32 = 1.496; // +3.5 dB
+        // Studio Voice Enhance DSP — shared SSOT (`openscreen_core::audio_dsp`) so live
+        // preview and export produce identical samples.
         for channel in pcm.iter_mut() {
-            let mut prev_in = 0.0_f32;
-            let mut prev_out = 0.0_f32;
-            for sample in channel.iter_mut() {
-                let x = *sample;
-                let y = alpha * (prev_out + x - prev_in);
-                prev_in = x;
-                prev_out = y;
-                *sample = (y * BOOST).tanh();
-            }
+            let mut dsp =
+                openscreen_core::audio_dsp::VoiceEnhanceDsp::new(AUDIO_OUTPUT_SAMPLE_RATE as f32);
+            dsp.process_mono(channel);
         }
     }
 

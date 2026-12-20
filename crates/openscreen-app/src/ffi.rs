@@ -1029,50 +1029,6 @@ pub unsafe extern "C" fn os_app_resolve_scene_assets_json(
     write_json_out(&scene, out_scene_json)
 }
 
-/// Document-aware variant of [`os_app_resolve_scene_assets_json`] that also populates
-/// `click_sound`, `cursorAsArrow` / `cursorAlwaysArrow` overrides, and v2.5 nested cursor settings.
-///
-/// # Safety
-/// `doc_json_ptr`, `scene_json_ptr`, and `out_scene_json` must be valid non-null pointers.
-#[no_mangle]
-pub unsafe extern "C" fn os_app_resolve_scene_assets_for_doc_json(
-    doc_json_ptr: *const c_char,
-    doc_json_len: usize,
-    scene_json_ptr: *const c_char,
-    scene_json_len: usize,
-    out_scene_json: *mut OsOwnedStr,
-) -> OsStatus {
-    if out_scene_json.is_null() {
-        return OsStatus::err(OsStatusCode::InvalidArgument, "null out_scene_json");
-    }
-    let Some(doc_raw) = (unsafe { optional_utf8(doc_json_ptr, doc_json_len) }) else {
-        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid document JSON");
-    };
-    let doc: openscreen_core::document::AxcutDocument = match serde_json::from_str(doc_raw) {
-        Ok(d) => d,
-        Err(err) => {
-            return OsStatus::err(
-                OsStatusCode::ValidationError,
-                format!("invalid AxcutDocument JSON: {err}"),
-            )
-        }
-    };
-    let Some(scene_raw) = (unsafe { optional_utf8(scene_json_ptr, scene_json_len) }) else {
-        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid scene JSON");
-    };
-    let mut scene: SceneDescription = match serde_json::from_str(scene_raw) {
-        Ok(s) => s,
-        Err(err) => {
-            return OsStatus::err(
-                OsStatusCode::ValidationError,
-                format!("invalid SceneDescription JSON: {err}"),
-            )
-        }
-    };
-    crate::scene_assets::resolve_scene_assets_for_document(&doc, &mut scene);
-    write_json_out(&scene, out_scene_json)
-}
-
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CursorThemeCatalogEntry {
@@ -1157,6 +1113,62 @@ pub unsafe extern "C" fn os_app_plan_auto_zooms_json(
         clip_source_start_sec,
     );
     write_json_out(&zooms, out_zooms_json)
+}
+
+/// Export the one-shot startup UI catalogs JSON snapshot (`WALLPAPER_ORDER`, 16 gradients,
+/// 16 solid colors, 16 ColorField swatches, 7 aspect presets, shadow levels, ranges, captions,
+/// and fal.ai media model lists).
+///
+/// # Safety
+/// `out_json` must be a valid non-null pointer.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_ui_catalogs_json(out_json: *mut OsOwnedStr) -> OsStatus {
+    if out_json.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null out_json");
+    }
+    write_json_out(&crate::catalogs::ui_catalogs_snapshot(), out_json)
+}
+
+/// Export the canonical default [`ShortcutMap`] JSON.
+///
+/// # Safety
+/// `out_json` must be a valid non-null pointer.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_shortcuts_defaults_json(out_json: *mut OsOwnedStr) -> OsStatus {
+    if out_json.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null out_json");
+    }
+    write_json_out(&ShortcutMap::default_bindings(), out_json)
+}
+
+/// Check whether `binding_json` collides with a non-rebindable fixed editor shortcut.
+/// Writes a JSON string label when conflicting, or JSON `"null"` when free.
+///
+/// # Safety
+/// `binding_json_ptr` must be valid for `binding_json_len` UTF-8 bytes and `out_label` non-null.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_shortcuts_fixed_conflict_json(
+    binding_json_ptr: *const c_char,
+    binding_json_len: usize,
+    out_label: *mut OsOwnedStr,
+) -> OsStatus {
+    if out_label.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null out_label");
+    }
+    let Some(raw) = (unsafe { optional_utf8(binding_json_ptr, binding_json_len) }) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid UTF-8 binding JSON");
+    };
+    let binding: ShortcutBinding = match serde_json::from_str(raw) {
+        Ok(b) => b,
+        Err(err) => {
+            return OsStatus::err(
+                OsStatusCode::ValidationError,
+                format!("invalid ShortcutBinding JSON: {err}"),
+            )
+        }
+    };
+    let label = ShortcutMap::fixed_conflict_label(binding);
+    write_json_out(&label, out_label)
 }
 
 #[cfg(test)]
@@ -1446,7 +1458,7 @@ mod tests {
     }
 
     #[test]
-    fn ffi_resolve_scene_assets_for_doc_json_applies_cursor_always_arrow_and_sprites() {
+    fn resolve_scene_assets_for_document_applies_cursor_always_arrow_and_sprites() {
         let mut doc = openscreen_core::document::create_empty_document(
             "ffi_doc",
             "FFI Scene Assets",
@@ -1456,7 +1468,7 @@ mod tests {
             "cursorTheme": "studio-ink",
             "cursorAlwaysArrow": true
         }));
-        let scene = openscreen_core::scene::build_scene_description(
+        let mut scene = openscreen_core::scene::build_scene_description(
             &doc,
             openscreen_core::scene::SceneOutput {
                 width: 1280,
@@ -1464,27 +1476,76 @@ mod tests {
                 fps: Some(60.0),
             },
         );
-        let doc_json = serde_json::to_string(&doc).unwrap();
-        let scene_json = serde_json::to_string(&scene).unwrap();
+        crate::scene_assets::resolve_scene_assets_for_document(&doc, &mut scene);
+        let arrow = scene.cursor.cursor_sprites.get("arrow").expect("arrow sprite");
+        assert!(Path::new(&arrow.path).is_file(), "missing {}", arrow.path);
+        assert!(arrow.sculpt.is_some());
+        assert!(
+            scene.cursor.cursor_sprites.values().all(|s| s == arrow),
+            "cursorAlwaysArrow must map every cursor state to the arrow sprite"
+        );
+    }
+
+    #[test]
+    fn ffi_ui_catalogs_and_shortcuts_exports_work() {
         unsafe {
-            let mut out = OsOwnedStr::empty();
-            let status = os_app_resolve_scene_assets_for_doc_json(
-                doc_json.as_ptr() as *const c_char,
-                doc_json.len(),
-                scene_json.as_ptr() as *const c_char,
-                scene_json.len(),
-                &mut out,
+            let mut cat_out = OsOwnedStr::empty();
+            assert_eq!(os_app_ui_catalogs_json(&mut cat_out).code, OsStatusCode::Ok);
+            let cat_json = take_owned_str(cat_out);
+            let cat: serde_json::Value = serde_json::from_str(&cat_json).unwrap();
+            assert_eq!(cat["wallpaperOrder"].as_array().unwrap().len(), 18);
+            assert_eq!(cat["gradients"].as_array().unwrap().len(), 16);
+            assert_eq!(cat["solidColors"].as_array().unwrap().len(), 16);
+            assert_eq!(cat["falLipSyncModels"].as_array().unwrap().len(), 3);
+
+            let mut sc_out = OsOwnedStr::empty();
+            assert_eq!(os_app_shortcuts_defaults_json(&mut sc_out).code, OsStatusCode::Ok);
+            let sc_json = take_owned_str(sc_out);
+            let sc: ShortcutMap = serde_json::from_str(&sc_json).unwrap();
+            assert_eq!(
+                sc.binding_for(ShortcutActionId::AddZoom).vk,
+                b'Z' as u16
             );
-            assert_eq!(status.code, OsStatusCode::Ok);
-            let resolved_raw = take_owned_str(out);
-            let resolved: SceneDescription = serde_json::from_str(&resolved_raw).unwrap();
-            let arrow = resolved.cursor.cursor_sprites.get("arrow").expect("arrow sprite");
-            assert!(Path::new(&arrow.path).is_file(), "missing {}", arrow.path);
-            assert!(arrow.sculpt.is_some());
-            assert!(
-                resolved.cursor.cursor_sprites.values().all(|s| s == arrow),
-                "cursorAlwaysArrow must map every cursor state to the arrow sprite"
+
+            let undo_binding = serde_json::json!({
+                "vk": 0x5A,
+                "ctrl": true,
+                "shift": false,
+                "alt": false
+            })
+            .to_string();
+            let mut lbl_out = OsOwnedStr::empty();
+            assert_eq!(
+                os_app_shortcuts_fixed_conflict_json(
+                    undo_binding.as_ptr() as *const c_char,
+                    undo_binding.len(),
+                    &mut lbl_out
+                )
+                .code,
+                OsStatusCode::Ok
             );
+            let lbl = take_owned_str(lbl_out);
+            assert!(lbl.contains("Undo"));
+
+            let free_binding = serde_json::json!({
+                "vk": 0x4B,
+                "ctrl": false,
+                "shift": true,
+                "alt": true
+            })
+            .to_string();
+            let mut none_out = OsOwnedStr::empty();
+            assert_eq!(
+                os_app_shortcuts_fixed_conflict_json(
+                    free_binding.as_ptr() as *const c_char,
+                    free_binding.len(),
+                    &mut none_out
+                )
+                .code,
+                OsStatusCode::Ok
+            );
+            let none_lbl = take_owned_str(none_out);
+            assert_eq!(none_lbl, "null");
         }
     }
 }

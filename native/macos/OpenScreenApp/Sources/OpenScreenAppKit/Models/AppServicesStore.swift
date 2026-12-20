@@ -23,7 +23,6 @@ public struct NativeUpdateCheckResult: Equatable, Sendable {
 
 public enum NativeUpdateChecker {
     private static let defaultReleasePage = "https://github.com/getopenscreen/openscreen/releases/latest"
-    private static let defaultApiEndpoint = "https://api.github.com/repos/getopenscreen/openscreen/releases/latest"
 
     public static func parseReleasePayload(currentVersion: String, data: Data) throws -> NativeUpdateCheckResult {
         guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -72,56 +71,6 @@ public enum NativeUpdateChecker {
             }
         }
         return .orderedSame
-    }
-
-    @MainActor
-    public static func checkAndPresent(i18n: LocalizationManager = .shared) {
-        let envEndpoint = ProcessInfo.processInfo.environment["OPENSCREEN_UPDATE_URL"]?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let endpoint = (envEndpoint?.isEmpty == false) ? envEndpoint! : defaultApiEndpoint
-        guard let url = URL(string: endpoint) else { return }
-        var req = URLRequest(url: url, timeoutInterval: 10)
-        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        req.setValue("OpenScreen-Native/\(AppVersion.current)", forHTTPHeaderField: "User-Agent")
-        Task { @MainActor in
-            let alert = NSAlert()
-            alert.alertStyle = .informational
-            let isFr = i18n.currentLocale.hasPrefix("fr")
-            do {
-                let (data, resp) = try await URLSession.shared.data(for: req)
-                if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                    throw NSError(domain: "OpenScreenUpdate", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "HTTP \(http.statusCode)"])
-                }
-                let result = try parseReleasePayload(currentVersion: AppVersion.current, data: data)
-                if result.updateAvailable {
-                    alert.messageText = isFr
-                        ? "Mise à jour disponible : v\(result.latestVersion)"
-                        : "Update available: v\(result.latestVersion)"
-                    alert.informativeText = isFr
-                        ? "Vous utilisez actuellement la version v\(result.currentVersion)."
-                        : "You are currently running v\(result.currentVersion)."
-                    alert.addButton(withTitle: isFr ? "Télécharger" : "Open Release Page")
-                    alert.addButton(withTitle: isFr ? "Plus tard" : "Later")
-                    if alert.runModal() == .alertFirstButtonReturn, let dl = URL(string: result.releaseURL) {
-                        NSWorkspace.shared.open(dl)
-                    }
-                } else {
-                    alert.messageText = isFr ? "OpenScreen est à jour" : "You are up to date"
-                    alert.informativeText = isFr
-                        ? "Version actuelle : v\(result.currentVersion)."
-                        : "Current version: v\(result.currentVersion)."
-                    alert.addButton(withTitle: "OK")
-                    alert.runModal()
-                }
-            } catch {
-                alert.alertStyle = .warning
-                alert.messageText = isFr
-                    ? "Impossible de vérifier les mises à jour"
-                    : "Could not check for updates"
-                alert.informativeText = error.localizedDescription
-                alert.addButton(withTitle: "OK")
-                alert.runModal()
-            }
-        }
     }
 }
 

@@ -434,13 +434,6 @@ final class PreviewPerfTests: XCTestCase {
         // Returning to paused/idle pauses back to 0 Hz.
         host.isContinuousDisplayLinkEnabled = false
         XCTAssertFalse(host.isDisplayLinkRunning)
-
-        // CVMetalTextureCacheFlush helper executes cleanly when textureCache is present.
-        let beforeFlushes = host.sharedContext.textureCacheFlushCount
-        host.sharedContext.flushTextureCache()
-        if host.sharedContext.textureCache != nil {
-            XCTAssertEqual(host.sharedContext.textureCacheFlushCount, beforeFlushes + 1)
-        }
     }
 
     // MARK: - Helpers

@@ -232,6 +232,34 @@ struct OsStatus os_clock_read_heard_state(
     double *out_heard_sec,
     bool *out_playing);
 
+void os_audio_voice_enhance_constants(
+    float *out_hpf_hz,
+    float *out_boost);
+struct OsStatus os_style_one_color_gradient(
+    const char *hex_ptr,
+    size_t hex_len,
+    struct OsOwnedStr *out_css);
+struct OsStatus os_style_gradient_seed_color(
+    const char *css_ptr,
+    size_t css_len,
+    struct OsOwnedStr *out_hex);
+struct OsStatus os_style_parse_gradient_json(
+    const char *css_ptr,
+    size_t css_len,
+    struct OsOwnedStr *out_json);
+struct OsStatus os_document_output_format_info_json(
+    const struct OsDocument *doc,
+    struct OsOwnedStr *out_json);
+double os_style_resolve_webcam_roundness(
+    const char *old_shape_ptr,
+    size_t old_shape_len,
+    const char *new_shape_ptr,
+    size_t new_shape_len,
+    double current);
+struct OsStatus os_document_timeline_pills_json(
+    const struct OsDocument *doc,
+    struct OsOwnedStr *out_json);
+
 #ifdef __cplusplus
 }
 #endif

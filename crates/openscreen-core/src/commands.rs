@@ -3,7 +3,7 @@
 //! Used uniformly by Windows (`openscreen-win`), macOS Swift (via C-ABI),
 //! and Linux (`gtk4-rs`) so all platforms share identical timeline & document invariants.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -13,7 +13,7 @@ use crate::document::{
     AxcutAnnotationRegion, AxcutAudioTrack, AxcutClip, AxcutDocument, AxcutRange,
     AxcutShaderEffect, AxcutShaderEffectRange, AxcutTrimRange, AxcutWord, AxcutZoomRegion,
     BlurColor, BlurData, BlurShape, BlurType, FigureData, LayoutPreset, Point2D, RegionOrigin,
-    ShaderEffectCost, ShaderEffectImage, ShaderEffectKeyframe, ShaderEffectParam,
+    Rotation3DPreset, ShaderEffectCost, ShaderEffectImage, ShaderEffectKeyframe, ShaderEffectParam,
     ShaderEffectTarget, ShaderEffectValue, Size2D, WordSource, ZoomFocus, ZoomFocusMode,
     ZoomSource,
 };
@@ -21,6 +21,102 @@ use crate::store::next_unique_id;
 use crate::timeline::{pills, resequence_clips, SpanBounds};
 
 pub const MAX_UNDO_HISTORY: usize = 100;
+
+fn deserialize_double_option<'de, T, D>(deserializer: D) -> std::result::Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Ok(Some(Option::<T>::deserialize(deserializer)?))
+}
+
+/// Partial patch applied by [`DocumentCommand::UpdateZoomRegion`].
+/// Omitted fields remain unchanged; explicit JSON `null` clears nullable fields.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZoomRegionPatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus: Option<ZoomFocus>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
+    pub focus_mode: Option<Option<ZoomFocusMode>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
+    pub rotation_preset: Option<Option<Rotation3DPreset>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
+    pub custom_scale: Option<Option<f64>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
+    pub source: Option<Option<ZoomSource>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
+    pub hide_cursor: Option<Option<bool>>,
+}
+
+/// Partial patch applied by [`DocumentCommand::UpdateAnnotation`].
+/// Omitted fields remain unchanged; explicit JSON `null` clears nullable fields.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnnotationPatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
+    pub text_content: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
+    pub image_content: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
+    pub space: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<Point2D>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<Size2D>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<AnnotationStyle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub z_index: Option<u32>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
+    pub figure_data: Option<Option<FigureData>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
+    pub blur_data: Option<Option<BlurData>>,
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -207,6 +303,34 @@ pub enum DocumentCommand {
     #[serde(rename_all = "camelCase")]
     RemoveLayoutChange {
         id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    UpdateZoomRegion {
+        id: String,
+        #[serde(default)]
+        sibling_ids: Vec<String>,
+        patch: ZoomRegionPatch,
+    },
+    #[serde(rename_all = "camelCase")]
+    RemoveZoomRegion { id: String },
+    #[serde(rename_all = "camelCase")]
+    UpdateAnnotation {
+        id: String,
+        #[serde(default)]
+        sibling_ids: Vec<String>,
+        patch: AnnotationPatch,
+    },
+    #[serde(rename_all = "camelCase")]
+    RemoveAnnotation { id: String },
+    #[serde(rename_all = "camelCase")]
+    SetSpeedRangeMultiplier { index: usize, speed: f64 },
+    #[serde(rename_all = "camelCase")]
+    RemoveSpeedRange { index: usize },
+    #[serde(rename_all = "camelCase")]
+    RemoveTrimRange { id: String },
+    #[serde(rename_all = "camelCase")]
+    SetLegacyEditorKeys {
+        patch: BTreeMap<String, Option<serde_json::Value>>,
     },
 }
 
@@ -1521,6 +1645,188 @@ pub fn apply_command_raw(
             *doc = next;
             Ok(("Remove layout change".to_string(), Some(id)))
         }
+
+        DocumentCommand::UpdateZoomRegion {
+            id,
+            sibling_ids,
+            patch,
+        } => {
+            let mut targets: HashSet<&str> = HashSet::with_capacity(sibling_ids.len() + 1);
+            targets.insert(id.as_str());
+            for sib in &sibling_ids {
+                targets.insert(sib.as_str());
+            }
+            let mut matched = false;
+            for z in &mut doc.zoom_ranges {
+                if !targets.contains(z.id.as_str()) {
+                    continue;
+                }
+                matched = true;
+                if let Some(depth) = patch.depth {
+                    z.depth = depth.clamp(1, 6);
+                }
+                if let Some(focus) = patch.focus {
+                    if focus.cx.is_finite() && focus.cy.is_finite() {
+                        z.focus = ZoomFocus {
+                            cx: focus.cx.clamp(0.0, 1.0),
+                            cy: focus.cy.clamp(0.0, 1.0),
+                        };
+                    }
+                }
+                if let Some(focus_mode) = patch.focus_mode {
+                    z.focus_mode = focus_mode;
+                }
+                if let Some(rotation_preset) = patch.rotation_preset {
+                    crate::style_math::apply_zoom_rotation_preset(z, rotation_preset);
+                }
+                if let Some(custom_scale) = patch.custom_scale {
+                    z.custom_scale = custom_scale.filter(|s| s.is_finite() && *s > 0.0);
+                }
+                if let Some(source) = patch.source {
+                    z.source = source;
+                }
+                if let Some(hide_cursor) = patch.hide_cursor {
+                    z.hide_cursor = hide_cursor;
+                }
+            }
+            if !matched {
+                bail!("zoom region `{id}` not found");
+            }
+            Ok(("Update zoom region".to_string(), Some(id)))
+        }
+
+        DocumentCommand::RemoveZoomRegion { id } => {
+            if !pills::remove_region_pill(&mut doc.zoom_ranges, &id) {
+                bail!("zoom region `{id}` not found");
+            }
+            Ok(("Remove zoom region".to_string(), Some(id)))
+        }
+
+        DocumentCommand::UpdateAnnotation {
+            id,
+            sibling_ids,
+            patch,
+        } => {
+            let mut targets: HashSet<&str> = HashSet::with_capacity(sibling_ids.len() + 1);
+            targets.insert(id.as_str());
+            for sib in &sibling_ids {
+                targets.insert(sib.as_str());
+            }
+            let mut matched = false;
+            for ann in &mut doc.annotations {
+                if !targets.contains(ann.id.as_str()) {
+                    continue;
+                }
+                matched = true;
+                if let Some(content) = &patch.content {
+                    ann.content = content.clone();
+                }
+                if let Some(text_content) = &patch.text_content {
+                    ann.text_content = text_content.clone();
+                }
+                if let Some(image_content) = &patch.image_content {
+                    ann.image_content = image_content.clone();
+                }
+                if let Some(space) = &patch.space {
+                    ann.space = space.clone();
+                }
+                if let Some(position) = patch.position {
+                    ann.position = position;
+                }
+                if let Some(size) = patch.size {
+                    ann.size = size;
+                }
+                if let Some(style) = &patch.style {
+                    ann.style = style.clone();
+                }
+                if let Some(z_index) = patch.z_index {
+                    ann.z_index = z_index;
+                }
+                if let Some(figure_data) = &patch.figure_data {
+                    ann.figure_data = figure_data.clone();
+                }
+                if let Some(blur_data) = &patch.blur_data {
+                    ann.blur_data = blur_data.clone();
+                }
+            }
+            if !matched {
+                bail!("annotation `{id}` not found");
+            }
+            Ok(("Update annotation".to_string(), Some(id)))
+        }
+
+        DocumentCommand::RemoveAnnotation { id } => {
+            if !pills::remove_region_pill(&mut doc.annotations, &id) {
+                bail!("annotation `{id}` not found");
+            }
+            Ok(("Remove annotation".to_string(), Some(id)))
+        }
+
+        DocumentCommand::SetSpeedRangeMultiplier { index, speed } => {
+            if !speed.is_finite() || !(0.25..=16.0).contains(&speed) {
+                bail!("invalid speed multiplier {speed}");
+            }
+            if doc.timeline.speed_ranges.is_empty() {
+                doc.timeline.speed_ranges = crate::audio_live::doc_speed_spans(doc)
+                    .into_iter()
+                    .map(|sp| AxcutRange {
+                        start_sec: sp.start_sec,
+                        end_sec: sp.end_sec,
+                        reason: format!("{}x", sp.speed),
+                    })
+                    .collect();
+            }
+            let Some(range) = doc.timeline.speed_ranges.get_mut(index) else {
+                bail!("speed range index {index} out of bounds");
+            };
+            range.reason = format!("{speed}x");
+            Ok(("Set speed multiplier".to_string(), None))
+        }
+
+        DocumentCommand::RemoveSpeedRange { index } => {
+            if doc.timeline.speed_ranges.is_empty() {
+                doc.timeline.speed_ranges = crate::audio_live::doc_speed_spans(doc)
+                    .into_iter()
+                    .map(|sp| AxcutRange {
+                        start_sec: sp.start_sec,
+                        end_sec: sp.end_sec,
+                        reason: format!("{}x", sp.speed),
+                    })
+                    .collect();
+            }
+            if index >= doc.timeline.speed_ranges.len() {
+                bail!("speed range index {index} out of bounds");
+            }
+            doc.timeline.speed_ranges.remove(index);
+            Ok(("Remove speed range".to_string(), None))
+        }
+
+        DocumentCommand::RemoveTrimRange { id } => {
+            if !pills::remove_trim_pill(doc, &id) {
+                bail!("trim range `{id}` not found");
+            }
+            Ok(("Remove trim range".to_string(), Some(id)))
+        }
+
+        DocumentCommand::SetLegacyEditorKeys { patch } => {
+            let entry = doc
+                .legacy_editor
+                .get_or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+            let Some(map) = entry.as_object_mut() else {
+                bail!("legacyEditor must be a JSON object");
+            };
+            for (k, v_opt) in patch {
+                match v_opt {
+                    Some(v) => {
+                        map.insert(k, v);
+                    }
+                    None => {
+                        map.remove(&k);
+                    }
+                }
+            }
+            Ok(("Update editor settings".to_string(), None))
+        }
     }
 }
 
@@ -2529,5 +2835,163 @@ mod tests {
         );
         assert!((doc.timeline.trim_ranges[0].start_sec - 12.0).abs() < 1e-6);
         assert!((doc.timeline.trim_ranges[0].end_sec - 15.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn ssot_update_remove_and_legacy_editor_commands_roundtrip_with_undo() {
+        let mut doc = fixture_doc();
+        let mut hist = CommandHistory::default();
+
+        // Add & update zoom (including Orbit -> Auto focus invariant + explicit JSON null clear)
+        let zoom_id = hist
+            .apply(
+                &mut doc,
+                DocumentCommand::AddZoomRegion {
+                    start_ms: 500.0,
+                    end_ms: 2500.0,
+                    depth: 2,
+                    cx: 0.4,
+                    cy: 0.6,
+                    clip_id: None,
+                },
+            )
+            .unwrap()
+            .created_id
+            .unwrap();
+
+        let update_cmd: DocumentCommand = serde_json::from_value(serde_json::json!({
+            "type": "updateZoomRegion",
+            "id": zoom_id,
+            "patch": {
+                "depth": 4,
+                "focusMode": "manual",
+                "rotationPreset": "orbit"
+            }
+        }))
+        .unwrap();
+        hist.apply(&mut doc, update_cmd).unwrap();
+        assert_eq!(doc.zoom_ranges[0].depth, 4);
+        assert_eq!(doc.zoom_ranges[0].rotation_preset, Some(Rotation3DPreset::Orbit));
+        assert_eq!(doc.zoom_ranges[0].focus_mode, Some(ZoomFocusMode::Auto));
+
+        let clear_rot: DocumentCommand = serde_json::from_value(serde_json::json!({
+            "type": "updateZoomRegion",
+            "id": zoom_id,
+            "patch": { "rotationPreset": null }
+        }))
+        .unwrap();
+        hist.apply(&mut doc, clear_rot).unwrap();
+        assert_eq!(doc.zoom_ranges[0].rotation_preset, None);
+        assert_eq!(doc.zoom_ranges[0].depth, 4);
+
+        hist.apply(
+            &mut doc,
+            DocumentCommand::RemoveZoomRegion {
+                id: zoom_id.clone(),
+            },
+        )
+        .unwrap();
+        assert!(doc.zoom_ranges.is_empty());
+        assert!(hist.undo(&mut doc).is_some());
+        assert_eq!(doc.zoom_ranges.len(), 1);
+
+        // Add, update & remove annotation
+        let ann_id = hist
+            .apply(
+                &mut doc,
+                DocumentCommand::AddAnnotation {
+                    kind: AnnotationType::Text,
+                    start_ms: 1000.0,
+                    end_ms: 3000.0,
+                    content: "Hello".into(),
+                    x: 10.0,
+                    y: 20.0,
+                    width: 30.0,
+                    height: 10.0,
+                },
+            )
+            .unwrap()
+            .created_id
+            .unwrap();
+        hist.apply(
+            &mut doc,
+            DocumentCommand::UpdateAnnotation {
+                id: ann_id.clone(),
+                sibling_ids: vec![],
+                patch: AnnotationPatch {
+                    content: Some("Updated".into()),
+                    z_index: Some(7),
+                    ..Default::default()
+                },
+            },
+        )
+        .unwrap();
+        assert_eq!(doc.annotations[0].content, "Updated");
+        assert_eq!(doc.annotations[0].z_index, 7);
+        hist.apply(&mut doc, DocumentCommand::RemoveAnnotation { id: ann_id })
+            .unwrap();
+        assert!(doc.annotations.is_empty());
+
+        // Speed range set & remove
+        doc.timeline.speed_ranges.push(AxcutRange {
+            start_sec: 1.0,
+            end_sec: 3.0,
+            reason: "1.5x".into(),
+        });
+        hist.apply(
+            &mut doc,
+            DocumentCommand::SetSpeedRangeMultiplier {
+                index: 0,
+                speed: 2.0,
+            },
+        )
+        .unwrap();
+        assert_eq!(doc.timeline.speed_ranges[0].reason, "2x");
+        hist.apply(&mut doc, DocumentCommand::RemoveSpeedRange { index: 0 })
+            .unwrap();
+        assert!(doc.timeline.speed_ranges.is_empty());
+
+        // Trim range remove
+        let trim_id = hist
+            .apply(
+                &mut doc,
+                DocumentCommand::TrimClip {
+                    asset_id: None,
+                    clip_id: None,
+                    start_sec: 0.5,
+                    end_sec: 1.5,
+                    reason: Some("Cut".into()),
+                },
+            )
+            .unwrap()
+            .created_id
+            .unwrap();
+        hist.apply(&mut doc, DocumentCommand::RemoveTrimRange { id: trim_id })
+            .unwrap();
+        assert!(doc.timeline.trim_ranges.is_empty());
+
+        // Legacy editor key set & delete via None
+        let mut patch = BTreeMap::new();
+        patch.insert("aspectRatio".into(), Some(serde_json::json!("9:16")));
+        patch.insert("frame".into(), Some(serde_json::json!("laptop")));
+        hist.apply(&mut doc, DocumentCommand::SetLegacyEditorKeys { patch })
+            .unwrap();
+        assert_eq!(
+            doc.legacy_editor.as_ref().unwrap().get("aspectRatio"),
+            Some(&serde_json::json!("9:16"))
+        );
+        let mut del_patch = BTreeMap::new();
+        del_patch.insert("frame".into(), None);
+        hist.apply(
+            &mut doc,
+            DocumentCommand::SetLegacyEditorKeys { patch: del_patch },
+        )
+        .unwrap();
+        assert!(doc.legacy_editor.as_ref().unwrap().get("frame").is_none());
+        assert!(hist.undo(&mut doc).is_some());
+        assert_eq!(
+            doc.legacy_editor.as_ref().unwrap().get("frame"),
+            Some(&serde_json::json!("laptop"))
+        );
     }
 }

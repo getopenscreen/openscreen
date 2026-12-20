@@ -1284,6 +1284,248 @@ pub unsafe extern "C" fn os_clock_read_heard_state(
     OsStatus::ok()
 }
 
+/// Export canonical Studio Voice Enhance DSP constants (`VOICE_ENHANCE_HPF_HZ`, `VOICE_ENHANCE_BOOST`).
+///
+/// # Safety
+/// Either pointer may be null (skipped) or a valid writable `f32` pointer.
+#[no_mangle]
+pub unsafe extern "C" fn os_audio_voice_enhance_constants(
+    out_hpf_hz: *mut f32,
+    out_boost: *mut f32,
+) {
+    if !out_hpf_hz.is_null() {
+        unsafe { *out_hpf_hz = crate::audio_dsp::VOICE_ENHANCE_HPF_HZ };
+    }
+    if !out_boost.is_null() {
+        unsafe { *out_boost = crate::audio_dsp::VOICE_ENHANCE_BOOST };
+    }
+}
+
+/// Compute the canonical v2.5 single-color gradient CSS string (`oneColorGradient`).
+///
+/// # Safety
+/// `hex_ptr` must be valid for `hex_len` UTF-8 bytes and `out_css` must be non-null.
+#[no_mangle]
+pub unsafe extern "C" fn os_style_one_color_gradient(
+    hex_ptr: *const c_char,
+    hex_len: usize,
+    out_css: *mut OsOwnedStr,
+) -> OsStatus {
+    if out_css.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null out_css");
+    }
+    let Some(hex) = (unsafe { slice_to_utf8(hex_ptr, hex_len) }) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid UTF-8 hex color");
+    };
+    let css = crate::style_math::one_color_gradient(hex);
+    unsafe { *out_css = OsOwnedStr::from_string(css) };
+    OsStatus::ok()
+}
+
+/// Extract the lowercase `#rrggbb` seed color from a CSS `linear-gradient(...)` string.
+/// Returns `OsStatusCode::NotFound` if `css` is not a valid linear gradient.
+///
+/// # Safety
+/// `css_ptr` must be valid for `css_len` UTF-8 bytes and `out_hex` must be non-null.
+#[no_mangle]
+pub unsafe extern "C" fn os_style_gradient_seed_color(
+    css_ptr: *const c_char,
+    css_len: usize,
+    out_hex: *mut OsOwnedStr,
+) -> OsStatus {
+    if out_hex.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null out_hex");
+    }
+    let Some(css) = (unsafe { slice_to_utf8(css_ptr, css_len) }) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid UTF-8 gradient CSS");
+    };
+    match crate::style_math::gradient_seed_color(css) {
+        Some(hex) => {
+            unsafe { *out_hex = OsOwnedStr::from_string(hex) };
+            OsStatus::ok()
+        }
+        None => OsStatus::err(OsStatusCode::NotFound, "not a linear-gradient CSS string"),
+    }
+}
+
+/// Parse a CSS `linear-gradient(...)` string into JSON `{ angleDeg, startRgb, endRgb }`.
+/// Returns `OsStatusCode::NotFound` if `css` is not a valid linear gradient.
+///
+/// # Safety
+/// `css_ptr` must be valid for `css_len` UTF-8 bytes and `out_json` must be non-null.
+#[no_mangle]
+pub unsafe extern "C" fn os_style_parse_gradient_json(
+    css_ptr: *const c_char,
+    css_len: usize,
+    out_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if out_json.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null out_json");
+    }
+    let Some(css) = (unsafe { slice_to_utf8(css_ptr, css_len) }) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid UTF-8 gradient CSS");
+    };
+    let Some(parsed) = crate::style_math::parse_css_gradient_stops_and_angle(css) else {
+        return OsStatus::err(OsStatusCode::NotFound, "not a linear-gradient CSS string");
+    };
+    match serde_json::to_string(&parsed) {
+        Ok(json) => {
+            unsafe { *out_json = OsOwnedStr::from_string(json) };
+            OsStatus::ok()
+        }
+        Err(err) => OsStatus::err(OsStatusCode::Internal, format!("{err:#}")),
+    }
+}
+
+/// Compute output-format metadata JSON `{ nativeFormats, autoDims, formatFillAvailability, isAutoAvailable }`.
+///
+/// # Safety
+/// `doc` and `out_json` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn os_document_output_format_info_json(
+    doc: *const OsDocument,
+    out_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if doc.is_null() || out_json.is_null() {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "null pointer in os_document_output_format_info_json",
+        );
+    }
+    let info = crate::style_math::output_format_info(&unsafe { &*doc }.doc);
+    match serde_json::to_string(&info) {
+        Ok(json) => {
+            unsafe { *out_json = OsOwnedStr::from_string(json) };
+            OsStatus::ok()
+        }
+        Err(err) => OsStatus::err(OsStatusCode::Internal, format!("{err:#}")),
+    }
+}
+
+/// Resolve updated `webcamRoundness` when switching mask shape (preserves user-tuned values).
+///
+/// # Safety
+/// `old_shape_ptr` and `new_shape_ptr` must be valid UTF-8 slices of the given lengths.
+#[no_mangle]
+pub unsafe extern "C" fn os_style_resolve_webcam_roundness(
+    old_shape_ptr: *const c_char,
+    old_shape_len: usize,
+    new_shape_ptr: *const c_char,
+    new_shape_len: usize,
+    current: f64,
+) -> f64 {
+    let old_shape = unsafe { slice_to_utf8(old_shape_ptr, old_shape_len) }.unwrap_or("square");
+    let new_shape = unsafe { slice_to_utf8(new_shape_ptr, new_shape_len) }.unwrap_or("square");
+    crate::style_math::resolve_webcam_roundness_for_shape(old_shape, new_shape, current)
+}
+
+/// Project canonical coalesced timeline pills (`1ms` SSOT epsilon) as JSON:
+/// `{ zooms, annotations, layouts, trims, speeds, coalesceEpsilonSec }`.
+///
+/// # Safety
+/// `doc` and `out_json` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn os_document_timeline_pills_json(
+    doc: *const OsDocument,
+    out_json: *mut OsOwnedStr,
+) -> OsStatus {
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RegionPillDto {
+        start: f64,
+        end: f64,
+        ids: Vec<String>,
+        identity: String,
+    }
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct TrimPillDto {
+        start: f64,
+        end: f64,
+        ids: Vec<String>,
+    }
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct SpeedPillDto {
+        start: f64,
+        end: f64,
+        ids: Vec<String>,
+        identity: String,
+    }
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct TimelinePillsDto {
+        zooms: Vec<RegionPillDto>,
+        annotations: Vec<RegionPillDto>,
+        layouts: Vec<RegionPillDto>,
+        trims: Vec<TrimPillDto>,
+        speeds: Vec<SpeedPillDto>,
+        coalesce_epsilon_sec: f64,
+    }
+
+    if doc.is_null() || out_json.is_null() {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "null pointer in os_document_timeline_pills_json",
+        );
+    }
+    let d = &unsafe { &*doc }.doc;
+    let payload = TimelinePillsDto {
+        zooms: crate::timeline::pills::region_pills(&d.zoom_ranges)
+            .into_iter()
+            .map(|p| RegionPillDto {
+                start: p.start,
+                end: p.end,
+                ids: p.ids,
+                identity: p.identity,
+            })
+            .collect(),
+        annotations: crate::timeline::pills::region_pills(&d.annotations)
+            .into_iter()
+            .map(|p| RegionPillDto {
+                start: p.start,
+                end: p.end,
+                ids: p.ids,
+                identity: p.identity,
+            })
+            .collect(),
+        layouts: crate::timeline::pills::region_pills(d.layout_regions.as_deref().unwrap_or(&[]))
+            .into_iter()
+            .map(|p| RegionPillDto {
+                start: p.start,
+                end: p.end,
+                ids: p.ids,
+                identity: p.identity,
+            })
+            .collect(),
+        trims: crate::timeline::pills::trim_pills(d)
+            .into_iter()
+            .map(|p| TrimPillDto {
+                start: p.start,
+                end: p.end,
+                ids: p.ids,
+            })
+            .collect(),
+        speeds: crate::timeline::pills::speed_pills(&d.timeline.speed_ranges)
+            .into_iter()
+            .map(|p| SpeedPillDto {
+                start: p.start,
+                end: p.end,
+                ids: p.ids,
+                identity: p.identity,
+            })
+            .collect(),
+        coalesce_epsilon_sec: crate::timeline::DEFAULT_COALESCE_EPSILON_SEC,
+    };
+    match serde_json::to_string(&payload) {
+        Ok(json) => {
+            unsafe { *out_json = OsOwnedStr::from_string(json) };
+            OsStatus::ok()
+        }
+        Err(err) => OsStatus::err(OsStatusCode::Internal, format!("{err:#}")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1337,6 +1579,104 @@ mod tests {
             assert!(playing);
             assert!((2.0..=2.07).contains(&heard));
             os_clock_destroy(clk);
+        }
+    }
+
+    #[test]
+    fn ssot_audio_style_and_pills_ffi_exports_work() {
+        unsafe {
+            let mut hpf = 0.0_f32;
+            let mut boost = 0.0_f32;
+            os_audio_voice_enhance_constants(&mut hpf, &mut boost);
+            assert_eq!(hpf, 85.0);
+            assert_eq!(boost, 1.496);
+
+            let hex = "#000000";
+            let mut css = OsOwnedStr::empty();
+            assert_eq!(
+                os_style_one_color_gradient(hex.as_ptr() as *const c_char, hex.len(), &mut css).code,
+                OsStatusCode::Ok
+            );
+            let css_s = std::str::from_utf8(slice::from_raw_parts(css.ptr as *const u8, css.len))
+                .unwrap()
+                .to_string();
+            assert_eq!(css_s, "linear-gradient(135deg, #595959, #787878)");
+            os_str_free(css);
+
+            let mut seed = OsOwnedStr::empty();
+            assert_eq!(
+                os_style_gradient_seed_color(css_s.as_ptr() as *const c_char, css_s.len(), &mut seed)
+                    .code,
+                OsStatusCode::Ok
+            );
+            let seed_s =
+                std::str::from_utf8(slice::from_raw_parts(seed.ptr as *const u8, seed.len))
+                    .unwrap()
+                    .to_string();
+            assert_eq!(seed_s, "#595959");
+            os_str_free(seed);
+
+            let mut parsed = OsOwnedStr::empty();
+            assert_eq!(
+                os_style_parse_gradient_json(
+                    css_s.as_ptr() as *const c_char,
+                    css_s.len(),
+                    &mut parsed
+                )
+                .code,
+                OsStatusCode::Ok
+            );
+            let parsed_s =
+                std::str::from_utf8(slice::from_raw_parts(parsed.ptr as *const u8, parsed.len))
+                    .unwrap()
+                    .to_string();
+            assert!(parsed_s.contains("\"angleDeg\":135.0"));
+            os_str_free(parsed);
+
+            let old = "square";
+            let new = "rectangle";
+            let r = os_style_resolve_webcam_roundness(
+                old.as_ptr() as *const c_char,
+                old.len(),
+                new.as_ptr() as *const c_char,
+                new.len(),
+                0.7,
+            );
+            assert_eq!(r, 0.4);
+
+            let empty_doc =
+                crate::document::create_empty_document("ffi_p", "Pills", "2026-12-20T00:00:00Z");
+            let doc_json = serde_json::to_string(&empty_doc).unwrap();
+            let mut doc_ptr: *mut OsDocument = std::ptr::null_mut();
+            assert_eq!(
+                os_document_parse(doc_json.as_ptr() as *const c_char, doc_json.len(), &mut doc_ptr)
+                    .code,
+                OsStatusCode::Ok
+            );
+            let mut fmt_out = OsOwnedStr::empty();
+            assert_eq!(
+                os_document_output_format_info_json(doc_ptr, &mut fmt_out).code,
+                OsStatusCode::Ok
+            );
+            let fmt_s =
+                std::str::from_utf8(slice::from_raw_parts(fmt_out.ptr as *const u8, fmt_out.len))
+                    .unwrap()
+                    .to_string();
+            assert!(fmt_s.contains("\"formatFillAvailability\":\"none\""));
+            os_str_free(fmt_out);
+
+            let mut pills_out = OsOwnedStr::empty();
+            assert_eq!(
+                os_document_timeline_pills_json(doc_ptr, &mut pills_out).code,
+                OsStatusCode::Ok
+            );
+            let pills_s =
+                std::str::from_utf8(slice::from_raw_parts(pills_out.ptr as *const u8, pills_out.len))
+                    .unwrap()
+                    .to_string();
+            assert!(pills_s.contains("\"coalesceEpsilonSec\":0.001"));
+            os_str_free(pills_out);
+            os_document_destroy(doc_ptr);
         }
     }
 }

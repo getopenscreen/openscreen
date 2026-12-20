@@ -2693,25 +2693,6 @@ pub fn extract_webcam_segment_mp4_with_resolution(
     Ok(())
 }
 
-/// Extract a clean H.264 720p (max height 720, even dimensions) real webcam segment right
-/// before/around `cut_source_sec` (`target_dur_sec.clamp(2.5, 8.0)` s) for `fal.ai` Sync Lipsync.
-pub fn extract_webcam_segment_mp4(
-    ffmpeg: &Path,
-    webcam_path: &Path,
-    cut_source_sec: f64,
-    target_dur_sec: f64,
-    out_mp4: &Path,
-) -> Result<()> {
-    extract_webcam_segment_mp4_with_resolution(
-        ffmpeg,
-        webcam_path,
-        cut_source_sec,
-        target_dur_sec,
-        720,
-        out_mp4,
-    )
-}
-
 fn fal_normalize_chatterbox_lang(lang_hint: Option<&str>, text: &str) -> &'static str {
     match lang_hint.map(str::trim).unwrap_or("").to_ascii_lowercase().as_str() {
         "fr" | "french" => "french",
@@ -4245,42 +4226,6 @@ fn sleep_cancellable(cancel: &std::sync::atomic::AtomicBool, total: std::time::D
 /// - `fal`: Sync Lipsync v2 / v2 Pro / 1.9 on real webcam segment, or OmniHuman v1.5 / Creatify Aurora photo avatar
 /// - `gemini`: Veo 3.1 `start_frame` + `end_frame` interpolation (`veo-3.1-generate-preview:predictLongRunning`)
 /// - `elevenlabs`: `creatify-aurora` zero-shot portrait lip-sync (`/v1/flows/video`, catching `402 paid_plan_required`)
-/// - `heygen` (optional): HeyGen v3 (`/v3/assets` + `/v3/videos`) talking-photo bridge
-///
-/// Any tier/plan/quota/safety error gracefully returns `FallbackToHideWebcam` so the synthesized
-/// voice clip is never lost.
-#[allow(clippy::too_many_arguments)]
-pub fn generate_webcam_continuity_clip(
-    config_dir: &Path,
-    provider_id: &str,
-    api_key: &str,
-    spoken_text: &str,
-    host_webcam_path: &Path,
-    cut_source_sec: f64,
-    audio_wav_path: Option<&Path>,
-    duration_sec: f64,
-    cam_w: u32,
-    cam_h: u32,
-    fps: f64,
-    cancel: &std::sync::atomic::AtomicBool,
-) -> Result<ContinuityVideoOutcome> {
-    generate_webcam_continuity_clip_with_model(
-        config_dir,
-        provider_id,
-        api_key,
-        spoken_text,
-        host_webcam_path,
-        cut_source_sec,
-        audio_wav_path,
-        duration_sec,
-        cam_w,
-        cam_h,
-        fps,
-        None,
-        cancel,
-    )
-}
-
 #[allow(clippy::too_many_arguments)]
 pub fn generate_webcam_continuity_clip_with_model(
     config_dir: &Path,

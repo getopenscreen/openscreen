@@ -29,6 +29,7 @@ segmentation = ["dep:ort", "dep:ndarray"]
 
 [dependencies]
 anyhow.workspace = true
+openscreen-core.workspace = true
 wgpu.workspace = true
 pollster.workspace = true
 cosmic-text.workspace = true

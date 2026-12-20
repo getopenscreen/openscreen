@@ -40,6 +40,31 @@ pub enum ShadowLevelKind {
     Strong,
 }
 
+impl ShadowLevelKind {
+    /// Canonical v2.5 shadow intensity (`0.0 / 0.3 / 0.6 / 0.9`).
+    pub const fn intensity(self) -> f64 {
+        match self {
+            Self::None => 0.0,
+            Self::Light => 0.3,
+            Self::Medium => 0.6,
+            Self::Strong => 0.9,
+        }
+    }
+
+    /// Map a numeric shadow intensity back to the nearest canonical level.
+    pub fn from_intensity(value: f64) -> Self {
+        if !value.is_finite() || value <= 0.15 {
+            Self::None
+        } else if value <= 0.45 {
+            Self::Light
+        } else if value <= 0.75 {
+            Self::Medium
+        } else {
+            Self::Strong
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CamCornerKind {
     TopLeft,

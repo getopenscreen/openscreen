@@ -216,6 +216,13 @@ struct OsStatus os_app_plan_auto_zooms_json(
     double clip_source_start_sec,
     struct OsOwnedStr *out_zooms_json);
 
+struct OsStatus os_app_ui_catalogs_json(struct OsOwnedStr *out_json);
+struct OsStatus os_app_shortcuts_defaults_json(struct OsOwnedStr *out_json);
+struct OsStatus os_app_shortcuts_fixed_conflict_json(
+    const char *binding_json_ptr,
+    size_t binding_json_len,
+    struct OsOwnedStr *out_label);
+
 #ifdef __cplusplus
 }
 #endif

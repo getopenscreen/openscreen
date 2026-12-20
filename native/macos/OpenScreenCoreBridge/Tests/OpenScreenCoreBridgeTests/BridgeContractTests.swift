@@ -120,12 +120,6 @@ final class BridgeContractTests: XCTestCase {
         XCTAssertNotNil(desc)
         XCTAssertNotNil(view.lastViewportRect)
 
-        var params = MetalSceneRenderParams()
-        params.zoomScale = 1.5
-        params.cornerRadiusPx = 16
-        params.annotations = [MetalAnnotationVector(xNorm: 0.1, yNorm: 0.1, wNorm: 0.2, hNorm: 0.1, kind: 0)]
-        view.submitZeroCopyScene(screenBuffer: nil, webcamBuffer: nil, params: params)
-
         if let device = view.device {
             XCTAssertNotNil(MetalZeroCopyPipelines(device: device))
             var pb: CVPixelBuffer?
@@ -461,13 +455,6 @@ final class BridgeContractTests: XCTestCase {
         if let device = view.device {
             XCTAssertNotNil(MetalZeroCopyPipelines(device: device))
         }
-        var params = MetalSceneRenderParams()
-        params.webcamRectNorm = SIMD4<Float>(0.7, 0.7, 0.25, 0.25)
-        params.webcamBgMode = 2
-        params.webcamBlurIntensity = 0.65
-        view.updateWebcamMask([UInt8](repeating: 200, count: NativeWebcamSegmenter.maskByteCount), width: 256, height: 144)
-        view.submitZeroCopyScene(screenBuffer: nil, webcamBuffer: nil, params: params)
-        view.clearWebcamMask()
 
         // Exercise real ONNX inference when the staged runtime + bundled model are present on host.
         if let segmenter = try? NativeWebcamSegmenter() {

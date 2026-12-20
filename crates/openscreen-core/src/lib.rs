@@ -8,6 +8,7 @@
 
 pub mod ai;
 pub mod ai_http;
+pub mod audio_dsp;
 pub mod audio_live;
 pub mod camera;
 pub mod captions;
@@ -24,6 +25,7 @@ pub mod scene;
 pub mod secrets;
 pub mod store;
 pub mod stt;
+pub mod style_math;
 pub mod surface;
 pub mod timeline;
 pub mod transcript_ops;

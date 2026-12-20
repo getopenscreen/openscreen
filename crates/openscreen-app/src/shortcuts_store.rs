@@ -481,6 +481,29 @@ impl ShortcutMap {
     ) -> Option<ShortcutActionId> {
         self.match_keydown(key.to_vk(), primary_mod, shift, alt)
     }
+
+    /// Return the human-readable label of a non-rebindable fixed editor shortcut that conflicts
+    /// with `binding`, or `None` when the combo is free to bind.
+    pub fn fixed_conflict_label(binding: ShortcutBinding) -> Option<&'static str> {
+        match (binding.ctrl, binding.shift, binding.alt, binding.vk) {
+            (true, false, false, 0x5A) => Some("Undo (Ctrl/Cmd + Z)"),
+            (true, false, false, 0x4D) => Some("Transcript microphone (Ctrl/Cmd + M)"),
+            (true, true, false, 0x5A) | (true, false, false, 0x59) => {
+                Some("Redo (Ctrl/Cmd + Shift + Z / Ctrl/Cmd + Y)")
+            }
+            (true, false, false, 0x53) => Some("Save Project (Ctrl/Cmd + S)"),
+            (true, true, false, 0x53) => Some("Save Project As (Ctrl/Cmd + Shift + S)"),
+            (true, false, false, 0x4F) => Some("Open Project (Ctrl/Cmd + O)"),
+            (false, false, false, 0x2E) | (false, false, false, 0x08) => {
+                Some("Delete Selected (Delete / Backspace)")
+            }
+            (false, false, false, 0x1B) => Some("Cancel / Deselect (Esc)"),
+            (false, false, false, 0x25) | (false, false, false, 0x27) => {
+                Some("Step Frame (Left / Right)")
+            }
+            _ => None,
+        }
+    }
 }
 
 #[cfg(test)]

@@ -34,11 +34,8 @@ final class Wave3ParityTests: XCTestCase {
         XCTAssertGreaterThan(dualLayout.camera.width, 100)
         XCTAssertGreaterThan(dualLayout.camera.height, 100)
         XCTAssertLessThanOrEqual(dualLayout.screenOrigin.x + dualLayout.screen.width, dualLayout.camera.minX + 1.0)
-        let dualMetal = MetalSceneParamsBuilder.build(from: controller, stageSize: stageSize)
-        XCTAssertFalse(dualMetal.hideScreenLayer)
-        XCTAssertGreaterThan(dualMetal.webcamRectNorm.z, 0.15)
-        XCTAssertGreaterThan(dualMetal.webcamRectNorm.w, 0.25)
-        XCTAssertEqual(dualMetal.webcamShape, 3)
+        XCTAssertGreaterThan(dualLayout.normalizedCamera.z, 0.15)
+        XCTAssertGreaterThan(dualLayout.normalizedCamera.w, 0.25)
 
         // 2. Vertical Stack: screen on top, camera visibly below (non-zero, non-overlapping)
         controller.composition.layoutPreset = .verticalStack
@@ -48,11 +45,8 @@ final class Wave3ParityTests: XCTestCase {
         XCTAssertGreaterThan(stackLayout.screen.height, 100)
         XCTAssertGreaterThan(stackLayout.camera.height, 80)
         XCTAssertLessThanOrEqual(stackLayout.screenOrigin.y + stackLayout.screen.height, stackLayout.camera.minY + 1.0)
-        let stackMetal = MetalSceneParamsBuilder.build(from: controller, stageSize: stageSize)
-        XCTAssertFalse(stackMetal.hideScreenLayer)
-        XCTAssertGreaterThan(stackMetal.webcamRectNorm.z, 0.35)
-        XCTAssertGreaterThan(stackMetal.webcamRectNorm.w, 0.15)
-        XCTAssertEqual(stackMetal.webcamShape, 3)
+        XCTAssertGreaterThan(stackLayout.normalizedCamera.z, 0.35)
+        XCTAssertGreaterThan(stackLayout.normalizedCamera.w, 0.15)
 
         // 3. Camera Only: screen hidden, camera fills full canvas (NOT stuck in corner PiP!)
         controller.composition.layoutPreset = .cameraOnly
@@ -61,14 +55,11 @@ final class Wave3ParityTests: XCTestCase {
         XCTAssertTrue(camOnlyLayout.cameraVisible)
         XCTAssertEqual(camOnlyLayout.camera.width, camOnlyLayout.canvas.width, accuracy: 1.0)
         XCTAssertEqual(camOnlyLayout.camera.height, camOnlyLayout.canvas.height, accuracy: 1.0)
-        let camOnlyMetal = MetalSceneParamsBuilder.build(from: controller, stageSize: stageSize)
-        XCTAssertTrue(camOnlyMetal.hideScreenLayer)
-        // `webcamRectNorm` is screen-viewport-relative, so multiplying by viewport/canvas ratio yields full canvas (1.0 x 1.0).
+        // `normalizedCamera` is screen-viewport-relative, so multiplying by viewport/canvas ratio yields full canvas (1.0 x 1.0).
         let vpNormW = Float(camOnlyLayout.screen.width / camOnlyLayout.canvas.width)
         let vpNormH = Float(camOnlyLayout.screen.height / camOnlyLayout.canvas.height)
-        XCTAssertEqual(Double(camOnlyMetal.webcamRectNorm.z * vpNormW), 1.0, accuracy: 0.02)
-        XCTAssertEqual(Double(camOnlyMetal.webcamRectNorm.w * vpNormH), 1.0, accuracy: 0.02)
-        XCTAssertEqual(camOnlyMetal.webcamShape, 4)
+        XCTAssertEqual(Double(camOnlyLayout.normalizedCamera.z * vpNormW), 1.0, accuracy: 0.02)
+        XCTAssertEqual(Double(camOnlyLayout.normalizedCamera.w * vpNormH), 1.0, accuracy: 0.02)
 
         // 4. Picture In Picture: screen visible + square corner camera bubble
         controller.composition.layoutPreset = .pictureInPicture
@@ -77,17 +68,12 @@ final class Wave3ParityTests: XCTestCase {
         XCTAssertTrue(pipLayout.screenVisible)
         XCTAssertTrue(pipLayout.cameraVisible)
         XCTAssertEqual(pipLayout.camera.width, pipLayout.camera.height, accuracy: 0.5)
-        let pipMetal = MetalSceneParamsBuilder.build(from: controller, stageSize: stageSize)
-        XCTAssertFalse(pipMetal.hideScreenLayer)
-        XCTAssertEqual(pipMetal.webcamShape, 0)
 
-        // 5. No Webcam: screen visible, camera hidden & Metal rect zeroed
+        // 5. No Webcam: screen visible, camera hidden
         controller.composition.layoutPreset = .noWebcam
         let noCamLayout = PreviewStageLayout(size: stageSize, composition: controller.composition, hasCamera: true)
         XCTAssertTrue(noCamLayout.screenVisible)
         XCTAssertFalse(noCamLayout.cameraVisible)
-        let noCamMetal = MetalSceneParamsBuilder.build(from: controller, stageSize: stageSize)
-        XCTAssertEqual(noCamMetal.webcamRectNorm, SIMD4<Float>(0, 0, 0, 0))
     }
 
     // MARK: - P1-2: Native macOS Application Menu Bar (`OpenScreen`, `File`, `Edit`, `Window`)

@@ -1782,27 +1782,6 @@ pub fn spawn_managed_whisper_server(
     Err(last_err.unwrap_or_else(|| anyhow::anyhow!("failed to start whisper-stt-server")))
 }
 
-/// Legacy wrapper kept for callers passing a persistent `Option<Child>` slot; delegates to
-/// `spawn_managed_whisper_server` (`STT-4`).
-pub fn ensure_whisper_server_running(
-    config_or_models_dir: &Path,
-    managed_child: &mut Option<Child>,
-) -> Result<u16> {
-    let cancel = AtomicBool::new(false);
-    let mut srv = spawn_managed_whisper_server(config_or_models_dir, None, &cancel)?;
-    let port = srv.port;
-    // Transfer child ownership out of ManagedWhisperServer so Drop doesn't kill it immediately.
-    let dummy = Command::new(if cfg!(windows) { "cmd" } else { "true" })
-        .args(if cfg!(windows) { &["/C", "exit", "0"][..] } else { &[][..] })
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
-    let real_child = std::mem::replace(&mut srv.child, dummy);
-    *managed_child = Some(real_child);
-    Ok(port)
-}
-
 /// Translate transcript segments into `target_lang_label` via the configured LLM provider.
 pub fn translate_segments_via_llm(
     provider_id: &str,

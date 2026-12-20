@@ -14,14 +14,6 @@ public final class SharedMetalContext: @unchecked Sendable {
     public let device: MTLDevice?
     public let commandQueue: MTLCommandQueue?
     public let textureCache: CVMetalTextureCache?
-    private let statsLock = NSLock()
-    private var _textureCacheFlushCount: UInt64 = 0
-
-    public var textureCacheFlushCount: UInt64 {
-        statsLock.lock()
-        defer { statsLock.unlock() }
-        return _textureCacheFlushCount
-    }
 
     public init(device: MTLDevice? = MTLCreateSystemDefaultDevice()) {
         self.device = device
@@ -64,15 +56,6 @@ public final class SharedMetalContext: @unchecked Sendable {
         return CVMetalTextureGetTexture(cvTexture)
     }
 
-    /// Flushes completed CoreVideo Metal texture cache entries to prevent IOSurface VRAM creep.
-    public func flushTextureCache() {
-        guard let textureCache else { return }
-        CVMetalTextureCacheFlush(textureCache, 0)
-        statsLock.lock()
-        _textureCacheFlushCount &+= 1
-        statsLock.unlock()
-    }
-
     /// Creates a minimal 2x2 fallback GPU texture when no composed frame is bound yet.
     public func makeSolidTexture(rgba: (UInt8, UInt8, UInt8, UInt8) = (18, 22, 31, 255)) -> MTLTexture? {
         guard let device else { return nil }
@@ -93,116 +76,6 @@ public final class SharedMetalContext: @unchecked Sendable {
         tex.replace(region: MTLRegionMake2D(0, 0, 2, 2), mipmapLevel: 0, withBytes: pixel, bytesPerRow: 8)
         return tex
     }
-
-    /// Creates a minimal 2x2 fallback R8 mask texture (255 = fully opaque foreground).
-    public func makeSolidMaskTexture(value: UInt8 = 255) -> MTLTexture? {
-        guard let device else { return nil }
-        let desc = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .r8Unorm,
-            width: 2,
-            height: 2,
-            mipmapped: false
-        )
-        desc.usage = [.shaderRead]
-        guard let tex = device.makeTexture(descriptor: desc) else { return nil }
-        let bytes: [UInt8] = [value, value, value, value]
-        tex.replace(region: MTLRegionMake2D(0, 0, 2, 2), mipmapLevel: 0, withBytes: bytes, bytesPerRow: 2)
-        return tex
-    }
-}
-
-public struct MetalAnnotationVector: Equatable, Sendable {
-    public var xNorm: Float
-    public var yNorm: Float
-    public var wNorm: Float
-    public var hNorm: Float
-    public var kind: UInt32 // 0=text, 1=figure, 2=blur/mosaic, 3=image
-    public var fillColor: SIMD4<Float>
-    public var strokeColor: SIMD4<Float>
-    public var cornerPx: Float
-
-    public init(
-        xNorm: Float,
-        yNorm: Float,
-        wNorm: Float,
-        hNorm: Float,
-        kind: UInt32,
-        fillColor: SIMD4<Float> = SIMD4<Float>(0.06, 0.08, 0.12, 0.72),
-        strokeColor: SIMD4<Float> = SIMD4<Float>(0.06, 0.72, 0.51, 0.9),
-        cornerPx: Float = 10
-    ) {
-        self.xNorm = xNorm
-        self.yNorm = yNorm
-        self.wNorm = wNorm
-        self.hNorm = hNorm
-        self.kind = kind
-        self.fillColor = fillColor
-        self.strokeColor = strokeColor
-        self.cornerPx = cornerPx
-    }
-}
-
-public struct MetalSceneRenderParams: Equatable, Sendable {
-    public var bgColorTop: SIMD4<Float> = SIMD4<Float>(0.04, 0.05, 0.07, 1.0)
-    public var bgColorBottom: SIMD4<Float> = SIMD4<Float>(0.07, 0.10, 0.16, 1.0)
-    public var bgMotionKind: UInt32 = 0 // 0=none, 1=drift, 2=aurora, 3=waves
-    public var cornerRadiusPx: Float = 14
-    public var shadowIntensity: Float = 0.45
-    public var zoomScale: Float = 1.0
-    public var focusCenter: SIMD2<Float> = SIMD2<Float>(0.5, 0.5)
-    public var rotate180: Bool = false
-    public var screenCrop = SIMD4<Float>(0, 0, 1, 1) // x, y, width, height in the source
-
-    /// Opposite texture corners in display order. Zoom focus is relative
-    /// to the displayed crop. Turning a clip keeps the same source pixels.
-    public var screenUV: SIMD4<Float> {
-        func interval(_ origin: Float, _ length: Float, _ focus: Float) -> (Float, Float) {
-            let lo = max(0, origin)
-            let hi = min(1, origin + length)
-            guard hi > lo else { return rotate180 ? (1, 0) : (0, 1) }
-            let span = (hi - lo) / max(1, zoomScale)
-            let center = lo + (rotate180 ? 1 - focus : focus) * (hi - lo)
-            let start = max(lo, min(hi - span, center - span / 2))
-            return rotate180 ? (start + span, start) : (start, start + span)
-        }
-        let x = interval(screenCrop.x, screenCrop.z, focusCenter.x)
-        let y = interval(screenCrop.y, screenCrop.w, focusCenter.y)
-        return SIMD4(x.0, y.0, x.1, y.1)
-    }
-
-    /// Recorded cursor samples are normalized against the original frame.
-    public func screenPoint(_ sample: SIMD2<Float>) -> SIMD2<Float>? {
-        let uv = screenUV
-        let x = (sample.x - uv.x) / (uv.z - uv.x)
-        let y = (sample.y - uv.y) / (uv.w - uv.y)
-        guard (0...1).contains(x), (0...1).contains(y) else { return nil }
-        return SIMD2(x, y)
-    }
-
-    public var webcamRectNorm: SIMD4<Float> = .zero // x, y, w, h relative to viewport; w=0 hidden
-    /// Authoritative logical screen viewport rect (`x, y, width, height` in host view points).
-    public var screenViewportRect: SIMD4<Float>? = nil
-    /// Authoritative logical preview stage canvas rect (`x, y, width, height` in host view points).
-    public var stageCanvasRect: SIMD4<Float>? = nil
-    public var stageCornerRadiusPx: Float = 16
-    public var webcamShape: UInt32 = 1 // 0=circle, 1=rounded, 2=square, 3=block-rounded (no ring), 4=fullscreen (no ring)
-    public var webcamMirror: Bool = true
-    public var webcamBgMode: UInt32 = 0 // 0=original, 1=cutout, 2=blur, 3=custom
-    public var webcamBlurIntensity: Float = 0.5
-    public var webcamBgColorTop: SIMD4<Float> = SIMD4<Float>(0.06, 0.72, 0.51, 1.0)
-    public var webcamBgColorBottom: SIMD4<Float> = SIMD4<Float>(0.06, 0.72, 0.51, 1.0)
-    public var webcamBgGradientDir: SIMD2<Float> = SIMD2<Float>(0.70710677, 0.70710677)
-    public var webcamBgImagePath: String? = nil
-    public var hideScreenLayer: Bool = false
-    public var cursorNorm: SIMD2<Float> = SIMD2<Float>(-1, -1) // <0 hides cursor
-    public var cursorScale: Float = 3.6
-    public var cursorClickPulse: Float = 0.0
-    public var cursorSpritePath: String? = nil
-    public var cursorHotspot: SIMD2<Float> = SIMD2<Float>(0.1205, 0.0881)
-    public var cursorSpriteAspect: Float = 1.0
-    public var annotations: [MetalAnnotationVector] = []
-
-    public init() {}
 }
 
 /// Thin single-pass zero-copy Metal present pipeline blitting `compositor_macos::Compositor`'s
@@ -349,7 +222,6 @@ public final class MetalZeroCopyHostView: NSView {
     private var compositedTexture: MTLTexture?
     private var currentStageRect: CGRect?
     private var currentStageCornerRadiusPx: Float = 16
-    private var currentParams = MetalSceneRenderParams()
     private var fallbackTexture: MTLTexture?
     private let bufferLock = NSLock()
     private let inFlightSemaphore = DispatchSemaphore(value: 3)
@@ -487,53 +359,11 @@ public final class MetalZeroCopyHostView: NSView {
         bufferLock.unlock()
     }
 
-    public func submitZeroCopyFrame(
-        _ pixelBuffer: CVPixelBuffer?,
-        zoomScale: Float = 1.0,
-        focusCenter: SIMD2<Float> = SIMD2<Float>(0.5, 0.5)
-    ) {
-        bufferLock.lock()
-        if let pixelBuffer {
-            compositedTexture = sharedContext.makeZeroCopyTexture(from: pixelBuffer)
-        }
-        currentParams.zoomScale = max(1.0, zoomScale)
-        currentParams.focusCenter = focusCenter
-        bufferLock.unlock()
-    }
-
     /// Clears held compositor textures (e.g. when creating a new empty project).
     public func clearSceneBuffers() {
         bufferLock.lock()
         compositedTexture = nil
         currentStageRect = nil
-        currentParams = MetalSceneRenderParams()
-        bufferLock.unlock()
-    }
-
-    /// Legacy compatibility no-op: webcam segmentation runs directly inside `compositor_macos::Compositor`.
-    public func updateWebcamMask(_ maskBytes: [UInt8], width: Int, height: Int) {
-        _ = (maskBytes, width, height)
-    }
-
-    /// Legacy compatibility no-op: webcam segmentation runs directly inside `compositor_macos::Compositor`.
-    public func clearWebcamMask() {}
-
-    /// Legacy compatibility entry point preserved for contract tests.
-    public func submitZeroCopyScene(
-        screenBuffer: CVPixelBuffer?,
-        webcamBuffer: CVPixelBuffer?,
-        params: MetalSceneRenderParams
-    ) {
-        _ = webcamBuffer
-        bufferLock.lock()
-        if let screenBuffer {
-            compositedTexture = sharedContext.makeZeroCopyTexture(from: screenBuffer)
-        }
-        currentParams = params
-        if let stage = params.stageCanvasRect, stage.z > 0.5, stage.w > 0.5 {
-            currentStageRect = CGRect(x: CGFloat(stage.x), y: CGFloat(stage.y), width: CGFloat(stage.z), height: CGFloat(stage.w))
-            currentStageCornerRadiusPx = params.stageCornerRadiusPx
-        }
         bufferLock.unlock()
     }
 
@@ -740,21 +570,6 @@ public final class MetalZeroCopyHostView: NSView {
         CVDisplayLinkStart(link)
         cvDisplayLink = link
         cvDisplayLinkActive = true
-    }
-
-    public func startDisplayLink() {
-        isContinuousDisplayLinkEnabled = true
-        if window != nil {
-            syncDisplayLinkRunningState()
-        } else if !isExportSuspended {
-            if #available(macOS 14.0, *) {
-                if let link = caDisplayLinkObj as? CADisplayLink {
-                    link.isPaused = false
-                }
-            } else {
-                startCVDisplayLinkIfNeeded()
-            }
-        }
     }
 
     public func stopDisplayLink() {

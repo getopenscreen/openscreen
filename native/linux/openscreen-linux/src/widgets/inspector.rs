@@ -20,18 +20,14 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::{mpsc, Arc};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use gtk4::prelude::*;
 use openscreen_app::lucide_data::VectorIcon;
-use openscreen_app::openscreen_compositor::segmentation::{
-    runtime_available as onnx_runtime_available, Segmenter, MODEL_HEIGHT, MODEL_WIDTH,
-};
 use openscreen_app::scene_assets::{collect_recorded_cursor_types, resolve_scene_asset_path};
 use openscreen_app::settings_store::{
-    onnx_segmentation_ready, resolve_selfie_segmentation_model, PersistedNativeSettings,
-    CURSOR_THEME_IDS, TRANSLATION_LANGUAGES,
+    onnx_segmentation_ready, PersistedNativeSettings, CURSOR_THEME_IDS, TRANSLATION_LANGUAGES,
 };
 use openscreen_app::transcript_ops::translate_segments_via_llm;
 use openscreen_core::captions::{
@@ -41,9 +37,9 @@ use openscreen_core::captions::{
 };
 use openscreen_core::commands::CommandHistory;
 use openscreen_core::document::{
-    AnnotationType, ArrowDirection, AxcutClip, AxcutClipCropRegion, AxcutDocument, AxcutTranscript,
-    AxcutZoomRegion, BlurData, BlurShape, BlurType, FigureData, LayoutPreset, Rotation3DPreset,
-    TextAnimationKind, TranscriptSegmentKind, ZoomFocusMode,
+    AnnotationType, ArrowDirection, AxcutClipCropRegion, AxcutDocument, AxcutTranscript, BlurData,
+    BlurShape, BlurType, FigureData, LayoutPreset, Rotation3DPreset, TextAnimationKind,
+    TranscriptSegmentKind, ZoomFocusMode,
 };
 use openscreen_core::export::sanitize_export_filename;
 use openscreen_core::scene::effective_zoom_scale;
@@ -257,6 +253,248 @@ fn classify_wallpaper_kind(
         WallpaperTabKind::Gradient
     } else {
         WallpaperTabKind::Image
+    }
+}
+
+fn normalize_hex_color(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_start_matches('#');
+    let full = match trimmed.len() {
+        3 => {
+            if !trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
+                return None;
+            }
+            let mut s = String::with_capacity(6);
+            for ch in trimmed.chars() {
+                s.push(ch);
+                s.push(ch);
+            }
+            s
+        }
+        6 => {
+            if !trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
+                return None;
+            }
+            trimmed.to_string()
+        }
+        _ => return None,
+    };
+    Some(format!("#{}", full.to_ascii_lowercase()))
+}
+
+fn hex_to_rgba(hex: &str) -> gtk4::gdk::RGBA {
+    let (r, g, b) = parse_hex_rgb(hex).unwrap_or((0.23, 0.51, 0.96));
+    gtk4::gdk::RGBA::new(r as f32, g as f32, b as f32, 1.0)
+}
+
+fn rgba_to_hex(rgba: gtk4::gdk::RGBA) -> String {
+    let r = (rgba.red().clamp(0.0, 1.0) * 255.0).round() as u8;
+    let g = (rgba.green().clamp(0.0, 1.0) * 255.0).round() as u8;
+    let b = (rgba.blue().clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+
+fn hex_to_hsl(hex: &str) -> (f64, f64, f64) {
+    let (r, g, b) = parse_hex_rgb(hex).unwrap_or((0.23, 0.51, 0.96));
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let l = (max + min) * 0.5;
+    let d = max - min;
+    if d.abs() < 1e-9 {
+        return (0.0, 0.0, l * 100.0);
+    }
+    let s = d / (1.0 - (2.0 * l - 1.0).abs());
+    let h = if (max - r).abs() < 1e-9 {
+        ((g - b) / d + if g < b { 6.0 } else { 0.0 }) * 60.0
+    } else if (max - g).abs() < 1e-9 {
+        ((b - r) / d + 2.0) * 60.0
+    } else {
+        ((r - g) / d + 4.0) * 60.0
+    };
+    (h, s * 100.0, l * 100.0)
+}
+
+fn hsl_to_hex(h: f64, s: f64, l: f64) -> String {
+    let sat = s / 100.0;
+    let lig = l / 100.0;
+    let a = sat * lig.min(1.0 - lig);
+    let chan = |k: f64| -> u8 {
+        let p = (k + h / 30.0).rem_euclid(12.0);
+        let v = lig - a * (p - 3.0).min(9.0 - p).min(1.0).max(-1.0);
+        (v * 255.0).round().clamp(0.0, 255.0) as u8
+    };
+    format!("#{:02x}{:02x}{:02x}", chan(0.0), chan(8.0), chan(4.0))
+}
+
+/// Exact v2.5 `src/lib/gradientBuilder.ts` one-color harmonious gradient generator.
+fn one_color_gradient(hex: &str) -> String {
+    const ANGLE_DEG: f64 = 135.0;
+    const L_MIN: f64 = 35.0;
+    const L_MAX: f64 = 85.0;
+    const HUE_TURN: f64 = 18.0;
+    const LIGHTNESS_STEP: f64 = 12.0;
+    let (h, s, l) = hex_to_hsl(hex);
+    let from = l.clamp(L_MIN, L_MAX);
+    let to = if from - LIGHTNESS_STEP >= L_MIN {
+        from - LIGHTNESS_STEP
+    } else {
+        from + LIGHTNESS_STEP
+    };
+    format!(
+        "linear-gradient({ANGLE_DEG:.0}deg, {}, {})",
+        hsl_to_hex(h, s, from),
+        hsl_to_hex(h + HUE_TURN, s, to)
+    )
+}
+
+fn extract_gradient_stops_and_angle(wp: &str) -> Option<(f64, String, String)> {
+    let inner = wp
+        .trim()
+        .strip_prefix("linear-gradient(")?
+        .strip_suffix(')')?;
+    let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
+    if parts.len() < 3 {
+        return None;
+    }
+    let angle = parts[0]
+        .strip_suffix("deg")
+        .and_then(|s| s.trim().parse::<f64>().ok())
+        .unwrap_or(135.0)
+        .clamp(0.0, 360.0);
+    let s1_raw = parts[1].split_whitespace().next()?;
+    let s2_raw = parts.last()?.split_whitespace().next()?;
+    let s1 = normalize_hex_color(s1_raw)?;
+    let s2 = normalize_hex_color(s2_raw)?;
+    Some((angle, s1, s2))
+}
+
+fn gradient_seed_color(wp: &str) -> Option<String> {
+    extract_gradient_stops_and_angle(wp).map(|(_, s1, _)| s1)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NativeFormatEntry {
+    token: String,
+    width: u32,
+    height: u32,
+    clip_count: usize,
+}
+
+fn gcd_u32(mut a: u32, mut b: u32) -> u32 {
+    while b != 0 {
+        let t = a % b;
+        a = b;
+        b = t;
+    }
+    a.max(1)
+}
+
+fn clip_post_crop_dims(doc: &AxcutDocument) -> Vec<(u32, u32)> {
+    let mut out = Vec::new();
+    for clip in &doc.timeline.clips {
+        let Some(asset) = doc.assets.iter().find(|a| a.id == clip.asset_id) else {
+            continue;
+        };
+        let Some(video) = asset.video.as_ref() else {
+            continue;
+        };
+        if video.width == 0 || video.height == 0 {
+            continue;
+        }
+        let cw = clip.crop_region.map_or(1.0, |c| c.width).clamp(0.05, 1.0);
+        let ch = clip.crop_region.map_or(1.0, |c| c.height).clamp(0.05, 1.0);
+        let w = ((video.width as f64 * cw).round() as u32).max(2);
+        let h = ((video.height as f64 * ch).round() as u32).max(2);
+        out.push((w, h));
+    }
+    out
+}
+
+fn collect_native_formats(doc: &AxcutDocument) -> Vec<NativeFormatEntry> {
+    let mut out: Vec<NativeFormatEntry> = Vec::new();
+    for (w, h) in clip_post_crop_dims(doc) {
+        let g = gcd_u32(w, h);
+        let rw = w / g;
+        let rh = h / g;
+        let token = format!("{rw}:{rh}");
+        if let Some(existing) = out.iter_mut().find(|e| {
+            let ea = e.width as f64 / e.height.max(1) as f64;
+            let ba = w as f64 / h.max(1) as f64;
+            (ea - ba).abs() < 0.015
+        }) {
+            existing.clip_count += 1;
+        } else {
+            out.push(NativeFormatEntry {
+                token,
+                width: w,
+                height: h,
+                clip_count: 1,
+            });
+        }
+    }
+    out
+}
+
+fn is_auto_format_available(doc: &AxcutDocument) -> bool {
+    collect_native_formats(doc).len() <= 1
+}
+
+fn auto_format_dims(doc: &AxcutDocument) -> Option<(u32, u32)> {
+    let first = clip_post_crop_dims(doc).into_iter().next()?;
+    let ar = openscreen_core::scene::compute_auto_aspect_ratio(doc);
+    if !ar.is_finite() || ar <= 0.05 {
+        return Some(first);
+    }
+    let h = first.1.max(2);
+    let w = (((h as f64 * ar as f64) / 2.0).round() as u32 * 2).max(2);
+    Some((w, h))
+}
+
+fn apply_aspect_ratio_selection(doc: &mut AxcutDocument, token: &str) {
+    set_legacy_editor_field(doc, "aspectRatio", serde_json::json!(token));
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FormatFillAvailability {
+    Available,
+    Disabled,
+}
+
+fn format_fill_availability(doc: &AxcutDocument) -> FormatFillAvailability {
+    let le = doc.legacy_editor.as_ref().and_then(|v| v.as_object());
+    let fmt = le
+        .and_then(|m| m.get("aspectRatio"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("auto");
+    let frame = le
+        .and_then(|m| m.get("frame"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("none");
+    if fmt.eq_ignore_ascii_case("auto")
+        || fmt.eq_ignore_ascii_case("native")
+        || frame != "none"
+    {
+        return FormatFillAvailability::Disabled;
+    }
+    let Some(target_ar) = openscreen_core::scene::parse_aspect_ratio_token(fmt) else {
+        return FormatFillAvailability::Disabled;
+    };
+    let dims = clip_post_crop_dims(doc);
+    if let Some((w, h)) = dims.first() {
+        let src_ar = *w as f32 / (*h).max(1) as f32;
+        if (src_ar - target_ar).abs() < 0.02 {
+            return FormatFillAvailability::Disabled;
+        }
+    }
+    FormatFillAvailability::Available
+}
+
+fn apply_zoom_rotation_preset(
+    z: &mut openscreen_core::document::AxcutZoomRegion,
+    rot: Option<Rotation3DPreset>,
+) {
+    z.rotation_preset = rot;
+    if rot == Some(Rotation3DPreset::Orbit) {
+        z.focus_mode = Some(ZoomFocusMode::Auto);
     }
 }
 
@@ -4413,6 +4651,13 @@ fn build_effects_page(
     }
     grad_page.append(&grad_grid);
 
+    let initial_le = session.doc.borrow().legacy_editor.clone();
+    let initial_kind = classify_wallpaper_kind(
+        &active_wp,
+        initial_le.as_ref().and_then(|v| v.as_object()),
+    );
+    let shown_wp_kind = Cell::new(initial_kind);
+
     let custom_grad_lbl = gtk4::Label::new(Some(
         &cat.t_or("settings.background.customGradient", "Custom gradient"),
     ));
@@ -4426,25 +4671,115 @@ fn build_effects_page(
     );
     grad_page.append(&custom_grad_lbl);
 
+    // One-color harmonious gradient builder (exact v2.5 `oneColorGradient`)
+    let init_seed = gradient_seed_color(&active_wp)
+        .unwrap_or_else(|| GRADIENT_SEED_FALLBACK.to_string());
+    let grad_seed_hex = Rc::new(RefCell::new(init_seed.clone()));
+    let seed_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+    let seed_dialog = gtk4::ColorDialog::new();
+    seed_dialog.set_with_alpha(false);
+    let grad_seed_btn = gtk4::ColorDialogButton::new(Some(seed_dialog));
+    grad_seed_btn.set_rgba(&hex_to_rgba(&init_seed));
+    let grad_seed_entry = gtk4::Entry::new();
+    grad_seed_entry.set_text(&init_seed);
+    grad_seed_entry.set_width_chars(8);
+    grad_seed_entry.set_hexpand(true);
+    let grad_seed_preview = gtk4::DrawingArea::new();
+    grad_seed_preview.set_content_width(40);
+    grad_seed_preview.set_content_height(24);
+    {
+        let sh = Rc::clone(&grad_seed_hex);
+        grad_seed_preview.set_draw_func(move |_, cr, w, h| {
+            let css = one_color_gradient(&sh.borrow());
+            let parsed = parse_linear_gradient_spec(&css, None)
+                .unwrap_or((135.0, vec![(0.23, 0.51, 0.96), (0.38, 0.32, 0.88)]));
+            paint_linear_gradient(cr, 0.0, 0.0, w as f64, h as f64, parsed.0, &parsed.1);
+        });
+    }
+    let grad_seed_apply_cb = {
+        let sess = session.clone();
+        let sh = Rc::clone(&grad_seed_hex);
+        let se = grad_seed_entry.clone();
+        let sb = grad_seed_btn.clone();
+        let sp = grad_seed_preview.clone();
+        Rc::new(move |norm: String| {
+            *sh.borrow_mut() = norm.clone();
+            if se.text() != norm {
+                se.set_text(&norm);
+            }
+            let rgba = hex_to_rgba(&norm);
+            if rgba_to_hex(sb.rgba()) != norm {
+                sb.set_rgba(&rgba);
+            }
+            sp.queue_draw();
+            let css = one_color_gradient(&norm);
+            sess.commit("One-color gradient", |d| {
+                remove_legacy_editor_field(d, "wallpaperGradient");
+                set_legacy_editor_field(d, "wallpaper", serde_json::json!(css));
+                true
+            });
+        })
+    };
+    {
+        let cb = Rc::clone(&grad_seed_apply_cb);
+        let sess = session.clone();
+        grad_seed_btn.connect_rgba_notify(move |b| {
+            if sess.syncing.get() {
+                return;
+            }
+            cb(rgba_to_hex(b.rgba()));
+        });
+        let cb2 = Rc::clone(&grad_seed_apply_cb);
+        let se2 = grad_seed_entry.clone();
+        grad_seed_entry.connect_activate(move |_| {
+            if let Some(norm) = normalize_hex_color(&se2.text()) {
+                cb2(norm);
+            }
+        });
+    }
+    seed_row.append(&grad_seed_btn);
+    seed_row.append(&grad_seed_entry);
+    seed_row.append(&grad_seed_preview);
+    grad_page.append(&seed_row);
+
+    // 2-stop custom gradient builder (with native ColorDialog buttons + angle spin)
+    let (init_angle, init_s1, init_s2) = extract_gradient_stops_and_angle(&active_wp)
+        .unwrap_or((135.0, "#10b981".to_string(), "#3b82f6".to_string()));
     let cg_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
-    let g_c1 = gtk4::Entry::new();
-    g_c1.set_text("#10b981");
-    g_c1.set_width_chars(7);
-    let g_c2 = gtk4::Entry::new();
-    g_c2.set_text("#3b82f6");
-    g_c2.set_width_chars(7);
+    let c1_dlg = gtk4::ColorDialog::new();
+    c1_dlg.set_with_alpha(false);
+    let grad_c1_btn = gtk4::ColorDialogButton::new(Some(c1_dlg));
+    grad_c1_btn.set_rgba(&hex_to_rgba(&init_s1));
+    let grad_c1_entry = gtk4::Entry::new();
+    grad_c1_entry.set_text(&init_s1);
+    grad_c1_entry.set_width_chars(7);
+    let c2_dlg = gtk4::ColorDialog::new();
+    c2_dlg.set_with_alpha(false);
+    let grad_c2_btn = gtk4::ColorDialogButton::new(Some(c2_dlg));
+    grad_c2_btn.set_rgba(&hex_to_rgba(&init_s2));
+    let grad_c2_entry = gtk4::Entry::new();
+    grad_c2_entry.set_text(&init_s2);
+    grad_c2_entry.set_width_chars(7);
+    let grad_angle_spin = gtk4::SpinButton::with_range(0.0, 360.0, 5.0);
+    grad_angle_spin.set_value(init_angle);
+    grad_angle_spin.set_width_chars(3);
+    grad_angle_spin.set_tooltip_text(Some("Angle (°)"));
     let g_apply = gtk4::Button::with_label(&cat.t_or("editor.editClipDialog.apply", "Apply"));
     g_apply.add_css_class("openscreen-seg-btn");
     reg.bind_button(&g_apply, "editor.editClipDialog.apply", "Apply");
     {
         let sess = session.clone();
-        let e1 = g_c1.clone();
-        let e2 = g_c2.clone();
-        g_apply.connect_clicked(move |_| {
-            let s1 = e1.text().trim().to_string();
-            let s2 = e2.text().trim().to_string();
-            if parse_hex_rgb(&s1).is_some() && parse_hex_rgb(&s2).is_some() {
-                let css = format!("linear-gradient(135deg, {s1}, {s2})");
+        let e1 = grad_c1_entry.clone();
+        let e2 = grad_c2_entry.clone();
+        let ang = grad_angle_spin.clone();
+        let b1 = grad_c1_btn.clone();
+        let b2 = grad_c2_btn.clone();
+        let apply_custom_grad = Rc::new(move || {
+            let s1 = normalize_hex_color(&e1.text());
+            let s2 = normalize_hex_color(&e2.text());
+            if let (Some(n1), Some(n2)) = (s1, s2) {
+                let deg = ang.value().clamp(0.0, 360.0).round();
+                let css = format!("linear-gradient({deg:.0}deg, {n1}, {n2})");
                 sess.commit("Custom gradient", |d| {
                     remove_legacy_editor_field(d, "wallpaperGradient");
                     set_legacy_editor_field(d, "wallpaper", serde_json::json!(css));
@@ -4452,14 +4787,47 @@ fn build_effects_page(
                 });
             }
         });
+        let ag1 = Rc::clone(&apply_custom_grad);
+        g_apply.connect_clicked(move |_| ag1());
+        let sess1 = session.clone();
+        let e1_n = grad_c1_entry.clone();
+        let ag2 = Rc::clone(&apply_custom_grad);
+        b1.connect_rgba_notify(move |b| {
+            if sess1.syncing.get() {
+                return;
+            }
+            e1_n.set_text(&rgba_to_hex(b.rgba()));
+            ag2();
+        });
+        let sess2 = session.clone();
+        let e2_n = grad_c2_entry.clone();
+        let ag3 = Rc::clone(&apply_custom_grad);
+        b2.connect_rgba_notify(move |b| {
+            if sess2.syncing.get() {
+                return;
+            }
+            e2_n.set_text(&rgba_to_hex(b.rgba()));
+            ag3();
+        });
+        let sess3 = session.clone();
+        let ag4 = Rc::clone(&apply_custom_grad);
+        grad_angle_spin.connect_value_changed(move |_| {
+            if sess3.syncing.get() {
+                return;
+            }
+            ag4();
+        });
     }
-    cg_row.append(&g_c1);
-    cg_row.append(&g_c2);
-    cg_row.append(&g_apply);
+    cg_row.append(&grad_c1_btn);
+    cg_row.append(&grad_c1_entry);
+    cg_row.append(&grad_c2_btn);
+    cg_row.append(&grad_c2_entry);
+    cg_row.append(&grad_angle_spin);
     grad_page.append(&cg_row);
+    grad_page.append(&g_apply);
     bg_stack.add_named(&grad_page, Some("gradient"));
 
-    // --- Tab 3: Solid Color swatches + custom hex entry ---
+    // --- Tab 3: Solid Color swatches + native ColorDialog + custom hex entry ---
     let col_page = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
     let col_grid = gtk4::Grid::new();
     col_grid.set_row_spacing(4);
@@ -4470,11 +4838,16 @@ fn build_effects_page(
     let custom_col_entry = gtk4::Entry::new();
     custom_col_entry.set_width_chars(8);
     custom_col_entry.set_placeholder_text(Some("#0f172a"));
-    if active_wp.starts_with('#') {
-        custom_col_entry.set_text(&active_wp);
+    let init_col = if active_wp.starts_with('#') {
+        normalize_hex_color(&active_wp).unwrap_or_else(|| "#0f172a".to_string())
     } else {
-        custom_col_entry.set_text("#0f172a");
-    }
+        "#0f172a".to_string()
+    };
+    custom_col_entry.set_text(&init_col);
+    let col_dlg = gtk4::ColorDialog::new();
+    col_dlg.set_with_alpha(false);
+    let color_dialog_btn = gtk4::ColorDialogButton::new(Some(col_dlg));
+    color_dialog_btn.set_rgba(&hex_to_rgba(&init_col));
     for (idx, &hex) in SOLID_COLOR_PRESETS.iter().enumerate() {
         let btn = gtk4::Button::new();
         btn.add_css_class("openscreen-swatch");
@@ -4495,8 +4868,10 @@ fn build_effects_page(
         let sess = session.clone();
         let all_ref = Rc::clone(&col_btns_rc);
         let ce = custom_col_entry.clone();
+        let cdb = color_dialog_btn.clone();
         btn.connect_clicked(move |_| {
             ce.set_text(hex);
+            cdb.set_rgba(&hex_to_rgba(hex));
             for (h, b) in all_ref.borrow().iter() {
                 if h.eq_ignore_ascii_case(hex) {
                     b.add_css_class("openscreen-swatch-active");
@@ -4526,15 +4901,14 @@ fn build_effects_page(
     {
         let sess = session.clone();
         let ce = custom_col_entry.clone();
+        let cdb = color_dialog_btn.clone();
         let apply_hex = Rc::new(move || {
-            let mut raw = ce.text().trim().to_string();
-            if !raw.starts_with('#') && (raw.len() == 6 || raw.len() == 3) {
-                raw.insert(0, '#');
-            }
-            if parse_hex_rgb(&raw).is_some() {
+            if let Some(norm) = normalize_hex_color(&ce.text()) {
+                ce.set_text(&norm);
+                cdb.set_rgba(&hex_to_rgba(&norm));
                 sess.commit("Custom background color", |d| {
                     remove_legacy_editor_field(d, "wallpaperGradient");
-                    set_legacy_editor_field(d, "wallpaper", serde_json::json!(raw));
+                    set_legacy_editor_field(d, "wallpaper", serde_json::json!(norm));
                     true
                 });
             }
@@ -4543,12 +4917,32 @@ fn build_effects_page(
         cc_apply.connect_clicked(move |_| a1());
         let a2 = Rc::clone(&apply_hex);
         custom_col_entry.connect_activate(move |_| a2());
+        let sess_d = session.clone();
+        let ce_d = custom_col_entry.clone();
+        color_dialog_btn.connect_rgba_notify(move |b| {
+            if sess_d.syncing.get() {
+                return;
+            }
+            let norm = rgba_to_hex(b.rgba());
+            ce_d.set_text(&norm);
+            sess_d.commit("Custom background color", |d| {
+                remove_legacy_editor_field(d, "wallpaperGradient");
+                set_legacy_editor_field(d, "wallpaper", serde_json::json!(norm));
+                true
+            });
+        });
     }
+    cc_row.append(&color_dialog_btn);
     cc_row.append(&custom_col_entry);
     cc_row.append(&cc_apply);
     col_page.append(&cc_row);
     bg_stack.add_named(&col_page, Some("color"));
-    bg_stack.set_visible_child_name("image");
+    let init_stack_name = match initial_kind {
+        WallpaperTabKind::Color => "color",
+        WallpaperTabKind::Gradient => "gradient",
+        WallpaperTabKind::Image => "image",
+    };
+    bg_stack.set_visible_child_name(init_stack_name);
     page.append(&bg_stack);
 
     // Animation + Blur background wrapper — HIDDEN on Solid Color tab!
@@ -4622,85 +5016,60 @@ fn build_effects_page(
     bg_motion_blur_box.append(&blur_row);
     page.append(&bg_motion_blur_box);
 
-    // Wire Image | Gradient | Color tabs to `bg_stack` & `bg_motion_blur_box`!
+    // Wire Image | Gradient | Color tabs to `bg_stack` WITHOUT mutating document wallpaper!
     {
         let st = bg_stack.clone();
-        let mb = bg_motion_blur_box.clone();
         tab_img.connect_toggled(move |b| {
             if b.is_active() {
                 st.set_visible_child_name("image");
-                mb.set_visible(true);
             }
         });
     }
     {
         let st = bg_stack.clone();
-        let mb = bg_motion_blur_box.clone();
-        let sess = session.clone();
         tab_grad.connect_toggled(move |b| {
             if b.is_active() {
                 st.set_visible_child_name("gradient");
-                mb.set_visible(true);
-                // If current wallpaper isn't a gradient, apply default gradient immediately
-                let is_grad = sess
-                    .doc
-                    .borrow()
-                    .legacy_editor
-                    .as_ref()
-                    .and_then(|v| v.get("wallpaper"))
-                    .and_then(|v| v.as_str())
-                    .is_some_and(|w| w.starts_with("linear-gradient"));
-                if !is_grad {
-                    sess.commit("Select gradient background", |d| {
-                        remove_legacy_editor_field(d, "wallpaperGradient");
-                        set_legacy_editor_field(
-                            d,
-                            "wallpaper",
-                            serde_json::json!(GRADIENT_PRESETS[0]),
-                        );
-                        true
-                    });
-                }
             }
         });
     }
     {
         let st = bg_stack.clone();
-        let mb = bg_motion_blur_box.clone();
-        let sess = session.clone();
         tab_col.connect_toggled(move |b| {
             if b.is_active() {
                 st.set_visible_child_name("color");
-                mb.set_visible(false);
-                let is_col = sess
-                    .doc
-                    .borrow()
-                    .legacy_editor
-                    .as_ref()
-                    .and_then(|v| v.get("wallpaper"))
-                    .and_then(|v| v.as_str())
-                    .is_some_and(|w| w.starts_with('#'));
-                if !is_col {
-                    sess.commit("Select solid color background", |d| {
-                        remove_legacy_editor_field(d, "wallpaperGradient");
-                        set_legacy_editor_field(
-                            d,
-                            "wallpaper",
-                            serde_json::json!(SOLID_COLOR_PRESETS[0]),
-                        );
-                        true
-                    });
-                }
             }
         });
     }
 
-    // Format (Auto | 16:9 | 9:16 | 1:1 | 4:3 | 4:5 | Original) & Recording (Whole | Follow cursor)
+    // Format (4×2 grid: Auto + 7 fixed presets matching v2.5) + dynamic Original row + Recording (Whole | Follow cursor)
+    let fmt_hdr_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
     let fmt_lbl = gtk4::Label::new(Some(&cat.t_or("settings.effects.format", "Format")));
     fmt_lbl.add_css_class("heading");
     fmt_lbl.set_xalign(0.0);
+    fmt_lbl.set_hexpand(true);
     reg.bind_label(&fmt_lbl, "settings.effects.format", "Format");
-    page.append(&fmt_lbl);
+    let fmt_auto_state_lbl = gtk4::Label::new(None);
+    fmt_auto_state_lbl.add_css_class("caption");
+    fmt_auto_state_lbl.add_css_class("openscreen-muted");
+    fmt_auto_state_lbl.set_visible(false);
+    fmt_hdr_row.append(&fmt_lbl);
+    fmt_hdr_row.append(&fmt_auto_state_lbl);
+    page.append(&fmt_hdr_row);
+
+    let orig_fmt_box = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+    let orig_fmt_lbl = gtk4::Label::new(Some(&cat.t_or("settings.effects.formatOriginal", "Original")));
+    orig_fmt_lbl.add_css_class("caption");
+    orig_fmt_lbl.add_css_class("openscreen-muted");
+    orig_fmt_lbl.set_xalign(0.0);
+    reg.bind_label(&orig_fmt_lbl, "settings.effects.formatOriginal", "Original");
+    let orig_fmt_grid = gtk4::Grid::new();
+    orig_fmt_grid.set_row_spacing(4);
+    orig_fmt_grid.set_column_spacing(4);
+    orig_fmt_grid.set_column_homogeneous(true);
+    orig_fmt_box.append(&orig_fmt_lbl);
+    orig_fmt_box.append(&orig_fmt_grid);
+    orig_fmt_box.set_visible(false);
 
     let recording_box = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
     let rec_lbl = gtk4::Label::new(Some(&cat.t_or("settings.effects.formatFill", "Recording")));
@@ -4749,22 +5118,12 @@ fn build_effects_page(
     fmt_grid.set_column_homogeneous(true);
     let mut first_fmt: Option<gtk4::ToggleButton> = None;
     let mut format_buttons = Vec::new();
-    for (idx, (val, key, fb)) in [
-        ("auto", Some("settings.effects.formatAuto"), "Auto"),
-        ("16:9", None, "16:9"),
-        ("9:16", None, "9:16"),
-        ("1:1", None, "1:1"),
-        ("4:3", None, "4:3"),
-        ("4:5", None, "4:5"),
-        (
-            "native",
-            Some("settings.effects.formatOriginal"),
-            "Original",
-        ),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    let mut fmt_items: Vec<(&'static str, Option<&'static str>, &'static str)> =
+        vec![("auto", Some("settings.effects.formatAuto"), "Auto")];
+    for &preset in ASPECT_RATIO_PRESETS {
+        fmt_items.push((preset, None, preset));
+    }
+    for (idx, (val, key, fb)) in fmt_items.into_iter().enumerate() {
         let text = key
             .map(|k| cat.t_or(k, fb))
             .unwrap_or_else(|| fb.to_string());
@@ -4782,14 +5141,12 @@ fn build_effects_page(
             b.set_active(true);
         }
         let sess = session.clone();
-        let rb = recording_box.clone();
         b.connect_toggled(move |btn| {
             if !btn.is_active() {
                 return;
             }
-            rb.set_visible(!matches!(val, "auto" | "native"));
             sess.commit("Change format", |d| {
-                set_legacy_editor_field(d, "aspectRatio", serde_json::json!(val));
+                apply_aspect_ratio_selection(d, val);
                 true
             });
         });
@@ -4797,6 +5154,7 @@ fn build_effects_page(
         format_buttons.push((val, b));
     }
     page.append(&fmt_grid);
+    page.append(&orig_fmt_box);
     page.append(&recording_box);
 
     // Device Frame (`None` | `Window` | `Laptop` | `Phone` | `Screen`) + Light/Dark theme toggle
@@ -5039,13 +5397,30 @@ fn build_effects_page(
             tab_grad,
             tab_col,
             bg_stack,
+            shown_wp_kind,
             bg_motion_blur_box,
             wallpaper_buttons,
             gradient_buttons,
+            grad_seed_btn,
+            grad_seed_entry,
+            grad_seed_hex,
+            grad_seed_preview,
+            grad_c1_btn,
+            grad_c1_entry,
+            grad_c2_btn,
+            grad_c2_entry,
+            grad_angle_spin,
             color_buttons,
+            color_dialog_btn,
+            custom_col_entry,
             anim_buttons,
             blur_scale,
+            fmt_auto_state_lbl,
             format_buttons,
+            orig_fmt_box,
+            orig_fmt_grid,
+            orig_fmt_buttons: RefCell::new(Vec::new()),
+            orig_fmt_cache: RefCell::new(Vec::new()),
             recording_box,
             rec_whole,
             rec_follow,
@@ -5887,21 +6262,12 @@ fn build_layout_page(
     crop_lbl.set_hexpand(true);
     reg.bind_label(&crop_lbl, "settings.layout.webcamFraming", "Webcam crop");
 
-    let init_crop_zoom = (1.0 / init_crop.width.clamp(WEBCAM_MIN_CROP_SIZE, 1.0)).clamp(1.0, 4.0);
-    let crop_zoom_lbl = gtk4::Label::new(Some(&format!(
-        "{}%",
-        (init_crop_zoom * 100.0).round() as i32
-    )));
-    crop_zoom_lbl.add_css_class("caption");
-    crop_zoom_lbl.add_css_class("openscreen-muted");
-
     let crop_reset_btn = gtk4::Button::with_label(&cat.t_or("common.actions.reset", "Reset"));
     crop_reset_btn.add_css_class("openscreen-seg-btn");
     crop_reset_btn.set_sensitive(is_webcam_cropped(init_crop));
     reg.bind_button(&crop_reset_btn, "common.actions.reset", "Reset");
 
     crop_hdr.append(&crop_lbl);
-    crop_hdr.append(&crop_zoom_lbl);
     crop_hdr.append(&crop_reset_btn);
     page.append(&crop_hdr);
 
@@ -6225,51 +6591,11 @@ fn build_layout_page(
     }
     page.append(&crop_box);
 
-    let (crop_zoom_row, crop_zoom_scale) = make_labeled_scale_decimal_loc(
-        "settings.layout.webcamFramingZoom",
-        "Zoom",
-        cat,
-        reg,
-        1.0,
-        4.0,
-        init_crop_zoom,
-        0.05,
-        "×",
-    );
-    {
-        let sess = session.clone();
-        let area_z = crop_box.clone();
-        let z_lbl = crop_zoom_lbl.clone();
-        let rst_btn = crop_reset_btn.clone();
-        crop_zoom_scale.connect_value_changed(move |s| {
-            if sess.syncing.get() {
-                return;
-            }
-            let z = s.value().clamp(1.0, 4.0);
-            z_lbl.set_text(&format!("{}%", (z * 100.0).round() as i32));
-            let cur = read_webcam_crop(&sess.doc.borrow());
-            let next = zoom_webcam_crop(cur, z);
-            rst_btn.set_sensitive(is_webcam_cropped(next));
-            sess.commit_slider("Webcam crop zoom", |d| {
-                write_webcam_crop(d, next);
-                true
-            });
-            area_z.queue_draw();
-        });
-    }
-    page.append(&crop_zoom_row);
-
     {
         let sess = session.clone();
         let area_r = crop_box.clone();
-        let sc_r = crop_zoom_scale.clone();
-        let lbl_r = crop_zoom_lbl.clone();
         let btn_r = crop_reset_btn.clone();
         crop_reset_btn.connect_clicked(move |_| {
-            sess.with_sync_guard(|| {
-                sc_r.set_value(1.0);
-            });
-            lbl_r.set_text("100%");
             btn_r.set_sensitive(false);
             sess.commit("Reset webcam crop", |d| {
                 write_webcam_crop(d, FULL_FRAME);
@@ -6321,20 +6647,19 @@ fn build_layout_page(
             bg_image_label,
             bg_wallpaper_buttons,
             crop_box,
-            crop_zoom_scale,
-            crop_zoom_lbl,
             crop_reset_btn,
             no_webcam_text,
         },
     )
 }
 
-/// Facet 3: Audio (`Output level`, `Mute recording`, `Reset audio` — no extra `Voice enhance`!).
+/// Facet 3: Audio (`Output level`, `Mute recording`, `Voice enhance`, `Reset audio`).
 fn build_audio_page(
     cat: &LocaleCatalog,
     reg: &LocaleRegistry,
     session: EditSession,
     on_toggle_mute: Rc<dyn Fn()>,
+    on_voice_enhance: Rc<dyn Fn(bool)>,
 ) -> (gtk4::Box, AudioControls) {
     let page = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
     page.append(&make_facet_header(
@@ -6396,6 +6721,39 @@ fn build_audio_page(
     mute_row.append(&mute_sw);
     page.append(&mute_row);
 
+    let ve_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let ve_lbl = gtk4::Label::new(Some(
+        &cat.t_or("settings.audio.voiceEnhance", "Voice enhance"),
+    ));
+    ve_lbl.add_css_class("heading");
+    ve_lbl.set_hexpand(true);
+    ve_lbl.set_xalign(0.0);
+    reg.bind_label(&ve_lbl, "settings.audio.voiceEnhance", "Voice enhance");
+    let voice_enhance_sw = gtk4::Switch::new();
+    voice_enhance_sw.set_active(doc_voice_enhance_enabled(&session.doc.borrow()));
+    voice_enhance_sw.set_tooltip_text(Some(&cat.t_or(
+        "settings.audio.voiceEnhanceHint",
+        "High-pass 85 Hz + presence boost (+3.5 dB)",
+    )));
+    {
+        let cb = Rc::clone(&on_voice_enhance);
+        let sess = session.clone();
+        voice_enhance_sw.connect_state_set(move |_sw, requested| {
+            if sess.syncing.get() {
+                return gtk4::glib::Propagation::Proceed;
+            }
+            cb(requested);
+            sess.commit("Voice enhance", |d| {
+                set_legacy_editor_field(d, "voiceEnhance", serde_json::json!(requested));
+                true
+            });
+            gtk4::glib::Propagation::Proceed
+        });
+    }
+    ve_row.append(&ve_lbl);
+    ve_row.append(&voice_enhance_sw);
+    page.append(&ve_row);
+
     let reset_btn = gtk4::Button::with_label(&cat.t_or("settings.audio.reset", "Reset audio"));
     reset_btn.add_css_class("openscreen-seg-btn");
     reset_btn.set_halign(gtk4::Align::Start);
@@ -6403,18 +6761,23 @@ fn build_audio_page(
     {
         let sc = gain_scale.clone();
         let sw = mute_sw.clone();
+        let ve = voice_enhance_sw.clone();
         let sess = session.clone();
         let toggle_mute = Rc::clone(&on_toggle_mute);
+        let ve_cb = Rc::clone(&on_voice_enhance);
         reset_btn.connect_clicked(move |_| {
             sc.set_value(0.0);
+            ve_cb(false);
             sess.commit("Reset audio", |d| {
                 set_legacy_editor_field(d, "audioGainDb", serde_json::json!(0.0));
+                set_legacy_editor_field(d, "voiceEnhance", serde_json::json!(false));
                 true
             });
             if is_recording_muted(&sess.doc.borrow()) {
                 toggle_mute();
             }
             sw.set_active(false);
+            ve.set_active(false);
         });
     }
     page.append(&reset_btn);
@@ -6424,6 +6787,7 @@ fn build_audio_page(
         AudioControls {
             gain_scale,
             mute_sw,
+            voice_enhance_sw,
         },
     )
 }

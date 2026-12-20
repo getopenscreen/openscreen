@@ -393,6 +393,14 @@ pub fn scale_text_annotation_font_size(start_font: f64, start_h: f32, next_h: f3
         .round()
 }
 
+pub struct AnnotationDrag {
+    pub handle: CropHandleKind,
+    pub orig_rect: [f32; 4],
+    pub dx_norm: f32,
+    pub dy_norm: f32,
+    pub viewport_aspect: f32,
+}
+
 /// Apply a preview gimbal move/resize drag to an annotation (and any coalesced multi-clip
 /// sibling fragments). For `AnnotationType::Text`, resizing scales `style.font_size`
 /// proportionally to the height change.
@@ -400,21 +408,23 @@ pub fn apply_preview_annotation_drag(
     doc: &mut AxcutDocument,
     orig_doc: &AxcutDocument,
     id: &str,
-    handle: CropHandleKind,
-    orig_rect: [f32; 4],
-    dx_norm: f32,
-    dy_norm: f32,
-    viewport_aspect: f32,
+    drag: AnnotationDrag,
 ) -> bool {
-    let [nx, ny, nw, nh] =
-        apply_crop_drag(orig_rect, handle, dx_norm, dy_norm, None, viewport_aspect);
+    let [nx, ny, nw, nh] = apply_crop_drag(
+        drag.orig_rect,
+        drag.handle,
+        drag.dx_norm,
+        drag.dy_norm,
+        None,
+        drag.viewport_aspect,
+    );
     let start_font = orig_doc
         .annotations
         .iter()
         .find(|a| a.id == id)
         .map(|a| a.style.font_size);
-    let resizing = handle != CropHandleKind::Move;
-    let start_h = orig_rect[3];
+    let resizing = drag.handle != CropHandleKind::Move;
+    let start_h = drag.orig_rect[3];
     pill_ops::edit_annotation(doc, id, |ann| {
         ann.position.x = (nx * 100.0) as f64;
         ann.position.y = (ny * 100.0) as f64;
@@ -19600,11 +19610,13 @@ mod zoom_3d_parity_tests {
             &mut doc,
             &orig_doc,
             &text_id,
-            CropHandleKind::Se,
-            orig_rect,
-            0.10,
-            0.20,
-            16.0 / 9.0,
+            AnnotationDrag {
+                handle: CropHandleKind::Se,
+                orig_rect,
+                dx_norm: 0.10,
+                dy_norm: 0.20,
+                viewport_aspect: 16.0 / 9.0,
+            },
         ));
         let grown = doc.annotations.iter().find(|a| a.id == text_id).unwrap();
         assert!((grown.size.height - 40.0).abs() < 0.05);
@@ -19616,11 +19628,13 @@ mod zoom_3d_parity_tests {
             &mut doc,
             &orig_doc,
             &text_id,
-            CropHandleKind::Move,
-            orig_rect,
-            0.10,
-            0.15,
-            16.0 / 9.0,
+            AnnotationDrag {
+                handle: CropHandleKind::Move,
+                orig_rect,
+                dx_norm: 0.10,
+                dy_norm: 0.15,
+                viewport_aspect: 16.0 / 9.0,
+            },
         ));
         let moved = doc.annotations.iter().find(|a| a.id == text_id).unwrap();
         assert_eq!(moved.style.font_size, 32.0);
@@ -19645,11 +19659,13 @@ mod zoom_3d_parity_tests {
             &mut doc,
             &fig_orig,
             &text_id,
-            CropHandleKind::Se,
-            orig_rect,
-            0.0,
-            0.20,
-            16.0 / 9.0,
+            AnnotationDrag {
+                handle: CropHandleKind::Se,
+                orig_rect,
+                dx_norm: 0.0,
+                dy_norm: 0.20,
+                viewport_aspect: 16.0 / 9.0,
+            },
         ));
         let fig = doc.annotations.iter().find(|a| a.id == text_id).unwrap();
         assert_eq!(fig.style.font_size, 24.0);

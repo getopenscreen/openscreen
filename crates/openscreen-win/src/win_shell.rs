@@ -6997,11 +6997,13 @@ unsafe extern "system" fn editor_wnd_proc(
                                 &mut ctx.state.doc,
                                 orig_doc,
                                 id,
-                                handle,
-                                orig_rect,
-                                dx,
-                                dy,
-                                aspect,
+                                crate::ui_model::AnnotationDrag {
+                                    handle,
+                                    orig_rect,
+                                    dx_norm: dx,
+                                    dy_norm: dy,
+                                    viewport_aspect: aspect,
+                                },
                             ) {
                                 ctx.state.dirty = true;
                                 ctx.state.scene_dirty = true;

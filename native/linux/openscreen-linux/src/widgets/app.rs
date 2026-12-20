@@ -1522,6 +1522,12 @@ impl OpenScreenAppWindow {
             on_open_preferences: Rc::clone(&open_preferences),
             on_doc_changed: Rc::clone(&on_doc_changed),
             on_toggle_mute: Rc::clone(&do_toggle_mute),
+            on_voice_enhance: {
+                let aud_ref = Rc::clone(&audio_worker);
+                Rc::new(move |enabled| {
+                    aud_ref.set_voice_enhance(enabled);
+                })
+            },
         }));
         *inspector_slot.borrow_mut() = Some(Rc::clone(&inspector));
 

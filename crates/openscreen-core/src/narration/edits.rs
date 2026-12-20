@@ -1737,7 +1737,10 @@ mod tests {
         }
     }
 
-    fn make_narrated_doc(clips_spec: &[(&str, f64, &[(&str, f64, f64)])]) -> AxcutDocument {
+    type WordSpec<'a> = (&'a str, f64, f64);
+    type ClipSpec<'a> = (&'a str, f64, &'a [WordSpec<'a>]);
+
+    fn make_narrated_doc(clips_spec: &[ClipSpec<'_>]) -> AxcutDocument {
         let mut doc = crate::document::create_empty_document("ovt", "Overtype", "2026-01-01T00:00:00Z");
         let mut t_cursor = 0.0;
         for (idx, (clip_id, dur, words_spec)) in clips_spec.iter().enumerate() {

@@ -156,28 +156,31 @@ struct TimelineLayoutPresetGlyph: View {
     let palette: ResolvedThemePalette
 
     var body: some View {
-        let accent = active ? palette.brand : palette.muted.opacity(0.8)
+        let accent = active ? palette.brand : palette.fg.opacity(palette.isDark ? 0.84 : 0.78)
+        let secondaryFill = active
+            ? palette.brand.opacity(0.32)
+            : palette.fg.opacity(palette.isDark ? 0.30 : 0.24)
         ZStack {
             RoundedRectangle(cornerRadius: 3)
-                .stroke(accent, lineWidth: 1.2)
+                .stroke(accent, lineWidth: 1.35)
                 .frame(width: 24, height: 15)
             switch preset {
             case .pictureInPicture:
-                Circle().fill(accent).frame(width: 5, height: 5).offset(x: 7, y: 3)
+                Circle().fill(accent).frame(width: 5.5, height: 5.5).offset(x: 6.5, y: 2.5)
             case .dualFrame:
                 HStack(spacing: 2) {
-                    Rectangle().fill(accent.opacity(0.35)).frame(width: 11, height: 11)
+                    Rectangle().fill(secondaryFill).frame(width: 11, height: 11)
                     Rectangle().fill(accent).frame(width: 7, height: 11)
                 }
             case .verticalStack:
                 VStack(spacing: 1.5) {
-                    Rectangle().fill(accent.opacity(0.35)).frame(width: 18, height: 6)
+                    Rectangle().fill(secondaryFill).frame(width: 18, height: 6)
                     Rectangle().fill(accent).frame(width: 18, height: 4)
                 }
             case .cameraOnly:
                 Rectangle().fill(accent).frame(width: 18, height: 11)
             case .noWebcam:
-                Rectangle().fill(accent.opacity(0.25)).frame(width: 18, height: 11)
+                Rectangle().fill(secondaryFill).frame(width: 18, height: 11)
             }
         }
     }
@@ -556,5 +559,186 @@ public enum ChatReasoningEffort: String, CaseIterable, Identifiable, Equatable, 
         case .medium: return 2048
         case .high: return 4096
         }
+    }
+}
+
+// MARK: - Timeline Pill Coalescing (Multi-Clip Fragment Merge — 100% openscreen-core Parity)
+
+public struct CoalescedZoomPill: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let ids: [String]
+    public let startMs: Double
+    public let endMs: Double
+    public let representative: AxcutZoomRegionModel
+
+    public var startSec: Double { startMs / 1000.0 }
+    public var endSec: Double { endMs / 1000.0 }
+
+    public func contains(id targetId: String) -> Bool {
+        ids.contains(targetId)
+    }
+}
+
+public struct CoalescedAnnotationPill: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let ids: [String]
+    public let startMs: Double
+    public let endMs: Double
+    public let representative: AxcutAnnotationRegionModel
+
+    public var startSec: Double { startMs / 1000.0 }
+    public var endSec: Double { endMs / 1000.0 }
+
+    public func contains(id targetId: String) -> Bool {
+        ids.contains(targetId)
+    }
+}
+
+public struct CoalescedLayoutPill: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let ids: [String]
+    public let startMs: Double
+    public let endMs: Double
+    public let preset: LayoutPresetModel
+    public let representative: LayoutRegionModel
+
+    public var startSec: Double { startMs / 1000.0 }
+    public var endSec: Double { endMs / 1000.0 }
+
+    public func contains(id targetId: String) -> Bool {
+        ids.contains(targetId)
+    }
+}
+
+/// Coalesces touching identical clip-split fragments (within `50ms`, matching
+/// `openscreen_core::timeline::pills::DEFAULT_COALESCE_EPSILON_SEC`) into single visual pills
+/// while preserving all constituent fragment IDs for selection, editing, drag/resize, and delete.
+public enum TimelinePillCoalescer {
+    public static let epsilonMs: Double = 50.0
+
+    public static func coalesceZooms(_ zooms: [AxcutZoomRegionModel]) -> [CoalescedZoomPill] {
+        let sorted = zooms.sorted {
+            if abs($0.startMs - $1.startMs) > 0.001 { return $0.startMs < $1.startMs }
+            return $0.id < $1.id
+        }
+        var result: [CoalescedZoomPill] = []
+        for item in sorted {
+            if let last = result.last,
+               abs(item.startMs - last.endMs) <= epsilonMs,
+               zoomsMatch(last.representative, item) {
+                result[result.count - 1] = CoalescedZoomPill(
+                    id: last.id,
+                    ids: last.ids + [item.id],
+                    startMs: min(last.startMs, item.startMs),
+                    endMs: max(last.endMs, item.endMs),
+                    representative: last.representative
+                )
+            } else {
+                result.append(
+                    CoalescedZoomPill(
+                        id: item.id,
+                        ids: [item.id],
+                        startMs: item.startMs,
+                        endMs: item.endMs,
+                        representative: item
+                    )
+                )
+            }
+        }
+        return result
+    }
+
+    public static func coalesceAnnotations(_ annotations: [AxcutAnnotationRegionModel]) -> [CoalescedAnnotationPill] {
+        let sorted = annotations.sorted {
+            if abs($0.startMs - $1.startMs) > 0.001 { return $0.startMs < $1.startMs }
+            return $0.id < $1.id
+        }
+        var result: [CoalescedAnnotationPill] = []
+        for item in sorted {
+            if let matchIdx = result.lastIndex(where: {
+                abs(item.startMs - $0.endMs) <= epsilonMs && annotationsMatch($0.representative, item)
+            }) {
+                let existing = result[matchIdx]
+                result[matchIdx] = CoalescedAnnotationPill(
+                    id: existing.id,
+                    ids: existing.ids + [item.id],
+                    startMs: min(existing.startMs, item.startMs),
+                    endMs: max(existing.endMs, item.endMs),
+                    representative: existing.representative
+                )
+            } else {
+                result.append(
+                    CoalescedAnnotationPill(
+                        id: item.id,
+                        ids: [item.id],
+                        startMs: item.startMs,
+                        endMs: item.endMs,
+                        representative: item
+                    )
+                )
+            }
+        }
+        return result
+    }
+
+    public static func coalesceLayouts(_ regions: [LayoutRegionModel]) -> [CoalescedLayoutPill] {
+        let sorted = regions.sorted {
+            if abs($0.startMs - $1.startMs) > 0.001 { return $0.startMs < $1.startMs }
+            return $0.id < $1.id
+        }
+        var result: [CoalescedLayoutPill] = []
+        for item in sorted {
+            if let last = result.last,
+               abs(item.startMs - last.endMs) <= epsilonMs,
+               last.preset == item.preset {
+                result[result.count - 1] = CoalescedLayoutPill(
+                    id: last.id,
+                    ids: last.ids + [item.id],
+                    startMs: min(last.startMs, item.startMs),
+                    endMs: max(last.endMs, item.endMs),
+                    preset: last.preset,
+                    representative: last.representative
+                )
+            } else {
+                result.append(
+                    CoalescedLayoutPill(
+                        id: item.id,
+                        ids: [item.id],
+                        startMs: item.startMs,
+                        endMs: item.endMs,
+                        preset: item.preset,
+                        representative: item
+                    )
+                )
+            }
+        }
+        return result
+    }
+
+    private static func zoomsMatch(_ a: AxcutZoomRegionModel, _ b: AxcutZoomRegionModel) -> Bool {
+        a.depth == b.depth
+            && abs(a.focus.cx - b.focus.cx) < 1e-4
+            && abs(a.focus.cy - b.focus.cy) < 1e-4
+            && (a.focusMode ?? "manual") == (b.focusMode ?? "manual")
+            && a.rotationPreset == b.rotationPreset
+            && a.hideCursor == b.hideCursor
+            && ((a.customScale == nil && b.customScale == nil)
+                || (a.customScale != nil && b.customScale != nil && abs(a.customScale! - b.customScale!) < 1e-4))
+    }
+
+    private static func annotationsMatch(_ a: AxcutAnnotationRegionModel, _ b: AxcutAnnotationRegionModel) -> Bool {
+        a.type == b.type
+            && a.content == b.content
+            && a.textContent == b.textContent
+            && a.imageContent == b.imageContent
+            && a.space == b.space
+            && abs(a.position.x - b.position.x) < 1e-3
+            && abs(a.position.y - b.position.y) < 1e-3
+            && abs(a.size.width - b.size.width) < 1e-3
+            && abs(a.size.height - b.size.height) < 1e-3
+            && a.style == b.style
+            && a.zIndex == b.zIndex
+            && a.figureData == b.figureData
+            && a.blurData == b.blurData
     }
 }

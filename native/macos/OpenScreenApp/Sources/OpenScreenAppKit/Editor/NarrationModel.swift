@@ -35,7 +35,8 @@ struct NarrationSheet: Decodable, Equatable {
     let shortageSec: Double?
     let caret: Int?
     let positionSec: Double?
-    var mediaStatus: String?
+    var mediaStatus: String? = nil
+    var mode: String? = nil
 
     func at(_ index: Int) -> Piece? {
         pieces.last { $0.start <= index } ?? pieces.first

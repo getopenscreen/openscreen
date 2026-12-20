@@ -384,19 +384,22 @@ public struct ExportSheetView: View {
                 // Pinned Footer: right-aligned Cancel + solid mint Export MP4 / GIF
                 HStack(spacing: 10) {
                     Spacer()
-                    Button(coordinator.isExporting ? i18n.string("export.cancelExport") : i18n.string("export.cancel")) {
+                    Button {
                         if coordinator.isExporting {
                             coordinator.cancel()
                         } else {
                             closeEditorModal(onClose, fallback: dismiss)
                         }
+                    } label: {
+                        Text(coordinator.isExporting ? i18n.string("export.cancelExport") : i18n.string("export.cancel"))
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(p.fg2)
+                            .padding(.horizontal, 16)
+                            .frame(height: 36)
+                            .background(p.surface2, in: RoundedRectangle(cornerRadius: 9))
+                            .contentShape(RoundedRectangle(cornerRadius: 9))
                     }
                     .buttonStyle(.osPlain)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(p.fg2)
-                    .padding(.horizontal, 16)
-                    .frame(height: 36)
-                    .background(p.surface2, in: RoundedRectangle(cornerRadius: 9))
 
                     Button {
                         chooseSavePathAndExport()
@@ -422,12 +425,14 @@ public struct ExportSheetView: View {
         .osDefaultCursor()
         .background {
             if !coordinator.isExporting {
-                Button("Dismiss export") {
+                Button {
                     closeEditorModal(onClose, fallback: dismiss)
+                } label: {
+                    Text("Dismiss export")
+                        .frame(width: 0, height: 0)
                 }
                 .buttonStyle(.osPlain)
                 .keyboardShortcut(.cancelAction)
-                .frame(width: 0, height: 0)
                 .opacity(0)
                 .accessibilityHidden(true)
             }

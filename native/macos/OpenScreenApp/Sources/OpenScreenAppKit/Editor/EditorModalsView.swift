@@ -229,32 +229,48 @@ public struct StylePresetsPopoverView: View {
                             .controlSize(.mini)
                         }
                     } else {
-                        Button(i18n.string("presets.updateCurrent")) {
+                        Button {
                             services.updateStylePreset(id: preset.id, appearance: controller.composition.toStylePresetAppearance())
                             expandedPresetId = nil
+                        } label: {
+                            Text(i18n.string("presets.updateCurrent"))
+                                .font(.caption)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
                         }
-                        .font(.caption)
                         .buttonStyle(.osPlain)
 
-                        Button(preset.defaultForNew ? i18n.string("presets.clearDefault") : i18n.string("presets.useAsDefault")) {
+                        Button {
                             services.setDefaultStylePreset(id: preset.defaultForNew ? nil : preset.id)
                             expandedPresetId = nil
+                        } label: {
+                            Text(preset.defaultForNew ? i18n.string("presets.clearDefault") : i18n.string("presets.useAsDefault"))
+                                .font(.caption)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
                         }
-                        .font(.caption)
                         .buttonStyle(.osPlain)
 
-                        Button(i18n.string("presets.rename")) {
+                        Button {
                             nameDraft = preset.name
                             renamingPresetId = preset.id
+                        } label: {
+                            Text(i18n.string("presets.rename"))
+                                .font(.caption)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
                         }
-                        .font(.caption)
                         .buttonStyle(.osPlain)
 
-                        Button(i18n.string("presets.delete")) {
+                        Button {
                             deletingPresetId = preset.id
+                        } label: {
+                            Text(i18n.string("presets.delete"))
+                                .font(.caption)
+                                .foregroundStyle(p.danger)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
                         }
-                        .font(.caption)
-                        .foregroundStyle(p.danger)
                         .buttonStyle(.osPlain)
                     }
                 }
@@ -572,28 +588,34 @@ public struct ShortcutsModalView: View {
 
                 Spacer()
 
-                Button(i18n.string("settings.cancel")) {
+                Button {
                     stopCapturing()
                     draftShortcuts = initialShortcuts
                     closeEditorModal(onClose, fallback: dismiss)
+                } label: {
+                    Text(i18n.string("settings.cancel"))
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(p.fg2)
+                        .padding(.horizontal, 12)
+                        .frame(height: 34)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.osPlain)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(p.fg2)
-                .padding(.horizontal, 12)
-                .frame(height: 34)
 
-                Button(i18n.string("settings.save")) {
+                Button {
                     stopCapturing()
                     commitDraftShortcuts()
                     closeEditorModal(onClose, fallback: dismiss)
+                } label: {
+                    Text(i18n.string("settings.save"))
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(p.accentOn)
+                        .padding(.horizontal, 16)
+                        .frame(height: 34)
+                        .background(p.brand, in: RoundedRectangle(cornerRadius: 8))
+                        .contentShape(RoundedRectangle(cornerRadius: 8))
                 }
                 .buttonStyle(.osPlain)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(p.accentOn)
-                .padding(.horizontal, 16)
-                .frame(height: 34)
-                .background(p.brand, in: RoundedRectangle(cornerRadius: 8))
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 14)
@@ -1439,27 +1461,33 @@ public struct EditClipModalView: View {
 
                 // Pinned Footer
                 HStack(spacing: 10) {
-                    Button(i18n.string("clip.reset"), action: reset)
-                        .disabled(!isActiveClipDirty)
-                        .buttonStyle(.osPlain)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(isActiveClipDirty ? p.fg2 : p.muted)
-                        .padding(.horizontal, 14)
-                        .frame(height: 36)
-                        .background(p.surface2, in: RoundedRectangle(cornerRadius: 9))
+                    Button(action: reset) {
+                        Text(i18n.string("clip.reset"))
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(isActiveClipDirty ? p.fg2 : p.muted)
+                            .padding(.horizontal, 14)
+                            .frame(height: 36)
+                            .background(p.surface2, in: RoundedRectangle(cornerRadius: 9))
+                            .contentShape(RoundedRectangle(cornerRadius: 9))
+                    }
+                    .buttonStyle(.osPlain)
+                    .disabled(!isActiveClipDirty)
 
                     Spacer()
 
-                    Button(i18n.string("settings.cancel")) {
+                    Button {
                         stopPlayback()
                         closeEditorModal(onClose, fallback: dismiss)
+                    } label: {
+                        Text(i18n.string("settings.cancel"))
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(p.fg2)
+                            .padding(.horizontal, 14)
+                            .frame(height: 36)
+                            .background(p.surface2, in: RoundedRectangle(cornerRadius: 9))
+                            .contentShape(RoundedRectangle(cornerRadius: 9))
                     }
                     .buttonStyle(.osPlain)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(p.fg2)
-                    .padding(.horizontal, 14)
-                    .frame(height: 36)
-                    .background(p.surface2, in: RoundedRectangle(cornerRadius: 9))
 
                     Button {
                         applyAllEditsAndClose()
@@ -1788,20 +1816,23 @@ public struct EditClipModalView: View {
                 Text(i18n.string("clip.ratio")).font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
                 ForEach(ratios, id: \.self) { r in
                     let active = selectedRatio == r
-                    Button(r) {
+                    Button {
                         if let ratio = ratioValue(r) {
                             crop = crop.fitted(to: ratio, source: sourceSize)
                         } else {
                             crop = .fullFrame
                         }
                         syncNumericFieldsFromCrop()
+                    } label: {
+                        Text(r)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(active ? p.fgEmphasis : p.fg2)
+                            .padding(.horizontal, 10)
+                            .frame(height: 30)
+                            .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
+                            .contentShape(RoundedRectangle(cornerRadius: 8))
                     }
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(active ? p.fgEmphasis : p.fg2)
-                    .padding(.horizontal, 10)
-                    .frame(height: 30)
-                    .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
                     .buttonStyle(.osPlain)
                 }
 
@@ -1810,16 +1841,19 @@ public struct EditClipModalView: View {
                 Text(i18n.string("clip.rotation")).font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
                 ForEach([false, true], id: \.self) { is180 in
                     let active = rotated180 == is180
-                    Button(is180 ? "180°" : "0°") {
+                    Button {
                         rotated180 = is180
                         syncNumericFieldsFromCrop()
+                    } label: {
+                        Text(is180 ? "180°" : "0°")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(active ? p.fgEmphasis : p.fg2)
+                            .padding(.horizontal, 10)
+                            .frame(height: 30)
+                            .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
+                            .contentShape(RoundedRectangle(cornerRadius: 8))
                     }
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(active ? p.fgEmphasis : p.fg2)
-                    .padding(.horizontal, 10)
-                    .frame(height: 30)
-                    .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
                     .buttonStyle(.osPlain)
                 }
             }
@@ -2178,38 +2212,47 @@ public struct UnsavedChangesModalView: View {
             Divider().overlay(p.border)
 
             HStack(spacing: 8) {
-                Button(isFr ? "Ne pas enregistrer" : "Discard") {
+                Button {
                     onDiscard()
+                } label: {
+                    Text(isFr ? "Ne pas enregistrer" : "Discard")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(p.danger)
+                        .padding(.horizontal, 12)
+                        .frame(height: 34)
+                        .background(p.danger.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.danger.opacity(0.35), lineWidth: 1))
+                        .contentShape(RoundedRectangle(cornerRadius: 8))
                 }
                 .buttonStyle(.osPlain)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(p.danger)
-                .padding(.horizontal, 12)
-                .frame(height: 34)
-                .background(p.danger.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.danger.opacity(0.35), lineWidth: 1))
 
                 Spacer()
 
-                Button(i18n.string("settings.cancel")) {
+                Button {
                     onCancel()
+                } label: {
+                    Text(i18n.string("settings.cancel"))
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(p.fg2)
+                        .padding(.horizontal, 12)
+                        .frame(height: 34)
+                        .background(p.surface2, in: RoundedRectangle(cornerRadius: 8))
+                        .contentShape(RoundedRectangle(cornerRadius: 8))
                 }
                 .buttonStyle(.osPlain)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(p.fg2)
-                .padding(.horizontal, 12)
-                .frame(height: 34)
-                .background(p.surface2, in: RoundedRectangle(cornerRadius: 8))
 
-                Button(isFr ? "Enregistrer et continuer" : "Save & Continue") {
+                Button {
                     onSaveAndContinue()
+                } label: {
+                    Text(isFr ? "Enregistrer et continuer" : "Save & Continue")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(p.accentOn)
+                        .padding(.horizontal, 16)
+                        .frame(height: 34)
+                        .background(p.brand, in: RoundedRectangle(cornerRadius: 8))
+                        .contentShape(RoundedRectangle(cornerRadius: 8))
                 }
                 .buttonStyle(.osPlain)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(p.accentOn)
-                .padding(.horizontal, 16)
-                .frame(height: 34)
-                .background(p.brand, in: RoundedRectangle(cornerRadius: 8))
             }
         }
         .padding(20)
@@ -2357,25 +2400,31 @@ public struct NewProjectModalView: View {
 
                 HStack {
                     Spacer()
-                    Button(i18n.string("settings.cancel")) {
+                    Button {
                         closeEditorModal(onClose, fallback: dismiss)
+                    } label: {
+                        Text(i18n.string("settings.cancel"))
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(p.fg2)
+                            .padding(.horizontal, 14)
+                            .frame(height: 34)
+                            .background(p.surface2, in: RoundedRectangle(cornerRadius: 8))
+                            .contentShape(RoundedRectangle(cornerRadius: 8))
                     }
                     .buttonStyle(.osPlain)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(p.fg2)
-                    .padding(.horizontal, 14)
-                    .frame(height: 34)
-                    .background(p.surface2, in: RoundedRectangle(cornerRadius: 8))
 
-                    Button(isFr ? "Créer le projet" : "Create Project") {
+                    Button {
                         requestCreate()
+                    } label: {
+                        Text(isFr ? "Créer le projet" : "Create Project")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(p.accentOn)
+                            .padding(.horizontal, 16)
+                            .frame(height: 34)
+                            .background(p.brand, in: RoundedRectangle(cornerRadius: 8))
+                            .contentShape(RoundedRectangle(cornerRadius: 8))
                     }
                     .buttonStyle(.osPlain)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(p.accentOn)
-                    .padding(.horizontal, 16)
-                    .frame(height: 34)
-                    .background(p.brand, in: RoundedRectangle(cornerRadius: 8))
                 }
             }
             .padding(22)

@@ -1500,16 +1500,19 @@ public struct AvatarScriptStudioSheet: View {
                 HStack(spacing: 4) {
                     ForEach(AvatarProfileRecord.videoResolutions, id: \.self) { res in
                         let active = profile.avatarResolution == res
-                        Button(res) {
+                        Button {
                             profile.avatarResolution = res
                             try? AvatarProfileDiskStore.save(profile, configDir: services.configDir)
+                        } label: {
+                            Text(res)
+                                .font(.system(size: 11.5, weight: active ? .semibold : .medium, design: .monospaced))
+                                .foregroundStyle(active ? p.fgEmphasis : p.muted)
+                                .padding(.horizontal, 8)
+                                .frame(height: 26)
+                                .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 6))
+                                .overlay(RoundedRectangle(cornerRadius: 6).stroke(active ? p.brand : p.border, lineWidth: 1))
+                                .contentShape(RoundedRectangle(cornerRadius: 6))
                         }
-                        .font(.system(size: 11.5, weight: active ? .semibold : .medium, design: .monospaced))
-                        .foregroundStyle(active ? p.fgEmphasis : p.muted)
-                        .padding(.horizontal, 8)
-                        .frame(height: 26)
-                        .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 6))
-                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(active ? p.brand : p.border, lineWidth: 1))
                         .buttonStyle(.osPlain)
                         .disabled(isGenerating || isGeneratingIdle)
                     }
@@ -2063,15 +2066,18 @@ public struct AvatarScriptStudioSheet: View {
             Spacer()
 
             if isGenerating || isGeneratingIdle {
-                Button(isFr ? "Annuler la génération" : "Cancel Generation") {
+                Button {
                     activeTask?.cancel()
                     activeTask = nil
                     isGenerating = false
                     isGeneratingIdle = false
                     progressBox.message = ""
+                } label: {
+                    Text(isFr ? "Annuler la génération" : "Cancel Generation")
+                        .foregroundStyle(p.danger)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.osBordered)
-                .foregroundStyle(p.danger)
             } else {
                 Button(isFr ? "Enregistrer les blocs" : "Save Cues") {
                     persistCuesToDocument()
@@ -2079,14 +2085,17 @@ public struct AvatarScriptStudioSheet: View {
                 }
                 .buttonStyle(.osBordered)
 
-                Button(i18n.string("settings.cancel")) {
+                Button {
                     closeEditorModal(onClose, fallback: dismiss)
+                } label: {
+                    Text(i18n.string("settings.cancel"))
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(p.fg2)
+                        .padding(.horizontal, 12)
+                        .frame(height: 34)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.osPlain)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(p.fg2)
-                .padding(.horizontal, 12)
-                .frame(height: 34)
 
                 Button {
                     startGenerateAvatarCam()

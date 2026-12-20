@@ -12,6 +12,7 @@ pub trait EditableRegion: RulerRegion {
     const ANNOTATION: bool = false;
     fn set_id(&mut self, id: String);
     fn set_span(&mut self, clip: &AxcutClip, start: f64, end: f64);
+    fn set_raw_ms(&mut self, start_ms: f64, end_ms: f64);
 }
 
 macro_rules! editable {
@@ -28,6 +29,10 @@ macro_rules! editable {
                 self.source_end_sec = Some(end);
                 self.start_ms = (clip.timeline_start_sec + (start - clip.source_start_sec)) * 1000.;
                 self.end_ms = (clip.timeline_start_sec + (end - clip.source_start_sec)) * 1000.;
+            }
+            fn set_raw_ms(&mut self, start_ms: f64, end_ms: f64) {
+                self.start_ms = start_ms;
+                self.end_ms = end_ms;
             }
         }
     };
@@ -208,6 +213,99 @@ pub fn remove_region_pill<T: EditableRegion>(regions: &mut Vec<T>, id: &str) -> 
         },
     );
     old_len != regions.len()
+}
+
+/// Replace the coalesced ruler pill containing `id` with canonical source-anchored
+/// fragments covering `span` (RAW timeline seconds), preserving stacking order and
+/// every non-positional region property. When `clamp_neighbours` is true, the target
+/// span is clamped against neighbouring pills on the same lane so regions never overlap.
+/// Returns the primary surviving region ID.
+pub fn replace_region<T: EditableRegion>(
+    regions: &mut Vec<T>,
+    clips: &[AxcutClip],
+    id: &str,
+    span: SpanBounds,
+    clamp_neighbours: bool,
+) -> anyhow::Result<String> {
+    if !span.start.is_finite()
+        || !span.end.is_finite()
+        || span.start < 0.0
+        || span.end <= span.start
+    {
+        anyhow::bail!("invalid region span [{}, {}]", span.start, span.end);
+    }
+    let groups = region_pills(regions);
+    let Some(pill) = groups.iter().find(|p| p.ids.iter().any(|x| x == id)) else {
+        anyhow::bail!("region `{id}` not found");
+    };
+    let total_dur = total_virtual_duration(clips);
+    let mut target = SpanBounds {
+        start: span.start.max(0.0),
+        end: if total_dur > 0.0 {
+            span.end.min(total_dur)
+        } else {
+            span.end
+        },
+    };
+    if clamp_neighbours {
+        let walls: Vec<SpanBounds> = groups
+            .iter()
+            .filter(|p| !p.ids.iter().any(|x| x == id))
+            .map(|p| SpanBounds {
+                start: p.start,
+                end: p.end,
+            })
+            .collect();
+        target = clamp_span_against_neighbours(
+            target,
+            &walls,
+            SpanBounds {
+                start: pill.start,
+                end: pill.end,
+            },
+        );
+    }
+    if target.end <= target.start {
+        anyhow::bail!(
+            "region span [{:.3}, {:.3}] collapsed against bounds or neighbour",
+            span.start,
+            span.end
+        );
+    }
+
+    let pill_ids: HashSet<String> = pill.ids.iter().cloned().collect();
+    let anchor_id = pill.ids[0].clone();
+    let mut template = pill.member.clone();
+    template.set_id(id.to_owned());
+
+    let parts = region_fragments(clips, &template, target);
+    if total_dur > 0.0 && parts.is_empty() {
+        anyhow::bail!(
+            "region span [{:.3}, {:.3}] covers no playable clip",
+            target.start,
+            target.end
+        );
+    }
+    let replacement = if parts.is_empty() {
+        template.set_raw_ms(target.start * 1000.0, target.end * 1000.0);
+        vec![template]
+    } else {
+        parts
+    };
+    let primary_id = replacement[0].region_id().to_owned();
+
+    let old = std::mem::take(regions);
+    let mut pending = Some(replacement);
+    for r in old {
+        if r.region_id() == anchor_id {
+            if let Some(rep) = pending.take() {
+                regions.extend(rep);
+            }
+        } else if !pill_ids.contains(r.region_id()) {
+            regions.push(r);
+        }
+    }
+    Ok(primary_id)
 }
 
 /// Anchor legacy or programmatically created RAW regions BEFORE the clip list

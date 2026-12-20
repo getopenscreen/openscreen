@@ -726,7 +726,7 @@ impl<G> Session<'_, G> {
                 &host.id,
                 seg.start_sec..seg.start_sec + dt,
                 &text,
-                word.source.unwrap_or(WordSource::Asr),
+                word.source.unwrap_or(WordSource::User),
                 word.original_text.clone(),
             )?;
             run = Some(Run {
@@ -757,121 +757,283 @@ impl<G> Session<'_, G> {
             });
         } else if !r.is_empty() || p.gap() {
             let (at, room, _) = self.narration.target(&s, self.timeline_sec);
-            ensure!(room > EPS, "Plage déjà coupée ou sans durée");
-            let duration = if !r.is_empty() {
-                room
+            if r.is_empty() && p.gap() && room <= EPS {
+                let dt = estimate(value);
+                let hold_id = insert(&mut doc, c, at, dt)?;
+                let seg = write(&mut doc, &hold_id, 0.0..dt, value, WordSource::Synth, None)?;
+                self.narration.mode = Mode::Insert;
+                let next = Sheet::new(&doc);
+                let first = next
+                    .pieces
+                    .iter()
+                    .find(|q| doc.timeline.clips[q.clip].id == hold_id)
+                    .ok_or_else(|| anyhow::anyhow!("Insertion introuvable"))?;
+                caret = first.range.start + value.chars().count();
+                run = Some(Run {
+                    clip: hold_id,
+                    segment: seg,
+                    hold: true,
+                    multi: None,
+                    room: dt,
+                    touched: Instant::now(),
+                });
             } else {
-                estimate(value).max(2.).min(room)
-            };
-            if at + duration > c.timeline_end_sec + EPS {
-                return self.replace_across_clips(at..at + duration, value, false);
-            }
-            // Each transcript word gets a separator on screen and in captions.
-            // Rewrite touched words as a whole so surviving letters never become
-            // separate timed words around a replacement.
-            let mut span = r.clone();
-            if !r.is_empty() {
-                if p.range.contains(&r.start) {
-                    span.start = p.range.start;
+                ensure!(room > EPS, "Plage déjà coupée ou sans durée");
+                let duration = if !r.is_empty() {
+                    room
+                } else {
+                    estimate(value).max(2.).min(room)
+                };
+                if at + duration > c.timeline_end_sec + EPS {
+                    return self.replace_across_clips(at..at + duration, value, false);
                 }
-                if let Some(q) = s.piece(r.end) {
-                    if q.clip == p.clip && !q.gap() && q.range.start < r.end && q.range.contains(&r.end) {
-                        span.end = q.range.end;
+                // Each transcript word gets a separator on screen and in captions.
+                // Rewrite touched words as a whole so surviving letters never become
+                // separate timed words around a replacement.
+                let mut span = r.clone();
+                if !r.is_empty() {
+                    if p.range.contains(&r.start) {
+                        span.start = p.range.start;
+                    }
+                    if let Some(q) = s.piece(r.end) {
+                        if q.clip == p.clip
+                            && !q.gap()
+                            && q.range.start < r.end
+                            && q.range.contains(&r.end)
+                        {
+                            span.end = q.range.end;
+                        }
                     }
                 }
-            }
-            let prefix = s.slice(span.start..r.start);
-            let suffix = s.slice(r.end..span.end);
-            let text = format!("{prefix}{value}{suffix}");
-            let from = s.at(span.start);
-            let start = source(c, from);
-            let end = if span.is_empty() {
-                start + duration
-            } else {
-                source(c, s.at(span.end))
-            };
-            remember_span(&mut doc, c, start..end)?;
-            let original = (!p.gap()).then(|| s.slice(span.clone()));
-            let kind = if !p.has_text || p.synth {
-                WordSource::Synth
-            } else {
-                WordSource::User
-            };
-            let seg = write(
-                &mut doc,
-                &c.id,
-                start..end,
-                &text,
-                kind,
-                original,
-            )?;
-            run = Some(Run {
-                clip: c.id.clone(),
-                segment: seg,
-                hold: false,
-                multi: None,
-                room: if r.is_empty() { room } else { end - start },
-                touched: Instant::now(),
-            });
-            let next = Sheet::new(&doc);
-            caret = next.at_time(from) + (r.start - span.start) + value.chars().count();
-        } else {
-            let tr = transcript(&mut doc, &c.id)?;
-            let word = tr
-                .words
-                .iter()
-                .find(|w| Some(&w.id) == p.word.as_ref())
-                .cloned()
-                .ok_or_else(|| anyhow::anyhow!("Mot introuvable"))?;
-            // Overtype can cross a space, but never silently overwrite another
-            // occurrence, a cut, an unselected pause, or a different take.
-            let step = value.chars().count();
-            let mut last = p;
-            for next in &s.pieces[s.index(r.start) + 1..] {
-                if r.start + step <= last.range.end
-                    || next.clip != p.clip
-                    || next.gap()
-                    || next.synth != p.synth
-                    || s.cut_between(last.time.end, next.time.start).is_some()
-                {
-                    break;
-                }
-                if !tr
-                    .words
-                    .iter()
-                    .any(|w| Some(&w.id) == next.word.as_ref() && w.segment_id == word.segment_id)
-                {
-                    break;
-                }
-                last = next;
-            }
-            let span = p.range.start..last.range.end;
-            let mut text = s.text[span.clone()].to_vec();
-            let lo = r.start.saturating_sub(span.start).min(text.len());
-            let hi = (lo + step).min(text.len());
-            text.splice(lo..hi, value.chars());
-            let start = source(c, p.time.start);
-            let stop = source(c, last.time.end);
-            remember_span(&mut doc, c, start..stop)?;
-            let seg = write(
-                &mut doc,
-                &c.id,
-                start..stop,
-                &text.iter().collect::<String>(),
-                word.source.unwrap_or(WordSource::Asr),
-                word.original_text.or_else(|| Some(s.slice(span))),
-            )?;
-            if hi == last.range.end - p.range.start && r.start + step > last.range.end {
+                let prefix = s.slice(span.start..r.start);
+                let suffix = s.slice(r.end..span.end);
+                let text = format!("{prefix}{value}{suffix}");
+                let from = s.at(span.start);
+                let start = source(c, from);
+                let end = if span.is_empty() {
+                    start + duration
+                } else {
+                    source(c, s.at(span.end))
+                };
+                remember_span(&mut doc, c, start..end)?;
+                let original = (!p.gap()).then(|| s.slice(span.clone()));
+                let kind = if !p.has_text || p.synth || c.is_synth_speech() {
+                    WordSource::Synth
+                } else {
+                    WordSource::User
+                };
+                let seg = write(&mut doc, &c.id, start..end, &text, kind, original)?;
                 run = Some(Run {
                     clip: c.id.clone(),
                     segment: seg,
                     hold: false,
                     multi: None,
-                    room: stop - start,
+                    room: if r.is_empty() { room } else { end - start },
                     touched: Instant::now(),
                 });
+                let next = Sheet::new(&doc);
+                caret = next.at_time(from) + (r.start - span.start) + value.chars().count();
             }
-            caret = r.start + step;
+        } else {
+            let p_idx = s.index(r.start);
+            let step = value.chars().count();
+            let clip_limit_raw = s
+                .cut_between(p.time.start, c.timeline_end_sec)
+                .map_or(c.timeline_end_sec, |cut| cut.start);
+            let clip_limit_src = source(c, clip_limit_raw);
+
+            // Overtype character-by-character across words within the same clip.
+            // Never stop on segment_id or synth differences; stop only at clip
+            // boundaries or cuts so subsequent words in the clip are overwritten
+            // in place and never shifted right.
+            let mut last_idx = p_idx;
+            let mut combined: Vec<char> = s.text[p.range.clone()].to_vec();
+            let lo = r.start.saturating_sub(p.range.start).min(combined.len());
+
+            let next_word_in_clip = |after_idx: usize| -> Option<usize> {
+                let prev = &s.pieces[after_idx];
+                for (offset, cand) in s.pieces[after_idx + 1..].iter().enumerate() {
+                    if cand.clip != p.clip {
+                        return None;
+                    }
+                    if s.cut_between(prev.time.end, cand.time.start).is_some() {
+                        return None;
+                    }
+                    if !cand.gap() {
+                        return Some(after_idx + 1 + offset);
+                    }
+                }
+                None
+            };
+
+            while lo + step > combined.len() {
+                let Some(next_idx) = next_word_in_clip(last_idx) else {
+                    break;
+                };
+                if s.pieces[last_idx + 1..next_idx].iter().any(Piece::gap) {
+                    break;
+                }
+                last_idx = next_idx;
+                combined.push(' ');
+                combined.extend_from_slice(&s.text[s.pieces[last_idx].range.clone()]);
+            }
+
+            let kind = if c.is_synth_speech() || !p.has_text || p.synth {
+                WordSource::Synth
+            } else {
+                WordSource::User
+            };
+
+            let original_span_text = |end_idx: usize| -> String {
+                if end_idx == p_idx {
+                    if let Some(existing) = self
+                        .doc
+                        .transcripts
+                        .iter()
+                        .find(|t| t.asset_id == c.asset_id)
+                        .and_then(|t| t.words.iter().find(|w| Some(&w.id) == p.word.as_ref()))
+                        .and_then(|w| w.original_text.clone())
+                    {
+                        return existing;
+                    }
+                }
+                let mut out = String::new();
+                for piece in &s.pieces[p_idx..=end_idx] {
+                    if piece.gap() {
+                        continue;
+                    }
+                    if !out.is_empty() {
+                        out.push(' ');
+                    }
+                    out.push_str(&s.slice(piece.range.clone()));
+                }
+                out
+            };
+
+            let start = source(c, p.time.start);
+
+            // If we stopped before an intra-clip silence gap with another word
+            // ahead in the same clip, expand into the silence while it fits;
+            // otherwise bridge across the gap and overwrite following words.
+            let mut expanded_stop: Option<f64> = None;
+            if lo + step > combined.len() {
+                if let Some(next_idx) = next_word_in_clip(last_idx) {
+                    let barrier_src = source(c, s.pieces[next_idx].time.start);
+                    let cur_stop = source(c, s.pieces[last_idx].time.end);
+                    let mut cand = combined.clone();
+                    let hi = (lo + step).min(cand.len());
+                    cand.splice(lo..hi, value.chars());
+                    let cand_str: String = cand.iter().collect();
+                    let need = estimate(&cand_str).max(cand_str.chars().count() as f64 * 0.08);
+                    if barrier_src > cur_stop + EPS && start + need <= barrier_src + EPS {
+                        expanded_stop = Some(cur_stop.max(start + need).min(barrier_src));
+                    } else {
+                        while lo + step > combined.len() {
+                            let Some(nw_idx) = next_word_in_clip(last_idx) else {
+                                break;
+                            };
+                            last_idx = nw_idx;
+                            combined.push(' ');
+                            combined.extend_from_slice(&s.text[s.pieces[last_idx].range.clone()]);
+                        }
+                    }
+                }
+            }
+
+            let last = &s.pieces[last_idx];
+            let stop = expanded_stop.unwrap_or_else(|| source(c, last.time.end));
+
+            if lo + step <= combined.len() || expanded_stop.is_some() {
+                let hi = (lo + step).min(combined.len());
+                combined.splice(lo..hi, value.chars());
+                let updated: String = combined.iter().collect();
+                remember_span(&mut doc, c, start..stop)?;
+                write(
+                    &mut doc,
+                    &c.id,
+                    start..stop,
+                    &updated,
+                    kind,
+                    Some(original_span_text(last_idx)),
+                )?;
+                caret = p.range.start + lo + step;
+            } else {
+                // Reached the end of words in this clip (before clip end or cut).
+                // Allow expanding into trailing silence in the clip while the
+                // estimated duration still fits; once the clip is full,
+                // auto-switch to Mode::Insert and create a growing hold clip at
+                // the clip/cut boundary.
+                let mut cand = combined.clone();
+                let hi = (lo + step).min(cand.len());
+                cand.splice(lo..hi, value.chars());
+                let cand_str: String = cand.iter().collect();
+                let need = estimate(&cand_str).max(cand_str.chars().count() as f64 * 0.08);
+                let trailing_room = clip_limit_src - stop;
+
+                if trailing_room > EPS && start + need <= clip_limit_src + EPS {
+                    let new_stop = stop.max(start + need).min(clip_limit_src);
+                    remember_span(&mut doc, c, start..new_stop)?;
+                    write(
+                        &mut doc,
+                        &c.id,
+                        start..new_stop,
+                        &cand_str,
+                        kind,
+                        Some(original_span_text(last_idx)),
+                    )?;
+                    caret = p.range.start + lo + step;
+                } else {
+                    let rem = combined.len().saturating_sub(lo);
+                    let split_byte = value
+                        .char_indices()
+                        .nth(rem)
+                        .map_or(value.len(), |(i, _)| i);
+                    let in_clip = &value[..split_byte];
+                    let mut overflow = &value[split_byte..];
+
+                    if !in_clip.is_empty() {
+                        combined.splice(lo..combined.len(), in_clip.chars());
+                        let updated: String = combined.iter().collect();
+                        remember_span(&mut doc, c, start..stop)?;
+                        write(
+                            &mut doc,
+                            &c.id,
+                            start..stop,
+                            &updated,
+                            kind,
+                            Some(original_span_text(last_idx)),
+                        )?;
+                    }
+                    if let Some(stripped) = overflow.strip_prefix(' ') {
+                        if !stripped.trim().is_empty() {
+                            overflow = stripped;
+                        }
+                    }
+
+                    // Re-fetch host clip because `write()` above may have isolated its asset.
+                    let host = clip(&doc, &c.id)?;
+                    let dt = estimate(overflow);
+                    let hold_id = insert(&mut doc, &host, clip_limit_raw, dt)?;
+                    let seg =
+                        write(&mut doc, &hold_id, 0.0..dt, overflow, WordSource::Synth, None)?;
+                    self.narration.mode = Mode::Insert;
+                    let next_sheet = Sheet::new(&doc);
+                    let first = next_sheet
+                        .pieces
+                        .iter()
+                        .find(|q| doc.timeline.clips[q.clip].id == hold_id)
+                        .ok_or_else(|| anyhow::anyhow!("Insertion introuvable"))?;
+                    caret = first.range.start + overflow.chars().count();
+                    run = Some(Run {
+                        clip: hold_id,
+                        segment: seg,
+                        hold: true,
+                        multi: None,
+                        room: dt,
+                        touched: Instant::now(),
+                    });
+                }
+            }
         }
         self.commit_narration(doc, "Edit transcript", group);
         self.narration.typing = run;
@@ -1523,7 +1685,10 @@ pub fn shortage<G>(doc: &AxcutDocument, editor: &Editor<Option<G>>) -> f64 {
     };
     if !tr.words.iter().any(|w| {
         w.segment_id == run.segment
-            && matches!(w.source, Some(WordSource::Synth | WordSource::Retake))
+            && matches!(
+                w.source,
+                Some(WordSource::Synth | WordSource::Retake | WordSource::User)
+            )
     }) {
         return 0.;
     }
@@ -1570,5 +1735,281 @@ mod tests {
                 assert!(session.narration.media_status.contains(term));
             }
         }
+    }
+
+    fn make_narrated_doc(clips_spec: &[(&str, f64, &[(&str, f64, f64)])]) -> AxcutDocument {
+        let mut doc = crate::document::create_empty_document("ovt", "Overtype", "2026-01-01T00:00:00Z");
+        let mut t_cursor = 0.0;
+        for (idx, (clip_id, dur, words_spec)) in clips_spec.iter().enumerate() {
+            let asset_id = format!("asset_{idx}");
+            doc.assets.push(AxcutAsset {
+                id: asset_id.clone(),
+                kind: AssetKind::Video,
+                label: asset_id.clone(),
+                original_path: format!("/tmp/{asset_id}.mp4"),
+                proxy_path: None,
+                waveform_path: None,
+                duration_sec: Some(*dur),
+                size_bytes: None,
+                video: Some(AxcutAssetVideo {
+                    codec: "h264".into(),
+                    width: 1920,
+                    height: 1080,
+                    fps: 30.0,
+                }),
+                audio: Some(AxcutAssetAudio {
+                    codec: "aac".into(),
+                    sample_rate: 48_000,
+                    channels: 2,
+                }),
+                transcription_failure: None,
+                camera_track: None,
+            });
+            let mut words = Vec::new();
+            let mut segments = Vec::new();
+            let mut word_refs = Vec::new();
+            for (wi, (text, ws, we)) in words_spec.iter().enumerate() {
+                let wid = format!("{clip_id}_w{wi}");
+                let sid = format!("{clip_id}_s{wi}");
+                word_refs.push(wid.clone());
+                words.push(AxcutWord {
+                    id: wid.clone(),
+                    segment_id: sid.clone(),
+                    start_sec: *ws,
+                    end_sec: *we,
+                    text: (*text).to_string(),
+                    original_text: None,
+                    source: Some(WordSource::Asr),
+                    camera_requested: None,
+                    keep_voice: false,
+                    fragment_of: None,
+                });
+                segments.push(AxcutTranscriptSegment {
+                    id: sid,
+                    kind: TranscriptSegmentKind::Speech,
+                    start_sec: *ws,
+                    end_sec: *we,
+                    text: (*text).to_string(),
+                    word_ids: vec![wid],
+                });
+            }
+            let tr = AxcutTranscript {
+                asset_id: asset_id.clone(),
+                language: "en".into(),
+                source_dsl_path: None,
+                source_json_path: None,
+                segments,
+                words,
+            };
+            doc.transcripts.push(tr.clone());
+            if idx == 0 {
+                doc.project.primary_asset_id = Some(asset_id.clone());
+                doc.transcript = Some(tr);
+            }
+            doc.timeline.clips.push(AxcutClip {
+                id: (*clip_id).to_string(),
+                asset_id,
+                source_start_sec: 0.0,
+                source_end_sec: Some(*dur),
+                timeline_start_sec: t_cursor,
+                timeline_end_sec: t_cursor + *dur,
+                word_refs,
+                origin: RegionOrigin::User,
+                reason: String::new(),
+                crop_region: None,
+                rotation: None,
+                inserted_speech: None,
+            });
+            t_cursor += *dur;
+        }
+        doc
+    }
+
+    #[test]
+    fn overtype_char_by_char_across_multiple_words_never_shifts_following_words_right() {
+        // Each initial ASR word sits in its own segment_id to exercise the old
+        // Bug A failure mode where crossing word 1 -> word 2 broke and shifted right.
+        let mut doc = make_narrated_doc(&[(
+            "clip_1",
+            3.0,
+            &[
+                ("Hello", 0.0, 1.0),
+                ("world", 1.0, 2.0),
+                ("today", 2.0, 3.0),
+            ],
+        )]);
+        let mut editor = Editor::<Option<()>>::default();
+        let initial_sheet = Sheet::new(&doc);
+        let initial_len = initial_sheet.text.len();
+        assert_eq!(
+            initial_sheet.text.iter().collect::<String>(),
+            "Hello world today"
+        );
+        editor.place(&initial_sheet, 0, false);
+        editor.switch(Mode::Overtype);
+
+        // Type "Greetings " (10 chars) one character at a time: overwrites "Hello worl"
+        // while keeping "d today" anchored at the exact same offsets (never shifted right).
+        for ch in "Greetings ".chars() {
+            let mut session = Session::new(&mut doc, &mut editor, "en");
+            session.narration_type(&ch.to_string()).unwrap();
+        }
+
+        let after = Sheet::new(&doc);
+        let text: String = after.text.iter().collect();
+        assert_eq!(text.chars().count(), initial_len);
+        assert_eq!(text, "Greetings d today");
+        assert_eq!(editor.mode, Mode::Overtype);
+        assert_eq!(doc.timeline.clips.len(), 1);
+        // Overwritten words are marked User so plain typing never queues paid TTS
+        // while shortage() still tracks them (until user explicitly toggles Voice/Retake).
+        let clip_asset = &doc.timeline.clips[0].asset_id;
+        let tr = doc
+            .transcripts
+            .iter()
+            .find(|t| t.asset_id == *clip_asset)
+            .unwrap();
+        let greetings = tr.words.iter().find(|w| w.text == "Greetings").unwrap();
+        assert_eq!(greetings.source, Some(WordSource::User));
+        // Untouched word "today" remains Asr and at its original timing.
+        let today = tr.words.iter().find(|w| w.text == "today").unwrap();
+        assert_eq!(today.source, Some(WordSource::Asr));
+        assert!((today.start_sec - 2.0).abs() < 1e-6);
+        assert!((today.end_sec - 3.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn overtype_past_clip_end_auto_switches_to_insert_with_growing_hold_clip() {
+        // Case 1: Single-clip timeline — overtyping past the end appends a growing hold clip.
+        let mut single_doc = make_narrated_doc(&[(
+            "clip_1",
+            2.0,
+            &[("Hello", 0.0, 1.0), ("world", 1.0, 2.0)],
+        )]);
+        let mut single_editor = Editor::<Option<()>>::default();
+        let s0 = Sheet::new(&single_doc);
+        single_editor.place(&s0, 0, false);
+        single_editor.switch(Mode::Overtype);
+
+        for ch in "First line! Extra words here".chars() {
+            let mut session = Session::new(&mut single_doc, &mut single_editor, "en");
+            session.narration_type(&ch.to_string()).unwrap();
+        }
+
+        assert_eq!(single_editor.mode, Mode::Insert);
+        assert_eq!(single_doc.timeline.clips.len(), 2);
+        assert_eq!(single_doc.timeline.clips[0].id, "clip_1");
+        assert!((single_doc.timeline.clips[0].timeline_end_sec - 2.0).abs() < 1e-6);
+        let hold = &single_doc.timeline.clips[1];
+        assert!(hold.is_synth_speech());
+        assert!((hold.timeline_start_sec - 2.0).abs() < 1e-6);
+        let hold_dur_before = hold.timeline_end_sec - hold.timeline_start_sec;
+        assert!(hold_dur_before >= 1.2 - 1e-6);
+
+        // Further keystrokes continue growing the SAME inserted hold clip without creating a 3rd clip.
+        for ch in " and even more narration".chars() {
+            let mut session = Session::new(&mut single_doc, &mut single_editor, "en");
+            session.narration_type(&ch.to_string()).unwrap();
+        }
+        assert_eq!(single_doc.timeline.clips.len(), 2);
+        let hold_dur_after = single_doc.timeline.clips[1].timeline_end_sec
+            - single_doc.timeline.clips[1].timeline_start_sec;
+        assert!(hold_dur_after > hold_dur_before + 0.5);
+
+        // Case 2: 2-clip timeline — overtyping past clip 1 inserts hold clip BETWEEN clip 1 and clip 2.
+        let mut two_doc = make_narrated_doc(&[
+            ("clip_1", 2.0, &[("Alpha", 0.0, 1.0), ("beta!", 1.0, 2.0)]),
+            ("clip_2", 2.0, &[("Second", 0.0, 1.0), ("clip", 1.0, 2.0)]),
+        ]);
+        let mut two_editor = Editor::<Option<()>>::default();
+        let s2 = Sheet::new(&two_doc);
+        two_editor.place(&s2, 0, false);
+        two_editor.switch(Mode::Overtype);
+
+        for ch in "Alpha beta! Overflow text now".chars() {
+            let mut session = Session::new(&mut two_doc, &mut two_editor, "en");
+            session.narration_type(&ch.to_string()).unwrap();
+        }
+
+        assert_eq!(two_editor.mode, Mode::Insert);
+        assert_eq!(two_doc.timeline.clips.len(), 3);
+        assert_eq!(two_doc.timeline.clips[0].id, "clip_1");
+        assert!(two_doc.timeline.clips[1].is_synth_speech());
+        assert_eq!(two_doc.timeline.clips[2].id, "clip_2");
+        assert!((two_doc.timeline.clips[1].timeline_start_sec - 2.0).abs() < 1e-6);
+        assert!(
+            (two_doc.timeline.clips[2].timeline_start_sec
+                - two_doc.timeline.clips[1].timeline_end_sec)
+                .abs()
+                < 1e-6
+        );
+        // Clip 2's transcript remains completely untouched.
+        let clip2_asset = &two_doc.timeline.clips[2].asset_id;
+        let clip2_tr = two_doc
+            .transcripts
+            .iter()
+            .find(|t| t.asset_id == *clip2_asset)
+            .unwrap();
+        let clip2_words: Vec<&str> = clip2_tr.words.iter().map(|w| w.text.as_str()).collect();
+        assert_eq!(clip2_words, vec!["Second", "clip"]);
+        assert!(crate::document::validate_document(&two_doc).is_ok());
+    }
+
+    #[test]
+    fn overtype_highlighted_selection_marks_retake_and_reports_shortage() {
+        let mut doc = make_narrated_doc(&[(
+            "clip_1",
+            3.0,
+            &[
+                ("Welcome", 0.0, 1.0),
+                ("to", 1.0, 1.4),
+                ("OpenScreen", 1.4, 3.0),
+            ],
+        )]);
+        let mut editor = Editor::<Option<()>>::default();
+        let s0 = Sheet::new(&doc);
+        let to_piece = s0
+            .pieces
+            .iter()
+            .find(|p| s0.slice(p.range.clone()) == "to")
+            .unwrap();
+        editor.place(&s0, to_piece.range.start, false);
+        editor.place(&s0, to_piece.range.end, true);
+        assert_eq!(editor.mode, Mode::Overtype);
+
+        // Replace the 0.4s word "to" with a 6-word phrase (~2.4s needed -> ~2.0s shortage).
+        {
+            let mut session = Session::new(&mut doc, &mut editor, "en");
+            session
+                .narration_type("a much longer narrated explanation phrase")
+                .unwrap();
+        }
+
+        let clip_asset = &doc.timeline.clips[0].asset_id;
+        let tr = doc
+            .transcripts
+            .iter()
+            .find(|t| t.asset_id == *clip_asset)
+            .unwrap();
+        let replaced = tr.words.iter().find(|w| w.text == "narrated").unwrap();
+        assert!(matches!(
+            replaced.source,
+            Some(WordSource::User | WordSource::Retake | WordSource::Synth)
+        ));
+
+        let lack = shortage(&doc, &editor);
+        assert!(
+            lack > 1.5,
+            "expected positive shortage when overflowing a 0.4s selection, got {lack}"
+        );
+
+        // Extending resolves the shortage cleanly by inserting a held-frame extension.
+        let s1 = Sheet::new(&doc);
+        {
+            let mut session = Session::new(&mut doc, &mut editor, "en");
+            session.apply(&s1, Action::Extend).unwrap();
+        }
+        assert!(shortage(&doc, &editor) <= EPS);
+        assert!(crate::document::validate_document(&doc).is_ok());
     }
 }

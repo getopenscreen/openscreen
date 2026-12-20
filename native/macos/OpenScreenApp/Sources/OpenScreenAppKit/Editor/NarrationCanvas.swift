@@ -56,8 +56,20 @@ struct NarrationCanvas: NSViewRepresentable {
     }
 }
 
-private final class NarrationToolbarButton: NSButton {
+final class NarrationToolbarButton: NSButton {
+    var isActivePill: Bool = false
+    var horizontalPadding: CGFloat = 9
+    var verticalPadding: CGFloat = 4
+
     override var acceptsFirstResponder: Bool { false }
+
+    override var intrinsicContentSize: NSSize {
+        let base = super.intrinsicContentSize
+        return NSSize(
+            width: max(28, ceil(base.width) + horizontalPadding * 2),
+            height: max(25, ceil(base.height) + verticalPadding * 2)
+        )
+    }
 
     override func resetCursorRects() {
         discardCursorRects()
@@ -293,6 +305,7 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate, NSViewToolTipOwne
         preserveInsertMode: Bool? = nil
     ) {
         guard let value, force || view != value || colors?.isDark != palette.isDark else { return }
+        let sheetChanged = (view != value)
         let wasToolbarVisible = isToolbarVisible
         let was = selection.lowerBound
         colors = palette
@@ -333,6 +346,10 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate, NSViewToolTipOwne
         if preserveSelection == nil, value.caret != nil { scrollRangeToVisible(selectedRange()) }
         if let preserveInsertMode {
             insertMode = preserveInsertMode
+            insertionPointColor = insertMode ? .systemOrange : .systemTeal
+        } else if sheetChanged, let reportedMode = value.mode?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                  reportedMode == "insert" || reportedMode == "overtype" {
+            insertMode = (reportedMode == "insert")
             insertionPointColor = insertMode ? .systemOrange : .systemTeal
         } else if !editingRun {
             updateMode()
@@ -759,15 +776,33 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate, NSViewToolTipOwne
         let focus = view.at(selected.lowerBound)
         let picked = selected.isEmpty ? focus.map { [$0] } ?? [] :
             view.pieces.filter { !$0.silence && $0.start < selected.upperBound && $0.end > selected.lowerBound }
+        let hasSpeech = picked.contains(where: { !$0.silence })
+        let voiceActive = hasSpeech && picked.allSatisfy { $0.voiceRequested || $0.generatedVoice }
+        let cameraActive = hasSpeech && picked.allSatisfy(\.cameraRequested)
+
         let stack = NarrationToolbarView()
-        stack.orientation = .horizontal
-        stack.spacing = 4
-        stack.edgeInsets = NSEdgeInsets(top: 4, left: 6, bottom: 4, right: 6)
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 5
+        stack.edgeInsets = NSEdgeInsets(top: 6, left: 7, bottom: 6, right: 7)
         stack.wantsLayer = true
-        stack.layer?.backgroundColor = NSColor(colors.surface2).cgColor
-        stack.layer?.cornerRadius = 9
+        let popoverBg = colors.isDark
+            ? NSColor(srgbRed: 0.08, green: 0.10, blue: 0.14, alpha: 0.96)
+            : NSColor(srgbRed: 0.99, green: 0.99, blue: 1.0, alpha: 0.98)
+        let popoverBorder = colors.isDark
+            ? NSColor.white.withAlphaComponent(0.16)
+            : NSColor.black.withAlphaComponent(0.14)
+        stack.layer?.backgroundColor = popoverBg.cgColor
+        stack.layer?.cornerRadius = 10
         stack.layer?.borderWidth = 1
-        stack.layer?.borderColor = NSColor(colors.border).cgColor
+        stack.layer?.borderColor = popoverBorder.cgColor
+        stack.shadow = {
+            let s = NSShadow()
+            s.shadowBlurRadius = 12
+            s.shadowOffset = NSSize(width: 0, height: -3)
+            s.shadowColor = NSColor.black.withAlphaComponent(colors.isDark ? 0.45 : 0.16)
+            return s
+        }()
         stack.onCursorExit = { [weak self] windowPoint in
             guard let self else { return }
             if let cursor = self.desiredCursor(atWindowPoint: windowPoint) {
@@ -776,30 +811,160 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate, NSViewToolTipOwne
                 NSCursor.arrow.set()
             }
         }
-        func button(_ title: String, _ tag: Int, _ help: String, _ active: Bool = false, symbol: Bool = true) {
+
+        let brandAccent = NSColor(colors.brand)
+        let idleFill = colors.isDark
+            ? NSColor.white.withAlphaComponent(0.06)
+            : NSColor.black.withAlphaComponent(0.045)
+        let idleBorder = colors.isDark
+            ? NSColor.white.withAlphaComponent(0.12)
+            : NSColor.black.withAlphaComponent(0.10)
+        let idleFg = NSColor(colors.fg)
+
+        func makePillButton(
+            title: String,
+            symbolName: String? = nil,
+            tag: Int,
+            help: String,
+            active: Bool = false,
+            accent: NSColor = brandAccent,
+            isKeycap: Bool = false
+        ) -> NarrationToolbarButton {
             let b = NarrationToolbarButton(title: title, target: self, action: #selector(contextAction(_:)))
             b.tag = tag
+            b.isActivePill = active
             b.bezelStyle = .inline
             b.isBordered = false
             b.refusesFirstResponder = true
             b.toolTip = help
             b.setAccessibilityLabel(help)
-            b.font = .systemFont(ofSize: 12, weight: .medium)
-            if symbol { b.image = NSImage(systemSymbolName: title, accessibilityDescription: help); b.title = "" }
-            b.contentTintColor = active ? .systemTeal : NSColor(colors.fg)
-            b.widthAnchor.constraint(greaterThanOrEqualToConstant: 27).isActive = true
-            b.heightAnchor.constraint(equalToConstant: 24).isActive = true
-            stack.addArrangedSubview(b)
+            b.wantsLayer = true
+            b.layer?.cornerRadius = 6.5
+            b.layer?.borderWidth = 1.0
+            b.horizontalPadding = isKeycap ? 7 : 9
+            b.verticalPadding = 3.5
+
+            let fgColor = active ? accent : idleFg
+            let fillColor = active
+                ? accent.withAlphaComponent(colors.isDark ? 0.24 : 0.16)
+                : idleFill
+            let borderColor = active
+                ? accent.withAlphaComponent(colors.isDark ? 0.80 : 0.65)
+                : idleBorder
+            b.layer?.backgroundColor = fillColor.cgColor
+            b.layer?.borderColor = borderColor.cgColor
+
+            let font = isKeycap
+                ? NSFont.monospacedSystemFont(ofSize: 11, weight: .semibold)
+                : NSFont.systemFont(ofSize: 11.5, weight: active ? .semibold : .medium)
+            b.font = font
+            b.attributedTitle = NSAttributedString(
+                string: title,
+                attributes: [.font: font, .foregroundColor: fgColor]
+            )
+            if let symbolName {
+                let symCfg = NSImage.SymbolConfiguration(pointSize: isKeycap ? 10.5 : 11, weight: active ? .semibold : .medium)
+                if let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: help)?
+                    .withSymbolConfiguration(symCfg) {
+                    b.image = img
+                    b.imagePosition = title.isEmpty ? .imageOnly : .imageLeading
+                    b.imageHugsTitle = true
+                }
+            }
+            b.contentTintColor = fgColor
+            b.heightAnchor.constraint(equalToConstant: 25).isActive = true
+            return b
         }
-        button(fr ? "Insertion" : "Insert", 0, fr ? "Insertion · prolonge sur image figée" : "Insert · extend with a held frame", insertMode, symbol: false)
-        button(fr ? "Refrappe" : "Overtype", 1, fr ? "Refrappe · conserve la durée" : "Overtype · keep duration", !insertMode, symbol: false)
-        if picked.contains(where: { !$0.silence }) {
-            button("waveform", 2, fr ? "Refaire la voix" : "Regenerate voice", picked.allSatisfy { $0.voiceRequested || $0.generatedVoice })
-            button("video", 3, fr ? "Refaire la caméra" : "Regenerate camera", picked.allSatisfy(\.cameraRequested))
-            button("speaker.slash", 4, fr ? "Effacer la voix · ⌫" : "Erase voice · ⌫")
+
+        let modeRow = NSStackView()
+        modeRow.orientation = .horizontal
+        modeRow.alignment = .centerY
+        modeRow.spacing = 5
+        modeRow.addArrangedSubview(
+            makePillButton(
+                title: fr ? "Insertion" : "Insert",
+                tag: 0,
+                help: fr ? "Insertion · prolonge sur image figée" : "Insert · extend with a held frame",
+                active: insertMode,
+                accent: .systemOrange
+            )
+        )
+        modeRow.addArrangedSubview(
+            makePillButton(
+                title: fr ? "Refrappe" : "Overtype",
+                tag: 1,
+                help: fr ? "Refrappe · conserve la durée" : "Overtype · keep duration",
+                active: !insertMode,
+                accent: brandAccent
+            )
+        )
+        if !hasSpeech {
+            modeRow.addArrangedSubview(
+                makePillButton(
+                    title: "⌃⌫",
+                    symbolName: "scissors",
+                    tag: 5,
+                    help: fr ? "Couper la vidéo · ⌃⌫" : "Cut video · ⌃⌫",
+                    active: false,
+                    accent: .systemRed,
+                    isKeycap: true
+                )
+            )
         }
-        button("scissors", 5, fr ? "Couper la vidéo · ⌃⌫" : "Cut video · ⌃⌫")
+        stack.addArrangedSubview(modeRow)
+
+        if hasSpeech {
+            let mediaRow = NSStackView()
+            mediaRow.orientation = .horizontal
+            mediaRow.alignment = .centerY
+            mediaRow.spacing = 5
+            mediaRow.addArrangedSubview(
+                makePillButton(
+                    title: fr ? "Voix" : "Voice",
+                    symbolName: voiceActive ? "checkmark.circle.fill" : "waveform",
+                    tag: 2,
+                    help: fr ? "Refaire la voix" : "Regenerate voice",
+                    active: voiceActive,
+                    accent: .systemPurple
+                )
+            )
+            mediaRow.addArrangedSubview(
+                makePillButton(
+                    title: fr ? "Caméra" : "Camera",
+                    symbolName: cameraActive ? "checkmark.circle.fill" : "video",
+                    tag: 3,
+                    help: fr ? "Refaire la caméra" : "Regenerate camera",
+                    active: cameraActive,
+                    accent: .systemBlue
+                )
+            )
+            mediaRow.addArrangedSubview(
+                makePillButton(
+                    title: "⌫",
+                    symbolName: "speaker.slash",
+                    tag: 4,
+                    help: fr ? "Effacer la voix · ⌫" : "Erase voice · ⌫",
+                    active: false,
+                    accent: idleFg,
+                    isKeycap: true
+                )
+            )
+            mediaRow.addArrangedSubview(
+                makePillButton(
+                    title: "⌃⌫",
+                    symbolName: "scissors",
+                    tag: 5,
+                    help: fr ? "Couper la vidéo · ⌃⌫" : "Cut video · ⌃⌫",
+                    active: false,
+                    accent: .systemRed,
+                    isKeycap: true
+                )
+            )
+            stack.addArrangedSubview(mediaRow)
+        }
+
         let visible = visibleRect
+        stack.layoutSubtreeIfNeeded()
         let size = stack.fittingSize
         let loc = selectedRange().location
         let y: CGFloat
@@ -812,7 +977,8 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate, NSViewToolTipOwne
             y = layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: clampedLoc), effectiveRange: nil).minY + textContainerOrigin.y
         }
         let barY = y + 25 + size.height <= visible.maxY ? y + 25 : max(visible.minY, y - size.height - 2)
-        stack.frame = NSRect(x: max(GutterLayout.leftMargin, visible.maxX - size.width - 10), y: barY, width: size.width, height: size.height)
+        let barX = max(visible.minX + 6, min(visible.maxX - size.width - 8, max(GutterLayout.leftMargin, visible.maxX - size.width - 10)))
+        stack.frame = NSRect(x: barX, y: barY, width: size.width, height: size.height)
         addSubview(stack)
         stack.layoutSubtreeIfNeeded()
         toolbar = stack

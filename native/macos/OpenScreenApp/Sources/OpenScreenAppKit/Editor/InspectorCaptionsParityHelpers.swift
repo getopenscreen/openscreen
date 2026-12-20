@@ -1,8 +1,10 @@
 import AppKit
+import CoreImage
 import Foundation
 import OpenScreenCoreBridge
 import SwiftUI
 import UniformTypeIdentifiers
+import Vision
 
 // MARK: - Recording Fill & Original Format (`fx.format_and_fill`)
 
@@ -21,12 +23,13 @@ public extension AppDocumentController {
         composition.formatFollowCursor ? .fill : .fit
     }
 
-    /// Persists Recording Fill (`Fit` / `Fill`) into `composition.formatFollowCursor`
-    /// with undo history, Metal preview refresh, and core scene synchronization.
+    /// Persists Recording Fill (`Fit` / `Fill`, shown in v2.5 as `Whole` / `Follow cursor`)
+    /// into `composition.formatFollowCursor` with undo history, Metal preview refresh, and core scene sync.
     func setRecordingFillMode(_ mode: RecordingFillMode) {
         let follow = (mode == .fill)
         mutateComposition { comp in
             comp.formatFollowCursor = follow
+            comp.formatFollowCursorExplicit = true
         }
     }
 
@@ -52,41 +55,65 @@ public extension AppDocumentController {
         return "\(rw / g):\(rh / g) · \(rw)×\(rh)"
     }
 
+    /// Updates the zoom 3D camera tilt preset for a zoom region (or all coalesced siblings).
+    /// Selecting `.orbit` automatically sets `focusMode = "auto"` (matching v2.5 & Windows).
+    func setZoom3DTiltPreset(id: String, preset: Zoom3DTiltPreset, siblingIds: [String]? = nil) {
+        let ids = (siblingIds?.isEmpty == false ? siblingIds! : [id])
+        mutate { doc in
+            for idx in doc.zoomRanges.indices where ids.contains(doc.zoomRanges[idx].id) {
+                doc.zoomRanges[idx].rotationPreset = preset.modelValue
+                if preset == .orbit {
+                    doc.zoomRanges[idx].focusMode = "auto"
+                }
+            }
+        }
+    }
+
     /// Safely mutates a zoom region by stable ID (avoiding stale array indices).
+    /// When `siblingIds` is provided (for coalesced multi-clip pills), updates all fragments atomically.
     func updateZoomRegion(
         id: String,
+        siblingIds: [String]? = nil,
         recordUndo: Bool = true,
         _ transform: (inout AxcutZoomRegionModel) -> Void
     ) {
-        guard document.zoomRanges.contains(where: { $0.id == id }) else { return }
+        let targetIds = Set(siblingIds?.isEmpty == false ? siblingIds! : [id])
+        guard document.zoomRanges.contains(where: { targetIds.contains($0.id) }) else { return }
         if recordUndo {
             mutate { doc in
-                guard let idx = doc.zoomRanges.firstIndex(where: { $0.id == id }) else { return }
-                transform(&doc.zoomRanges[idx])
+                for idx in doc.zoomRanges.indices where targetIds.contains(doc.zoomRanges[idx].id) {
+                    transform(&doc.zoomRanges[idx])
+                }
             }
         } else {
-            guard let idx = document.zoomRanges.firstIndex(where: { $0.id == id }) else { return }
-            transform(&document.zoomRanges[idx])
+            for idx in document.zoomRanges.indices where targetIds.contains(document.zoomRanges[idx].id) {
+                transform(&document.zoomRanges[idx])
+            }
             dirty = true
             syncCoreDocumentFromModel()
         }
     }
 
     /// Safely mutates an annotation region by stable ID (supporting continuous drag without undo flood).
+    /// When `siblingIds` is provided (for coalesced multi-clip pills), updates all fragments atomically.
     func updateAnnotationRegion(
         id: String,
+        siblingIds: [String]? = nil,
         recordUndo: Bool = true,
         _ transform: (inout AxcutAnnotationRegionModel) -> Void
     ) {
-        guard document.annotations.contains(where: { $0.id == id }) else { return }
+        let targetIds = Set(siblingIds?.isEmpty == false ? siblingIds! : [id])
+        guard document.annotations.contains(where: { targetIds.contains($0.id) }) else { return }
         if recordUndo {
             mutate { doc in
-                guard let idx = doc.annotations.firstIndex(where: { $0.id == id }) else { return }
-                transform(&doc.annotations[idx])
+                for idx in doc.annotations.indices where targetIds.contains(doc.annotations[idx].id) {
+                    transform(&doc.annotations[idx])
+                }
             }
         } else {
-            guard let idx = document.annotations.firstIndex(where: { $0.id == id }) else { return }
-            transform(&document.annotations[idx])
+            for idx in document.annotations.indices where targetIds.contains(document.annotations[idx].id) {
+                transform(&document.annotations[idx])
+            }
             dirty = true
             syncCoreDocumentFromModel()
         }
@@ -162,6 +189,37 @@ public enum WebcamCropCorner: String, CaseIterable, Identifiable, Sendable {
     public var id: String { rawValue }
 }
 
+/// All 8 interactive crop box handles (4 corners + 4 edges) for free-aspect webcam framing.
+public enum WebcamCropHandle: String, CaseIterable, Identifiable, Sendable {
+    case topLeft
+    case top
+    case topRight
+    case right
+    case bottomRight
+    case bottom
+    case bottomLeft
+    case left
+
+    public var id: String { rawValue }
+}
+
+/// Free-aspect normalized webcam crop rect (`0...1`) persisted to `legacyEditor["webcamCropRegion"]`.
+public struct WebcamCropRect: Equatable, Sendable {
+    public var x: Double
+    public var y: Double
+    public var width: Double
+    public var height: Double
+
+    public static let full = WebcamCropRect(x: 0.0, y: 0.0, width: 1.0, height: 1.0)
+
+    public init(x: Double, y: Double, width: Double, height: Double) {
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+    }
+}
+
 public struct WebcamCropNormalizedRect: Equatable, Sendable {
     public let x: Double
     public let y: Double
@@ -178,6 +236,77 @@ public enum WebcamCropMath {
     public static let minZoom: Double = 1.0
     public static let maxZoom: Double = 3.0
     public static let minSide: Double = 1.0 / maxZoom
+    public static let minFreeSide: Double = 0.15
+
+    /// Resolves the current free-aspect normalized crop rect (`0...1`) from composition settings.
+    public static func rect(from comp: EditorCompositionSettings) -> WebcamCropRect {
+        if let region = comp.webcamCropRegion {
+            return WebcamCropRect(x: region.x, y: region.y, width: region.width, height: region.height)
+        }
+        return .full
+    }
+
+    /// Pans a free-aspect crop rect inside `[0, 1] × [0, 1]` without changing its width or height.
+    public static func panRect(
+        start: WebcamCropRect,
+        deltaX: Double,
+        deltaY: Double
+    ) -> WebcamCropRect {
+        let w = min(1.0, max(minFreeSide, start.width.isFinite ? start.width : 1.0))
+        let h = min(1.0, max(minFreeSide, start.height.isFinite ? start.height : 1.0))
+        let dx = deltaX.isFinite ? deltaX : 0.0
+        let dy = deltaY.isFinite ? deltaY : 0.0
+        let nx = min(max(0.0, 1.0 - w), max(0.0, start.x + dx))
+        let ny = min(max(0.0, 1.0 - h), max(0.0, start.y + dy))
+        return WebcamCropRect(x: nx, y: ny, width: w, height: h)
+    }
+
+    /// Resizes a free-aspect crop rect by dragging any of the 4 corners or 4 edges independently.
+    /// Enforces `minFreeSide` (`0.15`) on width and height and clamps strictly within `[0, 1]`.
+    public static func resizeRect(
+        start: WebcamCropRect,
+        handle: WebcamCropHandle,
+        deltaX: Double,
+        deltaY: Double
+    ) -> WebcamCropRect {
+        let dx = deltaX.isFinite ? deltaX : 0.0
+        let dy = deltaY.isFinite ? deltaY : 0.0
+
+        var left = min(1.0 - minFreeSide, max(0.0, start.x))
+        var top = min(1.0 - minFreeSide, max(0.0, start.y))
+        var right = min(1.0, max(left + minFreeSide, start.x + start.width))
+        var bottom = min(1.0, max(top + minFreeSide, start.y + start.height))
+
+        switch handle {
+        case .left:
+            left = min(right - minFreeSide, max(0.0, left + dx))
+        case .right:
+            right = max(left + minFreeSide, min(1.0, right + dx))
+        case .top:
+            top = min(bottom - minFreeSide, max(0.0, top + dy))
+        case .bottom:
+            bottom = max(top + minFreeSide, min(1.0, bottom + dy))
+        case .topLeft:
+            left = min(right - minFreeSide, max(0.0, left + dx))
+            top = min(bottom - minFreeSide, max(0.0, top + dy))
+        case .topRight:
+            right = max(left + minFreeSide, min(1.0, right + dx))
+            top = min(bottom - minFreeSide, max(0.0, top + dy))
+        case .bottomLeft:
+            left = min(right - minFreeSide, max(0.0, left + dx))
+            bottom = max(top + minFreeSide, min(1.0, bottom + dy))
+        case .bottomRight:
+            right = max(left + minFreeSide, min(1.0, right + dx))
+            bottom = max(top + minFreeSide, min(1.0, bottom + dy))
+        }
+
+        return WebcamCropRect(
+            x: left,
+            y: top,
+            width: max(minFreeSide, right - left),
+            height: max(minFreeSide, bottom - top)
+        )
+    }
 
     /// Computes normalized crop rect (`0...1`) matching `EditorCompositionSettings.webcamCropRegion`
     /// and `openscreen_core::scene::parse_webcam_crop_pan`.
@@ -880,5 +1009,543 @@ public enum CaptionFileExportService {
         } catch {
             return .failure(error)
         }
+    }
+}
+
+// MARK: - v2.5 Background Gradients, Color Palette & One-Color Gradient Builder
+
+/// Canonical v2.5 background catalog matching `src/components/ai-edition/RightPanes.tsx:267-303`
+/// and `src/lib/gradientBuilder.ts:10-63`.
+public enum BackgroundPaletteCatalog {
+    /// Exact 16 v2.5 gradient presets (rendered in an 8-column grid).
+    public static let gradPresets: [String] = [
+        "linear-gradient(135deg, #eaebed, #bcc0c6)",
+        "linear-gradient(135deg, #3b82f6, #8b5cf6)",
+        "linear-gradient(135deg, #8b5cf6, #ec4899)",
+        "linear-gradient(135deg, #f97316, #ec4899)",
+        "linear-gradient(135deg, #f59e0b, #f97316)",
+        "linear-gradient(135deg, #10b981, #3b82f6)",
+        "linear-gradient(135deg, #22c55e, #10b981)",
+        "linear-gradient(135deg, #6b7280, #16171d)",
+        "linear-gradient(135deg, #ec4899, #ef4444)",
+        "linear-gradient(135deg, #3b82f6, #22c55e)",
+        "linear-gradient(135deg, #8b5cf6, #3b82f6)",
+        "linear-gradient(135deg, #f59e0b, #ef4444)",
+        "linear-gradient(135deg, #16171d, #1e293b)",
+        "linear-gradient(135deg, #34d399, #3b82f6)",
+        "linear-gradient(135deg, #ef4444, #8b5cf6)",
+        "linear-gradient(135deg, #bcc0c6, #eaebed)",
+    ]
+
+    /// Legacy 4 macOS CSS gradients retained ONLY for backwards-compatible project hydration.
+    public static let legacyFourGradPresets: [String] = [
+        "linear-gradient(135deg, #1e293b 0%, #0f172a 100%)",
+        "linear-gradient(135deg, #312e81 0%, #1e1b4b 100%)",
+        "linear-gradient(135deg, #064e3b 0%, #0f172a 100%)",
+        "linear-gradient(135deg, #7c2d12 0%, #1c1917 100%)",
+    ]
+
+    /// Exact 16 v2.5 solid color swatches (rendered in an 8-column grid).
+    public static let colorPalette: [String] = [
+        "#16171d",
+        "#6b7280",
+        "#bcc0c6",
+        "#eaebed",
+        "#ffffff",
+        "#10b981",
+        "#0ea371",
+        "#34d399",
+        "#f59e0b",
+        "#ef4444",
+        "#3b82f6",
+        "#8b5cf6",
+        "#ec4899",
+        "#f97316",
+        "#22c55e",
+        "#1e293b",
+    ]
+
+    /// Normalizes a `#rgb` or `#rrggbb` string (with or without leading `#`) to lowercase `#rrggbb`.
+    public static func normalizeHex(_ raw: String) -> String? {
+        let stripped = raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "#"))
+            .lowercased()
+        let expanded: String
+        if stripped.count == 3 {
+            expanded = stripped.map { "\($0)\($0)" }.joined()
+        } else if stripped.count == 6 {
+            expanded = stripped
+        } else {
+            return nil
+        }
+        guard expanded.allSatisfy({ ("0"..."9").contains($0) || ("a"..."f").contains($0) }) else {
+            return nil
+        }
+        return "#\(expanded)"
+    }
+
+    public static func rgbComponents(from hex: String) -> (r: Int, g: Int, b: Int)? {
+        guard let norm = normalizeHex(hex),
+              let val = UInt32(norm.dropFirst(), radix: 16) else {
+            return nil
+        }
+        return (
+            r: Int((val >> 16) & 0xFF),
+            g: Int((val >> 8) & 0xFF),
+            b: Int(val & 0xFF)
+        )
+    }
+
+    public static func hexString(r: Int, g: Int, b: Int) -> String {
+        let cr = min(255, max(0, r))
+        let cg = min(255, max(0, g))
+        let cb = min(255, max(0, b))
+        return String(format: "#%02x%02x%02x", cr, cg, cb)
+    }
+
+    public static func hexString(from nsColor: NSColor) -> String {
+        guard let srgb = nsColor.usingColorSpace(.sRGB) else { return "#3b82f6" }
+        let r = Int((min(1.0, max(0.0, srgb.redComponent)) * 255.0).rounded())
+        let g = Int((min(1.0, max(0.0, srgb.greenComponent)) * 255.0).rounded())
+        let b = Int((min(1.0, max(0.0, srgb.blueComponent)) * 255.0).rounded())
+        return hexString(r: r, g: g, b: b)
+    }
+
+    public static func swiftUIColor(hex: String, fallback: Color = Color(red: 0x3b / 255.0, green: 0x82 / 255.0, blue: 0xf6 / 255.0)) -> Color {
+        guard let rgb = rgbComponents(from: hex) else { return fallback }
+        return Color(
+            red: Double(rgb.r) / 255.0,
+            green: Double(rgb.g) / 255.0,
+            blue: Double(rgb.b) / 255.0
+        )
+    }
+
+    private static func rgbToHsl(r: Int, g: Int, b: Int) -> (h: Double, s: Double, l: Double) {
+        let rn = Double(r) / 255.0
+        let gn = Double(g) / 255.0
+        let bn = Double(b) / 255.0
+        let mx = max(rn, max(gn, bn))
+        let mn = min(rn, min(gn, bn))
+        let l = (mx + mn) / 2.0
+        let d = mx - mn
+        if d == 0.0 {
+            return (0.0, 0.0, l * 100.0)
+        }
+        let s = d / (1.0 - abs(2.0 * l - 1.0))
+        var h: Double
+        if mx == rn {
+            h = ((gn - bn) / d).truncatingRemainder(dividingBy: 6.0)
+        } else if mx == gn {
+            h = (bn - rn) / d + 2.0
+        } else {
+            h = (rn - gn) / d + 4.0
+        }
+        h = (h * 60.0 + 360.0).truncatingRemainder(dividingBy: 360.0)
+        return (h, s * 100.0, l * 100.0)
+    }
+
+    private static func hslToHex(h: Double, s: Double, l: Double) -> String {
+        let sn = s / 100.0
+        let ln = l / 100.0
+        let c = (1.0 - abs(2.0 * ln - 1.0)) * sn
+        let hMod = ((h.truncatingRemainder(dividingBy: 360.0)) + 360.0).truncatingRemainder(dividingBy: 360.0)
+        let x = c * (1.0 - abs((hMod / 60.0).truncatingRemainder(dividingBy: 2.0) - 1.0))
+        let m = ln - c / 2.0
+        let (rp, gp, bp): (Double, Double, Double)
+        if hMod < 60.0 {
+            (rp, gp, bp) = (c, x, 0.0)
+        } else if hMod < 120.0 {
+            (rp, gp, bp) = (x, c, 0.0)
+        } else if hMod < 180.0 {
+            (rp, gp, bp) = (0.0, c, x)
+        } else if hMod < 240.0 {
+            (rp, gp, bp) = (0.0, x, c)
+        } else if hMod < 300.0 {
+            (rp, gp, bp) = (x, 0.0, c)
+        } else {
+            (rp, gp, bp) = (c, 0.0, x)
+        }
+        return hexString(
+            r: Int(((rp + m) * 255.0).rounded()),
+            g: Int(((gp + m) * 255.0).rounded()),
+            b: Int(((bp + m) * 255.0).rounded())
+        )
+    }
+
+    /// Exact v2.5 `oneColorGradient(hex)` (`src/lib/gradientBuilder.ts:10-28`):
+    /// 135°, HSL lightness clamped `[35, 85]`, stop 2 shifts hue `+18°` and lightness `±12%`.
+    public static func oneColorGradient(hex: String) -> String {
+        let norm = normalizeHex(hex) ?? "#3b82f6"
+        guard let rgb = rgbComponents(from: norm) else {
+            return "linear-gradient(135deg, #3b82f6, #8b5cf6)"
+        }
+        let (h, s, l) = rgbToHsl(r: rgb.r, g: rgb.g, b: rgb.b)
+        let fromL = min(85.0, max(35.0, l))
+        let toL = (fromL - 12.0 >= 35.0) ? (fromL - 12.0) : (fromL + 12.0)
+        let from = hslToHex(h: h, s: s, l: fromL)
+        let to = hslToHex(h: (h + 18.0).truncatingRemainder(dividingBy: 360.0), s: s, l: toL)
+        return "linear-gradient(135deg, \(from), \(to))"
+    }
+
+    /// Builds a canonical 2-stop CSS linear gradient string.
+    public static func customGradient(angleDeg: Double, startHex: String, endHex: String) -> String {
+        let angle = Int(((angleDeg.isFinite ? angleDeg : 135.0).truncatingRemainder(dividingBy: 360.0) + 360.0)
+            .truncatingRemainder(dividingBy: 360.0)
+            .rounded())
+        let c1 = normalizeHex(startHex) ?? "#3b82f6"
+        let c2 = normalizeHex(endHex) ?? "#8b5cf6"
+        return "linear-gradient(\(angle)deg, \(c1), \(c2))"
+    }
+
+    /// Extracts `(angleDeg, startHex, endHex)` from a CSS linear-gradient string.
+    public static func gradientStops(_ css: String) -> (angleDeg: Double, startHex: String, endHex: String) {
+        switch WebcamCustomBackgroundSpec.parse(css) {
+        case let .gradient(angleDeg, startHex, endHex):
+            return (
+                angleDeg: angleDeg,
+                startHex: normalizeHex(startHex) ?? "#3b82f6",
+                endHex: normalizeHex(endHex) ?? "#8b5cf6"
+            )
+        case let .solid(hex):
+            let norm = normalizeHex(hex) ?? "#3b82f6"
+            return (135.0, norm, norm)
+        case .image:
+            return (135.0, "#3b82f6", "#8b5cf6")
+        }
+    }
+
+    /// First color stop of a CSS gradient string (used to seed the one-color picker).
+    public static func gradientSeedColor(_ css: String) -> String {
+        gradientStops(css).startHex
+    }
+
+    /// Matches a CSS gradient string against the canonical 16 v2.5 presets (normalizing whitespace/case).
+    public static func presetIndex(for css: String) -> Int? {
+        let normalized = canonicalGradientKey(css)
+        if let idx = gradPresets.firstIndex(where: { canonicalGradientKey($0) == normalized }) {
+            return idx
+        }
+        return nil
+    }
+
+    private static func canonicalGradientKey(_ css: String) -> String {
+        let parsed = gradientStops(css)
+        return "\(Int(parsed.angleDeg.rounded()))|\(parsed.startHex)|\(parsed.endHex)"
+    }
+
+    /// Renders a CSS `linear-gradient(...)` into a SwiftUI `LinearGradient` respecting angle and stops.
+    public static func swiftUIGradient(from css: String) -> LinearGradient {
+        let stops = gradientStops(css)
+        let rad = stops.angleDeg * .pi / 180.0
+        let dx = sin(rad)
+        let dy = -cos(rad)
+        let start = UnitPoint(x: 0.5 - dx * 0.5, y: 0.5 - dy * 0.5)
+        let end = UnitPoint(x: 0.5 + dx * 0.5, y: 0.5 + dy * 0.5)
+        return LinearGradient(
+            colors: [swiftUIColor(hex: stops.startHex), swiftUIColor(hex: stops.endHex)],
+            startPoint: start,
+            endPoint: end
+        )
+    }
+}
+
+// MARK: - v2.5 Aspect Ratio `Auto` / `Original` & Recording Fill Availability
+
+public struct NativeFormatOption: Identifiable, Equatable, Sendable {
+    public let token: String
+    public let width: Int
+    public let height: Int
+
+    public var id: String { token }
+
+    public var label: String {
+        "\(token) · \(width)×\(height)"
+    }
+
+    public init(token: String, width: Int, height: Int) {
+        self.token = token
+        self.width = width
+        self.height = height
+    }
+}
+
+public enum FormatFillAvailability: Equatable, Sendable {
+    case available
+    case sameAspect
+    case unsupportedLayout
+    case deviceFrame
+    case auto
+}
+
+/// Canonical v2.5 output format helpers matching `src/lib/ai-edition/document/outputFormat.ts`
+/// and `src/components/ai-edition/RightPanes.tsx:2385-2534`.
+public enum OutputFormatHelper {
+    /// Exact 7 fixed aspect ratios in v2.5 4×2 grid order (following `"auto"` in slot 0).
+    public static let fixedPresets: [String] = [
+        "16:9",
+        "9:16",
+        "1:1",
+        "4:3",
+        "4:5",
+        "16:10",
+        "10:16",
+    ]
+
+    public static let aspectTolerance: Double = 0.01
+
+    public static func gcd(_ a: Int, _ b: Int) -> Int {
+        var x = abs(a)
+        var y = abs(b)
+        while y != 0 {
+            let t = x % y
+            x = y
+            y = t
+        }
+        return max(1, x)
+    }
+
+    public static func toAspectRatioToken(width: Int, height: Int) -> String {
+        let w = max(2, width)
+        let h = max(2, height)
+        let g = gcd(w, h)
+        return "\(w / g):\(h / g)"
+    }
+
+    public static func parseAspectRatioValue(_ token: String) -> Double? {
+        let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = trimmed.split(separator: ":")
+        guard parts.count == 2,
+              let w = Double(parts[0]),
+              let h = Double(parts[1]),
+              w > 0, h > 0 else {
+            return nil
+        }
+        return w / h
+    }
+
+    /// Post-crop, post-rotation effective dimensions for a single clip.
+    public static func clipEffectiveDimensions(
+        clip: AxcutClipModel,
+        assets: [AxcutAssetModel]
+    ) -> (width: Int, height: Int)? {
+        guard let video = assets.first(where: { $0.id == clip.assetId })?.video,
+              video.width > 0, video.height > 0 else {
+            return nil
+        }
+        let cropW = clip.cropRegion.map { max(0.05, min(1.0, $0.width)) } ?? 1.0
+        let cropH = clip.cropRegion.map { max(0.05, min(1.0, $0.height)) } ?? 1.0
+        var rw = max(2, Int((Double(video.width) * cropW).rounded()))
+        var rh = max(2, Int((Double(video.height) * cropH).rounded()))
+        if let rot = clip.rotation, rot == 90 || rot == 270 {
+            swap(&rw, &rh)
+        }
+        return (rw, rh)
+    }
+
+    /// Distinct post-crop clip shapes across the timeline, storing concrete `"W:H"` tokens.
+    public static func collectNativeFormats(
+        clips: [AxcutClipModel],
+        assets: [AxcutAssetModel]
+    ) -> [NativeFormatOption] {
+        var seenTokens: Set<String> = []
+        var options: [NativeFormatOption] = []
+        for clip in clips {
+            guard let dims = clipEffectiveDimensions(clip: clip, assets: assets) else { continue }
+            let token = toAspectRatioToken(width: dims.width, height: dims.height)
+            if seenTokens.insert(token).inserted {
+                options.append(NativeFormatOption(token: token, width: dims.width, height: dims.height))
+            }
+        }
+        return options
+    }
+
+    /// True iff all clips with known dimensions share the exact same effective pixel size (within 1px),
+    /// matching `isAutoFormatAvailable` in `outputFormat.ts`.
+    public static func isAutoFormatAvailable(
+        clips: [AxcutClipModel],
+        assets: [AxcutAssetModel]
+    ) -> Bool {
+        var firstDims: (Int, Int)?
+        for clip in clips {
+            guard let dims = clipEffectiveDimensions(clip: clip, assets: assets) else { continue }
+            if let first = firstDims {
+                if abs(first.0 - dims.width) > 1 || abs(first.1 - dims.height) > 1 {
+                    return false
+                }
+            } else {
+                firstDims = (dims.width, dims.height)
+            }
+        }
+        return true
+    }
+
+    /// Live `W×H` dimensions when `Auto` is available and at least one clip has valid dimensions.
+    public static func autoResolvedDimensions(
+        clips: [AxcutClipModel],
+        assets: [AxcutAssetModel]
+    ) -> (width: Int, height: Int)? {
+        guard isAutoFormatAvailable(clips: clips, assets: assets) else { return nil }
+        for clip in clips {
+            if let dims = clipEffectiveDimensions(clip: clip, assets: assets) {
+                return dims
+            }
+        }
+        return nil
+    }
+
+    /// Exact v2.5 `formatFillAvailability` gating for the `Recording: Whole | Follow cursor` control.
+    /// Hidden whenever `Auto`/Original, device frame != none, camera layout is DualFrame/VerticalStack/CameraOnly,
+    /// or every clip's aspect ratio already matches the target format within 1%.
+    public static func formatFillAvailability(
+        aspectRatio: String,
+        clips: [AxcutClipModel],
+        assets: [AxcutAssetModel],
+        framePreset: FramePreset,
+        layoutPreset: LayoutPresetModel
+    ) -> FormatFillAvailability {
+        let lower = aspectRatio.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lower.isEmpty || lower == "auto" || lower == "original" || lower == "native" {
+            return .auto
+        }
+        if framePreset != .none {
+            return .deviceFrame
+        }
+        switch layoutPreset {
+        case .dualFrame, .verticalStack, .cameraOnly:
+            return .unsupportedLayout
+        case .pictureInPicture, .noWebcam:
+            break
+        }
+        guard let targetAr = parseAspectRatioValue(aspectRatio) else {
+            return .sameAspect
+        }
+        var foundAnyClip = false
+        for clip in clips {
+            guard let dims = clipEffectiveDimensions(clip: clip, assets: assets),
+                  dims.height > 0 else { continue }
+            foundAnyClip = true
+            let clipAr = Double(dims.width) / Double(dims.height)
+            let relDiff = abs(clipAr - targetAr) / max(clipAr, targetAr)
+            if relDiff > aspectTolerance {
+                return .available
+            }
+        }
+        return foundAnyClip ? .sameAspect : .sameAspect
+    }
+}
+
+// MARK: - Cached One-Shot Webcam Thumbnail Segmentation (Inspector Live Preview)
+
+/// Computes a one-shot transparent-background subject cutout `NSImage` for the Webcam Inspector
+/// framing preview so Cutout, Blur, and Custom Wallpaper update live with zero re-segmentation
+/// during interactive crop dragging.
+/// Primary path: `NativeWebcamSegmenter` (ONNX, identical to export).
+/// Fallback path: Apple Vision `VNGeneratePersonSegmentationRequest` (built into macOS 13+).
+public enum WebcamThumbnailEffectCompositor {
+    public static func segmentCutout(from image: NSImage, configDir: URL?) -> NSImage? {
+        var rect = CGRect(origin: .zero, size: image.size)
+        guard let cgImage = image.cgImage(forProposedRect: &rect, context: nil, hints: nil),
+              cgImage.width > 0, cgImage.height > 0 else {
+            return nil
+        }
+
+        if let onnxCutout = segmentViaOnnx(cgImage: cgImage, configDir: configDir) {
+            return onnxCutout
+        }
+        return segmentViaVision(cgImage: cgImage)
+    }
+
+    private static func segmentViaOnnx(cgImage: CGImage, configDir: URL?) -> NSImage? {
+        let modelPath = OnnxSegmentationProbe.resolveModelPath(configDir: configDir)
+        let runtimePath = OnnxSegmentationProbe.resolveRuntimeDylibPath()
+        guard let segmenter = try? NativeWebcamSegmenter(modelPath: modelPath, runtimePath: runtimePath) else {
+            return nil
+        }
+        let width = cgImage.width
+        let height = cgImage.height
+        let bytesPerRow = width * 4
+        var bgra = [UInt8](repeating: 0, count: bytesPerRow * height)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGBitmapInfo(
+            rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        )
+        let drew: Bool = bgra.withUnsafeMutableBytes { rawBuf in
+            guard let base = rawBuf.baseAddress,
+                  let ctx = CGContext(
+                    data: base,
+                    width: width,
+                    height: height,
+                    bitsPerComponent: 8,
+                    bytesPerRow: bytesPerRow,
+                    space: colorSpace,
+                    bitmapInfo: bitmapInfo.rawValue
+                  ) else {
+                return false
+            }
+            ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard drew else { return nil }
+        var mask: [UInt8] = []
+        do {
+            try bgra.withUnsafeBufferPointer { buf in
+                guard let base = buf.baseAddress else { return }
+                try segmenter.segmentBGRA(
+                    bytes: base,
+                    width: width,
+                    height: height,
+                    bytesPerRow: bytesPerRow,
+                    into: &mask
+                )
+            }
+        } catch {
+            return nil
+        }
+        guard mask.count == NativeWebcamSegmenter.maskByteCount else { return nil }
+        return WebcamSegmentationController.applyMask(
+            to: cgImage,
+            mask: mask,
+            maskWidth: NativeWebcamSegmenter.maskWidth,
+            maskHeight: NativeWebcamSegmenter.maskHeight
+        )
+    }
+
+    private static func segmentViaVision(cgImage: CGImage) -> NSImage? {
+        let request = VNGeneratePersonSegmentationRequest()
+        request.qualityLevel = .balanced
+        request.outputPixelFormat = kCVPixelFormatType_OneComponent8
+        let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+        do {
+            try handler.perform([request])
+        } catch {
+            return nil
+        }
+        guard let maskBuffer = request.results?.first?.pixelBuffer else {
+            return nil
+        }
+        CVPixelBufferLockBaseAddress(maskBuffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(maskBuffer, .readOnly) }
+        let maskW = CVPixelBufferGetWidth(maskBuffer)
+        let maskH = CVPixelBufferGetHeight(maskBuffer)
+        let bpr = CVPixelBufferGetBytesPerRow(maskBuffer)
+        guard maskW > 0, maskH > 0,
+              let base = CVPixelBufferGetBaseAddress(maskBuffer)?.assumingMemoryBound(to: UInt8.self) else {
+            return nil
+        }
+        var packed = [UInt8](repeating: 0, count: maskW * maskH)
+        for row in 0..<maskH {
+            let srcOffset = row * bpr
+            let dstOffset = row * maskW
+            for col in 0..<maskW {
+                packed[dstOffset + col] = base[srcOffset + col]
+            }
+        }
+        return WebcamSegmentationController.applyMask(
+            to: cgImage,
+            mask: packed,
+            maskWidth: maskW,
+            maskHeight: maskH
+        )
     }
 }

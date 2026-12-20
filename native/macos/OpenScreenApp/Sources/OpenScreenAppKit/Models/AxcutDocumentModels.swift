@@ -701,6 +701,23 @@ public enum WebcamShape: String, CaseIterable, Codable, Sendable {
     case square
 }
 
+/// Canonical v2.5 Camera Shape proportions (`Square` | `Original` / `"rectangle"`),
+/// paired with continuous `webcamRoundness` (`0.0...1.0`) matching `src/lib/projectDefaults.ts`.
+public enum WebcamMaskProportion: String, CaseIterable, Identifiable, Codable, Sendable {
+    case square
+    case rectangle
+
+    public var id: String { rawValue }
+
+    /// Exact v2.5 `DEFAULT_WEBCAM_ROUNDNESS` (`square: 0.70`, `rectangle: 0.40`).
+    public var defaultRoundness: Double {
+        switch self {
+        case .square: return 0.70
+        case .rectangle: return 0.40
+        }
+    }
+}
+
 public struct EditorCompositionSettings: Equatable, Sendable {
     public var framePreset: FramePreset = .none
     public var frameTheme: String = "Dark"
@@ -711,6 +728,10 @@ public struct EditorCompositionSettings: Equatable, Sendable {
     public var motionBlur: Double = 0.0
     public var aspectRatio: String = "16:9"
     public var formatFollowCursor: Bool = false
+    /// Tracks whether the user (or saved project) explicitly chose `Whole` vs `Follow cursor`
+    /// so switching from `Auto` to a mismatched fixed format auto-defaults `formatFollowCursor = true`
+    /// only when unset (exact v2.5 `RightPanes.tsx` parity).
+    public var formatFollowCursorExplicit: Bool = false
     public var backgroundKind: BackgroundKind = .image
     public var wallpaperValue: String = "/wallpapers/wallpaper11.jpg"
     public var backgroundColorHex: String = "#0f172a"
@@ -721,6 +742,9 @@ public struct EditorCompositionSettings: Equatable, Sendable {
     public var layoutPreset: LayoutPresetModel = .pictureInPicture
     public var webcamSize: Double = 0.24
     public var webcamShape: WebcamShape = .rounded
+    /// Optional explicit v2.5 continuous corner rounding (`0.0...1.0`) persisted to `legacyEditor["webcamRoundness"]`.
+    /// When `nil`, falls back to legacy `webcamShape` defaults so pre-existing callers & tests remain intact.
+    public var webcamRoundness: Double? = nil
     public var webcamAnchor: String = "BottomRight"
     public var webcamBackgroundMode: String = "None"
     public var webcamBlurIntensity: Double = 0.5
@@ -733,6 +757,13 @@ public struct EditorCompositionSettings: Equatable, Sendable {
     public var webcamCropX: Double = 0.0
     public var webcamCropY: Double = 0.0
     public var webcamCropZoom: Double = 1.0
+    /// Free-aspect normalized webcam crop box (`0...1`), persisted directly to
+    /// `legacyEditor["webcamCropRegion"]` (`{ x, y, width, height }`) so corners and edges
+    /// resize width and height independently without a redundant zoom slider.
+    public var webcamCropRectX: Double = 0.0
+    public var webcamCropRectY: Double = 0.0
+    public var webcamCropRectWidth: Double = 1.0
+    public var webcamCropRectHeight: Double = 1.0
     public var editableCursorEnabled: Bool = true
     public var cursorAutoHide: Bool = false
     public var cursorTheme: String = "default"
@@ -753,20 +784,90 @@ public struct EditorCompositionSettings: Equatable, Sendable {
         set { cursorClickBounce = newValue ? 1.0 : 0.0 }
     }
 
-    public var isOriginalAspectRatio: Bool {
+    /// Canonical v2.5 camera mask proportion (`Square` vs `Original` / `"rectangle"`).
+    public var webcamMaskProportion: WebcamMaskProportion {
+        switch webcamShape {
+        case .square, .circle: return .square
+        case .rounded: return .rectangle
+        }
+    }
+
+    /// Effective continuous camera corner roundness (`0.0...1.0`), synced with `legacyEditor["webcamRoundness"]`.
+    public var resolvedWebcamRoundness: Double {
+        if let explicit = webcamRoundness, explicit.isFinite {
+            return min(1.0, max(0.0, explicit))
+        }
+        switch webcamShape {
+        case .circle: return 1.0
+        case .rounded: return 0.40
+        case .square: return 0.0
+        }
+    }
+
+    /// Selects v2.5 Camera Shape (`Square` or `Original`/`rectangle`).
+    /// If roundness was untouched (still at the previous shape's default), follows the new shape's default
+    /// (`0.70` for Square, `0.40` for Original); if user-tuned, preserves the custom roundness.
+    public mutating func selectWebcamMaskProportion(_ target: WebcamMaskProportion) {
+        let previous = webcamMaskProportion
+        let current = resolvedWebcamRoundness
+        let untouched = (webcamRoundness == nil)
+            || abs(current - previous.defaultRoundness) < 0.005
+            || (previous == .square && webcamShape == .square && abs(current - 0.0) < 0.005)
+        webcamShape = (target == .square) ? .square : .rounded
+        if untouched {
+            webcamRoundness = target.defaultRoundness
+        } else {
+            webcamRoundness = current
+        }
+    }
+
+    public mutating func setWebcamRoundness(_ value: Double) {
+        let clamped = min(1.0, max(0.0, value.isFinite ? value : webcamMaskProportion.defaultRoundness))
+        webcamRoundness = clamped
+    }
+
+    public var isAutoAspectRatio: Bool {
         let lower = aspectRatio.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return lower == "auto" || lower == "original" || lower == "native"
+        return lower == "auto" || lower == "original"
+    }
+
+    public var isLegacyNativeAspectRatio: Bool {
+        aspectRatio.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "native"
+    }
+
+    public var isOriginalAspectRatio: Bool {
+        isAutoAspectRatio || isLegacyNativeAspectRatio
+    }
+
+    private var hasExplicitFreeWebcamCropRect: Bool {
+        abs(webcamCropRectX) > 1e-4
+            || abs(webcamCropRectY) > 1e-4
+            || abs(webcamCropRectWidth - 1.0) > 1e-4
+            || abs(webcamCropRectHeight - 1.0) > 1e-4
     }
 
     public var hasCustomWebcamCrop: Bool {
-        abs(webcamCropZoom - 1.0) > 1e-4 || abs(webcamCropX) > 1e-4 || abs(webcamCropY) > 1e-4
+        hasExplicitFreeWebcamCropRect
+            || abs(webcamCropZoom - 1.0) > 1e-4
+            || abs(webcamCropX) > 1e-4
+            || abs(webcamCropY) > 1e-4
     }
 
-    /// Normalized source crop box (`0...1`) matching `openscreen_core::scene::parse_webcam_crop_pan`.
+    /// Normalized free-aspect source crop box (`0...1`), serialized to `legacyEditor["webcamCropRegion"]`
+    /// and read directly by `openscreen_core::scene`. Falls back to legacy `webcamCropX/Y/Zoom`
+    /// only when a caller sets those legacy fields without setting the free-aspect rect.
     public var webcamCropRegion: AxcutClipCropRegionModel? {
         guard hasCustomWebcamCrop else { return nil }
+        if hasExplicitFreeWebcamCropRect {
+            let minSide = 0.15
+            let w = min(1.0, max(minSide, webcamCropRectWidth.isFinite ? webcamCropRectWidth : 1.0))
+            let h = min(1.0, max(minSide, webcamCropRectHeight.isFinite ? webcamCropRectHeight : 1.0))
+            let x = min(max(0.0, 1.0 - w), max(0.0, webcamCropRectX.isFinite ? webcamCropRectX : 0.0))
+            let y = min(max(0.0, 1.0 - h), max(0.0, webcamCropRectY.isFinite ? webcamCropRectY : 0.0))
+            return AxcutClipCropRegionModel(x: x, y: y, width: w, height: h)
+        }
         let z = min(3.0, max(1.0, webcamCropZoom))
-        let side = min(1.0, max(0.1, 1.0 / z))
+        let side = min(1.0, max(0.15, 1.0 / z))
         let maxOffset = max(0.0, 1.0 - side)
         let cx = min(1.0, max(0.0, 0.5 + webcamCropX * 0.5))
         let cy = min(1.0, max(0.0, 0.5 + webcamCropY * 0.5))
@@ -778,10 +879,37 @@ public struct EditorCompositionSettings: Equatable, Sendable {
         )
     }
 
+    /// Updates the free-aspect webcam crop box and synchronizes legacy pan/zoom shadows for callers
+    /// that inspect `webcamCropX`/`webcamCropY`/`webcamCropZoom`.
+    public mutating func setWebcamCropRect(x: Double, y: Double, width: Double, height: Double) {
+        let minSide = 0.15
+        let w = min(1.0, max(minSide, width.isFinite ? width : 1.0))
+        let h = min(1.0, max(minSide, height.isFinite ? height : 1.0))
+        let clampedX = min(max(0.0, 1.0 - w), max(0.0, x.isFinite ? x : 0.0))
+        let clampedY = min(max(0.0, 1.0 - h), max(0.0, y.isFinite ? y : 0.0))
+        if abs(clampedX) < 1e-4 && abs(clampedY) < 1e-4 && abs(w - 1.0) < 1e-4 && abs(h - 1.0) < 1e-4 {
+            resetWebcamCrop()
+            return
+        }
+        webcamCropRectX = clampedX
+        webcamCropRectY = clampedY
+        webcamCropRectWidth = w
+        webcamCropRectHeight = h
+        let cx = clampedX + w * 0.5
+        let cy = clampedY + h * 0.5
+        webcamCropX = min(1.0, max(-1.0, (cx - 0.5) * 2.0))
+        webcamCropY = min(1.0, max(-1.0, (cy - 0.5) * 2.0))
+        webcamCropZoom = min(3.0, max(1.0, 1.0 / max(minSide, min(w, h))))
+    }
+
     public mutating func resetWebcamCrop() {
         webcamCropX = 0.0
         webcamCropY = 0.0
         webcamCropZoom = 1.0
+        webcamCropRectX = 0.0
+        webcamCropRectY = 0.0
+        webcamCropRectWidth = 1.0
+        webcamCropRectHeight = 1.0
     }
 
     public init() {}

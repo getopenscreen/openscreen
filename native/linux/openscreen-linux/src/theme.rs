@@ -308,6 +308,14 @@ impl ThemeTokensGtkExt for ThemeTokens {
         } else {
             "0 6px 20px rgba(16, 185, 129, 0.24)"
         };
+        let pill_active_bg = self
+            .brand
+            .with_alpha(if opaque { 0.34 } else { 0.22 })
+            .to_css_rgba();
+        let pill_active_border = self
+            .brand
+            .with_alpha(if opaque { 1.0 } else { 0.68 })
+            .to_css_rgba();
 
         format!(
             r#"
@@ -339,6 +347,14 @@ popover > contents {{
     border-radius: {r_popover}px;
     box-shadow: {panel_shadow};
     color: {fg};
+}}
+popover > contents button.flat {{
+    color: {fg};
+    border-radius: {r_control}px;
+}}
+popover > contents button.flat:hover {{
+    background-color: {surface_2};
+    color: {fg_emph};
 }}
 popover.openscreen-hud-popover > contents {{
     background-color: {osd_popover_bg};
@@ -1133,6 +1149,41 @@ window.osd.openscreen-camera-bubble,
     box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
     padding: 3px 4px;
 }}
+.openscreen-transcript-menu button.openscreen-transcript-pill {{
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    border: 1px solid transparent;
+    border-radius: {r_control}px;
+    color: {fg_2};
+    font-size: 12px;
+    font-weight: 500;
+    padding: 3px 8px;
+    min-height: 26px;
+}}
+.openscreen-transcript-menu button.openscreen-transcript-pill:hover {{
+    background-color: {surface_2};
+    color: {fg_emph};
+}}
+.openscreen-transcript-menu button.os-pill-active,
+.openscreen-transcript-menu button.toggle.os-pill-active,
+.openscreen-transcript-menu button.toggle:checked,
+button.os-pill-active {{
+    background-color: {pill_active_bg};
+    background-image: none;
+    box-shadow: none;
+    border: {panel_border_w} solid {pill_active_border};
+    border-radius: {r_control}px;
+    color: {brand};
+    font-weight: 600;
+}}
+.openscreen-transcript-menu button.os-pill-active:hover,
+.openscreen-transcript-menu button.toggle.os-pill-active:hover,
+.openscreen-transcript-menu button.toggle:checked:hover {{
+    background-color: {pill_active_bg};
+    border-color: {brand};
+    color: {fg_emph};
+}}
 paned.openscreen-split > separator {{
     background-color: transparent;
     min-width: 6px;
@@ -1287,6 +1338,7 @@ fn apply_interactive_cursors_widget(w: &gtk4::Widget) {
         {
             set_text_cursor(w);
         } else if w.is::<gtk4::Button>()
+            || w.is::<gtk4::ColorDialogButton>()
             || w.is::<gtk4::MenuButton>()
             || w.is::<gtk4::CheckButton>()
             || w.is::<gtk4::Switch>()
@@ -1460,6 +1512,7 @@ mod tests {
         assert!(css.contains(".openscreen-countdown-pill"));
         assert!(css.contains(".openscreen-rec-preview"));
         assert!(css.contains(".openscreen-rec-start-btn"));
+        assert!(css.contains(".os-pill-active"));
         assert!(css.contains("#10b981"));
     }
 

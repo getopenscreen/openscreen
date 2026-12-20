@@ -299,10 +299,168 @@ pub fn hit_test_edit_clip_trim(
     None
 }
 
-/// Electron `WebcamFraming` minimum crop size (1/3 = 300% zoom).
+/// Legacy `WebcamFraming` minimum uniform crop size (1/3 = 300% zoom).
 pub const WEBCAM_MIN_CROP_SIZE: f32 = 1.0 / 3.0;
 
-/// Compute normalized `SceneCrop` `[x, y, width, height]` from `WebcamFraming` `(size, pan_x, pan_y)`.
+/// Free-aspect `WebcamFraming` minimum normalized crop width/height (`#16`).
+pub const WEBCAM_FREE_MIN_CROP_SIZE: f32 = 0.15;
+
+/// Normalize a free-aspect webcam crop `[x, y, width, height]` inside `[0..1]` with independent
+/// minimum width/height of [`WEBCAM_FREE_MIN_CROP_SIZE`] (`0.15`).
+pub fn normalize_webcam_crop_rect(rect: [f32; 4]) -> [f32; 4] {
+    let w = if rect[2].is_finite() {
+        rect[2].clamp(WEBCAM_FREE_MIN_CROP_SIZE, 1.0)
+    } else {
+        1.0
+    };
+    let h = if rect[3].is_finite() {
+        rect[3].clamp(WEBCAM_FREE_MIN_CROP_SIZE, 1.0)
+    } else {
+        1.0
+    };
+    let x = if rect[0].is_finite() {
+        rect[0].clamp(0.0, (1.0 - w).max(0.0))
+    } else {
+        0.0
+    };
+    let y = if rect[1].is_finite() {
+        rect[1].clamp(0.0, (1.0 - h).max(0.0))
+    } else {
+        0.0
+    };
+    [x, y, w, h]
+}
+
+/// Apply free-aspect corner, edge, or interior-pan drag on the `WebcamFraming` widget (`#16`).
+/// All 4 corners and 4 edges resize `x, y, width, height` independently with min `0.15` each.
+pub fn apply_webcam_crop_drag(
+    orig: [f32; 4],
+    handle: CropHandleKind,
+    dx_norm: f32,
+    dy_norm: f32,
+) -> [f32; 4] {
+    let min_sz = WEBCAM_FREE_MIN_CROP_SIZE;
+    let [ox, oy, ow, oh] = normalize_webcam_crop_rect(orig);
+    let right = (ox + ow).clamp(min_sz, 1.0);
+    let bottom = (oy + oh).clamp(min_sz, 1.0);
+
+    if handle == CropHandleKind::Move {
+        let nx = (ox + dx_norm).clamp(0.0, (1.0 - ow).max(0.0));
+        let ny = (oy + dy_norm).clamp(0.0, (1.0 - oh).max(0.0));
+        return [nx, ny, ow, oh];
+    }
+
+    let mut nx1 = ox;
+    let mut ny1 = oy;
+    let mut nx2 = right;
+    let mut ny2 = bottom;
+
+    match handle {
+        CropHandleKind::Nw => {
+            nx1 = (ox + dx_norm).clamp(0.0, right - min_sz);
+            ny1 = (oy + dy_norm).clamp(0.0, bottom - min_sz);
+        }
+        CropHandleKind::Ne => {
+            nx2 = (right + dx_norm).clamp(ox + min_sz, 1.0);
+            ny1 = (oy + dy_norm).clamp(0.0, bottom - min_sz);
+        }
+        CropHandleKind::Sw => {
+            nx1 = (ox + dx_norm).clamp(0.0, right - min_sz);
+            ny2 = (bottom + dy_norm).clamp(oy + min_sz, 1.0);
+        }
+        CropHandleKind::Se => {
+            nx2 = (right + dx_norm).clamp(ox + min_sz, 1.0);
+            ny2 = (bottom + dy_norm).clamp(oy + min_sz, 1.0);
+        }
+        CropHandleKind::N => ny1 = (oy + dy_norm).clamp(0.0, bottom - min_sz),
+        CropHandleKind::S => ny2 = (bottom + dy_norm).clamp(oy + min_sz, 1.0),
+        CropHandleKind::W => nx1 = (ox + dx_norm).clamp(0.0, right - min_sz),
+        CropHandleKind::E => nx2 = (right + dx_norm).clamp(ox + min_sz, 1.0),
+        CropHandleKind::Move => {}
+    }
+
+    normalize_webcam_crop_rect([nx1, ny1, nx2 - nx1, ny2 - ny1])
+}
+
+/// Proportionally scale a text annotation's `font_size` during preview gimbal resize (`#13`),
+/// matching v2.5 (`round(clamp(start_font * next_h / start_h, 12, 160))`).
+pub fn scale_text_annotation_font_size(start_font: f64, start_h: f32, next_h: f32) -> f64 {
+    if !start_font.is_finite() || !start_h.is_finite() || !next_h.is_finite() || start_h <= 1e-4 {
+        return start_font.clamp(12.0, 160.0);
+    }
+    (start_font * (next_h as f64) / (start_h as f64))
+        .clamp(12.0, 160.0)
+        .round()
+}
+
+/// Apply a preview gimbal move/resize drag to an annotation (and any coalesced multi-clip
+/// sibling fragments). For `AnnotationType::Text`, resizing scales `style.font_size`
+/// proportionally to the height change.
+pub fn apply_preview_annotation_drag(
+    doc: &mut AxcutDocument,
+    orig_doc: &AxcutDocument,
+    id: &str,
+    handle: CropHandleKind,
+    orig_rect: [f32; 4],
+    dx_norm: f32,
+    dy_norm: f32,
+    viewport_aspect: f32,
+) -> bool {
+    let [nx, ny, nw, nh] =
+        apply_crop_drag(orig_rect, handle, dx_norm, dy_norm, None, viewport_aspect);
+    let start_font = orig_doc
+        .annotations
+        .iter()
+        .find(|a| a.id == id)
+        .map(|a| a.style.font_size);
+    let resizing = handle != CropHandleKind::Move;
+    let start_h = orig_rect[3];
+    pill_ops::edit_annotation(doc, id, |ann| {
+        ann.position.x = (nx * 100.0) as f64;
+        ann.position.y = (ny * 100.0) as f64;
+        ann.size.width = (nw * 100.0) as f64;
+        ann.size.height = (nh * 100.0) as f64;
+        if resizing && ann.kind == AnnotationType::Text {
+            if let Some(sf) = start_font {
+                ann.style.font_size = scale_text_annotation_font_size(sf, start_h, nh);
+            }
+        }
+    })
+}
+
+fn legacy_framing_from_crop_rect(rect: [f32; 4]) -> (f32, f32, f32) {
+    let [cx, cy, cw, ch] = normalize_webcam_crop_rect(rect);
+    let sz = cw.min(ch);
+    let px = if 1.0 - cw > 0.0005 {
+        (cx / (1.0 - cw)).clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    let py = if 1.0 - ch > 0.0005 {
+        (cy / (1.0 - ch)).clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    (sz, px, py)
+}
+
+fn parse_legacy_webcam_crop_rect(
+    legacy: Option<&serde_json::Map<String, serde_json::Value>>,
+) -> [f32; 4] {
+    legacy
+        .and_then(|m| m.get("webcamCropRegion"))
+        .and_then(|v| v.as_object())
+        .and_then(|cr| {
+            let w = cr.get("width").and_then(|v| v.as_f64())? as f32;
+            let h = cr.get("height").and_then(|v| v.as_f64()).unwrap_or(w as f64) as f32;
+            let x = cr.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+            let y = cr.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+            Some(normalize_webcam_crop_rect([x, y, w, h]))
+        })
+        .unwrap_or([0.0, 0.0, 1.0, 1.0])
+}
+
+/// Compute normalized `SceneCrop` `[x, y, width, height]` from legacy `WebcamFraming` `(size, pan_x, pan_y)`.
 pub fn webcam_crop_region_from_framing(size: f32, pan_x: f32, pan_y: f32) -> [f32; 4] {
     let s = size.clamp(WEBCAM_MIN_CROP_SIZE, 1.0);
     let slack = (1.0 - s).max(0.0);
@@ -3099,8 +3257,7 @@ pub enum ActiveDrag {
         handle: CropHandleKind,
         anchor_x: f32,
         anchor_y: f32,
-        orig_size: f32,
-        orig_pan: [f32; 2],
+        orig_rect: [f32; 4],
         box_rect: RectF,
     },
     ZoomFocus {
@@ -3821,9 +3978,11 @@ pub struct EditorPilotState {
     pub cam_blur_intensity_pct: f32,
     pub cam_custom_bg: String,
     pub cam_bg_tab: BgTabKind,
+    pub cam_crop_rect: [f32; 4],
     pub cam_crop_size: f32,
     pub cam_crop_pan_x: f32,
     pub cam_crop_pan_y: f32,
+    cam_crop_legacy_snapshot: (f32, f32, f32),
     pub onnx_ready: bool,
     pub output_gain_pct: f32,
     pub voice_enhance_enabled: bool,
@@ -4381,22 +4540,10 @@ impl EditorPilotState {
         } else {
             BgTabKind::Image
         };
-        let (cam_crop_size, cam_crop_pan_x, cam_crop_pan_y) = legacy
-            .and_then(|m| m.get("webcamCropRegion"))
-            .and_then(|v| v.as_object())
-            .and_then(|cr| {
-                let s = (cr.get("width").and_then(|v| v.as_f64())? as f32)
-                    .clamp(WEBCAM_MIN_CROP_SIZE, 1.0);
-                let slack = (1.0 - s).max(0.0);
-                if slack <= 0.0005 {
-                    Some((s, 0.5, 0.5))
-                } else {
-                    let x = cr.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
-                    let y = cr.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
-                    Some((s, (x / slack).clamp(0.0, 1.0), (y / slack).clamp(0.0, 1.0)))
-                }
-            })
-            .unwrap_or((1.0, 0.5, 0.5));
+        let cam_crop_rect = parse_legacy_webcam_crop_rect(legacy);
+        let (cam_crop_size, cam_crop_pan_x, cam_crop_pan_y) =
+            legacy_framing_from_crop_rect(cam_crop_rect);
+        let cam_crop_legacy_snapshot = (cam_crop_size, cam_crop_pan_x, cam_crop_pan_y);
         let onnx_ready = crate::settings_store::onnx_segmentation_ready();
         let mut caption_settings = openscreen_core::captions::read_caption_settings(&doc);
         if legacy.is_none_or(|m| m.get("captions").is_none() && m.get("captionSettings").is_none()) {
@@ -4501,9 +4648,11 @@ impl EditorPilotState {
             cam_blur_intensity_pct,
             cam_custom_bg,
             cam_bg_tab,
+            cam_crop_rect,
             cam_crop_size,
             cam_crop_pan_x,
             cam_crop_pan_y,
+            cam_crop_legacy_snapshot,
             onnx_ready,
             output_gain_pct,
             voice_enhance_enabled,
@@ -7946,25 +8095,13 @@ impl EditorPilotState {
         } else {
             BgTabKind::Image
         };
-        let (csz, cpx, cpy) = legacy
-            .and_then(|m| m.get("webcamCropRegion"))
-            .and_then(|v| v.as_object())
-            .and_then(|cr| {
-                let s = (cr.get("width").and_then(|v| v.as_f64())? as f32)
-                    .clamp(WEBCAM_MIN_CROP_SIZE, 1.0);
-                let slack = (1.0 - s).max(0.0);
-                if slack <= 0.0005 {
-                    Some((s, 0.5, 0.5))
-                } else {
-                    let x = cr.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
-                    let y = cr.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
-                    Some((s, (x / slack).clamp(0.0, 1.0), (y / slack).clamp(0.0, 1.0)))
-                }
-            })
-            .unwrap_or((1.0, 0.5, 0.5));
+        let crop_rect = parse_legacy_webcam_crop_rect(legacy);
+        let (csz, cpx, cpy) = legacy_framing_from_crop_rect(crop_rect);
+        self.cam_crop_rect = crop_rect;
         self.cam_crop_size = csz;
         self.cam_crop_pan_x = cpx;
         self.cam_crop_pan_y = cpy;
+        self.cam_crop_legacy_snapshot = (csz, cpx, cpy);
 
         let mut caption_settings = openscreen_core::captions::read_caption_settings(&self.doc);
         if legacy.is_none_or(|m| m.get("captions").is_none() && m.get("captionSettings").is_none())
@@ -8039,6 +8176,33 @@ impl EditorPilotState {
         Ok(reply)
     }
 
+    /// Update the free-aspect webcam crop `[x, y, width, height]` and keep legacy mirror fields in sync.
+    pub fn set_cam_crop_rect(&mut self, rect: [f32; 4]) {
+        let clamped = normalize_webcam_crop_rect(rect);
+        self.cam_crop_rect = clamped;
+        let (sz, px, py) = legacy_framing_from_crop_rect(clamped);
+        self.cam_crop_size = sz;
+        self.cam_crop_pan_x = px;
+        self.cam_crop_pan_y = py;
+        self.cam_crop_legacy_snapshot = (sz, px, py);
+    }
+
+    /// Return the active free-aspect webcam crop `[x, y, width, height]`, honoring any direct
+    /// legacy `cam_crop_size`/`cam_crop_pan_*` mutation for backward compatibility with older callers.
+    pub fn effective_cam_crop_rect(&self) -> [f32; 4] {
+        if (self.cam_crop_size - self.cam_crop_legacy_snapshot.0).abs() > 1e-5
+            || (self.cam_crop_pan_x - self.cam_crop_legacy_snapshot.1).abs() > 1e-5
+            || (self.cam_crop_pan_y - self.cam_crop_legacy_snapshot.2).abs() > 1e-5
+        {
+            return webcam_crop_region_from_framing(
+                self.cam_crop_size,
+                self.cam_crop_pan_x,
+                self.cam_crop_pan_y,
+            );
+        }
+        normalize_webcam_crop_rect(self.cam_crop_rect)
+    }
+
     /// Persist all native camera layout, framing, anchor, shape, and ONNX background fields back to
     /// `doc.legacy_editor` and flag `dirty` + `scene_dirty` for immediate GPU compositor sync.
     pub fn sync_camera_to_doc(&mut self) {
@@ -8052,11 +8216,8 @@ impl EditorPilotState {
             CamMaskShape::Square => "square",
             CamMaskShape::Rectangle => "rectangle",
         };
-        let [cx, cy, cw, ch] = webcam_crop_region_from_framing(
-            self.cam_crop_size,
-            self.cam_crop_pan_x,
-            self.cam_crop_pan_y,
-        );
+        let [cx, cy, cw, ch] = self.effective_cam_crop_rect();
+        self.set_cam_crop_rect([cx, cy, cw, ch]);
         set_legacy_editor_field(
             &mut self.doc,
             "webcamLayoutPreset",
@@ -8687,9 +8848,7 @@ impl EditorPilotState {
                 // Handled in `win_shell.rs` with exact control `anchor_rect`.
             }
             InspectorControlAction::ResetCamFraming => {
-                self.cam_crop_size = 1.0;
-                self.cam_crop_pan_x = 0.5;
-                self.cam_crop_pan_y = 0.5;
+                self.set_cam_crop_rect([0.0, 0.0, 1.0, 1.0]);
                 self.sync_camera_to_doc();
             }
             InspectorControlAction::ToggleMuteRecording => {
@@ -9537,7 +9696,10 @@ impl EditorPilotState {
                 if let Some(sel) = self.selected_id.clone() {
                     if pill_ops::edit_zoom(&mut self.doc, &sel, |z| {
                         z.rotation_preset = match mode {
-                            "orbit" => Some(Rotation3DPreset::Orbit),
+                            "orbit" => {
+                                z.focus_mode = Some(ZoomFocusMode::Auto);
+                                Some(Rotation3DPreset::Orbit)
+                            }
                             "left" => Some(Rotation3DPreset::Left),
                             "right" => Some(Rotation3DPreset::Right),
                             _ => None,
@@ -9557,6 +9719,9 @@ impl EditorPilotState {
                             ZoomFocusMode::Manual
                         });
                     }) {
+                        if mode != "auto" {
+                            self.auto_focus_all = false;
+                        }
                         self.dirty = true;
                         self.scene_dirty = true;
                     }
@@ -14895,11 +15060,7 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
             .find(|c| c.kind == PanelControlKind::WebcamFramingBox)
         {
             let r = box_ctrl.rect;
-            let [cx, cy, cw, ch] = webcam_crop_region_from_framing(
-                state.cam_crop_size,
-                state.cam_crop_pan_x,
-                state.cam_crop_pan_y,
-            );
+            let [cx, cy, cw, ch] = state.effective_cam_crop_rect();
             let crop_r = RectF {
                 x: r.x + cx * r.width,
                 y: r.y + cy * r.height,
@@ -14914,9 +15075,17 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         (None, None)
     };
 
-    let zoom_focus_box_rect = if state.mode == EditorWorkspaceMode::Edit && state.dialog == ActiveDialog::None {
+    let zoom_focus_box_rect = if state.mode == EditorWorkspaceMode::Edit
+        && state.dialog == ActiveDialog::None
+        && !state.auto_focus_all
+    {
         state.selected_id.as_deref().and_then(|sel_id| {
-            state.doc.zoom_ranges.iter().find(|z| z.id == sel_id).map(|z| {
+            state
+                .doc
+                .zoom_ranges
+                .iter()
+                .find(|z| z.id == sel_id && z.focus_mode != Some(ZoomFocusMode::Auto))
+                .map(|z| {
                 let scale = openscreen_core::scene::effective_zoom_scale(z.depth, z.custom_scale)
                     .max(1.1) as f32;
                 let bw = safe_clamp_size(viewport.width / scale, 48.0, viewport.width * 0.92);
@@ -16369,7 +16538,7 @@ pub fn resolve_editor_cursor(
                 }
             }
             if let Some(cam_crop_r) = layout.webcam_framing_crop_rect {
-                if let Some(handle) = hit_test_crop_handles(cam_crop_r, px, py, true) {
+                if let Some(handle) = hit_test_crop_handles(cam_crop_r, px, py, false) {
                     return cursor_for_crop_handle(handle);
                 }
             }
@@ -19291,5 +19460,318 @@ pub fn compute_chat_onboarding_layout(feed_rect: RectF, scroll_y: f32) -> ChatOn
         btn_rect,
         content_height,
         compact,
+    }
+}
+
+#[cfg(test)]
+mod zoom_3d_parity_tests {
+    use super::*;
+
+    #[test]
+    fn set_zoom_3d_camera_orbit_defaults_focus_mode_to_auto() {
+        let mut doc = create_demo_project_document();
+        let zoom_id = doc
+            .zoom_ranges
+            .first()
+            .expect("demo document has a zoom range")
+            .id
+            .clone();
+        doc.zoom_ranges[0].focus_mode = Some(ZoomFocusMode::Manual);
+        doc.zoom_ranges[0].rotation_preset = None;
+
+        let mut state = EditorPilotState::new(doc, ThemeMode::Dark, "en");
+        state.selected_id = Some(zoom_id.clone());
+
+        // Non-orbit 3D presets must preserve existing Manual focus mode.
+        state.apply_panel_action(InspectorControlAction::SetZoom3dCamera("left"));
+        let z_left = state
+            .doc
+            .zoom_ranges
+            .iter()
+            .find(|z| z.id == zoom_id)
+            .unwrap();
+        assert_eq!(z_left.rotation_preset, Some(Rotation3DPreset::Left));
+        assert_eq!(z_left.focus_mode, Some(ZoomFocusMode::Manual));
+
+        // Selecting Orbit must switch rotation_preset to Orbit AND focus_mode to Auto.
+        state.apply_panel_action(InspectorControlAction::SetZoom3dCamera("orbit"));
+        let z_orbit = state
+            .doc
+            .zoom_ranges
+            .iter()
+            .find(|z| z.id == zoom_id)
+            .unwrap();
+        assert_eq!(z_orbit.rotation_preset, Some(Rotation3DPreset::Orbit));
+        assert_eq!(z_orbit.focus_mode, Some(ZoomFocusMode::Auto));
+
+        // User can still explicitly override focus_mode back to Manual afterwards.
+        state.apply_panel_action(InspectorControlAction::SetZoomFocusMode("manual"));
+        let z_manual = state
+            .doc
+            .zoom_ranges
+            .iter()
+            .find(|z| z.id == zoom_id)
+            .unwrap();
+        assert_eq!(z_manual.rotation_preset, Some(Rotation3DPreset::Orbit));
+        assert_eq!(z_manual.focus_mode, Some(ZoomFocusMode::Manual));
+    }
+
+    #[test]
+    fn zoom_focus_gimbal_hidden_in_auto_focus_mode_and_auto_focus_all() {
+        let mut doc = create_demo_project_document();
+        let zoom_id = doc
+            .zoom_ranges
+            .first()
+            .expect("demo document has a zoom range")
+            .id
+            .clone();
+        doc.zoom_ranges[0].focus_mode = Some(ZoomFocusMode::Manual);
+
+        let mut st = EditorPilotState::new(doc, ThemeMode::Dark, "en");
+        st.mode = EditorWorkspaceMode::Edit;
+        st.selected_id = Some(zoom_id.clone());
+
+        // Manual focus mode -> gimbal/reticle is visible and interactive (GrabMove cursor).
+        let lay_manual = compute_editor_layout(&st, 1440.0, 900.0);
+        let zf = lay_manual
+            .zoom_focus_box_rect
+            .expect("Manual zoom must expose zoom_focus_box_rect");
+        assert_eq!(
+            resolve_editor_cursor(&st, &lay_manual, zf.x + zf.width * 0.5, zf.y + zf.height * 0.5),
+            NativeCursorKind::GrabMove
+        );
+
+        // Switching to Auto focus mode (including via Orbit) -> gimbal/reticle MUST be hidden.
+        st.apply_panel_action(InspectorControlAction::SetZoom3dCamera("orbit"));
+        let lay_auto = compute_editor_layout(&st, 1440.0, 900.0);
+        assert!(
+            lay_auto.zoom_focus_box_rect.is_none(),
+            "Auto focus mode must hide manual zoom focus gimbal/reticle"
+        );
+        assert_ne!(
+            resolve_editor_cursor(&st, &lay_auto, zf.x + zf.width * 0.5, zf.y + zf.height * 0.5),
+            NativeCursorKind::GrabMove
+        );
+
+        // Project-level auto_focus_all -> MUST hide gimbal even if a zoom is still Manual.
+        st.apply_panel_action(InspectorControlAction::SetZoomFocusMode("manual"));
+        st.auto_focus_all = true;
+        let lay_all = compute_editor_layout(&st, 1440.0, 900.0);
+        assert!(
+            lay_all.zoom_focus_box_rect.is_none(),
+            "auto_focus_all must hide manual zoom focus gimbal/reticle"
+        );
+
+        // Explicitly switching a zoom back to Manual clears auto_focus_all and shows gimbal again.
+        st.apply_panel_action(InspectorControlAction::SetZoomFocusMode("manual"));
+        assert!(!st.auto_focus_all);
+        let lay_restored = compute_editor_layout(&st, 1440.0, 900.0);
+        assert!(lay_restored.zoom_focus_box_rect.is_some());
+    }
+
+    #[test]
+    fn annotation_gimbal_resize_scales_text_font_size_proportionally() {
+        let mut doc = create_demo_project_document();
+        let text_id = doc
+            .annotations
+            .iter()
+            .find(|a| a.kind == AnnotationType::Text)
+            .expect("demo document has a text annotation")
+            .id
+            .clone();
+        {
+            let ann = doc
+                .annotations
+                .iter_mut()
+                .find(|a| a.id == text_id)
+                .unwrap();
+            ann.position = Point2D { x: 20.0, y: 20.0 };
+            ann.size = Size2D {
+                width: 30.0,
+                height: 20.0,
+            };
+            ann.style.font_size = 32.0;
+        }
+        let orig_doc = doc.clone();
+        let orig_rect = [0.20_f32, 0.20, 0.30, 0.20];
+
+        // Corner Se drag doubling height from 0.20 -> 0.40 doubles font_size 32 -> 64.
+        assert!(apply_preview_annotation_drag(
+            &mut doc,
+            &orig_doc,
+            &text_id,
+            CropHandleKind::Se,
+            orig_rect,
+            0.10,
+            0.20,
+            16.0 / 9.0,
+        ));
+        let grown = doc.annotations.iter().find(|a| a.id == text_id).unwrap();
+        assert!((grown.size.height - 40.0).abs() < 0.05);
+        assert_eq!(grown.style.font_size, 64.0);
+
+        // Moving the annotation MUST NOT alter font_size.
+        doc = orig_doc.clone();
+        assert!(apply_preview_annotation_drag(
+            &mut doc,
+            &orig_doc,
+            &text_id,
+            CropHandleKind::Move,
+            orig_rect,
+            0.10,
+            0.15,
+            16.0 / 9.0,
+        ));
+        let moved = doc.annotations.iter().find(|a| a.id == text_id).unwrap();
+        assert_eq!(moved.style.font_size, 32.0);
+
+        // Clamping bounds: shrinking below 12pt clamps at 12, growing past 160pt clamps at 160.
+        assert_eq!(scale_text_annotation_font_size(20.0, 0.40, 0.10), 12.0);
+        assert_eq!(scale_text_annotation_font_size(80.0, 0.20, 0.60), 160.0);
+
+        // Non-text (Figure) annotation resize MUST NOT mutate font_size.
+        doc = orig_doc.clone();
+        {
+            let ann = doc
+                .annotations
+                .iter_mut()
+                .find(|a| a.id == text_id)
+                .unwrap();
+            ann.kind = AnnotationType::Figure;
+            ann.style.font_size = 24.0;
+        }
+        let fig_orig = doc.clone();
+        assert!(apply_preview_annotation_drag(
+            &mut doc,
+            &fig_orig,
+            &text_id,
+            CropHandleKind::Se,
+            orig_rect,
+            0.0,
+            0.20,
+            16.0 / 9.0,
+        ));
+        let fig = doc.annotations.iter().find(|a| a.id == text_id).unwrap();
+        assert_eq!(fig.style.font_size, 24.0);
+    }
+
+    #[test]
+    fn free_aspect_webcam_crop_supports_independent_edges_min_15_and_persists() {
+        // Dragging East edge shrinks ONLY width, preserving height = 1.0 (free aspect!).
+        let r_east = apply_webcam_crop_drag([0.0, 0.0, 1.0, 1.0], CropHandleKind::E, -0.5, 0.0);
+        assert!((r_east[0] - 0.0).abs() < 1e-4);
+        assert!((r_east[1] - 0.0).abs() < 1e-4);
+        assert!((r_east[2] - 0.5).abs() < 1e-4);
+        assert!((r_east[3] - 1.0).abs() < 1e-4);
+
+        // Dragging North edge shrinks ONLY height from top, preserving x/width.
+        let r_north = apply_webcam_crop_drag(r_east, CropHandleKind::N, 0.0, 0.25);
+        assert!((r_north[0] - 0.0).abs() < 1e-4);
+        assert!((r_north[1] - 0.25).abs() < 1e-4);
+        assert!((r_north[2] - 0.5).abs() < 1e-4);
+        assert!((r_north[3] - 0.75).abs() < 1e-4);
+
+        // Minimum size clamps independently at 0.15 on both axes.
+        let r_min = apply_webcam_crop_drag([0.0, 0.0, 1.0, 1.0], CropHandleKind::Se, -0.95, -0.95);
+        assert!((r_min[2] - WEBCAM_FREE_MIN_CROP_SIZE).abs() < 1e-4);
+        assert!((r_min[3] - WEBCAM_FREE_MIN_CROP_SIZE).abs() < 1e-4);
+
+        // Panning clamps inside [0..1] while preserving independent width & height.
+        let r_pan = apply_webcam_crop_drag([0.1, 0.2, 0.4, 0.7], CropHandleKind::Move, 0.8, 0.8);
+        assert!((r_pan[0] - 0.6).abs() < 1e-4);
+        assert!((r_pan[1] - 0.3).abs() < 1e-4);
+        assert!((r_pan[2] - 0.4).abs() < 1e-4);
+        assert!((r_pan[3] - 0.7).abs() < 1e-4);
+
+        // Persisting to legacyEditor["webcamCropRegion"] & reloading preserves non-square ratio.
+        let doc = create_demo_project_document();
+        let mut st = EditorPilotState::new(doc, ThemeMode::Dark, "en");
+        st.facet = InspectorFacet::Layout;
+        st.set_cam_crop_rect([0.10, 0.15, 0.40, 0.75]);
+        st.sync_camera_to_doc();
+
+        let scene = openscreen_core::scene::build_scene_description(
+            &st.doc,
+            openscreen_core::scene::SceneOutput {
+                width: 1280,
+                height: 720,
+                fps: Some(60.0),
+            },
+        );
+        let sc = scene.layout.webcam_crop.expect("webcam_crop in scene");
+        assert!((sc.x - 0.10).abs() < 1e-4);
+        assert!((sc.y - 0.15).abs() < 1e-4);
+        assert!((sc.width - 0.40).abs() < 1e-4);
+        assert!((sc.height - 0.75).abs() < 1e-4);
+
+        // Reloading into a fresh EditorPilotState preserves independent width & height.
+        let reloaded = EditorPilotState::new(st.doc.clone(), ThemeMode::Dark, "en");
+        let eff = reloaded.effective_cam_crop_rect();
+        assert!((eff[0] - 0.10).abs() < 1e-4);
+        assert!((eff[1] - 0.15).abs() < 1e-4);
+        assert!((eff[2] - 0.40).abs() < 1e-4);
+        assert!((eff[3] - 0.75).abs() < 1e-4);
+
+        // Layout has NO redundant crop zoom slider and resolves edge cursors (E/S) on crop rect.
+        let probe = compute_editor_layout(&st, 1440.0, 900.0);
+        st.inspector_scroll_y = (probe.inspector_content_height - probe.inspector_body_rect.height)
+            .max(0.0);
+        let lay = compute_editor_layout(&st, 1440.0, 900.0);
+        assert!(
+            !lay.inspector_controls
+                .iter()
+                .any(|c| c.id.starts_with("lay.framing.") && c.kind == PanelControlKind::Slider),
+            "Webcam crop must NOT render a redundant zoom slider"
+        );
+        let crop_r = lay.webcam_framing_crop_rect.expect("webcam framing crop rect");
+        assert_eq!(
+            resolve_editor_cursor(&st, &lay, crop_r.x + crop_r.width, crop_r.y + crop_r.height * 0.5),
+            NativeCursorKind::ResizeEw
+        );
+        assert_eq!(
+            resolve_editor_cursor(&st, &lay, crop_r.x + crop_r.width * 0.5, crop_r.y + crop_r.height),
+            NativeCursorKind::ResizeNs
+        );
+    }
+
+    #[test]
+    fn all_timeline_toolbar_buttons_resolve_localized_hover_tooltips() {
+        for locale in ["en", "fr"] {
+            let doc = create_demo_project_document();
+            let mut st = EditorPilotState::new(doc, ThemeMode::Dark, locale);
+            st.mode = EditorWorkspaceMode::Edit;
+            let lay = compute_editor_layout(&st, 1440.0, 900.0);
+            assert!(!lay.timeline_tools.is_empty());
+            for &(kind, rect) in &lay.timeline_tools {
+                let tip = resolve_editor_tooltip(
+                    &st,
+                    &lay,
+                    rect.x + rect.width * 0.5,
+                    rect.y + rect.height * 0.5,
+                )
+                .unwrap_or_else(|| panic!("missing tooltip for {kind:?} ({locale})"));
+                assert!(
+                    !tip.text.trim().is_empty(),
+                    "empty tooltip for {kind:?} ({locale})"
+                );
+            }
+            for (name, rect) in [
+                ("play", lay.transport_play_btn),
+                ("zoomOut", lay.timeline_zoom_out_btn),
+                ("zoomFit", lay.timeline_zoom_fit_btn),
+                ("zoomIn", lay.timeline_zoom_in_btn),
+            ] {
+                if rect.width > 0.0 {
+                    let tip = resolve_editor_tooltip(
+                        &st,
+                        &lay,
+                        rect.x + rect.width * 0.5,
+                        rect.y + rect.height * 0.5,
+                    )
+                    .unwrap_or_else(|| panic!("missing tooltip for {name} ({locale})"));
+                    assert!(!tip.text.trim().is_empty());
+                }
+            }
+        }
     }
 }

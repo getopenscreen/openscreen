@@ -20,14 +20,18 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use gtk4::prelude::*;
 use openscreen_app::lucide_data::VectorIcon;
+use openscreen_app::openscreen_compositor::segmentation::{
+    runtime_available as onnx_runtime_available, Segmenter, MODEL_HEIGHT, MODEL_WIDTH,
+};
 use openscreen_app::scene_assets::{collect_recorded_cursor_types, resolve_scene_asset_path};
 use openscreen_app::settings_store::{
-    onnx_segmentation_ready, PersistedNativeSettings, CURSOR_THEME_IDS, TRANSLATION_LANGUAGES,
+    onnx_segmentation_ready, resolve_selfie_segmentation_model, PersistedNativeSettings,
+    CURSOR_THEME_IDS, TRANSLATION_LANGUAGES,
 };
 use openscreen_app::transcript_ops::translate_segments_via_llm;
 use openscreen_core::captions::{
@@ -37,9 +41,9 @@ use openscreen_core::captions::{
 };
 use openscreen_core::commands::CommandHistory;
 use openscreen_core::document::{
-    AnnotationType, ArrowDirection, AxcutClipCropRegion, AxcutDocument, AxcutTranscript, BlurData,
-    BlurShape, BlurType, FigureData, LayoutPreset, Rotation3DPreset, TextAnimationKind,
-    TranscriptSegmentKind, ZoomFocusMode,
+    AnnotationType, ArrowDirection, AxcutClip, AxcutClipCropRegion, AxcutDocument, AxcutTranscript,
+    AxcutZoomRegion, BlurData, BlurShape, BlurType, FigureData, LayoutPreset, Rotation3DPreset,
+    TextAnimationKind, TranscriptSegmentKind, ZoomFocusMode,
 };
 use openscreen_core::export::sanitize_export_filename;
 use openscreen_core::scene::effective_zoom_scale;
@@ -47,12 +51,13 @@ use openscreen_core::store::write_file_atomic;
 use openscreen_core::timeline::pills;
 
 use crate::ai_client::resolve_provider_auth;
+use crate::audio::doc_voice_enhance_enabled;
 use crate::gpu_surface::{
     image_surface_from_shared_bgra, paint_linear_gradient, parse_hex_rgb,
     parse_linear_gradient_spec, resolve_wallpaper_path,
 };
 use crate::i18n::{LocaleCatalog, LocaleRegistry};
-use crate::icons::{cursor_sprite_image, lucide_image};
+use crate::icons::{cursor_sprite_image, lucide_image, zoom_camera_preset_widget};
 use crate::secrets_linux::LinuxSecretServiceStore;
 use crate::theme::{apply_interactive_cursors, build_help_popover_button, mark_custom_cursor};
 use crate::ui_state::{
@@ -63,25 +68,36 @@ use crate::video_player::DecodedFrame;
 use crate::widgets::timeline::{Tool, ToolCallback};
 use crate::widgets::transcript::TranscriptPaneWidget;
 
-const GRADIENT_PRESETS: &[&str] = &[
-    "linear-gradient(135deg, #0f172a, #1e3a8a)",
-    "linear-gradient(135deg, #10b981, #06b6d4)",
-    "linear-gradient(135deg, #6366f1, #ec4899)",
-    "linear-gradient(135deg, #f97316, #ef4444)",
-    "linear-gradient(135deg, #f59e0b, #ec4899)",
-    "linear-gradient(135deg, #0ea5e9, #6366f1)",
-    "linear-gradient(135deg, #14b8a6, #3b82f6)",
-    "linear-gradient(135deg, #a855f7, #3b82f6)",
-    "linear-gradient(135deg, #18181b, #3f3f46)",
-    "linear-gradient(135deg, #fb7185, #fb923c)",
-    "linear-gradient(135deg, #22c55e, #eab308)",
-    "linear-gradient(135deg, #312e81, #7c3aed)",
+/// Exact 16 curated gradients matching v2.5 `RightPanes.tsx` `GRAD_PRESETS`.
+pub const GRADIENT_PRESETS: &[&str] = &[
+    "linear-gradient(135deg, #eaebed, #bcc0c6)",
+    "linear-gradient(135deg, #3b82f6, #8b5cf6)",
+    "linear-gradient(135deg, #8b5cf6, #ec4899)",
+    "linear-gradient(135deg, #f97316, #ec4899)",
+    "linear-gradient(135deg, #f59e0b, #f97316)",
+    "linear-gradient(135deg, #10b981, #3b82f6)",
+    "linear-gradient(135deg, #22c55e, #10b981)",
+    "linear-gradient(135deg, #6b7280, #16171d)",
+    "linear-gradient(135deg, #ec4899, #ef4444)",
+    "linear-gradient(135deg, #3b82f6, #22c55e)",
+    "linear-gradient(135deg, #8b5cf6, #3b82f6)",
+    "linear-gradient(135deg, #f59e0b, #ef4444)",
+    "linear-gradient(135deg, #16171d, #1e293b)",
+    "linear-gradient(135deg, #34d399, #3b82f6)",
+    "linear-gradient(135deg, #ef4444, #8b5cf6)",
+    "linear-gradient(135deg, #bcc0c6, #eaebed)",
 ];
 
-const SOLID_COLOR_PRESETS: &[&str] = &[
-    "#0f172a", "#18181b", "#1e293b", "#334155", "#64748b", "#cbd5e1", "#f8fafc", "#ffffff",
-    "#ef4444", "#f97316", "#eab308", "#10b981", "#06b6d4", "#3b82f6", "#6366f1", "#ec4899",
+/// Exact 16 curated solid colors matching v2.5 `RightPanes.tsx` `COLOR_PALETTE`.
+pub const SOLID_COLOR_PRESETS: &[&str] = &[
+    "#16171d", "#6b7280", "#bcc0c6", "#eaebed", "#ffffff", "#10b981", "#0ea371", "#34d399",
+    "#f59e0b", "#ef4444", "#3b82f6", "#8b5cf6", "#ec4899", "#f97316", "#22c55e", "#1e293b",
 ];
+
+/// Exact 7 fixed aspect ratio presets matching v2.5 `ASPECT_RATIO_PRESETS` (after `auto` in 4×2 grid).
+pub const ASPECT_RATIO_PRESETS: &[&str] = &["16:9", "9:16", "1:1", "4:3", "4:5", "16:10", "10:16"];
+
+const GRADIENT_SEED_FALLBACK: &str = "#3b82f6";
 
 const ANNOTATION_COLORS: &[&str] = &[
     "#ffffff", "#000000", "#ef4444", "#f97316", "#eab308", "#10b981", "#3b82f6", "#a855f7",
@@ -95,7 +111,7 @@ const WEBCAM_BG_COLOR_PRESETS: &[&str] = &[
     "#10b981", "#0f172a", "#1e293b", "#3b82f6", "#6366f1", "#ec4899", "#f97316", "#ffffff",
 ];
 
-const WEBCAM_MIN_CROP_SIZE: f64 = 0.25;
+const WEBCAM_MIN_CROP_SIZE: f64 = 0.15;
 
 const CANONICAL_CURSOR_TYPES: &[&str] = &[
     "pointer",
@@ -130,6 +146,7 @@ pub struct InspectorDeps {
     pub on_open_preferences: Rc<dyn Fn()>,
     pub on_doc_changed: Rc<dyn Fn()>,
     pub on_toggle_mute: Rc<dyn Fn()>,
+    pub on_voice_enhance: Rc<dyn Fn(bool)>,
 }
 
 /// Safe document mutation session that guarantees:
@@ -220,18 +237,58 @@ impl EditSession {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WallpaperTabKind {
+    Image,
+    Gradient,
+    Color,
+}
+
+fn classify_wallpaper_kind(
+    wp: &str,
+    le: Option<&serde_json::Map<String, serde_json::Value>>,
+) -> WallpaperTabKind {
+    let trimmed = wp.trim();
+    if trimmed.starts_with('#') {
+        WallpaperTabKind::Color
+    } else if trimmed.starts_with("linear-gradient")
+        || le.and_then(|m| m.get("wallpaperGradient")).is_some()
+    {
+        WallpaperTabKind::Gradient
+    } else {
+        WallpaperTabKind::Image
+    }
+}
+
 struct EffectsControls {
     tab_img: gtk4::ToggleButton,
     tab_grad: gtk4::ToggleButton,
     tab_col: gtk4::ToggleButton,
     bg_stack: gtk4::Stack,
+    shown_wp_kind: Cell<WallpaperTabKind>,
     bg_motion_blur_box: gtk4::Box,
     wallpaper_buttons: Vec<(String, gtk4::Button)>,
     gradient_buttons: Vec<(String, gtk4::Button)>,
+    grad_seed_btn: gtk4::ColorDialogButton,
+    grad_seed_entry: gtk4::Entry,
+    grad_seed_hex: Rc<RefCell<String>>,
+    grad_seed_preview: gtk4::DrawingArea,
+    grad_c1_btn: gtk4::ColorDialogButton,
+    grad_c1_entry: gtk4::Entry,
+    grad_c2_btn: gtk4::ColorDialogButton,
+    grad_c2_entry: gtk4::Entry,
+    grad_angle_spin: gtk4::SpinButton,
     color_buttons: Vec<(String, gtk4::Button)>,
+    color_dialog_btn: gtk4::ColorDialogButton,
+    custom_col_entry: gtk4::Entry,
     anim_buttons: Vec<(&'static str, gtk4::ToggleButton)>,
     blur_scale: gtk4::Scale,
+    fmt_auto_state_lbl: gtk4::Label,
     format_buttons: Vec<(&'static str, gtk4::ToggleButton)>,
+    orig_fmt_box: gtk4::Box,
+    orig_fmt_grid: gtk4::Grid,
+    orig_fmt_buttons: RefCell<Vec<(String, gtk4::ToggleButton)>>,
+    orig_fmt_cache: RefCell<Vec<(String, u32, u32, usize)>>,
     recording_box: gtk4::Box,
     rec_whole: gtk4::ToggleButton,
     rec_follow: gtk4::ToggleButton,
@@ -270,8 +327,6 @@ struct LayoutControls {
     bg_image_label: gtk4::Label,
     bg_wallpaper_buttons: Vec<(String, gtk4::Button)>,
     crop_box: gtk4::DrawingArea,
-    crop_zoom_scale: gtk4::Scale,
-    crop_zoom_lbl: gtk4::Label,
     crop_reset_btn: gtk4::Button,
     no_webcam_text: Rc<RefCell<String>>,
 }
@@ -279,6 +334,7 @@ struct LayoutControls {
 struct AudioControls {
     gain_scale: gtk4::Scale,
     mute_sw: gtk4::Switch,
+    voice_enhance_sw: gtk4::Switch,
 }
 
 struct CursorControls {
@@ -338,6 +394,7 @@ pub struct FloatingInspectorWidget {
     pub export_srt_btn: gtk4::Button,
     pub export_vtt_btn: gtk4::Button,
     pub cursor_click_sound_sw: gtk4::Switch,
+    pub voice_enhance_sw: gtk4::Switch,
     pub webcam_crop_reset_btn: gtk4::Button,
     pub webcam_bg_mode_buttons: Vec<(&'static str, gtk4::ToggleButton)>,
     effects_controls: EffectsControls,
@@ -373,6 +430,7 @@ impl FloatingInspectorWidget {
             on_open_preferences,
             on_doc_changed,
             on_toggle_mute,
+            on_voice_enhance,
         } = deps;
 
         let session = EditSession::new(
@@ -432,6 +490,7 @@ impl FloatingInspectorWidget {
             &locale_reg,
             session.clone(),
             Rc::clone(&on_toggle_mute),
+            Rc::clone(&on_voice_enhance),
         );
         stack.add_named(&wrap_scroll(&audio_page), Some(InspectorFacet::Audio.id()));
 
@@ -717,6 +776,7 @@ impl FloatingInspectorWidget {
         let export_srt_btn = captions_controls.export_srt_btn.clone();
         let export_vtt_btn = captions_controls.export_vtt_btn.clone();
         let cursor_click_sound_sw = cursor_controls.click_sound_sw.clone();
+        let voice_enhance_sw = audio_controls.voice_enhance_sw.clone();
         let webcam_crop_reset_btn = layout_controls.crop_reset_btn.clone();
         let webcam_bg_mode_buttons = layout_controls.bg_mode_buttons.clone();
 
@@ -739,6 +799,7 @@ impl FloatingInspectorWidget {
             export_srt_btn,
             export_vtt_btn,
             cursor_click_sound_sw,
+            voice_enhance_sw,
             webcam_crop_reset_btn,
             webcam_bg_mode_buttons,
             effects_controls,
@@ -772,6 +833,9 @@ impl FloatingInspectorWidget {
             .set_text(&camera_preset_label(catalog, &preset));
         *self.layout_controls.no_webcam_text.borrow_mut() =
             catalog.t_or("settings.layout.noWebcam", "No webcam");
+        self.session.with_sync_guard(|| {
+            self.sync_effects_controls(&doc);
+        });
         self.layout_controls.crop_box.queue_draw();
         self.session.with_sync_guard(|| {
             self.sync_cursor_controls(&doc);
@@ -895,28 +959,92 @@ impl FloatingInspectorWidget {
             }
         }
 
-        // Sync background tab only when wallpaper kind clearly disagrees with visible stack
-        let is_color = wp.starts_with('#');
-        let is_grad = wp.starts_with("linear-gradient")
-            || le.and_then(|m| m.get("wallpaperGradient")).is_some();
-        if is_color && !self.effects_controls.tab_col.is_active() {
-            self.effects_controls.tab_col.set_active(true);
-            self.effects_controls
-                .bg_stack
-                .set_visible_child_name("color");
-            self.effects_controls.bg_motion_blur_box.set_visible(false);
-        } else if is_grad && !is_color && !self.effects_controls.tab_grad.is_active() {
-            self.effects_controls.tab_grad.set_active(true);
-            self.effects_controls
-                .bg_stack
-                .set_visible_child_name("gradient");
-            self.effects_controls.bg_motion_blur_box.set_visible(true);
-        } else if !is_color && !is_grad && !self.effects_controls.tab_img.is_active() {
-            self.effects_controls.tab_img.set_active(true);
-            self.effects_controls
-                .bg_stack
-                .set_visible_child_name("image");
-            self.effects_controls.bg_motion_blur_box.set_visible(true);
+        // Sync background tab ONLY when the active wallpaper genuinely changes kind (matching
+        // v2.5 `WallpaperPicker` `shownKind`), so browsing tabs never gets yanked back.
+        let wp_kind = classify_wallpaper_kind(wp, le);
+        let is_color = wp_kind == WallpaperTabKind::Color;
+        if self.effects_controls.shown_wp_kind.get() != wp_kind {
+            self.effects_controls.shown_wp_kind.set(wp_kind);
+            match wp_kind {
+                WallpaperTabKind::Color => {
+                    if !self.effects_controls.tab_col.is_active() {
+                        self.effects_controls.tab_col.set_active(true);
+                    }
+                    self.effects_controls
+                        .bg_stack
+                        .set_visible_child_name("color");
+                }
+                WallpaperTabKind::Gradient => {
+                    if !self.effects_controls.tab_grad.is_active() {
+                        self.effects_controls.tab_grad.set_active(true);
+                    }
+                    self.effects_controls
+                        .bg_stack
+                        .set_visible_child_name("gradient");
+                }
+                WallpaperTabKind::Image => {
+                    if !self.effects_controls.tab_img.is_active() {
+                        self.effects_controls.tab_img.set_active(true);
+                    }
+                    self.effects_controls
+                        .bg_stack
+                        .set_visible_child_name("image");
+                }
+            }
+        }
+        // Animation + Blur depend on the active wallpaper (`wallpaperAcceptsMotion`), not the open tab.
+        self.effects_controls
+            .bg_motion_blur_box
+            .set_visible(!is_color);
+
+        // Sync custom color picker + hex entry when active wallpaper is a solid color.
+        if let Some(norm_col) = is_color.then(|| normalize_hex_color(wp)).flatten() {
+            if self.effects_controls.custom_col_entry.text() != norm_col {
+                self.effects_controls.custom_col_entry.set_text(&norm_col);
+            }
+            let rgba = hex_to_rgba(&norm_col);
+            if rgba_to_hex(self.effects_controls.color_dialog_btn.rgba()) != norm_col {
+                self.effects_controls.color_dialog_btn.set_rgba(&rgba);
+            }
+        }
+
+        // Sync one-color gradient seed + 2-stop custom gradient builder when active wallpaper is a gradient.
+        if wp_kind == WallpaperTabKind::Gradient {
+            let cur_seed = self.effects_controls.grad_seed_hex.borrow().clone();
+            if one_color_gradient(&cur_seed) != wp {
+                let next_seed =
+                    gradient_seed_color(wp).unwrap_or_else(|| GRADIENT_SEED_FALLBACK.to_string());
+                *self.effects_controls.grad_seed_hex.borrow_mut() = next_seed.clone();
+                if self.effects_controls.grad_seed_entry.text() != next_seed {
+                    self.effects_controls.grad_seed_entry.set_text(&next_seed);
+                }
+                let rgba = hex_to_rgba(&next_seed);
+                if rgba_to_hex(self.effects_controls.grad_seed_btn.rgba()) != next_seed {
+                    self.effects_controls.grad_seed_btn.set_rgba(&rgba);
+                }
+                self.effects_controls.grad_seed_preview.queue_draw();
+            }
+            if let Some((angle, s1, s2)) = extract_gradient_stops_and_angle(wp) {
+                if self.effects_controls.grad_c1_entry.text() != s1 {
+                    self.effects_controls.grad_c1_entry.set_text(&s1);
+                }
+                if rgba_to_hex(self.effects_controls.grad_c1_btn.rgba()) != s1 {
+                    self.effects_controls
+                        .grad_c1_btn
+                        .set_rgba(&hex_to_rgba(&s1));
+                }
+                if self.effects_controls.grad_c2_entry.text() != s2 {
+                    self.effects_controls.grad_c2_entry.set_text(&s2);
+                }
+                if rgba_to_hex(self.effects_controls.grad_c2_btn.rgba()) != s2 {
+                    self.effects_controls
+                        .grad_c2_btn
+                        .set_rgba(&hex_to_rgba(&s2));
+                }
+                if (self.effects_controls.grad_angle_spin.value() - angle).abs() > 0.5 {
+                    self.effects_controls.grad_angle_spin.set_value(angle);
+                }
+            }
         }
 
         let motion = le
@@ -938,16 +1066,138 @@ impl FloatingInspectorWidget {
             self.effects_controls.blur_scale.set_value(blur);
         }
 
+        let cat = self.locale.borrow();
         let fmt = le
             .and_then(|m| m.get("aspectRatio"))
             .and_then(|v| v.as_str())
             .unwrap_or("auto");
+        let auto_available = is_auto_format_available(doc);
+        let auto_dims = auto_format_dims(doc);
+        let auto_state_txt = if !auto_available {
+            Some(cat.t_or(
+                "settings.effects.formatAutoMixed",
+                if cat.locale.starts_with("fr") {
+                    "Clips différents"
+                } else {
+                    "Clips differ"
+                },
+            ))
+        } else {
+            auto_dims.map(|(w, h)| format!("{w}×{h}"))
+        };
+        if fmt == "auto" {
+            if let Some(ref st) = auto_state_txt {
+                self.effects_controls.fmt_auto_state_lbl.set_text(st);
+                self.effects_controls.fmt_auto_state_lbl.set_visible(true);
+            } else {
+                self.effects_controls.fmt_auto_state_lbl.set_visible(false);
+            }
+        } else {
+            self.effects_controls.fmt_auto_state_lbl.set_visible(false);
+        }
+
         for &(val, ref btn) in &self.effects_controls.format_buttons {
-            if val == fmt && !btn.is_active() {
-                btn.set_active(true);
+            let should_active = val == fmt;
+            if btn.is_active() != should_active {
+                btn.set_active(should_active);
+            }
+            if val == "auto" {
+                btn.set_sensitive(auto_available);
+                let auto_lbl = cat.t_or("settings.effects.formatAuto", "Auto");
+                if let Some(ref st) = auto_state_txt {
+                    btn.set_tooltip_text(Some(&format!("{auto_lbl} · {st}")));
+                } else {
+                    btn.set_tooltip_text(Some(&auto_lbl));
+                }
             }
         }
-        let show_rec_fill = !matches!(fmt, "auto" | "native");
+
+        // Dynamic Original row enumerating distinct post-crop clip shapes (`"W:H · width×height"`).
+        let native_formats = collect_native_formats(doc);
+        let cache_key: Vec<(String, u32, u32, usize)> = native_formats
+            .iter()
+            .map(|f| (f.token.clone(), f.width, f.height, f.clip_count))
+            .collect();
+        if *self.effects_controls.orig_fmt_cache.borrow() != cache_key {
+            *self.effects_controls.orig_fmt_cache.borrow_mut() = cache_key;
+            while let Some(child) = self.effects_controls.orig_fmt_grid.first_child() {
+                self.effects_controls.orig_fmt_grid.remove(&child);
+            }
+            let mut next_btns = Vec::with_capacity(native_formats.len());
+            let cols = native_formats.len().clamp(1, 2) as i32;
+            let show_counts = native_formats.len() > 1;
+            let is_fr = cat.locale.starts_with("fr");
+            for (idx, entry) in native_formats.iter().enumerate() {
+                let label = format!("{} · {}×{}", entry.token, entry.width, entry.height);
+                let btn = gtk4::ToggleButton::with_label(&label);
+                btn.add_css_class("openscreen-seg-btn");
+                btn.set_hexpand(true);
+                if show_counts {
+                    let count_str = if entry.clip_count == 1 {
+                        if is_fr {
+                            "1 clip".to_string()
+                        } else {
+                            "1 clip".to_string()
+                        }
+                    } else {
+                        format!("{} clips", entry.clip_count)
+                    };
+                    btn.set_tooltip_text(Some(&format!("{label} · {count_str}")));
+                } else {
+                    btn.set_tooltip_text(Some(&label));
+                }
+                btn.set_active(entry.token == fmt);
+                let sess = self.session.clone();
+                let tok = entry.token.clone();
+                btn.connect_toggled(move |b| {
+                    if sess.syncing.get() {
+                        return;
+                    }
+                    if !b.is_active() {
+                        let cur = sess
+                            .doc
+                            .borrow()
+                            .legacy_editor
+                            .as_ref()
+                            .and_then(|v| v.get("aspectRatio"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("auto")
+                            .to_string();
+                        if cur == tok {
+                            sess.with_sync_guard(|| b.set_active(true));
+                        }
+                        return;
+                    }
+                    sess.commit("Change format", |d| {
+                        apply_aspect_ratio_selection(d, &tok);
+                        true
+                    });
+                });
+                self.effects_controls.orig_fmt_grid.attach(
+                    &btn,
+                    (idx as i32) % cols,
+                    (idx as i32) / cols,
+                    1,
+                    1,
+                );
+                next_btns.push((entry.token.clone(), btn));
+            }
+            apply_interactive_cursors(&self.effects_controls.orig_fmt_grid);
+            *self.effects_controls.orig_fmt_buttons.borrow_mut() = next_btns;
+        }
+        self.effects_controls
+            .orig_fmt_box
+            .set_visible(!native_formats.is_empty());
+        for (tok, btn) in self.effects_controls.orig_fmt_buttons.borrow().iter() {
+            let should_active = tok == fmt;
+            if btn.is_active() != should_active {
+                btn.set_active(should_active);
+            }
+        }
+        drop(cat);
+
+        let fill_avail = format_fill_availability(doc);
+        let show_rec_fill = fill_avail == FormatFillAvailability::Available;
         self.effects_controls
             .recording_box
             .set_visible(show_rec_fill);
@@ -1157,15 +1407,8 @@ impl FloatingInspectorWidget {
             }
         }
 
-        // Sync interactive Webcam Crop zoom, readout, Reset button, and canvas
+        // Sync interactive free-aspect Webcam Crop Reset button and canvas
         let crop = read_webcam_crop(doc);
-        let zoom = (1.0 / crop.width.clamp(WEBCAM_MIN_CROP_SIZE, 1.0)).clamp(1.0, 4.0);
-        if (self.layout_controls.crop_zoom_scale.value() - zoom).abs() > 0.01 {
-            self.layout_controls.crop_zoom_scale.set_value(zoom);
-        }
-        self.layout_controls
-            .crop_zoom_lbl
-            .set_text(&format!("{}%", (zoom * 100.0).round() as i32));
         self.layout_controls
             .crop_reset_btn
             .set_sensitive(is_webcam_cropped(crop));
@@ -1176,6 +1419,12 @@ impl FloatingInspectorWidget {
         let muted = is_recording_muted(doc);
         if self.audio_controls.mute_sw.is_active() != muted {
             self.audio_controls.mute_sw.set_active(muted);
+        }
+        let voice_enhance = doc_voice_enhance_enabled(doc);
+        if self.audio_controls.voice_enhance_sw.is_active() != voice_enhance {
+            self.audio_controls
+                .voice_enhance_sw
+                .set_active(voice_enhance);
         }
         let le = doc.legacy_editor.as_ref().and_then(|v| v.as_object());
         let db = le
@@ -1769,26 +2018,36 @@ impl FloatingInspectorWidget {
         cam3d_hdr.append(&c3s);
         self.selection_body.append(&cam3d_hdr);
 
+        // Focus mode toggles constructed ahead of 3D camera buttons so selecting Orbit immediately
+        // reflects `Auto` cursor follow in the open selection inspector.
+        let fm_manual =
+            gtk4::ToggleButton::with_label(&cat.t_or("settings.zoom.focusMode.manual", "Manual"));
+        fm_manual.add_css_class("openscreen-seg-btn");
+        fm_manual.set_hexpand(true);
+        let fm_auto =
+            gtk4::ToggleButton::with_label(&cat.t_or("settings.zoom.focusMode.auto", "Auto"));
+        fm_auto.add_css_class("openscreen-seg-btn");
+        fm_auto.set_hexpand(true);
+        fm_auto.set_group(Some(&fm_manual));
+        if cur_fm == ZoomFocusMode::Auto {
+            fm_auto.set_active(true);
+        } else {
+            fm_manual.set_active(true);
+        }
+
         let cam3d_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
         let mut first_3d: Option<gtk4::ToggleButton> = None;
-        for (icon, rot_opt, rot_lbl) in [
+        for (rot_opt, rot_lbl) in [
+            (None, cat.t_or("settings.zoom.camera.off", "Off")),
             (
-                VectorIcon::Monitor,
-                None,
-                cat.t_or("settings.zoom.camera.off", "Off"),
-            ),
-            (
-                VectorIcon::CircleDotDashed,
                 Some(Rotation3DPreset::Orbit),
                 cat.t_or("settings.zoom.camera.preset.orbit", "Orbit"),
             ),
             (
-                VectorIcon::AppWindow,
                 Some(Rotation3DPreset::Left),
                 cat.t_or("settings.zoom.camera.preset.left", "Left"),
             ),
             (
-                VectorIcon::Laptop,
                 Some(Rotation3DPreset::Right),
                 cat.t_or("settings.zoom.camera.preset.right", "Right"),
             ),
@@ -1797,12 +2056,7 @@ impl FloatingInspectorWidget {
             b.add_css_class("openscreen-seg-btn");
             b.set_hexpand(true);
             b.set_tooltip_text(Some(&rot_lbl));
-            b.set_child(Some(&lucide_image(
-                icon,
-                16,
-                "#cbd5e1",
-                "video-display-symbolic",
-            )));
+            b.set_child(Some(&zoom_camera_preset_widget(rot_opt, "#cbd5e1")));
             if let Some(f) = &first_3d {
                 b.set_group(Some(f));
             } else {
@@ -1815,14 +2069,20 @@ impl FloatingInspectorWidget {
             let zid = zoom_id.to_string();
             let status_lbl = c3s.clone();
             let lbl_owned = rot_lbl.clone();
+            let fm_auto_ref = fm_auto.clone();
             b.connect_toggled(move |btn| {
                 if !btn.is_active() {
                     return;
                 }
                 status_lbl.set_text(&lbl_owned);
+                if rot_opt == Some(Rotation3DPreset::Orbit) {
+                    sess.with_sync_guard(|| {
+                        fm_auto_ref.set_active(true);
+                    });
+                }
                 sess.commit("3D camera preset", |d| {
                     if let Some(z) = d.zoom_ranges.iter_mut().find(|z| z.id == zid) {
-                        z.rotation_preset = rot_opt;
+                        apply_zoom_rotation_preset(z, rot_opt);
                         true
                     } else {
                         false
@@ -1841,20 +2101,6 @@ impl FloatingInspectorWidget {
         fm_lbl.set_xalign(0.0);
         self.selection_body.append(&fm_lbl);
         let fm_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-        let fm_manual =
-            gtk4::ToggleButton::with_label(&cat.t_or("settings.zoom.focusMode.manual", "Manual"));
-        fm_manual.add_css_class("openscreen-seg-btn");
-        fm_manual.set_hexpand(true);
-        let fm_auto =
-            gtk4::ToggleButton::with_label(&cat.t_or("settings.zoom.focusMode.auto", "Auto"));
-        fm_auto.add_css_class("openscreen-seg-btn");
-        fm_auto.set_hexpand(true);
-        fm_auto.set_group(Some(&fm_manual));
-        if cur_fm == ZoomFocusMode::Auto {
-            fm_auto.set_active(true);
-        } else {
-            fm_manual.set_active(true);
-        }
         for (btn, mode) in [
             (&fm_manual, ZoomFocusMode::Manual),
             (&fm_auto, ZoomFocusMode::Auto),

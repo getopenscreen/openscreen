@@ -10,6 +10,7 @@ use gtk4::glib;
 use gtk4::prelude::*;
 use openscreen_app::lucide_data::{icon_shapes, SvgShape, VectorIcon};
 use openscreen_app::settings_store::resolve_cursor_sprite_entries;
+use openscreen_core::document::Rotation3DPreset;
 
 const OFFICIAL_BRAND_MARK_PNG: &[u8] = include_bytes!("../../../../src/assets/openscreen-mark.png");
 
@@ -139,6 +140,45 @@ pub fn brand_logo_image(size_px: i32) -> gtk4::Image {
     }
 }
 
+/// Build the exact v2.5 `32×22` 3D camera / Orbit tile SVG (`FloatingInspector.tsx:222-233`).
+pub fn zoom_camera_preset_svg(preset: Option<Rotation3DPreset>, color_hex: &str) -> String {
+    let body = match preset {
+        None => r#"<rect x="6.5" y="5.5" width="19" height="11" rx="1.5"/>"#,
+        Some(Rotation3DPreset::Orbit) => {
+            r#"<rect x="10.5" y="7.5" width="11" height="7" rx="1"/><ellipse cx="16" cy="11" rx="14" ry="7.5" stroke-dasharray="2 2.5"/>"#
+        }
+        Some(Rotation3DPreset::Left) => {
+            r#"<polygon points="6.1,6.2 25.9,4.7 24.7,17.3 7.2,15.1"/>"#
+        }
+        Some(Rotation3DPreset::Right) => {
+            r#"<polygon points="6.1,4.7 25.9,6.2 24.8,15.1 7.3,17.3"/>"#
+        }
+    };
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="22" viewBox="0 0 32 22" fill="none" stroke="{color_hex}" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">{body}</svg>"#
+    )
+}
+
+/// Construct a `32×22` GTK4 widget rendering the exact v2.5 3D camera / Orbit vector tile icon.
+pub fn zoom_camera_preset_widget(preset: Option<Rotation3DPreset>, color_hex: &str) -> gtk4::Widget {
+    let svg = zoom_camera_preset_svg(preset, color_hex);
+    if let Some(tex) = svg_to_texture(&svg) {
+        let pic = gtk4::Picture::new();
+        pic.set_paintable(Some(&tex));
+        pic.set_can_shrink(true);
+        pic.set_content_fit(gtk4::ContentFit::Contain);
+        pic.set_size_request(32, 22);
+        pic.set_halign(gtk4::Align::Center);
+        pic.set_valign(gtk4::Align::Center);
+        return pic.upcast();
+    }
+    let img = gtk4::Image::from_icon_name("video-display-symbolic");
+    img.set_pixel_size(18);
+    img.set_halign(gtk4::Align::Center);
+    img.set_valign(gtk4::Align::Center);
+    img.upcast()
+}
+
 /// Construct a `gtk4::Image` showing a bundled cursor PNG sprite for `(theme_id, state)`.
 pub fn cursor_sprite_image(theme_id: &str, state: &str, size_px: i32) -> Option<gtk4::Image> {
     let entries = resolve_cursor_sprite_entries(theme_id);
@@ -169,5 +209,25 @@ mod tests {
 
         let rec = lucide_icon_svg(VectorIcon::RecordDot, 16, "#ef4444", 2.0);
         assert!(rec.contains("fill=\"#ef4444\""));
+    }
+
+    #[test]
+    fn zoom_camera_preset_svg_matches_exact_v25_camera_icons() {
+        let off = zoom_camera_preset_svg(None, "#cbd5e1");
+        assert!(off.contains(r#"viewBox="0 0 32 22""#));
+        assert!(off.contains(r#"stroke-width="1.75""#));
+        assert!(off.contains(r#"<rect x="6.5" y="5.5" width="19" height="11" rx="1.5"/>"#));
+
+        let orbit = zoom_camera_preset_svg(Some(Rotation3DPreset::Orbit), "#cbd5e1");
+        assert!(orbit.contains(r#"<rect x="10.5" y="7.5" width="11" height="7" rx="1"/>"#));
+        assert!(orbit.contains(
+            r#"<ellipse cx="16" cy="11" rx="14" ry="7.5" stroke-dasharray="2 2.5"/>"#
+        ));
+
+        let left = zoom_camera_preset_svg(Some(Rotation3DPreset::Left), "#cbd5e1");
+        assert!(left.contains(r#"points="6.1,6.2 25.9,4.7 24.7,17.3 7.2,15.1""#));
+
+        let right = zoom_camera_preset_svg(Some(Rotation3DPreset::Right), "#cbd5e1");
+        assert!(right.contains(r#"points="6.1,4.7 25.9,6.2 24.8,15.1 7.3,17.3""#));
     }
 }

@@ -1,8 +1,189 @@
 //! Local recognition for the native app and headless transcript tools.
 use anyhow::{ensure, Context, Result};
-use openscreen_core::stt::SttPhraseSegment;
+use openscreen_core::stt::{SttPhraseSegment, SILERO_VAD_MODEL, WHISPER_MODEL};
 use serde_json::{json, Value};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// `whisper-stt-server` hardcodes `WHISPER_AHEADS_SMALL` DTW alignment heads
+/// (`electron/native/whisper-stt/src/main.cpp`). Non-Small checkpoints (Tiny,
+/// Base, Medium, Large, or English-only `.en`) have incompatible layer/head
+/// layouts and fail the DTW guardrail with HTTP 500.
+pub fn is_dtw_safe_whisper_model_name(name_or_path: &str) -> bool {
+    let file_name = Path::new(name_or_path.trim())
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_else(|| name_or_path.trim());
+    let low = file_name.to_ascii_lowercase();
+    if low.contains("silero") || !low.ends_with(".bin") {
+        return false;
+    }
+    low == "ggml-small.bin" || low.starts_with("ggml-small-")
+}
+
+/// Resolve a user's `whisper_model` setting (or explicit filename/path hint)
+/// into a DTW-safe `ggml-small*.bin` filename. Incompatible names (`Tiny`,
+/// `Base`, `Medium`, `Large`, `ggml-base.bin`, etc.) are safely mapped to the
+/// canonical pinned `WHISPER_MODEL.file` (`ggml-small-q8_0.bin`).
+pub fn resolve_preferred_whisper_model_hint(configured_model: Option<&str>) -> String {
+    let Some(raw) = configured_model.map(str::trim).filter(|s| !s.is_empty()) else {
+        return WHISPER_MODEL.file.to_string();
+    };
+    let file_name = Path::new(raw)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(raw)
+        .trim();
+    if is_dtw_safe_whisper_model_name(file_name) {
+        return file_name.to_string();
+    }
+    let low = file_name.to_ascii_lowercase();
+    if low == "small"
+        || low == "ggml-small"
+        || low == "small-q8_0"
+        || low == "whisper-small-q8_0"
+        || low == "whisper-small"
+    {
+        return WHISPER_MODEL.file.to_string();
+    }
+    // Support short quantized small aliases like `small-q5_1` -> `ggml-small-q5_1.bin`.
+    if let Some(suffix) = low
+        .strip_prefix("ggml-small-")
+        .or_else(|| low.strip_prefix("small-"))
+    {
+        if !suffix.is_empty() && !suffix.contains("silero") {
+            let candidate = if suffix.ends_with(".bin") {
+                format!("ggml-small-{suffix}")
+            } else {
+                format!("ggml-small-{suffix}.bin")
+            };
+            if is_dtw_safe_whisper_model_name(&candidate) {
+                return candidate;
+            }
+        }
+    }
+    WHISPER_MODEL.file.to_string()
+}
+
+fn whisper_search_dirs(config_or_models_dir: &Path) -> Vec<PathBuf> {
+    let stt_root = crate::settings_store::default_stt_models_dir(config_or_models_dir);
+    let mut dirs = vec![
+        stt_root.join(WHISPER_MODEL.cache_dir),
+        stt_root.clone(),
+        config_or_models_dir.join("models"),
+        config_or_models_dir.to_path_buf(),
+    ];
+    if let Some(parent) = config_or_models_dir.parent() {
+        dirs.push(parent.join("stt-models").join(WHISPER_MODEL.cache_dir));
+        dirs.push(parent.join("stt-models"));
+    }
+    dirs
+}
+
+/// Discover a DTW-safe `ggml-small*.bin` model across BOTH
+/// `<config>/stt-models/whisper-ggml/` AND `<config>/stt-models/` (plus legacy
+/// fallback dirs). Never returns an incompatible Tiny/Base/Medium/Large model.
+pub fn discover_local_whisper_model(
+    config_or_models_dir: &Path,
+    configured_model: Option<&str>,
+) -> Option<PathBuf> {
+    if let Some(raw) = configured_model.map(str::trim).filter(|s| !s.is_empty()) {
+        let direct = Path::new(raw);
+        if direct.is_file() && is_dtw_safe_whisper_model_name(raw) {
+            return Some(direct.to_path_buf());
+        }
+    }
+
+    let dirs = whisper_search_dirs(config_or_models_dir);
+    let preferred = resolve_preferred_whisper_model_hint(configured_model);
+
+    for dir in &dirs {
+        let cand = dir.join(&preferred);
+        if cand.is_file() && is_dtw_safe_whisper_model_name(&preferred) {
+            return Some(cand);
+        }
+    }
+
+    if !preferred.eq_ignore_ascii_case(WHISPER_MODEL.file) {
+        for dir in &dirs {
+            let cand = dir.join(WHISPER_MODEL.file);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+
+    for dir in &dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        let mut matches = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file()
+                && path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(is_dtw_safe_whisper_model_name)
+            {
+                matches.push(path);
+            }
+        }
+        matches.sort();
+        if let Some(first) = matches.into_iter().next() {
+            return Some(first);
+        }
+    }
+    None
+}
+
+/// Ensure a DTW-safe Whisper Small model (and Silero VAD model) are present on
+/// disk before spawning `whisper-stt-server`. On a fresh install (or when only
+/// incompatible Tiny/Base/Medium models are present), automatically downloads
+/// the pinned `ggml-small-q8_0.bin` and `ggml-silero-v6.2.0.bin` with SHA-256
+/// verification into `<config>/stt-models/whisper-ggml/`.
+pub fn ensure_local_stt_models(
+    config_dir: &Path,
+    configured_model: Option<&str>,
+    cancel: &AtomicBool,
+) -> Result<(PathBuf, Option<PathBuf>)> {
+    use crate::settings_store as cfg;
+
+    let stt_root = cfg::default_stt_models_dir(config_dir);
+    let whisper_path = if let Some(existing) =
+        discover_local_whisper_model(config_dir, configured_model)
+    {
+        existing
+    } else {
+        let whisper_dest = stt_root
+            .join(WHISPER_MODEL.cache_dir)
+            .join(WHISPER_MODEL.file);
+        cfg::download_stt_model_spec(&WHISPER_MODEL, &whisper_dest, cancel, &mut |_, _, _| {})
+            .with_context(|| {
+                format!(
+                    "Failed to auto-download canonical Whisper model {}",
+                    WHISPER_MODEL.file
+                )
+            })?;
+        whisper_dest
+    };
+
+    let vad_path = if let Some(existing_vad) = cfg::resolve_installed_vad_model(config_dir) {
+        Some(existing_vad)
+    } else {
+        let vad_dest = stt_root
+            .join(SILERO_VAD_MODEL.cache_dir)
+            .join(SILERO_VAD_MODEL.file);
+        match cfg::download_stt_model_spec(&SILERO_VAD_MODEL, &vad_dest, cancel, &mut |_, _, _| {})
+        {
+            Ok(()) => Some(vad_dest),
+            Err(err) if cancel.load(Ordering::Relaxed) => return Err(err),
+            Err(_) => None,
+        }
+    };
+
+    Ok((whisper_path, vad_path))
+}
 
 /// Pipe output is not seekable. FFmpeg normally writes 0xffffffff as the
 /// RIFF and data lengths there. The local decoder uses these sizes to size
@@ -43,8 +224,17 @@ fn recognize_segments(
         "Recording unavailable"
     );
     let ffmpeg = cfg::find_ffmpeg_binary().context("FFmpeg unavailable")?;
-    let server =
-        transcript_ops::spawn_managed_whisper_server(config_dir, None, &AtomicBool::new(false))?;
+    let cancel = AtomicBool::new(false);
+    let settings = cfg::load_persisted_settings(config_dir);
+    let configured_model = settings.tts_audio_config.whisper_model.trim();
+    let configured_opt = (!configured_model.is_empty()).then_some(configured_model);
+    let (whisper_model_path, _vad_model_path) =
+        ensure_local_stt_models(config_dir, configured_opt, &cancel)?;
+    let server = transcript_ops::spawn_managed_whisper_server(
+        config_dir,
+        Some(whisper_model_path.to_string_lossy().as_ref()),
+        &cancel,
+    )?;
     let transport = stt::TcpWhisperTransport::new("127.0.0.1", server.port);
     let mut segments = Vec::new();
     let mut detected = None;
@@ -330,5 +520,125 @@ mod tests {
     fn wav_allows_a_short_tail_merged_into_the_last_chunk() {
         assert!(wav_for_whisper(&vec![0; 103 * 32_000]).is_ok());
         assert!(wav_for_whisper(&[0; 3]).is_err());
+    }
+
+    #[test]
+    fn dtw_safe_whisper_preference_maps_incompatible_names_and_honors_small_variants() {
+        assert_eq!(
+            resolve_preferred_whisper_model_hint(None),
+            WHISPER_MODEL.file
+        );
+        assert_eq!(
+            resolve_preferred_whisper_model_hint(Some("")),
+            WHISPER_MODEL.file
+        );
+        for incompatible in [
+            "Tiny",
+            "tiny",
+            "ggml-tiny.bin",
+            "Base",
+            "base",
+            "ggml-base.bin",
+            "Medium",
+            "ggml-medium.bin",
+            "Large",
+            "ggml-large-v3.bin",
+            "ggml-small.en.bin",
+            "ggml-silero-v6.2.0.bin",
+        ] {
+            assert_eq!(
+                resolve_preferred_whisper_model_hint(Some(incompatible)),
+                WHISPER_MODEL.file,
+                "incompatible model '{incompatible}' must map to canonical DTW-safe Small model"
+            );
+            assert!(
+                !is_dtw_safe_whisper_model_name(incompatible),
+                "'{incompatible}' must not be classified as DTW-safe"
+            );
+        }
+
+        assert_eq!(
+            resolve_preferred_whisper_model_hint(Some("Small")),
+            WHISPER_MODEL.file
+        );
+        assert_eq!(
+            resolve_preferred_whisper_model_hint(Some("ggml-small")),
+            WHISPER_MODEL.file
+        );
+        assert_eq!(
+            resolve_preferred_whisper_model_hint(Some("ggml-small-q8_0.bin")),
+            "ggml-small-q8_0.bin"
+        );
+        assert_eq!(
+            resolve_preferred_whisper_model_hint(Some("ggml-small.bin")),
+            "ggml-small.bin"
+        );
+        assert_eq!(
+            resolve_preferred_whisper_model_hint(Some("ggml-small-q5_1.bin")),
+            "ggml-small-q5_1.bin"
+        );
+        assert!(is_dtw_safe_whisper_model_name("ggml-small-q8_0.bin"));
+        assert!(is_dtw_safe_whisper_model_name("ggml-small.bin"));
+        assert!(is_dtw_safe_whisper_model_name("/tmp/ggml-small-q5_1.bin"));
+    }
+
+    #[test]
+    fn model_discovery_searches_both_whisper_ggml_and_stt_models_root_and_rejects_incompatible() {
+        let base = std::env::temp_dir().join(format!(
+            "openscreen_local_stt_test_{}",
+            openscreen_core::store::next_unique_id("stt")
+        ));
+        let stt_root = base.join("stt-models");
+        let ggml_dir = stt_root.join("whisper-ggml");
+        std::fs::create_dir_all(&ggml_dir).unwrap();
+
+        // 1. Only incompatible tiny/base models exist -> discovery MUST return None
+        // so fresh/legacy installs auto-download the DTW-safe canonical Small model.
+        std::fs::write(ggml_dir.join("ggml-tiny.bin"), b"tiny").unwrap();
+        std::fs::write(stt_root.join("ggml-base.bin"), b"base").unwrap();
+        assert_eq!(discover_local_whisper_model(&base, None), None);
+        assert_eq!(discover_local_whisper_model(&base, Some("Base")), None);
+        assert_eq!(
+            discover_local_whisper_model(&base, Some("ggml-base.bin")),
+            None
+        );
+
+        // 2. Model placed directly in `<config>/stt-models/` (both Whisper & Silero VAD) is discovered!
+        let root_small = stt_root.join("ggml-small-q8_0.bin");
+        let root_vad = stt_root.join(SILERO_VAD_MODEL.file);
+        std::fs::write(&root_small, b"small-root").unwrap();
+        std::fs::write(&root_vad, b"vad-root").unwrap();
+        assert_eq!(
+            discover_local_whisper_model(&base, Some("Base")),
+            Some(root_small.clone())
+        );
+        assert_eq!(
+            crate::settings_store::resolve_installed_vad_model(&base),
+            Some(root_vad.clone())
+        );
+
+        // 3. Model in `<config>/stt-models/whisper-ggml/` takes priority and user-configured
+        // valid Small variant (`ggml-small.bin`) is honored over default when present.
+        let nested_small_q8 = ggml_dir.join("ggml-small-q8_0.bin");
+        let nested_small_fp16 = ggml_dir.join("ggml-small.bin");
+        std::fs::write(&nested_small_q8, b"small-q8").unwrap();
+        std::fs::write(&nested_small_fp16, b"small-fp16").unwrap();
+
+        assert_eq!(
+            discover_local_whisper_model(&base, None),
+            Some(nested_small_q8.clone())
+        );
+        assert_eq!(
+            discover_local_whisper_model(&base, Some("ggml-small.bin")),
+            Some(nested_small_fp16.clone())
+        );
+        // Fast-path ensure_local_stt_models returns existing files without network I/O.
+        let cancel = AtomicBool::new(false);
+        let (ensured_w, ensured_v) =
+            ensure_local_stt_models(&base, Some("ggml-small.bin"), &cancel).unwrap();
+        assert_eq!(ensured_w, nested_small_fp16);
+        assert_eq!(ensured_v, Some(root_vad));
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

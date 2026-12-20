@@ -434,10 +434,59 @@ pub fn render_document_frame_rgba_with_gpu(
     Ok(Some(out))
 }
 
+/// Returns `true` when `doc` has at least one clip, a non-solid wallpaper (image or gradient,
+/// NOT `#hex`), and an active `wallpaperMotion` (`drift`, `aurora`, or `waves`).
+pub fn doc_has_animated_wallpaper(doc: &AxcutDocument) -> bool {
+    if doc.timeline.clips.is_empty() {
+        return false;
+    }
+    let le = doc.legacy_editor.as_ref().and_then(|v| v.as_object());
+    let wp = le
+        .and_then(|m| m.get("wallpaper"))
+        .and_then(|v| v.as_str())
+        .unwrap_or(openscreen_core::scene::DEFAULT_WALLPAPER)
+        .trim();
+    if wp.starts_with('#') {
+        return false;
+    }
+    let motion = le
+        .and_then(|m| m.get("wallpaperMotion"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("none")
+        .trim();
+    matches!(
+        motion.to_ascii_lowercase().as_str(),
+        "drift" | "aurora" | "waves"
+    )
+}
+
+/// Convert raw timeline seconds to programme seconds (accounting for trims and speed regions).
+pub fn raw_to_programme_sec(doc: &AxcutDocument, raw_sec: f64) -> f64 {
+    project_doc_raw_to_programme_sec(doc, raw_sec)
+}
+
+/// Resolve the programme time passed to `Compositor::set_programme_time`:
+/// - While playing OR scrubbing, ALWAYS tracks `project_doc_raw_to_programme_sec` (1:1 Export parity).
+/// - While paused (`!playing && !scrubbing`), honors `anim_override_sec` when provided so animated
+///   wallpapers smoothly continue drifting while paused.
+pub fn resolve_effective_programme_time(
+    doc: &AxcutDocument,
+    timeline_sec: f64,
+    playing: bool,
+    scrubbing: bool,
+    anim_override_sec: Option<f64>,
+) -> f64 {
+    if playing || scrubbing {
+        return project_doc_raw_to_programme_sec(doc, timeline_sec);
+    }
+    anim_override_sec.unwrap_or_else(|| project_doc_raw_to_programme_sec(doc, timeline_sec))
+}
+
 /// Latest-target request sent by the GTK main thread to [`AsyncCompositorWorker`].
 #[derive(Clone)]
 struct CompositorWorkerRequest {
     timeline_sec: f64,
+    pub anim_override_sec: Option<f64>,
     playing: bool,
     scrubbing: bool,
     vp_w: u32,
@@ -1043,7 +1092,13 @@ impl WorkerState {
         let mut frame_cfg = self.cfg.clone();
         frame_cfg.mblur_n = if fast_scrub { 1 } else { self.full_mblur_n };
 
-        let programme_t = project_doc_raw_to_programme_sec(&doc, req.timeline_sec);
+        let programme_t = resolve_effective_programme_time(
+            &doc,
+            req.timeline_sec,
+            req.playing,
+            req.scrubbing,
+            req.anim_override_sec,
+        );
         comp.set_timeline_time(Some(source_time_sec as f32));
         comp.set_programme_time(Some(programme_t as f32));
         comp.set_cursor_time(Some(source_time_sec as f32));
@@ -1230,6 +1285,7 @@ impl AsyncCompositorWorker {
         self.has_doc.store(true, Ordering::Release);
         self.mailbox.submit(CompositorWorkerRequest {
             timeline_sec,
+            anim_override_sec: None,
             playing: false,
             scrubbing: false,
             vp_w: vp_w.max(2),
@@ -1255,6 +1311,34 @@ impl AsyncCompositorWorker {
         playing: bool,
         scrubbing: bool,
     ) {
+        self.request_frame_with_anim_override(
+            doc,
+            timeline_sec,
+            vp_w,
+            vp_h,
+            scene_w,
+            scene_h,
+            playing,
+            scrubbing,
+            None,
+        );
+    }
+
+    /// Request composition for `timeline_sec`, optionally supplying a paused-only wallpaper
+    /// animation time override (`None` is always enforced while `playing || scrubbing`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn request_frame_with_anim_override(
+        &self,
+        doc: &AxcutDocument,
+        timeline_sec: f64,
+        vp_w: u32,
+        vp_h: u32,
+        scene_w: u32,
+        scene_h: u32,
+        playing: bool,
+        scrubbing: bool,
+        anim_override_sec: Option<f64>,
+    ) {
         if doc.timeline.clips.is_empty() {
             return;
         }
@@ -1264,8 +1348,14 @@ impl AsyncCompositorWorker {
         } else {
             self.scene_gen.load(Ordering::Acquire)
         };
+        let eff_override = if playing || scrubbing {
+            None
+        } else {
+            anim_override_sec
+        };
         self.mailbox.submit(CompositorWorkerRequest {
             timeline_sec,
+            anim_override_sec: eff_override,
             playing,
             scrubbing,
             vp_w: vp_w.max(2),
@@ -1496,6 +1586,7 @@ mod tests {
         let mb = LatestTargetMailbox::new();
         let req = |t: f64| CompositorWorkerRequest {
             timeline_sec: t,
+            anim_override_sec: None,
             playing: false,
             scrubbing: true,
             vp_w: 640,
@@ -1631,5 +1722,60 @@ mod tests {
         assert_eq!(found.as_deref(), Some(sidecar.to_string_lossy().as_ref()));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn animated_wallpaper_gating_and_programme_time_override_parity() {
+        let mut doc = create_empty_document("anim_wp", "Anim WP", "2026-01-01T00:00:00Z");
+        // Empty timeline never animates.
+        assert!(!doc_has_animated_wallpaper(&doc));
+
+        doc.timeline.clips.push(AxcutClip {
+            id: "c1".into(),
+            asset_id: "a1".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(10.0),
+            timeline_start_sec: 0.0,
+            timeline_end_sec: 10.0,
+            word_refs: Vec::new(),
+            origin: RegionOrigin::System,
+            reason: "Main".into(),
+            crop_region: None,
+            rotation: None,
+            inserted_speech: None,
+        });
+        // Default wallpaperMotion is "none" -> 0% idle CPU.
+        assert!(!doc_has_animated_wallpaper(&doc));
+
+        // Active motion on gradient -> animates!
+        doc.legacy_editor = Some(serde_json::json!({
+            "wallpaper": "linear-gradient(135deg, #3b82f6, #8b5cf6)",
+            "wallpaperMotion": "aurora",
+        }));
+        assert!(doc_has_animated_wallpaper(&doc));
+
+        // Active motion on image -> animates!
+        doc.legacy_editor = Some(serde_json::json!({
+            "wallpaper": "/wallpapers/wallpaper1.jpg",
+            "wallpaperMotion": "waves",
+        }));
+        assert!(doc_has_animated_wallpaper(&doc));
+
+        // Solid color background NEVER animates even if wallpaperMotion is set!
+        doc.legacy_editor = Some(serde_json::json!({
+            "wallpaper": "#16171d",
+            "wallpaperMotion": "drift",
+        }));
+        assert!(!doc_has_animated_wallpaper(&doc));
+
+        // Paused honors anim_override_sec; playing and scrubbing ALWAYS track programme_t (1:1 Export).
+        let paused_t = resolve_effective_programme_time(&doc, 3.0, false, false, Some(7.25));
+        assert!((paused_t - 7.25).abs() < 1e-6);
+        let playing_t = resolve_effective_programme_time(&doc, 3.0, true, false, Some(7.25));
+        assert!((playing_t - 3.0).abs() < 1e-6);
+        let scrubbing_t = resolve_effective_programme_time(&doc, 3.0, false, true, Some(7.25));
+        assert!((scrubbing_t - 3.0).abs() < 1e-6);
+        let paused_none = resolve_effective_programme_time(&doc, 3.0, false, false, None);
+        assert!((paused_none - 3.0).abs() < 1e-6);
     }
 }

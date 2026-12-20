@@ -10,6 +10,7 @@ use std::os::fd::RawFd;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Result};
 use gtk4::glib::subclass::prelude::ObjectSubclassIsExt;
@@ -19,7 +20,10 @@ use openscreen_app::openscreen_compositor::frame_geometry::FootageQuad;
 use openscreen_core::captions::{
     active_caption_cue_at, raw_caption_cues, read_caption_settings, CaptionCue, CaptionSettings,
 };
-use openscreen_core::document::{AxcutClipCropRegion, AxcutDocument, LayoutPreset};
+use openscreen_core::document::{
+    AnnotationType, AxcutClipCropRegion, AxcutDocument, AxcutZoomRegion, LayoutPreset,
+    ZoomFocusMode,
+};
 use openscreen_core::ffi_abi::{OsGpuBackend, OsGpuSurfaceDesc};
 use openscreen_core::scene::effective_zoom_scale;
 use openscreen_core::surface::{
@@ -657,6 +661,77 @@ pub enum SurfaceRenderMode {
     GlAreaFallback,
 }
 
+/// Paused-only wallpaper animation cadence (`~30 fps`) so animated wallpapers (`drift`, `aurora`,
+/// `waves`) stay alive smoothly while paused without burning full 60/120 Hz compose cycles.
+pub const PAUSED_WALLPAPER_ANIM_INTERVAL: Duration = Duration::from_millis(33);
+
+/// Smoothly anchored paused wallpaper animation clock:
+/// - Anchors from the current `programme_sec` when pausing so there is zero jump at pause entry.
+/// - Returns `None` and clears its anchor whenever `playing`, `scrubbing`, or `!animated_wallpaper`,
+///   guaranteeing Export 1:1 `programme_t` tracking during play/scrub and 0 Hz idle on static/solid backgrounds.
+#[derive(Debug, Default, Clone)]
+pub struct PausedWallpaperAnimClock {
+    anchor: Option<(f64, Instant)>,
+    last_submit: Option<Instant>,
+}
+
+impl PausedWallpaperAnimClock {
+    pub fn reset(&mut self) {
+        self.anchor = None;
+        self.last_submit = None;
+    }
+
+    pub fn step_paused(
+        &mut self,
+        now: Instant,
+        programme_sec: f64,
+        animated_wallpaper: bool,
+        playing: bool,
+        scrubbing: bool,
+    ) -> Option<f64> {
+        if playing || scrubbing || !animated_wallpaper {
+            self.reset();
+            return None;
+        }
+        let Some((base_prog, t0)) = self.anchor else {
+            self.anchor = Some((programme_sec, now));
+            self.last_submit = Some(now);
+            return None;
+        };
+        if self
+            .last_submit
+            .is_some_and(|prev| now.saturating_duration_since(prev) < PAUSED_WALLPAPER_ANIM_INTERVAL)
+        {
+            return None;
+        }
+        self.last_submit = Some(now);
+        Some(base_prog + now.saturating_duration_since(t0).as_secs_f64())
+    }
+}
+
+/// Returns `true` when a zoom region is driven by automatic cursor-follow (`ZoomFocusMode::Auto`
+/// or project-level `legacyEditor["autoFocusAll"] == true`), so the manual focus reticle / framing
+/// gimbal must stay hidden and non-draggable.
+pub fn is_zoom_focus_auto(doc: &AxcutDocument, zoom: &AxcutZoomRegion) -> bool {
+    if zoom.focus_mode == Some(ZoomFocusMode::Auto) {
+        return true;
+    }
+    doc.legacy_editor
+        .as_ref()
+        .and_then(|v| v.get("autoFocusAll"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+}
+
+/// Proportionally scale a text annotation's font size from its drag-start `(start_font, start_h)`
+/// to `next_h`, matching v2.5 (`AnnotationOverlay.tsx`) & macOS/Windows parity (`12..=160`).
+pub fn scale_annotation_font_size(start_font: f64, start_h: f64, next_h: f64) -> f64 {
+    if !start_font.is_finite() || !start_h.is_finite() || !next_h.is_finite() || start_h <= 1e-6 {
+        return start_font.clamp(12.0, 160.0);
+    }
+    (start_font * (next_h / start_h)).round().clamp(12.0, 160.0)
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct InteractiveStageModel {
     pub container_w: f32,
@@ -670,6 +745,7 @@ pub struct InteractiveStageModel {
     pub composition_viewport: Option<ViewportRect>,
     pub selected_overlay_id: Option<String>,
     pub mode: SurfaceRenderMode,
+    ann_resize_anchor: Option<(String, f64, f64)>,
 }
 
 impl Default for InteractiveStageModel {
@@ -686,6 +762,7 @@ impl Default for InteractiveStageModel {
             composition_viewport: None,
             selected_overlay_id: None,
             mode: SurfaceRenderMode::GlAreaFallback,
+            ann_resize_anchor: None,
         }
     }
 }
@@ -739,6 +816,9 @@ impl InteractiveStageModel {
         let vp = self.viewport();
         let t_ms = self.timeline_sec * 1000.0;
         for z in &doc.zoom_ranges {
+            if is_zoom_focus_auto(doc, z) {
+                continue;
+            }
             let is_selected = self.selected_overlay_id.as_deref() == Some(z.id.as_str());
             let is_active = t_ms >= z.start_ms && t_ms <= z.end_ms;
             if is_active || is_selected {
@@ -848,6 +928,9 @@ impl InteractiveStageModel {
             }
             StageDragTarget::ZoomFocus(id) => {
                 if let Some(z) = doc.zoom_ranges.iter().find(|z| z.id == *id) {
+                    if is_zoom_focus_auto(doc, z) {
+                        return false;
+                    }
                     let cx = z.focus.cx + dx_norm as f64;
                     let cy = z.focus.cy + dy_norm as f64;
                     return move_zoom_focus(doc, id, cx, cy);
@@ -864,15 +947,32 @@ impl InteractiveStageModel {
             }
             StageDragTarget::AnnotationResize(id) => {
                 if let Some(a) = doc.annotations.iter_mut().find(|a| a.id == *id) {
+                    let (start_font, start_h) = match self.ann_resize_anchor.as_ref() {
+                        Some((anchor_id, sf, sh)) if anchor_id == id => (*sf, *sh),
+                        _ => {
+                            let sf = a.style.font_size;
+                            let sh = a.size.height.max(1e-6);
+                            self.ann_resize_anchor = Some((id.clone(), sf, sh));
+                            (sf, sh)
+                        }
+                    };
                     let max_w = (100.0 - a.position.x).clamp(6.0, 100.0);
                     let max_h = (100.0 - a.position.y).clamp(6.0, 100.0);
                     a.size.width = (a.size.width + (dx_norm as f64) * 100.0).clamp(6.0, max_w);
                     a.size.height = (a.size.height + (dy_norm as f64) * 100.0).clamp(6.0, max_h);
+                    if a.kind == AnnotationType::Text {
+                        a.style.font_size =
+                            scale_annotation_font_size(start_font, start_h, a.size.height);
+                    }
                     return true;
                 }
                 false
             }
         }
+    }
+
+    pub fn clear_drag_anchors(&mut self) {
+        self.ann_resize_anchor = None;
     }
 }
 
@@ -1094,9 +1194,14 @@ impl InteractivePreviewStage {
                 rounded_rect(cr, vx, vy, vw, vh, 16.0);
                 cr.clip();
 
-                // 1. Selected Zoom Region reticle + focus crosshair aligned to `footage_quad()`.
+                // 1. Selected Zoom Region reticle + focus crosshair aligned to `footage_quad()`
+                //    (hidden when focus mode is `Auto` or project-level `autoFocusAll` is enabled).
                 if let Some(sel_id) = m.selected_overlay_id.as_deref() {
-                    if let Some(z) = doc_borrow.zoom_ranges.iter().find(|z| z.id == sel_id) {
+                    if let Some(z) = doc_borrow
+                        .zoom_ranges
+                        .iter()
+                        .find(|z| z.id == sel_id && !is_zoom_focus_auto(&doc_borrow, z))
+                    {
                         let zs = effective_zoom_scale(z.depth, z.custom_scale);
                         let rw = (fw / zs).clamp(32.0, fw.max(32.0));
                         let rh = (fh / zs).clamp(32.0, fh.max(32.0));
@@ -1234,8 +1339,12 @@ impl InteractivePreviewStage {
                 };
                 if let Some(t) = target {
                     g.set_state(gtk4::EventSequenceState::Claimed);
-                    if matches!(t, StageDragTarget::Pip) {
-                        model_ref.borrow_mut().pip_dragging = true;
+                    {
+                        let mut m = model_ref.borrow_mut();
+                        m.clear_drag_anchors();
+                        if matches!(t, StageDragTarget::Pip) {
+                            m.pip_dragging = true;
+                        }
                     }
                     mut_cb(false); // push undo snapshot before mutating document
                     let drag_cur = if matches!(t, StageDragTarget::AnnotationResize(_)) {
@@ -1287,6 +1396,7 @@ impl InteractivePreviewStage {
             let canvas_ref = overlay_canvas.clone();
             let paint_ref = gpu_paintable.clone();
             drag.connect_drag_end(move |_g, _ox, _oy| {
+                model_ref.borrow_mut().clear_drag_anchors();
                 if let Some((target, _, _)) = drag_ref.borrow_mut().take() {
                     if matches!(target, StageDragTarget::Pip) {
                         model_ref.borrow_mut().pip_dragging = false;
@@ -1305,6 +1415,7 @@ impl InteractivePreviewStage {
             let canvas_ref = overlay_canvas.clone();
             let paint_ref = gpu_paintable.clone();
             drag.connect_cancel(move |_g, _seq| {
+                model_ref.borrow_mut().clear_drag_anchors();
                 if let Some((StageDragTarget::Pip, _, _)) = drag_ref.borrow_mut().take() {
                     model_ref.borrow_mut().pip_dragging = false;
                     paint_ref.invalidate_contents();
@@ -2197,5 +2308,167 @@ mod tests {
         assert!(ann_moved);
         assert!((doc.annotations[0].position.x - 15.0).abs() < 1e-3);
         assert!((doc.annotations[0].position.y - 15.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn paused_wallpaper_anim_clock_anchors_smoothly_and_resets_on_play_scrub_or_static() {
+        let mut clock = PausedWallpaperAnimClock::default();
+        let t0 = Instant::now();
+        // First paused tick anchors at current programme_sec (no jump).
+        assert_eq!(clock.step_paused(t0, 4.5, true, false, false), None);
+        // Sub-cadence tick (< 33 ms) coalesces.
+        assert_eq!(
+            clock.step_paused(t0 + Duration::from_millis(10), 4.5, true, false, false),
+            None
+        );
+        // After cadence elapsed, advances smoothly from 4.5 s.
+        let s1 = clock
+            .step_paused(t0 + Duration::from_millis(50), 4.5, true, false, false)
+            .expect("paused anim step");
+        assert!((s1 - 4.55).abs() < 1e-3);
+
+        // Playing or scrubbing resets the clock and yields None (Export 1:1 parity).
+        assert_eq!(
+            clock.step_paused(t0 + Duration::from_millis(100), 4.5, true, true, false),
+            None
+        );
+        assert_eq!(
+            clock.step_paused(t0 + Duration::from_millis(150), 6.0, true, false, true),
+            None
+        );
+        // Static/solid wallpaper resets and returns None.
+        assert_eq!(
+            clock.step_paused(t0 + Duration::from_millis(200), 6.0, false, false, false),
+            None
+        );
+        // Re-entering pause re-anchors cleanly at 6.0 s.
+        assert_eq!(
+            clock.step_paused(t0 + Duration::from_millis(250), 6.0, true, false, false),
+            None
+        );
+        let s2 = clock
+            .step_paused(t0 + Duration::from_millis(300), 6.0, true, false, false)
+            .expect("re-anchored paused step");
+        assert!((s2 - 6.05).abs() < 1e-3);
+    }
+
+    #[test]
+    fn annotation_gimbal_resize_scales_text_font_size_without_rounding_drift() {
+        assert_eq!(scale_annotation_font_size(24.0, 20.0, 40.0), 48.0);
+        assert_eq!(scale_annotation_font_size(24.0, 20.0, 5.0), 12.0);
+        assert_eq!(scale_annotation_font_size(120.0, 20.0, 50.0), 160.0);
+
+        let mut doc = create_empty_document("ann_font", "Ann Font", "2026-01-01T00:00:00Z");
+        doc.annotations.push(AxcutAnnotationRegion {
+            id: "txt_1".into(),
+            start_ms: 0.0,
+            end_ms: 5000.0,
+            clip_id: None,
+            source_start_sec: None,
+            source_end_sec: None,
+            kind: AnnotationType::Text,
+            content: "Scale me".into(),
+            text_content: Some("Scale me".into()),
+            image_content: None,
+            space: None,
+            position: Point2D { x: 10.0, y: 10.0 },
+            size: Size2D {
+                width: 30.0,
+                height: 20.0,
+            },
+            style: AnnotationStyle {
+                color: "#ffffff".into(),
+                background_color: "transparent".into(),
+                last_background_color: None,
+                font_size: 24.0,
+                font_family: "Inter".into(),
+                font_weight: FontWeightKind::Bold,
+                font_style: FontStyleKind::Normal,
+                text_decoration: TextDecorationKind::None,
+                text_align: TextAlignKind::Center,
+                text_animation: None,
+            },
+            z_index: 1,
+            annotation_source: None,
+            figure_data: None,
+            blur_data: None,
+        });
+
+        let mut model = InteractiveStageModel {
+            timeline_sec: 1.0,
+            selected_overlay_id: Some("txt_1".into()),
+            ..InteractiveStageModel::default()
+        };
+        let vp = model.viewport();
+        // 20 tiny incremental steps totaling +20% height (20 -> 40) must double font size 24 -> 48
+        // without getting stuck at 24 from per-step rounding!
+        let step_dy = (vp.height * 0.20) / 20.0;
+        for _ in 0..20 {
+            assert!(model.apply_drag(
+                &mut doc,
+                &StageDragTarget::AnnotationResize("txt_1".into()),
+                0.0,
+                step_dy,
+            ));
+        }
+        assert!((doc.annotations[0].size.height - 40.0).abs() < 0.2);
+        assert_eq!(doc.annotations[0].style.font_size, 48.0);
+        model.clear_drag_anchors();
+    }
+
+    #[test]
+    fn zoom_focus_auto_and_auto_focus_all_hide_reticle_and_disable_drag() {
+        let mut doc = create_empty_document("zoom_auto", "Zoom Auto", "2026-01-01T00:00:00Z");
+        doc.zoom_ranges.push(AxcutZoomRegion {
+            id: "z1".into(),
+            start_ms: 0.0,
+            end_ms: 4000.0,
+            clip_id: None,
+            source_start_sec: None,
+            source_end_sec: None,
+            depth: 2,
+            focus: ZoomFocus { cx: 0.5, cy: 0.5 },
+            focus_mode: Some(ZoomFocusMode::Manual),
+            rotation_preset: None,
+            custom_scale: None,
+            source: None,
+            hide_cursor: None,
+        });
+        let mut model = InteractiveStageModel {
+            timeline_sec: 1.0,
+            selected_overlay_id: Some("z1".into()),
+            ..InteractiveStageModel::default()
+        };
+        let vp = model.viewport();
+        let cx = vp.x + vp.width * 0.5;
+        let cy = vp.y + vp.height * 0.5;
+
+        // Manual focus exposes ZoomFocusBadge and allows dragging.
+        assert!(!is_zoom_focus_auto(&doc, &doc.zoom_ranges[0]));
+        assert!(model
+            .overlays(&doc)
+            .iter()
+            .any(|b| b.kind == OverlayKind::ZoomFocusBadge));
+        assert!(model.pick_drag_target(&doc, cx, cy).is_some());
+
+        // Switching region to Auto hides ZoomFocusBadge and blocks drag.
+        doc.zoom_ranges[0].focus_mode = Some(ZoomFocusMode::Auto);
+        assert!(is_zoom_focus_auto(&doc, &doc.zoom_ranges[0]));
+        assert!(!model
+            .overlays(&doc)
+            .iter()
+            .any(|b| b.kind == OverlayKind::ZoomFocusBadge));
+        assert!(model.pick_drag_target(&doc, cx, cy).is_none());
+        assert!(!model.apply_drag(&mut doc, &StageDragTarget::ZoomFocus("z1".into()), 20.0, 0.0));
+
+        // Project-level `autoFocusAll: true` also hides gimbal even when region is Manual.
+        doc.zoom_ranges[0].focus_mode = Some(ZoomFocusMode::Manual);
+        set_legacy_editor_field(&mut doc, "autoFocusAll", serde_json::json!(true));
+        assert!(is_zoom_focus_auto(&doc, &doc.zoom_ranges[0]));
+        assert!(!model
+            .overlays(&doc)
+            .iter()
+            .any(|b| b.kind == OverlayKind::ZoomFocusBadge));
+        assert!(model.pick_drag_target(&doc, cx, cy).is_none());
     }
 }

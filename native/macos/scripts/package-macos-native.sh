@@ -205,13 +205,16 @@ DMG_PATH="${OUT_DIR}/OpenScreen-macOS-native.dmg"
 
 if [[ -n "${SIGN_IDENTITY}" ]]; then
   echo "==> Developer ID signing OpenScreen.app (inside-out, hardened runtime)"
-  # Sign nested dylibs/so first, then helper executables, then the outer .app bundle.
-  if [[ -d "${CONTENTS_DIR}/Frameworks" ]]; then
-    find "${CONTENTS_DIR}/Frameworks" -type f \( -name "*.dylib" -o -name "*.so" \) -print0 | while IFS= read -r -d '' lib; do
-      codesign --force --options runtime --timestamp --sign "${SIGN_IDENTITY}" "${lib}"
-    done
-  fi
-  find "${MACOS_DIR}" -type f -perm +111 ! -name "OpenScreenApp" -print0 | while IFS= read -r -d '' helper; do
+  # Sign nested dylibs/so first (both Frameworks/ and Contents/MacOS/, e.g. libwhisper/libggml
+  # which may be 0644 instead of +111), then helper executables, then the outer .app bundle.
+  for lib_dir in "${CONTENTS_DIR}/Frameworks" "${MACOS_DIR}"; do
+    if [[ -d "${lib_dir}" ]]; then
+      find "${lib_dir}" -type f \( -name "*.dylib" -o -name "*.so" \) -print0 | while IFS= read -r -d '' lib; do
+        codesign --force --options runtime --timestamp --sign "${SIGN_IDENTITY}" "${lib}"
+      done
+    fi
+  done
+  find "${MACOS_DIR}" -type f -perm +111 ! -name "OpenScreenApp" ! -name "*.dylib" ! -name "*.so" -print0 | while IFS= read -r -d '' helper; do
     codesign --force --options runtime --timestamp --entitlements "${ENTITLEMENTS}" --sign "${SIGN_IDENTITY}" "${helper}"
   done
   codesign --force --options runtime --timestamp --entitlements "${ENTITLEMENTS}" --sign "${SIGN_IDENTITY}" "${APP_BUNDLE}"

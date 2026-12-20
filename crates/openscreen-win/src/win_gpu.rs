@@ -84,7 +84,7 @@ use crate::win_design::{resolve_fluent_specular_border, FluentSurfaceSpec};
 use crate::ui_model::{
     chat_input_text_box_geometry, compute_chat_onboarding_layout, compute_editor_layout,
     editable_text_box_geometry_for_control, format_timecode, format_timecode_pair,
-    hit_test_crop_handles, webcam_crop_region_from_framing, ActiveDialog, ActiveDrag,
+    hit_test_crop_handles, ActiveDialog, ActiveDrag,
     AppMenuAction, CamBackgroundMode, CamLayoutPreset, CamMaskShape, ControlVisual, CropHandleKind,
     EditableTextBoxGeometry, EditorLayout, EditorPilotState, EditorWorkspaceMode, FrameStyleKind,
     FrameThemeKind, HudPilotState, InputFocusTarget, InspectorControlAction, InspectorFacet,
@@ -1335,14 +1335,7 @@ impl ZeroCopyGpuPipeline {
                 self.async_has_doc.set(true);
             }
             let scrubbing = matches!(state.active_drag, Some(ActiveDrag::TimelineScrub));
-            let anim_override = if !state.playing
-                && !scrubbing
-                && state.wallpaper_motion != crate::ui_model::WallpaperMotionKind::None
-            {
-                Some(state.wallpaper_anim_sec)
-            } else {
-                None
-            };
+            let anim_override = preview_wallpaper_anim_override(state);
             let scene_gen = self.async_scene_gen.get();
             let anim_bits = anim_override.map_or(u64::MAX, f64::to_bits);
             let submit_key = (
@@ -1602,13 +1595,7 @@ impl ZeroCopyGpuPipeline {
                             eprintln!("[compositor-bridge] sync_document failed: {err:#}");
                         }
                     }
-                    if !state.playing
-                        && state.wallpaper_motion != crate::ui_model::WallpaperMotionKind::None
-                    {
-                        session.set_anim_time_override(Some(state.wallpaper_anim_sec));
-                    } else {
-                        session.set_anim_time_override(None);
-                    }
+                    session.set_anim_time_override(preview_wallpaper_anim_override(state));
                     session.seek(&state.doc, state.timeline_sec);
                     let vp = openscreen_core::surface::ViewportRect {
                         x: layout.viewport.x * scale,
@@ -1866,6 +1853,15 @@ impl ZeroCopyGpuPipeline {
                 } else {
                     self.draw_studio_preview_card(state, layout)?;
                 }
+                let show_manual_zoom_focus = !state.auto_focus_all
+                    && state.selected_id.as_deref().is_some_and(|sel_id| {
+                        state.doc.zoom_ranges.iter().any(|z| {
+                            z.id == sel_id
+                                && z.focus_mode
+                                    != Some(openscreen_core::document::ZoomFocusMode::Auto)
+                        })
+                    });
+                if show_manual_zoom_focus {
                 if let Some(zf) = layout.zoom_focus_box_rect {
                     let z_fill = self.make_brush(tokens.brand.with_alpha(0.09))?;
                     self.fill_round(zf, 6.0, &z_fill);
@@ -1918,6 +1914,7 @@ impl ZeroCopyGpuPipeline {
                         1.2,
                         None,
                     );
+                }
                 }
                 if let Some(sel_id) = state.selected_id.as_deref() {
                     if let Some(ov) = layout.overlays.iter().rev().find(|o| o.id == sel_id) {
@@ -2684,6 +2681,17 @@ impl ZeroCopyGpuPipeline {
         }
 
         if let Some(ae_rect) = layout.auto_enhance_popover_panel {
+            let shadow_b = self.make_brush(RgbaColor::from_hex(0x000000, 0.30))?;
+            self.fill_round(
+                RectF {
+                    x: ae_rect.x - 1.0,
+                    y: ae_rect.y + 3.0,
+                    width: ae_rect.width + 2.0,
+                    height: ae_rect.height + 2.0,
+                },
+                r_pop + 1.0,
+                &shadow_b,
+            );
             self.fill_round(ae_rect, r_pop, &surface_b);
             self.stroke_fluent_specular_border(ae_rect, r_pop, &tokens, state.accessibility, true)?;
             self.draw_panel_controls(state, &layout.auto_enhance_popover_controls)?;
@@ -2698,18 +2706,29 @@ impl ZeroCopyGpuPipeline {
                     ctrl.rect.x + 15.0,
                     ctrl.rect.y + ctrl.rect.height * 0.5,
                     13.5,
-                    if ctrl.active { tokens.brand } else { tokens.muted },
+                    if ctrl.active { tokens.brand } else { tokens.fg_2 },
                 );
             }
         }
 
         if let Some(aa_rect) = layout.add_audio_popover_panel {
+            let shadow_b = self.make_brush(RgbaColor::from_hex(0x000000, 0.30))?;
+            self.fill_round(
+                RectF {
+                    x: aa_rect.x - 1.0,
+                    y: aa_rect.y + 3.0,
+                    width: aa_rect.width + 2.0,
+                    height: aa_rect.height + 2.0,
+                },
+                r_pop + 1.0,
+                &shadow_b,
+            );
             self.fill_round(aa_rect, r_pop, &surface_b);
             self.stroke_fluent_specular_border(aa_rect, r_pop, &tokens, state.accessibility, true)?;
             self.draw_panel_controls(state, &layout.add_audio_popover_controls)?;
             for (idx, ctrl) in layout.add_audio_popover_controls.iter().enumerate() {
                 let (icon, col) = if idx == 0 {
-                    (VectorIcon::AudioLines, tokens.muted)
+                    (VectorIcon::AudioLines, tokens.fg_2)
                 } else if state.voiceover_recording {
                     (VectorIcon::Mic, RgbaColor::from_hex(0xef4444, 1.0))
                 } else {
@@ -2748,10 +2767,10 @@ impl ZeroCopyGpuPipeline {
                     height: 18.0,
                 },
                 12.0,
-                DWRITE_FONT_WEIGHT_MEDIUM,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 FontFamilyKind::Ui,
                 TextAlignKind::Natural,
-                tokens.fg_2,
+                tokens.fg_emphasis,
                 &state.locale,
             )?;
             self.draw_panel_controls(state, &layout.layout_popover_controls)?;
@@ -4011,20 +4030,18 @@ impl ZeroCopyGpuPipeline {
                     );
                 }
             }
-            // Render camera person silhouette respecting crop zoom/pan & mirror
-            let [_, _, cw, _] = webcam_crop_region_from_framing(
-                state.cam_crop_size,
-                state.cam_crop_pan_x,
-                state.cam_crop_pan_y,
-            );
-            let person_scale = (1.0 / cw.max(0.33)).clamp(1.0, 2.2);
+            // Render camera person silhouette respecting free-aspect crop & mirror
+            let [cx_crop, cy_crop, cw, ch] = state.effective_cam_crop_rect();
+            let person_scale = (1.0 / cw.min(ch).max(0.15)).clamp(1.0, 2.2);
+            let pan_x = cx_crop + cw * 0.5;
+            let pan_y = cy_crop + ch * 0.5;
             let cx = pip_rect.x
                 + pip_rect.width
                     * (0.5
-                        + (0.5 - state.cam_crop_pan_x)
+                        + (0.5 - pan_x)
                             * 0.18
                             * if state.cam_mirror { -1.0 } else { 1.0 });
-            let cy = pip_rect.y + pip_rect.height * (0.54 + (0.5 - state.cam_crop_pan_y) * 0.14);
+            let cy = pip_rect.y + pip_rect.height * (0.54 + (0.5 - pan_y) * 0.14);
             let head_r = (pip_rect.width.min(pip_rect.height) * 0.15 * person_scale).min(pip_rect.height * 0.24);
             let body_w = (head_r * 2.5).min(pip_rect.width * 0.72);
             let body_h = (head_r * 1.9).min(pip_rect.height * 0.42);
@@ -8988,11 +9005,7 @@ impl ZeroCopyGpuPipeline {
             );
         }
 
-        let [nx, ny, nw, nh] = webcam_crop_region_from_framing(
-            state.cam_crop_size,
-            state.cam_crop_pan_x,
-            state.cam_crop_pan_y,
-        );
+        let [nx, ny, nw, nh] = state.effective_cam_crop_rect();
         let crop_r = RectF {
             x: r.x + nx * r.width,
             y: r.y + ny * r.height,
@@ -9001,19 +9014,19 @@ impl ZeroCopyGpuPipeline {
         };
         let hover_handle = state
             .hover_point
-            .and_then(|(hx, hy)| hit_test_crop_handles(crop_r, hx, hy, true));
+            .and_then(|(hx, hy)| hit_test_crop_handles(crop_r, hx, hy, false));
         let active_handle = match state.active_drag {
             Some(ActiveDrag::WebcamFraming { handle, .. }) => Some(handle),
             _ => hover_handle,
         };
-        self.draw_crop_box_overlay(r, crop_r, active_handle, true, None)?;
+        self.draw_crop_box_overlay(r, crop_r, active_handle, false, None)?;
 
         let border_b = self.make_brush(tokens.border)?;
         self.stroke_round(r, 8.0, &border_b, 1.0);
 
-        // Compact `100%` zoom pill bottom-right inside WebcamFraming box (exact `12_inspector_camera_cutout_bottom.png`)
+        // Compact coverage/zoom pill bottom-right inside WebcamFraming box
         if !ctrl.value_label.is_empty() {
-            let pill_w = 42.0_f32;
+            let pill_w = ((ctrl.value_label.chars().count() as f32) * 6.5 + 14.0).clamp(42.0, 74.0);
             let pill_h = 18.0_f32;
             let pill_r = RectF {
                 x: r.x + r.width - pill_w - 8.0,
@@ -9092,8 +9105,12 @@ impl ZeroCopyGpuPipeline {
             );
         }
 
-        // Subtle rule-of-thirds grid inside active crop
-        if !corners_only {
+        // Subtle rule-of-thirds grid inside active crop (shown in full modals or when actively cropped)
+        if !corners_only
+            && (outer.width >= 320.0
+                || crop.width < outer.width - 1.0
+                || crop.height < outer.height - 1.0)
+        {
             let grid_b = self.make_brush(RgbaColor::from_hex(0xffffff, 0.16))?;
             for k in [1.0_f32 / 3.0, 2.0 / 3.0] {
                 let gx = crop.x + crop.width * k;
@@ -12003,6 +12020,20 @@ fn utf16_offset_to_char_idx(s: &str, target_u16: u32) -> usize {
     s.chars().count()
 }
 
+#[cfg(any(feature = "compositor-bridge", test))]
+fn preview_wallpaper_anim_override(state: &EditorPilotState) -> Option<f64> {
+    let scrubbing = matches!(state.active_drag, Some(ActiveDrag::TimelineScrub));
+    if !state.playing
+        && !scrubbing
+        && state.wallpaper_motion != crate::ui_model::WallpaperMotionKind::None
+        && !state.wallpaper_value.trim().starts_with('#')
+    {
+        Some(state.wallpaper_anim_sec)
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod perf_regression_tests {
     use super::*;
@@ -12335,5 +12366,131 @@ mod perf_regression_tests {
         assert!(gpu.is_export_preview_paused());
         gpu.set_export_preview_paused(false);
         assert!(!gpu.is_export_preview_paused());
+    }
+
+    #[test]
+    fn preview_wallpaper_anim_override_tracks_programme_t_while_scrubbing_and_skips_solid_color() {
+        let doc = crate::ui_model::create_demo_project_document();
+        let mut st = EditorPilotState::new(doc, crate::theme::ThemeMode::Dark, "en");
+        st.wallpaper_value = "linear-gradient(135deg, #0f172a, #1e293b)".into();
+        st.wallpaper_motion = crate::ui_model::WallpaperMotionKind::Waves;
+        st.wallpaper_anim_sec = 4.25;
+        st.playing = false;
+        st.active_drag = None;
+
+        // Paused + idle + non-solid animated wallpaper -> uses wall-clock anim override.
+        assert_eq!(preview_wallpaper_anim_override(&st), Some(4.25));
+
+        // Scrubbing while paused -> MUST return None so both async & sync paths track programme_t
+        // matching Export!
+        st.active_drag = Some(ActiveDrag::TimelineScrub);
+        assert_eq!(preview_wallpaper_anim_override(&st), None);
+
+        // Playing -> MUST return None so preview tracks programme_t matching Export.
+        st.active_drag = None;
+        st.playing = true;
+        assert_eq!(preview_wallpaper_anim_override(&st), None);
+
+        // Solid hex color -> MUST return None even when paused & idle.
+        st.playing = false;
+        st.wallpaper_value = "#223344".into();
+        assert_eq!(preview_wallpaper_anim_override(&st), None);
+
+        // Motion None -> MUST return None.
+        st.wallpaper_value = "linear-gradient(135deg, #0f172a, #1e293b)".into();
+        st.wallpaper_motion = crate::ui_model::WallpaperMotionKind::None;
+        assert_eq!(preview_wallpaper_anim_override(&st), None);
+    }
+
+    #[test]
+    fn narration_choice_active_pill_renders_distinct_high_contrast_pixels() {
+        use crate::narration::{Action, Sheet};
+        use crate::ui_model::{
+            create_demo_project_document, EditorWorkspaceMode, InspectorControlAction as Hit,
+            InspectorFacet,
+        };
+
+        let gpu = ZeroCopyGpuPipeline::new().expect("ZeroCopyGpuPipeline::new");
+        let mut doc = create_demo_project_document();
+        doc.timeline.trim_ranges.clear();
+        doc.timeline.speed_ranges.clear();
+        let mut st = EditorPilotState::new(doc, crate::theme::ThemeMode::Dark, "en");
+        st.mode = EditorWorkspaceMode::Edit;
+        st.inspector_open = true;
+        st.facet = InspectorFacet::Transcript;
+
+        // Place caret on a spoken word so the floating popup shows Voice & Camera Choice controls.
+        let s = Sheet::new(&st.doc);
+        let word_piece = s.pieces.iter().find(|p| !p.gap()).expect("spoken word");
+        st.narration_place(&s, word_piece.range.start, false);
+        st.narration_place(&s, word_piece.range.end, true);
+
+        let (px_off, lay_off) = gpu
+            .render_to_bgra_pixels(1600, 1000, 96.0, &st)
+            .expect("render inactive choices");
+        let voice_off = lay_off
+            .inspector_controls
+            .iter()
+            .find(|c| c.action == Hit::Narration(Action::Retake))
+            .expect("Voice choice button");
+        let cam_off = lay_off
+            .inspector_controls
+            .iter()
+            .find(|c| c.action == Hit::Narration(Action::RetakeCamera))
+            .expect("Camera choice button");
+        assert!(!voice_off.active);
+        assert!(!cam_off.active);
+
+        // Toggle both Voice and Camera ON.
+        st.narration_action(Action::Retake);
+        st.narration_action(Action::RetakeCamera);
+
+        let (px_on, lay_on) = gpu
+            .render_to_bgra_pixels(1600, 1000, 96.0, &st)
+            .expect("render active choices");
+        let voice_on = lay_on
+            .inspector_controls
+            .iter()
+            .find(|c| c.action == Hit::Narration(Action::Retake))
+            .expect("Voice choice button active");
+        let cam_on = lay_on
+            .inspector_controls
+            .iter()
+            .find(|c| c.action == Hit::Narration(Action::RetakeCamera))
+            .expect("Camera choice button active");
+        assert!(voice_on.active);
+        assert!(cam_on.active);
+
+        // Measure pixel delta inside both Voice and Camera pill rects -> active fill + border +
+        // checkmark must produce substantial visual contrast vs inactive.
+        let diff_ratio = |rect: RectF| -> f64 {
+            let x0 = (rect.x.floor() as usize).min(1599);
+            let y0 = (rect.y.floor() as usize).min(999);
+            let x1 = ((rect.x + rect.width).ceil() as usize).min(1600);
+            let y1 = ((rect.y + rect.height).ceil() as usize).min(1000);
+            let mut changed = 0usize;
+            let mut total = 0usize;
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let i = (y * 1600 + x) * 4;
+                    let d = (px_off[i] as i32 - px_on[i] as i32).abs()
+                        + (px_off[i + 1] as i32 - px_on[i + 1] as i32).abs()
+                        + (px_off[i + 2] as i32 - px_on[i + 2] as i32).abs();
+                    if d > 15 {
+                        changed += 1;
+                    }
+                    total += 1;
+                }
+            }
+            changed as f64 / total.max(1) as f64
+        };
+        assert!(
+            diff_ratio(voice_on.rect) > 0.5,
+            "active Voice pill must visibly fill & border the button (>50% changed pixels)"
+        );
+        assert!(
+            diff_ratio(cam_on.rect) > 0.5,
+            "active Camera pill must visibly fill & border the button (>50% changed pixels)"
+        );
     }
 }

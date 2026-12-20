@@ -1,8 +1,251 @@
 import AVFAudio
+import AudioToolbox
 import CoreAudio
 import Foundation
 import OpenScreenCoreBridge
 import QuartzCore
+import os
+
+// MARK: - Real-Time Voice Enhance DSP (100% Parity with Export & Windows WASAPI)
+
+/// Stateless-per-buffer, zero-allocation 85 Hz 1st-order high-pass filter + `+3.5 dB` (`1.496x`)
+/// vocal presence boost + `tanh()` soft-limiter, matching `crates/compositor/src/audio.rs:74-92`
+/// and `crates/openscreen-win/src/audio_wasapi.rs:908-924` identically.
+public final class VoiceEnhanceDSPProcessor: @unchecked Sendable {
+    public static let highPassCutoffHz: Double = 85.0
+    public static let gainLinear: Float = 1.496 // +3.5 dB
+
+    private var sampleRate: Double
+    private var alpha: Float
+    private var prevIn: [Float]
+    private var prevOut: [Float]
+
+    public init(sampleRate: Double = 48_000.0, channels: Int = 2) {
+        let sr = sampleRate > 1.0 ? sampleRate : 48_000.0
+        let ch = max(1, channels)
+        self.sampleRate = sr
+        self.alpha = Self.computeAlpha(sampleRate: sr)
+        self.prevIn = [Float](repeating: 0.0, count: ch)
+        self.prevOut = [Float](repeating: 0.0, count: ch)
+    }
+
+    public static func computeAlpha(sampleRate: Double) -> Float {
+        let sr = sampleRate > 1.0 ? sampleRate : 48_000.0
+        let dt = 1.0 / sr
+        let rc = 1.0 / (2.0 * Double.pi * highPassCutoffHz)
+        return Float(rc / (rc + dt))
+    }
+
+    public func configure(sampleRate: Double, channels: Int) {
+        let sr = sampleRate > 1.0 ? sampleRate : 48_000.0
+        let ch = max(1, channels)
+        self.sampleRate = sr
+        self.alpha = Self.computeAlpha(sampleRate: sr)
+        if prevIn.count != ch {
+            prevIn = [Float](repeating: 0.0, count: ch)
+            prevOut = [Float](repeating: 0.0, count: ch)
+        } else {
+            reset()
+        }
+    }
+
+    public func reset() {
+        for i in 0..<prevIn.count {
+            prevIn[i] = 0.0
+            prevOut[i] = 0.0
+        }
+    }
+
+    /// Processes a single non-interleaved Float32 channel buffer in-place (zero allocations).
+    @inline(__always)
+    public func processChannel(channel: Int, samples: UnsafeMutablePointer<Float>, frameCount: Int) {
+        guard frameCount > 0, channel >= 0, channel < prevIn.count else { return }
+        var pIn = prevIn[channel]
+        var pOut = prevOut[channel]
+        let a = alpha
+        let boost = Self.gainLinear
+        for i in 0..<frameCount {
+            let x = samples[i]
+            let y = a * (pOut + x - pIn)
+            pIn = x
+            pOut = y
+            samples[i] = tanhf(y * boost)
+        }
+        prevIn[channel] = pIn
+        prevOut[channel] = pOut
+    }
+
+    /// Processes interleaved Float32 samples in-place via raw pointer (zero allocations).
+    @inline(__always)
+    public func processInterleavedPointer(
+        _ samples: UnsafeMutablePointer<Float>,
+        frameCount: Int,
+        channels: Int
+    ) {
+        let ch = min(max(1, channels), prevIn.count)
+        guard frameCount > 0 else { return }
+        let a = alpha
+        let boost = Self.gainLinear
+        for frame in 0..<frameCount {
+            let base = frame * channels
+            for c in 0..<ch {
+                let idx = base + c
+                let x = samples[idx]
+                let y = a * (prevOut[c] + x - prevIn[c])
+                prevIn[c] = x
+                prevOut[c] = y
+                samples[idx] = tanhf(y * boost)
+            }
+        }
+    }
+
+    /// Processes an interleaved Float32 Swift array in-place (used by unit tests & offline checks).
+    public func processInterleaved(_ samples: inout [Float], channels: Int) {
+        let ch = max(1, channels)
+        if prevIn.count != ch {
+            configure(sampleRate: sampleRate, channels: ch)
+        }
+        let frameCount = samples.count / ch
+        guard frameCount > 0 else { return }
+        samples.withUnsafeMutableBufferPointer { buf in
+            guard let base = buf.baseAddress else { return }
+            processInterleavedPointer(base, frameCount: frameCount, channels: ch)
+        }
+    }
+}
+
+/// Real-time in-process `AUAudioUnit` effect running `VoiceEnhanceDSPProcessor` on CoreAudio's
+/// render thread with zero allocations, zero ObjC calls during render, and instant lock-free bypass.
+private final class VoiceEnhanceAUAudioUnit: AUAudioUnit {
+    static let componentDescription = AudioComponentDescription(
+        componentType: kAudioUnitType_Effect,
+        componentSubType: 0x7665_6E68, // 'venh'
+        componentManufacturer: 0x4F53_6372, // 'OScr'
+        componentFlags: 0,
+        componentFlagsMask: 0
+    )
+
+    private static let registerOnce: Void = {
+        AUAudioUnit.registerSubclass(
+            VoiceEnhanceAUAudioUnit.self,
+            as: componentDescription,
+            name: "OpenScreen: VoiceEnhance",
+            version: 1
+        )
+    }()
+
+    static func ensureRegistered() {
+        _ = registerOnce
+    }
+
+    private let enabledLock = OSAllocatedUnfairLock<Bool>(initialState: false)
+    private let wasEnabledLock = OSAllocatedUnfairLock<Bool>(initialState: false)
+    private let dsp = VoiceEnhanceDSPProcessor(sampleRate: 48_000.0, channels: 2)
+    private var scratchBuffer: AVAudioPCMBuffer?
+
+    private var inputBus: AUAudioUnitBus!
+    private var outputBus: AUAudioUnitBus!
+    private var _inputBusses: AUAudioUnitBusArray!
+    private var _outputBusses: AUAudioUnitBusArray!
+
+    var isVoiceEnhanceEnabled: Bool {
+        get { enabledLock.withLock { $0 } }
+        set { enabledLock.withLock { $0 = newValue } }
+    }
+
+    override var inputBusses: AUAudioUnitBusArray { _inputBusses }
+    override var outputBusses: AUAudioUnitBusArray { _outputBusses }
+
+    override init(
+        componentDescription: AudioComponentDescription,
+        options: AudioComponentInstantiationOptions = []
+    ) throws {
+        try super.init(componentDescription: componentDescription, options: options)
+        let defaultFormat = AVAudioFormat(standardFormatWithSampleRate: 48_000.0, channels: 2)!
+        self.inputBus = try AUAudioUnitBus(format: defaultFormat)
+        self.outputBus = try AUAudioUnitBus(format: defaultFormat)
+        self._inputBusses = AUAudioUnitBusArray(audioUnit: self, busType: .input, busses: [inputBus])
+        self._outputBusses = AUAudioUnitBusArray(audioUnit: self, busType: .output, busses: [outputBus])
+        self.maximumFramesToRender = 4096
+    }
+
+    override func allocateRenderResources() throws {
+        try super.allocateRenderResources()
+        let format = outputBus.format
+        let channels = max(1, Int(format.channelCount))
+        dsp.configure(sampleRate: format.sampleRate, channels: channels)
+        wasEnabledLock.withLock { $0 = false }
+        scratchBuffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: maximumFramesToRender)
+    }
+
+    override func deallocateRenderResources() {
+        scratchBuffer = nil
+        dsp.reset()
+        wasEnabledLock.withLock { $0 = false }
+        super.deallocateRenderResources()
+    }
+
+    override var internalRenderBlock: AUInternalRenderBlock {
+        let processor = self.dsp
+        let enabledState = self.enabledLock
+        let prevEnabledState = self.wasEnabledLock
+        let scratch = self.scratchBuffer
+        let maxFrames = self.maximumFramesToRender
+        let channels = max(1, Int(self.outputBus.format.channelCount))
+
+        return { _, timestamp, frameCount, _, outputData, _, pullInputBlock in
+            guard let pullInputBlock else { return kAudioUnitErr_NoConnection }
+            guard frameCount <= maxFrames else { return kAudioUnitErr_TooManyFramesToProcess }
+
+            let outABL = UnsafeMutableAudioBufferListPointer(outputData)
+            if let scratch {
+                let scratchABL = UnsafeMutableAudioBufferListPointer(scratch.mutableAudioBufferList)
+                let count = min(outABL.count, scratchABL.count)
+                for i in 0..<count {
+                    if outABL[i].mData == nil {
+                        outABL[i].mData = scratchABL[i].mData
+                    }
+                    outABL[i].mDataByteSize = frameCount * UInt32(MemoryLayout<Float>.size)
+                }
+            }
+
+            var pullFlags: AudioUnitRenderActionFlags = []
+            let status = pullInputBlock(&pullFlags, timestamp, frameCount, 0, outputData)
+            guard status == noErr else { return status }
+
+            let isEnabled = enabledState.withLock { $0 }
+            let wasEnabled = prevEnabledState.withLock { prev in
+                let old = prev
+                prev = isEnabled
+                return old
+            }
+
+            guard isEnabled else {
+                if wasEnabled {
+                    processor.reset()
+                }
+                return noErr
+            }
+            if !wasEnabled {
+                processor.reset()
+            }
+
+            let frames = Int(frameCount)
+            if outABL.count == 1, channels > 1, let data = outABL[0].mData {
+                let ptr = data.assumingMemoryBound(to: Float.self)
+                processor.processInterleavedPointer(ptr, frameCount: frames, channels: channels)
+            } else {
+                let bufs = min(outABL.count, channels)
+                for ch in 0..<bufs {
+                    guard let data = outABL[ch].mData else { continue }
+                    let ptr = data.assumingMemoryBound(to: Float.self)
+                    processor.processChannel(channel: ch, samples: ptr, frameCount: frames)
+                }
+            }
+            return noErr
+        }
+    }
+}
 
 public struct CoreAudioOutputDevice: Identifiable, Equatable, Sendable {
     public let id: AudioDeviceID
@@ -180,6 +423,7 @@ public final class LiveAudioEngine: ObservableObject {
     @Published public private(set) var outputDevices: [CoreAudioOutputDevice] = []
     @Published public private(set) var primaryGainApplied: Float = 1.0
     @Published public private(set) var primaryMutedApplied: Bool = false
+    @Published public private(set) var voiceEnhanceEnabled: Bool = false
     @Published public private(set) var activePrimaryAssetId: String?
     @Published public private(set) var activeAuxiliaryTrackIds: Set<String> = []
 
@@ -203,6 +447,10 @@ public final class LiveAudioEngine: ObservableObject {
     private let engine = AVAudioEngine()
     private let primaryPlayer = AVAudioPlayerNode()
     private let primaryTimePitch = AVAudioUnitTimePitch()
+    private let preEnhanceMixer = AVAudioMixerNode()
+    private var voiceEnhanceNode: AVAudioUnit?
+    private var voiceEnhanceUnit: VoiceEnhanceAUAudioUnit?
+    private var voiceEnhanceInstantiateStarted: Bool = false
     private var auxiliaryNodes: [String: (player: AVAudioPlayerNode, pitch: AVAudioUnitTimePitch)] = [:]
     private var loadedAssetURLs: [String: URL] = [:]
     private var documentAssetURLs: [String: URL] = [:]
@@ -219,9 +467,55 @@ public final class LiveAudioEngine: ObservableObject {
     public init() {
         engine.attach(primaryPlayer)
         engine.attach(primaryTimePitch)
+        engine.attach(preEnhanceMixer)
         engine.connect(primaryPlayer, to: primaryTimePitch, format: nil)
-        engine.connect(primaryTimePitch, to: engine.mainMixerNode, format: nil)
+        engine.connect(primaryTimePitch, to: preEnhanceMixer, format: nil)
+        engine.connect(preEnhanceMixer, to: engine.mainMixerNode, format: nil)
         refreshOutputDevices()
+        installVoiceEnhanceNodeIfNeeded()
+    }
+
+    /// Toggles real-time Voice Enhance DSP (`85 Hz HPF + 1.496x + tanh()`) immediately on the live mix bus.
+    public func setVoiceEnhanceEnabled(_ enabled: Bool) {
+        if voiceEnhanceEnabled != enabled {
+            voiceEnhanceEnabled = enabled
+        }
+        voiceEnhanceUnit?.isVoiceEnhanceEnabled = enabled
+        if enabled {
+            installVoiceEnhanceNodeIfNeeded()
+        }
+    }
+
+    private func installVoiceEnhanceNodeIfNeeded() {
+        guard voiceEnhanceNode == nil, !voiceEnhanceInstantiateStarted else { return }
+        voiceEnhanceInstantiateStarted = true
+        VoiceEnhanceAUAudioUnit.ensureRegistered()
+        AVAudioUnit.instantiate(
+            with: VoiceEnhanceAUAudioUnit.componentDescription,
+            options: .loadInProcess
+        ) { [weak self] unit, _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                guard let unit, let au = unit.auAudioUnit as? VoiceEnhanceAUAudioUnit else {
+                    self.voiceEnhanceInstantiateStarted = false
+                    return
+                }
+                au.isVoiceEnhanceEnabled = self.voiceEnhanceEnabled
+                let wasRunning = self.engine.isRunning
+                if wasRunning {
+                    self.engine.pause()
+                }
+                self.engine.attach(unit)
+                self.engine.disconnectNodeOutput(self.preEnhanceMixer)
+                self.engine.connect(self.preEnhanceMixer, to: unit, format: nil)
+                self.engine.connect(unit, to: self.engine.mainMixerNode, format: nil)
+                self.voiceEnhanceNode = unit
+                self.voiceEnhanceUnit = au
+                if wasRunning {
+                    try? self.engine.start()
+                }
+            }
+        }
     }
 
     public func refreshOutputDevices() {
@@ -422,7 +716,7 @@ public final class LiveAudioEngine: ObservableObject {
         engine.attach(player)
         engine.attach(pitch)
         engine.connect(player, to: pitch, format: nil)
-        engine.connect(pitch, to: engine.mainMixerNode, format: nil)
+        engine.connect(pitch, to: preEnhanceMixer, format: nil)
         let pair = (player, pitch)
         auxiliaryNodes[trackId] = pair
         return pair

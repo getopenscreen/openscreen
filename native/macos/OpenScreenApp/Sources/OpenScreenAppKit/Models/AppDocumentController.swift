@@ -1,3 +1,5 @@
+import AVFoundation
+import CoreMedia
 import Foundation
 import OpenScreenCoreBridge
 import SwiftUI
@@ -361,7 +363,11 @@ public final class AppDocumentController: ObservableObject {
             syncCompositionToLegacyEditor()
             dirty = true
             syncCoreDocumentFromModel()
-            if composition.backgroundMotion != oldValue.backgroundMotion {
+            if composition.voiceEnhance != oldValue.voiceEnhance {
+                LiveAudioEngine.shared.setVoiceEnhanceEnabled(composition.voiceEnhance)
+            }
+            if composition.backgroundMotion != oldValue.backgroundMotion
+                || composition.backgroundKind != oldValue.backgroundKind {
                 onTransportActivityChanged?()
             }
             onPreviewNeedsRender?()
@@ -576,6 +582,8 @@ public final class AppDocumentController: ObservableObject {
             self.document = Self.makeEmptyFallbackDocument(title: "Untitled project")
             syncCoreDocumentFromModel()
         }
+        self.narration.controller = self
+        LiveAudioEngine.shared.setVoiceEnhanceEnabled(composition.voiceEnhance)
         refreshAudioMix()
     }
 
@@ -594,6 +602,8 @@ public final class AppDocumentController: ObservableObject {
         syncCoreDocumentFromModel()
         loadCursorSidecarForCurrentAssets()
         syncAudioAssetsToEngine()
+        self.narration.controller = self
+        LiveAudioEngine.shared.setVoiceEnhanceEnabled(composition.voiceEnhance)
         refreshAudioMix()
     }
 
@@ -811,6 +821,7 @@ public final class AppDocumentController: ObservableObject {
             map[asset.id] = URL(fileURLWithPath: asset.originalPath)
         }
         LiveAudioEngine.shared.registerDocumentAssets(map)
+        LiveAudioEngine.shared.setVoiceEnhanceEnabled(composition.voiceEnhance)
         if let primaryId = document.project.primaryAssetId ?? document.timeline.clips.first?.assetId ?? document.assets.first(where: { $0.kind == .video })?.id,
            let url = map[primaryId] {
             LiveAudioEngine.shared.loadPrimaryAudioIfNeeded(url: url)
@@ -940,14 +951,9 @@ public final class AppDocumentController: ObservableObject {
             case .solid: return comp.backgroundColorHex
             case .gradient:
                 if comp.wallpaperValue.contains("gradient") { return comp.wallpaperValue }
-                let presetGradients = [
-                    "linear-gradient(135deg, #0a0d12 0%, #192030 100%)",
-                    "linear-gradient(135deg, #0f172a 0%, #1e3a8a 100%)",
-                    "linear-gradient(135deg, #064e3b 0%, #0f172a 100%)",
-                    "linear-gradient(135deg, #3b0764 0%, #0a0d12 100%)",
-                ]
-                let idx = max(0, min(presetGradients.count - 1, comp.backgroundGradientIndex))
-                return presetGradients[idx]
+                let presets = BackgroundPaletteCatalog.gradPresets
+                let idx = max(0, min(presets.count - 1, comp.backgroundGradientIndex))
+                return presets[idx]
             case .image: return comp.wallpaperValue
             }
         }()
@@ -982,15 +988,15 @@ public final class AppDocumentController: ObservableObject {
             }
         }()
         legacy["webcamAnchor"] = .string(anchorKebab)
-        let (shapeStr, roundnessVal): (String, Double) = {
+        let shapeStr: String = {
             switch comp.webcamShape {
-            case .circle: return ("circle", 1.0)
-            case .rounded: return ("rounded", 0.40)
-            case .square: return ("square", 0.0)
+            case .circle: return "circle"
+            case .rounded: return "rectangle"
+            case .square: return "square"
             }
         }()
         legacy["webcamMaskShape"] = .string(shapeStr)
-        legacy["webcamRoundness"] = .double(roundnessVal)
+        legacy["webcamRoundness"] = .double(comp.resolvedWebcamRoundness)
         let camBgNorm: String = {
             switch comp.webcamBackgroundMode.lowercased() {
             case "transparent", "cutout": return "transparent"
@@ -1011,12 +1017,8 @@ public final class AppDocumentController: ObservableObject {
             }
         }()
         legacy["webcamShadowIntensity"] = .double(camShadowVal)
+        legacy.removeValue(forKey: "webcamCropPan")
         if let cropRect = comp.webcamCropRegion {
-            legacy["webcamCropPan"] = .object([
-                "x": .double(min(1.0, max(-1.0, comp.webcamCropX))),
-                "y": .double(min(1.0, max(-1.0, comp.webcamCropY))),
-                "zoom": .double(min(3.0, max(1.0, comp.webcamCropZoom))),
-            ])
             legacy["webcamCropRegion"] = .object([
                 "x": .double(cropRect.x),
                 "y": .double(cropRect.y),
@@ -1024,7 +1026,6 @@ public final class AppDocumentController: ObservableObject {
                 "height": .double(cropRect.height),
             ])
         } else {
-            legacy.removeValue(forKey: "webcamCropPan")
             legacy.removeValue(forKey: "webcamCropRegion")
         }
 
@@ -1075,22 +1076,26 @@ public final class AppDocumentController: ObservableObject {
                 next.backgroundColorHex = wp
             } else if wp.contains("gradient") {
                 next.backgroundKind = .gradient
-                let lowerWp = wp.lowercased()
-                if lowerWp.contains("#1e3a8a") {
-                    next.backgroundGradientIndex = 1
-                } else if lowerWp.contains("#064e3b") {
-                    next.backgroundGradientIndex = 2
-                } else if lowerWp.contains("#3b0764") {
-                    next.backgroundGradientIndex = 3
+                if let v25Idx = BackgroundPaletteCatalog.presetIndex(for: wp) {
+                    next.backgroundGradientIndex = v25Idx
                 } else {
-                    next.backgroundGradientIndex = 0
+                    let lowerWp = wp.lowercased()
+                    if lowerWp.contains("#1e3a8a") {
+                        next.backgroundGradientIndex = 1
+                    } else if lowerWp.contains("#064e3b") {
+                        next.backgroundGradientIndex = 2
+                    } else if lowerWp.contains("#3b0764") {
+                        next.backgroundGradientIndex = 3
+                    } else {
+                        next.backgroundGradientIndex = 0
+                    }
                 }
             } else {
                 next.backgroundKind = .image
             }
         }
         if let gradIdx = num("backgroundGradientIndex") {
-            next.backgroundGradientIndex = max(0, min(3, Int(gradIdx)))
+            next.backgroundGradientIndex = max(0, min(BackgroundPaletteCatalog.gradPresets.count - 1, Int(gradIdx)))
         }
         if case let .string(motion) = legacy["wallpaperMotion"],
            let parsedMotion = BackgroundMotion(rawValue: motion.lowercased()) {
@@ -1101,6 +1106,7 @@ public final class AppDocumentController: ObservableObject {
         }
         if case let .bool(ff) = legacy["formatFollowCursor"] {
             next.formatFollowCursor = ff
+            next.formatFollowCursorExplicit = true
         }
         if let p = num("padding") { next.padding = p }
         if let r = num("borderRadius") { next.cornerRadius = r }
@@ -1129,27 +1135,26 @@ public final class AppDocumentController: ObservableObject {
         if let sz = num("webcamSizePreset") {
             next.webcamSize = max(0.12, min(0.45, sz / 100.0))
         }
-        let legacyRoundness = num("webcamRoundness")
+        let legacyRoundness = num("webcamRoundness").map { min(1.0, max(0.0, $0)) }
         if case let .string(shape) = legacy["webcamMaskShape"] {
             switch shape.lowercased() {
             case "circle":
                 next.webcamShape = .circle
+                next.webcamRoundness = legacyRoundness ?? 1.0
             case "square":
-                if let r = legacyRoundness, r >= 0.95 {
-                    next.webcamShape = .circle
-                } else {
-                    next.webcamShape = .square
+                next.webcamShape = .square
+                if let r = legacyRoundness {
+                    next.webcamRoundness = r
                 }
+            case "rectangle", "original", "rounded":
+                next.webcamShape = .rounded
+                next.webcamRoundness = legacyRoundness ?? 0.40
             default:
-                if let r = legacyRoundness, r >= 0.95 {
-                    next.webcamShape = .circle
-                } else if let r = legacyRoundness, r <= 0.05 {
-                    next.webcamShape = .square
-                } else {
-                    next.webcamShape = .rounded
-                }
+                next.webcamShape = .rounded
+                next.webcamRoundness = legacyRoundness ?? 0.40
             }
         } else if let r = legacyRoundness {
+            next.webcamRoundness = r
             next.webcamShape = r >= 0.95 ? .circle : (r <= 0.05 ? .square : .rounded)
         }
         if case let .string(camBg) = legacy["webcamBackgroundMode"] {
@@ -1183,30 +1188,28 @@ public final class AppDocumentController: ObservableObject {
             default: next.webcamAnchor = "BottomRight"
             }
         }
-        if case let .object(cropPan) = legacy["webcamCropPan"] {
-            func objNum(_ k: String) -> Double? {
-                if case let .double(v) = cropPan[k] { return v }
-                if case let .int(v) = cropPan[k] { return Double(v) }
-                return nil
-            }
-            next.webcamCropX = min(1.0, max(-1.0, objNum("x") ?? 0.0))
-            next.webcamCropY = min(1.0, max(-1.0, objNum("y") ?? 0.0))
-            next.webcamCropZoom = min(3.0, max(1.0, objNum("zoom") ?? 1.0))
-        } else if case let .object(cropReg) = legacy["webcamCropRegion"] {
+        if case let .object(cropReg) = legacy["webcamCropRegion"] {
             func regNum(_ k: String) -> Double? {
                 if case let .double(v) = cropReg[k] { return v }
                 if case let .int(v) = cropReg[k] { return Double(v) }
                 return nil
             }
-            let w = min(1.0, max(0.1, regNum("width") ?? 1.0))
-            let h = min(1.0, max(0.1, regNum("height") ?? 1.0))
-            let side = min(w, h)
-            let zoom = min(3.0, max(1.0, 1.0 / max(0.1, side)))
-            let cx = (regNum("x") ?? 0.0) + w * 0.5
-            let cy = (regNum("y") ?? 0.0) + h * 0.5
-            next.webcamCropZoom = zoom
-            next.webcamCropX = min(1.0, max(-1.0, (cx - 0.5) * 2.0))
-            next.webcamCropY = min(1.0, max(-1.0, (cy - 0.5) * 2.0))
+            let x = regNum("x") ?? 0.0
+            let y = regNum("y") ?? 0.0
+            let w = regNum("width") ?? 1.0
+            let h = regNum("height") ?? 1.0
+            next.setWebcamCropRect(x: x, y: y, width: w, height: h)
+        } else if case let .object(cropPan) = legacy["webcamCropPan"] {
+            func objNum(_ k: String) -> Double? {
+                if case let .double(v) = cropPan[k] { return v }
+                if case let .int(v) = cropPan[k] { return Double(v) }
+                return nil
+            }
+            let cx = min(1.0, max(-1.0, objNum("x") ?? 0.0))
+            let cy = min(1.0, max(-1.0, objNum("y") ?? 0.0))
+            let zoom = min(3.0, max(1.0, objNum("zoom") ?? 1.0))
+            let rect = WebcamCropMath.normalizedRect(cropX: cx, cropY: cy, zoom: zoom)
+            next.setWebcamCropRect(x: rect.x, y: rect.y, width: rect.size, height: rect.size)
         }
         if case let .bool(show) = legacy["cursorShow"] { next.editableCursorEnabled = show }
         if case let .bool(ah) = legacy["cursorAutoHide"] { next.cursorAutoHide = ah }
@@ -1235,6 +1238,7 @@ public final class AppDocumentController: ObservableObject {
             next.voiceEnhance = ve
         }
         composition = next
+        LiveAudioEngine.shared.setVoiceEnhanceEnabled(next.voiceEnhance)
 
         if case let .bool(rm) = legacy["recordingMuted"] {
             muteRecording = rm
@@ -1626,6 +1630,7 @@ public final class AppDocumentController: ObservableObject {
         }
         playing.toggle()
         syncAudioAssetsToEngine()
+        LiveAudioEngine.shared.setVoiceEnhanceEnabled(composition.voiceEnhance)
         refreshAudioMix(force: true)
         let effectiveRate = (latestAudioPlan?.playbackRate ?? 1.0) * playbackRate
         lastAppliedMasterParams = (effectiveRate, lastKept, loopEnabled)
@@ -1950,6 +1955,9 @@ public final class AppDocumentController: ObservableObject {
             if let clip = updated.timeline.clips.first(where: { $0.id == id }) {
                 seek(to: clip.timelineStartSec)
             }
+            if request["importVideo"] != nil {
+                autoTranscribeClipIfEnabled(clipId: id)
+            }
             return true
         } catch {
             mediaError = error.localizedDescription
@@ -1983,9 +1991,62 @@ public final class AppDocumentController: ObservableObject {
         }
     }
 
+    /// Probes actual audio tracks in a captured video file via `AVURLAsset` so silent recordings
+    /// never fabricate a fake `AxcutAssetAudioModel`.
+    public static func probeAudioTrackMetadata(at url: URL) -> AxcutAssetAudioModel? {
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        let asset = AVURLAsset(url: url)
+        let audioTracks = asset.tracks(withMediaType: .audio)
+        guard let first = audioTracks.first else { return nil }
+        var sampleRate: UInt32 = 48_000
+        var channels: UInt32 = 2
+        if let rawDesc = first.formatDescriptions.first {
+            let fmt = rawDesc as! CMFormatDescription
+            if let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(fmt)?.pointee {
+                if asbd.mSampleRate.isFinite && asbd.mSampleRate >= 8_000 {
+                    sampleRate = UInt32(asbd.mSampleRate.rounded())
+                }
+                if asbd.mChannelsPerFrame > 0 {
+                    channels = UInt32(asbd.mChannelsPerFrame)
+                }
+            }
+        }
+        return AxcutAssetAudioModel(codec: "aac", sampleRate: sampleRate, channels: channels)
+    }
+
+    /// Triggers local Whisper auto-transcription for `clipId` when `autoTranscribeImport` is enabled
+    /// and the clip's underlying video asset has a real audio track on disk.
+    public func autoTranscribeClipIfEnabled(
+        clipId: String,
+        overrideEnabled: Bool? = nil,
+        languageOverride: String? = nil
+    ) {
+        let services = AppServicesStore.shared
+        let enabled = overrideEnabled ?? services.settings.ttsAudioConfig.autoTranscribeImport
+        guard enabled else { return }
+        guard let clip = document.timeline.clips.first(where: { $0.id == clipId }),
+              let asset = document.assets.first(where: { $0.id == clip.assetId }),
+              asset.audio != nil,
+              !asset.originalPath.isEmpty,
+              FileManager.default.fileExists(atPath: asset.originalPath) else {
+            return
+        }
+        let langRaw = (languageOverride ?? services.settings.ttsAudioConfig.sttLanguage)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let language = langRaw.isEmpty ? "auto" : langRaw
+        let dur = max(0.1, asset.durationSec ?? (clip.timelineEndSec - clip.timelineStartSec))
+        narration.controller = self
+        narration.transcribe(path: asset.originalPath, duration: dur, language: language, clipID: clipId)
+    }
+
     /// Creates & persists a real `.openscreen` project from a finished `CapturedSessionResult`,
-    /// optionally applying click-clustered auto-zooms via `os_app_plan_auto_zooms_json`.
-    public func loadCapturedSession(_ session: CapturedSessionResult, autoZoom: Bool = false) {
+    /// optionally applying click-clustered auto-zooms via `os_app_plan_auto_zooms_json` and
+    /// triggering Whisper auto-transcription when enabled in settings.
+    public func loadCapturedSession(
+        _ session: CapturedSessionResult,
+        autoZoom: Bool = false,
+        autoTranscribe: Bool? = nil
+    ) {
         let title = "\(session.sourceTitle) \(DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .short))"
         createProject(title: title)
         self.cursorSamples = session.cursorSamples
@@ -1993,6 +2054,7 @@ public final class AppDocumentController: ObservableObject {
 
         let assetId = "rec_\(UUID().uuidString.prefix(6))"
         let clipId = "clip_\(UUID().uuidString.prefix(6))"
+        let probedAudio = Self.probeAudioTrackMetadata(at: session.videoURL)
         if !session.cursorSamples.isEmpty {
             cursorSamplesByAssetId[assetId] = session.cursorSamples
         }
@@ -2009,7 +2071,7 @@ public final class AppDocumentController: ObservableObject {
                     durationSec: session.durationSec,
                     sizeBytes: nil,
                     video: AxcutAssetVideoModel(codec: "h264", width: session.width, height: session.height, fps: session.fps),
-                    audio: AxcutAssetAudioModel(codec: "aac", sampleRate: 48_000, channels: 2),
+                    audio: probedAudio,
                     cameraTrack: session.webcamURL.map {
                         AxcutCameraTrackModel(
                             sourcePath: $0.path,
@@ -2044,13 +2106,19 @@ public final class AppDocumentController: ObservableObject {
         saveProject()
         mode = .edit
         seek(to: 0)
+        autoTranscribeClipIfEnabled(clipId: clipId, overrideEnabled: autoTranscribe)
     }
 
     /// T-001 ("Add to current project"): appends a captured recording directly onto the active project's timeline.
-    public func appendCapturedSession(_ session: CapturedSessionResult, autoZoom: Bool = false) {
+    public func appendCapturedSession(
+        _ session: CapturedSessionResult,
+        autoZoom: Bool = false,
+        autoTranscribe: Bool? = nil
+    ) {
         let startSec = document.timeline.clips.map(\.timelineEndSec).max() ?? 0.0
         let assetId = "rec_\(UUID().uuidString.prefix(6))"
         let clipId = "clip_\(UUID().uuidString.prefix(6))"
+        let probedAudio = Self.probeAudioTrackMetadata(at: session.videoURL)
         if !session.cursorSamples.isEmpty {
             cursorSamplesByAssetId[assetId] = session.cursorSamples
         }
@@ -2073,7 +2141,7 @@ public final class AppDocumentController: ObservableObject {
                     durationSec: session.durationSec,
                     sizeBytes: nil,
                     video: AxcutAssetVideoModel(codec: "h264", width: session.width, height: session.height, fps: session.fps),
-                    audio: AxcutAssetAudioModel(codec: "aac", sampleRate: 48_000, channels: 2),
+                    audio: probedAudio,
                     cameraTrack: session.webcamURL.map {
                         AxcutCameraTrackModel(
                             sourcePath: $0.path,
@@ -2109,6 +2177,7 @@ public final class AppDocumentController: ObservableObject {
         saveProject()
         mode = .edit
         seek(to: startSec)
+        autoTranscribeClipIfEnabled(clipId: clipId, overrideEnabled: autoTranscribe)
     }
 
     /// Runs `os_app_plan_auto_zooms_json` against a clip's `.cursor.json` sidecar and adds the planned zoom regions.
@@ -2408,24 +2477,136 @@ public final class AppDocumentController: ObservableObject {
         }
     }
 
+    // MARK: - Canonical Pill & Layout Mutations (`openscreen-core::commands` SSOT)
+
+    public var coalescedZoomPills: [CoalescedZoomPill] {
+        TimelinePillCoalescer.coalesceZooms(document.zoomRanges)
+    }
+
+    public var coalescedAnnotationPills: [CoalescedAnnotationPill] {
+        TimelinePillCoalescer.coalesceAnnotations(document.annotations)
+    }
+
+    public var coalescedLayoutPills: [CoalescedLayoutPill] {
+        TimelinePillCoalescer.coalesceLayouts(document.layoutRegions ?? [])
+    }
+
+    public func siblingZoomIds(for id: String) -> [String] {
+        coalescedZoomPills.first(where: { $0.contains(id: id) })?.ids ?? [id]
+    }
+
+    public func siblingAnnotationIds(for id: String) -> [String] {
+        coalescedAnnotationPills.first(where: { $0.contains(id: id) })?.ids ?? [id]
+    }
+
+    public func siblingLayoutIds(for id: String) -> [String] {
+        coalescedLayoutPills.first(where: { $0.contains(id: id) })?.ids ?? [id]
+    }
+
+    /// Reorders a timeline clip through `openscreen-core::commands::ReorderClip`.
+    public func reorderClip(clipId: String, toIndex: Int) {
+        _ = applyCoreCommand([
+            "type": "reorderClip",
+            "clipId": clipId,
+            "toIndex": max(0, toIndex),
+        ])
+    }
+
     public func moveZoomRegion(id: String, newStartMs: Double) {
-        guard let idx = document.zoomRanges.firstIndex(where: { $0.id == id }) else { return }
-        let dur = max(250.0, document.zoomRanges[idx].endMs - document.zoomRanges[idx].startMs)
-        let clampedStart = max(0, newStartMs)
-        mutate { doc in
-            doc.zoomRanges[idx].startMs = clampedStart
-            doc.zoomRanges[idx].endMs = clampedStart + dur
+        let span: (startMs: Double, endMs: Double)? = {
+            if let pill = coalescedZoomPills.first(where: { $0.contains(id: id) }) {
+                return (pill.startMs, pill.endMs)
+            }
+            if let item = document.zoomRanges.first(where: { $0.id == id }) {
+                return (item.startMs, item.endMs)
+            }
+            return nil
+        }()
+        guard let span else { return }
+        let dur = max(250.0, span.endMs - span.startMs)
+        let clampedStart = max(0.0, newStartMs)
+        resizeZoomRegion(id: id, newStartMs: clampedStart, newEndMs: clampedStart + dur)
+    }
+
+    public func resizeZoomRegion(id: String, newStartMs: Double, newEndMs: Double) {
+        guard document.zoomRanges.contains(where: { $0.id == id }) else { return }
+        let s = max(0.0, newStartMs)
+        let e = max(s + 250.0, newEndMs)
+        if let outcome = applyCoreCommand([
+            "type": "moveOrResizeZoomRegion",
+            "id": id,
+            "startMs": s,
+            "endMs": e,
+        ]), let primaryId = outcome.createdId {
+            if case .zoom = selection {
+                selection = .zoom(id: primaryId)
+            }
         }
     }
 
     public func moveAnnotationRegion(id: String, newStartMs: Double) {
-        guard let idx = document.annotations.firstIndex(where: { $0.id == id }) else { return }
-        let dur = max(250.0, document.annotations[idx].endMs - document.annotations[idx].startMs)
-        let clampedStart = max(0, newStartMs)
-        mutate { doc in
-            doc.annotations[idx].startMs = clampedStart
-            doc.annotations[idx].endMs = clampedStart + dur
+        let span: (startMs: Double, endMs: Double)? = {
+            if let pill = coalescedAnnotationPills.first(where: { $0.contains(id: id) }) {
+                return (pill.startMs, pill.endMs)
+            }
+            if let item = document.annotations.first(where: { $0.id == id }) {
+                return (item.startMs, item.endMs)
+            }
+            return nil
+        }()
+        guard let span else { return }
+        let dur = max(250.0, span.endMs - span.startMs)
+        let clampedStart = max(0.0, newStartMs)
+        resizeAnnotationRegion(id: id, newStartMs: clampedStart, newEndMs: clampedStart + dur)
+    }
+
+    public func resizeAnnotationRegion(id: String, newStartMs: Double, newEndMs: Double) {
+        guard document.annotations.contains(where: { $0.id == id }) else { return }
+        let s = max(0.0, newStartMs)
+        let e = max(s + 250.0, newEndMs)
+        if let outcome = applyCoreCommand([
+            "type": "moveOrResizeAnnotation",
+            "id": id,
+            "startMs": s,
+            "endMs": e,
+        ]), let primaryId = outcome.createdId {
+            if case .annotation = selection {
+                selection = .annotation(id: primaryId)
+            }
         }
+    }
+
+    public func moveSpeedRegion(index: Int, newStartSec: Double) {
+        guard document.timeline.speedRanges.indices.contains(index) else { return }
+        let existing = document.timeline.speedRanges[index]
+        let dur = max(0.25, existing.endSec - existing.startSec)
+        let s = max(0.0, newStartSec)
+        resizeSpeedRegion(index: index, newStartSec: s, newEndSec: s + dur)
+    }
+
+    public func resizeSpeedRegion(index: Int, newStartSec: Double, newEndSec: Double) {
+        guard document.timeline.speedRanges.indices.contains(index) else { return }
+        let s = max(0.0, newStartSec)
+        let e = max(s + 0.25, newEndSec)
+        if let outcome = applyCoreCommand([
+            "type": "moveOrResizeSpeedRange",
+            "index": index,
+            "startSec": s,
+            "endSec": e,
+        ]),
+           let created = outcome.createdId,
+           created.hasPrefix("speed_"),
+           let nextIdx = Int(created.dropFirst("speed_".count)),
+           case .speed = selection {
+            selection = .speed(index: nextIdx)
+        }
+    }
+
+    public func moveTrimRange(id: String, newStartSec: Double) {
+        guard let existing = document.timeline.trimRanges.first(where: { $0.id == id }) else { return }
+        let dur = max(0.1, existing.endSec - existing.startSec)
+        let s = max(0.0, newStartSec)
+        resizeTrimRange(id: id, newStartSec: s, newEndSec: s + dur)
     }
 
     // MARK: - Auto-Focus All Zooms, Camera Layout Regions & Media Source Management
@@ -2446,9 +2627,14 @@ public final class AppDocumentController: ObservableObject {
     }
 
     public func activeLayoutPreset(at sec: Double) -> LayoutPresetModel {
+        let pills = coalescedLayoutPills
+        guard !pills.isEmpty else { return composition.layoutPreset }
         let ms = sec * 1000.0
-        if let region = (document.layoutRegions ?? []).first(where: { ms >= $0.startMs && ms <= $0.endMs }) {
+        if let region = pills.first(where: { ms >= $0.startMs && ms < $0.endMs }) {
             return region.preset
+        }
+        if let last = pills.last, abs(ms - last.endMs) <= 50.0 {
+            return last.preset
         }
         return composition.layoutPreset
     }
@@ -2459,40 +2645,44 @@ public final class AppDocumentController: ObservableObject {
         at startSec: Double? = nil,
         durationSec: Double = 4.0
     ) -> String {
+        _ = durationSec
         let tSec = max(0.0, startSec ?? timelineSec)
-        let startMs = tSec * 1000.0
-        if let existingIdx = (document.layoutRegions ?? []).firstIndex(where: {
-            startMs >= $0.startMs && startMs <= $0.endMs
-        }) {
-            let existingId = document.layoutRegions![existingIdx].id
-            mutate { doc in
-                doc.layoutRegions?[existingIdx].preset = preset
+        if let outcome = applyCoreCommand([
+            "type": "addLayoutChange",
+            "timeSec": tSec,
+            "preset": preset.rawValue,
+        ]) {
+            let resolvedId = outcome.createdId
+                ?? coalescedLayoutPills.first(where: {
+                    let ms = tSec * 1000.0
+                    return ms >= $0.startMs && ms < $0.endMs
+                })?.id
+                ?? coalescedLayoutPills.last?.id
+                ?? ""
+            if !resolvedId.isEmpty {
+                selection = .layoutRegion(id: resolvedId)
             }
-            selection = .layoutRegion(id: existingId)
-            return existingId
+            return resolvedId
         }
-        let maxEndMs = max(startMs + 500.0, totalDurationSec * 1000.0)
-        let endMs = min(maxEndMs, startMs + max(250.0, durationSec * 1000.0))
-        let clipId = document.timeline.clips.first(where: {
-            tSec >= $0.timelineStartSec && tSec <= $0.timelineEndSec
-        })?.id ?? document.timeline.clips.first?.id
-        let regionId = "layout_\(UUID().uuidString.prefix(8))"
-        mutate { doc in
-            var regions = doc.layoutRegions ?? []
-            regions.append(
-                LayoutRegionModel(
-                    id: regionId,
-                    startMs: startMs,
-                    endMs: endMs,
-                    clipId: clipId,
-                    preset: preset
-                )
-            )
-            regions.sort { $0.startMs < $1.startMs }
-            doc.layoutRegions = regions
+        return ""
+    }
+
+    /// Changes the preset of an existing layout partition segment through `openscreen-core::commands::SetLayoutPreset`.
+    public func setLayoutRegionPreset(id: String, preset: LayoutPresetModel) {
+        let canonicalId = coalescedLayoutPills.first(where: { $0.contains(id: id) })?.id ?? id
+        guard let outcome = applyCoreCommand([
+            "type": "setLayoutPreset",
+            "id": canonicalId,
+            "preset": preset.rawValue,
+        ]) else { return }
+        if let selectedId = outcome.createdId,
+           (document.layoutRegions ?? []).contains(where: { $0.id == selectedId }) {
+            if case .layoutRegion = selection {
+                selection = .layoutRegion(id: selectedId)
+            }
+        } else if (document.layoutRegions ?? []).isEmpty, case .layoutRegion = selection {
+            selection = nil
         }
-        selection = .layoutRegion(id: regionId)
-        return regionId
     }
 
     public func liveSpan(
@@ -2507,18 +2697,15 @@ public final class AppDocumentController: ObservableObject {
     }
 
     public func layoutBoundaryContext(for id: String) -> LayoutBoundaryContext? {
-        let sorted = (document.layoutRegions ?? []).sorted {
-            if abs($0.startMs - $1.startMs) > 0.001 { return $0.startMs < $1.startMs }
-            return $0.id < $1.id
-        }
-        guard let idx = sorted.firstIndex(where: { $0.id == id }) else { return nil }
+        let sorted = coalescedLayoutPills
+        guard let idx = sorted.firstIndex(where: { $0.contains(id: id) }) else { return nil }
         let curr = sorted[idx]
-        let seamEpsilonMs = 25.0
+        let seamEpsilonMs = 50.0
         let minDurMs = 250.0
         let totalMs = max(0.0, totalDurationSec * 1000.0)
 
-        let prev: LayoutRegionModel? = idx > 0 ? sorted[idx - 1] : nil
-        let next: LayoutRegionModel? = idx + 1 < sorted.count ? sorted[idx + 1] : nil
+        let prev: CoalescedLayoutPill? = idx > 0 ? sorted[idx - 1] : nil
+        let next: CoalescedLayoutPill? = idx + 1 < sorted.count ? sorted[idx + 1] : nil
 
         let hasAdjacentPrev = prev.map { abs($0.endMs - curr.startMs) <= seamEpsilonMs } ?? false
         let hasAdjacentNext = next.map { abs(curr.endMs - $0.startMs) <= seamEpsilonMs } ?? false
@@ -2570,89 +2757,77 @@ public final class AppDocumentController: ObservableObject {
         )
     }
 
-    /// Slides a layout region edge. When the edge is an interior boundary shared with an
-    /// adjacent layout segment, BOTH segments adjust to the exact same boundary timestamp
-    /// with 0 gap while outer edges of contiguous coverage remain pinned.
+    /// Slides a layout region edge through `openscreen-core::commands::MoveLayoutBoundary` so BOTH
+    /// adjacent segments slide with 0ms gap and full clip/source anchoring while outer edges stay pinned.
     public func moveLayoutBoundary(regionId id: String, leadingEdge: Bool, newTimeMs: Double) {
         guard let ctx = layoutBoundaryContext(for: id) else { return }
         if leadingEdge {
             if ctx.isOuterLeadingPinned { return }
+            guard ctx.hasAdjacentPrev else { return }
             let boundary = min(ctx.maxLeadingMs, max(ctx.minLeadingMs, newTimeMs))
-            mutate { doc in
-                guard var regions = doc.layoutRegions,
-                      let currIdx = regions.firstIndex(where: { $0.id == id }) else { return }
-                regions[currIdx].startMs = boundary
-                if let prevId = ctx.prevId,
-                   let prevIdx = regions.firstIndex(where: { $0.id == prevId }) {
-                    regions[prevIdx].endMs = boundary
-                }
-                regions.sort { $0.startMs < $1.startMs }
-                doc.layoutRegions = regions
-            }
+            let canonicalId = coalescedLayoutPills.first(where: { $0.contains(id: id) })?.id ?? id
+            _ = applyCoreCommand([
+                "type": "moveLayoutBoundary",
+                "id": canonicalId,
+                "timeSec": boundary / 1000.0,
+            ])
         } else {
             if ctx.isOuterTrailingPinned { return }
+            guard let nextId = ctx.nextId else { return }
             let boundary = min(ctx.maxTrailingMs, max(ctx.minTrailingMs, newTimeMs))
-            mutate { doc in
-                guard var regions = doc.layoutRegions,
-                      let currIdx = regions.firstIndex(where: { $0.id == id }) else { return }
-                regions[currIdx].endMs = boundary
-                if let nextId = ctx.nextId,
-                   let nextIdx = regions.firstIndex(where: { $0.id == nextId }) {
-                    regions[nextIdx].startMs = boundary
-                }
-                regions.sort { $0.startMs < $1.startMs }
-                doc.layoutRegions = regions
-            }
+            // `openscreen_core::layout_regions::move_layout_boundary` always moves the START
+            // boundary of the named segment (`index > 0`), so dragging `id`'s trailing edge
+            // moves `nextId`'s start boundary cleanly with 0 gap.
+            _ = applyCoreCommand([
+                "type": "moveLayoutBoundary",
+                "id": nextId,
+                "timeSec": boundary / 1000.0,
+            ])
         }
     }
 
     public func moveLayoutRegion(id: String, newStartMs: Double) {
-        guard let idx = (document.layoutRegions ?? []).firstIndex(where: { $0.id == id }) else { return }
-        if let ctx = layoutBoundaryContext(for: id), (ctx.hasAdjacentPrev || ctx.hasAdjacentNext) {
-            // Contiguous layout partitions cover the timeline without gaps; body drags do not detach them.
-            return
-        }
-        let existing = document.layoutRegions![idx]
-        let dur = max(250.0, existing.endMs - existing.startMs)
-        let maxStart = max(0.0, totalDurationSec * 1000.0 - dur)
-        let clampedStart = totalDurationSec > 0 ? min(max(0.0, newStartMs), maxStart) : max(0.0, newStartMs)
-        mutate { doc in
-            guard var regions = doc.layoutRegions, regions.indices.contains(idx) else { return }
-            regions[idx].startMs = clampedStart
-            regions[idx].endMs = clampedStart + dur
-            doc.layoutRegions = regions
-        }
+        // Contiguous layout partitions cover the timeline without gaps; body drags do not detach them.
+        _ = (id, newStartMs)
     }
 
     public func resizeLayoutRegion(id: String, newStartMs: Double, newEndMs: Double) {
-        guard let existing = (document.layoutRegions ?? []).first(where: { $0.id == id }) else { return }
+        guard let existing = coalescedLayoutPills.first(where: { $0.contains(id: id) }) else { return }
         let startChanged = abs(newStartMs - existing.startMs) > 0.5
         let endChanged = abs(newEndMs - existing.endMs) > 0.5
-        if startChanged && !endChanged {
-            moveLayoutBoundary(regionId: id, leadingEdge: true, newTimeMs: newStartMs)
-            return
+        if startChanged {
+            moveLayoutBoundary(regionId: existing.id, leadingEdge: true, newTimeMs: newStartMs)
         }
-        if endChanged && !startChanged {
-            moveLayoutBoundary(regionId: id, leadingEdge: false, newTimeMs: newEndMs)
-            return
-        }
-        guard let idx = (document.layoutRegions ?? []).firstIndex(where: { $0.id == id }) else { return }
-        let clampedStart = max(0.0, newStartMs)
-        let clampedEnd = max(clampedStart + 250.0, newEndMs)
-        mutate { doc in
-            guard var regions = doc.layoutRegions, regions.indices.contains(idx) else { return }
-            regions[idx].startMs = clampedStart
-            regions[idx].endMs = clampedEnd
-            doc.layoutRegions = regions
+        if endChanged {
+            moveLayoutBoundary(regionId: existing.id, leadingEdge: false, newTimeMs: newEndMs)
         }
     }
 
+    /// Removes a layout change through `openscreen-core::commands::RemoveLayoutChange` (or merges
+    /// segment 0 into segment 1 via `SetLayoutPreset` when deleting the opening segment).
     public func deleteLayoutRegion(id: String) {
-        guard (document.layoutRegions ?? []).contains(where: { $0.id == id }) else { return }
-        mutate { doc in
-            doc.layoutRegions?.removeAll { $0.id == id }
+        let pills = coalescedLayoutPills
+        guard let idx = pills.firstIndex(where: { $0.contains(id: id) }) else { return }
+        let pill = pills[idx]
+        if idx > 0 {
+            _ = applyCoreCommand([
+                "type": "removeLayoutChange",
+                "id": pill.id,
+            ])
+        } else if pills.count > 1 {
+            _ = applyCoreCommand([
+                "type": "setLayoutPreset",
+                "id": pill.id,
+                "preset": pills[1].preset.rawValue,
+            ])
+        } else {
+            _ = applyCoreCommand([
+                "type": "setLayoutPreset",
+                "id": pill.id,
+                "preset": composition.layoutPreset.rawValue,
+            ])
         }
-        if selection == .layoutRegion(id: id) {
+        if case let .layoutRegion(selId) = selection, pill.contains(id: selId) {
             selection = nil
         }
     }
@@ -2780,35 +2955,58 @@ public final class AppDocumentController: ObservableObject {
         refreshAudioMix()
     }
 
-    public var formatFillAvailable: Bool {
-        guard !composition.isOriginalAspectRatio,
-              composition.framePreset == .none else { return false }
-        let activeLayout = activeLayoutPreset(at: timelineSec)
-        if activeLayout == .dualFrame || activeLayout == .verticalStack {
-            return false
+    public var nativeFormatOptions: [NativeFormatOption] {
+        OutputFormatHelper.collectNativeFormats(clips: document.timeline.clips, assets: document.assets)
+    }
+
+    public var isAutoFormatAvailable: Bool {
+        OutputFormatHelper.isAutoFormatAvailable(clips: document.timeline.clips, assets: document.assets)
+    }
+
+    public var autoFormatDimensionsLabel: String? {
+        guard let dims = OutputFormatHelper.autoResolvedDimensions(
+            clips: document.timeline.clips,
+            assets: document.assets
+        ) else {
+            return nil
         }
-        let ratioLower = composition.aspectRatio.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let outAspect: Double = {
-            switch ratioLower {
-            case "16:10": return 16.0 / 10.0
-            case "9:16": return 9.0 / 16.0
-            case "1:1": return 1.0
-            case "4:3": return 4.0 / 3.0
-            case "4:5": return 4.0 / 5.0
-            case "3:4": return 3.0 / 4.0
-            case "21:9": return 21.0 / 9.0
-            default:
-                let parts = ratioLower.split(separator: ":")
-                if parts.count == 2, let w = Double(parts[0]), let h = Double(parts[1]), w > 0, h > 0 {
-                    return w / h
-                }
-                return 16.0 / 9.0
+        return "\(dims.width)×\(dims.height)"
+    }
+
+    public var formatFillAvailability: FormatFillAvailability {
+        OutputFormatHelper.formatFillAvailability(
+            aspectRatio: composition.aspectRatio,
+            clips: document.timeline.clips,
+            assets: document.assets,
+            framePreset: composition.framePreset,
+            layoutPreset: activeLayoutPreset(at: timelineSec)
+        )
+    }
+
+    public var formatFillAvailable: Bool {
+        formatFillAvailability == .available
+    }
+
+    /// Selects an output aspect ratio (`"auto"`, fixed preset `"16:9"`, or concrete native `"W:H"`).
+    /// When switching from `Auto`/Original to a mismatched fixed format while `formatFollowCursor`
+    /// has not been explicitly chosen, auto-defaults `formatFollowCursor = true` (matching v2.5 & Windows).
+    public func selectAspectRatio(_ ratio: String) {
+        let trimmed = ratio.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let wasAuto = composition.isOriginalAspectRatio
+        let nextAvailability = OutputFormatHelper.formatFillAvailability(
+            aspectRatio: trimmed,
+            clips: document.timeline.clips,
+            assets: document.assets,
+            framePreset: composition.framePreset,
+            layoutPreset: activeLayoutPreset(at: timelineSec)
+        )
+        mutateComposition { comp in
+            comp.aspectRatio = trimmed
+            if wasAuto && !comp.isOriginalAspectRatio && nextAvailability == .available && !comp.formatFollowCursorExplicit {
+                comp.formatFollowCursor = true
             }
-        }()
-        let srcDims = sourceDimensions
-        guard srcDims.width > 0, srcDims.height > 0 else { return true }
-        let srcAspect = Double(srcDims.width) / Double(srcDims.height)
-        return abs((srcAspect / outAspect) - 1.0) >= 0.01
+        }
     }
 
     public func refreshProjects() {
@@ -3133,12 +3331,18 @@ public final class AppDocumentController: ObservableObject {
     }
 
     public func resizeTrimRange(id: String, newStartSec: Double, newEndSec: Double) {
-        guard let idx = document.timeline.trimRanges.firstIndex(where: { $0.id == id }) else { return }
-        let s = max(0, newStartSec)
+        guard document.timeline.trimRanges.contains(where: { $0.id == id }) else { return }
+        let s = max(0.0, newStartSec)
         let e = max(s + 0.1, newEndSec)
-        mutate { doc in
-            doc.timeline.trimRanges[idx].startSec = s
-            doc.timeline.trimRanges[idx].endSec = e
+        if let outcome = applyCoreCommand([
+            "type": "moveOrResizeTrimRange",
+            "id": id,
+            "startSec": s,
+            "endSec": e,
+        ]), let primaryId = outcome.createdId {
+            if case .trim = selection {
+                selection = .trim(id: primaryId)
+            }
         }
     }
 
@@ -3154,12 +3358,25 @@ public final class AppDocumentController: ObservableObject {
             self.selection = nil
             return
         }
+        if case let .layoutRegion(id) = selection {
+            deleteLayoutRegion(id: id)
+            self.selection = nil
+            return
+        }
+        let zoomSiblingIds: Set<String> = {
+            if case let .zoom(id) = selection { return Set(siblingZoomIds(for: id)) }
+            return []
+        }()
+        let annSiblingIds: Set<String> = {
+            if case let .annotation(id) = selection { return Set(siblingAnnotationIds(for: id)) }
+            return []
+        }()
         mutate { doc in
             switch selection {
-            case let .zoom(id):
-                doc.zoomRanges.removeAll { $0.id == id }
-            case let .annotation(id):
-                doc.annotations.removeAll { $0.id == id }
+            case .zoom:
+                doc.zoomRanges.removeAll { zoomSiblingIds.contains($0.id) }
+            case .annotation:
+                doc.annotations.removeAll { annSiblingIds.contains($0.id) }
             case let .trim(id):
                 doc.timeline.trimRanges.removeAll { $0.id == id }
             case let .speed(index):
@@ -3168,9 +3385,7 @@ public final class AppDocumentController: ObservableObject {
                 }
             case let .audioTrack(id):
                 doc.audioTracks.removeAll { $0.id == id }
-            case let .layoutRegion(id):
-                doc.layoutRegions?.removeAll { $0.id == id }
-            case .clip:
+            case .layoutRegion, .clip:
                 break
             }
         }

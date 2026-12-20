@@ -1103,7 +1103,9 @@ fn context_controls(
         let word = (!selected).then(|| s.slice(piece.range.clone()));
         let (mute, cut) = if room < 276. { (44., 71.) } else { (52., 83.) };
         let voice_w = room - mute - cut;
-        let half = voice_w * 0.46;
+        let choice_gap = 2.;
+        let choices_w = (voice_w - choice_gap - 2.).max(40.);
+        let half = choices_w * 0.45;
         let target = s.camera_target(selection);
         let camera_on = s.selected_words(target.clone()).all(|p| p.camera);
         let existing = s.selected_words(target).any(|p| p.has_camera);
@@ -1116,7 +1118,7 @@ fn context_controls(
         );
         tool(
             list,
-            rect(right + half, y, voice_w - half, 30.),
+            rect(right + half + choice_gap, y, choices_w - half, 30.),
             tr("Caméra", "Camera"),
             Action::RetakeCamera,
             camera_on,
@@ -1168,4 +1170,75 @@ fn context_controls(
     }
     y += 30.;
     list[menu].rect.height = y - bounds.y + 2.;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::ThemeMode;
+
+    #[test]
+    fn mode_transition_immediately_updates_insert_overtype_pills_and_choice_separation() {
+        let mut doc = create_demo_project_document();
+        doc.timeline.trim_ranges.clear();
+        doc.timeline.speed_ranges.clear();
+        let mut st = EditorPilotState::new(doc, ThemeMode::Dark, "fr");
+        st.mode = EditorWorkspaceMode::Edit;
+        st.inspector_open = true;
+        st.facet = InspectorFacet::Transcript;
+
+        let s = Sheet::new(&st.doc);
+        let first_word = s.pieces.iter().find(|p| !p.gap()).expect("spoken word");
+        st.narration_place(&s, first_word.range.start, false);
+        st.narration.mode = Mode::Overtype;
+
+        let body = rect(1040., 48., 400., 800.);
+        let (overtype_items, _) = controls(&st, body);
+        let ins_before = overtype_items
+            .iter()
+            .find(|c| c.action == Hit::Narration(Action::Mode(Mode::Insert)))
+            .expect("Insert mode pill");
+        let ovr_before = overtype_items
+            .iter()
+            .find(|c| c.action == Hit::Narration(Action::Mode(Mode::Overtype)))
+            .expect("Overtype mode pill");
+        assert!(!ins_before.active);
+        assert!(ovr_before.active);
+
+        // Voice and Camera choice pills are cleanly separated with non-overlapping rects.
+        let voice = overtype_items
+            .iter()
+            .find(|c| c.action == Hit::Narration(Action::Retake))
+            .expect("Voice choice");
+        let camera = overtype_items
+            .iter()
+            .find(|c| c.action == Hit::Narration(Action::RetakeCamera))
+            .expect("Camera choice");
+        assert_eq!(voice.visual, Visual::Narration(D::Choice));
+        assert_eq!(camera.visual, Visual::Narration(D::Choice));
+        assert!(
+            camera.rect.x >= voice.rect.x + voice.rect.width + 1.5,
+            "Voice and Camera choice pills must have clean horizontal separation"
+        );
+
+        // Simulate openscreen-core auto-switching n.mode from Overtype -> Insert at clip boundary.
+        st.narration.mode = Mode::Insert;
+        let (insert_items, _) = controls(&st, body);
+        let ins_after = insert_items
+            .iter()
+            .find(|c| c.action == Hit::Narration(Action::Mode(Mode::Insert)))
+            .expect("Insert mode pill after auto-switch");
+        let ovr_after = insert_items
+            .iter()
+            .find(|c| c.action == Hit::Narration(Action::Mode(Mode::Overtype)))
+            .expect("Overtype mode pill after auto-switch");
+        assert!(ins_after.active);
+        assert!(!ovr_after.active);
+
+        let mic_after = insert_items
+            .iter()
+            .find(|c| c.action == Hit::Narration(Action::Mic))
+            .expect("Mic action after auto-switch");
+        assert!(mic_after.label.contains("Insérer"));
+    }
 }

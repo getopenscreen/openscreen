@@ -12,7 +12,7 @@ use crate::document::{
     validate_document, AnnotationStyle, AnnotationType, ArrowDirection, AudioTrackKind,
     AxcutAnnotationRegion, AxcutAudioTrack, AxcutClip, AxcutDocument, AxcutRange,
     AxcutShaderEffect, AxcutShaderEffectRange, AxcutTrimRange, AxcutWord, AxcutZoomRegion,
-    BlurColor, BlurData, BlurShape, BlurType, FigureData, Point2D, RegionOrigin,
+    BlurColor, BlurData, BlurShape, BlurType, FigureData, LayoutPreset, Point2D, RegionOrigin,
     ShaderEffectCost, ShaderEffectImage, ShaderEffectKeyframe, ShaderEffectParam,
     ShaderEffectTarget, ShaderEffectValue, Size2D, WordSource, ZoomFocus, ZoomFocusMode,
     ZoomSource,
@@ -164,6 +164,49 @@ pub enum DocumentCommand {
         text: String,
         start_sec: f64,
         end_sec: f64,
+    },
+    #[serde(rename_all = "camelCase")]
+    MoveOrResizeZoomRegion {
+        id: String,
+        start_ms: f64,
+        end_ms: f64,
+    },
+    #[serde(rename_all = "camelCase")]
+    MoveOrResizeAnnotation {
+        id: String,
+        start_ms: f64,
+        end_ms: f64,
+    },
+    #[serde(rename_all = "camelCase")]
+    MoveOrResizeSpeedRange {
+        index: usize,
+        start_sec: f64,
+        end_sec: f64,
+    },
+    #[serde(rename_all = "camelCase")]
+    MoveOrResizeTrimRange {
+        id: String,
+        start_sec: f64,
+        end_sec: f64,
+    },
+    #[serde(rename_all = "camelCase")]
+    AddLayoutChange {
+        time_sec: f64,
+        preset: LayoutPreset,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetLayoutPreset {
+        id: String,
+        preset: LayoutPreset,
+    },
+    #[serde(rename_all = "camelCase")]
+    MoveLayoutBoundary {
+        id: String,
+        time_sec: f64,
+    },
+    #[serde(rename_all = "camelCase")]
+    RemoveLayoutChange {
+        id: String,
     },
 }
 
@@ -473,6 +516,12 @@ pub fn apply_command_raw(
                     $regions.retain_mut(|r| {
                         if empty || r.clip_id.as_deref() == Some(clip_id.as_str()) {
                             return false;
+                        }
+                        if r.clip_id.is_some()
+                            && r.source_start_sec.is_some()
+                            && r.source_end_sec.is_some()
+                        {
+                            return true;
                         }
                         r.start_ms = ripple_ms(r.start_ms);
                         r.end_ms = ripple_ms(r.end_ms);
@@ -1207,6 +1256,271 @@ pub fn apply_command_raw(
             sync_asset_words(doc, &asset_id);
             Ok(("Insert TTS word".to_string(), Some(new_word_id)))
         }
+
+        DocumentCommand::MoveOrResizeZoomRegion {
+            id,
+            start_ms,
+            end_ms,
+        } => {
+            if !start_ms.is_finite() || !end_ms.is_finite() || start_ms < 0.0 || end_ms <= start_ms
+            {
+                bail!("invalid zoom range [{start_ms}, {end_ms}]");
+            }
+            let primary_id = pills::replace_region(
+                &mut doc.zoom_ranges,
+                &doc.timeline.clips,
+                &id,
+                SpanBounds {
+                    start: start_ms / 1000.0,
+                    end: end_ms / 1000.0,
+                },
+                true,
+            )?;
+            Ok(("Move or resize zoom".to_string(), Some(primary_id)))
+        }
+
+        DocumentCommand::MoveOrResizeAnnotation {
+            id,
+            start_ms,
+            end_ms,
+        } => {
+            if !start_ms.is_finite() || !end_ms.is_finite() || start_ms < 0.0 || end_ms <= start_ms
+            {
+                bail!("invalid annotation range [{start_ms}, {end_ms}]");
+            }
+            let primary_id = pills::replace_region(
+                &mut doc.annotations,
+                &doc.timeline.clips,
+                &id,
+                SpanBounds {
+                    start: start_ms / 1000.0,
+                    end: end_ms / 1000.0,
+                },
+                false,
+            )?;
+            Ok(("Move or resize annotation".to_string(), Some(primary_id)))
+        }
+
+        DocumentCommand::MoveOrResizeSpeedRange {
+            index,
+            start_sec,
+            end_sec,
+        } => {
+            if !start_sec.is_finite()
+                || !end_sec.is_finite()
+                || start_sec < 0.0
+                || end_sec <= start_sec
+            {
+                bail!("invalid speed range [{start_sec}, {end_sec}]");
+            }
+            if doc.timeline.speed_ranges.is_empty() {
+                doc.timeline.speed_ranges = crate::audio_live::doc_speed_spans(doc)
+                    .into_iter()
+                    .map(|sp| AxcutRange {
+                        start_sec: sp.start_sec,
+                        end_sec: sp.end_sec,
+                        reason: format!("{}×", sp.speed),
+                    })
+                    .collect();
+            }
+            if index >= doc.timeline.speed_ranges.len() {
+                bail!("speed range index {index} out of bounds");
+            }
+            let target_id = format!("speed_{index}");
+            let groups = pills::speed_pills(&doc.timeline.speed_ranges);
+            let Some(pill) = groups.iter().find(|g| g.ids.iter().any(|x| x == &target_id)) else {
+                bail!("speed range `{target_id}` not found");
+            };
+            let total_dur = crate::timeline::total_virtual_duration(&doc.timeline.clips);
+            let desired = SpanBounds {
+                start: start_sec.max(0.0),
+                end: if total_dur > 0.0 {
+                    end_sec.min(total_dur)
+                } else {
+                    end_sec
+                },
+            };
+            let walls: Vec<SpanBounds> = groups
+                .iter()
+                .filter(|g| !g.ids.iter().any(|x| x == &target_id))
+                .map(|g| SpanBounds {
+                    start: g.start,
+                    end: g.end,
+                })
+                .collect();
+            let span = crate::timeline::clamp_span_against_neighbours(
+                desired,
+                &walls,
+                SpanBounds {
+                    start: pill.start,
+                    end: pill.end,
+                },
+            );
+            if span.end <= span.start {
+                bail!("speed range [{start_sec}, {end_sec}] collapsed against bounds or neighbour");
+            }
+            let mut indices: Vec<usize> = pill
+                .ids
+                .iter()
+                .filter_map(|s| s.strip_prefix("speed_").and_then(|n| n.parse().ok()))
+                .collect();
+            indices.sort_unstable();
+            let Some((&primary_idx, others)) = indices.split_first() else {
+                bail!("speed range `{target_id}` not found");
+            };
+            for &i in others.iter().rev() {
+                doc.timeline.speed_ranges.remove(i);
+            }
+            let range = &mut doc.timeline.speed_ranges[primary_idx];
+            range.start_sec = span.start;
+            range.end_sec = span.end;
+            pills::sync_speed_cache(doc);
+            Ok((
+                "Move or resize speed range".to_string(),
+                Some(format!("speed_{primary_idx}")),
+            ))
+        }
+
+        DocumentCommand::MoveOrResizeTrimRange {
+            id,
+            start_sec,
+            end_sec,
+        } => {
+            if !start_sec.is_finite()
+                || !end_sec.is_finite()
+                || start_sec < 0.0
+                || end_sec <= start_sec
+            {
+                bail!("invalid trim range [{start_sec}, {end_sec}]");
+            }
+            if doc.timeline.trim_ranges.iter().any(|t| t.clip_id.is_none()) {
+                pills::prepare_clip_edit(doc);
+            }
+            let groups = pills::trim_pills(doc);
+            let Some(pill) = groups.iter().find(|g| g.ids.iter().any(|x| x == &id)) else {
+                bail!("trim range `{id}` not found");
+            };
+            let mut template = doc
+                .timeline
+                .trim_ranges
+                .iter()
+                .find(|t| t.id == id)
+                .or_else(|| {
+                    doc.timeline
+                        .trim_ranges
+                        .iter()
+                        .find(|t| pill.ids.contains(&t.id))
+                })
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("trim range `{id}` not found"))?;
+            let total_dur = crate::timeline::total_virtual_duration(&doc.timeline.clips);
+            let desired = SpanBounds {
+                start: start_sec.max(0.0),
+                end: if total_dur > 0.0 {
+                    end_sec.min(total_dur)
+                } else {
+                    end_sec
+                },
+            };
+            let walls: Vec<SpanBounds> = groups
+                .iter()
+                .filter(|g| !g.ids.iter().any(|x| x == &id))
+                .map(|g| SpanBounds {
+                    start: g.start,
+                    end: g.end,
+                })
+                .collect();
+            let span = crate::timeline::clamp_span_against_neighbours(
+                desired,
+                &walls,
+                SpanBounds {
+                    start: pill.start,
+                    end: pill.end,
+                },
+            );
+            if span.end <= span.start {
+                bail!("trim range [{start_sec}, {end_sec}] collapsed against bounds or neighbour");
+            }
+            template.id = id.clone();
+            let parts = pills::trim_fragments(&doc.timeline.clips, &template, span);
+            if total_dur > 0.0 && parts.is_empty() {
+                bail!("trim range [{start_sec}, {end_sec}] covers no playable clip");
+            }
+            let pill_ids: HashSet<String> = pill.ids.iter().cloned().collect();
+            let mut affected_clips = std::collections::BTreeSet::new();
+            doc.timeline.trim_ranges.retain(|t| {
+                if !pill_ids.contains(&t.id) {
+                    return true;
+                }
+                if let Some(cid) = &t.clip_id {
+                    affected_clips.insert(cid.clone());
+                }
+                false
+            });
+            let primary_id = if parts.is_empty() {
+                template.start_sec = span.start;
+                template.end_sec = span.end;
+                let tid = template.id.clone();
+                doc.timeline.trim_ranges.push(template);
+                tid
+            } else {
+                let first_id = parts[0].id.clone();
+                doc.timeline.trim_ranges.extend(parts);
+                first_id
+            };
+            for cid in affected_clips {
+                let _ = crate::narration::rejoin_word_fragments(doc, &cid);
+            }
+            Ok(("Move or resize trim".to_string(), Some(primary_id)))
+        }
+
+        DocumentCommand::AddLayoutChange { time_sec, preset } => {
+            if !time_sec.is_finite() || time_sec < 0.0 {
+                bail!("invalid layout change time {time_sec}");
+            }
+            let next = crate::layout_regions::add_layout_change(doc, time_sec, preset);
+            let runs = crate::layout_regions::layout_runs(&next);
+            let created_id = runs
+                .iter()
+                .find(|r| time_sec >= r.start && time_sec < r.end)
+                .or_else(|| runs.last().filter(|r| (time_sec - r.end).abs() <= 0.05))
+                .and_then(|r| r.ids.first().cloned());
+            *doc = next;
+            Ok(("Add layout change".to_string(), created_id))
+        }
+
+        DocumentCommand::SetLayoutPreset { id, preset } => {
+            let runs = crate::layout_regions::layout_runs(doc);
+            if !runs.iter().any(|r| r.ids.iter().any(|x| x == &id)) {
+                bail!("layout region `{id}` not found");
+            }
+            let next = crate::layout_regions::set_layout_preset(doc, &id, preset);
+            *doc = next;
+            Ok(("Set layout preset".to_string(), Some(id)))
+        }
+
+        DocumentCommand::MoveLayoutBoundary { id, time_sec } => {
+            if !time_sec.is_finite() || time_sec < 0.0 {
+                bail!("invalid layout boundary time {time_sec}");
+            }
+            let runs = crate::layout_regions::layout_runs(doc);
+            if !runs.iter().any(|r| r.ids.iter().any(|x| x == &id)) {
+                bail!("layout region `{id}` not found");
+            }
+            let next = crate::layout_regions::move_layout_boundary(doc, &id, time_sec);
+            *doc = next;
+            Ok(("Move layout boundary".to_string(), Some(id)))
+        }
+
+        DocumentCommand::RemoveLayoutChange { id } => {
+            let runs = crate::layout_regions::layout_runs(doc);
+            if !runs.iter().any(|r| r.ids.iter().any(|x| x == &id)) {
+                bail!("layout region `{id}` not found");
+            }
+            let next = crate::layout_regions::remove_layout_change(doc, &id);
+            *doc = next;
+            Ok(("Remove layout change".to_string(), Some(id)))
+        }
     }
 }
 
@@ -1786,5 +2100,434 @@ mod tests {
         assert!(hist.undo(&mut doc).is_some());
         assert_eq!(doc.timeline.clips.len(), 3);
         assert!(doc.timeline.clips[1].is_synth_speech());
+    }
+
+    #[test]
+    fn move_or_resize_zoom_updates_source_anchors_preserves_fields_and_scene_renders_only_new_time() {
+        use crate::document::Rotation3DPreset;
+        use crate::scene::{build_scene_description, SceneOutput};
+
+        let mut doc = fixture_doc();
+        // Split into 2 clips: clip_1 [0..10s] (src 0..10) and clip_2 [10..20s] (src 10..20).
+        let mut hist = CommandHistory::default();
+        let split_out = hist
+            .apply(
+                &mut doc,
+                DocumentCommand::SplitClip {
+                    clip_id: "clip_1".into(),
+                    at_timeline_sec: 10.0,
+                },
+            )
+            .unwrap();
+        let clip_2_id = split_out.created_id.unwrap();
+
+        doc.zoom_ranges.push(AxcutZoomRegion {
+            id: "z_custom".into(),
+            start_ms: 1000.0,
+            end_ms: 3000.0,
+            clip_id: Some("clip_1".into()),
+            source_start_sec: Some(1.0),
+            source_end_sec: Some(3.0),
+            depth: 4,
+            custom_scale: Some(2.75),
+            focus: ZoomFocus { cx: 0.25, cy: 0.75 },
+            focus_mode: Some(ZoomFocusMode::Auto),
+            rotation_preset: Some(Rotation3DPreset::Orbit),
+            source: Some(ZoomSource::Manual),
+            hide_cursor: Some(true),
+        });
+
+        // Wire JSON round-trip check
+        let wire = serde_json::json!({
+            "type": "moveOrResizeZoomRegion",
+            "id": "z_custom",
+            "startMs": 12000.0,
+            "endMs": 15500.0
+        });
+        let cmd: DocumentCommand = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&cmd).unwrap(), wire);
+
+        let out = hist.apply(&mut doc, cmd).unwrap();
+        assert_eq!(out.created_id.as_deref(), Some("z_custom"));
+        assert_eq!(doc.zoom_ranges.len(), 1);
+        let z = &doc.zoom_ranges[0];
+        assert_eq!(z.id, "z_custom");
+        assert!((z.start_ms - 12000.0).abs() < 1e-3);
+        assert!((z.end_ms - 15500.0).abs() < 1e-3);
+        assert_eq!(z.clip_id.as_deref(), Some(clip_2_id.as_str()));
+        assert!((z.source_start_sec.unwrap() - 12.0).abs() < 1e-6);
+        assert!((z.source_end_sec.unwrap() - 15.5).abs() < 1e-6);
+        // All zoom metadata preserved
+        assert_eq!(z.depth, 4);
+        assert_eq!(z.custom_scale, Some(2.75));
+        assert!((z.focus.cx - 0.25).abs() < 1e-9 && (z.focus.cy - 0.75).abs() < 1e-9);
+        assert_eq!(z.focus_mode, Some(ZoomFocusMode::Auto));
+        assert_eq!(z.rotation_preset, Some(Rotation3DPreset::Orbit));
+        assert_eq!(z.hide_cursor, Some(true));
+
+        // Scene renders zoom ONLY on clip 1 (new time 12.0..15.5s), NOT at old time 1.0..3.0s!
+        let scene = build_scene_description(
+            &doc,
+            SceneOutput {
+                width: 1920,
+                height: 1080,
+                fps: Some(30.0),
+            },
+        );
+        assert_eq!(scene.zoom_regions.len(), 1);
+        assert_eq!(scene.zoom_regions[0].clip_index, Some(1));
+        assert!((scene.zoom_regions[0].start_sec - 12.0).abs() < 1e-3);
+        assert!((scene.zoom_regions[0].end_sec - 15.5).abs() < 1e-3);
+        assert!((scene.zoom_regions[0].scale - 2.75).abs() < 1e-3);
+        assert!(scene.zoom_regions[0].hide_cursor);
+    }
+
+    #[test]
+    fn canonical_layout_commands_split_update_move_and_remove_without_prefix_leak() {
+        let mut doc = create_empty_document("lay_cmd", "Layout Cmds", "2026-01-01T00:00:00Z");
+        doc.assets.push(AxcutAsset {
+            id: "a1".into(),
+            kind: AssetKind::Video,
+            label: "Screen".into(),
+            original_path: "screen.mp4".into(),
+            proxy_path: None,
+            waveform_path: None,
+            duration_sec: Some(10.0),
+            size_bytes: None,
+            video: None,
+            audio: None,
+            transcription_failure: None,
+            camera_track: None,
+        });
+        doc.timeline.clips.push(AxcutClip {
+            id: "c1".into(),
+            asset_id: "a1".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(10.0),
+            timeline_start_sec: 0.0,
+            timeline_end_sec: 10.0,
+            word_refs: Vec::new(),
+            origin: RegionOrigin::System,
+            reason: "primary".into(),
+            crop_region: None,
+            rotation: None,
+            inserted_speech: None,
+        });
+        doc.legacy_editor = Some(serde_json::json!({
+            "webcamLayoutPreset": "picture-in-picture"
+        }));
+
+        let mut hist = CommandHistory::default();
+        let add_wire = serde_json::json!({
+            "type": "addLayoutChange",
+            "timeSec": 3.0,
+            "preset": "camera-only"
+        });
+        let add_cmd: DocumentCommand = serde_json::from_value(add_wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&add_cmd).unwrap(), add_wire);
+
+        let added = hist.apply(&mut doc, add_cmd).unwrap();
+        let cam_id = added.created_id.expect("active run primary id at t=3s");
+
+        let runs = crate::layout_regions::layout_runs(&doc);
+        assert_eq!(runs.len(), 2);
+        assert!((runs[0].start - 0.0).abs() < 1e-3 && (runs[0].end - 3.0).abs() < 1e-3);
+        assert_eq!(
+            runs[0].member.preset,
+            LayoutPreset::PictureInPicture,
+            "[0..3s] MUST stay picture-in-picture, never turn into camera-only"
+        );
+        assert!((runs[1].start - 3.0).abs() < 1e-3 && (runs[1].end - 10.0).abs() < 1e-3);
+        assert_eq!(runs[1].member.preset, LayoutPreset::CameraOnly);
+        assert_eq!(runs[1].ids[0], cam_id);
+
+        // SetLayoutPreset on second segment
+        let set_wire = serde_json::json!({
+            "type": "setLayoutPreset",
+            "id": cam_id,
+            "preset": "dual-frame"
+        });
+        let set_cmd: DocumentCommand = serde_json::from_value(set_wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&set_cmd).unwrap(), set_wire);
+        hist.apply(&mut doc, set_cmd).unwrap();
+        assert_eq!(crate::layout_regions::layout_at(&doc, 5.0), LayoutPreset::DualFrame);
+        assert_eq!(
+            crate::layout_regions::layout_at(&doc, 1.0),
+            LayoutPreset::PictureInPicture
+        );
+
+        // MoveLayoutBoundary to 6.0s
+        let move_wire = serde_json::json!({
+            "type": "moveLayoutBoundary",
+            "id": cam_id,
+            "timeSec": 6.0
+        });
+        let move_cmd: DocumentCommand = serde_json::from_value(move_wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&move_cmd).unwrap(), move_wire);
+        hist.apply(&mut doc, move_cmd).unwrap();
+        let moved_runs = crate::layout_regions::layout_runs(&doc);
+        assert!((moved_runs[0].end - 6.0).abs() < 1e-3);
+        assert!((moved_runs[1].start - 6.0).abs() < 1e-3);
+
+        // RemoveLayoutChange merges back into picture-in-picture across [0..10s]
+        let rm_wire = serde_json::json!({
+            "type": "removeLayoutChange",
+            "id": cam_id
+        });
+        let rm_cmd: DocumentCommand = serde_json::from_value(rm_wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&rm_cmd).unwrap(), rm_wire);
+        hist.apply(&mut doc, rm_cmd).unwrap();
+        assert!(doc.layout_regions.is_none());
+        assert_eq!(
+            crate::layout_regions::layout_at(&doc, 5.0),
+            LayoutPreset::PictureInPicture
+        );
+    }
+
+    #[test]
+    fn reorder_clip_moves_clip_anchored_zoom_annotation_and_layout_pills_with_clip() {
+        use crate::scene::{build_scene_description, SceneOutput};
+
+        let mut doc = create_empty_document("reorder_pills", "Reorder Pills", "2026-01-01T00:00:00Z");
+        for (i, dur) in [(1usize, 4.0_f64), (2, 6.0)] {
+            doc.assets.push(AxcutAsset {
+                id: format!("a{i}"),
+                kind: AssetKind::Video,
+                label: format!("clip{i}.mp4"),
+                original_path: format!("clip{i}.mp4"),
+                proxy_path: None,
+                waveform_path: None,
+                duration_sec: Some(dur),
+                size_bytes: None,
+                video: None,
+                audio: None,
+                transcription_failure: None,
+                camera_track: None,
+            });
+        }
+        doc.timeline.clips = vec![
+            AxcutClip {
+                id: "c1".into(),
+                asset_id: "a1".into(),
+                source_start_sec: 0.0,
+                source_end_sec: Some(4.0),
+                timeline_start_sec: 0.0,
+                timeline_end_sec: 4.0,
+                word_refs: Vec::new(),
+                origin: RegionOrigin::User,
+                reason: "c1".into(),
+                crop_region: None,
+                rotation: None,
+                inserted_speech: None,
+            },
+            AxcutClip {
+                id: "c2".into(),
+                asset_id: "a2".into(),
+                source_start_sec: 0.0,
+                source_end_sec: Some(6.0),
+                timeline_start_sec: 4.0,
+                timeline_end_sec: 10.0,
+                word_refs: Vec::new(),
+                origin: RegionOrigin::User,
+                reason: "c2".into(),
+                crop_region: None,
+                rotation: None,
+                inserted_speech: None,
+            },
+        ];
+
+        // Add zoom on c1 [1..3s], annotation on c1 [0.5..2.5s], layout change at 5s on c2.
+        let mut hist = CommandHistory::default();
+        let z_out = hist
+            .apply(
+                &mut doc,
+                DocumentCommand::AddZoomRegion {
+                    start_ms: 1000.0,
+                    end_ms: 3000.0,
+                    depth: 3,
+                    cx: 0.5,
+                    cy: 0.5,
+                    clip_id: None,
+                },
+            )
+            .unwrap();
+        let z_id = z_out.created_id.unwrap();
+        hist.apply(
+            &mut doc,
+            DocumentCommand::AddAnnotation {
+                kind: AnnotationType::Text,
+                start_ms: 500.0,
+                end_ms: 2500.0,
+                content: "Badge".into(),
+                x: 10.0,
+                y: 10.0,
+                width: 20.0,
+                height: 10.0,
+            },
+        )
+        .unwrap();
+        hist.apply(
+            &mut doc,
+            DocumentCommand::AddLayoutChange {
+                time_sec: 5.0,
+                preset: LayoutPreset::CameraOnly,
+            },
+        )
+        .unwrap();
+
+        // Reorder c2 to index 0 -> [c2 (0..6s), c1 (6..10s)]
+        hist.apply(
+            &mut doc,
+            DocumentCommand::ReorderClip {
+                clip_id: "c2".into(),
+                to_index: 0,
+            },
+        )
+        .unwrap();
+
+        // c1 is now at [6..10s], so c1-anchored zoom MUST move from [1..3s] to [7..9s]!
+        let z = doc.zoom_ranges.iter().find(|r| r.id == z_id).unwrap();
+        assert_eq!(z.clip_id.as_deref(), Some("c1"));
+        assert!((z.source_start_sec.unwrap() - 1.0).abs() < 1e-6);
+        assert!((z.source_end_sec.unwrap() - 3.0).abs() < 1e-6);
+        assert!((z.start_ms - 7000.0).abs() < 1e-3);
+        assert!((z.end_ms - 9000.0).abs() < 1e-3);
+
+        // c1-anchored annotation moved from [0.5..2.5s] to [6.5..8.5s]
+        assert!((doc.annotations[0].start_ms - 6500.0).abs() < 1e-3);
+        assert!((doc.annotations[0].end_ms - 8500.0).abs() < 1e-3);
+
+        // c2-anchored CameraOnly layout (src 1..6s) moved from [5..10s] to [1..6s]!
+        assert_eq!(
+            crate::layout_regions::layout_at(&doc, 3.0),
+            LayoutPreset::CameraOnly
+        );
+        assert_eq!(
+            crate::layout_regions::layout_at(&doc, 8.0),
+            LayoutPreset::PictureInPicture
+        );
+
+        // Scene resolver agrees 100% with ruler: zoom is on clip_index 1 (c1), source 1..3s!
+        let scene = build_scene_description(
+            &doc,
+            SceneOutput {
+                width: 1920,
+                height: 1080,
+                fps: Some(30.0),
+            },
+        );
+        assert_eq!(scene.zoom_regions.len(), 1);
+        assert_eq!(scene.zoom_regions[0].clip_index, Some(1));
+        assert!((scene.zoom_regions[0].start_sec - 1.0).abs() < 1e-3);
+        assert!((scene.zoom_regions[0].end_sec - 3.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn move_or_resize_annotation_speed_and_trim_reanchor_canonically() {
+        let mut doc = fixture_doc();
+        let mut hist = CommandHistory::default();
+        let split_out = hist
+            .apply(
+                &mut doc,
+                DocumentCommand::SplitClip {
+                    clip_id: "clip_1".into(),
+                    at_timeline_sec: 10.0,
+                },
+            )
+            .unwrap();
+        let clip_2_id = split_out.created_id.unwrap();
+
+        let ann_id = hist
+            .apply(
+                &mut doc,
+                DocumentCommand::AddAnnotation {
+                    kind: AnnotationType::Text,
+                    start_ms: 1000.0,
+                    end_ms: 3000.0,
+                    content: "Callout".into(),
+                    x: 15.0,
+                    y: 25.0,
+                    width: 40.0,
+                    height: 12.0,
+                },
+            )
+            .unwrap()
+            .created_id
+            .unwrap();
+        hist.apply(
+            &mut doc,
+            DocumentCommand::MoveOrResizeAnnotation {
+                id: ann_id.clone(),
+                start_ms: 11000.0,
+                end_ms: 14000.0,
+            },
+        )
+        .unwrap();
+        assert_eq!(doc.annotations.len(), 1);
+        assert_eq!(doc.annotations[0].clip_id.as_deref(), Some(clip_2_id.as_str()));
+        assert!((doc.annotations[0].start_ms - 11000.0).abs() < 1e-3);
+        assert!((doc.annotations[0].source_start_sec.unwrap() - 11.0).abs() < 1e-6);
+        assert_eq!(doc.annotations[0].content, "Callout");
+
+        // Speed range move updates both timeline.speed_ranges and legacy speedRegions source anchors
+        doc.timeline.speed_ranges.push(AxcutRange {
+            start_sec: 1.0,
+            end_sec: 4.0,
+            reason: "2.00×".into(),
+        });
+        hist.apply(
+            &mut doc,
+            DocumentCommand::MoveOrResizeSpeedRange {
+                index: 0,
+                start_sec: 8.0,
+                end_sec: 13.0,
+            },
+        )
+        .unwrap();
+        assert!((doc.timeline.speed_ranges[0].start_sec - 8.0).abs() < 1e-6);
+        assert!((doc.timeline.speed_ranges[0].end_sec - 13.0).abs() < 1e-6);
+        let rows = doc.legacy_editor.as_ref().unwrap()["speedRegions"]
+            .as_array()
+            .unwrap();
+        assert_eq!(rows.len(), 2, "straddling speed range ventilates across both clips");
+        assert_eq!(rows[0]["clipId"], "clip_1");
+        assert_eq!(rows[0]["sourceStartSec"], 8.0);
+        assert_eq!(rows[0]["sourceEndSec"], 10.0);
+        assert_eq!(rows[1]["clipId"], clip_2_id);
+        assert_eq!(rows[1]["sourceStartSec"], 10.0);
+        assert_eq!(rows[1]["sourceEndSec"], 13.0);
+
+        // Trim range move re-anchors across clips
+        let trim_id = hist
+            .apply(
+                &mut doc,
+                DocumentCommand::TrimClip {
+                    asset_id: None,
+                    clip_id: None,
+                    start_sec: 2.0,
+                    end_sec: 4.0,
+                    reason: Some("Trim".into()),
+                },
+            )
+            .unwrap()
+            .created_id
+            .unwrap();
+        hist.apply(
+            &mut doc,
+            DocumentCommand::MoveOrResizeTrimRange {
+                id: trim_id.clone(),
+                start_sec: 12.0,
+                end_sec: 15.0,
+            },
+        )
+        .unwrap();
+        assert_eq!(doc.timeline.trim_ranges.len(), 1);
+        assert_eq!(doc.timeline.trim_ranges[0].id, trim_id);
+        assert_eq!(
+            doc.timeline.trim_ranges[0].clip_id.as_deref(),
+            Some(clip_2_id.as_str())
+        );
+        assert!((doc.timeline.trim_ranges[0].start_sec - 12.0).abs() < 1e-6);
+        assert!((doc.timeline.trim_ranges[0].end_sec - 15.0).abs() < 1e-6);
     }
 }

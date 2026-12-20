@@ -26,7 +26,7 @@ use openscreen_core::stt::WhisperServerConfig;
 use openscreen_core::timeline::resequence_clips;
 
 use crate::settings_store::{
-    probe_stt_runtime, resolve_installed_vad_model, resolve_installed_whisper_model,
+    probe_stt_runtime, resolve_installed_vad_model,
 };
 
 pub use openscreen_core::transcript_ops::{TranscriptWordItem, active_cue_word_id, build_transcript_words, has_voiceover_lane, fan_out_and_rederive_regions};
@@ -1649,8 +1649,11 @@ pub fn spawn_managed_whisper_server(
     let Some(bin) = probe.server_bin else {
         bail!("whisper-stt-server not found on PATH or runtime dir");
     };
-    let model_path = resolve_installed_whisper_model(config_or_models_dir, preferred_model_hint)
-        .context("No ggml-*.bin Whisper model downloaded in stt-models dir")?;
+    let model_path =
+        crate::local_stt::discover_local_whisper_model(config_or_models_dir, preferred_model_hint)
+            .context(
+                "No DTW-compatible ggml-small*.bin Whisper model downloaded in stt-models dir",
+            )?;
     let vad_path = resolve_installed_vad_model(config_or_models_dir);
     let threads = std::thread::available_parallelism()
         .map(|n| (n.get() / 2).max(1) as u32)

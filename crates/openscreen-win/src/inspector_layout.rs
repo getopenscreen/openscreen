@@ -3154,9 +3154,19 @@ pub(crate) fn build_inspector_controls(
                 }
                 }
 
-                // 8. Webcam crop preview (`12_inspector_camera_cutout_bottom.png`, hint below box)
-                let zoom_pct = (100.0 / state.cam_crop_size.clamp(WEBCAM_MIN_CROP_SIZE, 1.0)).round() as i32;
-                let is_cropped = state.cam_crop_size < 0.995;
+                // 8. Free-aspect webcam crop preview (`#16`, independent edges + corners, no zoom slider)
+                let [cx, cy, cw, ch] = state.effective_cam_crop_rect();
+                let is_cropped = cx > 0.005 || cy > 0.005 || cw < 0.995 || ch < 0.995;
+                let crop_badge = if (cw - ch).abs() > 0.02 {
+                    format!(
+                        "{}×{}%",
+                        (cw * 100.0).round() as i32,
+                        (ch * 100.0).round() as i32
+                    )
+                } else {
+                    let zoom_pct = (100.0 / cw.clamp(WEBCAM_FREE_MIN_CROP_SIZE, 1.0)).round() as i32;
+                    format!("{zoom_pct}%")
+                };
                 let hdr_w = if is_cropped { iw - 58.0 } else { iw };
                 controls.push(PanelControl {
                     id: "lay.framing.hdr".into(),
@@ -3191,7 +3201,7 @@ pub(crate) fn build_inspector_controls(
                     rect: RectF { x: ix, y, width: iw, height: box_h },
                     kind: PanelControlKind::WebcamFramingBox,
                     label: String::new(),
-                    value_label: format!("{zoom_pct}%"),
+                    value_label: crop_badge,
                     active: is_cropped,
                     slider_frac: 0.0,
                     swatch_colors: None,
@@ -3203,7 +3213,13 @@ pub(crate) fn build_inspector_controls(
                     id: "lay.framing.hint".into(),
                     rect: RectF { x: ix, y, width: iw, height: 30.0 },
                     kind: PanelControlKind::SectionHeader,
-                    label: "Drag the frame to move it, or a corner to zoom.".into(),
+                    label: state
+                        .tr_bi(
+                            "settings.layout.webcamCropHint",
+                            "Drag the frame to move it, or an edge/corner to crop.",
+                            "Glissez le cadre pour déplacer, ou un bord/coin pour recadrer.",
+                        )
+                        .to_string(),
                     value_label: String::new(),
                     active: false,
                     slider_frac: 0.0,

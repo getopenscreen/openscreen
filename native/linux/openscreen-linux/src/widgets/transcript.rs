@@ -60,6 +60,34 @@ pub fn transcript_hover_cursor_name(locked: bool, over_marker: bool, x: f64) -> 
     }
 }
 
+/// Localized floating-popup label for the Voice regeneration toggle pill.
+pub fn transcript_popup_voice_label(active: bool, fr: bool) -> &'static str {
+    match (active, fr) {
+        (true, true) => "✓ Voix",
+        (false, true) => "Voix",
+        (true, false) => "✓ Voice",
+        (false, false) => "Voice",
+    }
+}
+
+/// Localized floating-popup label for the Camera regeneration toggle pill.
+pub fn transcript_popup_camera_label(active: bool, fr: bool) -> &'static str {
+    match (active, fr) {
+        (true, true) => "✓ Caméra",
+        (false, true) => "Caméra",
+        (true, false) => "✓ Camera",
+        (false, false) => "Camera",
+    }
+}
+
+fn set_widget_css_class(widget: &impl IsA<gtk4::Widget>, class: &str, active: bool) {
+    if active {
+        widget.add_css_class(class);
+    } else {
+        widget.remove_css_class(class);
+    }
+}
+
 fn transcript_help_strings(fr: bool) -> (&'static str, &'static str, &'static str) {
     if fr {
         (
@@ -281,7 +309,9 @@ impl TranscriptPaneWidget {
         let overtype = new_toggle("");
         overtype.set_group(Some(&insert));
         let voice = button("");
-        let camera = button("◉");
+        voice.add_css_class("openscreen-transcript-pill");
+        let camera = button("");
+        camera.add_css_class("openscreen-transcript-pill");
         let erase = button("⌫");
         let cut = button("✂");
         menu.append(&insert);
@@ -560,6 +590,8 @@ impl TranscriptPaneWidget {
             "Mode refrappe : remplacer les mots existants (Inser)",
             "Overtype mode: replace existing words (Insert)",
         )));
+        p.voice.set_label(transcript_popup_voice_label(false, fr));
+        p.camera.set_label(transcript_popup_camera_label(false, fr));
         p.fill_voice.set_label(choose("+ Voix", "+ Voice"));
         p.fill_cam.set_label(choose("+ Caméra", "+ Camera"));
         p.extend.set_label(choose("Prolonger", "Extend"));
@@ -935,26 +967,24 @@ impl Pane {
         }
         let range = n.selection();
         let speech = s.selected_words(range.clone()).next().is_some();
-        let redo = s.voice_choice(range.clone()).unwrap_or_default();
-        self.voice.set_label(match (redo, self.fr()) {
-            (true, true) => "✓ Voix",
-            (false, true) => "Voix",
-            (true, false) => "✓ Voice",
-            (false, false) => "Voice",
-        });
+        let redo = speech && s.voice_choice(range.clone()).unwrap_or_default();
+        let cam_active = speech && s.selected_words(s.camera_target(range)).all(|p| p.camera);
+        let fr = self.fr();
+        self.voice
+            .set_label(transcript_popup_voice_label(redo, fr));
+        set_widget_css_class(&self.voice, "os-pill-active", redo);
         self.voice.set_visible(speech);
         self.camera.set_visible(speech);
-        self.camera.set_label(
-            if s.selected_words(s.camera_target(range)).all(|p| p.camera) {
-                "✓ ◉"
-            } else {
-                "◉"
-            },
-        );
+        self.camera
+            .set_label(transcript_popup_camera_label(cam_active, fr));
+        set_widget_css_class(&self.camera, "os-pill-active", cam_active);
         self.erase.set_visible(speech);
         let prev = self.programmatic.replace(true);
-        self.insert.set_active(n.mode == Mode::Insert);
-        self.overtype.set_active(n.mode == Mode::Overtype);
+        let is_insert = n.mode == Mode::Insert;
+        self.insert.set_active(is_insert);
+        self.overtype.set_active(!is_insert);
+        set_widget_css_class(&self.insert, "os-pill-active", is_insert);
+        set_widget_css_class(&self.overtype, "os-pill-active", !is_insert);
         self.programmatic.set(prev);
         if !self.view.is_mapped() {
             self.menu.set_visible(false);
@@ -1431,5 +1461,26 @@ mod tests {
         assert_eq!(span("a\n\n\nb", "a\nb"), (2, 4, 2));
         assert_eq!(span("", "é"), (0, 0, 1));
         assert_eq!(span("é", ""), (0, 1, 0));
+    }
+
+    #[test]
+    fn transcript_popup_voice_and_camera_labels_are_explicit_and_localized() {
+        assert_eq!(super::transcript_popup_voice_label(false, false), "Voice");
+        assert_eq!(super::transcript_popup_voice_label(true, false), "✓ Voice");
+        assert_eq!(super::transcript_popup_voice_label(false, true), "Voix");
+        assert_eq!(super::transcript_popup_voice_label(true, true), "✓ Voix");
+
+        assert_eq!(super::transcript_popup_camera_label(false, false), "Camera");
+        assert_eq!(
+            super::transcript_popup_camera_label(true, false),
+            "✓ Camera"
+        );
+        assert_eq!(super::transcript_popup_camera_label(false, true), "Caméra");
+        assert_eq!(
+            super::transcript_popup_camera_label(true, true),
+            "✓ Caméra"
+        );
+        assert!(!super::transcript_popup_camera_label(false, false).contains('◉'));
+        assert!(!super::transcript_popup_camera_label(true, true).contains('◉'));
     }
 }

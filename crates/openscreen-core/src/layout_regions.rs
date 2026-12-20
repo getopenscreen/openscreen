@@ -286,8 +286,7 @@ pub fn materialize_layouts(doc: &AxcutDocument) -> Vec<LayoutRegion> {
             let inherited = regions
                 .iter()
                 .filter(|r| r.end_ms <= a + 1e-4)
-                .max_by(|x, y| x.end_ms.total_cmp(&y.end_ms))
-                .or_else(|| regions.iter().find(|r| r.start_ms >= b - 1e-4));
+                .max_by(|x, y| x.end_ms.total_cmp(&y.end_ms));
             let source_start_sec = clip.source_start_sec + (a - start) / 1000.0;
             let source_end_sec = clip.source_start_sec + (b - start) / 1000.0;
             let camera = envelopes.iter().any(|env| {
@@ -632,4 +631,73 @@ pub fn legacy_camera_envelopes(doc: &AxcutDocument) -> Vec<LayoutRegion> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::document::{create_empty_document, AssetKind, AxcutAsset, RegionOrigin};
+
+    fn single_clip_doc(duration_sec: f64, default_preset: &str) -> AxcutDocument {
+        let mut doc = create_empty_document("lay", "Layout", "2026-01-01T00:00:00Z");
+        doc.assets.push(AxcutAsset {
+            id: "a1".into(),
+            kind: AssetKind::Video,
+            label: "Screen".into(),
+            original_path: "screen.mp4".into(),
+            proxy_path: None,
+            waveform_path: None,
+            duration_sec: Some(duration_sec),
+            size_bytes: None,
+            video: None,
+            audio: None,
+            transcription_failure: None,
+            camera_track: None,
+        });
+        doc.timeline.clips.push(AxcutClip {
+            id: "c1".into(),
+            asset_id: "a1".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(duration_sec),
+            timeline_start_sec: 0.0,
+            timeline_end_sec: duration_sec,
+            word_refs: Vec::new(),
+            origin: RegionOrigin::System,
+            reason: "primary".into(),
+            crop_region: None,
+            rotation: None,
+            inserted_speech: None,
+        });
+        doc.legacy_editor = Some(serde_json::json!({
+            "webcamLayoutPreset": default_preset
+        }));
+        doc
+    }
+
+    #[test]
+    fn partial_middle_layout_region_never_leaks_backwards_into_prefix() {
+        let mut doc = single_clip_doc(10.0, "picture-in-picture");
+        // Corrupted/legacy partial entry covering only [3s..7s] without covering [0..3s].
+        doc.layout_regions = Some(vec![LayoutRegion {
+            id: "lr_mid".into(),
+            start_ms: 3000.0,
+            end_ms: 7000.0,
+            clip_id: Some("c1".into()),
+            source_start_sec: Some(3.0),
+            source_end_sec: Some(7.0),
+            preset: LayoutPreset::CameraOnly,
+            legacy_camera: None,
+        }]);
+        let mat = materialize_layouts(&doc);
+        assert!(mat.len() >= 2);
+        assert!((mat[0].start_ms - 0.0).abs() < 1e-3);
+        assert!((mat[0].end_ms - 3000.0).abs() < 1e-3);
+        assert_eq!(
+            mat[0].preset,
+            LayoutPreset::PictureInPicture,
+            "prefix [0..t1] must inherit clip_fallback, never leak backwards from a future pill"
+        );
+        assert_eq!(layout_at(&doc, 1.5), LayoutPreset::PictureInPicture);
+        assert_eq!(layout_at(&doc, 5.0), LayoutPreset::CameraOnly);
+    }
 }

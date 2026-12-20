@@ -218,8 +218,15 @@ public struct TranscriptEditorView: View {
                     Text("#\(target.number) · \(target.asset.label)").lineLimit(1).font(.caption).foregroundStyle(p.muted)
                     Spacer()
                     Button(fr ? "Transcrire" : "Transcribe") {
-                        narration.transcribe(path: target.asset.originalPath, duration: target.asset.durationSec ?? 0,
-                            language: "auto", clipID: target.clipID)
+                        let langRaw = services.settings.ttsAudioConfig.sttLanguage
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        let sttLang = langRaw.isEmpty ? "auto" : langRaw
+                        narration.transcribe(
+                            path: target.asset.originalPath,
+                            duration: target.asset.durationSec ?? 0,
+                            language: sttLang,
+                            clipID: target.clipID
+                        )
                     }
                     .controlSize(.small)
                     .osInteractiveCursor()
@@ -479,14 +486,14 @@ public struct TranscriptEditorView: View {
                                 .font(.system(size: 12.5, weight: .medium))
                                 .foregroundStyle(active ? p.fgEmphasis : p.fg2)
                                 .frame(maxWidth: .infinity, minHeight: 34)
+                                .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8)
+                                        .stroke(active ? p.brand : p.border, lineWidth: 1)
+                                        .allowsHitTesting(false)
+                                )
                                 .contentShape(Rectangle())
                         }
-                        .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8)
-                                .stroke(active ? p.brand : p.border, lineWidth: 1)
-                                .allowsHitTesting(false)
-                        )
                         .accessibilityAddTraits(active ? .isSelected : [])
                         .buttonStyle(.osPlain)
                         .help(osNative: styleLabel)

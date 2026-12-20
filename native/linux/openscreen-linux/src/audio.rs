@@ -25,6 +25,64 @@ use openscreen_core::document::AxcutDocument;
 
 pub const SAMPLE_RATE_HZ: u32 = 48_000;
 pub const CHANNELS: u8 = 2;
+/// Voice Enhance 1st-order high-pass cutoff frequency (Hz), matching Export & Windows WASAPI.
+pub const VOICE_ENHANCE_HPF_HZ: f32 = 85.0;
+/// Voice Enhance presence lift (`+3.5 dB` linear gain), matching Export & Windows WASAPI.
+pub const VOICE_ENHANCE_BOOST: f32 = 1.496;
+
+/// Read `legacyEditor["voiceEnhance"]` (defaults to `false`).
+pub fn doc_voice_enhance_enabled(doc: &AxcutDocument) -> bool {
+    doc.legacy_editor
+        .as_ref()
+        .and_then(|v| v.get("voiceEnhance"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+}
+
+/// Real-time Voice Enhance DSP matching Export (`crates/compositor/src/audio.rs:74-92`)
+/// and Windows WASAPI live preview (`audio_wasapi.rs:908-924`):
+/// 85 Hz 1st-order high-pass rumble removal + `+3.5 dB` (`1.496`) boost + `tanh()` soft-clipper.
+#[derive(Debug, Clone)]
+pub struct VoiceEnhanceDsp {
+    alpha: f32,
+    prev_in: [f32; 2],
+    prev_out: [f32; 2],
+}
+
+impl VoiceEnhanceDsp {
+    pub fn new(sample_rate: u32) -> Self {
+        let dt = 1.0_f32 / sample_rate.max(8_000) as f32;
+        let rc = 1.0_f32 / (std::f32::consts::TAU * VOICE_ENHANCE_HPF_HZ);
+        let alpha = rc / (rc + dt);
+        Self {
+            alpha,
+            prev_in: [0.0; 2],
+            prev_out: [0.0; 2],
+        }
+    }
+
+    pub fn alpha(&self) -> f32 {
+        self.alpha
+    }
+
+    pub fn reset(&mut self) {
+        self.prev_in = [0.0; 2];
+        self.prev_out = [0.0; 2];
+    }
+
+    pub fn process_interleaved(&mut self, samples: &mut [f32], channels: usize) {
+        let ch = channels.clamp(1, 2);
+        for frame in samples.chunks_mut(ch) {
+            for (c, sample) in frame.iter_mut().enumerate() {
+                let x = *sample;
+                let y = self.alpha * (self.prev_out[c] + x - self.prev_in[c]);
+                self.prev_in[c] = x;
+                self.prev_out[c] = y;
+                *sample = (y * VOICE_ENHANCE_BOOST).tanh();
+            }
+        }
+    }
+}
 
 pub trait AudioSink: Send {
     fn backend_name(&self) -> &'static str;
@@ -300,6 +358,7 @@ pub struct LiveAudioEngine {
     pub clock: MasterAvClock,
     pub sink: Box<dyn AudioSink>,
     pub last_plan: Option<AudioMixerPlan>,
+    voice_dsp: VoiceEnhanceDsp,
 }
 
 impl LiveAudioEngine {
@@ -308,6 +367,7 @@ impl LiveAudioEngine {
             clock: MasterAvClock::default(),
             sink,
             last_plan: None,
+            voice_dsp: VoiceEnhanceDsp::new(SAMPLE_RATE_HZ),
         }
     }
 
@@ -335,7 +395,11 @@ impl LiveAudioEngine {
                 mix_inputs.push((pcm, active.gain));
             }
         }
-        let mixed = mix_pcm_buffers(&mix_inputs, out_len);
+        let mut mixed = mix_pcm_buffers(&mix_inputs, out_len);
+        if doc_voice_enhance_enabled(doc) {
+            self.voice_dsp
+                .process_interleaved(&mut mixed, CHANNELS as usize);
+        }
         self.sink.write_interleaved_f32(&mixed)?;
         self.last_plan = Some(plan.clone());
         Ok(plan)
@@ -354,6 +418,7 @@ impl LiveAudioEngine {
 pub struct LiveAudioWorker {
     pub atomic_clock: Arc<AtomicPlaybackClock>,
     doc_slot: Arc<Mutex<Arc<AxcutDocument>>>,
+    voice_enhance_flag: Arc<AtomicBool>,
     stop_flag: Arc<AtomicBool>,
     _worker: Option<JoinHandle<()>>,
 }
@@ -361,11 +426,13 @@ pub struct LiveAudioWorker {
 impl LiveAudioWorker {
     pub fn spawn(initial_doc: AxcutDocument, use_real_sink: bool) -> Self {
         let atomic_clock = Arc::new(AtomicPlaybackClock::new());
+        let voice_enhance_flag = Arc::new(AtomicBool::new(doc_voice_enhance_enabled(&initial_doc)));
         let doc_slot = Arc::new(Mutex::new(Arc::new(initial_doc)));
         let stop_flag = Arc::new(AtomicBool::new(false));
 
         let clock_w = Arc::clone(&atomic_clock);
         let doc_w = Arc::clone(&doc_slot);
+        let ve_w = Arc::clone(&voice_enhance_flag);
         let stop_w = Arc::clone(&stop_flag);
 
         let worker = std::thread::Builder::new()
@@ -378,6 +445,8 @@ impl LiveAudioWorker {
                 };
                 let mut master = MasterAvClock::default();
                 let mut cache = PcmCache::default();
+                let mut voice_dsp = VoiceEnhanceDsp::new(SAMPLE_RATE_HZ);
+                let mut prev_ve = ve_w.load(Ordering::Acquire);
                 let mut next_fetch = Instant::now();
                 clock_w.set_audio_active(true);
 
@@ -390,7 +459,11 @@ impl LiveAudioWorker {
                 while !stop_w.load(Ordering::Relaxed) {
                     let doc_snap = doc_w.lock().expect("audio doc mutex").clone();
                     let sought = clock_w.drain_commands(&mut master, &doc_snap);
+                    if sought {
+                        voice_dsp.reset();
+                    }
                     if !master.playing && crate::exporter::is_export_active() {
+                        voice_dsp.reset();
                         next_tick = Instant::now();
                         std::thread::sleep(Duration::from_millis(40));
                         continue;
@@ -406,6 +479,7 @@ impl LiveAudioWorker {
                         {
                             if (next_kept - master.timeline_sec).abs() > 1e-6 {
                                 master.timeline_sec = next_kept;
+                                voice_dsp.reset();
                             }
                         }
                         let start_t = master.timeline_sec;
@@ -414,7 +488,18 @@ impl LiveAudioWorker {
                         let _ = master.advance(QUANTUM_SEC, &doc_snap);
                         let end_t = master.timeline_sec;
 
-                        let mixed = cache.mix(&doc_snap, &start_plan, QUANTUM_SAMPLES);
+                        let voice_enhance_on = ve_w.load(Ordering::Acquire);
+                        if voice_enhance_on != prev_ve {
+                            voice_dsp.reset();
+                            prev_ve = voice_enhance_on;
+                        }
+                        let mixed = cache.mix_with_voice_enhance(
+                            &doc_snap,
+                            &start_plan,
+                            QUANTUM_SAMPLES,
+                            voice_enhance_on,
+                            &mut voice_dsp,
+                        );
                         // Non-fatal audio write (headless/device disconnect degrades gracefully)
                         let _ = sink.write_interleaved_f32(&mixed);
 
@@ -437,6 +522,7 @@ impl LiveAudioWorker {
                             next_tick = now;
                         }
                     } else {
+                        voice_dsp.reset();
                         next_tick = Instant::now();
                         std::thread::sleep(Duration::from_millis(8));
                     }
@@ -448,13 +534,25 @@ impl LiveAudioWorker {
         Self {
             atomic_clock,
             doc_slot,
+            voice_enhance_flag,
             stop_flag,
             _worker: worker,
         }
     }
 
     pub fn update_document(&self, doc: &AxcutDocument) {
+        self.voice_enhance_flag
+            .store(doc_voice_enhance_enabled(doc), Ordering::Release);
         *self.doc_slot.lock().expect("audio doc update mutex") = Arc::new(doc.clone());
+    }
+
+    /// Toggle live Voice Enhance DSP instantaneously via lock-free atomic flag.
+    pub fn set_voice_enhance(&self, enabled: bool) {
+        self.voice_enhance_flag.store(enabled, Ordering::Release);
+    }
+
+    pub fn is_voice_enhance_enabled(&self) -> bool {
+        self.voice_enhance_flag.load(Ordering::Acquire)
     }
 
     pub fn request_seek(&self, sec: f64) {
@@ -591,7 +689,7 @@ impl PcmCache {
         }
     }
 
-    fn mix(&mut self, doc: &AxcutDocument, plan: &AudioMixerPlan, len: usize) -> Vec<f32> {
+    fn mix_raw(&mut self, doc: &AxcutDocument, plan: &AudioMixerPlan, len: usize) -> Vec<f32> {
         let mut mixed = vec![0.0_f32; len];
         let mut add = |asset_id: &str, sec: f64, rate: f64, gain: f32| {
             let Some(asset) = doc.assets.iter().find(|a| a.id == asset_id) else {
@@ -631,10 +729,31 @@ impl PcmCache {
                 );
             }
         }
+        mixed
+    }
+
+    fn mix_with_voice_enhance(
+        &mut self,
+        doc: &AxcutDocument,
+        plan: &AudioMixerPlan,
+        len: usize,
+        voice_enhance: bool,
+        voice_dsp: &mut VoiceEnhanceDsp,
+    ) -> Vec<f32> {
+        let mut mixed = self.mix_raw(doc, plan, len);
+        if voice_enhance {
+            voice_dsp.process_interleaved(&mut mixed, CHANNELS as usize);
+        }
         for value in &mut mixed {
             *value = value.clamp(-1., 1.);
         }
         mixed
+    }
+
+    #[cfg(test)]
+    fn mix(&mut self, doc: &AxcutDocument, plan: &AudioMixerPlan, len: usize) -> Vec<f32> {
+        let mut dummy = VoiceEnhanceDsp::new(SAMPLE_RATE_HZ);
+        self.mix_with_voice_enhance(doc, plan, len, false, &mut dummy)
     }
 }
 
@@ -778,5 +897,61 @@ mod tests {
             (0.85..=1.15).contains(&rate),
             "expected ~1.00x playback rate, got {rate:.3}x (heard={heard:.3}s, wall={wall:.3}s)"
         );
+    }
+
+    #[test]
+    fn voice_enhance_dsp_matches_export_and_wasapi_hpf_boost_and_tanh_soft_clip() {
+        let mut dsp = VoiceEnhanceDsp::new(SAMPLE_RATE_HZ);
+        let dt = 1.0_f32 / SAMPLE_RATE_HZ as f32;
+        let rc = 1.0_f32 / (std::f32::consts::TAU * 85.0);
+        let expected_alpha = rc / (rc + dt);
+        assert!((dsp.alpha() - expected_alpha).abs() < 1e-6);
+
+        // 1. DC / low-frequency rumble (0 Hz) decays toward 0 via 85 Hz 1st-order HPF.
+        let mut dc = vec![0.5_f32; 4800 * 2]; // 100 ms stereo DC offset
+        dsp.process_interleaved(&mut dc, 2);
+        let tail_l = dc[dc.len() - 2].abs();
+        let tail_r = dc[dc.len() - 1].abs();
+        assert!(tail_l < 0.02 && tail_r < 0.02, "85 Hz HPF must reject DC rumble, got L={tail_l}, R={tail_r}");
+
+        // 2. Mid-band vocal 1 kHz sine passes HPF and gets +3.5 dB (1.496x) presence lift.
+        dsp.reset();
+        let frames = 2400;
+        let mut voice = Vec::with_capacity(frames * 2);
+        for i in 0..frames {
+            let s = 0.2_f32 * (std::f32::consts::TAU * 1000.0 * (i as f32) / SAMPLE_RATE_HZ as f32).sin();
+            voice.push(s);
+            voice.push(s);
+        }
+        let in_peak = 0.2_f32;
+        dsp.process_interleaved(&mut voice, 2);
+        let out_peak = voice[1200..].iter().fold(0.0_f32, |m, s| m.max(s.abs()));
+        let expected_peak = (in_peak * VOICE_ENHANCE_BOOST).tanh();
+        assert!(
+            (out_peak - expected_peak).abs() < 0.02,
+            "1 kHz vocal peak expected ~{expected_peak:.3}, got {out_peak:.3}"
+        );
+
+        // 3. Hot transient gets smoothly soft-clipped strictly inside (-1, 1) via tanh.
+        dsp.reset();
+        let mut hot = vec![2.5_f32, -2.5_f32];
+        dsp.process_interleaved(&mut hot, 2);
+        let expected_first = (expected_alpha * 2.5 * VOICE_ENHANCE_BOOST).tanh();
+        assert!((hot[0] - expected_first).abs() < 1e-5);
+        assert!((hot[1] + expected_first).abs() < 1e-5);
+        assert!(hot[0] < 1.0 && hot[1] > -1.0);
+
+        // 4. Atomic flag on LiveAudioWorker toggles instantaneously and tracks document updates.
+        let mut doc = create_empty_document("ve_flag", "VE Flag", "2026-01-01T00:00:00Z");
+        let worker = LiveAudioWorker::spawn(doc.clone(), false);
+        assert!(!worker.is_voice_enhance_enabled());
+        worker.set_voice_enhance(true);
+        assert!(worker.is_voice_enhance_enabled());
+        doc.legacy_editor = Some(serde_json::json!({ "voiceEnhance": false }));
+        worker.update_document(&doc);
+        assert!(!worker.is_voice_enhance_enabled());
+        doc.legacy_editor = Some(serde_json::json!({ "voiceEnhance": true }));
+        worker.update_document(&doc);
+        assert!(worker.is_voice_enhance_enabled());
     }
 }

@@ -381,42 +381,89 @@ impl ZeroCopyGpuPipeline {
                 )?;
             }
             Visual::Narration(D::Choice) => {
-                let color = if ctl.active { t.brand } else { t.fg_emphasis };
-                if ctl.active || hovered {
+                let pill = RectF {
+                    x: r.x + 1.5,
+                    y: r.y + 2.,
+                    width: (r.width - 3.).max(1.),
+                    height: (r.height - 4.).max(1.),
+                };
+                if ctl.active {
                     fill(
-                        r,
-                        color.with_alpha(if ctl.active { 0.13 } else { 0.07 }),
-                        5.,
+                        pill,
+                        t.brand.with_alpha(if hovered { 0.28 } else { 0.22 }),
+                        6.,
                     )?;
+                    let border = self.make_brush(
+                        t.brand.with_alpha(if hovered { 0.85 } else { 0.65 }),
+                    )?;
+                    self.stroke_round_crisp(pill, 6., &border);
+                } else if hovered {
+                    fill(pill, t.fg.with_alpha(0.08), 6.)?;
+                    let border = self.make_brush(t.border_hi.with_alpha(0.65))?;
+                    self.stroke_round_crisp(pill, 6., &border);
                 }
+                let text_color = if ctl.active {
+                    t.brand
+                } else if hovered {
+                    t.fg_emphasis
+                } else {
+                    t.fg_2
+                };
+                let icon_color = if ctl.active {
+                    t.brand
+                } else if hovered {
+                    t.fg_2
+                } else {
+                    t.muted
+                };
                 let camera = matches!(ctl.action, Act(Action::RetakeCamera));
-                let compact = r.width < if camera { 75. } else { 55. };
-                let voice = if camera {
+                let compact = pill.width < if camera { 72. } else { 52. };
+                let icon = if camera {
                     VectorIcon::Camera
                 } else {
                     VectorIcon::AudioLines
                 };
-                self.draw_vec_icon(
-                    voice,
-                    r.x + if compact { r.width * 0.5 } else { 13. },
-                    cy,
-                    15.,
-                    if ctl.active { t.brand } else { t.fg_2 },
-                );
                 if compact {
+                    self.draw_vec_icon(icon, pill.x + pill.width * 0.5, cy, 15., icon_color);
+                    if ctl.active {
+                        self.draw_vec_icon(
+                            VectorIcon::Check,
+                            pill.x + pill.width - 7.,
+                            pill.y + 7.,
+                            9.,
+                            t.brand,
+                        );
+                    }
                     return Ok(true);
+                }
+                let show_check = ctl.active && pill.width >= if camera { 80. } else { 64. };
+                let left_icon = if ctl.active && !show_check {
+                    VectorIcon::Check
+                } else {
+                    icon
+                };
+                self.draw_vec_icon(left_icon, pill.x + 12., cy, 14., icon_color);
+                let right_pad = if show_check { 18. } else { 4. };
+                if show_check {
+                    self.draw_vec_icon(
+                        VectorIcon::Check,
+                        pill.x + pill.width - 10.,
+                        cy,
+                        11.,
+                        t.brand,
+                    );
                 }
                 label(
                     &ctl.label,
                     RectF {
-                        x: r.x + 25.,
-                        width: r.width - 27.,
-                        ..r
+                        x: pill.x + 21.,
+                        width: (pill.width - 21. - right_pad).max(12.),
+                        ..pill
                     },
                     12.,
                     bold,
                     Center,
-                    color,
+                    text_color,
                 )?;
             }
             Visual::Narration(D::Segment) => {
@@ -602,7 +649,17 @@ impl ZeroCopyGpuPipeline {
                     x += 11.;
                 }
                 if ctl.active && n.focused {
-                    rule(r.x + 2., cy - 8., 1.5, 16., t.brand)?;
+                    rule(
+                        r.x + 2.,
+                        cy - 8.,
+                        1.5,
+                        16.,
+                        if n.mode == Mode::Insert {
+                            t.warn
+                        } else {
+                            t.brand
+                        },
+                    )?;
                 }
             }
             Visual::ProseWord {

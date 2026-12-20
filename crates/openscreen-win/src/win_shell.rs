@@ -121,7 +121,7 @@ use crate::theme::{AccessibilityPrefs, ThemeMode};
 use crate::win_design::{dwm_border_colorref, query_windows_accessibility_prefs};
 use crate::uia::WindowsAccessKitHost;
 use crate::ui_model::{
-    apply_crop_drag, apply_webcam_framing_drag, build_hud_uia_tree, clip_delete_badge_rect,
+    apply_crop_drag, apply_webcam_crop_drag, build_hud_uia_tree, clip_delete_badge_rect,
     clip_edit_badge_rect, compute_editor_layout, compute_playhead_x, hit_test_crop_handles,
     hit_test_edit_clip_trim, hit_test_editor_ui, load_document_any_version, pill_expanded_hit,
     pill_resize_edge_hit, raw_timeline_duration_sec, resolve_editor_cursor, resolve_hud_cursor,
@@ -932,6 +932,15 @@ impl ExportPreviewCoordinator {
         self.last_painted_frame = u64::MAX;
         restore_playing
     }
+}
+
+/// Returns whether the paused/idle wallpaper motion animation should advance and keep the
+/// editor event loop active. Solid `#hex` colors never animate and must never spin while idle.
+pub(crate) fn is_wallpaper_motion_active(state: &EditorPilotState) -> bool {
+    state.mode == EditorWorkspaceMode::Edit
+        && state.wallpaper_motion != WallpaperMotionKind::None
+        && !state.wallpaper_value.trim().starts_with('#')
+        && state.dialog == ActiveDialog::None
 }
 
 /// Decides whether the editor event loop should stay active (VSync paced) or block cleanly in
@@ -3791,9 +3800,7 @@ impl Win32PilotSession {
         let export_active = self.ctx.state.export_running || self.ctx.export_preview.is_paused();
         if !self.ctx.state.playing
             && !export_active
-            && self.ctx.state.mode == EditorWorkspaceMode::Edit
-            && self.ctx.state.wallpaper_motion != WallpaperMotionKind::None
-            && self.ctx.state.dialog == ActiveDialog::None
+            && is_wallpaper_motion_active(&self.ctx.state)
         {
             self.ctx.state.wallpaper_anim_sec += dt;
             self.ctx.needs_render = true;
@@ -3957,9 +3964,7 @@ impl Win32PilotSession {
                 &self.ctx.state.active_drag,
                 Some(ActiveDrag::ClipReorder(drag)) if drag.animating()
             );
-            let wallpaper_motion_active = self.ctx.state.mode == EditorWorkspaceMode::Edit
-                && self.ctx.state.wallpaper_motion != WallpaperMotionKind::None
-                && self.ctx.state.dialog == ActiveDialog::None;
+            let wallpaper_motion_active = is_wallpaper_motion_active(&self.ctx.state);
             let active_editor = should_spin_editor_event_loop(
                 editor_vis,
                 self.ctx.needs_render,
@@ -6944,33 +6949,35 @@ unsafe extern "system" fn editor_wnd_proc(
                             handle,
                             anchor_x,
                             anchor_y,
-                            orig_size,
-                            orig_pan,
+                            orig_rect,
                             box_rect,
                         } => {
                             let dx = (x - anchor_x) / box_rect.width.max(1.0);
                             let dy = (y - anchor_y) / box_rect.height.max(1.0);
-                            let (next_size, next_pan) =
-                                apply_webcam_framing_drag(orig_size, orig_pan, handle, dx, dy);
-                            ctx.state.cam_crop_size = next_size;
-                            ctx.state.cam_crop_pan_x = next_pan[0];
-                            ctx.state.cam_crop_pan_y = next_pan[1];
+                            let next_rect = apply_webcam_crop_drag(orig_rect, handle, dx, dy);
+                            ctx.state.set_cam_crop_rect(next_rect);
                             ctx.state.sync_camera_to_doc();
                         }
                         ActiveDrag::ZoomFocus {
                             ref id,
                             viewport_rect,
                         } => {
-                            let cx = ((x - viewport_rect.x) / viewport_rect.width.max(1.0))
-                                .clamp(0.05, 0.95) as f64;
-                            let cy = ((y - viewport_rect.y) / viewport_rect.height.max(1.0))
-                                .clamp(0.05, 0.95) as f64;
-                            if crate::pill_ops::edit_zoom(&mut ctx.state.doc, id, |z| {
-                                z.focus.cx = cx;
-                                z.focus.cy = cy;
-                            }) {
-                                ctx.state.dirty = true;
-                                ctx.state.scene_dirty = true;
+                            if !ctx.state.auto_focus_all {
+                                let cx = ((x - viewport_rect.x) / viewport_rect.width.max(1.0))
+                                    .clamp(0.05, 0.95) as f64;
+                                let cy = ((y - viewport_rect.y) / viewport_rect.height.max(1.0))
+                                    .clamp(0.05, 0.95) as f64;
+                                if crate::pill_ops::edit_zoom(&mut ctx.state.doc, id, |z| {
+                                    if z.focus_mode
+                                        != Some(openscreen_core::document::ZoomFocusMode::Auto)
+                                    {
+                                        z.focus.cx = cx;
+                                        z.focus.cy = cy;
+                                    }
+                                }) {
+                                    ctx.state.dirty = true;
+                                    ctx.state.scene_dirty = true;
+                                }
                             }
                         }
                         ActiveDrag::PreviewAnnotation {
@@ -6980,22 +6987,22 @@ unsafe extern "system" fn editor_wnd_proc(
                             anchor_y,
                             orig_rect,
                             viewport_rect,
-                            ..
+                            ref orig_doc,
                         } => {
                             let dx = (x - anchor_x) / viewport_rect.width.max(1.0);
                             let dy = (y - anchor_y) / viewport_rect.height.max(1.0);
                             let aspect =
                                 (viewport_rect.width / viewport_rect.height.max(1.0)).max(0.1);
-                            let [nx, ny, nw, nh] = crate::ui_model::apply_crop_drag(
-                                orig_rect, handle, dx, dy, None, aspect,
-                            );
-                            if let Some(ann) =
-                                ctx.state.doc.annotations.iter_mut().find(|a| a.id == *id)
-                            {
-                                ann.position.x = (nx * 100.0) as f64;
-                                ann.position.y = (ny * 100.0) as f64;
-                                ann.size.width = (nw * 100.0) as f64;
-                                ann.size.height = (nh * 100.0) as f64;
+                            if crate::ui_model::apply_preview_annotation_drag(
+                                &mut ctx.state.doc,
+                                orig_doc,
+                                id,
+                                handle,
+                                orig_rect,
+                                dx,
+                                dy,
+                                aspect,
+                            ) {
                                 ctx.state.dirty = true;
                                 ctx.state.scene_dirty = true;
                                 ctx.layout_dirty = true;
@@ -8112,14 +8119,13 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
                 layout.webcam_framing_box_rect,
                 layout.webcam_framing_crop_rect,
             ) {
-                if let Some(handle) = hit_test_crop_handles(crop_r, x, y, true) {
+                if let Some(handle) = hit_test_crop_handles(crop_r, x, y, false) {
                     ctx.drag_undo_snapshot = Some(("Crop camera", ctx.state.doc.clone()));
                     ctx.state.active_drag = Some(ActiveDrag::WebcamFraming {
                         handle,
                         anchor_x: x,
                         anchor_y: y,
-                        orig_size: ctx.state.cam_crop_size,
-                        orig_pan: [ctx.state.cam_crop_pan_x, ctx.state.cam_crop_pan_y],
+                        orig_rect: ctx.state.effective_cam_crop_rect(),
                         box_rect: box_r,
                     });
                     unsafe { SetCapture(hwnd) };
@@ -8128,6 +8134,7 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
             }
         }
         if !started_direct_drag
+            && !ctx.state.auto_focus_all
             && layout.zoom_focus_box_rect.is_some()
             && hit_test_editor_ui(&ctx.state, &layout, x, y).is_none()
         {
@@ -8141,22 +8148,28 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
                 || vp_rect.contains(x, y);
             if in_focus {
                 if let Some(sel_id) = ctx.state.selected_id.clone() {
-                    let prev_doc = ctx.state.doc.clone();
-                    let cx = ((x - vp_rect.x) / vp_rect.width.max(1.0)).clamp(0.05, 0.95) as f64;
-                    let cy = ((y - vp_rect.y) / vp_rect.height.max(1.0)).clamp(0.05, 0.95) as f64;
-                    if crate::pill_ops::edit_zoom(&mut ctx.state.doc, &sel_id, |z| {
-                        z.focus.cx = cx;
-                        z.focus.cy = cy;
-                    }) {
-                        ctx.drag_undo_snapshot = Some(("Move zoom focus", prev_doc));
-                        ctx.state.dirty = true;
-                        ctx.state.scene_dirty = true;
-                        ctx.state.active_drag = Some(ActiveDrag::ZoomFocus {
-                            id: sel_id,
-                            viewport_rect: vp_rect,
-                        });
-                        unsafe { SetCapture(hwnd) };
-                        started_direct_drag = true;
+                    let manual_zoom = ctx.state.doc.zoom_ranges.iter().any(|z| {
+                        z.id == sel_id
+                            && z.focus_mode != Some(openscreen_core::document::ZoomFocusMode::Auto)
+                    });
+                    if manual_zoom {
+                        let prev_doc = ctx.state.doc.clone();
+                        let cx = ((x - vp_rect.x) / vp_rect.width.max(1.0)).clamp(0.05, 0.95) as f64;
+                        let cy = ((y - vp_rect.y) / vp_rect.height.max(1.0)).clamp(0.05, 0.95) as f64;
+                        if crate::pill_ops::edit_zoom(&mut ctx.state.doc, &sel_id, |z| {
+                            z.focus.cx = cx;
+                            z.focus.cy = cy;
+                        }) {
+                            ctx.drag_undo_snapshot = Some(("Move zoom focus", prev_doc));
+                            ctx.state.dirty = true;
+                            ctx.state.scene_dirty = true;
+                            ctx.state.active_drag = Some(ActiveDrag::ZoomFocus {
+                                id: sel_id,
+                                viewport_rect: vp_rect,
+                            });
+                            unsafe { SetCapture(hwnd) };
+                            started_direct_drag = true;
+                        }
                     }
                 }
             }
@@ -15251,5 +15264,58 @@ mod perf_regression_tests {
         assert!(coord.is_paused());
         assert!(!coord.end_export(), "was_playing=false must stay paused");
         assert!(!coord.is_paused());
+    }
+
+    #[test]
+    fn wallpaper_motion_active_excludes_solid_hex_colors() {
+        let doc = crate::ui_model::create_demo_project_document();
+        let mut st = EditorPilotState::new(doc, ThemeMode::Dark, "en");
+        st.mode = EditorWorkspaceMode::Edit;
+        st.dialog = ActiveDialog::None;
+        st.wallpaper_motion = WallpaperMotionKind::Drift;
+
+        // Gradient wallpaper with Drift motion animates while idle.
+        st.wallpaper_value = "linear-gradient(135deg, #0f172a, #1e293b)".into();
+        assert!(is_wallpaper_motion_active(&st));
+        assert!(should_spin_editor_event_loop(
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            is_wallpaper_motion_active(&st),
+            false,
+        ));
+
+        // Image wallpaper with Aurora motion animates while idle.
+        st.wallpaper_motion = WallpaperMotionKind::Aurora;
+        st.wallpaper_value = "/wallpapers/wallpaper3.jpg".into();
+        assert!(is_wallpaper_motion_active(&st));
+
+        // Solid hex color MUST NOT spin the paused animation timer even if motion != None.
+        st.wallpaper_value = "#112233".into();
+        assert!(!is_wallpaper_motion_active(&st));
+        assert!(!should_spin_editor_event_loop(
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            is_wallpaper_motion_active(&st),
+            false,
+        ));
+
+        // Leading whitespace before `#` is also rejected safely.
+        st.wallpaper_value = "  #abcdef".into();
+        assert!(!is_wallpaper_motion_active(&st));
+
+        // Motion None disables idle animation even on gradients.
+        st.wallpaper_value = "linear-gradient(135deg, #0f172a, #1e293b)".into();
+        st.wallpaper_motion = WallpaperMotionKind::None;
+        assert!(!is_wallpaper_motion_active(&st));
     }
 }

@@ -1078,13 +1078,13 @@ pub fn default_stt_models_dir(config_dir: &Path) -> PathBuf {
     }
 }
 
-/// Find an installed Whisper `.bin` model across canonical `stt-models/whisper-ggml/` and legacy `models/` (`STT-3`).
+/// Find an installed Whisper `.bin` model across canonical `stt-models/whisper-ggml/`,
+/// `stt-models/`, and legacy `models/` (`STT-3`).
 pub fn resolve_installed_whisper_model(
     config_or_models_dir: &Path,
     preferred_filename_hint: Option<&str>,
 ) -> Option<PathBuf> {
     let stt_root = default_stt_models_dir(config_or_models_dir);
-    let canonical = resolve_model_paths(&stt_root);
     let mut search_dirs = vec![
         stt_root.join(WHISPER_MODEL.cache_dir),
         stt_root.clone(),
@@ -1093,8 +1093,16 @@ pub fn resolve_installed_whisper_model(
     ];
     if let Some(parent) = config_or_models_dir.parent() {
         search_dirs.push(parent.join("stt-models").join(WHISPER_MODEL.cache_dir));
+        search_dirs.push(parent.join("stt-models"));
     }
-    if let Some(hint) = preferred_filename_hint.filter(|h| !h.trim().is_empty()) {
+    if let Some(hint) = preferred_filename_hint
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+    {
+        let direct = Path::new(hint);
+        if direct.is_file() {
+            return Some(direct.to_path_buf());
+        }
         for dir in &search_dirs {
             let cand = dir.join(hint);
             if cand.is_file() {
@@ -1102,42 +1110,65 @@ pub fn resolve_installed_whisper_model(
             }
         }
     }
-    if canonical.whisper_path.is_file() {
-        return Some(canonical.whisper_path);
+    for dir in &search_dirs {
+        let canonical_cand = dir.join(WHISPER_MODEL.file);
+        if canonical_cand.is_file() {
+            return Some(canonical_cand);
+        }
     }
+    let mut small_candidates = Vec::new();
+    let mut other_candidates = Vec::new();
     for dir in &search_dirs {
         if let Ok(entries) = fs::read_dir(dir) {
             for entry in entries.flatten() {
                 let p = entry.path();
-                if p.is_file()
-                    && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
-                        n.starts_with("ggml-")
-                            && n.ends_with(".bin")
-                            && !n.contains("silero")
-                    })
-                {
-                    return Some(p);
+                if p.is_file() {
+                    if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                        let low = name.to_ascii_lowercase();
+                        if low.starts_with("ggml-")
+                            && low.ends_with(".bin")
+                            && !low.contains("silero")
+                        {
+                            if crate::local_stt::is_dtw_safe_whisper_model_name(&low) {
+                                small_candidates.push(p);
+                            } else {
+                                other_candidates.push(p);
+                            }
+                        }
+                    }
                 }
             }
         }
     }
-    None
+    small_candidates.sort();
+    if let Some(best_small) = small_candidates.into_iter().next() {
+        return Some(best_small);
+    }
+    other_candidates.sort();
+    other_candidates.into_iter().next()
 }
 
-/// Find installed Silero VAD `.bin` model across canonical `stt-models/whisper-ggml/` and legacy `models/` (`STT-3`).
+/// Find installed Silero VAD `.bin` model across canonical `stt-models/whisper-ggml/`,
+/// `stt-models/`, and legacy `models/` (`STT-3`).
 pub fn resolve_installed_vad_model(config_or_models_dir: &Path) -> Option<PathBuf> {
     let stt_root = default_stt_models_dir(config_or_models_dir);
     let canonical = resolve_model_paths(&stt_root);
     if canonical.vad_path.is_file() {
         return Some(canonical.vad_path);
     }
-    for dir in [
+    let mut search_dirs = vec![
         stt_root.join(SILERO_VAD_MODEL.cache_dir),
+        stt_root.clone(),
         stt_root.join("whisper-ggml"),
         stt_root.join("silero-vad"),
         config_or_models_dir.join("models"),
         config_or_models_dir.to_path_buf(),
-    ] {
+    ];
+    if let Some(parent) = config_or_models_dir.parent() {
+        search_dirs.push(parent.join("stt-models").join(SILERO_VAD_MODEL.cache_dir));
+        search_dirs.push(parent.join("stt-models"));
+    }
+    for dir in search_dirs {
         let cand = dir.join(SILERO_VAD_MODEL.file);
         if cand.is_file() {
             return Some(cand);
@@ -1150,7 +1181,8 @@ pub fn probe_stt_runtime(config_or_models_dir: &Path) -> SttProbeStatus {
     let server_bin = find_binary_candidate(&["whisper-stt-server.exe", "whisper-stt-server"]);
     let stt_root = default_stt_models_dir(config_or_models_dir);
     let canonical = resolve_model_paths(&stt_root);
-    let whisper_model_path = resolve_installed_whisper_model(config_or_models_dir, None);
+    let whisper_model_path =
+        crate::local_stt::discover_local_whisper_model(config_or_models_dir, None);
     let vad_model_path = resolve_installed_vad_model(config_or_models_dir);
     let whisper_model_present = whisper_model_path.is_some();
     let vad_model_present = vad_model_path.is_some();
@@ -1222,7 +1254,7 @@ pub fn ensure_stt_models_with_progress(
     mut on_progress: impl FnMut(&str, u64, u64),
 ) -> Result<(PathBuf, Option<PathBuf>)> {
     let stt_root = default_stt_models_dir(config_dir);
-    if let Some(existing_whisper) = resolve_installed_whisper_model(config_dir, None) {
+    if let Some(existing_whisper) = crate::local_stt::discover_local_whisper_model(config_dir, None) {
         let existing_vad = resolve_installed_vad_model(config_dir);
         if existing_vad.is_some() {
             return Ok((existing_whisper, existing_vad));
@@ -1332,7 +1364,7 @@ pub fn delete_whisper_model_by_index(config_dir: &Path, idx: usize) -> Result<u6
     Ok(freed)
 }
 
-fn download_stt_model_spec(
+pub(crate) fn download_stt_model_spec(
     spec: &SttModelSpec,
     dest: &Path,
     cancel: &std::sync::atomic::AtomicBool,

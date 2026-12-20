@@ -190,10 +190,19 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
                 hud.hide()
                 camPreview.hide()
                 let shouldAutoZoom = services.autoZoomAfterRecording && capture.captureEditableCursor
+                let shouldAutoTranscribe = services.settings.ttsAudioConfig.autoTranscribeImport
                 if session.appendToCurrentProject {
-                    editor.controller.appendCapturedSession(session, autoZoom: shouldAutoZoom)
+                    editor.controller.appendCapturedSession(
+                        session,
+                        autoZoom: shouldAutoZoom,
+                        autoTranscribe: shouldAutoTranscribe
+                    )
                 } else {
-                    editor.controller.loadCapturedSession(session, autoZoom: shouldAutoZoom)
+                    editor.controller.loadCapturedSession(
+                        session,
+                        autoZoom: shouldAutoZoom,
+                        autoTranscribe: shouldAutoTranscribe
+                    )
                 }
                 editor.show()
             }

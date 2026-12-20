@@ -815,16 +815,18 @@ impl HudWindowWidget {
         let rec_inner = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
         rec_inner.set_halign(gtk4::Align::Center);
         rec_inner.set_valign(gtk4::Align::Center);
-        let rec_icon = lucide_image(
+        let rec_icon_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+        rec_icon_box.set_valign(gtk4::Align::Center);
+        rec_icon_box.append(&lucide_image(
             VectorIcon::RecordDot,
             14,
             "#ef4444",
             "media-record-symbolic",
-        );
+        ));
         let record_label = gtk4::Label::new(Some(""));
         record_label.add_css_class("monospace");
         record_label.set_visible(false);
-        rec_inner.append(&rec_icon);
+        rec_inner.append(&rec_icon_box);
         rec_inner.append(&record_label);
         record_btn.set_child(Some(&rec_inner));
         record_btn.set_tooltip_text(Some(&catalog.t("launch.record")));
@@ -2065,6 +2067,7 @@ impl HudWindowWidget {
 
         let apply_recording_visuals = {
             let rec_btn_ref = record_btn.clone();
+            let rec_icon_ref = rec_icon_box.clone();
             let rec_lbl_ref = record_label.clone();
             let pause_ref = pause_btn.clone();
             let restart_ref = restart_btn.clone();
@@ -2090,12 +2093,22 @@ impl HudWindowWidget {
                 dev_upd_sep_ref.set_visible(!recording && allow_upd_check);
                 rec_lbl_ref.set_visible(recording);
 
+                while let Some(ch) = rec_icon_ref.first_child() {
+                    rec_icon_ref.remove(&ch);
+                }
                 rec_btn_ref.remove_css_class("openscreen-record-btn");
                 rec_btn_ref.remove_css_class("openscreen-record-btn-recording");
                 rec_btn_ref.remove_css_class("openscreen-record-btn-paused");
                 if recording {
                     if paused {
                         rec_btn_ref.add_css_class("openscreen-record-btn-paused");
+                        rec_icon_ref.append(&lucide_image(
+                            VectorIcon::RecordDot,
+                            14,
+                            "#fbbf24",
+                            "media-record-symbolic",
+                        ));
+                        pause_ref.set_tooltip_text(Some("Resume recording"));
                         pause_ref.set_child(Some(&lucide_image(
                             VectorIcon::Play,
                             16,
@@ -2104,6 +2117,13 @@ impl HudWindowWidget {
                         )));
                     } else {
                         rec_btn_ref.add_css_class("openscreen-record-btn-recording");
+                        rec_icon_ref.append(&lucide_image(
+                            VectorIcon::RecordDot,
+                            14,
+                            "#ef4444",
+                            "media-record-symbolic",
+                        ));
+                        pause_ref.set_tooltip_text(Some("Pause recording"));
                         pause_ref.set_child(Some(&lucide_image(
                             VectorIcon::Pause,
                             16,
@@ -2113,7 +2133,14 @@ impl HudWindowWidget {
                     }
                 } else {
                     rec_btn_ref.add_css_class("openscreen-record-btn");
+                    rec_icon_ref.append(&lucide_image(
+                        VectorIcon::RecordDot,
+                        14,
+                        "#ef4444",
+                        "media-record-symbolic",
+                    ));
                     rec_lbl_ref.set_text("");
+                    pause_ref.set_tooltip_text(Some("Pause / Resume recording"));
                 }
             })
         };

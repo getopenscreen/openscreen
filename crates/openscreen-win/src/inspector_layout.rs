@@ -880,7 +880,7 @@ pub(crate) fn build_inspector_controls(
                 });
                 y += 32.0;
             }
-            if seg_idx > 0 {
+            if layout_runs.len() > 1 {
                 controls.push(PanelControl {
                     id: "sel.layout.remove".into(),
                     rect: RectF {
@@ -906,6 +906,7 @@ pub(crate) fn build_inspector_controls(
                 });
                 y += 40.0;
             }
+            let _ = seg_idx;
             return (controls, (y - start_y + 12.0).max(160.0));
         }
 
@@ -1105,24 +1106,43 @@ pub(crate) fn build_inspector_controls(
                 y += 22.0;
             }
 
+            let custom_lbl = cur_custom_scale
+                .filter(|cs| {
+                    ![2_u8, 3, 4, 5]
+                        .into_iter()
+                        .any(|d| (openscreen_core::scene::zoom_scale_for_depth(d) - cs).abs() < 0.05)
+                })
+                .map(|cs| format!("{cs:.1}×"))
+                .unwrap_or_default();
             controls.push(PanelControl {
                 id: "sel.zoom.lvlHdr".into(),
                 rect: RectF { x: ix, y, width: iw, height: 18.0 },
                 kind: PanelControlKind::SectionHeader,
                 label: state.tr("settings.zoom.level", "Zoom level").to_string(),
-                value_label: String::new(),
+                value_label: custom_lbl,
                 active: false,
                 slider_frac: 0.0,
                 swatch_colors: None,
-                visual: ControlVisual::Default,
+                visual: if cur_custom_scale.is_some() {
+                    ControlVisual::InlineSectionHeader
+                } else {
+                    ControlVisual::Default
+                },
                 action: InspectorControlAction::None,
             });
             y += 24.0;
 
-            // Exact v2.5.0 4-column Zoom pills: `[1.5×, 1.8×, 2.2×, custom]`
+            // Canonical 4-column Zoom presets: `1.5× | 1.8× | 2.2× | 3.5×`
             let bw = (iw - 18.0) / 4.0;
-            for (idx, depth) in [2_u8, 3, 4].iter().enumerate() {
+            for (idx, depth) in [2_u8, 3, 4, 5].iter().enumerate() {
                 let scale = openscreen_core::scene::zoom_scale_for_depth(*depth);
+                let matches_custom = cur_custom_scale
+                    .is_some_and(|cs| (cs - scale).abs() < 0.05);
+                let is_active = if cur_custom_scale.is_some() {
+                    matches_custom
+                } else {
+                    cur_depth == *depth
+                };
                 controls.push(PanelControl {
                     id: format!("sel.zoom.{depth}"),
                     rect: RectF {
@@ -1134,44 +1154,13 @@ pub(crate) fn build_inspector_controls(
                     kind: PanelControlKind::PillButton,
                     label: format!("{scale:.1}×"),
                     value_label: String::new(),
-                    active: cur_custom_scale.is_none() && cur_depth == *depth,
+                    active: is_active,
                     slider_frac: 0.0,
                     swatch_colors: None,
                     visual: ControlVisual::Default,
                     action: InspectorControlAction::SetZoomDepth(*depth),
                 });
             }
-            let fourth_depth = if cur_depth == 1 || cur_depth == 6 {
-                cur_depth
-            } else {
-                5_u8
-            };
-            let fourth_lbl = if let Some(cs) = cur_custom_scale {
-                format!("{cs:.1}×")
-            } else {
-                let s = openscreen_core::scene::zoom_scale_for_depth(fourth_depth);
-                format!("{s:.1}×")
-            };
-            controls.push(PanelControl {
-                id: "sel.zoom.5".into(),
-                rect: RectF {
-                    x: ix + 3.0 * (bw + 6.0),
-                    y,
-                    width: bw,
-                    height: 32.0,
-                },
-                kind: PanelControlKind::PillButton,
-                label: fourth_lbl,
-                value_label: String::new(),
-                active: cur_custom_scale.is_some()
-                    || cur_depth == 5
-                    || cur_depth == 1
-                    || cur_depth == 6,
-                slider_frac: 0.0,
-                swatch_colors: None,
-                visual: ControlVisual::Default,
-                action: InspectorControlAction::SetZoomDepth(5),
-            });
             y += 52.0;
 
             let active_3d_lbl = match cur_3d {
@@ -1343,6 +1332,51 @@ pub(crate) fn build_inspector_controls(
                 action: InspectorControlAction::SplitSelectedClip,
             });
             y += 40.0;
+            let clip_rot = state
+                .doc
+                .timeline
+                .clips
+                .iter()
+                .find(|c| c.id == sel_id)
+                .and_then(|c| c.rotation)
+                .unwrap_or(0)
+                % 360;
+            controls.push(PanelControl {
+                id: "sel.clip.rotHdr".into(),
+                rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                kind: PanelControlKind::SectionHeader,
+                label: state
+                    .tr_bi("settings.clip.rotation", "Rotation", "Rotation")
+                    .to_string(),
+                value_label: format!("{clip_rot}°"),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::InlineSectionHeader,
+                action: InspectorControlAction::None,
+            });
+            y += 22.0;
+            let rbw = (iw - 6.0) * 0.5;
+            for (ri, &deg) in [0_u16, 180].iter().enumerate() {
+                controls.push(PanelControl {
+                    id: format!("sel.clip.rot.{deg}"),
+                    rect: RectF {
+                        x: ix + (ri as f32) * (rbw + 6.0),
+                        y,
+                        width: rbw,
+                        height: 30.0,
+                    },
+                    kind: PanelControlKind::PillButton,
+                    label: format!("{deg}°"),
+                    value_label: String::new(),
+                    active: clip_rot == deg,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::SetSelectedClipRotation(deg),
+                });
+            }
+            y += 38.0;
         } else if is_speed {
             use openscreen_core::timeline::{MAX_PLAYBACK_SPEED, MIN_PLAYBACK_SPEED};
             if let Some(sp) = crate::pill_ops::lookup(&state.doc, sel_id, crate::ui_model::TimelinePillKind::Speed) {
@@ -1995,7 +2029,15 @@ pub(crate) fn build_inspector_controls(
             }
         }
 
-        let del_lbl = state.tr("common.actions.delete", "Delete");
+        let del_lbl = if sel_trim.is_some() {
+            state.tr_bi(
+                "timeline.trim.restore",
+                "Bring this part back",
+                "Restaurer ce passage",
+            )
+        } else {
+            state.tr("common.actions.delete", "Delete")
+        };
         let del_h = if sel_audio.is_some() { 30.0 } else { 34.0 };
         controls.push(PanelControl {
             id: "sel.delete".into(),
@@ -2346,20 +2388,22 @@ pub(crate) fn build_inspector_controls(
                 y += 50.0;
             }
 
-            // Blur background slider (exact Legacy y=403)
-            controls.push(PanelControl {
-                id: "fx.blur".into(),
-                rect: RectF { x: ix, y, width: iw, height: 42.0 },
-                kind: PanelControlKind::Slider,
-                label: state.tr("settings.effects.blurBg", "Blur background").to_string(),
-                value_label: format!("{}%", state.bg_blur_pct.round() as i32),
-                active: false,
-                slider_frac: (state.bg_blur_pct / 100.0).clamp(0.0, 1.0),
-                swatch_colors: None,
-                visual: ControlVisual::Default,
-                action: InspectorControlAction::SetBgBlur(state.bg_blur_pct),
-            });
-            y += 66.0;
+            // Blur background slider (hidden under solid Color tab)
+            if state.bg_tab != BgTabKind::Color && !state.wallpaper_value.starts_with('#') {
+                controls.push(PanelControl {
+                    id: "fx.blur".into(),
+                    rect: RectF { x: ix, y, width: iw, height: 42.0 },
+                    kind: PanelControlKind::Slider,
+                    label: state.tr("settings.effects.blurBg", "Blur background").to_string(),
+                    value_label: format!("{}%", state.bg_blur_pct.round() as i32),
+                    active: false,
+                    slider_frac: (state.bg_blur_pct / 100.0).clamp(0.0, 1.0),
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::SetBgBlur(state.bg_blur_pct),
+                });
+                y += 66.0;
+            }
 
             // Frame section header
             controls.push(PanelControl {
@@ -2420,8 +2464,9 @@ pub(crate) fn build_inspector_controls(
             }
             y += 64.0;
 
-            // Original clip format row
-            if let Some((orig_token, orig_label)) = state.original_format_info() {
+            // Original clip format row (shows ALL mixed-ratio Original pills when clips vary)
+            let orig_formats = state.original_format_infos();
+            if !orig_formats.is_empty() {
                 controls.push(PanelControl {
                     id: "fx.orig.hdr".into(),
                     rect: RectF { x: ix, y, width: iw, height: 18.0 },
@@ -2435,19 +2480,22 @@ pub(crate) fn build_inspector_controls(
                     action: InspectorControlAction::None,
                 });
                 y += 20.0;
-                controls.push(PanelControl {
-                    id: "fx.orig.0".into(),
-                    rect: RectF { x: ix, y, width: iw, height: 28.0 },
-                    kind: PanelControlKind::PillButton,
-                    label: orig_label,
-                    value_label: String::new(),
-                    active: state.aspect_ratio == orig_token,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: InspectorControlAction::SetAspectRatio(orig_token),
-                });
-                y += 36.0;
+                for (oi, (orig_token, orig_label)) in orig_formats.into_iter().enumerate() {
+                    controls.push(PanelControl {
+                        id: format!("fx.orig.{oi}"),
+                        rect: RectF { x: ix, y, width: iw, height: 28.0 },
+                        kind: PanelControlKind::PillButton,
+                        label: orig_label,
+                        value_label: String::new(),
+                        active: state.aspect_ratio == orig_token,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::SetAspectRatio(orig_token),
+                    });
+                    y += 32.0;
+                }
+                y += 4.0;
             }
 
             // Recording: Whole | Follow cursor (shown when non-Auto fixed format differs from source ratio, e.g. 9:16)
@@ -2845,6 +2893,28 @@ pub(crate) fn build_inspector_controls(
                 });
             }
             y += 57.0;
+
+            if !passage_has_cam {
+                controls.push(PanelControl {
+                    id: "lay.noCam".into(),
+                    rect: RectF { x: ix, y, width: iw, height: 34.0 },
+                    kind: PanelControlKind::SectionHeader,
+                    label: state
+                        .tr_bi(
+                            "timeline.layouts.noWebcamTrack",
+                            "No webcam track in this clip.",
+                            "Aucune piste webcam dans ce clip.",
+                        )
+                        .to_string(),
+                    value_label: String::new(),
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::DashedNotice,
+                    action: InspectorControlAction::None,
+                });
+                y += 44.0;
+            }
 
             if effective_preset != CamLayoutPreset::NoWebcam {
                 let is_pip = effective_preset == CamLayoutPreset::PictureInPicture;
@@ -3627,8 +3697,9 @@ pub(crate) fn build_inspector_controls(
                 action: InspectorControlAction::ToggleShowCursor,
             });
             y += 56.0;
-            controls.push(PanelControl {
-                id: "cur.autoHide".into(),
+            if state.cursor_visible {
+                controls.push(PanelControl {
+                    id: "cur.autoHide".into(),
                 rect: RectF { x: ix, y, width: iw, height: 34.0 },
                 kind: PanelControlKind::ToggleRow,
                 label: state
@@ -3788,9 +3859,8 @@ pub(crate) fn build_inspector_controls(
             });
             y += 42.0;
             // CHK-3: Mouse clicks SFX toggle (hidden when !cursor_visible) + conditional Click volume (-24..0 dB) + Cursor types
-            if state.cursor_visible {
-                controls.push(PanelControl {
-                    id: "cur.clickSound".into(),
+            controls.push(PanelControl {
+                id: "cur.clickSound".into(),
                     rect: RectF { x: ix, y, width: iw, height: 32.0 },
                     kind: PanelControlKind::ToggleRow,
                     label: state.tr("settings.cursor.clickSound", "Mouse clicks").to_string(),
@@ -4663,10 +4733,10 @@ pub(crate) fn build_inspector_controls(
                             .unwrap_or("Original");
                         controls.push(PanelControl {
                             id: "cap.lang".into(),
-                            rect: RectF { x: ix, y, width: iw, height: 28.0 },
+                            rect: RectF { x: ix, y, width: iw, height: 30.0 },
                             kind: PanelControlKind::PillButton,
                             label: state
-                                .tr("settings.captions.displayLanguage", "Display language")
+                                .tr_bi("settings.captions.displayShort", "Display", "Affichage")
                                 .to_string(),
                             value_label: format!("{disp_lbl} ▾"),
                             active: state
@@ -4680,13 +4750,38 @@ pub(crate) fn build_inspector_controls(
                                 DropdownKind::CaptionDisplayLang,
                             ),
                         });
-                        y += 34.0;
+                        y += 36.0;
                         if cap.language.is_some() {
                             controls.push(PanelControl {
-                                id: "cap.delTrans".into(),
-                                rect: RectF { x: ix, y, width: iw, height: 26.0 },
+                                id: "cap.revertOrig".into(),
+                                rect: RectF { x: ix, y, width: iw, height: 28.0 },
                                 kind: PanelControlKind::PillButton,
-                                label: "Delete selected translation".into(),
+                                label: state
+                                    .tr_bi(
+                                        "settings.captions.revertOriginal",
+                                        "Revert to original",
+                                        "Revenir à l'original",
+                                    )
+                                    .to_string(),
+                                value_label: String::new(),
+                                active: false,
+                                slider_frac: 0.0,
+                                swatch_colors: None,
+                                visual: ControlVisual::Default,
+                                action: InspectorControlAction::SelectCaptionDisplayLang(None),
+                            });
+                            y += 34.0;
+                            controls.push(PanelControl {
+                                id: "cap.delTrans".into(),
+                                rect: RectF { x: ix, y, width: iw, height: 28.0 },
+                                kind: PanelControlKind::PillButton,
+                                label: state
+                                    .tr_bi(
+                                        "settings.captions.deleteTranslation",
+                                        "Delete selected translation",
+                                        "Supprimer la traduction sélectionnée",
+                                    )
+                                    .to_string(),
                                 value_label: String::new(),
                                 active: false,
                                 slider_frac: 0.0,
@@ -4694,7 +4789,7 @@ pub(crate) fn build_inspector_controls(
                                 visual: ControlVisual::Default,
                                 action: InspectorControlAction::DeleteCaptionTranslation,
                             });
-                            y += 32.0;
+                            y += 34.0;
                         }
                     }
 

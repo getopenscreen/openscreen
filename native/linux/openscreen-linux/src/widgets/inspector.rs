@@ -413,6 +413,8 @@ struct EffectsControls {
 struct LayoutControls {
     preset_name_lbl: gtk4::Label,
     preset_buttons: Vec<(&'static str, gtk4::ToggleButton)>,
+    webcam_all_box: gtk4::Box,
+    webcam_pip_box: gtk4::Box,
     mirror_sw: gtk4::Switch,
     shrink_sw: gtk4::Switch,
     shadow_buttons: Vec<(f64, gtk4::ToggleButton)>,
@@ -426,12 +428,14 @@ struct LayoutControls {
     bg_blur_scale: gtk4::Scale,
     bg_custom_box: gtk4::Box,
     bg_custom_tab_color: gtk4::ToggleButton,
+    bg_custom_tab_gradient: gtk4::ToggleButton,
     bg_custom_tab_image: gtk4::ToggleButton,
     bg_custom_stack: gtk4::Stack,
     bg_color_buttons: Vec<(String, gtk4::Button)>,
     bg_color_entry: gtk4::Entry,
     bg_color_preview: gtk4::DrawingArea,
     bg_color_hex: Rc<RefCell<String>>,
+    bg_gradient_buttons: Vec<(String, gtk4::Button)>,
     bg_image_label: gtk4::Label,
     bg_wallpaper_buttons: Vec<(String, gtk4::Button)>,
     crop_box: gtk4::DrawingArea,
@@ -448,6 +452,7 @@ struct AudioControls {
 
 struct CursorControls {
     show_sw: gtk4::Switch,
+    cursor_body: gtk4::Box,
     auto_hide_sw: gtk4::Switch,
     model3d_sw: gtk4::Switch,
     impact_sw: gtk4::Switch,
@@ -471,6 +476,7 @@ struct CaptionsControls {
     info_box: gtk4::Box,
     style_buttons: Vec<(&'static str, gtk4::ToggleButton)>,
     anchor_buttons: Vec<(&'static str, &'static str, gtk4::ToggleButton)>,
+    inset_y_lbl: gtk4::Label,
     inset_y_scale: gtk4::Scale,
     inset_x_scale: gtk4::Scale,
     font_size_scale: gtk4::Scale,
@@ -1395,7 +1401,16 @@ impl FloatingInspectorWidget {
             if val == preset && !btn.is_active() {
                 btn.set_active(true);
             }
+            if let Some(child) = btn.child() {
+                child.queue_draw();
+            }
         }
+        self.layout_controls
+            .webcam_all_box
+            .set_visible(preset != "no-webcam");
+        self.layout_controls
+            .webcam_pip_box
+            .set_visible(preset == "picture-in-picture");
 
         let mirrored = le
             .and_then(|m| m.get("webcamMirrored").or_else(|| m.get("webcamMirror")))
@@ -1448,6 +1463,9 @@ impl FloatingInspectorWidget {
             if val == anchor && !btn.is_active() {
                 btn.set_active(true);
             }
+            if let Some(child) = btn.child() {
+                child.queue_draw();
+            }
         }
         let size = le
             .and_then(|m| m.get("webcamSizePreset"))
@@ -1482,7 +1500,9 @@ impl FloatingInspectorWidget {
             self.layout_controls.bg_blur_scale.set_value(blur_pct);
         }
         let custom_wp = read_webcam_wallpaper(doc);
-        let is_hex = custom_wp.trim().starts_with('#');
+        let trimmed_wp = custom_wp.trim();
+        let is_hex = trimmed_wp.starts_with('#');
+        let is_grad = trimmed_wp.starts_with("linear-gradient(");
         if is_hex {
             if !self.layout_controls.bg_custom_tab_color.is_active() {
                 self.layout_controls.bg_custom_tab_color.set_active(true);
@@ -1495,6 +1515,13 @@ impl FloatingInspectorWidget {
             }
             *self.layout_controls.bg_color_hex.borrow_mut() = custom_wp.clone();
             self.layout_controls.bg_color_preview.queue_draw();
+        } else if is_grad {
+            if !self.layout_controls.bg_custom_tab_gradient.is_active() {
+                self.layout_controls.bg_custom_tab_gradient.set_active(true);
+            }
+            self.layout_controls
+                .bg_custom_stack
+                .set_visible_child_name("gradient");
         } else {
             if !self.layout_controls.bg_custom_tab_image.is_active() {
                 self.layout_controls.bg_custom_tab_image.set_active(true);
@@ -1510,6 +1537,13 @@ impl FloatingInspectorWidget {
         }
         for (hex, btn) in &self.layout_controls.bg_color_buttons {
             if hex.eq_ignore_ascii_case(&custom_wp) {
+                btn.add_css_class("openscreen-swatch-active");
+            } else {
+                btn.remove_css_class("openscreen-swatch-active");
+            }
+        }
+        for (spec, btn) in &self.layout_controls.bg_gradient_buttons {
+            if spec == &custom_wp {
                 btn.add_css_class("openscreen-swatch-active");
             } else {
                 btn.remove_css_class("openscreen-swatch-active");
@@ -1535,6 +1569,9 @@ impl FloatingInspectorWidget {
         let muted = is_recording_muted(doc);
         if self.audio_controls.mute_sw.is_active() != muted {
             self.audio_controls.mute_sw.set_active(muted);
+        }
+        if self.audio_controls.mute_sw.state() != muted {
+            self.audio_controls.mute_sw.set_state(muted);
         }
         let voice_enhance = doc_voice_enhance_enabled(doc);
         if self.audio_controls.voice_enhance_sw.is_active() != voice_enhance {
@@ -1616,6 +1653,7 @@ impl FloatingInspectorWidget {
             if self.cursor_controls.show_sw.is_active() != show {
                 self.cursor_controls.show_sw.set_active(show);
             }
+            self.cursor_controls.cursor_body.set_visible(show);
             if self.cursor_controls.auto_hide_sw.is_active() != auto_hide {
                 self.cursor_controls.auto_hide_sw.set_active(auto_hide);
             }
@@ -1712,6 +1750,17 @@ impl FloatingInspectorWidget {
             if av == cs.anchor_v && ah == cs.anchor_h && !btn.is_active() {
                 btn.set_active(true);
             }
+        }
+        {
+            let cat = self.locale.borrow();
+            let (dist_key, dist_fb) = if cs.anchor_v == "top" {
+                ("settings.captions.distanceFromTop", "Distance from top")
+            } else {
+                ("settings.captions.distanceFromBottom", "Distance from bottom")
+            };
+            self.captions_controls
+                .inset_y_lbl
+                .set_text(&cat.t_or(dist_key, dist_fb));
         }
         if (self.captions_controls.inset_y_scale.value() - cs.inset_y as f64).abs() > 0.25 {
             self.captions_controls
@@ -3736,11 +3785,14 @@ fn read_webcam_bg_mode(doc: &AxcutDocument) -> &'static str {
         .legacy_editor
         .as_ref()
         .and_then(|v| v.as_object())
-        .and_then(|m| m.get("webcamBackgroundMode"))
+        .and_then(|m| {
+            m.get("webcamBackgroundMode")
+                .or_else(|| m.get("webcamBgMode"))
+        })
         .and_then(|v| v.as_str())
         .unwrap_or("none");
-    match raw {
-        "transparent" => "transparent",
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "transparent" | "cutout" => "transparent",
         "blur" => "blur",
         "custom" => "custom",
         _ => "none",
@@ -5636,6 +5688,255 @@ fn build_effects_page(
     )
 }
 
+fn rounded_rect_cairo(cr: &gtk4::cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
+    let rad = r.min(w * 0.5).min(h * 0.5).max(0.0);
+    cr.new_sub_path();
+    cr.arc(x + w - rad, y + rad, rad, -std::f64::consts::FRAC_PI_2, 0.0);
+    cr.arc(x + w - rad, y + h - rad, rad, 0.0, std::f64::consts::FRAC_PI_2);
+    cr.arc(
+        x + rad,
+        y + h - rad,
+        rad,
+        std::f64::consts::FRAC_PI_2,
+        std::f64::consts::PI,
+    );
+    cr.arc(
+        x + rad,
+        y + rad,
+        rad,
+        std::f64::consts::PI,
+        3.0 * std::f64::consts::FRAC_PI_2,
+    );
+    cr.close_path();
+}
+
+/// Custom Cairo mini-layout pictograms matching v2.5 camera Preset buttons.
+fn draw_camera_preset_pictogram(
+    cr: &gtk4::cairo::Context,
+    w: f64,
+    h: f64,
+    preset: &str,
+    active: bool,
+) {
+    let fw = 24.0_f64.min(w - 6.0);
+    let fh = 15.0_f64.min(h - 6.0);
+    let fx = (w - fw) * 0.5;
+    let fy = (h - fh) * 0.5;
+    let (sr, sg, sb, sa) = if active {
+        (0.20, 0.83, 0.60, 0.96)
+    } else {
+        (0.62, 0.68, 0.76, 0.82)
+    };
+    let (fr, fg, fb, fa) = if active {
+        (0.20, 0.83, 0.60, 0.92)
+    } else {
+        (0.24, 0.62, 0.49, 0.78)
+    };
+
+    cr.set_line_width(1.25);
+    match preset {
+        "picture-in-picture" => {
+            rounded_rect_cairo(cr, fx, fy, fw, fh, 2.0);
+            cr.set_source_rgba(sr, sg, sb, sa * 0.85);
+            let _ = cr.stroke();
+            cr.set_source_rgba(fr, fg, fb, fa);
+            cr.arc(fx + fw - 4.8, fy + fh - 4.5, 2.3, 0.0, std::f64::consts::TAU);
+            let _ = cr.fill();
+        }
+        "dual-frame" => {
+            rounded_rect_cairo(cr, fx, fy, fw, fh, 2.0);
+            cr.set_source_rgba(sr, sg, sb, sa * 0.85);
+            let _ = cr.stroke();
+            let gap = 1.5;
+            let right_w = fw * 0.42 - gap * 0.5;
+            rounded_rect_cairo(
+                cr,
+                fx + fw - right_w - 1.5,
+                fy + 1.5,
+                right_w,
+                fh - 3.0,
+                1.2,
+            );
+            cr.set_source_rgba(fr, fg, fb, fa);
+            let _ = cr.fill();
+        }
+        "vertical-stack" => {
+            rounded_rect_cairo(cr, fx, fy, fw, fh, 2.0);
+            cr.set_source_rgba(sr, sg, sb, sa * 0.85);
+            let _ = cr.stroke();
+            let bot_h = fh * 0.36;
+            rounded_rect_cairo(
+                cr,
+                fx + 1.5,
+                fy + fh - bot_h - 1.5,
+                fw - 3.0,
+                bot_h,
+                1.2,
+            );
+            cr.set_source_rgba(fr, fg, fb, fa);
+            let _ = cr.fill();
+        }
+        "camera-only" => {
+            rounded_rect_cairo(cr, fx, fy, fw, fh, 2.0);
+            cr.set_source_rgba(fr, fg, fb, fa);
+            let _ = cr.fill();
+        }
+        _ => {
+            // "no-webcam": empty muted screen frame
+            rounded_rect_cairo(cr, fx, fy, fw, fh, 2.0);
+            cr.set_source_rgba(sr, sg, sb, sa * 0.55);
+            let _ = cr.stroke();
+        }
+    }
+}
+
+/// Custom Cairo mini-screen + webcam square pictogram matching v2.5's 8-position grid.
+fn draw_camera_anchor_pictogram(
+    cr: &gtk4::cairo::Context,
+    w: f64,
+    h: f64,
+    anchor: &str,
+    active: bool,
+) {
+    let fw = 22.0_f64.min(w - 8.0);
+    let fh = 14.0_f64.min(h - 6.0);
+    let fx = (w - fw) * 0.5;
+    let fy = (h - fh) * 0.5;
+    let fg = if active {
+        (0.95, 0.98, 0.99, 0.98)
+    } else {
+        (0.76, 0.81, 0.88, 0.85)
+    };
+
+    rounded_rect_cairo(cr, fx, fy, fw, fh, 2.0);
+    cr.set_source_rgba(fg.0, fg.1, fg.2, fg.3);
+    cr.set_line_width(1.25);
+    let _ = cr.stroke();
+
+    let dw = 5.4;
+    let dh = 4.2;
+    let pad = 2.0;
+    let dx = if anchor.contains("left") {
+        fx + pad
+    } else if anchor.contains("right") {
+        fx + fw - dw - pad
+    } else {
+        fx + (fw - dw) * 0.5
+    };
+    let dy = if anchor.contains("top") {
+        fy + pad
+    } else if anchor.contains("bottom") {
+        fy + fh - dh - pad
+    } else {
+        fy + (fh - dh) * 0.5
+    };
+    rounded_rect_cairo(cr, dx, dy, dw, dh, 0.8);
+    if active {
+        cr.set_source_rgba(0.20, 0.83, 0.60, 0.96);
+    } else {
+        cr.set_source_rgba(fg.0, fg.1, fg.2, fg.3);
+    }
+    let _ = cr.fill();
+}
+
+/// Distinct pure-Cairo cursor style icon fallback when PNG sprites aren't staged locally.
+fn draw_cursor_theme_preview(cr: &gtk4::cairo::Context, w: f64, h: f64, theme_id: &str) {
+    let cx = w * 0.5 - 1.5;
+    let cy = h * 0.5;
+    let s = 1.05;
+    let draw_arrow = |cr: &gtk4::cairo::Context, dx: f64, dy: f64| {
+        cr.move_to(cx - 5.0 * s + dx, cy - 8.5 * s + dy);
+        cr.line_to(cx - 5.0 * s + dx, cy + 7.0 * s + dy);
+        cr.line_to(cx - 0.8 * s + dx, cy + 3.4 * s + dy);
+        cr.line_to(cx + 2.0 * s + dx, cy + 8.5 * s + dy);
+        cr.line_to(cx + 4.4 * s + dx, cy + 7.4 * s + dy);
+        cr.line_to(cx + 1.6 * s + dx, cy + 2.4 * s + dy);
+        cr.line_to(cx + 6.4 * s + dx, cy + 2.2 * s + dy);
+        cr.close_path();
+    };
+
+    cr.set_line_join(gtk4::cairo::LineJoin::Round);
+    cr.set_line_cap(gtk4::cairo::LineCap::Round);
+    match theme_id {
+        "studio-ink" => {
+            draw_arrow(cr, 0.0, 0.0);
+            cr.set_source_rgb(0.08, 0.10, 0.14);
+            let _ = cr.fill_preserve();
+            cr.set_source_rgb(0.96, 0.97, 0.99);
+            cr.set_line_width(1.6);
+            let _ = cr.stroke();
+        }
+        "prism-glow" => {
+            let g = gtk4::cairo::LinearGradient::new(cx - 5.0, cy - 8.0, cx + 6.0, cy + 8.0);
+            g.add_color_stop_rgb(0.0, 0.22, 0.74, 0.97);
+            g.add_color_stop_rgb(0.5, 0.55, 0.36, 0.96);
+            g.add_color_stop_rgb(1.0, 0.93, 0.28, 0.60);
+            draw_arrow(cr, 0.0, 0.0);
+            let _ = cr.set_source(&g);
+            let _ = cr.fill_preserve();
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.85);
+            cr.set_line_width(1.1);
+            let _ = cr.stroke();
+        }
+        "pop-coral" => {
+            draw_arrow(cr, 0.0, 0.0);
+            cr.set_source_rgb(0.98, 0.44, 0.38);
+            let _ = cr.fill_preserve();
+            cr.set_source_rgb(0.10, 0.12, 0.16);
+            cr.set_line_width(1.4);
+            let _ = cr.stroke();
+        }
+        "pixel-candy" => {
+            // Chunky stepped pixel cursor
+            cr.set_source_rgb(0.96, 0.45, 0.71);
+            let px = 2.6;
+            for (gx, gy, gw, gh) in [
+                (-2.0, -3.5, 1.0, 6.0),
+                (-1.0, -2.5, 1.0, 4.5),
+                (0.0, -1.5, 1.0, 3.5),
+                (1.0, -0.5, 1.0, 2.0),
+                (2.0, 0.5, 1.0, 1.0),
+                (0.0, 2.0, 1.0, 2.0),
+            ] {
+                cr.rectangle(cx + gx * px, cy + gy * px, gw * px, gh * px);
+            }
+            let _ = cr.fill();
+            cr.set_source_rgb(1.0, 0.92, 0.45);
+            cr.rectangle(cx - 1.0 * px, cy - 1.5 * px, px, px * 2.0);
+            let _ = cr.fill();
+        }
+        "star-sprout" => {
+            draw_arrow(cr, 0.0, 0.0);
+            cr.set_source_rgb(0.20, 0.83, 0.60);
+            let _ = cr.fill_preserve();
+            cr.set_source_rgb(0.05, 0.24, 0.18);
+            cr.set_line_width(1.2);
+            let _ = cr.stroke();
+            // Tiny golden sparkle dot
+            cr.set_source_rgb(0.99, 0.82, 0.29);
+            cr.arc(cx + 6.5, cy - 6.0, 2.1, 0.0, std::f64::consts::TAU);
+            let _ = cr.fill();
+        }
+        "glass-lens" => {
+            draw_arrow(cr, 0.0, 0.0);
+            cr.set_source_rgba(0.88, 0.95, 1.0, 0.34);
+            let _ = cr.fill_preserve();
+            cr.set_source_rgba(0.86, 0.94, 1.0, 0.94);
+            cr.set_line_width(1.4);
+            let _ = cr.stroke();
+        }
+        _ => {
+            // Classic white arrow with dark outline ("default")
+            draw_arrow(cr, 0.0, 0.0);
+            cr.set_source_rgb(0.97, 0.98, 1.0);
+            let _ = cr.fill_preserve();
+            cr.set_source_rgb(0.08, 0.10, 0.14);
+            cr.set_line_width(1.3);
+            let _ = cr.stroke();
+        }
+    }
+}
+
 fn build_layout_page(
     cat: &LocaleCatalog,
     locale: Rc<RefCell<LocaleCatalog>>,
@@ -5700,26 +6001,35 @@ fn build_layout_page(
     reg.bind_label(&ev_lbl, "timeline.layouts.wholeVideo", "Entire video");
     page.append(&ev_lbl);
 
+    let webcam_all_box = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+    let webcam_pip_box = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+
     let preset_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
     let mut first_p: Option<gtk4::ToggleButton> = None;
     let mut preset_buttons = Vec::new();
-    for (icon, val) in [
-        (VectorIcon::Monitor, "picture-in-picture"),
-        (VectorIcon::PanelsTopLeft, "dual-frame"),
-        (VectorIcon::FoldVertical, "vertical-stack"),
-        (VectorIcon::Camera, "camera-only"),
-        (VectorIcon::CameraOff, "no-webcam"),
+    for val in [
+        "picture-in-picture",
+        "dual-frame",
+        "vertical-stack",
+        "camera-only",
+        "no-webcam",
     ] {
         let b = gtk4::ToggleButton::new();
         b.add_css_class("openscreen-seg-btn");
         b.set_hexpand(true);
+        b.set_size_request(0, 32);
         b.set_tooltip_text(Some(&camera_preset_label(cat, val)));
-        b.set_child(Some(&lucide_image(
-            icon,
-            16,
-            "#10b981",
-            "camera-web-symbolic",
-        )));
+        let pic = gtk4::DrawingArea::new();
+        pic.set_content_width(28);
+        pic.set_content_height(20);
+        pic.set_halign(gtk4::Align::Center);
+        pic.set_valign(gtk4::Align::Center);
+        let btn_w = b.downgrade();
+        pic.set_draw_func(move |_, cr, w, h| {
+            let active = btn_w.upgrade().is_some_and(|tb| tb.is_active());
+            draw_camera_preset_pictogram(cr, w as f64, h as f64, val, active);
+        });
+        b.set_child(Some(&pic));
         if let Some(f) = &first_p {
             b.set_group(Some(f));
         } else {
@@ -5731,11 +6041,17 @@ fn build_layout_page(
         let sess = session.clone();
         let lbl_ref = preset_name_lbl.clone();
         let loc_ref = Rc::clone(&locale);
+        let pic_ref = pic.clone();
+        let all_b = webcam_all_box.clone();
+        let pip_b = webcam_pip_box.clone();
         b.connect_toggled(move |btn| {
+            pic_ref.queue_draw();
             if !btn.is_active() {
                 return;
             }
             lbl_ref.set_text(&camera_preset_label(&loc_ref.borrow(), val));
+            all_b.set_visible(val != "no-webcam");
+            pip_b.set_visible(val == "picture-in-picture");
             sess.commit("Change camera layout", |d| {
                 set_legacy_editor_field(d, "webcamLayoutPreset", serde_json::json!(val));
                 set_legacy_editor_field(d, "showWebcam", serde_json::json!(val != "no-webcam"));
@@ -5746,6 +6062,8 @@ fn build_layout_page(
         preset_buttons.push((val, b));
     }
     page.append(&preset_row);
+    webcam_all_box.set_visible(init_preset != "no-webcam");
+    webcam_pip_box.set_visible(init_preset == "picture-in-picture");
 
     let ws_lbl = gtk4::Label::new(Some(&cat.t_or(
         "timeline.layouts.sharedSettings",
@@ -5759,7 +6077,7 @@ fn build_layout_page(
         "timeline.layouts.sharedSettings",
         "Webcam settings · entire video",
     );
-    page.append(&ws_lbl);
+    webcam_all_box.append(&ws_lbl);
 
     let mirror_sw = gtk4::Switch::new();
     let mirror_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
@@ -5781,7 +6099,7 @@ fn build_layout_page(
             gtk4::glib::Propagation::Proceed
         });
     }
-    page.append(&mirror_row);
+    webcam_all_box.append(&mirror_row);
 
     let shrink_sw = gtk4::Switch::new();
     shrink_sw.set_active(true);
@@ -5808,13 +6126,13 @@ fn build_layout_page(
             gtk4::glib::Propagation::Proceed
         });
     }
-    page.append(&shrink_row);
+    webcam_pip_box.append(&shrink_row);
 
     let sh_lbl = gtk4::Label::new(Some(&cat.t_or("settings.effects.shadow", "Shadow")));
     sh_lbl.add_css_class("heading");
     sh_lbl.set_xalign(0.0);
     reg.bind_label(&sh_lbl, "settings.effects.shadow", "Shadow");
-    page.append(&sh_lbl);
+    webcam_pip_box.append(&sh_lbl);
     let sh_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
     let mut first_ws: Option<gtk4::ToggleButton> = None;
     let mut shadow_buttons = Vec::new();
@@ -5852,16 +6170,16 @@ fn build_layout_page(
         sh_row.append(&b);
         shadow_buttons.push((val, b));
     }
-    page.append(&sh_row);
+    webcam_pip_box.append(&sh_row);
 
-    // Camera shape: Square / Original + Roundness slider + 9-anchor Position grid
+    // Camera shape: Square / Original + Roundness slider + 8-anchor Position pictogram grid
     let shape_lbl = gtk4::Label::new(Some(
         &cat.t_or("settings.layout.webcamShape", "Camera shape"),
     ));
     shape_lbl.add_css_class("heading");
     shape_lbl.set_xalign(0.0);
     reg.bind_label(&shape_lbl, "settings.layout.webcamShape", "Camera shape");
-    page.append(&shape_lbl);
+    webcam_pip_box.append(&shape_lbl);
 
     let shape_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
     let shape_square =
@@ -5906,7 +6224,7 @@ fn build_layout_page(
     }
     shape_row.append(&shape_square);
     shape_row.append(&shape_original);
-    page.append(&shape_row);
+    webcam_pip_box.append(&shape_row);
 
     let (round_row, roundness_scale) = make_labeled_scale_loc(
         "settings.effects.roundness",
@@ -5928,7 +6246,7 @@ fn build_layout_page(
             });
         });
     }
-    page.append(&round_row);
+    webcam_pip_box.append(&round_row);
 
     let pos_lbl = gtk4::Label::new(Some(
         &cat.t_or("settings.layout.webcamPosition", "Position"),
@@ -5936,7 +6254,7 @@ fn build_layout_page(
     pos_lbl.add_css_class("heading");
     pos_lbl.set_xalign(0.0);
     reg.bind_label(&pos_lbl, "settings.layout.webcamPosition", "Position");
-    page.append(&pos_lbl);
+    webcam_pip_box.append(&pos_lbl);
 
     let anchor_grid = gtk4::Grid::new();
     anchor_grid.set_row_spacing(4);
@@ -5944,44 +6262,32 @@ fn build_layout_page(
     anchor_grid.set_column_homogeneous(true);
     let mut first_anc: Option<gtk4::ToggleButton> = None;
     let mut anchor_buttons = Vec::new();
-    for (idx, (val, glyph, tip_key, tip_fb)) in [
-        (
-            "top-left",
-            "↖",
-            "settings.layout.anchors.topLeft",
-            "Top left",
-        ),
-        ("top", "↑", "settings.layout.anchors.top", "Top"),
-        (
-            "top-right",
-            "↗",
-            "settings.layout.anchors.topRight",
-            "Top right",
-        ),
-        ("left", "←", "settings.layout.anchors.left", "Left"),
-        ("center", "•", "settings.layout.webcamPosition", "Center"),
-        ("right", "→", "settings.layout.anchors.right", "Right"),
-        (
-            "bottom-left",
-            "↙",
-            "settings.layout.anchors.bottomLeft",
-            "Bottom left",
-        ),
-        ("bottom", "↓", "settings.layout.anchors.bottom", "Bottom"),
-        (
-            "bottom-right",
-            "↘",
-            "settings.layout.anchors.bottomRight",
-            "Bottom right",
-        ),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let b = gtk4::ToggleButton::with_label(glyph);
+    for (col, row, val, tip_key, tip_fb) in [
+        (0, 0, "top-left", "settings.layout.anchors.topLeft", "Top left"),
+        (1, 0, "top", "settings.layout.anchors.top", "Top"),
+        (2, 0, "top-right", "settings.layout.anchors.topRight", "Top right"),
+        (0, 1, "left", "settings.layout.anchors.left", "Left"),
+        (2, 1, "right", "settings.layout.anchors.right", "Right"),
+        (0, 2, "bottom-left", "settings.layout.anchors.bottomLeft", "Bottom left"),
+        (1, 2, "bottom", "settings.layout.anchors.bottom", "Bottom"),
+        (2, 2, "bottom-right", "settings.layout.anchors.bottomRight", "Bottom right"),
+    ] {
+        let b = gtk4::ToggleButton::new();
         b.add_css_class("openscreen-seg-btn");
+        b.set_size_request(0, 28);
         b.set_tooltip_text(Some(&cat.t_or(tip_key, tip_fb)));
         reg.bind_tooltip(&b, tip_key, tip_fb);
+        let pic = gtk4::DrawingArea::new();
+        pic.set_content_width(26);
+        pic.set_content_height(18);
+        pic.set_halign(gtk4::Align::Center);
+        pic.set_valign(gtk4::Align::Center);
+        let bw = b.downgrade();
+        pic.set_draw_func(move |_, cr, w, h| {
+            let active = bw.upgrade().is_some_and(|tb| tb.is_active());
+            draw_camera_anchor_pictogram(cr, w as f64, h as f64, val, active);
+        });
+        b.set_child(Some(&pic));
         if let Some(f) = &first_anc {
             b.set_group(Some(f));
         } else {
@@ -5991,7 +6297,9 @@ fn build_layout_page(
             b.set_active(true);
         }
         let sess = session.clone();
+        let pic_ref = pic.clone();
         b.connect_toggled(move |btn| {
+            pic_ref.queue_draw();
             if !btn.is_active() {
                 return;
             }
@@ -6000,10 +6308,10 @@ fn build_layout_page(
                 true
             });
         });
-        anchor_grid.attach(&b, (idx % 3) as i32, (idx / 3) as i32, 1, 1);
+        anchor_grid.attach(&b, col, row, 1, 1);
         anchor_buttons.push((val, b));
     }
-    page.append(&anchor_grid);
+    webcam_pip_box.append(&anchor_grid);
 
     let (size_row, size_scale) = make_labeled_scale_loc(
         "settings.layout.webcamSize",
@@ -6025,7 +6333,8 @@ fn build_layout_page(
             });
         });
     }
-    page.append(&size_row);
+    webcam_pip_box.append(&size_row);
+    webcam_all_box.append(&webcam_pip_box);
 
     // Webcam ONNX AI Background mode selector (`Original` / `Cutout` / `Blur` / `Custom`)
     let bg_hdr = gtk4::Label::new(Some(
@@ -6038,7 +6347,7 @@ fn build_layout_page(
         "settings.layout.webcamBackground",
         "Camera background",
     );
-    page.append(&bg_hdr);
+    webcam_all_box.append(&bg_hdr);
 
     let (init_bg_mode, init_bg_blur, init_bg_wp, init_crop) = {
         let d = session.doc.borrow();
@@ -6081,12 +6390,22 @@ fn build_layout_page(
         gtk4::ToggleButton::with_label(&cat.t_or("settings.background.color", "Color"));
     bg_custom_tab_color.set_hexpand(true);
     reg.bind_toggle(&bg_custom_tab_color, "settings.background.color", "Color");
+    let bg_custom_tab_gradient =
+        gtk4::ToggleButton::with_label(&cat.t_or("settings.background.gradient", "Gradient"));
+    bg_custom_tab_gradient.set_hexpand(true);
+    bg_custom_tab_gradient.set_group(Some(&bg_custom_tab_color));
+    reg.bind_toggle(
+        &bg_custom_tab_gradient,
+        "settings.background.gradient",
+        "Gradient",
+    );
     let bg_custom_tab_image =
         gtk4::ToggleButton::with_label(&cat.t_or("settings.background.image", "Image"));
     bg_custom_tab_image.set_hexpand(true);
     bg_custom_tab_image.set_group(Some(&bg_custom_tab_color));
     reg.bind_toggle(&bg_custom_tab_image, "settings.background.image", "Image");
     bg_custom_tabs.append(&bg_custom_tab_color);
+    bg_custom_tabs.append(&bg_custom_tab_gradient);
     bg_custom_tabs.append(&bg_custom_tab_image);
     bg_custom_box.append(&bg_custom_tabs);
 
@@ -6209,6 +6528,57 @@ fn build_layout_page(
     bg_color_input_row.append(&bg_color_apply);
     bg_color_page.append(&bg_color_input_row);
     bg_custom_stack.add_named(&bg_color_page, Some("color"));
+
+    // Custom Gradient sub-panel (shared GRADIENT_PRESETS swatches)
+    let bg_gradient_page = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+    let bg_grad_grid = gtk4::Grid::new();
+    bg_grad_grid.set_row_spacing(4);
+    bg_grad_grid.set_column_spacing(4);
+    bg_grad_grid.set_column_homogeneous(true);
+    let mut bg_gradient_buttons = Vec::new();
+    let bg_grad_btns_rc: Rc<RefCell<Vec<(String, gtk4::Button)>>> =
+        Rc::new(RefCell::new(Vec::new()));
+    for (idx, &spec) in GRADIENT_PRESETS.iter().enumerate() {
+        let btn = gtk4::Button::new();
+        btn.add_css_class("openscreen-swatch");
+        btn.set_tooltip_text(Some(&format!("Gradient {}", idx + 1)));
+        if init_bg_wp == spec {
+            btn.add_css_class("openscreen-swatch-active");
+        }
+        let area = gtk4::DrawingArea::new();
+        area.set_content_width(40);
+        area.set_content_height(22);
+        let parsed = parse_linear_gradient_spec(spec, None)
+            .unwrap_or((135.0, vec![(0.06, 0.72, 0.5), (0.23, 0.51, 0.96)]));
+        area.set_draw_func(move |_, cr, w, h| {
+            paint_linear_gradient(cr, 0.0, 0.0, w as f64, h as f64, parsed.0, &parsed.1);
+        });
+        btn.set_child(Some(&area));
+        let sess = session.clone();
+        let all_ref = Rc::clone(&bg_grad_btns_rc);
+        let spec_owned = spec.to_string();
+        btn.connect_clicked(move |_| {
+            for (sp, b) in all_ref.borrow().iter() {
+                if *sp == spec_owned {
+                    b.add_css_class("openscreen-swatch-active");
+                } else {
+                    b.remove_css_class("openscreen-swatch-active");
+                }
+            }
+            sess.commit("Camera background gradient", |d| {
+                set_legacy_editor_field(d, "webcamBackgroundMode", serde_json::json!("custom"));
+                set_legacy_editor_field(d, "webcamWallpaper", serde_json::json!(spec_owned));
+                true
+            });
+        });
+        bg_grad_grid.attach(&btn, (idx % 4) as i32, (idx / 4) as i32, 1, 1);
+        bg_grad_btns_rc
+            .borrow_mut()
+            .push((spec.to_string(), btn.clone()));
+        bg_gradient_buttons.push((spec.to_string(), btn));
+    }
+    bg_gradient_page.append(&bg_grad_grid);
+    bg_custom_stack.add_named(&bg_gradient_page, Some("gradient"));
 
     // Custom Image sub-panel (file chooser + quick built-in wallpapers)
     let bg_image_page = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
@@ -6346,6 +6716,9 @@ fn build_layout_page(
     if init_bg_wp.starts_with('#') {
         bg_custom_tab_color.set_active(true);
         bg_custom_stack.set_visible_child_name("color");
+    } else if init_bg_wp.starts_with("linear-gradient(") {
+        bg_custom_tab_gradient.set_active(true);
+        bg_custom_stack.set_visible_child_name("gradient");
     } else {
         bg_custom_tab_image.set_active(true);
         bg_custom_stack.set_visible_child_name("image");
@@ -6382,12 +6755,42 @@ fn build_layout_page(
     {
         let st = bg_custom_stack.clone();
         let sess = session.clone();
+        bg_custom_tab_gradient.connect_toggled(move |b| {
+            if b.is_active() {
+                st.set_visible_child_name("gradient");
+                if !sess.syncing.get() {
+                    let cur = read_webcam_wallpaper(&sess.doc.borrow());
+                    if !cur.starts_with("linear-gradient(") {
+                        let default_grad = GRADIENT_PRESETS.first().copied().unwrap_or(
+                            "linear-gradient(135deg, #3b82f6, #8b5cf6)",
+                        );
+                        sess.commit("Camera background gradient", |d| {
+                            set_legacy_editor_field(
+                                d,
+                                "webcamBackgroundMode",
+                                serde_json::json!("custom"),
+                            );
+                            set_legacy_editor_field(
+                                d,
+                                "webcamWallpaper",
+                                serde_json::json!(default_grad),
+                            );
+                            true
+                        });
+                    }
+                }
+            }
+        });
+    }
+    {
+        let st = bg_custom_stack.clone();
+        let sess = session.clone();
         bg_custom_tab_image.connect_toggled(move |b| {
             if b.is_active() {
                 st.set_visible_child_name("image");
                 if !sess.syncing.get() {
                     let cur = read_webcam_wallpaper(&sess.doc.borrow());
-                    if cur.starts_with('#') {
+                    if cur.starts_with('#') || cur.starts_with("linear-gradient(") {
                         let default_wp = "/wallpapers/wallpaper1.jpg";
                         sess.commit("Camera background image", |d| {
                             set_legacy_editor_field(
@@ -6465,7 +6868,7 @@ fn build_layout_page(
         bg_mode_row.append(&b);
         bg_mode_buttons.push((val, b));
     }
-    page.append(&bg_mode_row);
+    webcam_all_box.append(&bg_mode_row);
     if !onnx_segmentation_ready() {
         let onnx_hint = gtk4::Label::new(Some(if cat.locale.starts_with("fr") {
             "Modèle ONNX non installé localement : le réglage est enregistré pour l'export."
@@ -6486,10 +6889,10 @@ fn build_layout_page(
                 });
             }
         });
-        page.append(&onnx_hint);
+        webcam_all_box.append(&onnx_hint);
     }
-    page.append(&bg_blur_box);
-    page.append(&bg_custom_box);
+    webcam_all_box.append(&bg_blur_box);
+    webcam_all_box.append(&bg_custom_box);
 
     // Interactive Webcam crop widget (GestureDrag pan & corner resize + EventControllerScroll zoom + slider + Reset)
     let crop_hdr = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
@@ -6508,7 +6911,7 @@ fn build_layout_page(
 
     crop_hdr.append(&crop_lbl);
     crop_hdr.append(&crop_reset_btn);
-    page.append(&crop_hdr);
+    webcam_all_box.append(&crop_hdr);
 
     let crop_box = gtk4::DrawingArea::new();
     crop_box.set_content_height(136);
@@ -6828,7 +7231,7 @@ fn build_layout_page(
         });
         crop_box.add_controller(scroll_ctrl);
     }
-    page.append(&crop_box);
+    webcam_all_box.append(&crop_box);
 
     {
         let sess = session.clone();
@@ -6857,13 +7260,16 @@ fn build_layout_page(
         "settings.layout.webcamFramingDrag",
         "Drag the frame to move it, or a corner to zoom.",
     );
-    page.append(&crop_hint);
+    webcam_all_box.append(&crop_hint);
+    page.append(&webcam_all_box);
 
     (
         page,
         LayoutControls {
             preset_name_lbl,
             preset_buttons,
+            webcam_all_box,
+            webcam_pip_box,
             mirror_sw,
             shrink_sw,
             shadow_buttons,
@@ -6877,12 +7283,14 @@ fn build_layout_page(
             bg_blur_scale,
             bg_custom_box,
             bg_custom_tab_color,
+            bg_custom_tab_gradient,
             bg_custom_tab_image,
             bg_custom_stack,
             bg_color_buttons,
             bg_color_entry,
             bg_color_preview,
             bg_color_hex,
+            bg_gradient_buttons,
             bg_image_label,
             bg_wallpaper_buttons,
             crop_box,
@@ -7246,7 +7654,11 @@ fn build_cursor_page(
     );
     cursor_types_section.append(&cursor_types_grid_host);
 
-    // Show cursor switch (also gates cursor types grid & click sound visibility)
+    // All cursor sub-controls collapse/hide when `Show cursor` is OFF (`cur_02`).
+    let cursor_body = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+    cursor_body.set_visible(init_show);
+
+    // Show cursor switch (also gates cursor_body, cursor types grid & click sound visibility)
     let show_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     let show_lbl = gtk4::Label::new(Some(&cat.t_or("settings.cursor.show", "Show cursor")));
     show_lbl.add_css_class("heading");
@@ -7257,11 +7669,13 @@ fn build_cursor_page(
     show_sw.set_active(init_show);
     {
         let sess = session.clone();
+        let body_ref = cursor_body.clone();
         let cs_box = click_sound_box.clone();
         let cs_sw = click_sound_sw.clone();
         let cs_vol = click_sound_vol_row.clone();
         let ct_sec = cursor_types_section.clone();
         show_sw.connect_state_set(move |_, active| {
+            body_ref.set_visible(active);
             cs_box.set_visible(active);
             cs_vol.set_visible(active && cs_sw.is_active());
             ct_sec.set_visible(active);
@@ -7282,15 +7696,15 @@ fn build_cursor_page(
         init_ah,
         "cursorAutoHide",
     );
-    page.append(&ah_row);
+    cursor_body.append(&ah_row);
 
-    page.append(&cursor_types_section);
+    cursor_body.append(&cursor_types_section);
 
     let cs_lbl = gtk4::Label::new(Some(&cat.t_or("settings.cursor.theme", "Cursor style")));
     cs_lbl.add_css_class("heading");
     cs_lbl.set_xalign(0.0);
     reg.bind_label(&cs_lbl, "settings.cursor.theme", "Cursor style");
-    page.append(&cs_lbl);
+    cursor_body.append(&cs_lbl);
 
     let theme_grid = gtk4::Grid::new();
     theme_grid.set_row_spacing(6);
@@ -7304,12 +7718,16 @@ fn build_cursor_page(
         if let Some(sprite_img) = cursor_sprite_image(id, "arrow", 22) {
             b.set_child(Some(&sprite_img));
         } else {
-            b.set_child(Some(&lucide_image(
-                VectorIcon::MousePointer2,
-                18,
-                "#ffffff",
-                "input-mouse-symbolic",
-            )));
+            let preview = gtk4::DrawingArea::new();
+            preview.set_content_width(24);
+            preview.set_content_height(24);
+            preview.set_halign(gtk4::Align::Center);
+            preview.set_valign(gtk4::Align::Center);
+            let theme_id = id;
+            preview.set_draw_func(move |_, cr, w, h| {
+                draw_cursor_theme_preview(cr, w as f64, h as f64, theme_id);
+            });
+            b.set_child(Some(&preview));
         }
         b.set_tooltip_text(Some(lbl));
         if let Some(f) = &first_ct {
@@ -7333,7 +7751,7 @@ fn build_cursor_page(
         theme_grid.attach(&b, (idx % 5) as i32, (idx / 5) as i32, 1, 1);
         theme_buttons.push((id, b));
     }
-    page.append(&theme_grid);
+    cursor_body.append(&theme_grid);
 
     let (c3_row, c3_sw) = make_cursor_switch(
         "settings.cursor.model3d",
@@ -7341,7 +7759,7 @@ fn build_cursor_page(
         init_3d,
         "cursorModel3d",
     );
-    page.append(&c3_row);
+    cursor_body.append(&c3_row);
 
     let (size_row, size_scale) = make_labeled_scale_decimal_loc(
         "settings.cursor.size",
@@ -7364,7 +7782,7 @@ fn build_cursor_page(
             });
         });
     }
-    page.append(&size_row);
+    cursor_body.append(&size_row);
 
     let (smooth_row, smooth_scale) = make_labeled_scale_loc(
         "settings.cursor.smoothing",
@@ -7386,7 +7804,7 @@ fn build_cursor_page(
             });
         });
     }
-    page.append(&smooth_row);
+    cursor_body.append(&smooth_row);
 
     let (blur_row, blur_scale) = make_labeled_scale_loc(
         "settings.cursor.motionBlur",
@@ -7408,7 +7826,7 @@ fn build_cursor_page(
             });
         });
     }
-    page.append(&blur_row);
+    cursor_body.append(&blur_row);
 
     let bounce_lbl = gtk4::Label::new(Some(
         &cat.t_or("settings.cursor.clickBounce", "Click bounce"),
@@ -7416,7 +7834,7 @@ fn build_cursor_page(
     bounce_lbl.add_css_class("heading");
     bounce_lbl.set_xalign(0.0);
     reg.bind_label(&bounce_lbl, "settings.cursor.clickBounce", "Click bounce");
-    page.append(&bounce_lbl);
+    cursor_body.append(&bounce_lbl);
     let bounce_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
     bounce_row.set_homogeneous(true);
     let mut first_bounce: Option<gtk4::ToggleButton> = None;
@@ -7450,7 +7868,7 @@ fn build_cursor_page(
         bounce_row.append(&b);
         bounce_buttons.push((lvl, b));
     }
-    page.append(&bounce_row);
+    cursor_body.append(&bounce_row);
 
     let (impact_row, impact_sw) = make_cursor_switch(
         "settings.cursor.clickImpact",
@@ -7458,9 +7876,9 @@ fn build_cursor_page(
         init_impact,
         "cursorClickImpact",
     );
-    page.append(&impact_row);
+    cursor_body.append(&impact_row);
 
-    page.append(&click_sound_box);
+    cursor_body.append(&click_sound_box);
 
     let auto_zoom_btn = gtk4::Button::with_label(&cat.t_or(
         "timeline.toolbar.automaticZooms",
@@ -7473,12 +7891,14 @@ fn build_cursor_page(
         "Generate Auto-Zoom from Cursor",
     );
     auto_zoom_btn.connect_clicked(move |_| on_tool(Tool::AutoZoom, 0.));
-    page.append(&auto_zoom_btn);
+    cursor_body.append(&auto_zoom_btn);
+    page.append(&cursor_body);
 
     (
         page,
         CursorControls {
             show_sw,
+            cursor_body,
             auto_hide_sw: ah_sw,
             model3d_sw: c3_sw,
             impact_sw,
@@ -7610,25 +8030,47 @@ fn build_captions_page(
     reg.bind_label(&pos_lbl, "settings.captions.position", "Position");
     page.append(&pos_lbl);
 
+    let (iy_row, inset_y_scale, inset_y_lbl) = make_labeled_scale_unit_with_label(
+        &cat.t_or("settings.captions.distanceFromBottom", "Distance from bottom"),
+        0.0,
+        50.0,
+        4.0,
+        "%",
+    );
     let pos_grid = gtk4::Grid::new();
     pos_grid.set_row_spacing(4);
     pos_grid.set_column_spacing(4);
     pos_grid.set_column_homogeneous(true);
     let mut first_ca: Option<gtk4::ToggleButton> = None;
     let mut anchor_buttons = Vec::new();
-    for (idx, (av, ah, glyph)) in [
-        ("top", "left", "↖"),
-        ("top", "center", "↑"),
-        ("top", "right", "↗"),
-        ("bottom", "left", "↙"),
-        ("bottom", "center", "↓"),
-        ("bottom", "right", "↘"),
+    for (idx, (av, ah, en_lbl, fr_lbl)) in [
+        ("top", "left", "Top L", "Haut G"),
+        ("top", "center", "Top", "Haut"),
+        ("top", "right", "Top R", "Haut D"),
+        ("bottom", "left", "Bot L", "Bas G"),
+        ("bottom", "center", "Bot", "Bas"),
+        ("bottom", "right", "Bot R", "Bas D"),
     ]
     .into_iter()
     .enumerate()
     {
-        let b = gtk4::ToggleButton::with_label(glyph);
+        let lbl_txt = if cat.locale.starts_with("fr") {
+            fr_lbl
+        } else {
+            en_lbl
+        };
+        let b = gtk4::ToggleButton::with_label(lbl_txt);
         b.add_css_class("openscreen-seg-btn");
+        let bw = b.downgrade();
+        reg.bind_custom(move |c| {
+            if let Some(tb) = bw.upgrade() {
+                tb.set_label(if c.locale.starts_with("fr") {
+                    fr_lbl
+                } else {
+                    en_lbl
+                });
+            }
+        });
         if let Some(f) = &first_ca {
             b.set_group(Some(f));
         } else {
@@ -7638,10 +8080,18 @@ fn build_captions_page(
             b.set_active(true);
         }
         let sess = session.clone();
+        let iy_l = inset_y_lbl.clone();
+        let loc_ref = Rc::clone(&locale);
         b.connect_toggled(move |btn| {
             if !btn.is_active() {
                 return;
             }
+            let (dist_key, dist_fb) = if av == "top" {
+                ("settings.captions.distanceFromTop", "Distance from top")
+            } else {
+                ("settings.captions.distanceFromBottom", "Distance from bottom")
+            };
+            iy_l.set_text(&loc_ref.borrow().t_or(dist_key, dist_fb));
             sess.commit("Caption position", |d| {
                 let mut cs = read_caption_settings(d);
                 cs.anchor_v = av.to_string();
@@ -7655,16 +8105,19 @@ fn build_captions_page(
     }
     page.append(&pos_grid);
 
-    let (iy_row, inset_y_scale) = make_labeled_scale_loc(
-        "settings.captions.distanceFromBottom",
-        "Distance from bottom",
-        cat,
-        reg,
-        0.0,
-        50.0,
-        4.0,
-        "%",
-    );
+    {
+        let sess = session.clone();
+        let iy_l = inset_y_lbl.clone();
+        reg.bind_custom(move |c| {
+            let av = read_caption_settings(&sess.doc.borrow()).anchor_v;
+            let (dist_key, dist_fb) = if av == "top" {
+                ("settings.captions.distanceFromTop", "Distance from top")
+            } else {
+                ("settings.captions.distanceFromBottom", "Distance from bottom")
+            };
+            iy_l.set_text(&c.t_or(dist_key, dist_fb));
+        });
+    }
     {
         let sess = session.clone();
         inset_y_scale.connect_value_changed(move |s| {
@@ -8381,6 +8834,7 @@ fn build_captions_page(
             info_box,
             style_buttons,
             anchor_buttons,
+            inset_y_lbl,
             inset_y_scale,
             inset_x_scale,
             font_size_scale,

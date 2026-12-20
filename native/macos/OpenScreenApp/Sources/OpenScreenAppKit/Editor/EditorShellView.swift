@@ -424,7 +424,10 @@ public struct EditorShellView: View {
     @ObservedObject var webcam: WebcamCaptureManager
     @StateObject private var chatViewModel = ChatAgentViewModel()
     @State private var activeModal: EditorModalKind
-    @State private var aiSettingsInitialTab: SettingsTab = .chatAI
+    @State private var aiSettingsInitialTab: SettingsTab
+    private let initialExportFormat: NativeExportFormat
+    private let initialEditClipRatio: String?
+    private let initialEditClipRotation: Int?
     @State private var openMenu: TopBarMenuKind
     @State private var wordmarkHighlightIndex: Int = -1
     @State private var wordmarkActivateNonce: Int = 0
@@ -481,6 +484,10 @@ public struct EditorShellView: View {
         initialMenu: TopBarMenuKind = .none,
         initialInspectorScrollBottom: Bool = false,
         initialCaptionsOpen: Bool = false,
+        initialSettingsTab: SettingsTab = .chatAI,
+        initialExportFormat: NativeExportFormat = .mp4,
+        initialEditClipRatio: String? = nil,
+        initialEditClipRotation: Int? = nil,
         toolTipRefreshSignal: EditorToolTipRefreshSignal? = nil,
         onHandoffToHudRecord: ((Bool) -> Void)? = nil
     ) {
@@ -490,6 +497,10 @@ public struct EditorShellView: View {
         self.capture = capture
         self.webcam = webcam
         self._activeModal = State(initialValue: initialModal)
+        self._aiSettingsInitialTab = State(initialValue: initialSettingsTab)
+        self.initialExportFormat = initialExportFormat
+        self.initialEditClipRatio = initialEditClipRatio
+        self.initialEditClipRotation = initialEditClipRotation
         self._openMenu = State(initialValue: initialMenu)
         self._inspectorScrollBottom = State(initialValue: initialInspectorScrollBottom)
         self._showCaptionsSubpane = State(initialValue: initialCaptionsOpen)
@@ -906,6 +917,7 @@ public struct EditorShellView: View {
                 controller: controller,
                 i18n: i18n,
                 services: services,
+                initialFormat: initialExportFormat,
                 hostSize: shellSize,
                 onClose: { activeModal = .none }
             )
@@ -950,6 +962,8 @@ public struct EditorShellView: View {
                 services: services,
                 clipId: clipId,
                 initialDraggedDemo: dragged,
+                initialRatio: initialEditClipRatio,
+                initialRotation: initialEditClipRotation,
                 hostSize: shellSize,
                 onClose: { activeModal = .none }
             )
@@ -2655,7 +2669,11 @@ public final class EditorMainWindowController: NSObject, NSWindowDelegate {
         initialModal: EditorModalKind,
         initialMenu: TopBarMenuKind,
         initialInspectorScrollBottom: Bool,
-        initialCaptionsOpen: Bool
+        initialCaptionsOpen: Bool,
+        initialSettingsTab: SettingsTab = .chatAI,
+        initialExportFormat: NativeExportFormat = .mp4,
+        initialEditClipRatio: String? = nil,
+        initialEditClipRotation: Int? = nil
     ) -> EditorToolTipContainerView {
         let signal = EditorToolTipRefreshSignal()
         let hv = EditorToolTipHostingView(
@@ -2665,6 +2683,10 @@ public final class EditorMainWindowController: NSObject, NSWindowDelegate {
                 initialMenu: initialMenu,
                 initialInspectorScrollBottom: initialInspectorScrollBottom,
                 initialCaptionsOpen: initialCaptionsOpen,
+                initialSettingsTab: initialSettingsTab,
+                initialExportFormat: initialExportFormat,
+                initialEditClipRatio: initialEditClipRatio,
+                initialEditClipRotation: initialEditClipRotation,
                 toolTipRefreshSignal: signal,
                 onHandoffToHudRecord: onHandoffToHudRecord
             )
@@ -2702,17 +2724,27 @@ public final class EditorMainWindowController: NSObject, NSWindowDelegate {
         initialModal: EditorModalKind = .none,
         initialMenu: TopBarMenuKind = .none,
         initialInspectorScrollBottom: Bool = false,
-        initialCaptionsOpen: Bool = false
+        initialCaptionsOpen: Bool = false,
+        initialSettingsTab: SettingsTab = .chatAI,
+        initialExportFormat: NativeExportFormat = .mp4,
+        initialEditClipRatio: String? = nil,
+        initialEditClipRotation: Int? = nil
     ) {
         if let existing = window {
-            if initialModal != .none || initialMenu != .none || initialInspectorScrollBottom || initialCaptionsOpen {
+            if initialModal != .none || initialMenu != .none || initialInspectorScrollBottom || initialCaptionsOpen
+                || initialSettingsTab != .chatAI || initialExportFormat != .mp4
+                || initialEditClipRatio != nil || initialEditClipRotation != nil {
                 let targetSize = existing.contentView?.bounds.size ?? NSSize(width: 1438, height: 898)
                 existing.contentView = makeEditorContentView(
                     size: targetSize,
                     initialModal: initialModal,
                     initialMenu: initialMenu,
                     initialInspectorScrollBottom: initialInspectorScrollBottom,
-                    initialCaptionsOpen: initialCaptionsOpen
+                    initialCaptionsOpen: initialCaptionsOpen,
+                    initialSettingsTab: initialSettingsTab,
+                    initialExportFormat: initialExportFormat,
+                    initialEditClipRatio: initialEditClipRatio,
+                    initialEditClipRotation: initialEditClipRotation
                 )
             }
             existing.allowsToolTipsWhenApplicationIsInactive = true
@@ -2754,7 +2786,11 @@ public final class EditorMainWindowController: NSObject, NSWindowDelegate {
             initialModal: initialModal,
             initialMenu: initialMenu,
             initialInspectorScrollBottom: initialInspectorScrollBottom,
-            initialCaptionsOpen: initialCaptionsOpen
+            initialCaptionsOpen: initialCaptionsOpen,
+            initialSettingsTab: initialSettingsTab,
+            initialExportFormat: initialExportFormat,
+            initialEditClipRatio: initialEditClipRatio,
+            initialEditClipRotation: initialEditClipRotation
         )
         win.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)

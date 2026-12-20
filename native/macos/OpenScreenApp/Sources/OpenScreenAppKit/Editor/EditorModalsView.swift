@@ -410,6 +410,10 @@ public struct ShortcutsModalView: View {
 
     private func actionLabel(_ action: ShortcutActionIdDTO) -> String {
         switch action {
+        case .addAudio:
+            return isFr ? "Importer musique ou effets sonores" : "Import music or sound effects"
+        case .recordVoiceover:
+            return isFr ? "Ouvrir la transcription" : "Open Transcript"
         case .duplicate:
             return isFr ? "Dupliquer la sélection" : "Duplicate Selected"
         case .splitClip:
@@ -1257,6 +1261,8 @@ public struct EditClipModalView: View {
     @ObservedObject var services: AppServicesStore
     public let clipId: String
     public var initialDraggedDemo: Bool
+    public var initialRatio: String?
+    public var initialRotation: Int?
     public var hostSize: CGSize?
     @Environment(\.dismiss) private var dismiss
     public var onClose: (() -> Void)?
@@ -1285,7 +1291,9 @@ public struct EditClipModalView: View {
     @State private var heightFieldText: String = "1080"
     @FocusState private var focusedCropField: CropNumericField?
 
-    private let ratios = ["Free", "16:9", "9:16", "1:1", "4:3", "3:4", "21:9"]
+    private let ratios = ["Free", "16:9", "9:16", "1:1", "4:3", "4:5", "16:10", "10:16"]
+    @State private var selectedRatioLabel: String = "Free"
+    @State private var appliedInitialOverrides: Bool = false
 
     @MainActor
     public init(
@@ -1294,6 +1302,8 @@ public struct EditClipModalView: View {
         services: AppServicesStore = .shared,
         clipId: String,
         initialDraggedDemo: Bool = false,
+        initialRatio: String? = nil,
+        initialRotation: Int? = nil,
         hostSize: CGSize? = nil,
         onClose: (() -> Void)? = nil
     ) {
@@ -1302,6 +1312,8 @@ public struct EditClipModalView: View {
         self.services = services
         self.clipId = clipId
         self.initialDraggedDemo = initialDraggedDemo
+        self.initialRatio = initialRatio
+        self.initialRotation = initialRotation
         self.hostSize = hostSize
         self.onClose = onClose
         self._activeClipId = State(initialValue: clipId)
@@ -1406,6 +1418,7 @@ public struct EditClipModalView: View {
         sourceStartSec = max(0, min(maxDurationSec - 0.1, clip.sourceStartSec))
         sourceEndSec = max(sourceStartSec + 0.1, min(maxDurationSec, Self.resolvedSourceEndSec(for: clip, asset: asset)))
         crop = clip.cropRegion ?? .fullFrame
+        selectedRatioLabel = "Free"
         rotated180 = (clip.rotation == 180)
         stagedEdits.removeValue(forKey: clip.id)
         syncNumericFieldsFromCrop()
@@ -1417,9 +1430,13 @@ public struct EditClipModalView: View {
         return parts.count == 2 ? parts[0] / parts[1] : nil
     }
 
+    private func normalizedRatioLabel(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return ratios.first { $0.caseInsensitiveCompare(trimmed) == .orderedSame }
+    }
+
     private var selectedRatio: String {
-        let value = crop.width * sourceSize.width / max(1e-6, crop.height * sourceSize.height)
-        return ratios.first { abs((ratioValue($0) ?? 0) - value) < 0.01 } ?? "Free"
+        selectedRatioLabel
     }
 
     public var body: some View {
@@ -1824,6 +1841,7 @@ public struct EditClipModalView: View {
                 ForEach(ratios, id: \.self) { r in
                     let active = selectedRatio == r
                     Button {
+                        selectedRatioLabel = r
                         if let ratio = ratioValue(r) {
                             crop = crop.fitted(to: ratio, source: sourceSize)
                         } else {
@@ -1974,6 +1992,23 @@ public struct EditClipModalView: View {
             }
         } else {
             previewPlayer = nil
+        }
+
+        if !appliedInitialOverrides {
+            appliedInitialOverrides = true
+            if let rawRatio = initialRatio, let matched = normalizedRatioLabel(rawRatio) {
+                selectedRatioLabel = matched
+                if let ratio = ratioValue(matched) {
+                    crop = crop.fitted(to: ratio, source: sourceSize)
+                } else {
+                    crop = .fullFrame
+                }
+            } else {
+                selectedRatioLabel = "Free"
+            }
+            if let rot = initialRotation {
+                rotated180 = (rot == 180)
+            }
         }
 
         syncNumericFieldsFromCrop()

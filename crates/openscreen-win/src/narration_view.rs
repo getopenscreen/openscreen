@@ -163,10 +163,11 @@ pub fn controls(state: &EditorPilotState, body: RectF) -> (Vec<PanelControl>, f3
     };
     let mut y =
         crate::inspector_layout::push_transcript_status(state, x, width, body.y + 3., &mut list);
+    let has_words = s.pieces.iter().any(|p| !p.gap());
+    let empty_untranscribed = !s.pieces.is_empty() && !has_words && s.cuts.is_empty();
     if !n.generating()
         && matches!(state.stt_phase, SttPhase::Idle | SttPhase::Error)
-        && !s.pieces.is_empty()
-        && !s.pieces.iter().any(|p| !p.gap())
+        && empty_untranscribed
     {
         list.push(control(
             "tr.transcribe",
@@ -298,7 +299,11 @@ pub fn controls(state: &EditorPilotState, body: RectF) -> (Vec<PanelControl>, f3
         for word in &mut words {
             word.rect.y = y + (h - word.rect.height) * 0.5;
         }
-        let label = clock(row_time, fr);
+        let label = if empty_untranscribed {
+            String::new()
+        } else {
+            clock(row_time, fr)
+        };
         list.push(control(
             &format!("tr.time.{}", p.range.start),
             rect(row_x, y, width - rail, h),
@@ -311,7 +316,7 @@ pub fn controls(state: &EditorPilotState, body: RectF) -> (Vec<PanelControl>, f3
             p.range.start <= active && active <= last.range.end,
             Hit::Narration(Action::Place(p.range.start)),
         ));
-        if first_clip {
+        if first_clip && !empty_untranscribed {
             let mut mark = control(
                 &format!("tr.clipHdr.{}", p.clip + 1),
                 rect(row_x, y, clip_w, h),

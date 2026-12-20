@@ -1428,8 +1428,12 @@ pub enum InspectorControlAction {
     ExportCaptionsVtt,
     DownloadWhisperModel(usize),
     DeleteWhisperModel(usize),
+    DownloadSileroVad,
+    DeleteSileroVad,
     AboutCopyInfo,
+    AboutSaveDiagnostics,
     AboutOpenUrl(&'static str),
+    SetSelectedClipRotation(u16),
     ToggleCursorClickSound,
     SetCursorClickVolumeDb(f32),
     ToggleCursorType(String),
@@ -3817,7 +3821,7 @@ pub const LLM_PROVIDERS: &[&str] = &[
     "OpenRouter",
     "Custom / Ollama",
 ];
-pub const WHISPER_MODELS: &[&str] = &["Tiny", "Base", "Small", "Medium"];
+pub const WHISPER_MODELS: &[&str] = &["Tiny", "Base", "Small", "Medium", "Large v3 Turbo"];
 pub const TTS_PROVIDERS: &[&str] =
     &["Gemini", "ElevenLabs", "Kokoro (Local)", "Piper (Local)", "HeyGen", "fal.ai"];
 pub const CAPTION_STYLES: &[&str] = &["Classic", "Bold", "Minimal", "Light"];
@@ -4390,7 +4394,7 @@ impl EditorPilotState {
         let bg_blur_pct = legacy
             .and_then(|m| m.get("backgroundBlur"))
             .and_then(|v| v.as_f64())
-            .map(|b| (b * 100.0).clamp(0.0, 100.0) as f32)
+            .map(|b| (b * 100.0).round().clamp(0.0, 100.0) as f32)
             .unwrap_or(0.0);
         let padding_pct = legacy
             .and_then(|m| m.get("padding"))
@@ -7400,6 +7404,20 @@ impl EditorPilotState {
         openscreen_core::style_math::format_fill_availability(&doc).is_available()
     }
 
+    pub fn original_format_infos(&self) -> Vec<(String, String)> {
+        let formats = openscreen_core::style_math::collect_native_formats(&self.doc);
+        if !formats.is_empty() {
+            return formats
+                .into_iter()
+                .map(|f| {
+                    let label = format!("{} · {}×{}", f.token, f.width, f.height);
+                    (f.token, label)
+                })
+                .collect();
+        }
+        self.original_format_info().into_iter().collect()
+    }
+
     pub fn original_format_info(&self) -> Option<(String, String)> {
         if let Some(first) = openscreen_core::style_math::collect_native_formats(&self.doc)
             .into_iter()
@@ -7870,7 +7888,7 @@ impl EditorPilotState {
         self.bg_blur_pct = legacy
             .and_then(|m| m.get("backgroundBlur"))
             .and_then(|v| v.as_f64())
-            .map(|b| (b * 100.0).clamp(0.0, 100.0) as f32)
+            .map(|b| (b * 100.0).round().clamp(0.0, 100.0) as f32)
             .unwrap_or(0.0);
         self.padding_pct = legacy
             .and_then(|m| m.get("padding"))
@@ -8448,6 +8466,7 @@ fn panel_action_undo_label(action: &InspectorControlAction, dragging: bool) -> O
         | InspectorControlAction::SetCaptionMaxWords(_)
         | InspectorControlAction::SelectCaptionDisplayLang(_)
         | InspectorControlAction::SetCaptionLane(_) => Some("Update captions"),
+        InspectorControlAction::SetSelectedClipRotation(_) => Some("Rotate clip"),
         InspectorControlAction::AddLayoutChange(_) => Some("Change layout"),
         InspectorControlAction::SetLayoutSegmentPreset { .. } => Some("Change layout preset"),
         InspectorControlAction::RemoveLayoutChange(_) => Some("Remove layout change"),
@@ -8571,7 +8590,7 @@ impl EditorPilotState {
                 self.scene_dirty = true;
             }
             InspectorControlAction::SetBgBlur(v) => {
-                self.bg_blur_pct = v.clamp(0.0, 100.0);
+                self.bg_blur_pct = v.round().clamp(0.0, 100.0);
                 set_legacy_editor_field(
                     &mut self.doc,
                     "backgroundBlur",
@@ -10180,7 +10199,7 @@ impl EditorPilotState {
                 self.apply_llm_provider_selection(idx);
             }
             InspectorControlAction::SelectWhisperModel(idx) => {
-                self.whisper_model_idx = idx % WHISPER_MODELS.len();
+                self.whisper_model_idx = idx % openscreen_core::stt::WHISPER_DOWNLOAD_CATALOG.len();
             }
             InspectorControlAction::SelectReasoningEffort(eff) => {
                 self.reasoning_effort = eff;
@@ -10994,6 +11013,25 @@ impl EditorPilotState {
                     }
                 }
             }
+            InspectorControlAction::SetSelectedClipRotation(deg) => {
+                let next_deg = match deg % 360 {
+                    90 => 90,
+                    180 => 180,
+                    270 => 270,
+                    _ => 0,
+                };
+                if let Some(sel) = self.selected_id.clone() {
+                    if let Some(clip) = self.doc.timeline.clips.iter_mut().find(|c| c.id == sel) {
+                        let prev_deg = clip.rotation.unwrap_or(0) % 360;
+                        if prev_deg != next_deg {
+                            // `clip.crop_region` is stored in source coordinates, so preserve it verbatim.
+                            clip.rotation = (next_deg != 0).then_some(next_deg);
+                            self.dirty = true;
+                            self.scene_dirty = true;
+                        }
+                    }
+                }
+            }
             InspectorControlAction::UnsavedDiscard
             | InspectorControlAction::UnsavedSaveContinue
             | InspectorControlAction::OpenProjectConfirm(_)
@@ -11010,7 +11048,10 @@ impl EditorPilotState {
             | InspectorControlAction::ExportCaptionsVtt
             | InspectorControlAction::DownloadWhisperModel(_)
             | InspectorControlAction::DeleteWhisperModel(_)
+            | InspectorControlAction::DownloadSileroVad
+            | InspectorControlAction::DeleteSileroVad
             | InspectorControlAction::AboutCopyInfo
+            | InspectorControlAction::AboutSaveDiagnostics
             | InspectorControlAction::AboutOpenUrl(_)
             | InspectorControlAction::AutoEnhanceZooms
             | InspectorControlAction::AutoEnhanceSmartCuts
@@ -11412,18 +11453,19 @@ impl EditorPilotState {
                             .collect()
                     })
                     .unwrap_or_default();
-                for (idx, &(name, hint, size_lbl)) in
-                    crate::settings_store::WHISPER_MODEL_SPECS.iter().enumerate()
+                for (idx, entry) in openscreen_core::stt::WHISPER_DOWNLOAD_CATALOG.iter().enumerate()
                 {
-                    let installed = existing_files.iter().any(|f| f.starts_with(hint));
+                    let installed = existing_files
+                        .iter()
+                        .any(|f| f.starts_with(entry.filename_prefix));
                     let badge = if installed {
-                        format!("{size_lbl} · Installed")
+                        format!("{} · Installed", entry.size_label)
                     } else {
-                        size_lbl.to_string()
+                        entry.size_label.to_string()
                     };
                     items.push(DropdownOption {
                         id: format!("dd.whisper.{idx}"),
-                        label: name.to_string(),
+                        label: entry.display_name.to_string(),
                         badge: Some(badge),
                         checked: idx == self.whisper_model_idx,
                         danger: false,
@@ -15368,7 +15410,9 @@ pub fn slider_frac_from_x(rect: RectF, px: f32) -> f32 {
 pub fn slider_value_from_x(rect: RectF, px: f32, action: &InspectorControlAction) -> Option<InspectorControlAction> {
     let frac = slider_frac_from_x(rect, px);
     match action {
-        InspectorControlAction::SetBgBlur(_) => Some(InspectorControlAction::SetBgBlur(frac * 100.0)),
+        InspectorControlAction::SetBgBlur(_) => {
+            Some(InspectorControlAction::SetBgBlur((frac * 100.0).round()))
+        }
         InspectorControlAction::SetPadding(_) => Some(InspectorControlAction::SetPadding(frac * 100.0)),
         InspectorControlAction::SetRoundness(_) => Some(InspectorControlAction::SetRoundness(frac * 48.0)),
         InspectorControlAction::SetMotionBlur(_) => Some(InspectorControlAction::SetMotionBlur(frac * 100.0)),
@@ -18827,7 +18871,12 @@ pub fn resolve_editor_tooltip(
                                     (Mode::Overtype, true) => "Écrire ou enregistrer sur la vidéo existante",
                                     (Mode::Overtype, false) => "Type or record over the existing video",
                                 };
-                                return Some(tip(&ctrl.id, text.into(), Some(if fr { "Inser" } else { "Insert" }.into()), ctrl.rect, TooltipSide::Top));
+                                let shortcut = if *mode == Mode::Insert {
+                                    Some(if fr { "Inser" } else { "Insert" }.into())
+                                } else {
+                                    None
+                                };
+                                return Some(tip(&ctrl.id, text.into(), shortcut, ctrl.rect, TooltipSide::Bottom));
                             }
                             _ => {}
                         }

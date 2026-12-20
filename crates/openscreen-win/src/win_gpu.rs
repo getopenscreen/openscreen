@@ -4958,14 +4958,15 @@ impl ZeroCopyGpuPipeline {
                 false,
             )?;
 
-            let (hdr_icon, hdr_title) = if let Some(sel) = state.selected_id.as_deref().filter(|_| !state.narration_panel()) {
+            let (hdr_icon, hdr_title): (VectorIcon, std::borrow::Cow<'_, str>) =
+                if let Some(sel) = state.selected_id.as_deref().filter(|_| !state.narration_panel()) {
                 let is_layout_seg = openscreen_core::layout_regions::layout_runs(&state.doc)
                     .iter()
                     .any(|r| r.ids.iter().any(|x| x == sel));
                 if is_layout_seg {
                     (
                         VectorIcon::PanelsTopLeft,
-                        state.tr_bi("timeline.layouts.title", "Layouts", "Dispositions"),
+                        std::borrow::Cow::Borrowed(state.tr_bi("timeline.layouts.title", "Layouts", "Dispositions")),
                     )
                 } else if let Some(track) = state.doc.audio_tracks.iter().find(|a| a.id == sel) {
                     if track.kind == openscreen_core::document::AudioTrackKind::Voiceover {
@@ -4974,34 +4975,34 @@ impl ZeroCopyGpuPipeline {
                         {
                             (
                                 VectorIcon::Mic,
-                                state.tr_bi("settings.audioTrack.voiceover", "Voiceover", "Voix off"),
+                                std::borrow::Cow::Borrowed(state.tr_bi("settings.audioTrack.voiceover", "Voiceover", "Voix off")),
                             )
                         } else {
                             (
                                 VectorIcon::Mic,
-                                state.tr_bi("settings.audio.legacyTake", "Existing take", "Ancienne prise"),
+                                std::borrow::Cow::Borrowed(state.tr_bi("settings.audio.legacyTake", "Existing take", "Ancienne prise")),
                             )
                         }
                     } else {
                         (
                             VectorIcon::AudioLines,
-                            state.tr_bi("settings.audioTrack.title", "Audio track", "Piste audio"),
+                            std::borrow::Cow::Borrowed(state.tr_bi("settings.audioTrack.title", "Audio track", "Piste audio")),
                         )
                     }
                 } else if state.doc.zoom_ranges.iter().any(|z| z.id == sel) {
                     (
                         VectorIcon::ZoomIn,
-                        state.tr("settings.zoom.level", "Zoom"),
+                        std::borrow::Cow::Borrowed(state.tr("settings.zoom.level", "Zoom")),
                     )
                 } else if state.doc.annotations.iter().any(|a| a.id == sel) {
                     (
                         VectorIcon::MessageSquare,
-                        state.tr("settings.annotations.title", "Annotation"),
+                        std::borrow::Cow::Borrowed(state.tr("settings.annotations.title", "Annotation")),
                     )
                 } else if state.doc.timeline.trim_ranges.iter().any(|t| t.id == sel) {
-                    (VectorIcon::Scissors, state.tr_bi("timeline.labels.trim", "Trim", "Couper"))
+                    (VectorIcon::Scissors, std::borrow::Cow::Borrowed(state.tr_bi("timeline.labels.trim", "Trim", "Couper")))
                 } else if sel.starts_with("speed_") {
-                    (VectorIcon::Clock, state.tr_bi("timeline.labels.speed", "Speed", "Vitesse"))
+                    (VectorIcon::Clock, std::borrow::Cow::Borrowed(state.tr_bi("timeline.labels.speed", "Speed", "Vitesse")))
                 } else if state
                     .doc
                     .timeline
@@ -5011,43 +5012,63 @@ impl ZeroCopyGpuPipeline {
                 {
                     (
                         VectorIcon::Sparkles,
-                        state.tr_bi(
+                        std::borrow::Cow::Borrowed(state.tr_bi(
                             "settings.transcript.insertedSpeechTitle",
                             "Inserted speech",
                             "Parole insérée",
-                        ),
+                        )),
                     )
+                } else if let Some(range) = state
+                    .doc
+                    .shader_effect_ranges
+                    .as_ref()
+                    .and_then(|rs| rs.iter().find(|r| r.id == sel))
+                {
+                    let fx_prefix = state.tr_bi("settings.shader.title", "Effect", "Effet");
+                    let fx_name = state
+                        .doc
+                        .shader_effects
+                        .as_ref()
+                        .and_then(|defs| defs.iter().find(|d| d.id == range.effect_id))
+                        .map(|d| d.name.as_str())
+                        .filter(|s| !s.trim().is_empty());
+                    let title = if let Some(name) = fx_name {
+                        std::borrow::Cow::Owned(format!("{fx_prefix} · {name}"))
+                    } else {
+                        std::borrow::Cow::Borrowed(fx_prefix)
+                    };
+                    (VectorIcon::Sparkles, title)
                 } else {
-                    (VectorIcon::Film, state.tr("settings.clip.title", "Clip"))
+                    (VectorIcon::Film, std::borrow::Cow::Borrowed(state.tr("settings.clip.title", "Clip")))
                 }
             } else {
                 match state.facet {
                     InspectorFacet::Effects => (
                         VectorIcon::SlidersVertical,
-                        state.tr("settings.effects.title", "Composition"),
+                        std::borrow::Cow::Borrowed(state.tr("settings.effects.title", "Composition")),
                     ),
                     InspectorFacet::Layout => (
                         VectorIcon::Camera,
-                        state.tr("settings.layout.title", "Camera layout"),
+                        std::borrow::Cow::Borrowed(state.tr("settings.layout.title", "Camera layout")),
                     ),
                     InspectorFacet::Audio => (
                         VectorIcon::AudioLines,
-                        state.tr("settings.audio.title", "Audio"),
+                        std::borrow::Cow::Borrowed(state.tr("settings.audio.title", "Audio")),
                     ),
                     InspectorFacet::Cursor => (
                         VectorIcon::MousePointer2,
-                        state.tr("settings.cursor.title", "Cursor"),
+                        std::borrow::Cow::Borrowed(state.tr("settings.cursor.title", "Cursor")),
                     ),
                     InspectorFacet::Transcript => {
                         if state.transcript_subtab == TranscriptSubtab::Captions {
                             (
                                 VectorIcon::Captions,
-                                state.captions_label(),
+                                std::borrow::Cow::Borrowed(state.captions_label()),
                             )
                         } else {
                             (
                                 VectorIcon::FileText,
-                                state.tr("settings.transcript.title", "Transcript"),
+                                std::borrow::Cow::Borrowed(state.tr("settings.transcript.title", "Transcript")),
                             )
                         }
                     }
@@ -5076,7 +5097,7 @@ impl ZeroCopyGpuPipeline {
                 tokens.fg_emphasis
             };
             self.draw_text_ellipsized(
-                hdr_title,
+                &hdr_title,
                 RectF {
                     x: layout.inspector.x + 38.0,
                     y: layout.inspector.y + 16.0,
@@ -5614,7 +5635,8 @@ impl ZeroCopyGpuPipeline {
                         let is_info_banner =
                             (ctrl.id == "tr.inlineErr.box"
                                 || ctrl.id == "dlg.set.tts.caps"
-                                || ctrl.id == "lay.av.err")
+                                || ctrl.id == "lay.av.err"
+                                || ctrl.id == "lay.noCam")
                                 && !ctrl.active;
                         let stroke_b = if is_err {
                             self.make_brush(tokens.danger.with_alpha(0.68))?
@@ -6567,7 +6589,7 @@ impl ZeroCopyGpuPipeline {
                             },
                         );
                         if ctrl.active {
-                            self.stroke_round_crisp(ctrl.rect, 10.0, &brand_b);
+                            self.stroke_round(ctrl.rect, 10.0, &brand_b, 1.8);
                         } else {
                             self.stroke_round(ctrl.rect, 10.0, &border_b, 1.0);
                         }
@@ -6584,7 +6606,7 @@ impl ZeroCopyGpuPipeline {
                             DWRITE_FONT_WEIGHT_SEMI_BOLD,
                             FontFamilyKind::Ui,
                             TextAlignKind::Center,
-                            if ctrl.active { tokens.fg_emphasis } else { tokens.fg },
+                            if ctrl.active { tokens.brand } else { tokens.fg },
                             &state.locale,
                         )?;
                         self.draw_text(

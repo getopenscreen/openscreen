@@ -17,6 +17,18 @@ private struct LaunchArguments {
     var inspectorScrollBottom: Bool = false
     var captionsOpen: Bool = false
     var selectFirstZoom: Bool = false
+    var selectAnnotationId: String?
+    var selectSpeedId: String?
+    var selectTrimId: String?
+    var selectLayoutId: String?
+    var selectAudioId: String?
+    var selectShaderId: String?
+    var hudVertical: Bool = false
+    var hudPopover: HUDPopoverKind?
+    var settingsTab: SettingsTab = .chatAI
+    var exportFormat: NativeExportFormat = .mp4
+    var editClipRatio: String?
+    var editClipRotation: Int?
     var captureOutPath: String?
     var benchmarkM2: Bool = false
 
@@ -38,6 +50,89 @@ private struct LaunchArguments {
                 parsed.forceEditor = true
             case "--select-zoom":
                 parsed.selectFirstZoom = true
+            case "--hud-vertical":
+                parsed.hudVertical = true
+            case "--hud-popover":
+                if idx + 1 < args.count {
+                    switch args[idx + 1].lowercased() {
+                    case "device", "devices", "settings": parsed.hudPopover = .deviceSettings
+                    case "lang", "language", "locale": parsed.hudPopover = .language
+                    default: break
+                    }
+                    idx += 1
+                }
+            case "--select-annotation":
+                if idx + 1 < args.count {
+                    parsed.selectAnnotationId = args[idx + 1]
+                    idx += 1
+                }
+            case "--select-speed":
+                if idx + 1 < args.count {
+                    parsed.selectSpeedId = args[idx + 1]
+                    idx += 1
+                }
+            case "--select-trim":
+                if idx + 1 < args.count {
+                    parsed.selectTrimId = args[idx + 1]
+                    idx += 1
+                }
+            case "--select-layout":
+                if idx + 1 < args.count {
+                    parsed.selectLayoutId = args[idx + 1]
+                    idx += 1
+                }
+            case "--select-audio":
+                if idx + 1 < args.count {
+                    parsed.selectAudioId = args[idx + 1]
+                    idx += 1
+                }
+            case "--select-shader":
+                if idx + 1 < args.count {
+                    parsed.selectShaderId = args[idx + 1]
+                    idx += 1
+                }
+            case "--settings-tab":
+                if idx + 1 < args.count {
+                    switch args[idx + 1].lowercased() {
+                    case "chat", "ai", "chatai":
+                        parsed.settingsTab = .chatAI
+                        parsed.modalOverride = .aiSettings
+                    case "mcp":
+                        parsed.settingsTab = .mcp
+                        parsed.modalOverride = .aiSettings
+                    case "transcription", "stt", "captions":
+                        parsed.settingsTab = .transcription
+                        parsed.modalOverride = .aiSettings
+                    case "voice", "tts", "avatar", "voicelipsync":
+                        parsed.settingsTab = .voiceLipSync
+                        parsed.modalOverride = .aiSettings
+                    case "shortcuts", "hotkeys":
+                        parsed.modalOverride = .shortcuts
+                    default: break
+                    }
+                    idx += 1
+                }
+            case "--export-format":
+                if idx + 1 < args.count {
+                    switch args[idx + 1].lowercased() {
+                    case "gif": parsed.exportFormat = .gif
+                    case "mp4": parsed.exportFormat = .mp4
+                    default: break
+                    }
+                    idx += 1
+                }
+            case "--edit-clip-ratio":
+                if idx + 1 < args.count {
+                    parsed.editClipRatio = args[idx + 1]
+                    idx += 1
+                }
+            case "--edit-clip-rotation":
+                if idx + 1 < args.count {
+                    if let rot = Int(args[idx + 1]), rot == 0 || rot == 180 {
+                        parsed.editClipRotation = rot
+                    }
+                    idx += 1
+                }
             case "--inspector-scroll":
                 if idx + 1 < args.count {
                     parsed.inspectorScrollBottom = args[idx + 1].lowercased() == "bottom"
@@ -376,16 +471,76 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
             editor.controller.selection = .zoom(id: firstZoom.id)
             editor.controller.inspectorOpen = true
         }
+        if let annId = launchArgs.selectAnnotationId {
+            let resolved = editor.controller.document.annotations.first(where: { $0.id == annId })?.id
+                ?? editor.controller.document.annotations.first?.id
+            if let id = resolved {
+                editor.controller.selection = .annotation(id: id)
+                editor.controller.inspectorOpen = true
+            }
+        }
+        if let speedId = launchArgs.selectSpeedId {
+            let speedRanges = editor.controller.document.timeline.speedRanges
+            if let idx = Int(speedId), speedRanges.indices.contains(idx) {
+                editor.controller.selection = .speed(index: idx)
+                editor.controller.inspectorOpen = true
+            } else if !speedRanges.isEmpty {
+                editor.controller.selection = .speed(index: 0)
+                editor.controller.inspectorOpen = true
+            }
+        }
+        if let trimId = launchArgs.selectTrimId {
+            let trimRanges = editor.controller.document.timeline.trimRanges
+            let resolved = trimRanges.first(where: { $0.id == trimId })?.id
+                ?? trimRanges.first?.id
+            if let id = resolved {
+                editor.controller.selection = .trim(id: id)
+                editor.controller.inspectorOpen = true
+            }
+        }
+        if let layoutId = launchArgs.selectLayoutId {
+            let layoutRegions = editor.controller.document.layoutRegions ?? []
+            let resolved = layoutRegions.first(where: { $0.id == layoutId })?.id
+                ?? layoutRegions.first?.id
+            if let id = resolved {
+                editor.controller.selection = .layoutRegion(id: id)
+                editor.controller.inspectorOpen = true
+            }
+        }
+        if let audioId = launchArgs.selectAudioId {
+            let resolved = editor.controller.document.audioTracks.first(where: { $0.id == audioId })?.id
+                ?? editor.controller.document.audioTracks.first?.id
+            if let id = resolved {
+                editor.controller.selection = .audioTrack(id: id)
+                editor.controller.inspectorOpen = true
+            }
+        }
+        if launchArgs.selectShaderId != nil {
+            // Shader ranges do not yet have a dedicated `TimelineSelection` case on macOS;
+            // open the Effects inspector facet cleanly for QA capture without failing.
+            editor.controller.selectedFacet = .effects
+            editor.controller.inspectorOpen = true
+        }
 
         if launchArgs.forceEditor && !launchArgs.forceHud {
             editor.show(
                 initialModal: launchArgs.modalOverride,
                 initialMenu: launchArgs.menuOverride,
                 initialInspectorScrollBottom: launchArgs.inspectorScrollBottom,
-                initialCaptionsOpen: launchArgs.captionsOpen
+                initialCaptionsOpen: launchArgs.captionsOpen,
+                initialSettingsTab: launchArgs.settingsTab,
+                initialExportFormat: launchArgs.exportFormat,
+                initialEditClipRatio: launchArgs.editClipRatio,
+                initialEditClipRotation: launchArgs.editClipRotation
             )
         } else {
             hud.show(capture: capture, webcam: webcam, services: services)
+            if launchArgs.hudVertical && !hud.isVertical {
+                hud.toggleOrientation()
+            }
+            if let popover = launchArgs.hudPopover {
+                hud.togglePopover(popover)
+            }
         }
 
         if let capturePath = launchArgs.captureOutPath {

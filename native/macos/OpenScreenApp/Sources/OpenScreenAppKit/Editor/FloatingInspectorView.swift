@@ -62,10 +62,25 @@ public struct FloatingInspectorView: View {
         "#f59e0b", "#ef4444", "#a855f7",
     ]
 
-    private let webcamAnchors: [(id: String, symbol: String)] = [
-        ("TopLeft", "↖"), ("TopCenter", "↑"), ("TopRight", "↗"),
-        ("MiddleLeft", "←"), ("Center", "•"), ("MiddleRight", "→"),
-        ("BottomLeft", "↙"), ("BottomCenter", "↓"), ("BottomRight", "↘"),
+    private struct WebcamAnchorSpec: Identifiable {
+        let id: String
+        let fx: CGFloat
+        let fy: CGFloat
+        let tooltipKey: String
+        let tooltipFallback: String
+    }
+
+    // Exact v2.5 8-position grid with an empty center cell (`RightPanes.tsx` `WEBCAM_ANCHOR_GRID`).
+    private static let webcamAnchorGrid: [WebcamAnchorSpec?] = [
+        WebcamAnchorSpec(id: "TopLeft", fx: 0.0, fy: 0.0, tooltipKey: "settings.layout.anchors.topLeft", tooltipFallback: "Top left"),
+        WebcamAnchorSpec(id: "TopCenter", fx: 0.5, fy: 0.0, tooltipKey: "settings.layout.anchors.top", tooltipFallback: "Top"),
+        WebcamAnchorSpec(id: "TopRight", fx: 1.0, fy: 0.0, tooltipKey: "settings.layout.anchors.topRight", tooltipFallback: "Top right"),
+        WebcamAnchorSpec(id: "MiddleLeft", fx: 0.0, fy: 0.5, tooltipKey: "settings.layout.anchors.left", tooltipFallback: "Left"),
+        nil,
+        WebcamAnchorSpec(id: "MiddleRight", fx: 1.0, fy: 0.5, tooltipKey: "settings.layout.anchors.right", tooltipFallback: "Right"),
+        WebcamAnchorSpec(id: "BottomLeft", fx: 0.0, fy: 1.0, tooltipKey: "settings.layout.anchors.bottomLeft", tooltipFallback: "Bottom left"),
+        WebcamAnchorSpec(id: "BottomCenter", fx: 0.5, fy: 1.0, tooltipKey: "settings.layout.anchors.bottom", tooltipFallback: "Bottom"),
+        WebcamAnchorSpec(id: "BottomRight", fx: 1.0, fy: 1.0, tooltipKey: "settings.layout.anchors.bottomRight", tooltipFallback: "Bottom right"),
     ]
 
     // Exact `WALLPAPER_ORDER` from `openscreen-app::catalogs::WALLPAPER_ORDER` via `os_app_ui_catalogs_json`.
@@ -811,51 +826,34 @@ public struct FloatingInspectorView: View {
                         }
                     }
 
-                    // Recording: Whole | Follow cursor (strictly gated on `formatFillAvailability`)
-                    VStack(alignment: .leading, spacing: 5) {
-                        HStack(spacing: 6) {
+                    // Recording: Whole | Follow cursor (strictly hidden when `formatFillAvailability` is not `.available`)
+                    if fillEnabled {
+                        VStack(alignment: .leading, spacing: 5) {
                             Text(i18n.string("settings.effects.recording", fallback: isFrench ? "Enregistrement" : "Recording"))
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(p.fg2)
-                            Spacer()
-                            if !fillEnabled {
-                                let reason: String = {
-                                    switch fillAvail {
-                                    case .auto: return isFrench ? "Mode auto" : "Auto format"
-                                    case .sameAspect: return isFrench ? "Même ratio" : "Same aspect"
-                                    case .unsupportedLayout: return isFrench ? "Disposition fixe" : "Fixed layout"
-                                    case .deviceFrame: return isFrench ? "Cadre actif" : "Frame active"
-                                    case .available: return ""
+                            HStack(spacing: 2) {
+                                ForEach([
+                                    (RecordingFillMode.fit, i18n.string("settings.effects.recordingWhole", fallback: isFrench ? "Entier" : "Whole")),
+                                    (RecordingFillMode.fill, i18n.string("settings.effects.recordingFollow", fallback: isFrench ? "Suivre le curseur" : "Follow cursor")),
+                                ], id: \.0) { mode, label in
+                                    let active = controller.recordingFillMode == mode
+                                    Button {
+                                        controller.setRecordingFillMode(mode)
+                                    } label: {
+                                        Text(label)
+                                            .font(.system(size: 11.5, weight: active ? .semibold : .medium))
+                                            .foregroundStyle(active ? p.fgEmphasis : p.muted)
+                                            .frame(maxWidth: .infinity, minHeight: 26)
+                                            .background(active ? p.surfaceHi : Color.clear, in: RoundedRectangle(cornerRadius: 7))
+                                            .contentShape(Rectangle())
                                     }
-                                }()
-                                Text(reason)
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(p.muted)
-                            }
-                        }
-                        HStack(spacing: 2) {
-                            ForEach([
-                                (RecordingFillMode.fit, i18n.string("settings.effects.recordingWhole", fallback: isFrench ? "Entier" : "Whole")),
-                                (RecordingFillMode.fill, i18n.string("settings.effects.recordingFollow", fallback: isFrench ? "Suivre le curseur" : "Follow cursor")),
-                            ], id: \.0) { mode, label in
-                                let active = fillEnabled && controller.recordingFillMode == mode
-                                Button {
-                                    controller.setRecordingFillMode(mode)
-                                } label: {
-                                    Text(label)
-                                        .font(.system(size: 11.5, weight: active ? .semibold : .medium))
-                                        .foregroundStyle(active ? p.fgEmphasis : p.muted)
-                                        .frame(maxWidth: .infinity, minHeight: 26)
-                                        .background(active ? p.surfaceHi : Color.clear, in: RoundedRectangle(cornerRadius: 7))
-                                        .contentShape(Rectangle())
+                                    .buttonStyle(.osPlain)
                                 }
-                                .buttonStyle(.osPlain)
-                                .disabled(!fillEnabled)
                             }
+                            .padding(3)
+                            .background(p.fg.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
                         }
-                        .padding(3)
-                        .background(p.fg.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
-                        .opacity(fillEnabled ? 1.0 : 0.55)
                     }
                 }
 
@@ -1070,174 +1068,190 @@ public struct FloatingInspectorView: View {
                 }
             }
 
-            Text(i18n.string("inspector.webcamSettings"))
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(p.fg2)
+            let layoutPreset = controller.composition.layoutPreset
+            let showWebcamControls = layoutPreset != .noWebcam
+            let isPip = layoutPreset == .pictureInPicture
+            let isCutout = controller.composition.webcamBackgroundMode == "Transparent"
+                || controller.composition.webcamBackgroundMode == "Cutout"
 
-            HStack {
-                Text(i18n.string("inspector.mirrorWebcam"))
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(p.fg)
-                Spacer()
-                Toggle("", isOn: Binding(
-                    get: { controller.composition.webcamMirror },
-                    set: { val in controller.mutateComposition { $0.webcamMirror = val } }
-                ))
-                .labelsHidden()
-                .toggleStyle(.switch).controlSize(.small).tint(p.brand)
-                .osInteractiveCursor()
-                .accessibilityLabel(i18n.string("inspector.mirrorWebcam"))
-            }
+            if showWebcamControls {
+                Text(i18n.string("inspector.webcamSettings"))
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(p.fg2)
 
-            HStack {
-                Text(i18n.string("inspector.shrinkOnZoom"))
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(p.fg)
-                Spacer()
-                Toggle("", isOn: Binding(
-                    get: { controller.composition.webcamReactiveZoom },
-                    set: { val in controller.mutateComposition { $0.webcamReactiveZoom = val } }
-                ))
-                .labelsHidden()
-                .toggleStyle(.switch).controlSize(.small).tint(p.brand)
-                .osInteractiveCursor()
-                .accessibilityLabel(i18n.string("inspector.shrinkOnZoom"))
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text(i18n.string("inspector.shadow")).font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
-                HStack(spacing: 5) {
-                    ForEach(shadowLevels, id: \.tag) { item in
-                        let active = controller.composition.webcamShadow == item.tag
-                        Button {
-                            controller.mutateComposition { $0.webcamShadow = item.tag }
-                        } label: {
-                            Text(item.label)
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(active ? p.fgEmphasis : p.fg2)
-                                .frame(maxWidth: .infinity, minHeight: 28)
-                                .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 7))
-                                .overlay(RoundedRectangle(cornerRadius: 7).stroke(active ? p.brand : p.border, lineWidth: 1))
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.osPlain)
-                    }
-                }
-            }
-
-            // Camera shape: canonical v2.5 `Square` | `Original` (`WebcamMaskProportion` + `Roundness 0..100%`)
-            VStack(alignment: .leading, spacing: 6) {
-                let isFrench = i18n.currentLocale.hasPrefix("fr")
-                Text(i18n.string("inspector.cameraShape")).font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
-                HStack(spacing: 6) {
-                    ForEach([
-                        (WebcamMaskProportion.square, i18n.string("inspector.shapeSquare", fallback: isFrench ? "Carré" : "Square")),
-                        (WebcamMaskProportion.rectangle, i18n.string("inspector.shapeOriginal", fallback: isFrench ? "Original" : "Original")),
-                    ], id: \.0) { proportion, label in
-                        let active = controller.composition.webcamMaskProportion == proportion
-                        Button {
-                            controller.mutateComposition { $0.selectWebcamMaskProportion(proportion) }
-                        } label: {
-                            Text(label)
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(active ? p.fgEmphasis : p.fg2)
-                                .frame(maxWidth: .infinity, minHeight: 30)
-                                .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
-                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.osPlain)
-                    }
+                HStack {
+                    Text(i18n.string("inspector.mirrorWebcam"))
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(p.fg)
+                    Spacer()
+                    Toggle("", isOn: Binding(
+                        get: { controller.composition.webcamMirror },
+                        set: { val in controller.mutateComposition { $0.webcamMirror = val } }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch).controlSize(.small).tint(p.brand)
+                    .osInteractiveCursor()
+                    .accessibilityLabel(i18n.string("inspector.mirrorWebcam"))
                 }
 
-                sliderRow(
-                    i18n.string("inspector.roundness"),
-                    value: Binding(
-                        get: { controller.composition.resolvedWebcamRoundness },
-                        set: { val in controller.composition.setWebcamRoundness(val) }
-                    ),
-                    range: 0...1,
-                    suffix: "%",
-                    scale: 100,
-                    resetValue: controller.composition.webcamMaskProportion.defaultRoundness,
-                    undoComposition: true,
-                    palette: p
-                )
-            }
+                if isPip {
+                    HStack {
+                        Text(i18n.string("inspector.shrinkOnZoom"))
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(p.fg)
+                        Spacer()
+                        Toggle("", isOn: Binding(
+                            get: { controller.composition.webcamReactiveZoom },
+                            set: { val in controller.mutateComposition { $0.webcamReactiveZoom = val } }
+                        ))
+                        .labelsHidden()
+                        .toggleStyle(.switch).controlSize(.small).tint(p.brand)
+                        .osInteractiveCursor()
+                        .accessibilityLabel(i18n.string("inspector.shrinkOnZoom"))
+                    }
 
-            sliderRow(
-                i18n.string("inspector.cameraSize"),
-                value: $controller.composition.webcamSize,
-                range: 0.12...0.45,
-                suffix: "%",
-                scale: 100,
-                resetValue: 0.24,
-                undoComposition: true,
-                palette: p
-            )
-
-            // 9-Anchor Position grid when Picture in Picture is selected (P2-15)
-            if controller.composition.layoutPreset == .pictureInPicture {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(i18n.string("inspector.cameraPosition"))
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(p.fg2)
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: 3), spacing: 5) {
-                        ForEach(webcamAnchors, id: \.id) { anchor in
-                            let active = controller.composition.webcamAnchor == anchor.id
-                            Button {
-                                controller.mutateComposition { $0.webcamAnchor = anchor.id }
-                            } label: {
-                                Text(anchor.symbol)
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(active ? p.brand : p.fg2)
-                                    .frame(maxWidth: .infinity, minHeight: 26)
-                                    .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 6))
-                                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(active ? p.brand : p.border, lineWidth: 1))
-                                    .contentShape(Rectangle())
+                    if !isCutout {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(i18n.string("inspector.shadow")).font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
+                            HStack(spacing: 5) {
+                                ForEach(shadowLevels, id: \.tag) { item in
+                                    let active = controller.composition.webcamShadow == item.tag
+                                    Button {
+                                        controller.mutateComposition { $0.webcamShadow = item.tag }
+                                    } label: {
+                                        Text(item.label)
+                                            .font(.system(size: 11.5, weight: .medium))
+                                            .foregroundStyle(active ? p.fgEmphasis : p.fg2)
+                                            .frame(maxWidth: .infinity, minHeight: 28)
+                                            .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 7))
+                                            .overlay(RoundedRectangle(cornerRadius: 7).stroke(active ? p.brand : p.border, lineWidth: 1))
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.osPlain)
+                                }
                             }
-                            .buttonStyle(.osPlain)
                         }
                     }
-                }
-            }
 
-            // Camera background (`Original`/`Cutout`/`Blur`/`Custom`): ONLY shown when ONNX Runtime + model are present (P1-12)
-            if services.onnxSegmentationAvailable {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(i18n.string("inspector.cameraBackground")).font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
-                    HStack(spacing: 6) {
-                        camBgTile(i18n.string("inspector.camBgOriginal"), tag: "None", icon: "square-dashed", fallback: "square.dashed", palette: p)
-                        camBgTile(i18n.string("inspector.camBgCutout"), tag: "Transparent", icon: "user", fallback: "person", palette: p)
-                        camBgTile(i18n.string("inspector.camBgBlur"), tag: "Blur", icon: "sun", fallback: "aqi.medium", palette: p)
-                        camBgTile(i18n.string("inspector.camBgCustom"), tag: "Custom", icon: "image", fallback: "photo", palette: p)
-                    }
+                    // Camera shape: canonical v2.5 `Square` | `Original` (`WebcamMaskProportion` + `Roundness 0..100%`)
+                    VStack(alignment: .leading, spacing: 6) {
+                        let isFrench = i18n.currentLocale.hasPrefix("fr")
+                        Text(i18n.string("inspector.cameraShape")).font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
+                        HStack(spacing: 6) {
+                            ForEach([
+                                (WebcamMaskProportion.square, i18n.string("inspector.shapeSquare", fallback: isFrench ? "Carré" : "Square")),
+                                (WebcamMaskProportion.rectangle, i18n.string("inspector.shapeOriginal", fallback: isFrench ? "Original" : "Original")),
+                            ], id: \.0) { proportion, label in
+                                let active = controller.composition.webcamMaskProportion == proportion
+                                Button {
+                                    controller.mutateComposition { $0.selectWebcamMaskProportion(proportion) }
+                                } label: {
+                                    Text(label)
+                                        .font(.system(size: 12, weight: .medium))
+                                        .foregroundStyle(active ? p.fgEmphasis : p.fg2)
+                                        .frame(maxWidth: .infinity, minHeight: 30)
+                                        .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
+                                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.osPlain)
+                            }
+                        }
 
-                    if controller.composition.webcamBackgroundMode == "Blur" {
                         sliderRow(
-                            i18n.string("inspector.blurIntensity"),
-                            value: $controller.composition.webcamBlurIntensity,
+                            i18n.string("inspector.roundness"),
+                            value: Binding(
+                                get: { controller.composition.resolvedWebcamRoundness },
+                                set: { val in controller.composition.setWebcamRoundness(val) }
+                            ),
                             range: 0...1,
                             suffix: "%",
                             scale: 100,
-                            resetValue: 0.5,
+                            resetValue: controller.composition.webcamMaskProportion.defaultRoundness,
                             undoComposition: true,
                             palette: p
                         )
-                    } else if controller.composition.webcamBackgroundMode == "Custom" {
-                        camCustomBgPicker(palette: p)
+                    }
+
+                    sliderRow(
+                        i18n.string("inspector.cameraSize"),
+                        value: $controller.composition.webcamSize,
+                        range: 0.12...0.45,
+                        suffix: "%",
+                        scale: 100,
+                        resetValue: 0.24,
+                        undoComposition: true,
+                        palette: p
+                    )
+
+                    // 8-Position mini-screen + webcam square grid matching v2.5 (`RightPanes.tsx` `WEBCAM_ANCHOR_GRID`)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(i18n.string("inspector.cameraPosition"))
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(p.fg2)
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: 3), spacing: 5) {
+                            ForEach(Array(Self.webcamAnchorGrid.enumerated()), id: \.offset) { _, maybeAnchor in
+                                if let anchor = maybeAnchor {
+                                    let active = controller.composition.webcamAnchor == anchor.id
+                                    Button {
+                                        controller.mutateComposition { $0.webcamAnchor = anchor.id }
+                                    } label: {
+                                        webcamAnchorMiniGlyph(fx: anchor.fx, fy: anchor.fy, active: active, palette: p)
+                                            .frame(maxWidth: .infinity, minHeight: 34)
+                                            .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 7))
+                                            .overlay(RoundedRectangle(cornerRadius: 7).stroke(active ? p.brand : p.border, lineWidth: 1))
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.osPlain)
+                                    .help(osNative: i18n.string(anchor.tooltipKey, fallback: anchor.tooltipFallback))
+                                    .accessibilityLabel(i18n.string(anchor.tooltipKey, fallback: anchor.tooltipFallback))
+                                } else {
+                                    Color.clear
+                                        .frame(maxWidth: .infinity, minHeight: 34)
+                                        .accessibilityHidden(true)
+                                }
+                            }
+                        }
                     }
                 }
-                .onAppear {
-                    syncCamBgCustomTab(from: controller.composition.webcamWallpaper)
-                }
-                .onChange(of: controller.composition.webcamWallpaper) { newValue in
-                    syncCamBgCustomTab(from: newValue)
-                }
-            }
 
-            // Interactive Webcam crop framing box (`lay.framing_crop_interactive`)
-            webcamCropFramingSection(palette: p)
+                // Camera background (`Original`/`Cutout`/`Blur`/`Custom`): ONLY shown when ONNX Runtime + model are present (P1-12)
+                if services.onnxSegmentationAvailable {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(i18n.string("inspector.cameraBackground")).font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
+                        HStack(spacing: 6) {
+                            camBgTile(i18n.string("inspector.camBgOriginal"), tag: "None", icon: "square-dashed", fallback: "square.dashed", palette: p)
+                            camBgTile(i18n.string("inspector.camBgCutout"), tag: "Transparent", icon: "user", fallback: "person", palette: p)
+                            camBgTile(i18n.string("inspector.camBgBlur"), tag: "Blur", icon: "sun", fallback: "aqi.medium", palette: p)
+                            camBgTile(i18n.string("inspector.camBgCustom"), tag: "Custom", icon: "image", fallback: "photo", palette: p)
+                        }
+
+                        if controller.composition.webcamBackgroundMode == "Blur" {
+                            sliderRow(
+                                i18n.string("inspector.blurIntensity"),
+                                value: $controller.composition.webcamBlurIntensity,
+                                range: 0...1,
+                                suffix: "%",
+                                scale: 100,
+                                resetValue: 0.5,
+                                undoComposition: true,
+                                palette: p
+                            )
+                        } else if controller.composition.webcamBackgroundMode == "Custom" {
+                            camCustomBgPicker(palette: p)
+                        }
+                    }
+                    .onAppear {
+                        syncCamBgCustomTab(from: controller.composition.webcamWallpaper)
+                    }
+                    .onChange(of: controller.composition.webcamWallpaper) { newValue in
+                        syncCamBgCustomTab(from: newValue)
+                    }
+                }
+
+                // Interactive Webcam crop framing box (`lay.framing_crop_interactive`)
+                webcamCropFramingSection(palette: p)
+            }
         }
     }
 
@@ -1510,40 +1524,86 @@ public struct FloatingInspectorView: View {
         }
     }
 
+    /// Exact v2.5 `32×22` mini-screen + webcam square pictogram (`RightPanes.tsx:2709-2733`).
+    private func webcamAnchorMiniGlyph(
+        fx: CGFloat,
+        fy: CGFloat,
+        active: Bool,
+        palette p: ResolvedThemePalette
+    ) -> some View {
+        let strokeColor = active ? p.brand : p.muted.opacity(0.85)
+        let fillColor = active ? p.brand : p.fg2.opacity(0.85)
+        return ZStack(alignment: .topLeading) {
+            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                .stroke(strokeColor, lineWidth: 1.75)
+                .frame(width: 29, height: 19)
+                .offset(x: 1.5, y: 1.5)
+            RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                .fill(fillColor)
+                .frame(width: 8, height: 6)
+                .offset(x: 4 + fx * 16, y: 4 + fy * 8)
+        }
+        .frame(width: 32, height: 22, alignment: .topLeading)
+    }
+
     @ViewBuilder
     private func zoom3DTiltGlyph(_ preset: Zoom3DTiltPreset, active: Bool, palette p: ResolvedThemePalette) -> some View {
+        // Pure 2D SwiftUI vector geometry matching v2.5 `FloatingInspector.tsx:222-233` (`32×22` viewBox).
+        // Avoids `.rotation3DEffect` so CoreAnimation/AppKit `cacheDisplay` always renders Left/Right trapezoids.
         let strokeColor = active ? p.fgEmphasis : p.muted
-        if preset == .orbit {
+        let activeFill = active ? p.brand.opacity(0.22) : Color.clear
+        let style = StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round)
+        switch preset {
+        case .off:
+            RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                .fill(activeFill)
+                .overlay(RoundedRectangle(cornerRadius: 1.5, style: .continuous).stroke(strokeColor, style: style))
+                .frame(width: 19, height: 11)
+                .frame(width: 32, height: 22)
+        case .orbit:
             ZStack {
                 Ellipse()
                     .strokeBorder(
                         strokeColor.opacity(0.85),
-                        style: StrokeStyle(lineWidth: 1.2, dash: [2.5, 2.0])
+                        style: StrokeStyle(lineWidth: 1.5, lineCap: .round, dash: [2.0, 2.5])
                     )
-                    .frame(width: 22, height: 11)
-                    .rotationEffect(.degrees(-14))
+                    .frame(width: 28, height: 15)
+                RoundedRectangle(cornerRadius: 1.0, style: .continuous)
+                    .fill(activeFill)
+                    .overlay(RoundedRectangle(cornerRadius: 1.0, style: .continuous).stroke(strokeColor, style: style))
+                    .frame(width: 11, height: 7)
                 Circle()
                     .fill(active ? p.brand : strokeColor)
-                    .frame(width: 4.5, height: 4.5)
-                    .offset(x: 8, y: -3)
+                    .frame(width: 4.0, height: 4.0)
+                    .offset(x: 10.5, y: -4.2)
             }
-            .frame(width: 24, height: 13)
-        } else {
-            let angle: Double = {
-                switch preset {
-                case .left: return -28
-                case .right: return 28
-                default: return 0
-                }
-            }()
-            RoundedRectangle(cornerRadius: 2.5)
-                .stroke(strokeColor, lineWidth: 1.5)
-                .background(
-                    RoundedRectangle(cornerRadius: 2.5)
-                        .fill(active ? p.brand.opacity(0.22) : Color.clear)
-                )
-                .frame(width: 18, height: 11)
-                .rotation3DEffect(.degrees(angle), axis: (0, 1, 0), perspective: 0.6)
+            .frame(width: 32, height: 22)
+        case .left:
+            let trap = Path { path in
+                path.move(to: CGPoint(x: 6.1, y: 6.2))
+                path.addLine(to: CGPoint(x: 25.9, y: 4.7))
+                path.addLine(to: CGPoint(x: 24.7, y: 17.3))
+                path.addLine(to: CGPoint(x: 7.2, y: 15.1))
+                path.closeSubpath()
+            }
+            ZStack {
+                trap.fill(activeFill)
+                trap.stroke(strokeColor, style: style)
+            }
+            .frame(width: 32, height: 22)
+        case .right:
+            let trap = Path { path in
+                path.move(to: CGPoint(x: 6.1, y: 4.7))
+                path.addLine(to: CGPoint(x: 25.9, y: 6.2))
+                path.addLine(to: CGPoint(x: 24.8, y: 15.1))
+                path.addLine(to: CGPoint(x: 7.3, y: 17.3))
+                path.closeSubpath()
+            }
+            ZStack {
+                trap.fill(activeFill)
+                trap.stroke(strokeColor, style: style)
+            }
+            .frame(width: 32, height: 22)
         }
     }
 
@@ -1739,7 +1799,8 @@ public struct FloatingInspectorView: View {
                 HStack {
                     Text(i18n.string("inspector.outputLevel")).font(.system(size: 12.5, weight: .medium)).foregroundStyle(p.fg2)
                     Spacer()
-                    Text(String(format: "%+.1f dB", abs(gainDb) < 0.05 ? 0.0 : gainDb))
+                    let shownGainDb = abs(gainDb) < 0.05 ? 0.0 : gainDb
+                    Text(shownGainDb == 0.0 ? "0.0 dB" : String(format: "%+.1f dB", shownGainDb))
                         .font(.system(size: 12, design: .monospaced))
                         .foregroundStyle(p.muted)
                 }

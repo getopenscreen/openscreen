@@ -1283,7 +1283,7 @@ pub fn build_edit_clip_dialog(deps: EditClipDialogDeps, catalog: &LocaleCatalog)
     let title_str = catalog.t_or("editor.editClipDialog.title", "Edit clip");
     dialog.set_title(&title_str);
     dialog.set_content_width(740);
-    dialog.set_content_height(610);
+    dialog.set_content_height(648);
 
     let read_clip_meta = |d: &AxcutDocument, cid: &str| {
         let clip = d.timeline.clips.iter().find(|c| c.id == cid);
@@ -2018,8 +2018,9 @@ pub fn build_edit_clip_dialog(deps: EditClipDialogDeps, catalog: &LocaleCatalog)
         ("9:16", Some(9.0 / 16.0)),
         ("1:1", Some(1.0)),
         ("4:3", Some(4.0 / 3.0)),
-        ("3:4", Some(3.0 / 4.0)),
-        ("21:9", Some(21.0 / 9.0)),
+        ("4:5", Some(4.0 / 5.0)),
+        ("16:10", Some(16.0 / 10.0)),
+        ("10:16", Some(10.0 / 16.0)),
     ];
     let free_label = catalog.t_or("settings.crop.free", "Free");
     let mut ratio_buttons: Vec<(Option<f64>, gtk4::ToggleButton)> = Vec::new();
@@ -2040,12 +2041,12 @@ pub fn build_edit_clip_dialog(deps: EditClipDialogDeps, catalog: &LocaleCatalog)
         ratio_buttons.push((ratio, b));
     }
 
+    let rot_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
     let rot_lbl = gtk4::Label::new(Some(
         &catalog.t_or("editor.editClipDialog.rotation", "Rotation"),
     ));
     rot_lbl.add_css_class("heading");
-    rot_lbl.set_margin_start(8);
-    rr_row.append(&rot_lbl);
+    rot_row.append(&rot_lbl);
     let rot0 = gtk4::ToggleButton::with_label("0°");
     rot0.add_css_class("openscreen-seg-btn");
     rot0.set_active(!was_turned);
@@ -2053,19 +2054,22 @@ pub fn build_edit_clip_dialog(deps: EditClipDialogDeps, catalog: &LocaleCatalog)
     rot180.add_css_class("openscreen-seg-btn");
     rot180.set_group(Some(&rot0));
     rot180.set_active(was_turned);
-    rr_row.append(&rot0);
-    rr_row.append(&rot180);
+    rot_row.append(&rot0);
+    rot_row.append(&rot180);
     body_box.append(&rr_row);
+    body_box.append(&rot_row);
 
     // X / Y / Width / Height numeric inputs in display pixels
-    let xy_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+    let xy_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    xy_row.set_homogeneous(true);
     let make_num = |lbl: &str, val: i32| {
-        let b = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        let b = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
         let l = gtk4::Label::new(Some(lbl));
         l.add_css_class("caption");
         let e = gtk4::Entry::new();
         e.set_text(&val.to_string());
-        e.set_width_chars(6);
+        e.set_width_chars(5);
+        e.set_hexpand(true);
         b.append(&l);
         b.append(&e);
         (b, e)
@@ -2508,7 +2512,7 @@ pub fn build_ai_settings_dialog(
     let dlg_title = catalog.t_or("editor.providerSettings.title", "AI settings");
     dialog.set_title(&dlg_title);
     dialog.set_content_width(740);
-    dialog.set_content_height(600);
+    dialog.set_content_height(680);
 
     let outer = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
     outer.add_css_class("openscreen-modal-card");
@@ -3169,7 +3173,16 @@ pub fn build_ai_settings_dialog(
                 .flatten()
                 .map(|s| s.expose().to_string())
                 .unwrap_or_default();
-            let curated = curated_models_for_provider(pid);
+            let mut curated = curated_models_for_provider(pid);
+            if pid == "openrouter" {
+                let preferred = "anthropic/claude-3.5-sonnet";
+                if let Some(pos) = curated.iter().position(|m| m == preferred) {
+                    let m = curated.remove(pos);
+                    curated.insert(0, m);
+                } else {
+                    curated.insert(0, preferred.to_string());
+                }
+            }
             let s = settings_ref.borrow();
             let (chosen_model, chosen_url, chosen_effort) = if s.llm_config.provider == pid {
                 (
@@ -3214,10 +3227,14 @@ pub fn build_ai_settings_dialog(
             .ok()
             .flatten()
             .is_some_and(|s| !s.is_empty());
-        let def_model = curated_models_for_provider(pid)
-            .into_iter()
-            .next()
-            .unwrap_or_else(|| "—".to_string());
+        let def_model = if pid == "openrouter" {
+            "anthropic/claude-3.5-sonnet".to_string()
+        } else {
+            curated_models_for_provider(pid)
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| "—".to_string())
+        };
 
         let card_btn = gtk4::Button::new();
         card_btn.add_css_class(if settings.borrow().llm_config.provider == pid {
@@ -4238,7 +4255,7 @@ pub fn build_ai_settings_dialog(
     voice_desc.set_xalign(0.0);
     voice_box.append(&voice_desc);
 
-    let fal_card = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+    let fal_card = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
     fal_card.add_css_class("openscreen-card");
 
     let fal_key_lbl = gtk4::Label::new(Some(if fr {

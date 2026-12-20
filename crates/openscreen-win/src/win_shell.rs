@@ -10537,8 +10537,9 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         let cancel = Arc::clone(&ctx.stt_cancel);
                         let stt_arc = Arc::clone(&ctx.stt_job);
                         let config_dir = ctx.state.settings_dir.clone();
-                        let (mname, _, _) = crate::settings_store::WHISPER_MODEL_SPECS
-                            [idx % crate::settings_store::WHISPER_MODEL_SPECS.len()];
+                        let catalog = openscreen_core::stt::WHISPER_DOWNLOAD_CATALOG;
+                        let entry = catalog[idx % catalog.len()];
+                        let mname = entry.display_name;
                         if let Ok(mut s) = stt_arc.lock() {
                             s.running = true;
                             s.finished = false;
@@ -10552,24 +10553,33 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         ctx.state.stt_progress_label = format!("Downloading Whisper {mname}…");
                         std::thread::spawn(move || {
                             let stt_cb = Arc::clone(&stt_arc);
-                            let res = crate::settings_store::download_whisper_model_by_index(
-                                &config_dir,
-                                idx,
-                                &cancel,
-                                move |label, done, total| {
-                                    let pct = if total > 0 {
-                                        ((done as f64 / total as f64) * 100.0).clamp(0.0, 100.0)
-                                            as f32
-                                    } else {
-                                        0.0
-                                    };
-                                    if let Ok(mut s) = stt_cb.lock() {
-                                        s.phase = SttPhase::Downloading;
-                                        s.progress_pct = pct;
-                                        s.progress_label = format!("Downloading {label} ({pct:.0}%)");
-                                    }
-                                },
-                            );
+                            let res = if let Some(shared_idx) = entry.shared_index {
+                                crate::settings_store::download_whisper_model_by_index(
+                                    &config_dir,
+                                    shared_idx,
+                                    &cancel,
+                                    move |label, done, total| {
+                                        let pct = if total > 0 {
+                                            ((done as f64 / total as f64) * 100.0).clamp(0.0, 100.0)
+                                                as f32
+                                        } else {
+                                            0.0
+                                        };
+                                        if let Ok(mut s) = stt_cb.lock() {
+                                            s.phase = SttPhase::Downloading;
+                                            s.progress_pct = pct;
+                                            s.progress_label = format!("Downloading {label} ({pct:.0}%)");
+                                        }
+                                    },
+                                )
+                            } else {
+                                let dest = config_dir
+                                    .join("stt-models")
+                                    .join("whisper-ggml")
+                                    .join(entry.target_filename);
+                                download_stt_url_with_curl(entry.download_url, &dest, None)
+                                    .map(|()| dest)
+                            };
                             let probe = probe_stt_runtime(&config_dir);
                             if let Ok(mut s) = stt_arc.lock() {
                                 s.running = false;
@@ -10601,12 +10611,18 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     }
                 }
                 InspectorControlAction::DeleteWhisperModel(idx) => {
-                    let (mname, _, _) = crate::settings_store::WHISPER_MODEL_SPECS
-                        [idx % crate::settings_store::WHISPER_MODEL_SPECS.len()];
-                    match crate::settings_store::delete_whisper_model_by_index(
-                        &ctx.state.settings_dir,
-                        idx,
-                    ) {
+                    let catalog = openscreen_core::stt::WHISPER_DOWNLOAD_CATALOG;
+                    let entry = catalog[idx % catalog.len()];
+                    let mname = entry.display_name;
+                    let res = if let Some(shared_idx) = entry.shared_index {
+                        crate::settings_store::delete_whisper_model_by_index(
+                            &ctx.state.settings_dir,
+                            shared_idx,
+                        )
+                    } else {
+                        delete_stt_files_matching(&ctx.state.settings_dir, entry.filename_prefix)
+                    };
+                    match res {
                         Ok(freed) => {
                             let mb = (freed as f64) / (1024.0 * 1024.0);
                             let probe = probe_stt_runtime(&ctx.state.settings_dir);
@@ -10622,6 +10638,79 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                             ctx.state.status_banner = Some(msg);
                         }
                     }
+                }
+                InspectorControlAction::DownloadSileroVad => {
+                    if !ctx.stt_job.lock().is_ok_and(|s| s.running) {
+                        ctx.stt_cancel.store(false, Ordering::Relaxed);
+                        let stt_arc = Arc::clone(&ctx.stt_job);
+                        let config_dir = ctx.state.settings_dir.clone();
+                        let vad = openscreen_core::stt::SILERO_VAD_MODEL;
+                        if let Ok(mut s) = stt_arc.lock() {
+                            s.running = true;
+                            s.finished = false;
+                            s.phase = SttPhase::Downloading;
+                            s.progress_pct = 0.0;
+                            s.progress_label = "Downloading Silero VAD…".into();
+                            s.pending_error = None;
+                        }
+                        ctx.state.stt_phase = SttPhase::Downloading;
+                        ctx.state.stt_progress_pct = 0.0;
+                        ctx.state.stt_progress_label = "Downloading Silero VAD…".into();
+                        std::thread::spawn(move || {
+                            let dest = config_dir
+                                .join("stt-models")
+                                .join(vad.cache_dir)
+                                .join(vad.file);
+                            let res = download_stt_url_with_curl(
+                                vad.url,
+                                &dest,
+                                Some(vad.expected_sha256),
+                            );
+                            let probe = probe_stt_runtime(&config_dir);
+                            if let Ok(mut s) = stt_arc.lock() {
+                                s.running = false;
+                                s.finished = true;
+                                s.models_disk_bytes = Some(probe.models_disk_bytes);
+                                s.pending_stt_status = Some(probe.summary);
+                                match res {
+                                    Ok(()) => {
+                                        s.phase = SttPhase::Idle;
+                                        s.progress_pct = 100.0;
+                                        let msg = "Downloaded Silero VAD model".to_string();
+                                        s.pending_settings_status = Some(msg.clone());
+                                        s.pending_status = Some(msg);
+                                    }
+                                    Err(err) => {
+                                        let msg = format!("Download failed: {err:#}");
+                                        s.phase = SttPhase::Error;
+                                        s.pending_error = Some(msg.clone());
+                                        s.pending_settings_status = Some(msg);
+                                    }
+                                }
+                            }
+                        });
+                    }
+                }
+                InspectorControlAction::DeleteSileroVad => {
+                    match delete_stt_files_matching(&ctx.state.settings_dir, "ggml-silero") {
+                        Ok(_) => {
+                            let probe = probe_stt_runtime(&ctx.state.settings_dir);
+                            ctx.state.stt_status = probe.summary;
+                            ctx.state.stt_models_disk_bytes = probe.models_disk_bytes;
+                            let msg = "Deleted Silero VAD model".to_string();
+                            ctx.state.settings_status_line = msg.clone();
+                            ctx.state.status_banner = Some(msg);
+                        }
+                        Err(err) => {
+                            let msg = format!("Delete failed: {err:#}");
+                            ctx.state.settings_status_line = msg.clone();
+                            ctx.state.status_banner = Some(msg);
+                        }
+                    }
+                }
+                InspectorControlAction::AboutSaveDiagnostics => {
+                    let msg = write_diagnostics_bundle(&ctx.state);
+                    ctx.state.status_banner = Some(msg);
                 }
                 InspectorControlAction::AboutCopyInfo => {
                     let info = format!(
@@ -12401,9 +12490,9 @@ fn spawn_stt_transcription(
     let french = ctx.state.locale.starts_with("fr");
     let stt_lang = ctx.state.stt_language.clone();
     let vocab = ctx.state.stt_vocabulary.trim().to_string();
-    let preferred_model = crate::settings_store::WHISPER_MODEL_SPECS
-        .get(ctx.state.whisper_model_idx % crate::settings_store::WHISPER_MODEL_SPECS.len())
-        .map(|(_, fname, _)| (*fname).to_string());
+    let preferred_model = openscreen_core::stt::WHISPER_DOWNLOAD_CATALOG
+        .get(ctx.state.whisper_model_idx % openscreen_core::stt::WHISPER_DOWNLOAD_CATALOG.len())
+        .map(|entry| entry.filename_prefix.to_string());
 
     ctx.stt_cancel.store(false, Ordering::Relaxed);
     let cancel = Arc::clone(&ctx.stt_cancel);
@@ -15116,6 +15205,72 @@ fn save_notes_window_text(ctx: &EditorWindowCtx) {
 
 fn toggle_notes_window(editor_hwnd: HWND, ctx: &mut EditorWindowCtx) {
     notes_window::toggle_notes_window(editor_hwnd, ctx);
+}
+
+fn download_stt_url_with_curl(
+    url: &str,
+    dest: &std::path::Path,
+    expected_sha256: Option<&str>,
+) -> anyhow::Result<()> {
+    use std::os::windows::process::CommandExt;
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = dest.with_extension("part");
+    let status = std::process::Command::new("curl.exe")
+        .args(["-fsSL", "--retry", "2", "-o"])
+        .arg(&tmp)
+        .arg(url)
+        .creation_flags(0x0800_0000)
+        .status()?;
+    if !status.success() {
+        let _ = std::fs::remove_file(&tmp);
+        anyhow::bail!("curl exited with status {status}");
+    }
+    if let Some(expected) = expected_sha256.filter(|s| !s.is_empty()) {
+        if !openscreen_core::stt::verify_sha256_file(&tmp, expected)? {
+            let _ = std::fs::remove_file(&tmp);
+            anyhow::bail!("Downloaded file failed SHA-256 verification");
+        }
+    }
+    if dest.exists() {
+        let _ = std::fs::remove_file(dest);
+    }
+    std::fs::rename(&tmp, dest)?;
+    Ok(())
+}
+
+fn delete_stt_files_matching(config_dir: &std::path::Path, prefix: &str) -> anyhow::Result<u64> {
+    let prefix_low = prefix.to_ascii_lowercase();
+    let stt_root = config_dir.join("stt-models");
+    let dirs = [
+        stt_root.join("whisper-ggml"),
+        stt_root,
+        config_dir.join("models").join("whisper-ggml"),
+        config_dir.join("models"),
+    ];
+    let mut freed = 0u64;
+    for dir in dirs {
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if name.to_ascii_lowercase().starts_with(&prefix_low) {
+                if let Ok(meta) = path.metadata() {
+                    freed = freed.saturating_add(meta.len());
+                }
+                std::fs::remove_file(&path)?;
+            }
+        }
+    }
+    Ok(freed)
 }
 
 fn write_diagnostics_bundle(state: &EditorPilotState) -> String {

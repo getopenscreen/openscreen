@@ -76,9 +76,9 @@ fn model_dir(config: PathBuf) -> PathBuf {
 impl Recognition {
     fn start(state: &EditorPilotState, path: PathBuf, duration: f64) -> Result<Self> {
         let config_dir = state.settings_dir.clone();
-        let model = crate::settings_store::WHISPER_MODEL_SPECS
+        let model = openscreen_core::stt::WHISPER_DOWNLOAD_CATALOG
             .get(state.whisper_model_idx)
-            .map(|&(_, hint, _)| format!("{hint}.bin"));
+            .map(|entry| entry.target_filename.to_string());
         let lang = state.stt_language.clone();
         let vocab = state.stt_vocabulary.trim().to_owned();
         let (sender, result) = mpsc::channel();

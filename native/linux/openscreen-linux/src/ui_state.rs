@@ -309,10 +309,19 @@ impl V4TimelineModel {
                 let s = pill.start;
                 let e = pill.end;
                 let (x, w) = make_span_x(s, e);
+                let label = match lr.preset.as_str() {
+                    "picture-in-picture" => "Picture in picture",
+                    "dual-frame" => "Dual frame",
+                    "vertical-stack" => "Vertical stack",
+                    "camera-only" => "Camera only",
+                    "no-webcam" => "No webcam",
+                    other => other,
+                }
+                .to_string();
                 pills.push(TimelinePill {
                     id: lr.id.clone(),
                     lane: TimelineTrackLane::Layout,
-                    label: lr.preset.as_str().to_string(),
+                    label,
                     start_sec: s,
                     end_sec: e,
                     x,
@@ -1194,7 +1203,19 @@ fn legacy_recording_mute(range: &openscreen_core::document::AxcutRange, duration
 
 pub fn is_recording_muted(doc: &AxcutDocument) -> bool {
     let duration = timeline_span_duration_sec(doc).max(1.0);
+    let legacy_bool_muted = doc
+        .legacy_editor
+        .as_ref()
+        .and_then(|v| v.as_object())
+        .is_some_and(|m| {
+            m.get("audioMuted")
+                .or_else(|| m.get("recordingMuted"))
+                .or_else(|| m.get("muted"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+        });
     openscreen_core::scene::recording_muted(doc)
+        || legacy_bool_muted
         || doc
             .timeline
             .mute_ranges

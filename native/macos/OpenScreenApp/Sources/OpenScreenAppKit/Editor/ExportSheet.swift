@@ -315,6 +315,7 @@ public struct ExportSheetView: View {
         i18n: LocalizationManager,
         services: AppServicesStore = .shared,
         coordinator: NativeExportCoordinator? = nil,
+        initialFormat: NativeExportFormat = .mp4,
         hostSize: CGSize? = nil,
         onClose: (() -> Void)? = nil
     ) {
@@ -322,6 +323,7 @@ public struct ExportSheetView: View {
         self.i18n = i18n
         self.services = services
         self._coordinator = StateObject(wrappedValue: coordinator ?? NativeExportCoordinator())
+        self._format = State(initialValue: initialFormat)
         self.hostSize = hostSize
         self.onClose = onClose
     }

@@ -139,6 +139,10 @@ struct Pane {
     extend: gtk4::Button,
     captions: gtk4::ToggleButton,
     status: gtk4::Label,
+    status_box: gtk4::Box,
+    progress_box: gtk4::Box,
+    progress_bar: gtk4::ProgressBar,
+    empty_lbl: gtk4::Label,
     spinner: gtk4::Spinner,
     generate: gtk4::Button,
     mic: gtk4::Button,
@@ -321,18 +325,46 @@ impl TranscriptPaneWidget {
         menu.append(&erase);
         menu.append(&cut);
         overlay.add_overlay(&menu);
+        let empty_lbl = gtk4::Label::new(Some(
+            "No transcript yet — click Transcribe to generate one.",
+        ));
+        empty_lbl.add_css_class("caption");
+        empty_lbl.add_css_class("openscreen-muted");
+        empty_lbl.set_wrap(true);
+        empty_lbl.set_justify(gtk4::Justification::Center);
+        empty_lbl.set_halign(gtk4::Align::Center);
+        empty_lbl.set_valign(gtk4::Align::Center);
+        empty_lbl.set_can_target(false);
+        empty_lbl.set_margin_start(16);
+        empty_lbl.set_margin_end(16);
+        empty_lbl.set_visible(false);
+        overlay.add_overlay(&empty_lbl);
         root.append(&overlay);
+        let status_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        status_box.add_css_class("openscreen-card");
+        status_box.set_visible(false);
         let status = gtk4::Label::new(None);
         status.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        status.set_wrap(true);
         status.set_xalign(0.);
+        status.set_hexpand(true);
         status.add_css_class("caption");
-        status.set_visible(false);
-        let progress = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        let progress_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        progress_box.set_visible(false);
         let spinner = gtk4::Spinner::new();
         spinner.set_visible(false);
-        progress.append(&spinner);
-        progress.append(&status);
-        root.append(&progress);
+        let progress_bar = gtk4::ProgressBar::new();
+        progress_bar.set_hexpand(true);
+        progress_bar.set_valign(gtk4::Align::Center);
+        progress_bar.set_show_text(true);
+        progress_bar.set_text(Some("Transcribing…"));
+        progress_bar.set_fraction(0.0);
+        progress_bar.set_visible(false);
+        progress_box.append(&spinner);
+        progress_box.append(&progress_bar);
+        status_box.append(&status);
+        root.append(&progress_box);
+        root.append(&status_box);
         let footer = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
         let edit_controls = gtk4::Box::new(gtk4::Orientation::Horizontal, 2);
         edit_controls.set_hexpand(true);
@@ -381,6 +413,10 @@ impl TranscriptPaneWidget {
             extend,
             captions,
             status,
+            status_box,
+            progress_box,
+            progress_bar,
+            empty_lbl,
             spinner,
             generate,
             mic,
@@ -595,11 +631,12 @@ impl TranscriptPaneWidget {
         p.fill_voice.set_label(choose("+ Voix", "+ Voice"));
         p.fill_cam.set_label(choose("+ Caméra", "+ Camera"));
         p.extend.set_label(choose("Prolonger", "Extend"));
-        p.generate.set_label(if p.cursor.borrow().generating() {
-            choose("Annuler", "Cancel")
-        } else {
-            choose("Générer", "Generate")
-        });
+        p.empty_lbl.set_text(choose(
+            "Aucune transcription — cliquez sur Transcrire pour en générer une.",
+            "No transcript yet — click Transcribe to generate one.",
+        ));
+        p.progress_bar.set_text(Some(choose("Transcription…", "Transcribing…")));
+        p.generate.set_label(&p.generate_label());
         for (button, french, english) in [
             (
                 &p.transcribe,
@@ -692,10 +729,44 @@ impl Pane {
     fn fr(&self) -> bool {
         self.catalog.borrow().locale.starts_with("fr")
     }
+    fn generate_label(&self) -> String {
+        let fr = self.fr();
+        if self.cursor.borrow().generating() {
+            return if fr { "Annuler" } else { "Cancel" }.to_string();
+        }
+        let s = self.snapshot();
+        let mut count = 0usize;
+        let mut in_voice = false;
+        let mut in_cam = false;
+        for p in &s.pieces {
+            let need_voice = (p.edited || p.synth) && !p.generated;
+            if need_voice && !in_voice {
+                count += 1;
+            }
+            in_voice = need_voice;
+            if p.camera && !in_cam {
+                count += 1;
+            }
+            in_cam = p.camera;
+        }
+        if count > 0 {
+            if fr {
+                format!("Générer ({count})")
+            } else {
+                format!("Generate ({count})")
+            }
+        } else if fr {
+            "Générer".to_string()
+        } else {
+            "Generate".to_string()
+        }
+    }
     fn message(&self, text: &str) {
         self.status.set_text(text);
         self.status.set_tooltip_text(Some(text));
-        self.status.set_visible(!text.is_empty());
+        let show = !text.is_empty();
+        self.status.set_visible(show);
+        self.status_box.set_visible(show);
     }
     fn snapshot(&self) -> Rc<Sheet> {
         self.sheet.borrow().clone()
@@ -746,6 +817,8 @@ impl Pane {
             .set_visible(openscreen_core::narration::shortage(&self.doc.borrow(), &n) > EPS);
         drop(n);
         self.sheet.replace(s);
+        self.update_empty_state();
+        self.generate.set_label(&self.generate_label());
         self.gutter.queue_draw();
         if !local || self.locked() {
             self.menu.set_visible(false);
@@ -832,6 +905,10 @@ impl Pane {
                 label,
             });
         };
+        let has_words = s.pieces.iter().any(|p| !p.gap());
+        if !has_words {
+            return;
+        }
         let speeds = openscreen_core::audio_live::doc_speed_spans(&doc);
         for (idx, p) in s.pieces.iter().enumerate() {
             let (_, y, h) = self.position(p.range.start);
@@ -942,17 +1019,38 @@ impl Pane {
         let n = self.cursor.borrow();
         n.recording || n.transcribing || n.generating()
     }
+    fn update_empty_state(&self) {
+        let s = self.snapshot();
+        let has_words = s.pieces.iter().any(|p| !p.gap());
+        let n = self.cursor.borrow();
+        self.empty_lbl
+            .set_visible(!has_words && !n.transcribing && !n.recording);
+    }
     fn update_controls(&self) {
         let n = self.cursor.borrow();
+        let busy = n.generating() || n.transcribing;
         self.edit_controls.set_sensitive(!self.locked());
-        self.spinner.set_visible(n.generating() || n.transcribing);
-        self.spinner.set_spinning(n.generating() || n.transcribing);
+        self.progress_box.set_visible(busy);
+        self.spinner.set_visible(busy);
+        self.spinner.set_spinning(busy);
+        self.progress_bar.set_visible(n.transcribing);
+        if n.transcribing {
+            self.progress_bar.set_text(Some(if self.fr() {
+                "Transcription…"
+            } else {
+                "Transcribing…"
+            }));
+            self.progress_bar.pulse();
+        }
         self.transcribe.set_sensitive(!self.locked());
         self.captions.set_sensitive(!n.generating());
         self.mic.set_sensitive(!n.generating() && !n.transcribing);
         self.generate.set_sensitive(!n.recording && !n.transcribing);
         self.view.set_sensitive(!n.generating());
         self.menu.set_visible(false);
+        drop(n);
+        self.update_empty_state();
+        self.generate.set_label(&self.generate_label());
     }
     fn show_menu(&self) {
         let n = self.cursor.borrow();

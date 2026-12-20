@@ -228,31 +228,33 @@ impl ZeroCopyGpuPipeline {
                 )?;
             }
             Visual::Narration(D::Row { gutter, .. }) => {
-                let g = gutter as f32;
-                let color = t.muted;
-                self.draw_text(
-                    &ctl.label,
-                    RectF {
-                        x: r.x + 17.,
-                        width: (g - 24.).max(16.),
-                        ..r
-                    },
-                    10.4,
-                    normal,
-                    FontFamilyKind::UiTabular,
-                    Trailing,
-                    color,
-                    locale,
-                )?;
-                rule(r.x + g - 3., r.y, 1., r.height, t.border_soft)?;
-                rule(r.x + g - 6., cy, 3., 1., color)?;
-                rule(
-                    r.x + g,
-                    r.y + r.height - 0.8,
-                    r.width - g,
-                    0.8,
-                    t.border_soft,
-                )?;
+                if !ctl.label.is_empty() {
+                    let g = gutter as f32;
+                    let color = t.muted;
+                    self.draw_text(
+                        &ctl.label,
+                        RectF {
+                            x: r.x + 17.,
+                            width: (g - 24.).max(16.),
+                            ..r
+                        },
+                        10.4,
+                        normal,
+                        FontFamilyKind::UiTabular,
+                        Trailing,
+                        color,
+                        locale,
+                    )?;
+                    rule(r.x + g - 3., r.y, 1., r.height, t.border_soft)?;
+                    rule(r.x + g - 6., cy, 3., 1., color)?;
+                    rule(
+                        r.x + g,
+                        r.y + r.height - 0.8,
+                        r.width - g,
+                        0.8,
+                        t.border_soft,
+                    )?;
+                }
             }
             Visual::Narration(D::Meter) => {
                 fill(

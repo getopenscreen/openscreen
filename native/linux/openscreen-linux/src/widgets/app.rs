@@ -1770,7 +1770,7 @@ impl OpenScreenAppWindow {
         split.set_shrink_start_child(false);
         split.set_shrink_end_child(false);
         split.set_resize_end_child(false);
-        split.set_position(615);
+        split.set_position(535);
         edit_vbox.append(&split);
         mode_stack.add_named(&edit_vbox, Some("edit"));
 

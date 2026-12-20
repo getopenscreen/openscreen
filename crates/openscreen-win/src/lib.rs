@@ -6450,8 +6450,14 @@ mod tests {
             .iter()
             .find(|c| c.id == "sel.zoom.5")
             .expect("4th zoom preset button with custom scale");
-        assert_eq!(fourth_custom.label, "2.8×");
-        assert!(fourth_custom.active);
+        assert_eq!(fourth_custom.label, "3.5×");
+        assert!(!fourth_custom.active);
+        let hdr_custom = lay_custom
+            .inspector_controls
+            .iter()
+            .find(|c| c.id == "sel.zoom.lvlHdr")
+            .expect("zoom level header with custom scale");
+        assert_eq!(hdr_custom.value_label, "2.8×");
     }
 
     #[test]

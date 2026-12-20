@@ -595,14 +595,20 @@ pub fn build_avatar_studio_dialog(deps: AvatarStudioDeps, catalog: &LocaleCatalo
             cr.rectangle(0.0, 0.0, wf, hf);
             let _ = cr.fill();
 
-            // Ruler ticks (extra vertical headroom so ascenders/descenders never clip)
+            // Ruler ticks & timestamps (explicit Cairo font + headroom so labels never disappear/clip)
             let ruler_h = 28.0;
-            cr.set_source_rgba(0.60, 0.66, 0.74, 0.80);
+            cr.select_font_face(
+                "Sans",
+                gtk4::cairo::FontSlant::Normal,
+                gtk4::cairo::FontWeight::Normal,
+            );
             cr.set_font_size(10.5);
             let ticks = 8usize;
             for i in 0..=ticks {
                 let frac = i as f64 / ticks as f64;
                 let tx = frac * (wf - 8.0) + 4.0;
+                cr.set_source_rgba(0.60, 0.66, 0.74, 0.85);
+                cr.set_line_width(1.0);
                 cr.move_to(tx, 0.0);
                 cr.line_to(tx, 6.0);
                 let _ = cr.stroke();
@@ -613,7 +619,8 @@ pub fn build_avatar_studio_dialog(deps: AvatarStudioDeps, catalog: &LocaleCatalo
                 } else {
                     tx + 2.0
                 };
-                cr.move_to(lx, 21.0);
+                cr.set_source_rgba(0.76, 0.82, 0.90, 0.95);
+                cr.move_to(lx, 20.0);
                 let _ = cr.show_text(&label);
             }
 

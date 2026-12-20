@@ -631,6 +631,12 @@ public final class AppDocumentController: ObservableObject {
         )
     }
 
+    /// Converts linear click sound gain (`0.0...1.0`, e.g. `0.7 -> -3.1 dB`) into clamped dB (`-24.0...0.0`).
+    public static func clickVolumeDb(fromLinearGain linear: Double) -> Double {
+        let clampedLinear = max(0.001, linear)
+        return max(-24.0, min(0.0, 20.0 * log10(clampedLinear)))
+    }
+
     public static func makeSampleDemoDocument() -> AxcutDocumentModel {
         let now = ISO8601DateFormatter().string(from: Date())
         let assetId = "asset_screen_1"
@@ -1224,7 +1230,11 @@ public final class AppDocumentController: ObservableObject {
         }
         if case let .bool(ci) = legacy["cursorClickImpact"] { next.clickImpact = ci }
         if case let .bool(csnd) = legacy["cursorClickSound"] { next.cursorClickSound = csnd }
-        if let cdb = num("cursorClickSoundGainDb") { next.cursorClickSoundGainDb = max(-24.0, min(0.0, cdb)) }
+        if let cdb = num("cursorClickSoundGainDb") {
+            next.cursorClickSoundGainDb = max(-24.0, min(0.0, cdb))
+        } else if let linear = num("cursorClickSoundVolume") ?? num("clickSoundVolume") {
+            next.cursorClickSoundGainDb = Self.clickVolumeDb(fromLinearGain: linear)
+        }
         if case let .array(arr) = legacy["cursorAsArrow"] {
             next.cursorAsArrow = arr.compactMap {
                 if case let .string(s) = $0 { return s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }

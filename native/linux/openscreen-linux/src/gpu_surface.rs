@@ -1137,6 +1137,36 @@ impl InteractivePreviewStage {
             let cam_flag = Rc::clone(&has_composited_webcam);
             let fallback_cam_ref = Rc::clone(&latest_webcam);
             overlay_canvas.set_draw_func(move |_area, cr, width, height| {
+                let doc_is_empty = doc_ref.borrow().timeline.clips.is_empty();
+                if doc_is_empty {
+                    let wf = width as f64;
+                    let hf = height as f64;
+                    cr.select_font_face(
+                        "Sans",
+                        gtk4::cairo::FontSlant::Normal,
+                        gtk4::cairo::FontWeight::Bold,
+                    );
+                    cr.set_font_size(15.0);
+                    cr.set_source_rgba(0.82, 0.86, 0.92, 0.88);
+                    let title = "No clips yet";
+                    if let Ok(ext) = cr.text_extents(title) {
+                        cr.move_to((wf - ext.width()) * 0.5, hf * 0.5 - 6.0);
+                        let _ = cr.show_text(title);
+                    }
+                    cr.select_font_face(
+                        "Sans",
+                        gtk4::cairo::FontSlant::Normal,
+                        gtk4::cairo::FontWeight::Normal,
+                    );
+                    cr.set_font_size(12.0);
+                    cr.set_source_rgba(0.58, 0.64, 0.72, 0.78);
+                    let sub = "Import media or start a recording to begin editing.";
+                    if let Ok(ext) = cr.text_extents(sub) {
+                        cr.move_to((wf - ext.width()) * 0.5, hf * 0.5 + 16.0);
+                        let _ = cr.show_text(sub);
+                    }
+                    return;
+                }
                 let mut m = model_ref.borrow_mut();
                 let has_selected = m.selected_overlay_id.is_some();
                 let is_pip_drag = m.pip_dragging;

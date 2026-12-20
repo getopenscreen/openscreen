@@ -567,6 +567,7 @@ impl HeaderBarWidget {
         export_btn.add_css_class("openscreen-export-btn");
         export_btn.set_valign(gtk4::Align::Center);
         export_btn.set_margin_end(8);
+        export_btn.set_sensitive(false);
         let exp_inner = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
         exp_inner.append(&lucide_image(
             VectorIcon::Download,

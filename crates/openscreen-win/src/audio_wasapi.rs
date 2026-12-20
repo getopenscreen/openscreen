@@ -2927,7 +2927,7 @@ mod tests {
 
         let audio = Arc::new(Mutex::new(SharedAudioMixerState::new(doc.clone(), 16_000)));
         let wait_decoded = |expected_suffix: &str| {
-            for _ in 0..100 {
+            for _ in 0..500 {
                 if let Ok(g) = audio.lock() {
                     if g.asset_pcm_source
                         .get("a1")

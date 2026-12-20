@@ -721,8 +721,8 @@ public struct EditorCompositionSettings: Equatable, Sendable {
     public var framePreset: FramePreset = .none
     public var frameTheme: String = "Dark"
     public var shadowLevel: String = "Medium"
-    public var padding: Double = 45
-    public var cornerRadius: Double = 12
+    public var padding: Double = 50
+    public var cornerRadius: Double = 40
     public var shadowIntensity: Double = 0.45
     public var motionBlur: Double = 0.0
     public var aspectRatio: String = "16:9"
@@ -749,7 +749,7 @@ public struct EditorCompositionSettings: Equatable, Sendable {
     public var webcamBlurIntensity: Double = 0.5
     public var webcamWallpaper: String = "#10b981"
     public var webcamShadow: String = "Medium"
-    public var webcamMirror: Bool = true
+    public var webcamMirror: Bool = false
     public var webcamReactiveZoom: Bool = true
     public var webcamNormalizedX: Double = 0.86
     public var webcamNormalizedY: Double = 0.80

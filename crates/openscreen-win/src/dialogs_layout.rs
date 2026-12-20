@@ -78,7 +78,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
             // Done card (+ First-Export GitHub Star callout), Error card, or CPU-WARP notice.
             let is_gif = state.export_format == "gif";
             let is_busy = state.export_is_busy();
-            let gif_extra_h = if is_gif { 114.0_f32 } else { 0.0 };
+            let gif_extra_h = if is_gif { 138.0_f32 } else { 0.0 };
             let cpu_banner_h = if state.export_used_cpu_compositor
                 && state.export_phase != ExportPhase::Done
             {
@@ -171,8 +171,57 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
             }
             y += 64.0;
 
+            // Row 2: Frame rate (`15 | 20 | 25 | 30` for GIF — matches v2.5 order: Format → Frame rate → Size → Loop → summary)
+            // For MP4: Quality (`720p | 1080p | Source`) → Frame rate (`24 | 30 | 60`).
+            let (gif_base_w, gif_base_h) = openscreen_core::scene::compute_export_dimensions(
+                &state.doc,
+                "Source",
+                Some(&state.aspect_ratio),
+            );
+            let gif_choices = openscreen_core::export::compute_gif_size_choices(gif_base_w, gif_base_h);
             if is_gif {
-                // Row 2 (GIF): 2×2 non-upscaling Size preset grid (`Original`/`Large`/`Medium`/`Small`)
+                body_ctrls.push(PanelControl {
+                    id: "dlg.fps.hdr".into(),
+                    rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                    kind: PanelControlKind::SectionHeader,
+                    label: state.tr("editor.exportDialog.frameRate", "Frame rate").to_string(),
+                    value_label: String::new(),
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::None,
+                });
+                y += 23.0;
+                let fps_opts: &[u32] = &[15, 20, 25, 30];
+                let n_fps = fps_opts.len() as f32;
+                let fpw = (iw - (n_fps - 1.0) * 10.0) / n_fps;
+                for (i, &fps) in fps_opts.iter().enumerate() {
+                    body_ctrls.push(PanelControl {
+                        id: format!("dlg.fps.{fps}"),
+                        rect: RectF {
+                            x: ix + (i as f32) * (fpw + 10.0),
+                            y,
+                            width: fpw,
+                            height: 35.0,
+                        },
+                        kind: PanelControlKind::PillButton,
+                        label: format!("{fps}"),
+                        value_label: String::new(),
+                        active: state.export_fps == fps,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: if is_busy {
+                            InspectorControlAction::None
+                        } else {
+                            InspectorControlAction::DialogSelectFps(fps)
+                        },
+                    });
+                }
+                y += 45.0;
+
+                // Row 3 (GIF): 2×2 non-upscaling Size preset grid (`Original`/`Large`/`Medium`/`Small`)
                 body_ctrls.push(PanelControl {
                     id: "dlg.gifSize.hdr".into(),
                     rect: RectF { x: ix, y, width: iw, height: 18.0 },
@@ -186,14 +235,8 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                     action: InspectorControlAction::None,
                 });
                 y += 23.0;
-                let (base_w, base_h) = openscreen_core::scene::compute_export_dimensions(
-                    &state.doc,
-                    "Source",
-                    Some(&state.aspect_ratio),
-                );
-                let choices = openscreen_core::export::compute_gif_size_choices(base_w, base_h);
                 let gw = (iw - 10.0) * 0.5;
-                for (i, &(preset, cw, ch)) in choices.iter().enumerate() {
+                for (i, &(preset, cw, ch)) in gif_choices.iter().enumerate() {
                     let col = i % 2;
                     let row = i / 2;
                     body_ctrls.push(PanelControl {
@@ -218,8 +261,52 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                         },
                     });
                 }
-                let size_rows = choices.len().div_ceil(2).max(1);
+                let size_rows = gif_choices.len().div_ceil(2).max(1);
                 y += (size_rows as f32) * 56.0 + 4.0;
+
+                // Loop GIF toggle + visible summary line (`15 FPS · Medium (W × H) · Loop on`)
+                let (picked_preset, picked_w, picked_h) = gif_choices
+                    .iter()
+                    .copied()
+                    .find(|&(p, _, _)| p == state.export_gif_size)
+                    .or_else(|| gif_choices.last().copied())
+                    .unwrap_or((openscreen_core::export::GifSizePreset::Original, gif_base_w, gif_base_h));
+                let summary = format!(
+                    "{} FPS · {} ({picked_w} × {picked_h}) · {}",
+                    state.export_fps,
+                    picked_preset.label(),
+                    if state.export_gif_loop { "Loop on" } else { "Loop off" }
+                );
+                body_ctrls.push(PanelControl {
+                    id: "dlg.gifLoop".into(),
+                    rect: RectF { x: ix, y, width: iw, height: 34.0 },
+                    kind: PanelControlKind::ToggleRow,
+                    label: state.tr("editor.exportDialog.loopGif", "Loop GIF").to_string(),
+                    value_label: summary.clone(),
+                    active: state.export_gif_loop,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: if is_busy {
+                        InspectorControlAction::None
+                    } else {
+                        InspectorControlAction::ToggleExportGifLoop
+                    },
+                });
+                y += 36.0;
+                body_ctrls.push(PanelControl {
+                    id: "dlg.gifSummary".into(),
+                    rect: RectF { x: ix, y, width: iw, height: 20.0 },
+                    kind: PanelControlKind::SectionHeader,
+                    label: summary,
+                    value_label: String::new(),
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::None,
+                });
+                y += 26.0;
             } else {
                 // Row 2 (MP4): Quality (exact v2.5.0 label `"Quality"`, y=207, cards y=230..282)
                 body_ctrls.push(PanelControl {
@@ -265,91 +352,48 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                     });
                 }
                 y += 67.0;
-            }
 
-            // Row 3: Frame rate (`24 | 30 | 60` for MP4, `15 | 20 | 25 | 30` for GIF)
-            body_ctrls.push(PanelControl {
-                id: "dlg.fps.hdr".into(),
-                rect: RectF { x: ix, y, width: iw, height: 18.0 },
-                kind: PanelControlKind::SectionHeader,
-                label: state.tr("editor.exportDialog.frameRate", "Frame rate").to_string(),
-                value_label: String::new(),
-                active: false,
-                slider_frac: 0.0,
-                swatch_colors: None,
-                visual: ControlVisual::Default,
-                action: InspectorControlAction::None,
-            });
-            y += 23.0;
-            let fps_opts: &[u32] = if is_gif {
-                &[15, 20, 25, 30]
-            } else {
-                &[24, 30, 60]
-            };
-            let n_fps = fps_opts.len() as f32;
-            let fpw = (iw - (n_fps - 1.0) * 10.0) / n_fps;
-            for (i, &fps) in fps_opts.iter().enumerate() {
+                // Row 3 (MP4): Frame rate (`24 | 30 | 60`)
                 body_ctrls.push(PanelControl {
-                    id: format!("dlg.fps.{fps}"),
-                    rect: RectF {
-                        x: ix + (i as f32) * (fpw + 10.0),
-                        y,
-                        width: fpw,
-                        height: 35.0,
-                    },
-                    kind: PanelControlKind::PillButton,
-                    label: format!("{fps}"),
+                    id: "dlg.fps.hdr".into(),
+                    rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                    kind: PanelControlKind::SectionHeader,
+                    label: state.tr("editor.exportDialog.frameRate", "Frame rate").to_string(),
                     value_label: String::new(),
-                    active: state.export_fps == fps,
+                    active: false,
                     slider_frac: 0.0,
                     swatch_colors: None,
                     visual: ControlVisual::Default,
-                    action: if is_busy {
-                        InspectorControlAction::None
-                    } else {
-                        InspectorControlAction::DialogSelectFps(fps)
-                    },
+                    action: InspectorControlAction::None,
                 });
-            }
-            y += 45.0;
-
-            if is_gif {
-                // Loop GIF toggle + summary line (`15 FPS · Medium (W × H) · Loop on`)
-                let (base_w, base_h) = openscreen_core::scene::compute_export_dimensions(
-                    &state.doc,
-                    "Source",
-                    Some(&state.aspect_ratio),
-                );
-                let choices = openscreen_core::export::compute_gif_size_choices(base_w, base_h);
-                let (picked_preset, picked_w, picked_h) = choices
-                    .iter()
-                    .copied()
-                    .find(|&(p, _, _)| p == state.export_gif_size)
-                    .or_else(|| choices.last().copied())
-                    .unwrap_or((openscreen_core::export::GifSizePreset::Original, base_w, base_h));
-                let summary = format!(
-                    "{} FPS · {} ({picked_w} × {picked_h}) · {}",
-                    state.export_fps,
-                    picked_preset.label(),
-                    if state.export_gif_loop { "Loop on" } else { "Loop off" }
-                );
-                body_ctrls.push(PanelControl {
-                    id: "dlg.gifLoop".into(),
-                    rect: RectF { x: ix, y, width: iw, height: 34.0 },
-                    kind: PanelControlKind::ToggleRow,
-                    label: state.tr("editor.exportDialog.loopGif", "Loop GIF").to_string(),
-                    value_label: summary,
-                    active: state.export_gif_loop,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: if is_busy {
-                        InspectorControlAction::None
-                    } else {
-                        InspectorControlAction::ToggleExportGifLoop
-                    },
-                });
-                y += 42.0;
+                y += 23.0;
+                let fps_opts: &[u32] = &[24, 30, 60];
+                let n_fps = fps_opts.len() as f32;
+                let fpw = (iw - (n_fps - 1.0) * 10.0) / n_fps;
+                for (i, &fps) in fps_opts.iter().enumerate() {
+                    body_ctrls.push(PanelControl {
+                        id: format!("dlg.fps.{fps}"),
+                        rect: RectF {
+                            x: ix + (i as f32) * (fpw + 10.0),
+                            y,
+                            width: fpw,
+                            height: 35.0,
+                        },
+                        kind: PanelControlKind::PillButton,
+                        label: format!("{fps}"),
+                        value_label: String::new(),
+                        active: state.export_fps == fps,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: if is_busy {
+                            InspectorControlAction::None
+                        } else {
+                            InspectorControlAction::DialogSelectFps(fps)
+                        },
+                    });
+                }
+                y += 45.0;
             }
 
             // Inline Done / Star action buttons (cards themselves are drawn in `gpu_dialogs.rs`)
@@ -1906,13 +1950,13 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                     });
                     y += 48.0;
 
-                    let (w_name, _, w_size) = crate::settings_store::WHISPER_MODEL_SPECS
-                        [state.whisper_model_idx % crate::settings_store::WHISPER_MODEL_SPECS.len()];
+                    let active_entry = &openscreen_core::stt::WHISPER_DOWNLOAD_CATALOG
+                        [state.whisper_model_idx % openscreen_core::stt::WHISPER_DOWNLOAD_CATALOG.len()];
                     body_ctrls.push(PanelControl {
                         id: "dlg.set.whisper".into(),
                         rect: RectF { x: ix, y, width: iw, height: 34.0 },
                         kind: PanelControlKind::PillButton,
-                        label: format!("Active Model: {w_name} ({w_size})"),
+                        label: format!("Active Model: {} ({})", active_entry.display_name, active_entry.size_label),
                         value_label: "▾".into(),
                         active: state
                             .open_dropdown
@@ -1925,23 +1969,25 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                     });
                     y += 44.0;
 
-                    for (wi, &(mname, hint, msize)) in
-                        crate::settings_store::WHISPER_MODEL_SPECS.iter().enumerate()
+                    for (wi, entry) in
+                        openscreen_core::stt::WHISPER_DOWNLOAD_CATALOG.iter().enumerate()
                     {
                         let installed = crate::settings_store::resolve_installed_whisper_model(
                             &state.settings_dir,
-                            Some(&format!("{hint}.bin")),
+                            Some(entry.target_filename),
                         )
                         .is_some_and(|p| {
                             p.file_name()
                                 .and_then(|n| n.to_str())
-                                .is_some_and(|n| n.to_ascii_lowercase().contains(hint))
+                                .is_some_and(|n| {
+                                    n.to_ascii_lowercase().starts_with(entry.filename_prefix)
+                                })
                         });
                         body_ctrls.push(PanelControl {
                             id: format!("dlg.set.whisper.row.{wi}"),
                             rect: RectF { x: ix, y, width: iw - 102.0, height: 32.0 },
                             kind: PanelControlKind::PillButton,
-                            label: format!("{mname} · {msize}"),
+                            label: format!("{} · {}", entry.display_name, entry.size_label),
                             value_label: if installed {
                                 "✓ Installed"
                             } else {
@@ -1976,7 +2022,48 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                         });
                         y += 38.0;
                     }
-                    y += 8.0;
+                    // Silero VAD voice-activity detector row
+                    let vad_installed =
+                        crate::settings_store::resolve_installed_vad_model(&state.settings_dir)
+                            .is_some();
+                    body_ctrls.push(PanelControl {
+                        id: "dlg.set.vad.row".into(),
+                        rect: RectF { x: ix, y, width: iw - 102.0, height: 32.0 },
+                        kind: PanelControlKind::PillButton,
+                        label: "Silero VAD · 885 KB".into(),
+                        value_label: if vad_installed {
+                            "✓ Installed"
+                        } else {
+                            "Not installed"
+                        }
+                        .into(),
+                        active: vad_installed,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::None,
+                    });
+                    body_ctrls.push(PanelControl {
+                        id: "dlg.set.vad.act".into(),
+                        rect: RectF { x: ix + iw - 94.0, y, width: 94.0, height: 32.0 },
+                        kind: PanelControlKind::PillButton,
+                        label: if vad_installed { "Delete" } else { "Download" }.into(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: if vad_installed {
+                            ControlVisual::DangerOutline
+                        } else {
+                            ControlVisual::Default
+                        },
+                        action: if vad_installed {
+                            InspectorControlAction::DeleteSileroVad
+                        } else {
+                            InspectorControlAction::DownloadSileroVad
+                        },
+                    });
+                    y += 42.0;
 
                     body_ctrls.push(PanelControl {
                         id: "dlg.set.stt.langHdr".into(),
@@ -3330,7 +3417,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
             let fy = panel.y + panel.height - 50.0;
             ctrls.push(PanelControl {
                 id: "dlg.about.copy".into(),
-                rect: RectF { x: ix, y: fy, width: 120.0, height: 34.0 },
+                rect: RectF { x: ix, y: fy, width: 104.0, height: 34.0 },
                 kind: PanelControlKind::PillButton,
                 label: state.tr("common.actions.copy", "Copy info").to_string(),
                 value_label: String::new(),
@@ -3341,8 +3428,22 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                 action: InspectorControlAction::AboutCopyInfo,
             });
             ctrls.push(PanelControl {
+                id: "dlg.about.diagnostics".into(),
+                rect: RectF { x: ix + 112.0, y: fy, width: 146.0, height: 34.0 },
+                kind: PanelControlKind::PillButton,
+                label: state
+                    .tr("common.actions.saveDiagnostics", "Save Diagnostics")
+                    .to_string(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::AboutSaveDiagnostics,
+            });
+            ctrls.push(PanelControl {
                 id: "dlg.about.close".into(),
-                rect: RectF { x: ix + iw - 108.0, y: fy, width: 108.0, height: 34.0 },
+                rect: RectF { x: ix + iw - 96.0, y: fy, width: 96.0, height: 34.0 },
                 kind: PanelControlKind::ActionButton,
                 label: state.tr("common.actions.close", "Close").to_string(),
                 value_label: String::new(),

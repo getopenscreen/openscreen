@@ -669,7 +669,7 @@ impl V4TimelineWidget {
         let drawing_area = gtk4::DrawingArea::new();
         drawing_area.set_hexpand(true);
         drawing_area.set_vexpand(true);
-        drawing_area.set_content_height(132);
+        drawing_area.set_content_height(196);
         drawing_area.set_focusable(true);
         drawing_area.set_has_tooltip(true);
         mark_custom_cursor(&drawing_area);
@@ -687,6 +687,8 @@ impl V4TimelineWidget {
         navigator_area.set_hexpand(true);
         navigator_area.set_vexpand(false);
         navigator_area.set_content_height(24);
+        navigator_area.set_margin_top(2);
+        navigator_area.set_margin_bottom(2);
         navigator_area.set_tooltip_text(Some(
             "Drag thumb to pan · Drag edges to zoom · Double-click to fit",
         ));
@@ -1825,11 +1827,8 @@ pub fn clip_pencil_badge_hit(pill: &TimelinePill, x: f64, y: f64) -> bool {
 
 pub fn clip_trash_badge_center(pill: &TimelinePill) -> Option<(f64, f64, f64)> {
     if pill.lane == TimelineTrackLane::Clip && pill.width >= 76.0 {
-        Some((
-            pill.x + pill.width - 20.0,
-            pill.y + (pill.height * 0.5).min(24.0),
-            12.0,
-        ))
+        let r = 11.0_f64.min((pill.height * 0.5 - 2.0).max(7.0));
+        Some((pill.x + pill.width - 20.0, pill.y + pill.height * 0.5, r))
     } else {
         None
     }
@@ -2107,27 +2106,51 @@ fn lane_count(model: &V4TimelineModel) -> u32 {
     5 + u32::from(has_layout) + u32::from(has_fx)
 }
 
+// Compute crisp vertical geometry for lanes + clip track with reserved bottom margin
+// so the navigator bar below never overlaps or clips the bottom of clip pills.
+fn lane_layout_metrics(model: &V4TimelineModel, height: f64) -> (f64, f64, f64, f64, f64) {
+    let scale = ((height - 172.) / (318. - 172.)).clamp(0., 1.);
+    let count = f64::from(lane_count(model));
+    let top = 36. + 20. * scale;
+    let bottom_pad = 10. + 4. * scale;
+    let clip_gap = 6. + 4. * scale;
+    let inner_h = (height - top - bottom_pad).max(60.);
+    let clip_h = (28. + 24. * scale).min((inner_h * 0.34).max(22.));
+    let avail_lanes = (inner_h - clip_gap - clip_h).max(count * 8.);
+    let step = (avail_lanes / count).min(30.);
+    let pill_h = (step - (3.5 + 2.5 * scale)).clamp(7.0, 22.0);
+    let clip_y = top + step * count + clip_gap;
+    (top, step, pill_h, clip_y, clip_h)
+}
+
 pub fn fit_lanes(model: &mut V4TimelineModel, height: f64) -> (f64, f64) {
-    let scale = ((height - 153.) / (318. - 153.)).clamp(0., 1.);
     let has_layout = model
         .pills
         .iter()
         .any(|p| p.lane == TimelineTrackLane::Layout);
-    let count = f64::from(lane_count(model));
-    let top = 38. + 42. * scale;
-    let step = (16. + 11. * scale) * 5. / count;
+    let (top, step, pill_h, clip_y, clip_h) = lane_layout_metrics(model, height);
+    let lane_pad = ((step - pill_h) * 0.5).max(1.0);
     for pill in &mut model.pills {
         if pill.lane == TimelineTrackLane::Clip {
-            pill.y = top + step * count + scale * 4.;
-            pill.height = 30. + 30. * scale;
+            pill.y = clip_y;
+            pill.height = clip_h;
         } else {
             let lane = if pill.lane == TimelineTrackLane::ShaderEffect && !has_layout {
                 5.0
             } else {
-                ((pill.y - 90.) / 29.).round()
+                match pill.lane {
+                    TimelineTrackLane::Annotation => 0.0,
+                    TimelineTrackLane::Speed => 1.0,
+                    TimelineTrackLane::Trim => 2.0,
+                    TimelineTrackLane::Zoom => 3.0,
+                    TimelineTrackLane::AudioTrack => 4.0,
+                    TimelineTrackLane::Layout => 5.0,
+                    TimelineTrackLane::ShaderEffect => 6.0,
+                    TimelineTrackLane::Clip => 0.0,
+                }
             };
-            pill.y = top + lane * step;
-            pill.height = (14. + 6. * scale).min(step - 1.);
+            pill.y = top + lane * step + lane_pad;
+            pill.height = pill_h;
         }
     }
     (top, step)
@@ -2147,10 +2170,7 @@ pub fn draw_timeline_cairo(
 }
 
 fn lane_geometry_for_height(model: &V4TimelineModel, height: f64) -> (f64, f64) {
-    let scale = ((height - 153.) / (318. - 153.)).clamp(0., 1.);
-    let count = f64::from(lane_count(model));
-    let top = 38. + 42. * scale;
-    let step = (16. + 11. * scale) * 5. / count;
+    let (top, step, _, _, _) = lane_layout_metrics(model, height);
     (top, step)
 }
 
@@ -2330,15 +2350,16 @@ fn draw_timeline_static_lanes_fitted(
             let _ = cr.stroke();
 
             // Circular dark Edit (pencil) badge + duration label + right Trash (delete) badge
-            let badge_cx = pill.x + 24.0;
-            let badge_cy = pill.y + (pill.height * 0.5).min(24.0);
+            let badge_cx = pill.x + 22.0;
+            let badge_cy = pill.y + pill.height * 0.5;
+            let badge_r = 11.5_f64.min((pill.height * 0.5 - 2.0).max(7.0));
             if pill.width >= 44.0 {
                 if is_light {
                     cr.set_source_rgba(1.0, 1.0, 1.0, 0.92);
                 } else {
                     cr.set_source_rgba(0.07, 0.10, 0.14, 0.82);
                 }
-                cr.arc(badge_cx, badge_cy, 12.5, 0.0, std::f64::consts::TAU);
+                cr.arc(badge_cx, badge_cy, badge_r, 0.0, std::f64::consts::TAU);
                 let _ = cr.fill();
 
                 // Crisp diagonal pencil icon inside Edit badge
@@ -2420,8 +2441,14 @@ fn draw_timeline_static_lanes_fitted(
             TimelineTrackLane::Speed => ((1.000, 0.690, 0.471), (0.984, 0.580, 0.255)),
             TimelineTrackLane::Trim => ((0.996, 0.596, 0.584), (0.976, 0.455, 0.455)),
             TimelineTrackLane::Zoom => ((0.439, 0.647, 0.988), (0.247, 0.518, 0.965)),
-            TimelineTrackLane::AudioTrack => ((0.16, 0.72, 0.52), (0.09, 0.58, 0.40)),
-            TimelineTrackLane::Layout => ((0.55, 0.62, 0.72), (0.42, 0.49, 0.59)),
+            // v2.5 pink/magenta audio bed pill
+            TimelineTrackLane::AudioTrack => ((0.957, 0.447, 0.714), (0.925, 0.282, 0.600)),
+            // v2.5 subtle dark-teal/emerald layout track segments
+            TimelineTrackLane::Layout => if is_light {
+                ((0.835, 0.933, 0.910), (0.765, 0.898, 0.867))
+            } else {
+                ((0.125, 0.255, 0.240), (0.105, 0.215, 0.204))
+            },
             TimelineTrackLane::ShaderEffect => ((0.70, 0.42, 0.96), (0.55, 0.28, 0.85)),
             TimelineTrackLane::Clip => ((0.36, 0.84, 0.60), (0.16, 0.69, 0.48)),
         };
@@ -2429,25 +2456,123 @@ fn draw_timeline_static_lanes_fitted(
         g.add_color_stop_rgb(0.0, c_top.0, c_top.1, c_top.2);
         g.add_color_stop_rgb(1.0, c_bot.0, c_bot.1, c_bot.2);
         let _ = cr.set_source(&g);
-        let _ = cr.fill();
+        if pill.lane == TimelineTrackLane::Layout {
+            let _ = cr.fill_preserve();
+            cr.set_source_rgba(0.20, 0.83, 0.60, if is_light { 0.45 } else { 0.28 });
+            cr.set_line_width(1.0);
+            let _ = cr.stroke();
+        } else {
+            let _ = cr.fill();
+        }
+
+        // Crisp pure-Cairo lane icon on the left of each pill matching v2.5
+        let cy = pill.y + pill.height * 0.5;
+        let show_icon = pill.width >= 20.0 && pill.height >= 9.0;
+        let icon_fg = if pill.lane == TimelineTrackLane::Layout && !is_light {
+            (0.86, 0.96, 0.92, 0.92)
+        } else {
+            (0.06, 0.08, 0.11, 0.90)
+        };
+        if show_icon {
+            let ix = pill.x + 10.0;
+            let _ = cr.save();
+            cr.set_source_rgba(icon_fg.0, icon_fg.1, icon_fg.2, icon_fg.3);
+            cr.set_line_width(1.25);
+            cr.set_line_cap(gtk4::cairo::LineCap::Round);
+            cr.set_line_join(gtk4::cairo::LineJoin::Round);
+            match pill.lane {
+                TimelineTrackLane::Annotation => {
+                    // Message/note square glyph
+                    rounded_rect_path(cr, ix - 4.0, cy - 3.6, 8.0, 6.0, 1.2);
+                    let _ = cr.stroke();
+                    cr.move_to(ix - 2.0, cy + 2.4);
+                    cr.line_to(ix - 3.4, cy + 4.0);
+                    cr.line_to(ix - 0.3, cy + 2.4);
+                    let _ = cr.stroke();
+                }
+                TimelineTrackLane::Speed => {
+                    // Clock glyph
+                    cr.arc(ix, cy, 4.0, 0.0, std::f64::consts::TAU);
+                    let _ = cr.stroke();
+                    cr.move_to(ix, cy);
+                    cr.line_to(ix, cy - 2.3);
+                    cr.move_to(ix, cy);
+                    cr.line_to(ix + 2.0, cy + 1.0);
+                    let _ = cr.stroke();
+                }
+                TimelineTrackLane::Trim => {
+                    // Scissors glyph
+                    cr.arc(ix - 2.6, cy - 2.1, 1.4, 0.0, std::f64::consts::TAU);
+                    let _ = cr.stroke();
+                    cr.arc(ix - 2.6, cy + 2.1, 1.4, 0.0, std::f64::consts::TAU);
+                    let _ = cr.stroke();
+                    cr.move_to(ix - 1.3, cy - 1.3);
+                    cr.line_to(ix + 3.8, cy + 2.4);
+                    cr.move_to(ix - 1.3, cy + 1.3);
+                    cr.line_to(ix + 3.8, cy - 2.4);
+                    let _ = cr.stroke();
+                }
+                TimelineTrackLane::Zoom => {
+                    // Magnifying glass glyph
+                    cr.arc(ix - 0.9, cy - 0.9, 3.0, 0.0, std::f64::consts::TAU);
+                    let _ = cr.stroke();
+                    cr.move_to(ix + 1.3, cy + 1.3);
+                    cr.line_to(ix + 3.8, cy + 3.8);
+                    let _ = cr.stroke();
+                }
+                TimelineTrackLane::AudioTrack => {
+                    // Eighth music note glyph
+                    cr.arc(ix - 2.0, cy + 2.4, 1.6, 0.0, std::f64::consts::TAU);
+                    let _ = cr.fill();
+                    cr.move_to(ix - 0.5, cy + 2.4);
+                    cr.line_to(ix - 0.5, cy - 3.4);
+                    cr.line_to(ix + 3.2, cy - 4.2);
+                    cr.line_to(ix + 3.2, cy + 1.4);
+                    let _ = cr.stroke();
+                    cr.arc(ix + 1.7, cy + 1.4, 1.5, 0.0, std::f64::consts::TAU);
+                    let _ = cr.fill();
+                }
+                TimelineTrackLane::Layout => {
+                    // Mini layout screen badge (solid emerald for Camera only, outlined+dot for PiP)
+                    if pill.label.eq_ignore_ascii_case("camera only") {
+                        cr.set_source_rgba(0.20, 0.83, 0.60, 0.95);
+                        rounded_rect_path(cr, ix - 4.5, cy - 3.4, 9.0, 6.8, 1.5);
+                        let _ = cr.fill();
+                    } else {
+                        cr.set_source_rgba(0.32, 0.88, 0.67, 0.78);
+                        rounded_rect_path(cr, ix - 4.5, cy - 3.4, 9.0, 6.8, 1.5);
+                        let _ = cr.stroke();
+                        cr.rectangle(ix + 0.5, cy + 0.2, 2.8, 2.2);
+                        let _ = cr.fill();
+                    }
+                }
+                TimelineTrackLane::ShaderEffect | TimelineTrackLane::Clip => {}
+            }
+            let _ = cr.restore();
+        }
 
         if pill.width > 34.0 {
-            cr.set_source_rgba(0.06, 0.08, 0.11, 0.94);
+            if pill.lane == TimelineTrackLane::Layout && !is_light {
+                cr.set_source_rgba(0.86, 0.96, 0.92, 0.95);
+            } else {
+                cr.set_source_rgba(0.06, 0.08, 0.11, 0.94);
+            }
             cr.select_font_face(
                 "Sans",
                 gtk4::cairo::FontSlant::Normal,
                 gtk4::cairo::FontWeight::Bold,
             );
-            cr.set_font_size(11.0);
+            cr.set_font_size((pill.height * 0.68).clamp(8.5, 11.0));
+            let text_left = if show_icon { pill.x + 19.0 } else { pill.x + 10.0 };
             let _ = cr.save();
             cr.rectangle(
-                pill.x + 6.0,
+                text_left,
                 pill.y,
-                (pill.width - 10.0).max(0.0),
+                (pill.x + pill.width - text_left - 5.0).max(0.0),
                 pill.height,
             );
             cr.clip();
-            cr.move_to(pill.x + 12.0, pill.y + pill.height * 0.5 + 4.0);
+            cr.move_to(text_left, cy + 3.5);
             let _ = cr.show_text(&pill.label);
             let _ = cr.restore();
         }

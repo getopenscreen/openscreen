@@ -59,6 +59,15 @@ describe("keystroke overlay is opt-in", () => {
 		const generationGuard = body.indexOf("if (keyGeneration !== cursorKeyGeneration) return;");
 		expect(generationGuard, "no take generation guard").toBeGreaterThan(-1);
 		expect(generationGuard).toBeLessThan(broadcast);
+		// The guard only works if the token actually advances per take: start
+		// assigns a new one, and stop invalidates the old one before awaiting teardown.
+		expect(body).toContain("const keyGeneration = ++cursorKeyGeneration;");
+		const stopBody = fnBody(handlers, "stopCursorRecording");
+		const invalidate = stopBody.indexOf("cursorKeyGeneration += 1;");
+		const stopAwait = stopBody.indexOf("await cursorRecordingSession.stop()");
+		expect(invalidate, "stop does not invalidate the token").toBeGreaterThan(-1);
+		expect(stopAwait, "no session stop").toBeGreaterThan(-1);
+		expect(invalidate).toBeLessThan(stopAwait);
 		expect(body).toContain("captureKeys: keystrokeKeysEnabled");
 	});
 

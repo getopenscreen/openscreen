@@ -718,6 +718,10 @@ export function V4Timeline({
 		},
 		[tl, menu.openAt],
 	);
+	// The user-visible tracks and their lane rows. Packed from the STORED spans,
+	// not the live drag geometry: a pill that changed rows halfway through a drag
+	// would jump out from under the pointer.
+	const audioPills = useMemo(() => collapseTracksToPills(tl.audioTracks), [tl.audioTracks]);
 	const resolvedMenuTarget = (() => {
 		const data = menu.state?.data;
 		if (!data) return null;
@@ -727,7 +731,7 @@ export function V4Timeline({
 		}
 		if (variant !== "edit") return null;
 		if (data.kind === "audio") {
-			const track = tl.audioTracks.find((tr) => tr.id === data.trackId);
+			const track = audioPills.find((tr) => tr.id === data.trackId);
 			return track ? { kind: "audio" as const, track } : null;
 		}
 		if (data.pillKind === "trim") {
@@ -1412,10 +1416,6 @@ export function V4Timeline({
 		outSec: number;
 		durationSec: number;
 	} | null>(null);
-	// The user-visible tracks and their lane rows. Packed from the STORED spans,
-	// not the live drag geometry: a pill that changed rows halfway through a drag
-	// would jump out from under the pointer.
-	const audioPills = useMemo(() => collapseTracksToPills(tl.audioTracks), [tl.audioTracks]);
 	// One row per KIND, and the packer unchanged INSIDE each kind (issue #560). Placement
 	// now clamps same-kind pills apart, so intra-kind packing is the legacy escape hatch —
 	// it keeps a document written before that rule legible instead of stacking its pills on

@@ -17,7 +17,7 @@ describe("copyRawMediaFile", () => {
 	let source: string;
 
 	beforeEach(async () => {
-		rootDir = await fs.mkdtemp(path.join(os.tmpdir(), "openscreen-rawcopy-"));
+		rootDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "openscreen-rawcopy-")));
 		srcDir = path.join(rootDir, "src");
 		dstDir = path.join(rootDir, "dst");
 		await fs.mkdir(srcDir);
@@ -49,7 +49,12 @@ describe("copyRawMediaFile", () => {
 		async () => {
 			await fs.chmod(source, 0o700);
 			const destination = path.join(dstDir, "private.mp4");
-			const result = await copyRawMediaFile({ source, destination, retryBaseDelayMs: 0 });
+			const result = await copyRawMediaFile({
+				source,
+				destination,
+				platform: "linux",
+				retryBaseDelayMs: 0,
+			});
 			expect(result.success).toBe(true);
 			const mode = (await fs.stat(destination)).mode & 0o777;
 			expect(mode).toBe(0o600);
@@ -70,15 +75,37 @@ describe("copyRawMediaFile", () => {
 		});
 	});
 
-	it.skipIf(process.platform === "win32")(
-		"allows copying take.mp4 to TAKE.mp4 on case-sensitive POSIX filesystems",
-		async () => {
-			const destination = path.join(srcDir, "TAKE.mp4");
-			const result = await copyRawMediaFile({ source, destination, retryBaseDelayMs: 0 });
-			expect(result).toEqual({ success: true, path: destination });
+	it("handles take.mp4 to TAKE.mp4 by pinned platform and volume case sensitivity", async () => {
+		const destination = path.join(srcDir, "TAKE.mp4");
+		expect(
+			await copyRawMediaFile({
+				source,
+				destination,
+				platform: "win32",
+				retryBaseDelayMs: 0,
+			}),
+		).toEqual({
+			success: false,
+			error: "The copy cannot replace the recording itself",
+		});
+
+		const caseInsensitiveVolume = (await fs.lstat(destination).catch(() => null)) !== null;
+		const posixResult = await copyRawMediaFile({
+			source,
+			destination,
+			platform: "linux",
+			retryBaseDelayMs: 0,
+		});
+		if (caseInsensitiveVolume) {
+			expect(posixResult).toEqual({
+				success: false,
+				error: "The copy cannot replace the recording itself",
+			});
+		} else {
+			expect(posixResult).toEqual({ success: true, path: destination });
 			expect(await fs.readFile(destination, "utf8")).toBe("raw-video-bytes");
-		},
-	);
+		}
+	});
 
 	it("returns distinct errors for UNC paths and missing destination folders", async () => {
 		expect(
@@ -283,5 +310,98 @@ describe("copyRawMediaFile", () => {
 			),
 		).toBe(false);
 		expect(await fs.readFile(destination, "utf8")).toBe("original-msix");
+	});
+
+	it("rechecks inode before retrying unlink after EBUSY during O_EXCL cleanup", async () => {
+		const destination = path.join(dstDir, "fat32-ebusy-race.mp4");
+		vi.spyOn(fs, "link").mockRejectedValueOnce(errno("ENOTSUP"));
+		const realOpen = fs.open.bind(fs);
+		vi.spyOn(fs, "open").mockImplementation(async (target, flags, mode) => {
+			const handle = await realOpen(target, flags, mode);
+			if (path.resolve(String(target)) === path.resolve(destination)) {
+				const realWrite = handle.write.bind(handle);
+				vi.spyOn(handle, "write").mockImplementationOnce(async (...args) => {
+					await realWrite(...(args as Parameters<typeof realWrite>));
+					throw errno("ENOSPC");
+				});
+			}
+			return handle;
+		});
+		const realUnlink = fs.unlink.bind(fs);
+		let destUnlinkCalls = 0;
+		vi.spyOn(fs, "unlink").mockImplementation(async (target) => {
+			if (path.resolve(String(target)) === path.resolve(destination)) {
+				destUnlinkCalls++;
+				if (destUnlinkCalls === 1) {
+					const other = path.join(dstDir, "other.tmp");
+					await fs.writeFile(other, "concurrent-after-ebusy");
+					await fs.rename(other, destination);
+					throw errno("EBUSY");
+				}
+			}
+			return realUnlink(target);
+		});
+
+		const result = await copyRawMediaFile({ source, destination, retryBaseDelayMs: 0 });
+		expect(result.success).toBe(false);
+		expect(destUnlinkCalls).toBe(1);
+		expect(await fs.readFile(destination, "utf8")).toBe("concurrent-after-ebusy");
+		expect(await listTempArtifacts(dstDir)).toEqual([]);
+	});
+
+	it("retries EXDEV overwrite on transient EBUSY when destination is unchanged", async () => {
+		const destination = path.join(dstDir, "msix-ebusy-ok.mp4");
+		await fs.writeFile(destination, "original-msix");
+		vi.spyOn(fs, "rename").mockRejectedValueOnce(errno("EXDEV"));
+		const realCopyFile = fs.copyFile.bind(fs);
+		let overwriteAttempts = 0;
+		vi.spyOn(fs, "copyFile").mockImplementation(async (from, to, mode) => {
+			if (
+				path.basename(String(from)).startsWith(".openscreen-copy-") &&
+				path.resolve(String(to)) === path.resolve(destination)
+			) {
+				overwriteAttempts++;
+				if (overwriteAttempts === 1) throw errno("EBUSY");
+			}
+			return realCopyFile(from, to, mode);
+		});
+
+		const result = await copyRawMediaFile({ source, destination, retryBaseDelayMs: 0 });
+		expect(result).toEqual({ success: true, path: destination });
+		expect(overwriteAttempts).toBe(2);
+		expect(await fs.readFile(destination, "utf8")).toBe("raw-video-bytes");
+		expect(await listTempArtifacts(dstDir)).toEqual([]);
+	});
+
+	it("aborts EXDEV overwrite retry without clobbering a concurrent save during EBUSY backoff", async () => {
+		const destination = path.join(dstDir, "msix-ebusy-race.mp4");
+		await fs.writeFile(destination, "original-msix");
+		vi.spyOn(fs, "rename").mockRejectedValueOnce(errno("EXDEV"));
+		const realCopyFile = fs.copyFile.bind(fs);
+		let overwriteAttempts = 0;
+		vi.spyOn(fs, "copyFile").mockImplementation(async (from, to, mode) => {
+			if (
+				path.basename(String(from)).startsWith(".openscreen-copy-") &&
+				path.resolve(String(to)) === path.resolve(destination)
+			) {
+				overwriteAttempts++;
+				await fs.writeFile(destination, "concurrent-during-ebusy");
+				throw errno("EBUSY");
+			}
+			return realCopyFile(from, to, mode);
+		});
+		const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+		try {
+			const result = await copyRawMediaFile({ source, destination, retryBaseDelayMs: 0 });
+			expect(result).toEqual({ success: false, error: "Destination file changed while saving" });
+			expect(overwriteAttempts).toBe(1);
+			expect(await fs.readFile(destination, "utf8")).toBe("concurrent-during-ebusy");
+			const leftovers = await listTempArtifacts(dstDir);
+			expect(leftovers.some((name) => name.startsWith(".openscreen-backup-"))).toBe(true);
+			expect(leftovers.some((name) => name.startsWith(".openscreen-copy-"))).toBe(false);
+			expect(await fs.readFile(path.join(dstDir, leftovers[0]), "utf8")).toBe("original-msix");
+		} finally {
+			consoleErrorSpy.mockRestore();
+		}
 	});
 });

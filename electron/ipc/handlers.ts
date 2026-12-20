@@ -4861,11 +4861,13 @@ export function registerIpcHandlers(
 	// What "show in folder" and "save a raw copy" may touch: the app's own folders (recordings and
 	// projects), plus every file the user picked or a project declared. The renderer chooses the
 	// path, so it is checked here, not trusted.
-	const revealOptions = (includeOutputPaths = true) => ({
+	const revealOptions = () => ({
 		allowedDirs: [...getAllowedReadDirs(), path.join(app.getPath("userData"), "projects")],
-		approvedPaths: includeOutputPaths
-			? new Set([...approvedPaths, ...revealApprovedPaths])
-			: approvedPaths,
+		approvedPaths: new Set([...approvedPaths, ...revealApprovedPaths]),
+	});
+	const rawCopySourceOptions = () => ({
+		allowedDirs: getAllowedReadDirs(),
+		approvedPaths,
 	});
 
 	ipcMain.handle("reveal-in-folder", async (_, filePath: unknown) => {
@@ -4926,7 +4928,7 @@ export function registerIpcHandlers(
 	});
 
 	ipcMain.handle("save-raw-copy", async (event, filePath: unknown) => {
-		const source = await resolveRealRevealPath(filePath, revealOptions(false));
+		const source = await resolveRealRevealPath(filePath, rawCopySourceOptions());
 		if (!source || !isAllowedRawCopyExtension(source)) {
 			return { success: false, error: "File path is not allowed" };
 		}
@@ -4946,7 +4948,7 @@ export function registerIpcHandlers(
 
 			// Re-verify the source grant after the Save dialog closes (the custom recordings folder
 			// may have changed while the dialog was open).
-			const confirmedSource = await resolveRealRevealPath(source, revealOptions(false));
+			const confirmedSource = await resolveRealRevealPath(source, rawCopySourceOptions());
 			if (!confirmedSource || !isAllowedRawCopyExtension(confirmedSource)) {
 				return { success: false, error: "File path is not allowed" };
 			}

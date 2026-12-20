@@ -3594,3 +3594,65 @@ describe("useTimeline.addZoomsBulk reads the document at write time", () => {
 		expect(bridgeMocks.save).not.toHaveBeenCalled();
 	});
 });
+
+describe("useTimeline.removeSingleRegion selection", () => {
+	afterEach(() => {
+		vi.clearAllMocks();
+	});
+
+	beforeEach(() => {
+		useProjectStore.getState().clear();
+		for (const mock of Object.values(bridgeMocks)) mock.mockReset();
+		toastErrorMock.mockReset();
+		useProjectStore.setState({
+			projectId: "proj_test",
+			document: {
+				...sampleDoc,
+				zoomRanges: [
+					{ id: "z1", startMs: 0, endMs: 1000, depth: 3, focus: { cx: 0.5, cy: 0.5 } },
+					{ id: "z2", startMs: 2000, endMs: 3000, depth: 3, focus: { cx: 0.5, cy: 0.5 } },
+				],
+			},
+			revision: 1,
+			status: "ready",
+			error: null,
+		});
+	});
+
+	it("keeps a region selected while an earlier removeSingleRegion save is pending", async () => {
+		let resolveSave!: (value: { success: true; document: AxcutDocument }) => void;
+		let pendingDoc!: AxcutDocument;
+		bridgeMocks.save.mockImplementation(async (document: AxcutDocument) => {
+			pendingDoc = document;
+			return new Promise<{ success: true; document: AxcutDocument }>((resolve) => {
+				resolveSave = resolve;
+			});
+		});
+
+		const { result } = renderTimeline();
+		act(() => {
+			result.current.selectRegion("zoom", "z1");
+		});
+		expect(result.current.selection).toEqual({ kind: "zoom", id: "z1" });
+
+		let removePromise!: Promise<void>;
+		act(() => {
+			removePromise = result.current.removeSingleRegion("zoom", "z1");
+		});
+		await waitFor(() => expect(bridgeMocks.save).toHaveBeenCalledTimes(1));
+
+		act(() => {
+			result.current.selectRegion("zoom", "z2");
+		});
+		expect(result.current.selection).toEqual({ kind: "zoom", id: "z2" });
+		expect(result.current.multiSelection).toEqual([{ kind: "zoom", id: "z2" }]);
+
+		await act(async () => {
+			resolveSave({ success: true, document: pendingDoc });
+			await removePromise;
+		});
+
+		expect(result.current.selection).toEqual({ kind: "zoom", id: "z2" });
+		expect(result.current.multiSelection).toEqual([{ kind: "zoom", id: "z2" }]);
+	});
+});

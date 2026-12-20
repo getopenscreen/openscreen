@@ -273,6 +273,19 @@ describe("ContextMenu", () => {
 		const notCanceled = fireEvent.pointerDown(icon);
 		expect(notCanceled).toBe(true);
 	});
+
+	it("prevents default and stops contextmenu events from bubbling out of the portal", () => {
+		const parentContextMenu = vi.fn();
+		render(
+			<div onContextMenu={parentContextMenu}>
+				<ContextMenu x={0} y={0} entries={[item("a")]} onClose={vi.fn()} />
+			</div>,
+		);
+		const row = screen.getByRole("menuitem", { name: "Label a" });
+		const notCanceled = fireEvent.contextMenu(row);
+		expect(notCanceled).toBe(false);
+		expect(parentContextMenu).not.toHaveBeenCalled();
+	});
 });
 
 describe("useContextMenu", () => {

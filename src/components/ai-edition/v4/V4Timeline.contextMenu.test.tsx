@@ -298,4 +298,21 @@ describe("V4Timeline right-click", () => {
 		fireEvent.click(deleteAudioItem);
 		expect(tl.removeAudioTrack).toHaveBeenCalledWith("aud-1");
 	});
+
+	it("keeps a split audio track menu open and targets its group id when fragment id differs", () => {
+		setBridge({ revealInFolder: vi.fn(), copyToClipboard: vi.fn() });
+		const { tl } = renderTimeline(
+			[ASSET, AUDIO_ASSET],
+			[],
+			[{ ...AUDIO_TRACK, id: "aud-frag-2", trackId: "aud-group-1" }],
+		);
+		const audioPill = document.querySelector<HTMLElement>('[title^="bgm"]');
+		if (!audioPill) throw new Error("timeline did not render the split audio pill");
+
+		fireEvent.contextMenu(audioPill);
+		expect(tl.selectAudioTrack).toHaveBeenCalledWith("aud-group-1");
+		const muteItem = screen.getByRole("menuitem", { name: "contextMenu.mute" });
+		fireEvent.click(muteItem);
+		expect(tl.updateAudioTrack).toHaveBeenCalledWith("aud-group-1", { muted: true });
+	});
 });

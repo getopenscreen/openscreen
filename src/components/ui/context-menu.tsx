@@ -180,7 +180,10 @@ export function ContextMenu({ x, y, entries, onClose }: ContextMenuProps) {
 				}
 			}}
 			onKeyDown={handleKeyDown}
-			onContextMenu={(event) => event.preventDefault()}
+			onContextMenu={(event) => {
+				event.preventDefault();
+				event.stopPropagation();
+			}}
 		>
 			{items.map((entry) =>
 				isSeparator(entry) ? (

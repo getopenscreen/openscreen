@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -203,11 +204,20 @@ async function openRecordingsFolder() {
 			return;
 		}
 		await recordingsDirManager.ensureExists();
-		if (process.platform === "darwin" && isMacBundleDirectory(dir)) {
-			shell.showItemInFolder(dir);
+		if (await hasUncSymlinkAncestor(dir)) {
+			console.warn("[tray] refused to open a network recordings folder");
 			return;
 		}
-		const failure = await shell.openPath(dir);
+		const realDir = await fs.realpath(dir);
+		if (isUncPath(realDir)) {
+			console.warn("[tray] refused to open a network recordings folder");
+			return;
+		}
+		if (process.platform === "darwin" && isMacBundleDirectory(realDir)) {
+			shell.showItemInFolder(realDir);
+			return;
+		}
+		const failure = await shell.openPath(realDir);
 		if (failure) console.warn("[tray] could not open the recordings folder:", failure);
 	} catch (error) {
 		console.warn("[tray] could not open the recordings folder:", error);

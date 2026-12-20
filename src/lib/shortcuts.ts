@@ -186,6 +186,7 @@ export function formatBinding(binding: ShortcutBinding, isMac: boolean): string 
 
 const ARIA_KEY_NAMES: Record<string, string> = {
 	" ": "Space",
+	"+": "Plus",
 	delete: "Delete",
 	backspace: "Backspace",
 	escape: "Escape",

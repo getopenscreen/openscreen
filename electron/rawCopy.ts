@@ -61,6 +61,30 @@ async function unlinkWithRetry(target: string, retryBaseMs: number): Promise<boo
 	}
 }
 
+async function unlinkOwnedFileWithRetry(
+	target: string,
+	ownerStat: Awaited<ReturnType<typeof fs.stat>>,
+	retryBaseMs: number,
+): Promise<boolean> {
+	for (let attempt = 0; ; attempt++) {
+		const current = await fs.lstat(target).catch(() => null);
+		if (!current) return true;
+		if (!isSameStatIdentity(ownerStat, current)) return false;
+		try {
+			await fs.unlink(target);
+			return true;
+		} catch (unlinkError) {
+			const code = errnoCode(unlinkError);
+			if (code === "ENOENT") return true;
+			if (attempt >= MAX_FS_RETRIES || !RETRYABLE_FS_CODES.has(code)) {
+				console.warn(`Could not remove partial copy file "${target}":`, unlinkError);
+				return false;
+			}
+			await sleepBackoff(retryBaseMs, attempt);
+		}
+	}
+}
+
 async function copyFileWithRetry(
 	from: string,
 	to: string,
@@ -238,12 +262,9 @@ export async function copyRawMediaFile(options: CopyRawMediaOptions): Promise<Co
 			} catch (exclError) {
 				await exclHandle?.close().catch(() => undefined);
 				if (exclStat && exclStat.ino !== 0) {
-					// Ownership-aware cleanup: only remove commitDest if dev/ino still match our handle
+					// Ownership-aware cleanup: reverify dev/ino before every unlink attempt
 					// (Node exposes no fd-relative unlinkat; never delete a concurrent replacement).
-					const current = await fs.lstat(commitDest).catch(() => null);
-					if (current && isSameStatIdentity(exclStat, current)) {
-						await unlinkWithRetry(commitDest, retryBaseMs);
-					}
+					await unlinkOwnedFileWithRetry(commitDest, exclStat, retryBaseMs);
 				} else if (exclStat) {
 					console.warn(
 						`Could not verify ownership to clean up partial raw copy at "${commitDest}"`,
@@ -307,9 +328,7 @@ export async function copyRawMediaFile(options: CopyRawMediaOptions): Promise<Co
 						await unlinkWithRetry(backupPath, retryBaseMs);
 						return { success: false, error: "Destination file changed while saving" };
 					}
-					try {
-						await copyFileWithRetry(staged, commitDest, 0, retryBaseMs);
-					} catch (copyError) {
+					const recoverExdevBackup = async () => {
 						// Free staging first so restoring the backup has room even after ENOSPC.
 						if (await unlinkWithRetry(staged, retryBaseMs)) stagedNeedsCleanup = false;
 						try {
@@ -326,7 +345,24 @@ export async function copyRawMediaFile(options: CopyRawMediaOptions): Promise<Co
 								restoreError,
 							);
 						}
-						throw copyError;
+					};
+					for (let copyAttempt = 0; ; copyAttempt++) {
+						try {
+							await fs.copyFile(staged, commitDest, 0);
+							break;
+						} catch (copyError) {
+							const copyCode = errnoCode(copyError);
+							if (copyAttempt < MAX_FS_RETRIES && RETRYABLE_FS_CODES.has(copyCode)) {
+								await sleepBackoff(retryBaseMs, copyAttempt);
+								if (isDestinationChanged(await fs.lstat(commitDest).catch(() => null))) {
+									await recoverExdevBackup();
+									return { success: false, error: "Destination file changed while saving" };
+								}
+								continue;
+							}
+							await recoverExdevBackup();
+							throw copyError;
+						}
 					}
 					await unlinkWithRetry(backupPath, retryBaseMs);
 					return { success: true, path: destination };

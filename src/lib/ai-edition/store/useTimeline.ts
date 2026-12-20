@@ -1338,10 +1338,10 @@ export function useTimeline() {
 				[...idsForKind(document)].filter((oldId) => !remaining.has(oldId)),
 			);
 			removedIds.add(id);
-			if (selection?.kind === kind && removedIds.has(selection.id)) setSelection(null);
+			setSelection((prev) => (prev?.kind === kind && removedIds.has(prev.id) ? null : prev));
 			setMultiSelection((prev) => prev.filter((h) => !(h.kind === kind && removedIds.has(h.id))));
 		},
-		[document, selection, saveDocument],
+		[document, saveDocument],
 	);
 
 	// F2.7 — batch removal for multi-selection: one document save (one undo

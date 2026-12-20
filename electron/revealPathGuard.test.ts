@@ -141,7 +141,7 @@ describe("resolveRealRevealPath", () => {
 	let outsideDir: string;
 
 	beforeEach(async () => {
-		base = await fs.mkdtemp(path.join(os.tmpdir(), "openscreen-real-"));
+		base = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "openscreen-real-")));
 		recordingsDir = path.join(base, "recordings");
 		outsideDir = path.join(base, "outside");
 		await fs.mkdir(recordingsDir);

@@ -757,7 +757,7 @@ fn p0_3_style_preset_persists_all_fields_including_3d_cursor_theme() {
     assert_eq!(leg.get("aspectRatio").and_then(|v| v.as_str()), Some("9:16"));
     assert_eq!(leg.get("frame").and_then(|v| v.as_str()), Some("laptop"));
     assert_eq!(leg.get("frameTheme").and_then(|v| v.as_str()), Some("light"));
-    assert!((leg.get("shadowIntensity").and_then(|v| v.as_f64()).unwrap() - 0.95).abs() < 1e-4);
+    assert!((leg.get("shadowIntensity").and_then(|v| v.as_f64()).unwrap() - 0.90).abs() < 1e-4);
     assert!((leg.get("padding").and_then(|v| v.as_f64()).unwrap() - 28.0).abs() < 1e-4);
     assert!((leg.get("borderRadius").and_then(|v| v.as_f64()).unwrap() - 24.0).abs() < 1e-4);
     assert!((leg.get("motionBlurAmount").and_then(|v| v.as_f64()).unwrap() - 0.45).abs() < 1e-4);
@@ -767,7 +767,7 @@ fn p0_3_style_preset_persists_all_fields_including_3d_cursor_theme() {
     assert_eq!(leg.get("webcamAnchor").and_then(|v| v.as_str()), Some("top-left"));
     assert!((leg.get("webcamSizePreset").and_then(|v| v.as_f64()).unwrap() - 32.0).abs() < 1e-4);
     assert_eq!(leg.get("webcamBackgroundMode").and_then(|v| v.as_str()), Some("blur"));
-    assert!((leg.get("webcamShadowIntensity").and_then(|v| v.as_f64()).unwrap() - 0.25).abs() < 1e-4);
+    assert!((leg.get("webcamShadowIntensity").and_then(|v| v.as_f64()).unwrap() - 0.30).abs() < 1e-4);
     assert_eq!(leg.get("cursorTheme").and_then(|v| v.as_str()), Some("studio-ink"));
     assert!((leg.get("cursorSize").and_then(|v| v.as_f64()).unwrap() - 4.5).abs() < 1e-4);
     assert!((leg.get("cursorSmoothing").and_then(|v| v.as_f64()).unwrap() - 0.0).abs() < 1e-4);

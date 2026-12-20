@@ -386,7 +386,7 @@ public struct ShortcutsModalView: View {
 
     public static func fixedConflictLabel(for binding: ShortcutBindingDTO) -> String? {
         if let label = try? OpenScreenAppServices.fixedShortcutConflictLabel(for: binding) {
-            return label?.replacingOccurrences(of: "Ctrl + ", with: "Cmd + ")
+            return label.replacingOccurrences(of: "Ctrl + ", with: "Cmd + ")
         }
         switch (binding.ctrl, binding.shift, binding.alt, binding.vk) {
         case (true, false, false, 0x5A): return "Undo (Cmd + Z)"

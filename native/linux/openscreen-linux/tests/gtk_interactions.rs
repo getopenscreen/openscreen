@@ -392,6 +392,13 @@ fn assert_help_button_popover_contract(btn: &gtk4::MenuButton, context: &str) {
     );
 }
 
+fn finish_unpresented_dialog(dlg: adw::Dialog) {
+    // Work around a libadwaita 1.5.0 UAF in `adw_dialog_dispose` when an `AdwDialog` is dropped
+    // without ever being presented (`g_object_ref_sink`/`g_object_unref` criticals + intermittent
+    // SIGSEGV). Real app flows always `present()` dialogs before disposal.
+    std::mem::forget(dlg);
+}
+
 /// Single-thread GTK4 + Libadwaita entry point (`libtest` spawns a new OS thread per `#[test]`,
 /// whereas GTK4 requires all widget creation and `gtk4::init()` to run on one thread).
 #[test]
@@ -711,6 +718,19 @@ fn check_icon_buttons_carry_tooltips_and_help_buttons_open_real_popovers(app: &a
         &avatar_dlg.child().expect("AvatarStudio child"),
         "AvatarStudioDialog",
     );
+
+    for dlg in [
+        ai_dlg,
+        edit_clip_dlg,
+        export_dlg,
+        shortcuts_dlg,
+        new_proj_dlg,
+        open_proj_dlg,
+        unsaved_dlg,
+        avatar_dlg,
+    ] {
+        finish_unpresented_dialog(dlg);
+    }
 
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -1213,6 +1233,8 @@ fn check_hud_orientation_pivot_inspector_margin_and_edit_clip_720p_layout(app: &
         "grab"
     );
 
+    finish_unpresented_dialog(edit_dlg);
+
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -1575,6 +1597,7 @@ fn check_responsive_window_resize_and_dialogs_across_resolutions(app: &adw::Appl
             desc.iter().any(|w| w.is::<gtk4::ScrolledWindow>()),
             "{name} must wrap body in ScrolledWindow so footer buttons never clip at 1024x680"
         );
+        finish_unpresented_dialog(dlg);
     }
 
     let _ = std::fs::remove_dir_all(&root);

@@ -180,11 +180,15 @@ export function getRecordingsDirInfo() {
 
 /** The newest take in the recordings folder, for the tray. Null while there is none. */
 let latestRecordingPath: string | null = null;
+let latestRecordingScanId = 0;
 /** A take is finalised a moment after the recorder reports it stopped. */
 const LATEST_RECORDING_RECHECK_MS = 5000;
 
-async function refreshLatestRecording() {
-	const latest = await findLatestRecordingFile(RECORDINGS_DIR);
+export async function refreshLatestRecording() {
+	const scanId = ++latestRecordingScanId;
+	const dir = RECORDINGS_DIR;
+	const latest = await findLatestRecordingFile(dir);
+	if (scanId !== latestRecordingScanId || dir !== RECORDINGS_DIR) return;
 	if (latest === latestRecordingPath) return;
 	latestRecordingPath = latest;
 	updateTrayMenu(isRecording);

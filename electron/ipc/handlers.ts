@@ -87,6 +87,7 @@ import {
 	DEFAULT_RECORDINGS_DIR,
 	getRecordingsDirInfo,
 	RECORDINGS_DIR,
+	refreshLatestRecording,
 	setRecordingsDir,
 } from "../main";
 import { createAppRecorder, pickTakePrefs, takePrefs } from "../mcp/app-recorder";
@@ -193,6 +194,7 @@ import {
 	shouldPersistSelectedSource,
 } from "../recording-source-settings";
 import {
+	hasUncSymlinkAncestor,
 	isAllowedRawCopyExtension,
 	isUncPath,
 	resolveRealRevealDirectory,
@@ -4462,6 +4464,7 @@ export function registerIpcHandlers(
 			webcamOffsetMs,
 			cursorCaptureMode,
 		});
+		void refreshLatestRecording();
 
 		return {
 			success: true,
@@ -4864,11 +4867,15 @@ export function registerIpcHandlers(
 		}
 		try {
 			if (await fs.lstat(resolved).catch(() => null)) {
-				shell.showItemInFolder(resolved);
-				return { success: true };
+				try {
+					shell.showItemInFolder(resolved);
+					return { success: true };
+				} catch (showError) {
+					console.warn("Could not reveal item, falling back to folder:", showError);
+				}
 			}
-			// The file moved or was deleted since it was listed or exported: open its folder
-			// instead, when that folder is one the app may show (and is a folder, not a link).
+			// The file moved, was deleted, or could not be highlighted: open its folder instead,
+			// when that folder is one the app may show (and is a folder, not a link).
 			const directory = await resolveRealRevealDirectory(path.dirname(resolved), revealOptions());
 			if (!directory || !(await fs.lstat(directory).catch(() => null))?.isDirectory()) {
 				return { success: false, error: "File not found" };
@@ -4929,26 +4936,98 @@ export function registerIpcHandlers(
 			});
 			if (result.canceled || !result.filePath) return { success: false, canceled: true };
 
+			// Re-verify the source grant after the Save dialog closes (the custom recordings folder
+			// may have changed while the dialog was open).
+			const confirmedSource = await resolveRealRevealPath(source, revealOptions());
+			if (!confirmedSource || !isAllowedRawCopyExtension(confirmedSource)) {
+				return { success: false, error: "File path is not allowed" };
+			}
+
 			const destination = path.resolve(result.filePath);
-			if (isUncPath(destination)) {
+			const destDir = path.dirname(destination);
+			if (isUncPath(destination) || (await hasUncSymlinkAncestor(destDir))) {
 				return { success: false, error: "A network location cannot be used" };
 			}
-			// Not onto the recording itself, however the destination is spelled (case, links).
-			const realSource = await fs.realpath(source);
-			const realDestination = await fs.realpath(destination).catch(() => destination);
-			if (realDestination.toLowerCase() === realSource.toLowerCase()) {
-				return { success: false, error: "The copy cannot replace the recording itself" };
+			const realDestDir = await fs.realpath(destDir).catch(() => null);
+			if (!realDestDir || isUncPath(realDestDir)) {
+				return { success: false, error: "A network location cannot be used" };
 			}
-			// Copied beside the destination and renamed over it, so a failed copy never leaves a
-			// half-written file where the user chose to save. The staging name cannot be guessed and
-			// COPYFILE_EXCL refuses a file or link already there: nothing can be planted to catch it.
-			const staged = `${destination}.copying-${process.pid}-${randomBytes(6).toString("hex")}`;
+
+			// Open the source directly (O_NOFOLLOW where supported, plus pre-open lstat for Windows
+			// where O_NOFOLLOW is 0) and read from that handle so a file swapped during the dialog
+			// cannot redirect the copy.
+			const preStat = await fs.lstat(confirmedSource).catch(() => null);
+			if (!preStat?.isFile()) {
+				return { success: false, error: "File not found" };
+			}
+			const openFlags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+			let srcHandle: Awaited<ReturnType<typeof fs.open>> | null = null;
+			let dstHandle: Awaited<ReturnType<typeof fs.open>> | null = null;
+			const staged = path.join(
+				destDir,
+				`.openscreen-copy-${process.pid}-${randomBytes(6).toString("hex")}.tmp`,
+			);
 			try {
-				await fs.copyFile(source, staged, fsConstants.COPYFILE_EXCL);
+				srcHandle = await fs.open(confirmedSource, openFlags);
+				const srcStat = await srcHandle.stat();
+				if (
+					!srcStat.isFile() ||
+					(preStat.ino !== 0 && (srcStat.ino !== preStat.ino || srcStat.dev !== preStat.dev))
+				) {
+					return { success: false, error: "File path is not allowed" };
+				}
+				const realSource = await fs.realpath(confirmedSource);
+				const realDestination = await fs
+					.realpath(destination)
+					.catch(() => path.join(realDestDir, path.basename(destination)));
+				const replaced = await fs.stat(destination).then(
+					(stats) => (stats.isFile() ? stats : undefined),
+					() => undefined,
+				);
+				if (
+					realDestination.toLowerCase() === realSource.toLowerCase() ||
+					(replaced &&
+						srcStat.ino !== 0 &&
+						replaced.ino === srcStat.ino &&
+						replaced.dev === srcStat.dev)
+				) {
+					return { success: false, error: "The copy cannot replace the recording itself" };
+				}
+				// Short random staging name in the destination folder avoids ENAMETOOLONG on names
+				// near 255 bytes; O_EXCL refuses any pre-planted file or link.
+				dstHandle = await fs.open(
+					staged,
+					fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL,
+					replaced ? 0o600 : 0o666,
+				);
+				const buffer = Buffer.allocUnsafe(64 * 1024);
+				for (;;) {
+					const { bytesRead } = await srcHandle.read(buffer, 0, buffer.length, null);
+					if (bytesRead === 0) break;
+					let written = 0;
+					while (written < bytesRead) {
+						const result = await dstHandle.write(buffer, written, bytesRead - written);
+						written += result.bytesWritten;
+					}
+				}
+				await dstHandle.close();
+				dstHandle = null;
+				if (replaced && process.platform !== "win32") {
+					await fs
+						.chown(staged, replaced.uid, replaced.gid)
+						.catch(() => fs.chown(staged, -1, replaced.gid))
+						.catch(() => undefined);
+					await fs.chmod(staged, replaced.mode & 0o777).catch(() => undefined);
+				}
 				await renameWithRetry(staged, destination);
 			} catch (error) {
+				await dstHandle?.close().catch(() => undefined);
+				dstHandle = null;
 				await fs.unlink(staged).catch(() => undefined);
 				throw error;
+			} finally {
+				await dstHandle?.close().catch(() => undefined);
+				await srcHandle?.close().catch(() => undefined);
 			}
 			approveFilePath(destination);
 			return { success: true, path: destination };
@@ -5805,6 +5884,9 @@ export function registerIpcHandlers(
 			dirs: getAllowedReadDirs(),
 			registryDir: DEFAULT_RECORDINGS_DIR,
 		}),
+		onRecordingsChanged: () => {
+			void refreshLatestRecording();
+		},
 		getStylePresets: () => stylePresets,
 		getAiEditionLlmConfig,
 		runAiEditionChat: (projectId, sessionId, message, document, sink, signal) =>

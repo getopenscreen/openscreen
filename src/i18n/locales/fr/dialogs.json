@@ -78,7 +78,7 @@
 	"fileDialogs": {
 		"saveGif": "Enregistrer le GIF exporté",
 		"saveVideo": "Enregistrer la vidéo exportée",
-		"saveRawCopy": "Enregistrer une copie de l'enregistrement",
+		"saveRawCopy": "Enregistrer une copie de l'original",
 		"selectVideoOrImage": "Sélectionner une vidéo ou une image",
 		"selectAudio": "Sélectionner un fichier audio",
 		"saveProject": "Enregistrer le projet OpenScreen",

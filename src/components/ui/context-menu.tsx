@@ -74,7 +74,6 @@ interface ContextMenuProps {
 export function ContextMenu({ x, y, entries, onClose }: ContextMenuProps) {
 	const items = useMemo(() => normalizeContextMenuEntries(entries), [entries]);
 	const menuRef = useRef<HTMLDivElement | null>(null);
-	const restoreFocusRef = useRef(true);
 	const [position, setPosition] = useState({ left: x, top: y });
 	const hasActions = items.some((entry) => !isSeparator(entry));
 
@@ -92,14 +91,18 @@ export function ContextMenu({ x, y, entries, onClose }: ContextMenuProps) {
 		});
 	}, [x, y, items.length]);
 
-	// Focus moves into the menu and goes back to whatever had it when the menu goes.
+	// Focus moves into the menu and returns to the opener unless the chosen action moved focus to
+	// another live control or dialog.
 	useEffect(() => {
 		if (!hasActions) return;
-		restoreFocusRef.current = true;
+		const menu = menuRef.current;
 		const opener = document.activeElement;
-		menuRef.current?.focus();
+		menu?.focus();
 		return () => {
-			if (restoreFocusRef.current && opener instanceof HTMLElement && opener.isConnected) {
+			const active = document.activeElement;
+			const focusStayedInMenuOrBody =
+				!active || active === document.body || Boolean(menu?.contains(active));
+			if (focusStayedInMenuOrBody && opener instanceof HTMLElement && opener.isConnected) {
 				opener.focus();
 			}
 		};
@@ -186,7 +189,6 @@ export function ContextMenu({ x, y, entries, onClose }: ContextMenuProps) {
 						aria-keyshortcuts={entry.shortcut}
 						className={`${styles.row}${entry.danger ? ` ${styles.danger}` : ""}`}
 						onClick={() => {
-							restoreFocusRef.current = false;
 							onClose();
 							void entry.onSelect();
 						}}

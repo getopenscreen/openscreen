@@ -78,7 +78,7 @@
 	"fileDialogs": {
 		"saveGif": "Uložit exportovaný GIF",
 		"saveVideo": "Uložit exportované video",
-		"saveRawCopy": "Uložit kopii nahrávky",
+		"saveRawCopy": "Uložit kopii originálu",
 		"selectVideoOrImage": "Vybrat video nebo obrázek",
 		"selectAudio": "Vybrat zvukový soubor",
 		"saveProject": "Uložit projekt OpenScreen",

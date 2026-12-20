@@ -437,6 +437,17 @@ export function dropPillById<T extends { id: string; startMs: number; endMs: num
 	return regions.filter((r) => !under.has(r.id));
 }
 
+/**
+ * Deletes only the single region containing `id` (its cross-clip fragments, #1017),
+ * preserving touching same-clip neighbours that merely merged into the same visual pill.
+ */
+export function dropRegionById<
+	T extends { id: string; startMs: number; endMs: number; clipId?: string },
+>(regions: T[], id: string, options: RegionPillOptions = {}): T[] {
+	const under = new Set(resolveRegionIds(regions, id, 0.001, options));
+	return regions.filter((r) => !under.has(r.id));
+}
+
 /** Batch variant of {@link dropPillById} — expands every selected id to its whole pill. */
 export function dropPillsByIds<T extends { id: string; startMs: number; endMs: number }>(
 	regions: T[],

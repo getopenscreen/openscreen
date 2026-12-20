@@ -145,7 +145,7 @@ describe("ContextMenu", () => {
 		expect(modalListener).not.toHaveBeenCalled();
 	});
 
-	it("does not steal focus back to the opener after clicking an item", () => {
+	it("restores focus to the opener after an action that does not move focus", () => {
 		const opener = document.createElement("button");
 		document.body.appendChild(opener);
 		opener.focus();
@@ -154,8 +154,35 @@ describe("ContextMenu", () => {
 		fireEvent.click(screen.getByRole("menuitem", { name: "Label a" }));
 		unmount();
 		expect(onClose).toHaveBeenCalledTimes(1);
-		expect(opener).not.toHaveFocus();
+		expect(opener).toHaveFocus();
 		opener.remove();
+	});
+
+	it("does not steal focus back when an action moves focus to another live control", () => {
+		const opener = document.createElement("button");
+		const target = document.createElement("button");
+		document.body.append(opener, target);
+		opener.focus();
+		const onClose = vi.fn();
+		const { unmount } = render(
+			<ContextMenu
+				x={0}
+				y={0}
+				entries={[
+					item(
+						"a",
+						vi.fn(() => target.focus()),
+					),
+				]}
+				onClose={onClose}
+			/>,
+		);
+		fireEvent.click(screen.getByRole("menuitem", { name: "Label a" }));
+		unmount();
+		expect(onClose).toHaveBeenCalledTimes(1);
+		expect(target).toHaveFocus();
+		opener.remove();
+		target.remove();
 	});
 
 	it("stays open when scrolling inside the menu and closes when scrolling outside", () => {

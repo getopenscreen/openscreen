@@ -78,7 +78,7 @@
 	"fileDialogs": {
 		"saveGif": "Dışa Aktarılan GIF'i Kaydet",
 		"saveVideo": "Dışa Aktarılan Videoyu Kaydet",
-		"saveRawCopy": "Kaydın bir kopyasını kaydet",
+		"saveRawCopy": "Orijinalin bir kopyasını kaydet",
 		"selectVideoOrImage": "Video veya Görsel Seç",
 		"selectAudio": "Ses dosyası seç",
 		"saveProject": "OpenScreen Projesini Kaydet",

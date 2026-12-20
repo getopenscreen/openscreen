@@ -78,7 +78,7 @@
 	"fileDialogs": {
 		"saveGif": "내보낸 GIF 저장",
 		"saveVideo": "내보낸 비디오 저장",
-		"saveRawCopy": "녹화 사본 저장",
+		"saveRawCopy": "원본 사본 저장",
 		"selectVideoOrImage": "비디오 또는 이미지 선택",
 		"selectAudio": "오디오 파일 선택",
 		"saveProject": "OpenScreen 프로젝트 저장",

@@ -1,8 +1,9 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+	hasUncSymlinkAncestor,
 	isAllowedRawCopyExtension,
 	isUncPath,
 	resolveRealRevealDirectory,
@@ -207,5 +208,38 @@ describe("resolveRealRevealPath", () => {
 		expect(await resolveRealRevealDirectory(outsideDir, realOptions([exported]))).toBe(
 			path.resolve(outsideDir),
 		);
+	});
+
+	it("rejects an ancestor symlink inside allowedDirs pointing to a remote UNC share before realpath", async () => {
+		const linkDir = path.join(recordingsDir, "remote");
+		const targetFile = path.join(linkDir, "take.mp4");
+		const realLstat = fs.lstat.bind(fs);
+		const realReadlink = fs.readlink.bind(fs);
+		const lstatSpy = vi.spyOn(fs, "lstat").mockImplementation(async (p) => {
+			if (path.resolve(String(p)) === path.resolve(linkDir)) {
+				return { isSymbolicLink: () => true } as Awaited<ReturnType<typeof fs.lstat>>;
+			}
+			return realLstat(p);
+		});
+		const readlinkSpy = vi.spyOn(fs, "readlink").mockImplementation(async (p) => {
+			if (path.resolve(String(p)) === path.resolve(linkDir)) {
+				return "\\\\attacker\\share";
+			}
+			return realReadlink(p);
+		});
+		const realpathSpy = vi.spyOn(fs, "realpath");
+		try {
+			expect(await resolveRealRevealPath(targetFile, realOptions())).toBeNull();
+			expect(await hasUncSymlinkAncestor(linkDir)).toBe(true);
+			expect(realpathSpy).not.toHaveBeenCalled();
+		} finally {
+			lstatSpy.mockRestore();
+			readlinkSpy.mockRestore();
+			realpathSpy.mockRestore();
+		}
+	});
+
+	it("reports no UNC symlink ancestor for a normal local directory", async () => {
+		expect(await hasUncSymlinkAncestor(recordingsDir)).toBe(false);
 	});
 });

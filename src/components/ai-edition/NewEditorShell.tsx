@@ -54,6 +54,7 @@ import {
 	totalVirtualDuration,
 } from "@/lib/ai-edition/timeline/virtual-preview";
 import { firstTimelineBusyView } from "@/lib/ai-edition/transcription/status";
+import { revealFileWithFeedback } from "@/lib/contextMenuActions";
 import { formatBinding, matchesShortcut } from "@/lib/shortcuts";
 import { nativeBridgeClient } from "@/native";
 import type { AiEditionProjectSummary, AiEditionRecordingsDisposal } from "@/native/contracts";
@@ -1940,7 +1941,7 @@ export function NewEditorShell() {
 				onClose={() => setManageRecordingsOpen(false)}
 				loadRecordings={handleListRecordings}
 				deleteRecordings={handleDeleteRecordings}
-				onReveal={(filePath) => void window.electronAPI?.revealInFolder?.(filePath)}
+				onReveal={(filePath) => void revealFileWithFeedback(filePath, te)}
 			/>
 			<NewProjectModal
 				open={newProjectOpen}

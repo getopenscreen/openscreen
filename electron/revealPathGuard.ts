@@ -116,11 +116,55 @@ async function realPathOrNull(target: string): Promise<string | null> {
 	}
 }
 
+/** Every path prefix below the filesystem root, shallowest first (including `target`). */
+function pathPrefixes(resolved: string): string[] {
+	const root = path.parse(resolved).root;
+	const rest = resolved.slice(root.length).split(path.sep).filter(Boolean);
+	const prefixes: string[] = [];
+	let current = root;
+	for (const segment of rest) {
+		current = path.join(current, segment);
+		prefixes.push(current);
+	}
+	return prefixes;
+}
+
+function errnoCode(error: unknown): string {
+	return (error as NodeJS.ErrnoException)?.code ?? "";
+}
+
+/**
+ * Inspects each ancestor with `lstat` + `readlink` (neither follows a link) so a symlink pointing
+ * to a network share (`\\server\share` or `//server/share`) is rejected before any lookup
+ * traverses it and triggers SMB authentication on Windows.
+ */
+export async function hasUncSymlinkAncestor(target: string): Promise<boolean> {
+	const resolved = path.resolve(target);
+	if (isUncPath(resolved)) return true;
+	for (const prefix of pathPrefixes(resolved)) {
+		let stats: Awaited<ReturnType<typeof fs.lstat>>;
+		try {
+			stats = await fs.lstat(prefix);
+		} catch (error) {
+			const code = errnoCode(error);
+			if (code === "ENOENT" || code === "ENOTDIR") return false;
+			return true;
+		}
+		if (stats.isSymbolicLink()) {
+			const linkTarget = await fs.readlink(prefix).catch(() => null);
+			if (!linkTarget || isUncPath(linkTarget)) return true;
+		}
+	}
+	return false;
+}
+
 /**
  * The lexical checks above look at the string only. A symlink or junction inside an allowed
  * folder passes them and still leads anywhere: to another user's file, or to a network share
- * whose open makes Windows send credentials to it. So, for something that exists:
- *  - a link itself is refused, never followed;
+ * whose open makes Windows send credentials to it. So, before traversing any path component:
+ *  - every ancestor is checked with `lstat` + `readlink`, refusing links to network paths
+ *    before `realpath` or a deeper `lstat` could follow them;
+ *  - the leaf itself, or any link strictly inside an allowed folder, is refused;
  *  - the real location (every folder on the way resolved) must not be a network path;
  *  - unless the user approved this exact path, the real location must lie inside the real
  *    location of an allowed folder.
@@ -131,6 +175,33 @@ async function confirmReal(
 	options: RevealPathOptions,
 	approvedFolders: (approved: string) => string,
 ): Promise<string | null> {
+	const platform = options.platform ?? process.platform;
+	const folded = fold(lexical, platform);
+	for (const prefix of pathPrefixes(lexical)) {
+		let prefixStats: Awaited<ReturnType<typeof fs.lstat>>;
+		try {
+			prefixStats = await fs.lstat(prefix);
+		} catch (error) {
+			const code = errnoCode(error);
+			if (code === "ENOENT" || code === "ENOTDIR") return lexical;
+			return null;
+		}
+		if (prefixStats.isSymbolicLink()) {
+			const linkTarget = await fs.readlink(prefix).catch(() => null);
+			if (!linkTarget || isUncPath(linkTarget)) return null;
+			const foldedPrefix = fold(prefix, platform);
+			if (foldedPrefix === folded) return null;
+			for (const dir of options.allowedDirs) {
+				const resolvedDir = path.resolve(dir);
+				if (
+					isWithin(prefix, resolvedDir, platform) &&
+					foldedPrefix !== fold(resolvedDir, platform)
+				) {
+					return null;
+				}
+			}
+		}
+	}
 	let stats: Awaited<ReturnType<typeof fs.lstat>>;
 	try {
 		stats = await fs.lstat(lexical);
@@ -140,8 +211,6 @@ async function confirmReal(
 	if (stats.isSymbolicLink()) return null;
 	const real = await realPathOrNull(lexical);
 	if (!real || isUncPath(real)) return null;
-	const platform = options.platform ?? process.platform;
-	const folded = fold(lexical, platform);
 	for (const approved of options.approvedPaths) {
 		if (fold(approvedFolders(approved), platform) === folded) return lexical;
 	}

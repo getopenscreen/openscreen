@@ -45,6 +45,7 @@ import {
 	readSpeedRegions,
 	removeClip as removeClipInDocument,
 	removeRegion as removeRegionInDocument,
+	removeSingleRegion as removeSingleRegionInDocument,
 	resequenceClips,
 	setClipRotation,
 	setClipSourceRange,
@@ -1301,6 +1302,20 @@ export function useTimeline() {
 		[document, selection, saveDocument],
 	);
 
+	const removeSingleRegion = useCallback(
+		async (kind: RegionKind, id: string) => {
+			if (!document) return;
+			if (
+				!(await saveDocument(removeSingleRegionInDocument(document, kind, id), { history: true }))
+			) {
+				return;
+			}
+			if (selection?.id === id) setSelection(null);
+			setMultiSelection((prev) => prev.filter((h) => h.id !== id));
+		},
+		[document, selection, saveDocument],
+	);
+
 	// F2.7 — batch removal for multi-selection: one document save (one undo
 	// snapshot) regardless of how many regions are selected.
 	const removeRegions = useCallback(
@@ -1887,6 +1902,7 @@ export function useTimeline() {
 		addSpeed,
 		addCameraFullscreen,
 		removeRegion,
+		removeSingleRegion,
 		removeRegions,
 		hasEditRegions,
 		clearTimeline,

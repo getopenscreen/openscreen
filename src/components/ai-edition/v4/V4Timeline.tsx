@@ -82,7 +82,7 @@ import {
 	regionLaneHeight,
 } from "@/lib/ai-edition/timeline/regionTracks";
 import { speedOutputSec } from "@/lib/ai-edition/timeline/speed";
-import { coalesceRegionsForRuler } from "@/lib/ai-edition/timeline/timelineMap";
+import { coalesceRegionsForRuler, resolveRegionIds } from "@/lib/ai-edition/timeline/timelineMap";
 import {
 	coalescedTrimGroups,
 	resolveTimelineSpanToTrim,
@@ -779,12 +779,35 @@ export function V4Timeline({
 			];
 		}
 		const { pill, regionId } = target;
+		const regionStartSec = (() => {
+			if (pill.kind === "trim") return pill.start;
+			const list: ReadonlyArray<{ id: string; startMs: number; endMs: number; clipId?: string }> =
+				pill.kind === "zoom"
+					? tl.zoomRegions
+					: pill.kind === "annotation"
+						? tl.annotationRegions
+						: pill.kind === "speed"
+							? tl.speedRegions
+							: pill.kind === "cameraFullscreen"
+								? tl.cameraFullscreenRegions
+								: tl.shaderEffectRanges;
+			const ids = new Set(
+				resolveRegionIds(
+					list as Array<{ id: string; startMs: number; endMs: number; clipId?: string }>,
+					regionId,
+					0.001,
+					pill.kind === "annotation" ? { annotations: true } : {},
+				),
+			);
+			const starts = list.filter((r) => ids.has(r.id)).map((r) => r.startMs);
+			return starts.length > 0 ? Math.min(...starts) / 1000 : pill.start;
+		})();
 		return [
 			{
 				id: "jump-to-start",
 				label: te("contextMenu.jumpToStart"),
 				icon: menuIcon(ArrowLeftToLine),
-				onSelect: () => setCurrentTime(pill.start),
+				onSelect: () => setCurrentTime(regionStartSec),
 			},
 			{ type: "separator", id: "separator-delete" },
 			{
@@ -793,8 +816,8 @@ export function V4Timeline({
 				icon: menuIcon(Trash2),
 				shortcut: deleteShortcut,
 				danger: true,
-				// The same removal as the inspector's Delete: one shared mutator per kind.
-				onSelect: () => tl.removeRegion(pill.kind, regionId),
+				// Deletes only the pointed region (preserving adjacent merged regions on the same clip).
+				onSelect: () => (tl.removeSingleRegion ?? tl.removeRegion)(pill.kind, regionId),
 			},
 		];
 	};

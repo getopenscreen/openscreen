@@ -78,7 +78,7 @@
 	"fileDialogs": {
 		"saveGif": "儲存匯出的 GIF",
 		"saveVideo": "儲存匯出的影片",
-		"saveRawCopy": "儲存錄製的副本",
+		"saveRawCopy": "另存原始檔案的副本",
 		"selectVideoOrImage": "選擇影片或圖片",
 		"selectAudio": "選擇音訊檔案",
 		"saveProject": "儲存 OpenScreen 專案",

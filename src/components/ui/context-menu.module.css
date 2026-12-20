@@ -60,10 +60,13 @@
 .row:focus-visible {
 	background: var(--surface-2);
 	color: var(--fg);
+}
+.row:hover {
 	outline: none;
 }
 .row:focus-visible {
-	box-shadow: inset 0 0 0 1px var(--accent-border);
+	outline: 2px solid var(--brand-lo);
+	outline-offset: -2px;
 }
 .row svg {
 	color: var(--muted);
@@ -88,7 +91,8 @@
 	background: var(--danger-soft);
 }
 .danger:focus-visible {
-	box-shadow: inset 0 0 0 1px var(--danger);
+	outline: 2px solid var(--danger-lo);
+	outline-offset: -2px;
 }
 .separator {
 	height: 1px;

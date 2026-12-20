@@ -1,5 +1,6 @@
 import { Check, FolderSearch, Loader2, Square, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
 import { ContextMenu, useContextMenu } from "@/components/ui/context-menu";
 import { useI18n, useScopedT } from "@/contexts/I18nContext";
 import { menuIcon, sourceFileEntries } from "@/lib/contextMenuActions";
@@ -21,7 +22,7 @@ interface ManageRecordingsModalProps {
 		ids: string[],
 		disposal: "trash" | "permanent",
 	) => Promise<AiEditionRecordingsDeleteResult>;
-	onReveal?: (filePath: string) => void;
+	onReveal?: (filePath: string) => void | Promise<unknown>;
 }
 
 const VIDEO_EXTENSIONS = [".mp4", ".webm", ".mov"];
@@ -98,6 +99,12 @@ export function ManageRecordingsModal({
 
 	const recordings = listing?.recordings ?? [];
 	const rowMenu = useContextMenu<AiEditionRecording>();
+	const activeRowMenuTarget = rowMenu.state
+		? (recordings.find((r) => r.id === rowMenu.state?.data.id) ?? null)
+		: null;
+	useEffect(() => {
+		if (rowMenu.state && !activeRowMenuTarget) rowMenu.close();
+	}, [rowMenu.state, activeRowMenuTarget, rowMenu.close]);
 	// The open project's takes are held by its preview: they are listed but never deletable.
 	const selectable = recordings.filter((r) => !r.inOpenProject);
 	const chosen = selectable.filter((r) => selected.has(r.id));
@@ -120,12 +127,50 @@ export function ManageRecordingsModal({
 		setSelected(new Set(ids));
 	};
 
+	const revealWithFeedback = onReveal
+		? (target: string) => {
+				let outcome: unknown;
+				try {
+					outcome = onReveal(target);
+				} catch {
+					toast.error(t("contextMenu.revealFailed"));
+					return;
+				}
+				if (
+					outcome &&
+					typeof outcome === "object" &&
+					"success" in outcome &&
+					(outcome as { success?: unknown }).success === false
+				) {
+					toast.error(t("contextMenu.revealFailed"));
+					return;
+				}
+				if (outcome instanceof Promise) {
+					void outcome.then(
+						(result) => {
+							if (
+								result &&
+								typeof result === "object" &&
+								"success" in result &&
+								(result as { success?: unknown }).success === false
+							) {
+								toast.error(t("contextMenu.revealFailed"));
+							}
+						},
+						() => {
+							toast.error(t("contextMenu.revealFailed"));
+						},
+					);
+				}
+			}
+		: undefined;
+
 	/** The right-click menu of one take: its files, and whether it is chosen for deletion. */
 	const rowMenuEntries = (recording: AiEditionRecording) => [
 		...sourceFileEntries({
 			filePath: screenVideo(recording),
 			webcamPath: webcamTrack(recording),
-			onReveal,
+			onReveal: revealWithFeedback,
 			t,
 		}),
 		{ type: "separator" as const, id: "separator-selection" },
@@ -372,11 +417,11 @@ export function ManageRecordingsModal({
 					})}
 				</ul>
 			)}
-			{rowMenu.state ? (
+			{rowMenu.state && activeRowMenuTarget ? (
 				<ContextMenu
 					x={rowMenu.state.x}
 					y={rowMenu.state.y}
-					entries={rowMenuEntries(rowMenu.state.data)}
+					entries={rowMenuEntries(activeRowMenuTarget)}
 					onClose={rowMenu.close}
 				/>
 			) : null}

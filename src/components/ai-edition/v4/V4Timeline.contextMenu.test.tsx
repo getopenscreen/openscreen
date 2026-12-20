@@ -119,6 +119,7 @@ function renderTimeline(
 		duplicateClip: vi.fn(async () => undefined),
 		removeClip: vi.fn(async () => undefined),
 		removeRegion: vi.fn(async () => undefined),
+		removeSingleRegion: vi.fn(async () => undefined),
 		updateAnnotationSpan: vi.fn(async () => undefined),
 	};
 	const setCurrentTime = vi.fn();
@@ -216,15 +217,15 @@ describe("V4Timeline right-click", () => {
 
 		fireEvent.contextMenu(pillEl);
 		fireEvent.click(screen.getByRole("menuitem", { name: "contextMenu.delete" }));
-		expect(tl.removeRegion).toHaveBeenCalledWith("annotation", "ann1");
+		expect(tl.removeSingleRegion).toHaveBeenCalledWith("annotation", "ann1");
 	});
 
-	it("deletes the pointed region inside a merged zoom pill rather than always the first", () => {
-		const { tl } = renderTimeline(
+	it("jumps to and deletes only the pointed region inside a merged zoom pill", () => {
+		const { tl, setCurrentTime } = renderTimeline(
 			[ASSET],
 			[
-				{ id: "z1", startMs: 0, endMs: 10_000, depth: 2 },
-				{ id: "z2", startMs: 10_000, endMs: 20_000, depth: 2 },
+				{ id: "z1", startMs: 0, endMs: 10_000, clipId: "clip-1", depth: 2 },
+				{ id: "z2", startMs: 10_000, endMs: 20_000, clipId: "clip-1", depth: 2 },
 			],
 		);
 		const zoomPill = document.querySelector<HTMLElement>('[data-region-id="z1"]');
@@ -233,7 +234,12 @@ describe("V4Timeline right-click", () => {
 		// clientX 225 / 900px * 60s = 15s, which sits inside z2 (10..20s).
 		fireEvent.contextMenu(zoomPill, { clientX: 225, clientY: 10 });
 		expect(tl.selectRegion).toHaveBeenCalledWith("zoom", "z2", { additive: false });
+		fireEvent.click(screen.getByRole("menuitem", { name: "contextMenu.jumpToStart" }));
+		expect(setCurrentTime).toHaveBeenCalledWith(10);
+
+		fireEvent.contextMenu(zoomPill, { clientX: 225, clientY: 10 });
 		fireEvent.click(screen.getByRole("menuitem", { name: "contextMenu.delete" }));
-		expect(tl.removeRegion).toHaveBeenCalledWith("zoom", "z2");
+		expect(tl.removeSingleRegion).toHaveBeenCalledWith("zoom", "z2");
+		expect(tl.removeRegion).not.toHaveBeenCalled();
 	});
 });

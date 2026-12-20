@@ -2,7 +2,8 @@
 // The right-click menu of a take in the recordings dialog: where its files are, and whether it is
 // chosen for deletion. An item that cannot apply is left out, not greyed.
 import "@testing-library/jest-dom";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { toast } from "sonner";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "@/contexts/I18nContext";
 import type { AiEditionRecording } from "@/native/contracts";
@@ -127,5 +128,52 @@ describe("ManageRecordingsModal right-click menu", () => {
 		expect(screen.getByRole("menuitem", { name: "Reveal in Finder" })).toBeInTheDocument();
 		expect(screen.queryByRole("menuitem", { name: "Select" })).toBeNull();
 		expect(screen.queryByRole("menuitem", { name: "Deselect" })).toBeNull();
+	});
+
+	it("shows an error toast when onReveal resolves with failure or rejects", async () => {
+		setBridge({});
+		const onReveal = vi.fn().mockResolvedValueOnce({ success: false });
+		render(
+			<I18nProvider>
+				<ManageRecordingsModal
+					open={true}
+					onClose={vi.fn()}
+					loadRecordings={async () => ({ success: true, recordings: [plain], unreadable: 0 })}
+					deleteRecordings={async () => ({ success: true })}
+					onReveal={onReveal}
+				/>
+			</I18nProvider>,
+		);
+		fireEvent.contextMenu(await rowOf(0));
+		fireEvent.click(screen.getByRole("menuitem", { name: "Reveal in Finder" }));
+		await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Could not show the file"));
+	});
+
+	it("closes the menu when its recording leaves the listing after reload", async () => {
+		setBridge({});
+		let list = [plain];
+		render(
+			<I18nProvider>
+				<ManageRecordingsModal
+					open={true}
+					onClose={vi.fn()}
+					loadRecordings={async () => ({ success: true, recordings: list, unreadable: 0 })}
+					deleteRecordings={async () => {
+						list = [];
+						return { success: true };
+					}}
+					onReveal={vi.fn()}
+				/>
+			</I18nProvider>,
+		);
+		const row = await rowOf(0);
+		fireEvent.click(within(row).getByRole("checkbox"));
+		fireEvent.contextMenu(row);
+		expect(screen.getByRole("menu")).toBeInTheDocument();
+
+		fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+		fireEvent.click(await screen.findByRole("button", { name: /Move to Trash/i }));
+
+		await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
 	});
 });

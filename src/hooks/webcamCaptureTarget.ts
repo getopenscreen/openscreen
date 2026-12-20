@@ -64,6 +64,19 @@ export function webcamPresetFor(quality: WebcamQualityId | undefined): WebcamQua
  * Sizes are `ideal`, never `exact` or `min`: a camera that tops out at 720p has
  * to keep working. `exact` turns "record it a bit smaller" into
  * OverconstrainedError, and the recording then has no camera at all.
+ *
+ * The preset's shape is asked for too, also as `ideal`. A width and a height
+ * alone do not pin the orientation: a MacBook Pro camera that offers 1920x1080
+ * next to 1552x1552, 1760x1328, 1328x1760 and 1080x1920 was opened at 1080x1920
+ * for "2160p" and at 1760x1328 for "1440p", because Chromium scores each width
+ * and height separately and neither of those modes is far off on both. Worse,
+ * a stream still open in that portrait mode holds the camera in it, so
+ * switching to "1080p" then cropped it to 1080x1080 (`resizeMode`
+ * "crop-and-scale") instead of reopening it in landscape. Asked for 16:9 as
+ * well, every preset opened at 1920x1080 on that camera, in its native mode
+ * (`resizeMode` "none"), so nothing is cropped or scaled, whichever preset was
+ * open before. It stays `ideal`, so a camera without a 16:9 mode still opens
+ * instead of throwing OverconstrainedError.
  */
 export function webcamVideoConstraints(
 	deviceId: string | undefined,
@@ -74,6 +87,7 @@ export function webcamVideoConstraints(
 		...(deviceId ? { deviceId: { exact: deviceId } } : {}),
 		width: { ideal: preset.width },
 		height: { ideal: preset.height },
+		aspectRatio: { ideal: preset.width / preset.height },
 		frameRate: { ideal: WEBCAM_TARGET_FRAME_RATE, max: WEBCAM_TARGET_FRAME_RATE },
 	};
 }

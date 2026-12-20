@@ -35,6 +35,26 @@ describe("webcamVideoConstraints", () => {
 		expect(constraints.height).not.toHaveProperty("min");
 	});
 
+	it("asks for the preset's landscape shape so a camera with portrait modes stays landscape", () => {
+		// Width and height alone let a camera that also offers 1080x1920 and
+		// 1760x1328 be opened in those modes; the aspect ratio rules them out.
+		for (const id of WEBCAM_QUALITY_IDS) {
+			const preset = WEBCAM_QUALITY_PRESETS[id];
+			expect(webcamVideoConstraints(undefined, id).aspectRatio).toEqual({
+				ideal: preset.width / preset.height,
+			});
+		}
+		expect(webcamVideoConstraints(undefined, "1080p").aspectRatio).toEqual({ ideal: 16 / 9 });
+	});
+
+	it("keeps the aspect ratio negotiable so a 4:3-only camera still opens", () => {
+		const constraints = webcamVideoConstraints(undefined, "2160p");
+
+		expect(constraints.aspectRatio).not.toHaveProperty("exact");
+		expect(constraints.aspectRatio).not.toHaveProperty("min");
+		expect(constraints.aspectRatio).not.toHaveProperty("max");
+	});
+
 	it("still pins the chosen device and caps the frame rate", () => {
 		const constraints = webcamVideoConstraints("camera-7", "1440p");
 

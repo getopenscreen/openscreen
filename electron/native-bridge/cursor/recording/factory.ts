@@ -17,7 +17,7 @@ interface CreateCursorRecordingSessionOptions {
 	onKeyEvent?: (event: {
 		type: "key";
 		timestampMs: number;
-		/** Wall-clock ms when the key went down in the hook (not when it was emitted). */
+		/** Monotonic ms since boot (GetTickCount64) when the key went down in the hook. */
 		pressedAtMs?: number;
 		vk: number;
 		modifiers: number;

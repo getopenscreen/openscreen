@@ -39,7 +39,7 @@ static std::mutex         g_keyMtx;
 struct KeyPress {
     DWORD vk;
     DWORD modifiers; // Modifier mask captured at event time (see modifierMask).
-    int64_t pressedAtMs; // Wall-clock press time, stamped in the hook.
+    int64_t pressedAtMs; // Monotonic ms since boot (GetTickCount64), stamped in the hook.
 };
 static std::vector<KeyPress> g_keyQueue;
 static std::atomic<bool>  g_keyDown[512];
@@ -85,6 +85,11 @@ static DWORD physicalKeyIndex(const KBDLLHOOKSTRUCT* info) {
 }
 
 static int64_t nowMs();
+// Monotonic ms since boot. Shared system-wide and with the parent's os.uptime()
+// (both GetTickCount64), so a wall-clock correction cannot reorder press/resume.
+static int64_t monoMs() {
+    return static_cast<int64_t>(GetTickCount64());
+}
 
 static LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
     if (nCode >= 0) {
@@ -108,7 +113,7 @@ static LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lP
                 // Press time is stamped here, in the hook, so the parent can tell a
                 // key pressed during Pause from one pressed after Resume even when
                 // the line is emitted a sampling tick later.
-                const int64_t pressedAt = nowMs();
+                const int64_t pressedAt = monoMs();
                 std::lock_guard<std::mutex> lock(g_keyMtx);
                 g_keyQueue.push_back({vk, mods, pressedAt});
             }

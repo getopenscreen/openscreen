@@ -842,12 +842,14 @@ let keystrokeKeysEnabled = false;
  */
 let keystrokeOverlayPaused = false;
 /**
- * Wall-clock time of the last Resume. Key lines from the cursor session carry the
- * time the key was pressed in the hook; a line whose press predates this belongs
- * to the pause and must not paint after Resume (the helper keeps sampling during
- * pause, so a key pressed just before Resume is emitted a tick later).
+ * Monotonic ms since boot (os.uptime(), the same GetTickCount64 basis the sampler
+ * stamps pressedAtMs with) of the last Resume. Key lines from the cursor session
+ * carry the press time from the hook; a line whose press is at or before this
+ * belongs to the pause and must not paint after Resume (the helper keeps sampling
+ * during pause, so a key pressed just before Resume is emitted a tick later).
+ * Monotonic so a wall-clock correction cannot suppress live keys after Resume.
  */
-let keystrokeResumedAtMs = 0;
+let keystrokeResumedAtMonoMs = 0;
 
 /**
  * The overlay is click-through, so on Windows before 11 22H2 (or with the
@@ -1491,8 +1493,9 @@ async function startCursorRecording(recordingId?: number) {
 			if (!keystrokeKeysEnabled || keystrokeOverlayPaused) return;
 			// The helper keeps sampling during pause, so a key pressed just before
 			// Resume is emitted on the next tick. Its press time is stamped in the
-			// hook; drop anything pressed before the last Resume.
-			if (typeof event.pressedAtMs === "number" && event.pressedAtMs < keystrokeResumedAtMs) {
+			// hook; drop anything pressed at or before the last Resume (equality is
+			// conservatively rejected: a paused press and Resume can share a ms).
+			if (typeof event.pressedAtMs === "number" && event.pressedAtMs <= keystrokeResumedAtMonoMs) {
 				return;
 			}
 			broadcastKeystroke(event.vk, event.modifiers);
@@ -2243,7 +2246,7 @@ export function registerIpcHandlers(
 		// startup (the renderer does not await set-recording-state) and has to stick.
 		if (preparing || !recording) {
 			keystrokeOverlayPaused = false;
-			keystrokeResumedAtMs = 0;
+			keystrokeResumedAtMonoMs = 0;
 		}
 		if (!recording && !preparing) cameraPreview.setCaptureAllowed(true);
 		if (!preparing) mcpAppRecorder.recordingChanged(recording, recordingId);
@@ -2649,7 +2652,8 @@ export function registerIpcHandlers(
 		void stopKeystrokeKeyCapture();
 	};
 	const resumeKeystrokeOverlay = () => {
-		keystrokeResumedAtMs = Date.now();
+		// Monotonic ms since boot, matching the sampler's GetTickCount64 press stamp.
+		keystrokeResumedAtMonoMs = Math.round(os.uptime() * 1000);
 		keystrokeOverlayPaused = false;
 		if (!appRecording || !keystrokeKeysEnabled) return;
 		void showKeystrokeOverlay(takeRecordingBounds ?? getSelectedSourceBounds());

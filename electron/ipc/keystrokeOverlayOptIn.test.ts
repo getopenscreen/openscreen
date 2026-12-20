@@ -50,7 +50,7 @@ describe("keystroke overlay is opt-in", () => {
 		expect(body).toContain("if (!keystrokeKeysEnabled || keystrokeOverlayPaused) return;");
 		// Keys pressed during a pause can be emitted a tick after Resume; their press
 		// time (stamped in the hook) rejects them even though the flag is clear.
-		const pressTimeGuard = body.indexOf("event.pressedAtMs < keystrokeResumedAtMs");
+		const pressTimeGuard = body.indexOf("event.pressedAtMs <= keystrokeResumedAtMonoMs");
 		const broadcast = body.indexOf("broadcastKeystroke(event.vk, event.modifiers)");
 		expect(pressTimeGuard, "no press-time guard").toBeGreaterThan(-1);
 		expect(broadcast, "no key broadcast").toBeGreaterThan(-1);
@@ -58,8 +58,11 @@ describe("keystroke overlay is opt-in", () => {
 		expect(body).toContain("captureKeys: keystrokeKeysEnabled");
 	});
 
-	it("stamps press time in the hook and emits it on the key line", () => {
+	it("stamps press time in the hook on a monotonic clock and emits it on the key line", () => {
 		expect(cpp).toContain("int64_t pressedAtMs");
+		// Press time uses GetTickCount64 (same basis as os.uptime() in the parent),
+		// not the wall clock the rest of the helper's lines use.
+		expect(cpp).toContain("GetTickCount64()");
 		const push = cpp.slice(cpp.indexOf("g_keyQueue.push_back"));
 		expect(push.slice(0, push.indexOf(";"))).toContain("pressedAt");
 		expect(cpp).toContain('\\"pressedAtMs\\":');
@@ -118,7 +121,9 @@ describe("keystroke overlay is opt-in", () => {
 
 		const resumeHelper = suspend.slice(suspend.indexOf("const resumeKeystrokeOverlay"));
 		const resumeHelperBody = resumeHelper.slice(0, resumeHelper.indexOf("// Browser-capture"));
-		expect(resumeHelperBody).toContain("keystrokeResumedAtMs = Date.now();");
+		expect(resumeHelperBody).toContain(
+			"keystrokeResumedAtMonoMs = Math.round(os.uptime() * 1000);",
+		);
 		expect(resumeHelperBody).toContain("keystrokeOverlayPaused = false;");
 		expect(resumeHelperBody).toContain("!appRecording || !keystrokeKeysEnabled");
 		expect(resumeHelperBody).toContain("showKeystrokeOverlay");

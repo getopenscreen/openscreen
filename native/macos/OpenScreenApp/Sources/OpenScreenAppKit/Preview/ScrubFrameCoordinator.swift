@@ -77,6 +77,29 @@ public struct ScrubFrameCoordinator<Frame> {
         }
     }
 
+    public struct CacheSnapshot {
+        public let entries: [(bucket: Int, entry: CachedEntry)]
+        public let order: [Int]
+        public let assetDurationSec: Double
+        public let nominalFrameDurationSec: Double
+
+        public init(
+            entries: [(bucket: Int, entry: CachedEntry)],
+            order: [Int],
+            assetDurationSec: Double,
+            nominalFrameDurationSec: Double
+        ) {
+            self.entries = entries
+            self.order = order
+            self.assetDurationSec = assetDurationSec
+            self.nominalFrameDurationSec = nominalFrameDurationSec
+        }
+
+        public var frameCount: Int {
+            order.count
+        }
+    }
+
     public let maxCacheFrames: Int
     public private(set) var loadGeneration: UInt64 = 0
     public private(set) var requestSeq: UInt64 = 0
@@ -148,6 +171,71 @@ public struct ScrubFrameCoordinator<Frame> {
         requestedStillBucket = nil
         publishedStillBucket = nil
         settleStartedHostTime = 0
+    }
+
+    /// Transitions the coordinator to another clip/asset.
+    ///
+    /// When `preserveLastDisplayFrame` is `true`, `lastValidFrame` is retained as a
+    /// non-cache-hit display fallback so scrubbing across clip boundaries never flashes
+    /// a black frame. `lastValidFrameSec` is reset to `-1` so the incoming asset's
+    /// first decoded frame is always accepted immediately and the old frame is never
+    /// mistakenly treated as a cache hit for the new clip.
+    public mutating func switchAsset(
+        preserveLastDisplayFrame: Bool = true,
+        durationSec: Double = 0,
+        nominalFrameDurationSec: Double = 1.0 / 30.0
+    ) {
+        let held = preserveLastDisplayFrame ? lastValidFrame : nil
+        resetForNewAsset(
+            durationSec: durationSec,
+            nominalFrameDurationSec: nominalFrameDurationSec
+        )
+        if let held {
+            lastValidFrame = held
+            lastValidFrameSec = -1
+        }
+    }
+
+    /// Captures up to `maxFrames` most-recently-used cached entries and metadata for
+    /// instant clip-switch restoration (`Clip A -> Clip B -> Clip A`).
+    public func saveCacheSnapshot(maxFrames: Int = 48) -> CacheSnapshot {
+        let limit = max(0, maxFrames)
+        let keptOrder = limit == 0 ? [] : Array(cacheOrder.suffix(limit))
+        var entries: [(bucket: Int, entry: CachedEntry)] = []
+        entries.reserveCapacity(keptOrder.count)
+        for bucket in keptOrder {
+            if let entry = frameCache[bucket] {
+                entries.append((bucket: bucket, entry: entry))
+            }
+        }
+        return CacheSnapshot(
+            entries: entries,
+            order: entries.map(\.bucket),
+            assetDurationSec: assetDurationSec,
+            nominalFrameDurationSec: nominalFrameDurationSec
+        )
+    }
+
+    /// Restores a previously captured cache snapshot into the active coordinator
+    /// without altering the held `lastValidFrame` fallback until a lookup hits.
+    public mutating func restoreCacheSnapshot(_ snapshot: CacheSnapshot) {
+        if snapshot.assetDurationSec.isFinite && snapshot.assetDurationSec > 0 {
+            assetDurationSec = snapshot.assetDurationSec
+        }
+        nominalFrameDurationSec = Self.sanitizedFrameDuration(snapshot.nominalFrameDurationSec)
+        frameCache.removeAll(keepingCapacity: true)
+        cacheOrder.removeAll(keepingCapacity: true)
+        var byBucket: [Int: CachedEntry] = [:]
+        byBucket.reserveCapacity(snapshot.entries.count)
+        for item in snapshot.entries {
+            byBucket[item.bucket] = item.entry
+        }
+        for bucket in snapshot.order.suffix(maxCacheFrames) {
+            if let entry = byBucket[bucket], frameCache[bucket] == nil {
+                frameCache[bucket] = entry
+                cacheOrder.append(bucket)
+            }
+        }
     }
 
     public mutating func updateAssetMetadata(
@@ -303,9 +391,25 @@ public struct ScrubFrameCoordinator<Frame> {
         return true
     }
 
+    /// Re-arms the background worker if a request is already waiting (e.g. deferred
+    /// until asset metadata loaded) and no worker is currently scheduled.
+    public mutating func resumePendingIfNeeded() -> Bool {
+        guard pendingRequest != nil, !workerScheduled else { return false }
+        workerScheduled = true
+        return true
+    }
+
     /// Pops the latest coalesced decode request for the background worker.
+    ///
+    /// When asset metadata has not loaded yet (`assetDurationSec <= 0`), the pending
+    /// request is intentionally preserved and `workerScheduled` is cleared so the
+    /// metadata loader immediately re-drains it once the video track is ready.
     public mutating func popNextRequest() -> DecodeRequest? {
         guard let req = pendingRequest else {
+            workerScheduled = false
+            return nil
+        }
+        guard assetDurationSec > 0 else {
             workerScheduled = false
             return nil
         }
@@ -516,6 +620,7 @@ public struct ScrubFrameCoordinator<Frame> {
 }
 
 extension ScrubFrameCoordinator.CachedEntry: Sendable where Frame: Sendable {}
+extension ScrubFrameCoordinator.CacheSnapshot: Sendable where Frame: Sendable {}
 extension ScrubFrameCoordinator.LookupOutcome: Sendable where Frame: Sendable {}
 extension ScrubFrameCoordinator: Sendable where Frame: Sendable {}
 

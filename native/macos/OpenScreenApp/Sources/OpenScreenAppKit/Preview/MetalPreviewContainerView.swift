@@ -20,6 +20,17 @@ import SwiftUI
 ///   `itemTimeForDisplay` validation (no overlapping seeks, no stale pre-seek cache poisoning)
 /// - Full `os_perf_record_video_decode` (`videotoolbox`) telemetry reporting
 public final class ZeroCopyPreviewPlayer: ObservableObject, @unchecked Sendable {
+    private static let maxPooledAssets = 8
+    private static let maxInactiveSnapshotFrames = 48
+
+    private struct CachedAssetEntry {
+        let asset: AVURLAsset
+        let videoTrack: AVAssetTrack?
+        let durationSec: Double
+        let nominalFrameDurationSec: Double
+        let cacheSnapshot: ScrubFrameCoordinator<CVPixelBuffer>.CacheSnapshot
+    }
+
     private let lock = NSLock()
     private let decodeQueue: DispatchQueue
     public let pixelFormat: OSType
@@ -31,6 +42,10 @@ public final class ZeroCopyPreviewPlayer: ObservableObject, @unchecked Sendable 
     private var asset: AVURLAsset?
     private var videoTrack: AVAssetTrack?
     private var loadedPath: String?
+
+    // Bounded LRU multi-asset metadata & frame cache pool (keyed by file path)
+    private var assetPool: [String: CachedAssetEntry] = [:]
+    private var assetPoolOrder: [String] = []
 
     // Coalesced playback seek state (prevents overlapping AVPlayer.seek bursts and stale pre-seek frames)
     private var playbackActive: Bool = false
@@ -74,6 +89,12 @@ public final class ZeroCopyPreviewPlayer: ObservableObject, @unchecked Sendable 
         lock.lock()
         defer { lock.unlock() }
         return coordinator.cachedFrameCount
+    }
+
+    public var debugAssetPoolCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return assetPool.count
     }
 
     public func pausedImage(path: String?) -> NSImage? {
@@ -130,7 +151,21 @@ public final class ZeroCopyPreviewPlayer: ObservableObject, @unchecked Sendable 
             return
         }
         let previous = player
-        loadedPath = path
+        let previousPath = loadedPath
+        if let oldPath = previousPath, !oldPath.isEmpty, let oldAsset = asset {
+            let snapshot = coordinator.saveCacheSnapshot(maxFrames: Self.maxInactiveSnapshotFrames)
+            storeInAssetPoolLocked(
+                path: oldPath,
+                entry: CachedAssetEntry(
+                    asset: oldAsset,
+                    videoTrack: videoTrack,
+                    durationSec: coordinator.assetDurationSec,
+                    nominalFrameDurationSec: coordinator.nominalFrameDurationSec,
+                    cacheSnapshot: snapshot
+                )
+            )
+        }
+
         player = nil
         videoOutput = nil
         asset = nil
@@ -140,8 +175,40 @@ public final class ZeroCopyPreviewPlayer: ObservableObject, @unchecked Sendable 
         playbackSeekGeneration &+= 1
         playbackSeekTargetSec = -1
         cachedReaderOpenCount = 0
-        coordinator.resetForNewAsset()
+
+        guard let path, !path.isEmpty else {
+            loadedPath = path
+            assetPool.removeAll()
+            assetPoolOrder.removeAll()
+            coordinator.resetForNewAsset()
+            lock.unlock()
+
+            previous?.pause()
+            decodeQueue.async { [weak self] in
+                self?.readerSession?.cancel()
+                self?.readerSession = nil
+            }
+            if generatePausedStillImages {
+                DispatchQueue.main.async { [weak self] in self?.previewFrameImage = nil }
+            }
+            return
+        }
+
+        let pooled = removeFromAssetPoolLocked(path: path)
+        let preserveFallback = (previousPath != nil && !previousPath!.isEmpty)
+        loadedPath = path
+        coordinator.switchAsset(
+            preserveLastDisplayFrame: preserveFallback,
+            durationSec: pooled?.durationSec ?? 0,
+            nominalFrameDurationSec: pooled?.nominalFrameDurationSec ?? 1.0 / 30.0
+        )
+        if let pooled {
+            coordinator.restoreCacheSnapshot(pooled.cacheSnapshot)
+            self.asset = pooled.asset
+            self.videoTrack = pooled.videoTrack
+        }
         let loadGen = coordinator.loadGeneration
+        let hasWarmMetadata = (pooled?.videoTrack != nil && (pooled?.durationSec ?? 0) > 0)
         lock.unlock()
 
         previous?.pause()
@@ -149,16 +216,18 @@ public final class ZeroCopyPreviewPlayer: ObservableObject, @unchecked Sendable 
             self?.readerSession?.cancel()
             self?.readerSession = nil
         }
-        if generatePausedStillImages {
-            DispatchQueue.main.async { [weak self] in self?.previewFrameImage = nil }
-        }
-        guard let path, !path.isEmpty else { return }
-        let url = URL(fileURLWithPath: path)
-        guard FileManager.default.fileExists(atPath: url.path) else {
-            return
+
+        let urlAsset: AVURLAsset
+        if let pooled {
+            urlAsset = pooled.asset
+        } else {
+            let url = URL(fileURLWithPath: path)
+            guard FileManager.default.fileExists(atPath: url.path) else {
+                return
+            }
+            urlAsset = AVURLAsset(url: url)
         }
 
-        let urlAsset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         let item = AVPlayerItem(asset: urlAsset)
         let attrs: [String: Any] = [
             kCVPixelBufferPixelFormatTypeKey as String: pixelFormat,
@@ -182,6 +251,10 @@ public final class ZeroCopyPreviewPlayer: ObservableObject, @unchecked Sendable 
         self.videoOutput = output
         lock.unlock()
 
+        if hasWarmMetadata {
+            return
+        }
+
         // Load asset duration & video track off the main thread on the serial `decodeQueue`
         // (FIFO ordering ensures synchronous benchmark decodes see loaded metadata immediately).
         let needsStill = generatePausedStillImages
@@ -196,30 +269,21 @@ public final class ZeroCopyPreviewPlayer: ObservableObject, @unchecked Sendable 
             }
             self.lock.unlock()
 
-            let durSec = CMTimeGetSeconds(loadedAsset.duration)
-            let track = loadedAsset.tracks(withMediaType: .video).first
-            let nominalFPS = Double(track?.nominalFrameRate ?? 0)
-            let minDurSec = track.map { CMTimeGetSeconds($0.minFrameDuration) } ?? 0
-            let frameDurSec: Double = {
-                if nominalFPS.isFinite && nominalFPS >= 5.0 && nominalFPS <= 240.0 {
-                    return 1.0 / nominalFPS
-                }
-                if minDurSec.isFinite && minDurSec >= (1.0 / 240.0) && minDurSec <= 0.2 {
-                    return minDurSec
-                }
-                return 1.0 / 30.0
-            }()
+            let meta = Self.loadAssetMetadata(loadedAsset)
 
             self.lock.lock()
             guard self.loadedPath == path, self.coordinator.loadGeneration == loadGen else {
                 self.lock.unlock()
                 return
             }
-            self.videoTrack = track
-            self.coordinator.updateAssetMetadata(durationSec: durSec, nominalFrameDurationSec: frameDurSec)
+            self.videoTrack = meta.track
+            self.coordinator.updateAssetMetadata(
+                durationSec: meta.durationSec,
+                nominalFrameDurationSec: meta.frameDurationSec
+            )
             let shouldDrain: Bool
             if self.coordinator.pendingRequest != nil {
-                shouldDrain = true
+                shouldDrain = self.coordinator.resumePendingIfNeeded()
             } else {
                 shouldDrain = self.coordinator.enqueueWarmDecode(sourceSec: 0.0, needsStillImage: needsStill)
             }
@@ -229,6 +293,185 @@ public final class ZeroCopyPreviewPlayer: ObservableObject, @unchecked Sendable 
                 self.drainDecodeLoop()
             }
         }
+    }
+
+    /// Low-priority background pre-warm for upcoming timeline clips so the very first scrub
+    /// across a clip boundary hits `assetPool` with preloaded metadata and entry frame.
+    /// Does not disturb `loadedPath` or `lastValidFrame`.
+    public func prewarmClipAssets(_ targets: [(path: String, entrySec: Double)]) {
+        var uniqueTargets: [(path: String, entrySec: Double)] = []
+        var seen = Set<String>()
+        for target in targets {
+            guard !target.path.isEmpty, seen.insert(target.path).inserted else { continue }
+            uniqueTargets.append((
+                path: target.path,
+                entrySec: max(0.0, target.entrySec.isFinite ? target.entrySec : 0.0)
+            ))
+            if uniqueTargets.count >= Self.maxPooledAssets {
+                break
+            }
+        }
+        guard !uniqueTargets.isEmpty else { return }
+
+        decodeQueue.async(qos: .utility) { [weak self] in
+            guard let self else { return }
+            for target in uniqueTargets {
+                self.lock.lock()
+                let busy = self.coordinator.isScrubbing
+                    || self.playbackActive
+                    || self.coordinator.pendingRequest != nil
+                let isActivePath = (self.loadedPath == target.path)
+                let existing = self.assetPool[target.path]
+                self.lock.unlock()
+
+                if busy {
+                    return
+                }
+                if isActivePath {
+                    continue
+                }
+                if let existing,
+                   existing.videoTrack != nil,
+                   existing.durationSec > 0,
+                   Self.snapshotCovers(existing.cacheSnapshot, sec: target.entrySec) {
+                    continue
+                }
+
+                let url = URL(fileURLWithPath: target.path)
+                let urlAsset: AVURLAsset
+                let meta: (durationSec: Double, track: AVAssetTrack?, frameDurationSec: Double)
+                if let existing, existing.videoTrack != nil, existing.durationSec > 0 {
+                    urlAsset = existing.asset
+                    meta = (existing.durationSec, existing.videoTrack, existing.nominalFrameDurationSec)
+                } else {
+                    guard FileManager.default.fileExists(atPath: url.path) else { continue }
+                    urlAsset = AVURLAsset(url: url)
+                    meta = Self.loadAssetMetadata(urlAsset)
+                }
+
+                var warmSamples: [(frame: CVPixelBuffer, actualSec: Double)] = []
+                if let track = meta.track, meta.durationSec > 0 {
+                    let clampedEntry = ScrubFrameCoordinator<CVPixelBuffer>.clampSourceSec(
+                        target.entrySec,
+                        duration: meta.durationSec
+                    )
+                    let session = ZeroCopyAssetReaderSession(
+                        path: target.path,
+                        asset: urlAsset,
+                        track: track,
+                        frameDurationSec: meta.frameDurationSec,
+                        pixelFormat: self.pixelFormat
+                    )
+                    if let decoded = session.decodeFrame(at: clampedEntry) {
+                        warmSamples.append((decoded.buffer, decoded.ptsSec))
+                    }
+                    session.cancel()
+                }
+
+                self.lock.lock()
+                if self.loadedPath == target.path {
+                    if self.videoTrack == nil {
+                        self.videoTrack = meta.track
+                        self.coordinator.updateAssetMetadata(
+                            durationSec: meta.durationSec,
+                            nominalFrameDurationSec: meta.frameDurationSec
+                        )
+                    }
+                    if !warmSamples.isEmpty {
+                        self.coordinator.cacheIntermediateFrames(
+                            warmSamples,
+                            loadGeneration: self.coordinator.loadGeneration
+                        )
+                    }
+                    self.lock.unlock()
+                    continue
+                }
+
+                var scratch = ScrubFrameCoordinator<CVPixelBuffer>(
+                    maxCacheFrames: Self.maxInactiveSnapshotFrames
+                )
+                scratch.resetForNewAsset(
+                    durationSec: meta.durationSec,
+                    nominalFrameDurationSec: meta.frameDurationSec
+                )
+                if let latestExisting = self.assetPool[target.path] {
+                    scratch.restoreCacheSnapshot(latestExisting.cacheSnapshot)
+                } else if let existing {
+                    scratch.restoreCacheSnapshot(existing.cacheSnapshot)
+                }
+                if !warmSamples.isEmpty {
+                    scratch.cacheIntermediateFrames(
+                        warmSamples,
+                        loadGeneration: scratch.loadGeneration
+                    )
+                }
+                self.storeInAssetPoolLocked(
+                    path: target.path,
+                    entry: CachedAssetEntry(
+                        asset: urlAsset,
+                        videoTrack: meta.track,
+                        durationSec: meta.durationSec,
+                        nominalFrameDurationSec: meta.frameDurationSec,
+                        cacheSnapshot: scratch.saveCacheSnapshot(maxFrames: Self.maxInactiveSnapshotFrames)
+                    )
+                )
+                self.lock.unlock()
+            }
+        }
+    }
+
+    private func storeInAssetPoolLocked(path: String, entry: CachedAssetEntry) {
+        if let idx = assetPoolOrder.firstIndex(of: path) {
+            assetPoolOrder.remove(at: idx)
+        }
+        assetPool[path] = entry
+        assetPoolOrder.append(path)
+        while assetPoolOrder.count > Self.maxPooledAssets {
+            let evicted = assetPoolOrder.removeFirst()
+            assetPool.removeValue(forKey: evicted)
+        }
+    }
+
+    private func removeFromAssetPoolLocked(path: String) -> CachedAssetEntry? {
+        if let idx = assetPoolOrder.firstIndex(of: path) {
+            assetPoolOrder.remove(at: idx)
+        }
+        return assetPool.removeValue(forKey: path)
+    }
+
+    private static func loadAssetMetadata(
+        _ loadedAsset: AVURLAsset
+    ) -> (durationSec: Double, track: AVAssetTrack?, frameDurationSec: Double) {
+        var durSec = CMTimeGetSeconds(loadedAsset.duration)
+        let track = loadedAsset.tracks(withMediaType: .video).first
+        if (!durSec.isFinite || durSec <= 0), let track {
+            durSec = CMTimeGetSeconds(track.timeRange.duration)
+        }
+        let safeDur = durSec.isFinite && durSec > 0 ? durSec : 0
+        let nominalFPS = Double(track?.nominalFrameRate ?? 0)
+        let minDurSec = track.map { CMTimeGetSeconds($0.minFrameDuration) } ?? 0
+        let frameDurSec: Double = {
+            if nominalFPS.isFinite && nominalFPS >= 5.0 && nominalFPS <= 240.0 {
+                return 1.0 / nominalFPS
+            }
+            if minDurSec.isFinite && minDurSec >= (1.0 / 240.0) && minDurSec <= 0.2 {
+                return minDurSec
+            }
+            return 1.0 / 30.0
+        }()
+        return (safeDur, track, frameDurSec)
+    }
+
+    private static func snapshotCovers(
+        _ snapshot: ScrubFrameCoordinator<CVPixelBuffer>.CacheSnapshot,
+        sec: Double
+    ) -> Bool {
+        let tolerance = max(0.055, snapshot.nominalFrameDurationSec * 1.55)
+        let clamped = ScrubFrameCoordinator<CVPixelBuffer>.clampSourceSec(
+            sec,
+            duration: snapshot.assetDurationSec
+        )
+        return snapshot.entries.contains { abs($0.entry.actualSec - clamped) <= tolerance }
     }
 
     public func syncPlaybackTransport(playing: Bool, sourceSec: Double, rate: Double) {
@@ -1353,10 +1596,7 @@ public struct MetalZeroCopyCanvasRepresentable: NSViewRepresentable {
             host.isContinuousDisplayLinkEnabled = false
             return
         }
-        let animatedBg = controller.composition.backgroundMotion != .none
-            && controller.composition.backgroundKind != .solid
-            && !controller.isEmptyProject
-        host.isContinuousDisplayLinkEnabled = controller.playing || controller.isScrubbing || animatedBg
+        host.isContinuousDisplayLinkEnabled = controller.playing || controller.isScrubbing
     }
 
     @MainActor
@@ -1715,10 +1955,17 @@ public struct MetalPreviewContainerView: View {
         let sourceHeight: UInt32?
     }
 
+    private struct PrewarmTarget: Equatable {
+        let path: String
+        let entryBucket: Int
+    }
+
     @State private var liveLayoutPreset: LayoutPresetModel?
     @State private var liveClipStageKey: LiveClipStageKey?
     @State private var activeAnnotationIds: [String] = []
     @State private var hasSyncedPlayheadOverlays: Bool = false
+    @State private var lastScreenPrewarmTargets: [PrewarmTarget] = []
+    @State private var lastCameraPrewarmTargets: [PrewarmTarget] = []
 
     @MainActor
     public init(
@@ -1762,6 +2009,36 @@ public struct MetalPreviewContainerView: View {
         }
         if !hasSyncedPlayheadOverlays {
             hasSyncedPlayheadOverlays = true
+        }
+    }
+
+    private func prewarmClipAssetsIfNeeded() {
+        let clips = controller.previewPlan?.clips ?? []
+        var screenTargets: [(path: String, entrySec: Double)] = []
+        var cameraTargets: [(path: String, entrySec: Double)] = []
+        var seenScreen = Set<String>()
+        var seenCamera = Set<String>()
+        for clip in clips {
+            if let path = clip.path, !path.isEmpty, seenScreen.insert(path).inserted {
+                screenTargets.append((path: path, entrySec: max(0.0, clip.sourceSec)))
+            }
+            if let cam = clip.camera, !cam.isEmpty, seenCamera.insert(cam).inserted {
+                cameraTargets.append((path: cam, entrySec: max(0.0, clip.sourceSec - clip.offset)))
+            }
+        }
+        let screenKey = screenTargets.map {
+            PrewarmTarget(path: $0.path, entryBucket: Int(($0.entrySec * 30.0).rounded()))
+        }
+        if screenKey != lastScreenPrewarmTargets {
+            lastScreenPrewarmTargets = screenKey
+            previewPlayer.prewarmClipAssets(screenTargets)
+        }
+        let cameraKey = cameraTargets.map {
+            PrewarmTarget(path: $0.path, entryBucket: Int(($0.entrySec * 30.0).rounded()))
+        }
+        if cameraKey != lastCameraPrewarmTargets {
+            lastCameraPrewarmTargets = cameraKey
+            cameraPlayer.prewarmClipAssets(cameraTargets)
         }
     }
 
@@ -1853,12 +2130,14 @@ public struct MetalPreviewContainerView: View {
             }
             .onAppear {
                 syncPlayheadDerivedOverlays(at: controller.timelineSec)
+                prewarmClipAssetsIfNeeded()
             }
             .onReceive(controller.clockStore.$timelineSec) { sec in
                 syncPlayheadDerivedOverlays(at: sec)
             }
             .onChange(of: controller.document) { _ in
                 syncPlayheadDerivedOverlays(at: controller.timelineSec)
+                prewarmClipAssetsIfNeeded()
             }
             .onChange(of: controller.composition.layoutPreset) { _ in
                 syncPlayheadDerivedOverlays(at: controller.timelineSec)

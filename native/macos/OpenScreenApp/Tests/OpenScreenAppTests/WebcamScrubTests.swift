@@ -156,6 +156,128 @@ final class WebcamScrubTests: XCTestCase {
         XCTAssertEqual(coord.cachedFrameCount, 0)
     }
 
+    func testSwitchAssetPreservesLastValidFrameAndAcceptsFirstIncomingFrame() {
+        var coord = ScrubFrameCoordinator<Int>(maxCacheFrames: 32)
+        coord.resetForNewAsset(durationSec: 10.0, nominalFrameDurationSec: 1.0 / 30.0)
+
+        // Commit a displayed frame on Clip A.
+        _ = coord.acceptPlaybackFrame(100, actualSec: 1.0, expectedSec: 1.0, seekInFlight: false)
+        XCTAssertEqual(coord.lastValidFrame, 100)
+        XCTAssertEqual(coord.lastValidFrameSec, 1.0, accuracy: 1e-6)
+
+        // Switch to Clip B preserving display fallback so cross-clip scrub never flashes nil/black.
+        coord.switchAsset(
+            preserveLastDisplayFrame: true,
+            durationSec: 12.0,
+            nominalFrameDurationSec: 1.0 / 30.0
+        )
+        XCTAssertEqual(coord.lastValidFrame, 100)
+        XCTAssertEqual(coord.lastValidFrameSec, -1.0, accuracy: 1e-6)
+        XCTAssertEqual(coord.cachedFrameCount, 0)
+
+        // Same timestamp on Clip B must be a cache miss (not a stale Clip A hit) while still holding 100.
+        let missSameSec = coord.requestScrubOrPausedFrame(atSourceSec: 1.0, scrubbing: true, hostTime: 1.0)
+        XCTAssertFalse(missSameSec.cacheHit)
+        XCTAssertEqual(missSameSec.frame, 100, "Clip transition must hold previous frame instead of returning nil")
+        XCTAssertTrue(missSameSec.shouldStartWorker)
+
+        let reqB = coord.popNextRequest()!
+        let missOtherSec = coord.requestScrubOrPausedFrame(atSourceSec: 5.0, scrubbing: true, hostTime: 1.01)
+        XCTAssertFalse(missOtherSec.cacheHit)
+        XCTAssertEqual(missOtherSec.frame, 100)
+
+        // First decoded frame from Clip B must be accepted immediately even while a newer target is pending.
+        let commitB = coord.commitDecodedFrame(200, actualSec: 1.0, for: reqB)
+        XCTAssertTrue(commitB.acceptedForDisplay)
+        XCTAssertEqual(coord.lastValidFrame, 200)
+        XCTAssertEqual(coord.lastValidFrameSec, 1.0, accuracy: 1e-6)
+
+        // Explicit unload clears lastValidFrame completely.
+        coord.resetForNewAsset()
+        XCTAssertNil(coord.lastValidFrame)
+    }
+
+    func testCacheSnapshotRoundTripAcrossClipSwitchABARestoresHits() {
+        var coord = ScrubFrameCoordinator<Int>(maxCacheFrames: 80)
+        coord.resetForNewAsset(durationSec: 10.0, nominalFrameDurationSec: 1.0 / 30.0)
+
+        // Seed 60 distinct frames (0.0s ..< 2.0s at 30fps) on Clip A.
+        for i in 0..<60 {
+            let sec = Double(i) / 30.0
+            _ = coord.acceptPlaybackFrame(1000 + i, actualSec: sec, expectedSec: sec, seekInFlight: false)
+        }
+        // Touch oldest frame (0.0s) so it becomes most-recently-used and survives the 48-frame cap.
+        let touched = coord.requestScrubOrPausedFrame(atSourceSec: 0.0, scrubbing: true, hostTime: 2.0)
+        XCTAssertTrue(touched.cacheHit)
+        XCTAssertEqual(touched.frame, 1000)
+
+        let snapshotA = coord.saveCacheSnapshot(maxFrames: 48)
+        XCTAssertEqual(snapshotA.frameCount, 48, "Inactive clip snapshot must be capped to maxFrames")
+
+        // Switch to Clip B preserving fallback frame.
+        coord.switchAsset(
+            preserveLastDisplayFrame: true,
+            durationSec: 8.0,
+            nominalFrameDurationSec: 1.0 / 30.0
+        )
+        let missB = coord.requestScrubOrPausedFrame(atSourceSec: 1.5, scrubbing: true, hostTime: 2.1)
+        XCTAssertFalse(missB.cacheHit)
+        XCTAssertEqual(missB.frame, 1000)
+        _ = coord.acceptPlaybackFrame(2000, actualSec: 0.5, expectedSec: 0.5, seekInFlight: false)
+
+        // Switch back to Clip A and restore snapshot A.
+        coord.switchAsset(
+            preserveLastDisplayFrame: true,
+            durationSec: snapshotA.assetDurationSec,
+            nominalFrameDurationSec: snapshotA.nominalFrameDurationSec
+        )
+        coord.restoreCacheSnapshot(snapshotA)
+        XCTAssertEqual(coord.cachedFrameCount, 48)
+
+        // Touched frame 0.0s and recent frame 1.9s must hit immediately with exact Clip A frames.
+        let hit0 = coord.requestScrubOrPausedFrame(atSourceSec: 0.0, scrubbing: true, hostTime: 2.2)
+        XCTAssertTrue(hit0.cacheHit)
+        XCTAssertEqual(hit0.frame, 1000)
+
+        let hitRecent = coord.requestScrubOrPausedFrame(atSourceSec: 59.0 / 30.0, scrubbing: true, hostTime: 2.21)
+        XCTAssertTrue(hitRecent.cacheHit)
+        XCTAssertEqual(hitRecent.frame, 1059)
+
+        // Frame 1 (1/30s) was evicted by the 48-frame LRU cap and must miss while holding 1059.
+        let missEvicted = coord.requestScrubOrPausedFrame(atSourceSec: 1.0 / 30.0, scrubbing: true, hostTime: 2.22)
+        XCTAssertFalse(missEvicted.cacheHit)
+        XCTAssertEqual(missEvicted.frame, 1059)
+    }
+
+    func testPopNextRequestPreservesPendingRequestUntilMetadataReady() {
+        var coord = ScrubFrameCoordinator<Int>(maxCacheFrames: 32)
+        coord.switchAsset(preserveLastDisplayFrame: false, durationSec: 0, nominalFrameDurationSec: 1.0 / 30.0)
+
+        // Scrub arrives before asset metadata finishes loading.
+        let early = coord.requestScrubOrPausedFrame(atSourceSec: 2.4, scrubbing: true, hostTime: 1.0)
+        XCTAssertFalse(early.cacheHit)
+        XCTAssertTrue(early.shouldStartWorker)
+        XCTAssertNotNil(coord.pendingRequest)
+
+        // popNextRequest MUST NOT drop the pending request while assetDurationSec <= 0.
+        XCTAssertNil(coord.popNextRequest())
+        XCTAssertFalse(coord.workerScheduled)
+        XCTAssertEqual(coord.pendingRequest?.sourceSec ?? -1, 2.4, accuracy: 1e-6)
+
+        // Once metadata arrives, resumePendingIfNeeded re-arms draining and yields the exact request.
+        coord.updateAssetMetadata(durationSec: 10.0, nominalFrameDurationSec: 1.0 / 30.0)
+        XCTAssertTrue(coord.resumePendingIfNeeded())
+        XCTAssertTrue(coord.workerScheduled)
+
+        let popped = coord.popNextRequest()
+        XCTAssertNotNil(popped)
+        XCTAssertEqual(popped?.sourceSec ?? -1, 2.4, accuracy: 1e-6)
+
+        let committed = coord.commitDecodedFrame(240, actualSec: 2.4, for: popped!)
+        XCTAssertTrue(committed.acceptedForDisplay)
+        XCTAssertEqual(coord.lastValidFrame, 240)
+    }
+
     func testPlaybackPostSeekGuardRejectsStalePreSeekFramesAndClampsEofConsistently() {
         var coord = ScrubFrameCoordinator<Int>(maxCacheFrames: 32)
         coord.resetForNewAsset(durationSec: 10.0, nominalFrameDurationSec: 1.0 / 30.0)

@@ -399,10 +399,23 @@ impl Drop for PersistentFfmpegStream {
     }
 }
 
-/// Bounded LRU frame ring keyed by millisecond PTS (zero 30 Hz bucket aliasing).
+/// Deterministic 64-bit FNV-1a hash of a media path so `DecodeCache` retains frames across clips
+/// without allocating a `PathBuf` per cached entry.
+#[inline]
+pub(crate) fn hash_media_path(path: &Path) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in path.as_os_str().as_encoded_bytes() {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
+/// Bounded LRU frame ring keyed by `(path_hash, pts_ms)` so scrubbing across multi-clip boundaries
+/// retains frames from previously visited clips with zero 30 Hz bucket aliasing.
 pub(crate) struct DecodeCache {
     cap: usize,
-    entries: VecDeque<(i64, DecodedFrame)>,
+    entries: VecDeque<((u64, i64), DecodedFrame)>,
 }
 
 impl DecodeCache {
@@ -426,15 +439,18 @@ impl DecodeCache {
             .max(12.0) as i64
     }
 
-    /// True LRU exact-PTS lookup (promotes hits to MRU back without copying pixel bytes).
-    pub(crate) fn get_exact(&mut self, sec: f64, fps: f64) -> Option<DecodedFrame> {
+    /// True LRU exact-PTS lookup scoped to `path_hash` (promotes hits to MRU back without copying pixel bytes).
+    pub(crate) fn get_exact(&mut self, path_hash: u64, sec: f64, fps: f64) -> Option<DecodedFrame> {
         let k = Self::key_for(sec);
         let tol = Self::exact_tolerance_ms(fps);
         let best_idx = self
             .entries
             .iter()
             .enumerate()
-            .filter_map(|(idx, (ek, _))| {
+            .filter_map(|(idx, ((ep, ek), _))| {
+                if *ep != path_hash {
+                    return None;
+                }
                 let d = (*ek - k).abs();
                 (d <= tol).then_some((idx, d))
             })
@@ -446,23 +462,28 @@ impl DecodeCache {
         Some(frame)
     }
 
-    pub(crate) fn get_nearest(&self, sec: f64) -> Option<DecodedFrame> {
+    pub(crate) fn get_nearest(&self, path_hash: u64, sec: f64) -> Option<DecodedFrame> {
         let k = Self::key_for(sec);
         self.entries
             .iter()
-            .min_by_key(|(ek, _)| (*ek - k).abs())
+            .filter(|((ep, _), _)| *ep == path_hash)
+            .min_by_key(|((_, ek), _)| (*ek - k).abs())
             .map(|(_, f)| f.clone())
     }
 
-    pub(crate) fn insert(&mut self, frame: DecodedFrame) {
+    pub(crate) fn insert(&mut self, path_hash: u64, frame: DecodedFrame) {
         let k = Self::key_for(frame.pts_sec);
-        if let Some(pos) = self.entries.iter().position(|(ek, _)| (*ek - k).abs() <= 2) {
+        if let Some(pos) = self
+            .entries
+            .iter()
+            .position(|((ep, ek), _)| *ep == path_hash && (*ek - k).abs() <= 2)
+        {
             self.entries.remove(pos);
         }
         if self.entries.len() >= self.cap {
             self.entries.pop_front();
         }
-        self.entries.push_back((k, frame));
+        self.entries.push_back(((path_hash, k), frame));
     }
 
     pub(crate) fn clear(&mut self) {
@@ -643,14 +664,14 @@ impl AsyncVideoDecodeWorker {
                         loaded_cursor_source = Some(path.clone());
                     }
 
+                    let path_hash = hash_media_path(&path);
                     if cache_source.as_ref() != Some(&path) {
-                        screen_cache.clear();
                         cache_source = Some(path.clone());
                         last_target_sec = None;
                     }
 
                     // 1. SCREEN FIRST — check screen LRU cache BEFORE touching webcam!
-                    if let Some(cached) = screen_cache.get_exact(target_sec, fps) {
+                    if let Some(cached) = screen_cache.get_exact(path_hash, target_sec, fps) {
                         {
                             let mut st = state_w.lock().expect("video state mutex");
                             if st.media_path.as_ref() == Some(&path) {
@@ -667,7 +688,7 @@ impl AsyncVideoDecodeWorker {
                     } else {
                         // During rapid scrub, immediately present nearest cached frame as instant preview.
                         if scrubbing {
-                            if let Some(near) = screen_cache.get_nearest(target_sec) {
+                            if let Some(near) = screen_cache.get_nearest(path_hash, target_sec) {
                                 let mut st = state_w.lock().expect("video state mutex");
                                 if st.media_path.as_ref() == Some(&path) {
                                     st.latest_frame = Some(near);
@@ -729,7 +750,7 @@ impl AsyncVideoDecodeWorker {
                                 match s.read_next_frame(seq) {
                                     Some(f) => {
                                         let pts = f.pts_sec;
-                                        screen_cache.insert(f.clone());
+                                        screen_cache.insert(path_hash, f.clone());
                                         decoded = Some(f);
                                         if pts + (0.5 / s.fps) >= target_sec {
                                             break;
@@ -764,7 +785,7 @@ impl AsyncVideoDecodeWorker {
                                                     };
                                                     seq = seq.wrapping_add(1);
                                                     if let Some(f) = sw.read_next_frame(seq) {
-                                                        screen_cache.insert(f.clone());
+                                                        screen_cache.insert(path_hash, f.clone());
                                                         decoded = Some(f);
                                                     }
                                                     is_hw = false;
@@ -804,14 +825,14 @@ impl AsyncVideoDecodeWorker {
                         let valid_cam = webcam_path
                             .filter(|p| cached_is_file(&mut file_exists_cache, p));
                         if let Some(cam_p) = valid_cam {
+                            let cam_hash = hash_media_path(&cam_p);
                             if cam_cache_source.as_ref() != Some(&cam_p) {
-                                cam_cache.clear();
                                 cam_cache_source = Some(cam_p.clone());
                                 last_cam_target_sec = None;
                             }
                             let cam_time = (target_sec - webcam_offset_sec).max(0.0);
                             if let Some(cached_cam) =
-                                cam_cache.get_exact(cam_time, WEBCAM_PREVIEW_FPS)
+                                cam_cache.get_exact(cam_hash, cam_time, WEBCAM_PREVIEW_FPS)
                             {
                                 let mut st = state_w.lock().expect("video state mutex");
                                 if st.webcam_path.as_ref() == Some(&cam_p) {
@@ -819,7 +840,9 @@ impl AsyncVideoDecodeWorker {
                                 }
                             } else {
                                 if scrubbing {
-                                    if let Some(near_cam) = cam_cache.get_nearest(cam_time) {
+                                    if let Some(near_cam) =
+                                        cam_cache.get_nearest(cam_hash, cam_time)
+                                    {
                                         let mut st = state_w.lock().expect("video state mutex");
                                         if st.webcam_path.as_ref() == Some(&cam_p) {
                                             st.latest_webcam = Some(near_cam);
@@ -860,7 +883,7 @@ impl AsyncVideoDecodeWorker {
                                             break;
                                         };
                                         let pts = frame.pts_sec;
-                                        cam_cache.insert(frame.clone());
+                                        cam_cache.insert(cam_hash, frame.clone());
                                         cam_decoded = Some(frame);
                                         if pts + (0.5 / cs.fps) >= cam_time {
                                             break;
@@ -877,7 +900,6 @@ impl AsyncVideoDecodeWorker {
                             last_cam_target_sec = Some(cam_time);
                         } else {
                             cam_stream = None;
-                            cam_cache.clear();
                             cam_cache_source = None;
                             last_cam_target_sec = None;
                             let mut st = state_w.lock().expect("video state mutex");
@@ -1065,37 +1087,80 @@ mod tests {
     #[test]
     fn decode_cache_hits_backward_scrub_and_distinguishes_60fps_frames() {
         let mut cache = DecodeCache::with_capacity(SCREEN_FRAME_CACHE_CAP);
+        let clip_a = hash_media_path(Path::new("/clips/a.mp4"));
         // Simulate a 2-second 60 fps forward sweep (120 frames) fitting in 128-frame LRU ring.
         for i in 0..120u64 {
             let pts = i as f64 / 60.0;
-            cache.insert(make_dummy_frame(pts, i + 1, (i % 251) as u8));
+            cache.insert(clip_a, make_dummy_frame(pts, i + 1, (i % 251) as u8));
         }
         assert_eq!(cache.len(), 120);
 
         // Adjacent 60fps frames must NOT alias (unlike the old 30 Hz bucket key).
-        let f_even = cache.get_exact(10.0 / 60.0, 60.0).expect("frame 10 hit");
-        let f_odd = cache.get_exact(11.0 / 60.0, 60.0).expect("frame 11 hit");
+        let f_even = cache
+            .get_exact(clip_a, 10.0 / 60.0, 60.0)
+            .expect("frame 10 hit");
+        let f_odd = cache
+            .get_exact(clip_a, 11.0 / 60.0, 60.0)
+            .expect("frame 11 hit");
         assert_eq!(f_even.seq, 11);
         assert_eq!(f_odd.seq, 12);
 
         // Full backward scrub across all 120 frames hits memory cache 100% with zero misses.
         for i in (0..120u64).rev() {
             let pts = i as f64 / 60.0;
-            let hit = cache.get_exact(pts, 60.0).expect("backward scrub cache hit");
+            let hit = cache
+                .get_exact(clip_a, pts, 60.0)
+                .expect("backward scrub cache hit");
             assert_eq!(hit.seq, i + 1);
         }
 
         // LRU eviction keeps recently-touched frames and bounds capacity strictly.
         let mut tiny = DecodeCache::with_capacity(3);
-        tiny.insert(make_dummy_frame(0.0, 1, 1));
-        tiny.insert(make_dummy_frame(0.1, 2, 2));
-        tiny.insert(make_dummy_frame(0.2, 3, 3));
+        tiny.insert(clip_a, make_dummy_frame(0.0, 1, 1));
+        tiny.insert(clip_a, make_dummy_frame(0.1, 2, 2));
+        tiny.insert(clip_a, make_dummy_frame(0.2, 3, 3));
         // Touch 0.0 so 0.1 becomes LRU.
-        assert_eq!(tiny.get_exact(0.0, 30.0).unwrap().seq, 1);
-        tiny.insert(make_dummy_frame(0.3, 4, 4));
+        assert_eq!(tiny.get_exact(clip_a, 0.0, 30.0).unwrap().seq, 1);
+        tiny.insert(clip_a, make_dummy_frame(0.3, 4, 4));
         assert_eq!(tiny.len(), 3);
-        assert!(tiny.get_exact(0.0, 30.0).is_some(), "MRU frame 0.0 retained");
-        assert!(tiny.get_exact(0.1, 30.0).is_none(), "LRU frame 0.1 evicted");
+        assert!(
+            tiny.get_exact(clip_a, 0.0, 30.0).is_some(),
+            "MRU frame 0.0 retained"
+        );
+        assert!(
+            tiny.get_exact(clip_a, 0.1, 30.0).is_none(),
+            "LRU frame 0.1 evicted"
+        );
+    }
+
+    #[test]
+    fn decode_cache_retains_cross_clip_frames_without_clearing() {
+        let mut cache = DecodeCache::with_capacity(4);
+        let clip_a = hash_media_path(Path::new("/clips/clip_a.mp4"));
+        let clip_b = hash_media_path(Path::new("/clips/clip_b.mp4"));
+        assert_ne!(clip_a, clip_b);
+
+        // Populate Clip A frames at 1.0s and 1.1s.
+        cache.insert(clip_a, make_dummy_frame(1.0, 10, 0xAA));
+        cache.insert(clip_a, make_dummy_frame(1.1, 11, 0xAB));
+
+        // Scrub into Clip B at the exact same PTS (1.0s and 1.1s) — must NOT evict or collide with A.
+        cache.insert(clip_b, make_dummy_frame(1.0, 20, 0xBA));
+        cache.insert(clip_b, make_dummy_frame(1.1, 21, 0xBB));
+        assert_eq!(cache.len(), 4);
+
+        assert_eq!(cache.get_exact(clip_a, 1.0, 30.0).unwrap().seq, 10);
+        assert_eq!(cache.get_exact(clip_a, 1.1, 30.0).unwrap().seq, 11);
+        assert_eq!(cache.get_exact(clip_b, 1.0, 30.0).unwrap().seq, 20);
+        assert_eq!(cache.get_exact(clip_b, 1.1, 30.0).unwrap().seq, 21);
+        assert_eq!(cache.get_nearest(clip_a, 1.02).unwrap().seq, 10);
+        assert_eq!(cache.get_nearest(clip_b, 1.08).unwrap().seq, 21);
+
+        // Bounded LRU eviction still applies across clips once capacity is exceeded.
+        cache.insert(clip_b, make_dummy_frame(1.2, 22, 0xBC));
+        assert_eq!(cache.len(), 4);
+        assert!(cache.get_exact(clip_a, 1.0, 30.0).is_none());
+        assert!(cache.get_exact(clip_a, 1.1, 30.0).is_some());
     }
 
     #[test]

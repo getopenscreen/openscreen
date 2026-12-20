@@ -880,6 +880,7 @@ impl ExportPreviewCoordinator {
         self.last_painted_frame = u64::MAX;
     }
 
+    #[cfg(test)]
     pub(crate) fn is_paused(&self) -> bool {
         self.preview_paused
     }
@@ -934,10 +935,12 @@ impl ExportPreviewCoordinator {
     }
 }
 
-/// Returns whether the paused/idle wallpaper motion animation should advance and keep the
-/// editor event loop active. Solid `#hex` colors never animate and must never spin while idle.
+/// Returns whether the wallpaper motion animation is active. Animations only run during active
+/// playback (driven by `programme_t` for Preview == Export parity); paused/idle editor windows
+/// and solid `#hex` colors never advance wall-clock animation or spin the event loop.
 pub(crate) fn is_wallpaper_motion_active(state: &EditorPilotState) -> bool {
-    state.mode == EditorWorkspaceMode::Edit
+    state.playing
+        && state.mode == EditorWorkspaceMode::Edit
         && state.wallpaper_motion != WallpaperMotionKind::None
         && !state.wallpaper_value.trim().starts_with('#')
         && state.dialog == ActiveDialog::None
@@ -3797,14 +3800,8 @@ impl Win32PilotSession {
             self.ctx.needs_render = true;
         }
 
-        let export_active = self.ctx.state.export_running || self.ctx.export_preview.is_paused();
-        if !self.ctx.state.playing
-            && !export_active
-            && is_wallpaper_motion_active(&self.ctx.state)
-        {
-            self.ctx.state.wallpaper_anim_sec += dt;
-            self.ctx.needs_render = true;
-        }
+        // Animated wallpapers follow `programme_t` strictly during playback/scrub so Preview ==
+        // Export and paused/idle windows block cleanly in `MsgWaitForMultipleObjectsEx`.
         let dpi = window_dpi(self.editor_hwnd);
         if hud_vis {
             let mut unexpected_err: Option<String> = None;
@@ -15430,9 +15427,25 @@ mod perf_regression_tests {
         st.mode = EditorWorkspaceMode::Edit;
         st.dialog = ActiveDialog::None;
         st.wallpaper_motion = WallpaperMotionKind::Drift;
-
-        // Gradient wallpaper with Drift motion animates while idle.
         st.wallpaper_value = "linear-gradient(135deg, #0f172a, #1e293b)".into();
+
+        // Paused/idle state MUST NEVER animate wallpaper or spin the editor event loop.
+        st.playing = false;
+        assert!(!is_wallpaper_motion_active(&st));
+        assert!(!should_spin_editor_event_loop(
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            is_wallpaper_motion_active(&st),
+            false,
+        ));
+
+        // Active playback on gradient wallpaper with Drift motion is active.
+        st.playing = true;
         assert!(is_wallpaper_motion_active(&st));
         assert!(should_spin_editor_event_loop(
             true,
@@ -15446,12 +15459,12 @@ mod perf_regression_tests {
             false,
         ));
 
-        // Image wallpaper with Aurora motion animates while idle.
+        // Image wallpaper with Aurora motion is active during playback.
         st.wallpaper_motion = WallpaperMotionKind::Aurora;
         st.wallpaper_value = "/wallpapers/wallpaper3.jpg".into();
         assert!(is_wallpaper_motion_active(&st));
 
-        // Solid hex color MUST NOT spin the paused animation timer even if motion != None.
+        // Solid hex color MUST NOT animate even during playback with motion != None.
         st.wallpaper_value = "#112233".into();
         assert!(!is_wallpaper_motion_active(&st));
         assert!(!should_spin_editor_event_loop(
@@ -15470,7 +15483,7 @@ mod perf_regression_tests {
         st.wallpaper_value = "  #abcdef".into();
         assert!(!is_wallpaper_motion_active(&st));
 
-        // Motion None disables idle animation even on gradients.
+        // Motion None disables animation even on gradients during playback.
         st.wallpaper_value = "linear-gradient(135deg, #0f172a, #1e293b)".into();
         st.wallpaper_motion = WallpaperMotionKind::None;
         assert!(!is_wallpaper_motion_active(&st));

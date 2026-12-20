@@ -12070,17 +12070,10 @@ fn utf16_offset_to_char_idx(s: &str, target_u16: u32) -> usize {
 }
 
 #[cfg(any(feature = "compositor-bridge", test))]
-fn preview_wallpaper_anim_override(state: &EditorPilotState) -> Option<f64> {
-    let scrubbing = matches!(state.active_drag, Some(ActiveDrag::TimelineScrub));
-    if !state.playing
-        && !scrubbing
-        && state.wallpaper_motion != crate::ui_model::WallpaperMotionKind::None
-        && !state.wallpaper_value.trim().starts_with('#')
-    {
-        Some(state.wallpaper_anim_sec)
-    } else {
-        None
-    }
+fn preview_wallpaper_anim_override(_state: &EditorPilotState) -> Option<f64> {
+    // Animated wallpapers always track `programme_t` (never a wall-clock override) so
+    // Preview == Export 1:1 and paused/idle frames stay frozen.
+    None
 }
 
 #[cfg(test)]
@@ -12427,8 +12420,9 @@ mod perf_regression_tests {
         st.playing = false;
         st.active_drag = None;
 
-        // Paused + idle + non-solid animated wallpaper -> uses wall-clock anim override.
-        assert_eq!(preview_wallpaper_anim_override(&st), Some(4.25));
+        // Paused + idle + non-solid animated wallpaper -> MUST return None so both async & sync
+        // paths always evaluate exact `programme_t` (matching Export 1:1, no idle drift).
+        assert_eq!(preview_wallpaper_anim_override(&st), None);
 
         // Scrubbing while paused -> MUST return None so both async & sync paths track programme_t
         // matching Export!

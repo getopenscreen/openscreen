@@ -1387,12 +1387,14 @@ export function removeSingleRegion(
 		case "speed": {
 			const legacy = (document.legacyEditor as Record<string, unknown>) ?? {};
 			const prev = dropRegionById(
-				(legacy.speedRegions as Array<{
-					id: string;
-					startMs: number;
-					endMs: number;
-					clipId?: string;
-				}>) ?? [],
+				Array.isArray(legacy.speedRegions)
+					? (legacy.speedRegions as Array<{
+							id: string;
+							startMs: number;
+							endMs: number;
+							clipId?: string;
+						}>)
+					: [],
 				id,
 			);
 			return { ...document, legacyEditor: { ...legacy, speedRegions: prev } };
@@ -1400,12 +1402,14 @@ export function removeSingleRegion(
 		case "cameraFullscreen": {
 			const legacy = (document.legacyEditor as Record<string, unknown>) ?? {};
 			const prev = dropRegionById(
-				(legacy.cameraFullscreenRegions as Array<{
-					id: string;
-					startMs: number;
-					endMs: number;
-					clipId?: string;
-				}>) ?? [],
+				Array.isArray(legacy.cameraFullscreenRegions)
+					? (legacy.cameraFullscreenRegions as Array<{
+							id: string;
+							startMs: number;
+							endMs: number;
+							clipId?: string;
+						}>)
+					: [],
 				id,
 			);
 			return { ...document, legacyEditor: { ...legacy, cameraFullscreenRegions: prev } };

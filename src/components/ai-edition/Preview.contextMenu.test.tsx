@@ -83,6 +83,7 @@ function renderPreview(overrides?: {
 	playing?: boolean;
 	onTogglePlay?: () => void;
 	playShortcut?: string;
+	playAriaShortcut?: string;
 }) {
 	return render(
 		<Preview
@@ -98,6 +99,7 @@ function renderPreview(overrides?: {
 			playing={overrides?.playing ?? false}
 			onTogglePlay={overrides?.onTogglePlay}
 			playShortcut={overrides?.playShortcut}
+			playAriaShortcut={overrides?.playAriaShortcut}
 		/>,
 	);
 }
@@ -189,7 +191,12 @@ describe("Preview context menu", () => {
 
 	it("targets the last clip at the exact end of the timeline and shows playShortcut", () => {
 		seedStore(10);
-		renderPreview({ playing: false, onTogglePlay: vi.fn(), playShortcut: "Space" });
+		renderPreview({
+			playing: false,
+			onTogglePlay: vi.fn(),
+			playShortcut: "Space",
+			playAriaShortcut: "Space",
+		});
 		fireEvent.contextMenu(screen.getByTestId("preview"), { clientX: 120, clientY: 80 });
 
 		const playItem = screen.getByRole("menuitem", { name: "contextMenu.play" });

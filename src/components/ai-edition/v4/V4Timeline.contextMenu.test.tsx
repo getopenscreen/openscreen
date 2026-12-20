@@ -17,6 +17,7 @@ vi.mock("@/hooks/useAudioPeaks", () => ({ useAudioPeaks: () => null }));
 vi.mock("@/utils/platformUtils", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/utils/platformUtils")>()),
 	getPlatform: () => "linux",
+	isMac: () => false,
 }));
 
 import { ShortcutsProvider } from "@/contexts/ShortcutsContext";
@@ -89,9 +90,28 @@ const ASSET = {
 	cameraTrack: { sourcePath: "/rec/a1-webcam.webm", startMs: 0, offsetMs: 0, visible: true },
 };
 
+const AUDIO_ASSET = {
+	id: "aud-asset-1",
+	label: "bgm",
+	durationSec: 20,
+	originalPath: "/rec/bgm.mp3",
+};
+
+const AUDIO_TRACK = {
+	id: "aud-1",
+	assetId: "aud-asset-1",
+	startMs: 5_000,
+	sourceStartSec: 0,
+	sourceEndSec: 15,
+	gainDb: 0,
+	muted: false,
+	loop: false,
+};
+
 function renderTimeline(
 	assets: Array<Record<string, unknown>> = [ASSET],
 	zoomRegions: Array<Record<string, unknown>> = [],
+	audioTracks: Array<Record<string, unknown>> = [],
 ) {
 	const tl = {
 		clips: [CLIP],
@@ -110,9 +130,11 @@ function renderTimeline(
 		selection: null,
 		multiSelection: [],
 		clipSelection: null,
-		audioTracks: [],
+		audioTracks,
 		selectedAudioTrackId: null,
 		selectAudioTrack: vi.fn(),
+		updateAudioTrack: vi.fn(async () => undefined),
+		removeAudioTrack: vi.fn(async () => undefined),
 		clearSelection: vi.fn(),
 		selectRegion: vi.fn(),
 		selectClip: vi.fn(),
@@ -192,7 +214,10 @@ describe("V4Timeline right-click", () => {
 		expect(revealInFolder).toHaveBeenCalledWith("/rec/a1-webcam.webm");
 
 		fireEvent.contextMenu(clipEl);
-		fireEvent.click(screen.getByRole("menuitem", { name: "toolbar.deleteClip" }));
+		const deleteClipItem = screen.getByRole("menuitem", { name: "toolbar.deleteClip" });
+		expect(deleteClipItem).not.toHaveAttribute("aria-keyshortcuts");
+		expect(deleteClipItem.querySelector("kbd")).toBeNull();
+		fireEvent.click(deleteClipItem);
 		expect(tl.removeClip).toHaveBeenCalledWith("clip-1");
 	});
 
@@ -238,8 +263,39 @@ describe("V4Timeline right-click", () => {
 		expect(setCurrentTime).toHaveBeenCalledWith(10);
 
 		fireEvent.contextMenu(zoomPill, { clientX: 225, clientY: 10 });
-		fireEvent.click(screen.getByRole("menuitem", { name: "contextMenu.delete" }));
+		const deleteRegionItem = screen.getByRole("menuitem", { name: "contextMenu.delete" });
+		expect(deleteRegionItem).toHaveAttribute("aria-keyshortcuts", "Control+D");
+		fireEvent.click(deleteRegionItem);
 		expect(tl.removeSingleRegion).toHaveBeenCalledWith("zoom", "z2");
 		expect(tl.removeRegion).not.toHaveBeenCalled();
+	});
+
+	it("opens an audio track menu that jumps, mutes, reveals, omits raw copy, and deletes", () => {
+		const revealInFolder = vi.fn().mockResolvedValue({ success: true });
+		const saveRawCopy = vi.fn();
+		setBridge({ revealInFolder, saveRawCopy, copyToClipboard: vi.fn() });
+		const { tl, setCurrentTime } = renderTimeline([ASSET, AUDIO_ASSET], [], [AUDIO_TRACK]);
+		const audioPill = document.querySelector<HTMLElement>('[title^="bgm"]');
+		if (!audioPill) throw new Error("timeline did not render the audio pill");
+
+		fireEvent.contextMenu(audioPill);
+		expect(tl.selectAudioTrack).toHaveBeenCalledWith("aud-1");
+		expect(screen.queryByRole("menuitem", { name: "contextMenu.saveRawCopy" })).toBeNull();
+		fireEvent.click(screen.getByRole("menuitem", { name: "contextMenu.jumpToStart" }));
+		expect(setCurrentTime).toHaveBeenCalledWith(5);
+
+		fireEvent.contextMenu(audioPill);
+		fireEvent.click(screen.getByRole("menuitem", { name: "contextMenu.mute" }));
+		expect(tl.updateAudioTrack).toHaveBeenCalledWith("aud-1", { muted: true });
+
+		fireEvent.contextMenu(audioPill);
+		fireEvent.click(screen.getByRole("menuitem", { name: "contextMenu.showInFolder" }));
+		expect(revealInFolder).toHaveBeenCalledWith("/rec/bgm.mp3");
+
+		fireEvent.contextMenu(audioPill);
+		const deleteAudioItem = screen.getByRole("menuitem", { name: "contextMenu.delete" });
+		expect(deleteAudioItem).toHaveAttribute("aria-keyshortcuts", "Control+D");
+		fireEvent.click(deleteAudioItem);
+		expect(tl.removeAudioTrack).toHaveBeenCalledWith("aud-1");
 	});
 });

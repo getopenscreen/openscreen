@@ -505,7 +505,6 @@ interface Window {
 			projectId: string,
 		) => Promise<{ success: boolean; path?: string; error?: string }>;
 		getProjectFilePath?: (projectId: string) => Promise<{ success: boolean; path?: string }>;
-		openRecordingsFolder?: () => Promise<{ success: boolean; path?: string; error?: string }>;
 		/** Asks where to save, then copies the original file there. */
 		saveRawCopy?: (
 			filePath: string,

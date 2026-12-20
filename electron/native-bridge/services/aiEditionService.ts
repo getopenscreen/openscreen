@@ -299,7 +299,6 @@ export class AiEditionService {
 		// kept, so the user can retry, instead of leaving takes that nothing points at any more.
 		if (disposal !== "keep" && recordings) {
 			let removing = false;
-			let removedAny = false;
 			try {
 				const { owned, unreadable } = await findProjectRecordings(
 					projectId,
@@ -318,11 +317,10 @@ export class AiEditionService {
 				// cannot be deleted never ends up pointing at recordings that are gone.
 				await this.options.documents.deleteProjectAfter(projectId, async () => {
 					removing = true;
-					removedAny = owned.length > 0;
 					try {
 						await removeRecordingSets(owned, disposal, recordings.trashItem);
 					} finally {
-						if (removedAny) recordings.onChanged?.();
+						if (owned.length > 0) recordings.onChanged?.();
 					}
 					removing = false;
 				});

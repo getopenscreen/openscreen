@@ -567,9 +567,6 @@ contextBridge.exposeInMainWorld("electronAPI", {
 	getProjectFilePath: (projectId: string) => {
 		return ipcRenderer.invoke("get-project-file-path", projectId);
 	},
-	openRecordingsFolder: () => {
-		return ipcRenderer.invoke("open-recordings-folder");
-	},
 	saveRawCopy: (filePath: string) => {
 		return ipcRenderer.invoke("save-raw-copy", filePath);
 	},

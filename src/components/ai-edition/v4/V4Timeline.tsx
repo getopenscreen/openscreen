@@ -95,7 +95,7 @@ import {
 	zoomTransitions,
 } from "@/lib/ai-edition/timeline/zoom-transitions";
 import { menuIcon, sourceFileEntries } from "@/lib/contextMenuActions";
-import { formatBinding } from "@/lib/shortcuts";
+import { formatAriaKeyShortcuts, formatBinding } from "@/lib/shortcuts";
 import { nativeBridgeClient } from "@/native/client";
 import { TransportBar } from "../TransportBar";
 import type { VideoSource } from "../VirtualPreview";
@@ -636,11 +636,16 @@ interface LanePill {
 	stackOrder?: number;
 }
 
-/** What a right-click on the timeline landed on. */
+/** What a right-click on the timeline landed on, stored by ID so menus read live state. */
 type TimelineMenuTarget =
-	| { kind: "clip"; clip: AxcutClip }
-	| { kind: "audio"; track: AxcutAudioTrack }
-	| { kind: "pill"; pill: LanePill; regionId: string };
+	| { kind: "clip"; clipId: string }
+	| { kind: "audio"; trackId: string }
+	| {
+			kind: "pill";
+			pillKind: LanePill["kind"];
+			regionId: string;
+			fallbackStart: number;
+	  };
 
 function LayoutChangeMenu({ tl, onClose }: { tl: TimelineApi; onClose: () => void }) {
 	const t = useScopedT("timeline");
@@ -709,13 +714,62 @@ export function V4Timeline({
 	const handleAudioMenu = useCallback(
 		(e: ReactMouseEvent, picked: AxcutAudioTrack) => {
 			tl.selectAudioTrack(picked.id);
-			menu.openAt(e, { kind: "audio", track: picked });
+			menu.openAt(e, { kind: "audio", trackId: picked.id });
 		},
 		[tl, menu.openAt],
 	);
+	const resolvedMenuTarget = (() => {
+		const data = menu.state?.data;
+		if (!data) return null;
+		if (data.kind === "clip") {
+			const clip = tl.clips.find((c) => c.id === data.clipId);
+			return clip ? { kind: "clip" as const, clip } : null;
+		}
+		if (variant !== "edit") return null;
+		if (data.kind === "audio") {
+			const track = tl.audioTracks.find((tr) => tr.id === data.trackId);
+			return track ? { kind: "audio" as const, track } : null;
+		}
+		if (data.pillKind === "trim") {
+			const exists = tl.trimRanges.some((r) => r.id === data.regionId);
+			return exists
+				? {
+						kind: "pill" as const,
+						pillKind: data.pillKind,
+						regionId: data.regionId,
+						fallbackStart: data.fallbackStart,
+					}
+				: null;
+		}
+		const list: ReadonlyArray<{ id: string; startMs: number; endMs: number; clipId?: string }> =
+			data.pillKind === "zoom"
+				? tl.zoomRegions
+				: data.pillKind === "annotation"
+					? tl.annotationRegions
+					: data.pillKind === "speed"
+						? tl.speedRegions
+						: data.pillKind === "cameraFullscreen"
+							? tl.cameraFullscreenRegions
+							: tl.shaderEffectRanges;
+		const exists = list.some((r) => r.id === data.regionId);
+		return exists
+			? {
+					kind: "pill" as const,
+					pillKind: data.pillKind,
+					regionId: data.regionId,
+					fallbackStart: data.fallbackStart,
+				}
+			: null;
+	})();
+	useEffect(() => {
+		if (menu.state && !resolvedMenuTarget) menu.close();
+	}, [menu.state, resolvedMenuTarget, menu.close]);
 	/** The right-click menu of whatever was clicked: what can be done to it, and to its file. */
-	const timelineMenuEntries = (target: TimelineMenuTarget): ContextMenuEntryInput[] => {
+	const timelineMenuEntries = (
+		target: NonNullable<typeof resolvedMenuTarget>,
+	): ContextMenuEntryInput[] => {
 		const deleteShortcut = formatBinding(shortcuts.deleteSelected, isMac);
+		const deleteAriaShortcut = formatAriaKeyShortcuts(shortcuts.deleteSelected, isMac);
 		if (target.kind === "clip") {
 			const { clip } = target;
 			const asset = tl.assets.find((a) => a.id === clip.assetId);
@@ -743,7 +797,6 @@ export function V4Timeline({
 					id: "delete-clip",
 					label: t("toolbar.deleteClip"),
 					icon: menuIcon(Trash2),
-					shortcut: deleteShortcut,
 					danger: true,
 					onSelect: () => tl.removeClip(clip.id),
 				},
@@ -773,22 +826,23 @@ export function V4Timeline({
 					label: te("contextMenu.delete"),
 					icon: menuIcon(Trash2),
 					shortcut: deleteShortcut,
+					ariaKeyShortcuts: deleteAriaShortcut,
 					danger: true,
 					onSelect: () => tl.removeAudioTrack(track.id),
 				},
 			];
 		}
-		const { pill, regionId } = target;
+		const { pillKind, regionId, fallbackStart } = target;
 		const regionStartSec = (() => {
-			if (pill.kind === "trim") return pill.start;
+			if (pillKind === "trim") return fallbackStart;
 			const list: ReadonlyArray<{ id: string; startMs: number; endMs: number; clipId?: string }> =
-				pill.kind === "zoom"
+				pillKind === "zoom"
 					? tl.zoomRegions
-					: pill.kind === "annotation"
+					: pillKind === "annotation"
 						? tl.annotationRegions
-						: pill.kind === "speed"
+						: pillKind === "speed"
 							? tl.speedRegions
-							: pill.kind === "cameraFullscreen"
+							: pillKind === "cameraFullscreen"
 								? tl.cameraFullscreenRegions
 								: tl.shaderEffectRanges;
 			const ids = new Set(
@@ -796,11 +850,11 @@ export function V4Timeline({
 					list as Array<{ id: string; startMs: number; endMs: number; clipId?: string }>,
 					regionId,
 					0.001,
-					pill.kind === "annotation" ? { annotations: true } : {},
+					pillKind === "annotation" ? { annotations: true } : {},
 				),
 			);
 			const starts = list.filter((r) => ids.has(r.id)).map((r) => r.startMs);
-			return starts.length > 0 ? Math.min(...starts) / 1000 : pill.start;
+			return starts.length > 0 ? Math.min(...starts) / 1000 : fallbackStart;
 		})();
 		return [
 			{
@@ -815,9 +869,10 @@ export function V4Timeline({
 				label: te("contextMenu.delete"),
 				icon: menuIcon(Trash2),
 				shortcut: deleteShortcut,
+				ariaKeyShortcuts: deleteAriaShortcut,
 				danger: true,
 				// Deletes only the pointed region (preserving adjacent merged regions on the same clip).
-				onSelect: () => (tl.removeSingleRegion ?? tl.removeRegion)(pill.kind, regionId),
+				onSelect: () => (tl.removeSingleRegion ?? tl.removeRegion)(pillKind, regionId),
 			},
 		];
 	};
@@ -2006,7 +2061,12 @@ export function V4Timeline({
 										? ((e.clientX - rect.left) / rect.width) * total
 										: undefined;
 								const regionId = selectPill(p, false, atSec);
-								menu.openAt(e, { kind: "pill", pill: p, regionId });
+								menu.openAt(e, {
+									kind: "pill",
+									pillKind: p.kind,
+									regionId,
+									fallbackStart: p.start,
+								});
 							}
 						: undefined
 				}
@@ -2825,7 +2885,7 @@ export function V4Timeline({
 										onPointerDown={(e) => startClipDrag(e, c)}
 										onContextMenu={(e) => {
 											tl.selectClip(c.id);
-											menu.openAt(e, { kind: "clip", clip: c });
+											menu.openAt(e, { kind: "clip", clipId: c.id });
 										}}
 										onClick={(e) => {
 											e.stopPropagation();
@@ -2959,11 +3019,11 @@ export function V4Timeline({
 					{audioDragTip.durationSec > 0 ? ` / ${formatSec(audioDragTip.durationSec)}` : ""}
 				</div>
 			) : null}
-			{menu.state ? (
+			{menu.state && resolvedMenuTarget ? (
 				<ContextMenu
 					x={menu.state.x}
 					y={menu.state.y}
-					entries={timelineMenuEntries(menu.state.data)}
+					entries={timelineMenuEntries(resolvedMenuTarget)}
 					onClose={menu.close}
 				/>
 			) : null}

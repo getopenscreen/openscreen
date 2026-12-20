@@ -201,7 +201,17 @@ export function OpenProjectModal({
 		if (!open) arm(null);
 	}, [open]);
 	const recycleBin = getPlatform() === "win32";
-	const rowMenu = useContextMenu<ProjectItem>();
+	const rowMenu = useContextMenu<string>();
+	const activeMenuProject = rowMenu.state
+		? (projects.find((p) => p.id === rowMenu.state?.data) ?? null)
+		: null;
+	useEffect(() => {
+		if (!open) {
+			rowMenu.close();
+			return;
+		}
+		if (rowMenu.state && !activeMenuProject) rowMenu.close();
+	}, [open, rowMenu.state, activeMenuProject, rowMenu.close]);
 	/** A project row's right-click menu: open it, find its file, or start deleting it. */
 	const rowMenuEntries = (p: ProjectItem) => [
 		p.id !== activeProjectId && {
@@ -442,7 +452,7 @@ export function OpenProjectModal({
 								</div>
 							);
 						}
-						const menuOpen = rowMenu.state?.data.id === p.id;
+						const menuOpen = rowMenu.state?.data === p.id;
 						return (
 							<div
 								key={p.id}
@@ -454,7 +464,7 @@ export function OpenProjectModal({
 									background: menuOpen ? "var(--surface-1)" : "transparent",
 									boxShadow: menuOpen ? "inset 0 0 0 1px var(--accent-border)" : "none",
 								}}
-								onContextMenu={(event) => rowMenu.openAt(event, p)}
+								onContextMenu={(event) => rowMenu.openAt(event, p.id)}
 							>
 								<button
 									type="button"
@@ -589,11 +599,11 @@ export function OpenProjectModal({
 					{t("openProjectDialog.browseFiles")}
 				</button>
 			</div>
-			{rowMenu.state ? (
+			{rowMenu.state && activeMenuProject ? (
 				<ContextMenu
 					x={rowMenu.state.x}
 					y={rowMenu.state.y}
-					entries={rowMenuEntries(rowMenu.state.data)}
+					entries={rowMenuEntries(activeMenuProject)}
 					onClose={rowMenu.close}
 				/>
 			) : null}

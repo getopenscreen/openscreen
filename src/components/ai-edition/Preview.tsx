@@ -78,6 +78,8 @@ interface PreviewProps {
 	onTogglePlay?: () => void;
 	/** Live formatted shortcut shown beside Play/Pause in the right-click menu. */
 	playShortcut?: string;
+	/** WAI-ARIA 1.2 `aria-keyshortcuts` value for Play/Pause. */
+	playAriaShortcut?: string;
 }
 
 export function Preview({
@@ -113,6 +115,7 @@ export function Preview({
 	playing,
 	onTogglePlay,
 	playShortcut,
+	playAriaShortcut,
 }: PreviewProps) {
 	const te = useScopedT("editor");
 	// Subscribed HERE rather than passed down from NewEditorShell: the playhead is
@@ -221,9 +224,16 @@ export function Preview({
 		setRetryToken((token) => token + 1);
 	}, []);
 
+	const projectId = useProjectStore((s) => s.projectId);
 	// The file the playhead is on is the one the menu's file actions are about. Read when the
 	// menu opens, so a menu left open does not follow the playhead to another clip.
-	const fileMenu = useContextMenu<{ assetId: string | null }>();
+	const fileMenu = useContextMenu<{ assetId: string | null; projectId: string | null }>();
+	useEffect(() => {
+		if (!fileMenu.state) return;
+		if (!hasProject || !hasAsset || fileMenu.state.data.projectId !== projectId) {
+			fileMenu.close();
+		}
+	}, [fileMenu.state, fileMenu.close, hasProject, hasAsset, projectId]);
 	const openFileMenu = (event: ReactMouseEvent) => {
 		const state = useProjectStore.getState();
 		const clip =
@@ -240,17 +250,25 @@ export function Preview({
 			clips[0];
 		fileMenu.openAt(event, {
 			assetId: clip?.assetId ?? primaryAssetId ?? state.document?.assets[0]?.id ?? null,
+			projectId: state.projectId,
 		});
 	};
-	const fileMenuEntries = (assetId: string | null): ContextMenuEntryInput[] => {
+	const fileMenuEntries = (
+		assetId: string | null,
+		menuProjectId: string | null,
+	): ContextMenuEntryInput[] => {
 		const state = useProjectStore.getState();
-		const asset = state.document?.assets.find((a) => a.id === assetId);
+		const asset =
+			state.projectId === menuProjectId
+				? state.document?.assets.find((a) => a.id === assetId)
+				: undefined;
 		return [
 			onTogglePlay && {
 				id: "toggle-play",
 				label: playing ? te("contextMenu.pause") : te("contextMenu.play"),
 				icon: menuIcon(playing ? Pause : Play),
 				shortcut: playShortcut,
+				ariaKeyShortcuts: playAriaShortcut,
 				onSelect: onTogglePlay,
 			},
 			{ type: "separator", id: "separator-source" },
@@ -260,7 +278,7 @@ export function Preview({
 				t: te,
 			}),
 			{ type: "separator", id: "separator-project" },
-			...projectFileEntries(state.projectId, te),
+			...projectFileEntries(menuProjectId, te),
 		];
 	};
 
@@ -315,11 +333,11 @@ export function Preview({
 			) : (
 				<EditorEmptyState hasProject={hasProject} onRecord={onRecord} />
 			)}
-			{fileMenu.state ? (
+			{fileMenu.state && hasProject && hasAsset && fileMenu.state.data.projectId === projectId ? (
 				<ContextMenu
 					x={fileMenu.state.x}
 					y={fileMenu.state.y}
-					entries={fileMenuEntries(fileMenu.state.data.assetId)}
+					entries={fileMenuEntries(fileMenu.state.data.assetId, fileMenu.state.data.projectId)}
 					onClose={fileMenu.close}
 				/>
 			) : null}

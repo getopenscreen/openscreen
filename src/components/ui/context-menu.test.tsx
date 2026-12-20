@@ -210,16 +210,68 @@ describe("ContextMenu", () => {
 			<ContextMenu
 				x={0}
 				y={0}
-				entries={[{ id: "a", label: "Label a", shortcut: "Space", onSelect: vi.fn() }]}
+				entries={[
+					{
+						id: "a",
+						label: "Label a",
+						shortcut: "Ctrl + D",
+						ariaKeyShortcuts: "Control+D",
+						onSelect: vi.fn(),
+					},
+				]}
 				onClose={vi.fn()}
 			/>,
 		);
 		const row = screen.getByRole("menuitem", { name: "Label a" });
-		expect(row).toHaveAttribute("aria-keyshortcuts", "Space");
+		expect(row).toHaveAttribute("aria-keyshortcuts", "Control+D");
 		const badge = row.querySelector("kbd");
-		expect(badge).toHaveTextContent("Space");
+		expect(badge).toHaveTextContent("Ctrl + D");
 		expect(badge).toHaveAttribute("dir", "ltr");
 		expect(badge).toHaveAttribute("aria-hidden", "true");
+	});
+
+	it("stops native keydown events from bubbling to document or window listeners", () => {
+		const docListener = vi.fn();
+		const winListener = vi.fn();
+		document.addEventListener("keydown", docListener);
+		window.addEventListener("keydown", winListener);
+		try {
+			render(<ContextMenu x={0} y={0} entries={[item("a"), item("b")]} onClose={vi.fn()} />);
+			const menu = screen.getByRole("menu");
+			for (const key of ["ArrowDown", "Enter", " ", "Tab", "Delete"]) {
+				fireEvent.keyDown(menu, { key });
+			}
+			expect(docListener).not.toHaveBeenCalled();
+			expect(winListener).not.toHaveBeenCalled();
+		} finally {
+			document.removeEventListener("keydown", docListener);
+			window.removeEventListener("keydown", winListener);
+		}
+	});
+
+	it("does not preventDefault when clicking an SVG icon inside a menuitem", () => {
+		render(
+			<ContextMenu
+				x={0}
+				y={0}
+				entries={[
+					{
+						id: "a",
+						label: "Label a",
+						icon: (
+							<svg data-testid="menu-icon" aria-hidden="true">
+								<title>icon</title>
+							</svg>
+						),
+						onSelect: vi.fn(),
+					},
+				]}
+				onClose={vi.fn()}
+			/>,
+		);
+		const icon = screen.getByTestId("menu-icon");
+		const notCanceled = fireEvent.pointerDown(icon);
+		expect(notCanceled).toBe(true);
 	});
 });
 

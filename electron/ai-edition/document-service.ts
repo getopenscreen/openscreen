@@ -222,7 +222,7 @@ export function documentWithoutAsset(doc: AxcutDocument, assetId: string): Axcut
 function safeProjectId(raw: string): string {
 	// ponytail: project ids are uuid-prefixed strings (e.g. "proj_<uuid>"). Reject
 	// anything that smells like path traversal before we ever touch the disk.
-	if (!/^[A-Za-z0-9_-]+$/.test(raw)) {
+	if (raw.length > 256 || !/^[A-Za-z0-9_-]+$/.test(raw)) {
 		throw new ProjectFileError(`Invalid project id: ${raw}`);
 	}
 	return raw;

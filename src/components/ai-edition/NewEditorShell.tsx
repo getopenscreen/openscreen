@@ -55,7 +55,7 @@ import {
 } from "@/lib/ai-edition/timeline/virtual-preview";
 import { firstTimelineBusyView } from "@/lib/ai-edition/transcription/status";
 import { revealFileWithFeedback } from "@/lib/contextMenuActions";
-import { formatBinding, matchesShortcut } from "@/lib/shortcuts";
+import { formatAriaKeyShortcuts, formatBinding, matchesShortcut } from "@/lib/shortcuts";
 import { nativeBridgeClient } from "@/native";
 import type { AiEditionProjectSummary, AiEditionRecordingsDisposal } from "@/native/contracts";
 import { resolveVisibleClips } from "@/native/sceneDescription";
@@ -1815,6 +1815,7 @@ export function NewEditorShell() {
 									hasProject={hasProject}
 									onTogglePlay={togglePlay}
 									playShortcut={formatBinding(shortcuts.playPause, isMac)}
+									playAriaShortcut={formatAriaKeyShortcuts(shortcuts.playPause, isMac)}
 									onRecord={() => setMode("rec")}
 									hasAsset={hasAsset}
 									videoSources={videoSources}

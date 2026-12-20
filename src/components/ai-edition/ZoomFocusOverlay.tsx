@@ -55,7 +55,7 @@ export function ZoomFocusOverlay({
 
 	const handlePointerDown = useCallback(
 		(event: ReactPointerEvent<HTMLDivElement>) => {
-			if (isPlaying || region.focusMode === "auto") return;
+			if (event.button !== 0 || isPlaying || region.focusMode === "auto") return;
 			event.preventDefault();
 			draggingRef.current = true;
 			event.currentTarget.setPointerCapture(event.pointerId);

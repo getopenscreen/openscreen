@@ -43,7 +43,10 @@ function screenVideo(recording: AiEditionRecording): string {
 
 /** The camera track recorded beside the screen video, when the take has one. */
 function webcamTrack(recording: AiEditionRecording): string | undefined {
-	return recording.files.find((file) => /-webcam\.[^./\\]+$/i.test(file));
+	return recording.files.find((file) => {
+		const lower = file.toLowerCase();
+		return VIDEO_EXTENSIONS.some((ext) => lower.endsWith(`-webcam${ext}`));
+	});
 }
 
 const mutedLine = {
@@ -108,8 +111,12 @@ export function ManageRecordingsModal({
 		? (recordings.find((r) => r.id === rowMenu.state?.data.id) ?? null)
 		: null;
 	useEffect(() => {
+		if (!open) {
+			rowMenu.close();
+			return;
+		}
 		if (rowMenu.state && !activeRowMenuTarget) rowMenu.close();
-	}, [rowMenu.state, activeRowMenuTarget, rowMenu.close]);
+	}, [open, rowMenu.state, activeRowMenuTarget, rowMenu.close]);
 	// The open project's takes are held by its preview: they are listed but never deletable.
 	const selectable = recordings.filter((r) => !r.inOpenProject);
 	const chosen = selectable.filter((r) => selected.has(r.id));

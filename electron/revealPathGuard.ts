@@ -41,15 +41,42 @@ const RAW_COPY_EXTENSIONS = new Set([
 	".gif",
 ]);
 
+/** Extensions macOS treats as executable/launchable bundles (directories on disk). */
+const MAC_BUNDLE_EXTENSIONS = new Set([
+	".app",
+	".workflow",
+	".action",
+	".scptd",
+	".pkg",
+	".mpkg",
+	".prefpane",
+	".saver",
+	".qlgenerator",
+	".plugin",
+	".bundle",
+	".osax",
+	".xpc",
+	".kext",
+	".framework",
+]);
+
+/** On macOS, `shell.openPath` launches bundle directories instead of opening them in Finder. */
+export function isMacBundleDirectory(dirPath: string): boolean {
+	return MAC_BUNDLE_EXTENSIONS.has(path.extname(path.basename(dirPath)).toLowerCase());
+}
+
 /** Cap input length before scanning path segments (Linux PATH_MAX is 4096). */
 const MAX_REVEAL_PATH_LENGTH = 4096;
 
 /** Standard POSIX symlink hop cap (SYMLOOP_MAX) to reject loops and deep indirection. */
 const MAX_SYMLINK_HOPS = 40;
 
-/** `\\server\share` and `//server/share`, also `\\?\` device paths: a network or device path. */
+/**
+ * `\\server\share`, `//server/share`, mixed-slash `\/` and `/\`, and device paths (`\\?\`, `\/?\`):
+ * Windows normalizes both slash directions identically before SMB authentication.
+ */
 export function isUncPath(filePath: string): boolean {
-	return filePath.startsWith("\\\\") || filePath.startsWith("//");
+	return /^[\\/]{2}/.test(filePath);
 }
 
 function fold(value: string, platform: NodeJS.Platform): string {
@@ -71,7 +98,7 @@ function resolveAbsolute(value: unknown): string | null {
 	}
 	if (isUncPath(trimmed) || !path.isAbsolute(trimmed)) return null;
 	const resolved = path.resolve(trimmed);
-	if (resolved.length > MAX_REVEAL_PATH_LENGTH) return null;
+	if (resolved.length > MAX_REVEAL_PATH_LENGTH || isUncPath(resolved)) return null;
 	return resolved;
 }
 
@@ -120,7 +147,7 @@ export function isAllowedRawCopyExtension(filePath: string): boolean {
 
 type SafeWalkResult =
 	| { status: "unsafe" }
-	| { status: "missing" }
+	| { status: "missing"; realPath: string; traversedSymlink: boolean }
 	| { status: "ok"; realPath: string; leafIsSymlink: boolean };
 
 function errnoCode(error: unknown): string {
@@ -163,9 +190,9 @@ async function walkSafeRealPath(
 			current = path.dirname(current);
 			continue;
 		}
-		const candidate = current.endsWith(path.sep)
-			? `${current}${segment}`
-			: `${current}${path.sep}${segment}`;
+		const hasTrailingSep =
+			current.endsWith("/") || (platform === "win32" && current.endsWith("\\"));
+		const candidate = hasTrailingSep ? `${current}${segment}` : `${current}${path.sep}${segment}`;
 		if (candidate.length > MAX_REVEAL_PATH_LENGTH) return { status: "unsafe" };
 
 		let stats: Awaited<ReturnType<typeof fs.lstat>>;
@@ -173,7 +200,9 @@ async function walkSafeRealPath(
 			stats = await fs.lstat(candidate);
 		} catch (error) {
 			const code = errnoCode(error);
-			if (code === "ENOENT" || code === "ENOTDIR") return { status: "missing" };
+			if (code === "ENOENT" || code === "ENOTDIR") {
+				return { status: "missing", realPath: current, traversedSymlink: hops > 0 };
+			}
 			return { status: "unsafe" };
 		}
 
@@ -190,7 +219,9 @@ async function walkSafeRealPath(
 				linkTarget.trim() === "" ||
 				linkTarget.length > MAX_REVEAL_PATH_LENGTH ||
 				isUncPath(linkTarget) ||
-				(platform === "win32" && isDriveRelative(linkTarget))
+				// On Windows, reject root-relative (`\foo`, `\??\UNC\...`) and drive-relative (`C:foo`)
+				// targets because their drive/object root differs from the symlink's volume.
+				(platform === "win32" && (/^[\\/]/.test(linkTarget) || isDriveRelative(linkTarget)))
 			) {
 				return { status: "unsafe" };
 			}
@@ -259,25 +290,41 @@ async function confirmReal(
 			break;
 		}
 	}
-	const stopAtLeaf = !(allowApprovedLeafSymlink && isExplicitlyApproved);
-	const walked = await walkSafeRealPath(lexical, platform, stopAtLeaf);
+	const resolvedAllowedDirs = options.allowedDirs.map((dir) => path.resolve(dir));
+	const isAllowedDirRoot =
+		allowApprovedLeafSymlink && resolvedAllowedDirs.some((dir) => fold(dir, platform) === folded);
+	const allowLeafSymlink = allowApprovedLeafSymlink && (isExplicitlyApproved || isAllowedDirRoot);
+	const walked = await walkSafeRealPath(lexical, platform, !allowLeafSymlink);
+	const isWithinAnyAllowedDir = async (realTarget: string): Promise<boolean> => {
+		for (const resolvedDir of resolvedAllowedDirs) {
+			const walkedDir = await walkSafeRealPath(resolvedDir, platform, false);
+			if (walkedDir.status === "ok" && isWithin(realTarget, walkedDir.realPath, platform)) {
+				return true;
+			}
+		}
+		return false;
+	};
 	if (walked.status === "unsafe") return null;
-	if (walked.status === "missing") return lexical;
+	if (walked.status === "missing") {
+		if (
+			!isExplicitlyApproved &&
+			walked.traversedSymlink &&
+			!(await isWithinAnyAllowedDir(walked.realPath))
+		) {
+			return null;
+		}
+		return lexical;
+	}
 	if (walked.leafIsSymlink) {
-		if (allowApprovedLeafSymlink && isExplicitlyApproved) {
-			// Folder fallback for an explicitly approved export saved through a local directory link:
-			// return the verified real local directory so `lstat().isDirectory()` and `openPath` work.
+		if (allowLeafSymlink) {
+			// Folder fallback for an approved export saved through a local directory link or a
+			// symlinked allowed root: return the verified real local directory for `openPath`.
 			return walked.realPath;
 		}
 		return null;
 	}
 	if (isExplicitlyApproved) return lexical;
-	for (const dir of options.allowedDirs) {
-		const walkedDir = await walkSafeRealPath(path.resolve(dir), platform, false);
-		if (walkedDir.status === "ok" && isWithin(walked.realPath, walkedDir.realPath, platform)) {
-			return lexical;
-		}
-	}
+	if (await isWithinAnyAllowedDir(walked.realPath)) return lexical;
 	return null;
 }
 

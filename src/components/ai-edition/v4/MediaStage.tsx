@@ -1,5 +1,5 @@
 import { ArrowDown, Film, Image as ImageIcon, Plus, RotateCw, Search, X } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ContextMenu, useContextMenu } from "@/components/ui/context-menu";
 import { Tooltip } from "@/components/ui/tooltip";
@@ -147,7 +147,13 @@ export function MediaStage({
 		setDetailOpen(true);
 	};
 
-	const cardMenu = useContextMenu<AxcutAsset>();
+	const cardMenu = useContextMenu<string>();
+	const activeCardMenuAsset = cardMenu.state
+		? (assets.find((a) => a.id === cardMenu.state?.data) ?? null)
+		: null;
+	useEffect(() => {
+		if (cardMenu.state && !activeCardMenuAsset) cardMenu.close();
+	}, [cardMenu.state, activeCardMenuAsset, cardMenu.close]);
 	/** A card's right-click menu: put it on the timeline, or get at its file. */
 	const cardMenuEntries = (asset: AxcutAsset) => [
 		{
@@ -206,7 +212,7 @@ export function MediaStage({
 										title={asset.originalPath}
 										onContextMenu={(e) => {
 											setSelectedId(asset.id);
-											cardMenu.openAt(e, asset);
+											cardMenu.openAt(e, asset.id);
 										}}
 										onDragStart={(e) => {
 											e.dataTransfer.setData(ASSET_MIME, asset.id);
@@ -587,11 +593,11 @@ export function MediaStage({
 					) : null}
 				</div>
 			</div>
-			{cardMenu.state ? (
+			{cardMenu.state && activeCardMenuAsset ? (
 				<ContextMenu
 					x={cardMenu.state.x}
 					y={cardMenu.state.y}
-					entries={cardMenuEntries(cardMenu.state.data)}
+					entries={cardMenuEntries(activeCardMenuAsset)}
 					onClose={cardMenu.close}
 				/>
 			) : null}

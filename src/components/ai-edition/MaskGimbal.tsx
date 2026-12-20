@@ -92,6 +92,7 @@ export function MaskGimbal({
 	};
 
 	const begin = (event: ReactPointerEvent<Element>, next: Gesture) => {
+		if (event.button !== 0) return;
 		event.stopPropagation();
 		event.currentTarget.setPointerCapture?.(event.pointerId);
 		gesture.current = next;

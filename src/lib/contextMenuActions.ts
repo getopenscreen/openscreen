@@ -147,6 +147,7 @@ export function sourceFileEntries({
 				onSelect: () => reveal(filePath),
 			},
 		!!webcamPath &&
+			webcamPath !== filePath &&
 			canReveal && {
 				id: "reveal-webcam",
 				label: t("contextMenu.showWebcamInFolder"),

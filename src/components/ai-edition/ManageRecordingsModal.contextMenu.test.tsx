@@ -196,4 +196,47 @@ describe("ManageRecordingsModal right-click menu", () => {
 		expect(copyToClipboard).toHaveBeenCalledWith("/recordings/recording-4.mp4.cursor.json");
 		expect(saveRawCopy).not.toHaveBeenCalled();
 	});
+
+	it("does not duplicate reveal entries for a webcam-only take and closes when modal closes", async () => {
+		const webcamOnly = recording("recording-5", ["/recordings/recording-5-webcam.webm"]);
+		setBridge({ saveRawCopy: vi.fn() });
+		const { rerender } = render(
+			<I18nProvider>
+				<ManageRecordingsModal
+					open={true}
+					onClose={vi.fn()}
+					loadRecordings={async () => ({
+						success: true,
+						recordings: [webcamOnly],
+						unreadable: 0,
+					})}
+					deleteRecordings={async () => ({ success: true })}
+					onReveal={vi.fn()}
+				/>
+			</I18nProvider>,
+		);
+
+		const row = await rowOf(0);
+		fireEvent.contextMenu(row);
+		expect(screen.getByRole("menuitem", { name: "Reveal in Finder" })).toBeInTheDocument();
+		expect(screen.queryByRole("menuitem", { name: "Show webcam file in folder" })).toBeNull();
+		expect(screen.queryByRole("menuitem", { name: /Save a copy of the original/ })).toBeNull();
+
+		rerender(
+			<I18nProvider>
+				<ManageRecordingsModal
+					open={false}
+					onClose={vi.fn()}
+					loadRecordings={async () => ({
+						success: true,
+						recordings: [webcamOnly],
+						unreadable: 0,
+					})}
+					deleteRecordings={async () => ({ success: true })}
+					onReveal={vi.fn()}
+				/>
+			</I18nProvider>,
+		);
+		expect(screen.queryByRole("menu")).toBeNull();
+	});
 });

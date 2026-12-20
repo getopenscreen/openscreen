@@ -73,6 +73,7 @@ import { describeChildProcessGone, describeRenderProcessGone } from "./processGo
 import { setDisplaySleepBlocked } from "./recording/displaySleepBlocker";
 import { findLatestRecordingFile } from "./recording/latestRecording";
 import { RecordingsDirManager } from "./recording/recordingsDirManager";
+import { hasUncSymlinkAncestor, isMacBundleDirectory, isUncPath } from "./revealPathGuard";
 import { offersStarPrompt, REPO_URL, storeReviewUrl } from "./star-prompt";
 import { registerSttIpc, shutdownStt } from "./stt";
 import { checkLatestRelease } from "./update-checker";
@@ -195,9 +196,18 @@ export async function refreshLatestRecording() {
 }
 
 async function openRecordingsFolder() {
+	const dir = RECORDINGS_DIR;
 	try {
+		if (isUncPath(dir) || (await hasUncSymlinkAncestor(dir))) {
+			console.warn("[tray] refused to open a network recordings folder");
+			return;
+		}
 		await recordingsDirManager.ensureExists();
-		const failure = await shell.openPath(RECORDINGS_DIR);
+		if (process.platform === "darwin" && isMacBundleDirectory(dir)) {
+			shell.showItemInFolder(dir);
+			return;
+		}
+		const failure = await shell.openPath(dir);
 		if (failure) console.warn("[tray] could not open the recordings folder:", failure);
 	} catch (error) {
 		console.warn("[tray] could not open the recordings folder:", error);
@@ -205,14 +215,21 @@ async function openRecordingsFolder() {
 }
 
 async function revealLatestRecording() {
-	// Looked up again: the take may have been moved or deleted since the menu was built.
-	const latest = await findLatestRecordingFile(RECORDINGS_DIR);
-	if (latest) {
-		shell.showItemInFolder(latest);
-	} else {
+	try {
+		// Looked up again: the take may have been moved or deleted since the menu was built.
+		const latest = await findLatestRecordingFile(RECORDINGS_DIR);
+		if (latest) {
+			try {
+				shell.showItemInFolder(latest);
+				return;
+			} catch (error) {
+				console.warn("[tray] could not reveal the latest recording:", error);
+			}
+		}
 		await openRecordingsFolder();
+	} finally {
+		void refreshLatestRecording();
 	}
-	void refreshLatestRecording();
 }
 
 // The built directory structure

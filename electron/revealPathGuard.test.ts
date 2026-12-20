@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	hasUncSymlinkAncestor,
 	isAllowedRawCopyExtension,
+	isMacBundleDirectory,
 	isUncPath,
 	resolveRealRevealDirectory,
 	resolveRealRevealPath,
@@ -25,11 +26,24 @@ function options(approved: string[] = []) {
 }
 
 describe("isUncPath", () => {
-	it("recognises network and device paths", () => {
+	it("recognises network, mixed-slash, and device paths", () => {
 		expect(isUncPath("\\\\host\\share\\a.mp4")).toBe(true);
 		expect(isUncPath("//host/share/a.mp4")).toBe(true);
+		expect(isUncPath("\\/host\\share\\a.mp4")).toBe(true);
+		expect(isUncPath("/\\host/share/a.mp4")).toBe(true);
 		expect(isUncPath("\\\\?\\C:\\a.mp4")).toBe(true);
+		expect(isUncPath("\\/?\\UNC\\host\\share\\a.mp4")).toBe(true);
 		expect(isUncPath(path.join(root, "a.mp4"))).toBe(false);
+	});
+});
+
+describe("isMacBundleDirectory", () => {
+	it("detects macOS launchable bundle extensions case-insensitively", () => {
+		expect(isMacBundleDirectory("/Users/a/Recordings/MyApp.app")).toBe(true);
+		expect(isMacBundleDirectory("/Users/a/Recordings/Installer.PKG")).toBe(true);
+		expect(isMacBundleDirectory("/Users/a/Recordings/Action.workflow")).toBe(true);
+		expect(isMacBundleDirectory("/Users/a/Recordings/normal-folder")).toBe(false);
+		expect(isMacBundleDirectory("/Users/a/Recordings")).toBe(false);
 	});
 });
 
@@ -412,4 +426,74 @@ describe("resolveRealRevealPath", () => {
 			}
 		},
 	);
+
+	it("rejects mixed-slash UNC symlink targets before traversing child paths", async () => {
+		const linkDir = path.join(recordingsDir, "mixed");
+		const targetFile = path.join(linkDir, "take.mp4");
+		const realLstat = fs.lstat.bind(fs);
+		const realReadlink = fs.readlink.bind(fs);
+		const lstatSpy = vi.spyOn(fs, "lstat").mockImplementation(async (p) => {
+			if (path.resolve(String(p)) === path.resolve(linkDir)) {
+				return { isSymbolicLink: () => true } as Awaited<ReturnType<typeof fs.lstat>>;
+			}
+			return realLstat(p);
+		});
+		const readlinkSpy = vi.spyOn(fs, "readlink").mockImplementation(async (p) => {
+			if (path.resolve(String(p)) === path.resolve(linkDir)) {
+				return "\\/attacker\\share\\dir";
+			}
+			return realReadlink(p);
+		});
+		try {
+			expect(await resolveRealRevealPath(targetFile, realOptions())).toBeNull();
+			expect(await hasUncSymlinkAncestor(targetFile)).toBe(true);
+			expect(lstatSpy.mock.calls.some(([p]) => String(p).endsWith("take.mp4"))).toBe(false);
+		} finally {
+			lstatSpy.mockRestore();
+			readlinkSpy.mockRestore();
+		}
+	});
+
+	it("rejects root-relative and NT namespace symlink targets when platform is win32", async () => {
+		const linkDir = path.join(recordingsDir, "winlink");
+		const targetFile = path.join(linkDir, "take.mp4");
+		const realLstat = fs.lstat.bind(fs);
+		const lstatSpy = vi.spyOn(fs, "lstat").mockImplementation(async (p) => {
+			if (path.resolve(String(p)) === path.resolve(linkDir)) {
+				return { isSymbolicLink: () => true } as Awaited<ReturnType<typeof fs.lstat>>;
+			}
+			return realLstat(p);
+		});
+		const readlinkSpy = vi.spyOn(fs, "readlink");
+		try {
+			readlinkSpy.mockResolvedValueOnce("\\??\\UNC\\attacker\\share");
+			expect(await hasUncSymlinkAncestor(targetFile, "win32")).toBe(true);
+			readlinkSpy.mockResolvedValueOnce("\\outside\\folder");
+			expect(await hasUncSymlinkAncestor(targetFile, "win32")).toBe(true);
+		} finally {
+			lstatSpy.mockRestore();
+			readlinkSpy.mockRestore();
+		}
+	});
+
+	it("rejects a missing file behind an escaping symlink to close the existence oracle", async () => {
+		const escapeLink = path.join(recordingsDir, "escape");
+		if (!(await link(outsideDir, escapeLink, "junction"))) return;
+		expect(
+			await resolveRealRevealPath(path.join(escapeLink, "missing.mp4"), realOptions()),
+		).toBeNull();
+	});
+
+	it("allows opening a symlinked allowed directory root while rejecting nested symlinks", async () => {
+		const symlinkedRoot = path.join(base, "recordings-link");
+		if (!(await link(recordingsDir, symlinkedRoot, "junction"))) return;
+		const nested = path.join(recordingsDir, "nested");
+		if (!(await link(outsideDir, nested, "junction"))) return;
+
+		const opts = { allowedDirs: [symlinkedRoot], approvedPaths: new Set<string>() };
+		expect(await resolveRealRevealDirectory(symlinkedRoot, opts)).toBe(
+			await fs.realpath(recordingsDir),
+		);
+		expect(await resolveRealRevealDirectory(nested, opts)).toBeNull();
+	});
 });

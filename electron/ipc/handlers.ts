@@ -1,5 +1,4 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
@@ -142,6 +141,7 @@ import {
 import { readMacScreenCaptureAccess } from "../native-bridge/screen/macScreenAccess";
 import { CompositorViewService } from "../native-bridge/services/compositorViewService";
 import { getMacPermissions, showPermissionsWindow } from "../permissions";
+import { copyRawMediaFile } from "../rawCopy";
 import { scoreDeviceNameMatch } from "../recording/deviceNameMatching";
 import { recordingStorageProblem } from "../recording/diskSpaceCheck";
 import {
@@ -194,9 +194,8 @@ import {
 	shouldPersistSelectedSource,
 } from "../recording-source-settings";
 import {
-	hasUncSymlinkAncestor,
 	isAllowedRawCopyExtension,
-	isUncPath,
+	isMacBundleDirectory,
 	resolveRealRevealDirectory,
 	resolveRealRevealPath,
 } from "../revealPathGuard";
@@ -4876,7 +4875,8 @@ export function registerIpcHandlers(
 			return { success: false, error: "File path is not allowed" };
 		}
 		try {
-			if (await fs.lstat(resolved).catch(() => null)) {
+			const itemStat = await fs.lstat(resolved).catch(() => null);
+			if (itemStat && !itemStat.isSymbolicLink()) {
 				try {
 					shell.showItemInFolder(resolved);
 					return { success: true };
@@ -4889,6 +4889,11 @@ export function registerIpcHandlers(
 			const directory = await resolveRealRevealDirectory(path.dirname(resolved), revealOptions());
 			if (!directory || !(await fs.lstat(directory).catch(() => null))?.isDirectory()) {
 				return { success: false, error: "File not found" };
+			}
+			if (process.platform === "darwin" && isMacBundleDirectory(directory)) {
+				// On macOS, `shell.openPath` launches bundles (`.app`, `.pkg`, ...) instead of Finder.
+				shell.showItemInFolder(directory);
+				return { success: true, message: "Could not reveal item, showed bundle in Finder." };
 			}
 			const openPathResult = await shell.openPath(directory);
 			if (openPathResult) {
@@ -4912,16 +4917,9 @@ export function registerIpcHandlers(
 		const filePath =
 			typeof projectId === "string" ? await aiEditionDocuments.getProjectFilePath(projectId) : null;
 		if (!filePath) return { success: false, error: "Project file not found" };
-		shell.showItemInFolder(filePath);
-		return { success: true, path: filePath };
-	});
-
-	ipcMain.handle("open-recordings-folder", async () => {
 		try {
-			await fs.mkdir(RECORDINGS_DIR, { recursive: true });
-			const openPathResult = await shell.openPath(RECORDINGS_DIR);
-			if (openPathResult) return { success: false, error: openPathResult };
-			return { success: true, path: RECORDINGS_DIR };
+			shell.showItemInFolder(filePath);
+			return { success: true, path: filePath };
 		} catch (error) {
 			return { success: false, error: String(error) };
 		}
@@ -4953,278 +4951,13 @@ export function registerIpcHandlers(
 				return { success: false, error: "File path is not allowed" };
 			}
 
-			const destination = path.resolve(result.filePath);
-			const destDir = path.dirname(destination);
-			if (isUncPath(destination) || (await hasUncSymlinkAncestor(destination))) {
-				return { success: false, error: "A network location cannot be used" };
-			}
-			const realDestDir = await fs.realpath(destDir).catch(() => null);
-			if (!realDestDir || isUncPath(realDestDir)) {
-				return { success: false, error: "A network location cannot be used" };
-			}
-
-			// Open the source directly (O_NOFOLLOW where supported, plus pre-open lstat for Windows
-			// where O_NOFOLLOW is 0) and read from that handle so a file swapped during the dialog
-			// cannot redirect the copy.
-			const preStat = await fs.lstat(confirmedSource).catch(() => null);
-			if (!preStat?.isFile()) {
-				return { success: false, error: "File not found" };
-			}
-			const openFlags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
-			let srcHandle: Awaited<ReturnType<typeof fs.open>> | null = null;
-			let dstHandle: Awaited<ReturnType<typeof fs.open>> | null = null;
-			let stagedCreated = false;
-			let committed = false;
-			const staged = path.join(
-				destDir,
-				`.openscreen-copy-${process.pid}-${randomBytes(6).toString("hex")}.tmp`,
-			);
-			const unlinkWithRetry = async (target: string): Promise<boolean> => {
-				const retryable = new Set(["EPERM", "EACCES", "EBUSY"]);
-				for (let attempt = 0; ; attempt++) {
-					try {
-						await fs.unlink(target);
-						return true;
-					} catch (unlinkError) {
-						const code = (unlinkError as NodeJS.ErrnoException)?.code ?? "";
-						if (code === "ENOENT") return true;
-						if (attempt >= 4 || !retryable.has(code)) {
-							console.warn(`Could not remove temporary copy file "${target}":`, unlinkError);
-							return false;
-						}
-						await new Promise((resolve) => setTimeout(resolve, 10 * 2 ** attempt));
-					}
-				}
-			};
-			try {
-				srcHandle = await fs.open(confirmedSource, openFlags);
-				const srcStat = await srcHandle.stat();
-				if (
-					!srcStat.isFile() ||
-					(preStat.ino !== 0 && (srcStat.ino !== preStat.ino || srcStat.dev !== preStat.dev))
-				) {
-					return { success: false, error: "File path is not allowed" };
-				}
-				const realSource = await fs.realpath(confirmedSource);
-				const realDestination = await fs
-					.realpath(destination)
-					.catch(() => path.join(realDestDir, path.basename(destination)));
-				const initialDest = await fs.lstat(destination).catch(() => null);
-				const replaced = initialDest?.isFile() ? initialDest : undefined;
-				const sameRealPath =
-					process.platform === "win32"
-						? realDestination.toLowerCase() === realSource.toLowerCase()
-						: realDestination === realSource;
-				if (
-					sameRealPath ||
-					(replaced &&
-						srcStat.ino !== 0 &&
-						replaced.ino === srcStat.ino &&
-						replaced.dev === srcStat.dev)
-				) {
-					return { success: false, error: "The copy cannot replace the recording itself" };
-				}
-				// Short random staging name in the destination folder avoids ENAMETOOLONG on names
-				// near 255 bytes; O_EXCL refuses any pre-planted file or link.
-				// For a new destination, derive permissions from the source so a private (0600) recording
-				// stays private under umask 022, without carrying execute bits or read-only staging flags.
-				const createMode = replaced ? 0o600 : (srcStat.mode & 0o666) | 0o200;
-				dstHandle = await fs.open(
-					staged,
-					fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL,
-					createMode,
-				);
-				stagedCreated = true;
-				const copyFromHandle = async (
-					from: Awaited<ReturnType<typeof fs.open>>,
-					to: Awaited<ReturnType<typeof fs.open>>,
-				): Promise<void> => {
-					const buffer = Buffer.allocUnsafe(64 * 1024);
-					let offset = 0;
-					for (;;) {
-						const { bytesRead } = await from.read(buffer, 0, buffer.length, offset);
-						if (bytesRead === 0) break;
-						offset += bytesRead;
-						let written = 0;
-						while (written < bytesRead) {
-							const result = await to.write(buffer, written, bytesRead - written);
-							written += result.bytesWritten;
-						}
-					}
-				};
-				await copyFromHandle(srcHandle, dstHandle);
-				await dstHandle.close();
-				dstHandle = null;
-				const writeExclusiveFromSource = async (
-					sourceHandle: Awaited<ReturnType<typeof fs.open>>,
-					mode: number,
-				): Promise<{ success: false; error: string } | null> => {
-					// Free the full staging copy first so filesystems without hard links (e.g. FAT32/exFAT)
-					// do not require space for two full copies simultaneously.
-					if (await unlinkWithRetry(staged)) stagedCreated = false;
-					let exclHandle: Awaited<ReturnType<typeof fs.open>> | null = null;
-					let exclStat: Awaited<ReturnType<typeof fs.stat>> | null = null;
-					try {
-						exclHandle = await fs.open(
-							destination,
-							fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL,
-							mode,
-						);
-						exclStat = await exclHandle.stat();
-						await copyFromHandle(sourceHandle, exclHandle);
-						await exclHandle.close();
-						exclHandle = null;
-						committed = true;
-						return null;
-					} catch (exclError) {
-						await exclHandle?.close().catch(() => undefined);
-						if (exclStat && exclStat.ino !== 0) {
-							// Ownership-aware cleanup: only remove destination if dev/ino still match our newly
-							// created handle (Node exposes no fd-relative unlinkat; never delete a replacement).
-							const current = await fs.lstat(destination).catch(() => null);
-							if (current && current.ino === exclStat.ino && current.dev === exclStat.dev) {
-								await unlinkWithRetry(destination);
-							}
-						} else if (exclStat) {
-							console.warn(
-								`Could not verify ownership to clean up partial raw copy at "${destination}"`,
-							);
-						}
-						if ((exclError as NodeJS.ErrnoException)?.code === "EEXIST") {
-							return { success: false, error: "Destination file changed while saving" };
-						}
-						throw exclError;
-					}
-				};
-				if (replaced && process.platform !== "win32") {
-					await fs
-						.chown(staged, replaced.uid, replaced.gid)
-						.catch(() => fs.chown(staged, -1, replaced.gid))
-						.catch(() => undefined);
-					await fs.chmod(staged, replaced.mode & 0o777).catch(() => undefined);
-				}
-				if (!initialDest) {
-					// Destination was absent when the Save dialog closed: link atomically first so a
-					// concurrent write appearing during staging fails with EEXIST instead of being replaced.
-					let linked = false;
-					try {
-						await fs.link(staged, destination);
-						linked = true;
-					} catch (linkError) {
-						const code = (linkError as NodeJS.ErrnoException)?.code;
-						if (code === "EEXIST") {
-							return { success: false, error: "Destination file changed while saving" };
-						}
-						if (
-							code !== "EXDEV" &&
-							code !== "EPERM" &&
-							code !== "ENOTSUP" &&
-							code !== "ENOSYS" &&
-							code !== "EMLINK" &&
-							code !== "EINVAL"
-						) {
-							throw linkError;
-						}
-					}
-					if (linked) {
-						committed = true;
-						if (await unlinkWithRetry(staged)) stagedCreated = false;
-					} else {
-						const fallbackError = await writeExclusiveFromSource(srcHandle, createMode);
-						if (fallbackError) return fallbackError;
-					}
-				} else {
-					const isDestinationChanged = (
-						current: Awaited<ReturnType<typeof fs.lstat>> | null,
-					): boolean =>
-						Boolean(
-							current &&
-								(current.isFile() !== initialDest.isFile() ||
-									current.isSymbolicLink() !== initialDest.isSymbolicLink() ||
-									(initialDest.ino !== 0 &&
-										(current.ino !== initialDest.ino || current.dev !== initialDest.dev)) ||
-									current.mtimeMs !== initialDest.mtimeMs ||
-									current.size !== initialDest.size),
-						);
-					// Re-check destination identity before each rename retry (matching atomic-rename.ts
-					// backoff for transient Windows locks). Node exposes no replace-only-if-unchanged rename,
-					// so this narrows the retry window without making the final check-to-rename atomic.
-					const retryableRename = new Set(["EPERM", "EACCES", "EBUSY"]);
-					for (let attempt = 0; ; attempt++) {
-						const currentDest = await fs.lstat(destination).catch(() => null);
-						if (isDestinationChanged(currentDest)) {
-							return { success: false, error: "Destination file changed while saving" };
-						}
-						try {
-							await fs.rename(staged, destination);
-							committed = true;
-							break;
-						} catch (renameError) {
-							const code = (renameError as NodeJS.ErrnoException)?.code ?? "";
-							if (code === "EXDEV" && staged.toLowerCase() !== destination.toLowerCase()) {
-								// MSIX same-directory EXDEV fallback (#1255): preserve existing destination via a backup
-								// before overwriting, so a mid-copy failure (e.g. ENOSPC) leaves the previous file intact.
-								const beforeExdev = await fs.lstat(destination).catch(() => null);
-								if (isDestinationChanged(beforeExdev)) {
-									return { success: false, error: "Destination file changed while saving" };
-								}
-								if (!beforeExdev) {
-									const fallbackError = await writeExclusiveFromSource(srcHandle, createMode);
-									if (fallbackError) return fallbackError;
-									break;
-								}
-								if (!beforeExdev.isFile()) {
-									throw renameError;
-								}
-								const backupPath = path.join(
-									destDir,
-									`.openscreen-backup-${process.pid}-${randomBytes(6).toString("hex")}.tmp`,
-								);
-								try {
-									await fs.copyFile(destination, backupPath, fsConstants.COPYFILE_EXCL);
-								} catch (backupError) {
-									await unlinkWithRetry(backupPath);
-									throw backupError;
-								}
-								if (isDestinationChanged(await fs.lstat(destination).catch(() => null))) {
-									await unlinkWithRetry(backupPath);
-									return { success: false, error: "Destination file changed while saving" };
-								}
-								try {
-									await fs.copyFile(staged, destination);
-								} catch (copyError) {
-									// Free staged copy first so restoring the backup has room even after ENOSPC.
-									if (await unlinkWithRetry(staged)) stagedCreated = false;
-									try {
-										await fs.copyFile(backupPath, destination);
-										await unlinkWithRetry(backupPath);
-									} catch (restoreError) {
-										console.error(
-											`Failed to restore destination after copy error; backup kept at "${backupPath}":`,
-											restoreError,
-										);
-									}
-									throw copyError;
-								}
-								committed = true;
-								await unlinkWithRetry(backupPath);
-								if (await unlinkWithRetry(staged)) stagedCreated = false;
-								break;
-							}
-							if (attempt >= 5 || !retryableRename.has(code)) throw renameError;
-							await new Promise((resolve) => setTimeout(resolve, 10 * 2 ** attempt));
-						}
-					}
-				}
-			} finally {
-				await dstHandle?.close().catch(() => undefined);
-				await srcHandle?.close().catch(() => undefined);
-				if (stagedCreated && !committed) {
-					await unlinkWithRetry(staged);
-				}
-			}
-			approveRevealPath(destination);
-			return { success: true, path: destination };
+			const copyResult = await copyRawMediaFile({
+				source: confirmedSource,
+				destination: result.filePath,
+			});
+			if (!copyResult.success) return copyResult;
+			approveRevealPath(copyResult.path);
+			return copyResult;
 		} catch (error) {
 			console.error("Failed to save a raw copy:", error);
 			return { success: false, error: String(error) };

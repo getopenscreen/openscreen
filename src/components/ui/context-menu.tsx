@@ -19,8 +19,10 @@ export interface ContextMenuActionItem {
 	/** Rendered as text, never as markup: it can carry a file name. */
 	label: string;
 	icon?: ReactNode;
-	/** Optional display shortcut (e.g. "Space", "Del"), also announced via aria-keyshortcuts. */
+	/** Optional display shortcut (e.g. "Space", "Del"). */
 	shortcut?: string;
+	/** Optional WAI-ARIA 1.2 `aria-keyshortcuts` string (e.g. "Control+D", "Space"). */
+	ariaKeyShortcuts?: string;
 	danger?: boolean;
 	onSelect: () => void | Promise<void>;
 }
@@ -146,8 +148,10 @@ export function ContextMenu({ x, y, entries, onClose }: ContextMenuProps) {
 
 	const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
 		// The menu is modal while it is open: a dialog under it must not also hear an arrow key
-		// or Enter (the project list opens its highlighted row on Enter).
+		// or Enter (the project list opens its highlighted row on Enter), and window-level editor
+		// shortcuts (Space play/pause, Delete, Tab, arrows) must not fire beneath it.
 		event.stopPropagation();
+		event.nativeEvent.stopPropagation();
 		if (event.key === "Escape" || event.key === "Tab") {
 			event.preventDefault();
 			onClose();
@@ -171,7 +175,7 @@ export function ContextMenu({ x, y, entries, onClose }: ContextMenuProps) {
 			tabIndex={-1}
 			style={{ left: position.left, top: position.top }}
 			onPointerDown={(event) => {
-				if (!(event.target instanceof HTMLElement && event.target.closest('[role="menuitem"]'))) {
+				if (!(event.target instanceof Element && event.target.closest('[role="menuitem"]'))) {
 					event.preventDefault();
 				}
 			}}
@@ -186,7 +190,7 @@ export function ContextMenu({ x, y, entries, onClose }: ContextMenuProps) {
 						key={entry.id}
 						type="button"
 						role="menuitem"
-						aria-keyshortcuts={entry.shortcut}
+						aria-keyshortcuts={entry.ariaKeyShortcuts}
 						className={`${styles.row}${entry.danger ? ` ${styles.danger}` : ""}`}
 						onClick={() => {
 							onClose();

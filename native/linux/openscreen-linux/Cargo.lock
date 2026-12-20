@@ -1829,6 +1829,7 @@ dependencies = [
  "naga",
  "ndarray 0.16.1",
  "objc",
+ "openscreen-core",
  "ort",
  "pollster",
  "serde",

@@ -69,12 +69,12 @@ impl VoiceEnhanceDsp {
     /// Any trailing odd sample (incomplete frame) is processed on channel 0.
     #[inline]
     pub fn process_interleaved_stereo(&mut self, buf: &mut [f32]) {
-        let mut iter = buf.chunks_exact_mut(2);
-        for frame in &mut iter {
+        let (frames, remainder) = buf.as_chunks_mut::<2>();
+        for frame in frames {
             frame[0] = self.step(0, frame[0]);
             frame[1] = self.step(1, frame[1]);
         }
-        if let Some(last) = iter.into_remainder().first_mut() {
+        if let Some(last) = remainder.first_mut() {
             *last = self.step(0, *last);
         }
     }

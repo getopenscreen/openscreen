@@ -275,4 +275,97 @@ describe("resolveRealRevealPath", () => {
 			lstatSpy.mockRestore();
 		}
 	});
+
+	it("rejects a multi-hop symlink chain ending in a UNC share before traversing child paths", async () => {
+		const hop1 = path.join(recordingsDir, "hop1");
+		const hop2 = path.join(outsideDir, "hop2");
+		if (!(await link(hop2, hop1, "junction"))) return;
+		const targetFile = path.join(hop1, "take.mp4");
+		const realLstat = fs.lstat.bind(fs);
+		const realReadlink = fs.readlink.bind(fs);
+		const lstatSpy = vi.spyOn(fs, "lstat").mockImplementation(async (p) => {
+			if (path.basename(String(p)) === "hop2") {
+				return { isSymbolicLink: () => true } as Awaited<ReturnType<typeof fs.lstat>>;
+			}
+			return realLstat(p);
+		});
+		const readlinkSpy = vi.spyOn(fs, "readlink").mockImplementation(async (p) => {
+			if (path.basename(String(p)) === "hop2") {
+				return "\\\\attacker\\share";
+			}
+			return realReadlink(p);
+		});
+		const realpathSpy = vi.spyOn(fs, "realpath");
+		try {
+			expect(await resolveRealRevealPath(targetFile, realOptions())).toBeNull();
+			expect(await hasUncSymlinkAncestor(targetFile)).toBe(true);
+			expect(lstatSpy.mock.calls.some(([p]) => String(p).endsWith("take.mp4"))).toBe(false);
+			expect(realpathSpy).not.toHaveBeenCalled();
+		} finally {
+			lstatSpy.mockRestore();
+			readlinkSpy.mockRestore();
+			realpathSpy.mockRestore();
+		}
+	});
+
+	it("rejects a relative multi-hop symlink chain ending in a UNC share", async () => {
+		const sub = path.join(recordingsDir, "sub");
+		await fs.mkdir(sub);
+		const hop1 = path.join(sub, "hop1");
+		try {
+			await fs.symlink("../../outside/hop2", hop1, "dir");
+		} catch (error) {
+			const code = (error as NodeJS.ErrnoException).code;
+			if (code === "EPERM" || code === "EINVAL") return;
+			throw error;
+		}
+		const targetFile = path.join(hop1, "take.mp4");
+		const realLstat = fs.lstat.bind(fs);
+		const realReadlink = fs.readlink.bind(fs);
+		const lstatSpy = vi.spyOn(fs, "lstat").mockImplementation(async (p) => {
+			if (path.basename(String(p)) === "hop2") {
+				return { isSymbolicLink: () => true } as Awaited<ReturnType<typeof fs.lstat>>;
+			}
+			return realLstat(p);
+		});
+		const readlinkSpy = vi.spyOn(fs, "readlink").mockImplementation(async (p) => {
+			if (path.basename(String(p)) === "hop2") {
+				return "//attacker/share";
+			}
+			return realReadlink(p);
+		});
+		try {
+			expect(await hasUncSymlinkAncestor(targetFile)).toBe(true);
+			expect(lstatSpy.mock.calls.some(([p]) => String(p).endsWith("take.mp4"))).toBe(false);
+		} finally {
+			lstatSpy.mockRestore();
+			readlinkSpy.mockRestore();
+		}
+	});
+
+	it("rejects symlink cycles cleanly", async () => {
+		const loopA = path.join(recordingsDir, "loopA");
+		const loopB = path.join(recordingsDir, "loopB");
+		if (!(await link(loopB, loopA, "junction"))) return;
+		if (!(await link(loopA, loopB, "junction"))) return;
+		const targetFile = path.join(loopA, "take.mp4");
+		expect(await resolveRealRevealPath(targetFile, realOptions())).toBeNull();
+		expect(await hasUncSymlinkAncestor(targetFile)).toBe(true);
+	});
+
+	it("allows revealing an explicitly approved export inside a local directory link while keeping unapproved paths rejected", async () => {
+		const junction = path.join(recordingsDir, "exports");
+		if (!(await link(outsideDir, junction, "junction"))) return;
+		await fs.writeFile(path.join(outsideDir, "export.mp4"), "x");
+		const exported = path.join(junction, "export.mp4");
+
+		expect(await resolveRealRevealPath(exported, realOptions([exported]))).toBe(
+			path.resolve(exported),
+		);
+		expect(await resolveRealRevealDirectory(junction, realOptions([exported]))).toBe(
+			await fs.realpath(outsideDir),
+		);
+		expect(await resolveRealRevealPath(exported, realOptions())).toBeNull();
+		expect(await resolveRealRevealDirectory(junction, realOptions())).toBeNull();
+	});
 });

@@ -298,6 +298,14 @@ function approveFilePath(filePath: string): void {
 	approvedPaths.add(path.resolve(filePath));
 }
 
+// Output paths (exports, raw copies) that "Show in Folder" may reveal, without granting the
+// renderer binary-read access (`read-binary-file`) to bytes at that path.
+const revealApprovedPaths = new Set<string>();
+
+function approveRevealPath(filePath: string): void {
+	revealApprovedPaths.add(path.resolve(filePath));
+}
+
 // The default folder stays readable after the user picks another one: every take made
 // before the change, and the projects that use them, are still there.
 // ponytail: a custom folder left for another custom folder is not remembered. The editor's
@@ -4627,8 +4635,8 @@ export function registerIpcHandlers(
 				}
 
 				// The user chose this file, and "Show in Folder" on the finished export will ask
-				// to reveal it.
-				approveFilePath(result.filePath);
+				// to reveal it. Keep it reveal-only so picking an output path does not grant read access.
+				approveRevealPath(result.filePath);
 				return { success: true, path: path.normalize(result.filePath) };
 			} catch (error) {
 				console.error("Failed to show save dialog:", error);
@@ -4854,9 +4862,11 @@ export function registerIpcHandlers(
 	// What "show in folder" and "save a raw copy" may touch: the app's own folders (recordings and
 	// projects), plus every file the user picked or a project declared. The renderer chooses the
 	// path, so it is checked here, not trusted.
-	const revealOptions = () => ({
+	const revealOptions = (includeOutputPaths = true) => ({
 		allowedDirs: [...getAllowedReadDirs(), path.join(app.getPath("userData"), "projects")],
-		approvedPaths,
+		approvedPaths: includeOutputPaths
+			? new Set([...approvedPaths, ...revealApprovedPaths])
+			: approvedPaths,
 	});
 
 	ipcMain.handle("reveal-in-folder", async (_, filePath: unknown) => {
@@ -4918,7 +4928,7 @@ export function registerIpcHandlers(
 	});
 
 	ipcMain.handle("save-raw-copy", async (event, filePath: unknown) => {
-		const source = await resolveRealRevealPath(filePath, revealOptions());
+		const source = await resolveRealRevealPath(filePath, revealOptions(false));
 		if (!source || !isAllowedRawCopyExtension(source)) {
 			return { success: false, error: "File path is not allowed" };
 		}
@@ -4938,7 +4948,7 @@ export function registerIpcHandlers(
 
 			// Re-verify the source grant after the Save dialog closes (the custom recordings folder
 			// may have changed while the dialog was open).
-			const confirmedSource = await resolveRealRevealPath(source, revealOptions());
+			const confirmedSource = await resolveRealRevealPath(source, revealOptions(false));
 			if (!confirmedSource || !isAllowedRawCopyExtension(confirmedSource)) {
 				return { success: false, error: "File path is not allowed" };
 			}
@@ -4963,6 +4973,8 @@ export function registerIpcHandlers(
 			const openFlags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
 			let srcHandle: Awaited<ReturnType<typeof fs.open>> | null = null;
 			let dstHandle: Awaited<ReturnType<typeof fs.open>> | null = null;
+			let stagedCreated = false;
+			let committed = false;
 			const staged = path.join(
 				destDir,
 				`.openscreen-copy-${process.pid}-${randomBytes(6).toString("hex")}.tmp`,
@@ -4980,12 +4992,14 @@ export function registerIpcHandlers(
 				const realDestination = await fs
 					.realpath(destination)
 					.catch(() => path.join(realDestDir, path.basename(destination)));
-				const replaced = await fs.lstat(destination).then(
-					(stats) => (stats.isFile() ? stats : undefined),
-					() => undefined,
-				);
+				const initialDest = await fs.lstat(destination).catch(() => null);
+				const replaced = initialDest?.isFile() ? initialDest : undefined;
+				const sameRealPath =
+					process.platform === "win32"
+						? realDestination.toLowerCase() === realSource.toLowerCase()
+						: realDestination === realSource;
 				if (
-					realDestination.toLowerCase() === realSource.toLowerCase() ||
+					sameRealPath ||
 					(replaced &&
 						srcStat.ino !== 0 &&
 						replaced.ino === srcStat.ino &&
@@ -5003,6 +5017,7 @@ export function registerIpcHandlers(
 					fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL,
 					createMode,
 				);
+				stagedCreated = true;
 				const buffer = Buffer.allocUnsafe(64 * 1024);
 				for (;;) {
 					const { bytesRead } = await srcHandle.read(buffer, 0, buffer.length, null);
@@ -5022,17 +5037,61 @@ export function registerIpcHandlers(
 						.catch(() => undefined);
 					await fs.chmod(staged, replaced.mode & 0o777).catch(() => undefined);
 				}
-				await renameWithRetry(staged, destination);
-			} catch (error) {
-				await dstHandle?.close().catch(() => undefined);
-				dstHandle = null;
-				await fs.unlink(staged).catch(() => undefined);
-				throw error;
+				if (!initialDest) {
+					// Destination was absent when the Save dialog closed: link atomically first so a
+					// concurrent write appearing during staging fails with EEXIST instead of being replaced.
+					let linked = false;
+					try {
+						await fs.link(staged, destination);
+						linked = true;
+					} catch (linkError) {
+						const code = (linkError as NodeJS.ErrnoException)?.code;
+						if (code === "EEXIST") {
+							return { success: false, error: "Destination file changed while saving" };
+						}
+						if (
+							code !== "EXDEV" &&
+							code !== "EPERM" &&
+							code !== "ENOTSUP" &&
+							code !== "ENOSYS" &&
+							code !== "EMLINK" &&
+							code !== "EINVAL"
+						) {
+							throw linkError;
+						}
+					}
+					if (linked) {
+						committed = true;
+						await fs.unlink(staged).catch(() => undefined);
+					} else {
+						if (await fs.lstat(destination).catch(() => null)) {
+							return { success: false, error: "Destination file changed while saving" };
+						}
+						await renameWithRetry(staged, destination);
+						committed = true;
+					}
+				} else {
+					const currentDest = await fs.lstat(destination).catch(() => null);
+					if (
+						currentDest &&
+						((initialDest.ino !== 0 &&
+							(currentDest.ino !== initialDest.ino || currentDest.dev !== initialDest.dev)) ||
+							currentDest.mtimeMs !== initialDest.mtimeMs ||
+							currentDest.size !== initialDest.size)
+					) {
+						return { success: false, error: "Destination file changed while saving" };
+					}
+					await renameWithRetry(staged, destination);
+					committed = true;
+				}
 			} finally {
 				await dstHandle?.close().catch(() => undefined);
 				await srcHandle?.close().catch(() => undefined);
+				if (stagedCreated && !committed) {
+					await fs.unlink(staged).catch(() => undefined);
+				}
 			}
-			approveFilePath(destination);
+			approveRevealPath(destination);
 			return { success: true, path: destination };
 		} catch (error) {
 			console.error("Failed to save a raw copy:", error);

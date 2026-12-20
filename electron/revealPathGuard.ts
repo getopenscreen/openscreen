@@ -44,6 +44,9 @@ const RAW_COPY_EXTENSIONS = new Set([
 /** Cap input length before scanning path segments (Linux PATH_MAX is 4096). */
 const MAX_REVEAL_PATH_LENGTH = 4096;
 
+/** Standard POSIX symlink hop cap (SYMLOOP_MAX) to reject loops and deep indirection. */
+const MAX_SYMLINK_HOPS = 40;
+
 /** `\\server\share` and `//server/share`, also `\\?\` device paths: a network or device path. */
 export function isUncPath(filePath: string): boolean {
 	return filePath.startsWith("\\\\") || filePath.startsWith("//");
@@ -115,65 +118,123 @@ export function isAllowedRawCopyExtension(filePath: string): boolean {
 	return RAW_COPY_EXTENSIONS.has(path.extname(filePath).toLowerCase());
 }
 
-async function realPathOrNull(target: string): Promise<string | null> {
-	try {
-		return await fs.realpath(target);
-	} catch {
-		return null;
-	}
-}
-
-/** Yields each path prefix below the filesystem root, shallowest first (including `resolved`). */
-function* iterPathPrefixes(resolved: string): Generator<string> {
-	const root = path.parse(resolved).root;
-	let index = root.length;
-	while (index < resolved.length) {
-		while (index < resolved.length && resolved[index] === path.sep) index++;
-		if (index >= resolved.length) break;
-		let end = resolved.indexOf(path.sep, index);
-		if (end === -1) end = resolved.length;
-		yield resolved.slice(0, end);
-		index = end + 1;
-	}
-}
+type SafeWalkResult =
+	| { status: "unsafe" }
+	| { status: "missing" }
+	| { status: "ok"; realPath: string; leafIsSymlink: boolean };
 
 function errnoCode(error: unknown): string {
 	return (error as NodeJS.ErrnoException)?.code ?? "";
 }
 
+function splitSegments(part: string): string[] {
+	return part.split(/[\\/]+/).filter(Boolean);
+}
+
+function isDriveRelative(target: string): boolean {
+	return /^[a-zA-Z]:(?![\\/])/.test(target);
+}
+
 /**
- * Inspects each ancestor with `lstat` + `readlink` (neither follows a link) so a symlink pointing
- * to a network share (`\\server\share` or `//server/share`) is rejected before any lookup
- * traverses it and triggers SMB authentication on Windows.
+ * Walks `resolved` from the filesystem root one component at a time using only `lstat` and
+ * `readlink`. Because `current` is kept symlink-free at every iteration, `lstat(candidate)`
+ * never causes the OS kernel to traverse a symlink chain before each hop is checked for UNC
+ * targets. Stops immediately on the first missing component (`ENOENT`/`ENOTDIR`).
+ */
+async function walkSafeRealPath(
+	resolved: string,
+	stopAtLeafSymlink = false,
+): Promise<SafeWalkResult> {
+	if (resolved.length > MAX_REVEAL_PATH_LENGTH || isUncPath(resolved)) {
+		return { status: "unsafe" };
+	}
+	const root = path.parse(resolved).root;
+	let current = root;
+	// Reversed stack so pop() is O(1) and prepending symlink target segments is O(k).
+	const stack = splitSegments(resolved.slice(root.length)).reverse();
+	let hops = 0;
+	let leafIsSymlink = false;
+
+	while (stack.length > 0) {
+		const segment = stack.pop();
+		if (!segment || segment === ".") continue;
+		if (segment === "..") {
+			current = path.dirname(current);
+			continue;
+		}
+		const candidate = current.endsWith(path.sep)
+			? `${current}${segment}`
+			: `${current}${path.sep}${segment}`;
+		if (candidate.length > MAX_REVEAL_PATH_LENGTH) return { status: "unsafe" };
+
+		let stats: Awaited<ReturnType<typeof fs.lstat>>;
+		try {
+			stats = await fs.lstat(candidate);
+		} catch (error) {
+			const code = errnoCode(error);
+			if (code === "ENOENT" || code === "ENOTDIR") return { status: "missing" };
+			return { status: "unsafe" };
+		}
+
+		if (stats.isSymbolicLink()) {
+			const isLeaf = stack.length === 0;
+			if (isLeaf) leafIsSymlink = true;
+			if (isLeaf && stopAtLeafSymlink) {
+				return { status: "ok", realPath: candidate, leafIsSymlink: true };
+			}
+			if (++hops > MAX_SYMLINK_HOPS) return { status: "unsafe" };
+			const linkTarget = await fs.readlink(candidate).catch(() => null);
+			if (
+				!linkTarget ||
+				linkTarget.trim() === "" ||
+				linkTarget.length > MAX_REVEAL_PATH_LENGTH ||
+				isUncPath(linkTarget) ||
+				isDriveRelative(linkTarget)
+			) {
+				return { status: "unsafe" };
+			}
+			let targetRest = linkTarget;
+			if (path.isAbsolute(linkTarget)) {
+				const targetRoot = path.parse(linkTarget).root;
+				current = targetRoot;
+				targetRest = linkTarget.slice(targetRoot.length);
+			}
+			const targetSegments = splitSegments(targetRest);
+			if (stack.length + targetSegments.length > MAX_REVEAL_PATH_LENGTH) {
+				return { status: "unsafe" };
+			}
+			for (let i = targetSegments.length - 1; i >= 0; i--) {
+				stack.push(targetSegments[i]);
+			}
+			continue;
+		}
+
+		current = candidate;
+	}
+
+	if (isUncPath(current)) return { status: "unsafe" };
+	return { status: "ok", realPath: current, leafIsSymlink };
+}
+
+/**
+ * Inspects each ancestor and symlink hop with `lstat` + `readlink` (neither follows a chain) so
+ * a symlink or chain pointing to a network share (`\\server\share` or `//server/share`) is
+ * rejected before any lookup traverses it and triggers SMB authentication on Windows.
  */
 export async function hasUncSymlinkAncestor(target: string): Promise<boolean> {
 	if (target.length > MAX_REVEAL_PATH_LENGTH) return true;
 	const resolved = path.resolve(target);
-	if (resolved.length > MAX_REVEAL_PATH_LENGTH || isUncPath(resolved)) return true;
-	for (const prefix of iterPathPrefixes(resolved)) {
-		let stats: Awaited<ReturnType<typeof fs.lstat>>;
-		try {
-			stats = await fs.lstat(prefix);
-		} catch (error) {
-			const code = errnoCode(error);
-			if (code === "ENOENT" || code === "ENOTDIR") return false;
-			return true;
-		}
-		if (stats.isSymbolicLink()) {
-			const linkTarget = await fs.readlink(prefix).catch(() => null);
-			if (!linkTarget || isUncPath(linkTarget)) return true;
-		}
-	}
-	return false;
+	const walked = await walkSafeRealPath(resolved, false);
+	return walked.status === "unsafe";
 }
 
 /**
  * The lexical checks above look at the string only. A symlink or junction inside an allowed
  * folder passes them and still leads anywhere: to another user's file, or to a network share
- * whose open makes Windows send credentials to it. So, before traversing any path component:
- *  - every ancestor is checked with `lstat` + `readlink`, refusing links to network paths
- *    before `realpath` or a deeper `lstat` could follow them;
- *  - the leaf itself, or any link strictly inside an allowed folder, is refused;
+ * whose open makes Windows send credentials to it. So, walking component by component from root:
+ *  - every symlink hop is expanded with `readlink` before any `lstat` traverses it, refusing
+ *    network targets, drive-relative targets, or cycles;
+ *  - a symlink leaf is refused unless it is the directory of an explicitly approved output path;
  *  - the real location (every folder on the way resolved) must not be a network path;
  *  - unless the user approved this exact path, the real location must lie inside the real
  *    location of an allowed folder.
@@ -183,49 +244,35 @@ async function confirmReal(
 	lexical: string,
 	options: RevealPathOptions,
 	approvedFolders: (approved: string) => string,
+	allowApprovedLeafSymlink: boolean,
 ): Promise<string | null> {
 	const platform = options.platform ?? process.platform;
 	const folded = fold(lexical, platform);
-	const resolvedAllowedDirs = options.allowedDirs.map((dir) => path.resolve(dir));
-	for (const prefix of iterPathPrefixes(lexical)) {
-		let prefixStats: Awaited<ReturnType<typeof fs.lstat>>;
-		try {
-			prefixStats = await fs.lstat(prefix);
-		} catch (error) {
-			const code = errnoCode(error);
-			if (code === "ENOENT" || code === "ENOTDIR") return lexical;
-			return null;
-		}
-		if (prefixStats.isSymbolicLink()) {
-			const linkTarget = await fs.readlink(prefix).catch(() => null);
-			if (!linkTarget || isUncPath(linkTarget)) return null;
-			const foldedPrefix = fold(prefix, platform);
-			if (foldedPrefix === folded) return null;
-			for (const resolvedDir of resolvedAllowedDirs) {
-				if (
-					isWithin(prefix, resolvedDir, platform) &&
-					foldedPrefix !== fold(resolvedDir, platform)
-				) {
-					return null;
-				}
-			}
-		}
-	}
-	let stats: Awaited<ReturnType<typeof fs.lstat>>;
-	try {
-		stats = await fs.lstat(lexical);
-	} catch {
-		return lexical;
-	}
-	if (stats.isSymbolicLink()) return null;
-	const real = await realPathOrNull(lexical);
-	if (!real || isUncPath(real)) return null;
+	let isExplicitlyApproved = false;
 	for (const approved of options.approvedPaths) {
-		if (fold(approvedFolders(approved), platform) === folded) return lexical;
+		if (fold(approvedFolders(approved), platform) === folded) {
+			isExplicitlyApproved = true;
+			break;
+		}
 	}
-	for (const resolvedDir of resolvedAllowedDirs) {
-		const realDir = await realPathOrNull(resolvedDir);
-		if (realDir && isWithin(real, realDir, platform)) return lexical;
+	const stopAtLeaf = !(allowApprovedLeafSymlink && isExplicitlyApproved);
+	const walked = await walkSafeRealPath(lexical, stopAtLeaf);
+	if (walked.status === "unsafe") return null;
+	if (walked.status === "missing") return lexical;
+	if (walked.leafIsSymlink) {
+		if (allowApprovedLeafSymlink && isExplicitlyApproved) {
+			// Folder fallback for an explicitly approved export saved through a local directory link:
+			// return the verified real local directory so `lstat().isDirectory()` and `openPath` work.
+			return walked.realPath;
+		}
+		return null;
+	}
+	if (isExplicitlyApproved) return lexical;
+	for (const dir of options.allowedDirs) {
+		const walkedDir = await walkSafeRealPath(path.resolve(dir), false);
+		if (walkedDir.status === "ok" && isWithin(walked.realPath, walkedDir.realPath, platform)) {
+			return lexical;
+		}
 	}
 	return null;
 }
@@ -240,7 +287,7 @@ export async function resolveRealRevealPath(
 ): Promise<string | null> {
 	const lexical = validateRevealPath(filePath, options);
 	if (!lexical) return null;
-	return confirmReal(lexical, options, (approved) => approved);
+	return confirmReal(lexical, options, (approved) => approved, false);
 }
 
 /** The same for a folder that is about to be opened. */
@@ -250,5 +297,5 @@ export async function resolveRealRevealDirectory(
 ): Promise<string | null> {
 	const lexical = validateRevealDirectory(dirPath, options);
 	if (!lexical) return null;
-	return confirmReal(lexical, options, (approved) => path.dirname(approved));
+	return confirmReal(lexical, options, (approved) => path.dirname(approved), true);
 }

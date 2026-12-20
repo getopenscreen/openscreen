@@ -41,7 +41,7 @@ struct KeyPress {
     DWORD modifiers; // Modifier mask captured at event time (see modifierMask).
 };
 static std::vector<KeyPress> g_keyQueue;
-static std::atomic<bool>  g_keyDown[256];
+static std::atomic<bool>  g_keyDown[512];
 
 // The generic modifier virtual keys are what the renderer's label layer knows.
 // Left/right variants (VK_LSHIFT..VK_RMENU) are normalised here, at the hook,
@@ -77,6 +77,12 @@ static LRESULT CALLBACK LowLevelMouseProc(int nCode, WPARAM wParam, LPARAM lPara
     return CallNextHookEx(g_mouseHook, nCode, wParam, lParam);
 }
 
+// Down-state slot for a physical key: the virtual-key code plus the extended
+// flag (bit 8), which distinguishes keys that share a vkCode. Always in [0, 511].
+static DWORD physicalKeyIndex(const KBDLLHOOKSTRUCT* info) {
+    return (info->vkCode & 0xFFu) | ((info->flags & LLKHF_EXTENDED) ? 256u : 0u);
+}
+
 static LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
     if (nCode >= 0) {
         const KBDLLHOOKSTRUCT* info = reinterpret_cast<KBDLLHOOKSTRUCT*>(lParam);
@@ -84,13 +90,15 @@ static LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lP
             // Down state is tracked per PHYSICAL key, so pressing right Shift while
             // left Shift is still held counts as a new press. Only the queued label
             // is normalised (L/R modifiers share the generic code the renderer knows).
-            const DWORD physical = info->vkCode;
-            const DWORD vk = normalizeModifierVk(physical);
+            // The extended flag separates keys that share a vkCode: main Enter vs
+            // numpad Enter, and nav keys vs numpad keys with NumLock off.
+            const DWORD physical = physicalKeyIndex(info);
+            const DWORD vk = normalizeModifierVk(info->vkCode);
             // The LL hook keeps firing while a key is held; the overlay wants one
             // badge per press, so only that key's up-to-down transition passes.
             // Tracking each key separately keeps Shift tapped while A is held from
             // re-arming A's autorepeat.
-            if (physical < 256 && !g_keyDown[physical].exchange(true, std::memory_order_relaxed)) {
+            if (!g_keyDown[physical].exchange(true, std::memory_order_relaxed)) {
                 // Capture the modifier state here, at event time, not when the
                 // sampling loop drains the queue (#1633).
                 const DWORD mods = modifierMask();
@@ -98,8 +106,7 @@ static LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lP
                 g_keyQueue.push_back({vk, mods});
             }
         } else if (info && (wParam == WM_KEYUP || wParam == WM_SYSKEYUP)) {
-            const DWORD physical = info->vkCode;
-            if (physical < 256) g_keyDown[physical].store(false, std::memory_order_relaxed);
+            g_keyDown[physicalKeyIndex(info)].store(false, std::memory_order_relaxed);
         }
     }
     return CallNextHookEx(g_keyHook, nCode, wParam, lParam);

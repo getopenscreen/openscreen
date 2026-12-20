@@ -109,4 +109,116 @@ final class PermissionsAndUpdaterTests: XCTestCase {
         XCTAssertFalse(NativeUpdateController.isInApplicationsFolder(bundleURL: URL(fileURLWithPath: "/private/var/folders/xx/AppTranslocation/abc/d/OpenScreen.app")))
         XCTAssertFalse(NativeUpdateController.isInApplicationsFolder(bundleURL: URL(fileURLWithPath: "/Users/test/Downloads/OpenScreen.app")))
     }
+
+    func testPermissionsShouldShowAtLaunchMatchesV25Rules() {
+        let legacyMissing = PermissionsSnapshot(
+            screen: .notDetermined,
+            systemAudio: .notDetermined,
+            accessibility: .notDetermined,
+            microphone: .notDetermined,
+            camera: .notDetermined,
+            screenRequired: true,
+            screenRequiresRelaunch: false,
+            macOSMajorVersion: 14
+        )
+        XCTAssertTrue(PermissionsManager.shouldShowAtLaunch(snapshot: legacyMissing, requestedScreen: false, completed: false))
+        XCTAssertTrue(PermissionsManager.shouldShowAtLaunch(snapshot: legacyMissing, requestedScreen: true, completed: true))
+
+        let legacyGrantedRelaunch = PermissionsSnapshot(
+            screen: .granted,
+            systemAudio: .granted,
+            accessibility: .granted,
+            microphone: .granted,
+            camera: .granted,
+            screenRequired: true,
+            screenRequiresRelaunch: true,
+            macOSMajorVersion: 14
+        )
+        XCTAssertTrue(PermissionsManager.shouldShowAtLaunch(snapshot: legacyGrantedRelaunch, requestedScreen: true, completed: true))
+
+        let legacyGrantedDone = PermissionsSnapshot(
+            screen: .granted,
+            systemAudio: .granted,
+            accessibility: .granted,
+            microphone: .granted,
+            camera: .granted,
+            screenRequired: true,
+            screenRequiresRelaunch: false,
+            macOSMajorVersion: 14
+        )
+        XCTAssertTrue(PermissionsManager.shouldShowAtLaunch(snapshot: legacyGrantedDone, requestedScreen: true, completed: false))
+        XCTAssertFalse(PermissionsManager.shouldShowAtLaunch(snapshot: legacyGrantedDone, requestedScreen: true, completed: true))
+        XCTAssertFalse(PermissionsManager.shouldShowAtLaunch(snapshot: legacyGrantedDone, requestedScreen: false, completed: false))
+
+        let modernUnasked = PermissionsSnapshot(
+            screen: .notDetermined,
+            systemAudio: .notDetermined,
+            accessibility: .granted,
+            microphone: .granted,
+            camera: .granted,
+            screenRequired: false,
+            screenRequiresRelaunch: false,
+            macOSMajorVersion: 15
+        )
+        XCTAssertTrue(PermissionsManager.shouldShowAtLaunch(snapshot: modernUnasked, requestedScreen: false, completed: false))
+        XCTAssertFalse(PermissionsManager.shouldShowAtLaunch(snapshot: modernUnasked, requestedScreen: false, completed: true))
+
+        let modernAllAsked = PermissionsSnapshot(
+            screen: .notDetermined,
+            systemAudio: .requested,
+            accessibility: .denied,
+            microphone: .granted,
+            camera: .denied,
+            screenRequired: false,
+            screenRequiresRelaunch: false,
+            macOSMajorVersion: 15
+        )
+        XCTAssertFalse(PermissionsManager.shouldShowAtLaunch(snapshot: modernAllAsked, requestedScreen: false, completed: false))
+    }
+
+    func testShouldIncludePickerWindowFiltersSystemChromeAndFallsBackToAppName() {
+        let ownIDs: Set<CGWindowID> = [42]
+        let ownBid = "com.getopenscreen.app"
+
+        XCTAssertNil(NativeScreenCaptureManager.shouldIncludePickerWindow(
+            windowID: 1, ownWindowIDs: ownIDs, bundleIdentifier: "com.apple.dock",
+            ownBundleIdentifier: ownBid, windowLayer: 0, width: 800, height: 600,
+            title: "Dock", appName: "Dock"
+        ))
+        XCTAssertNil(NativeScreenCaptureManager.shouldIncludePickerWindow(
+            windowID: 2, ownWindowIDs: ownIDs, bundleIdentifier: "com.apple.wallpaper.agent",
+            ownBundleIdentifier: ownBid, windowLayer: 0, width: 1920, height: 1080,
+            title: "Wallpaper", appName: "Wallpaper"
+        ))
+        XCTAssertNil(NativeScreenCaptureManager.shouldIncludePickerWindow(
+            windowID: 3, ownWindowIDs: ownIDs, bundleIdentifier: "com.apple.Safari",
+            ownBundleIdentifier: ownBid, windowLayer: 25, width: 1200, height: 800,
+            title: "Overlay", appName: "Safari"
+        ))
+        XCTAssertNil(NativeScreenCaptureManager.shouldIncludePickerWindow(
+            windowID: 42, ownWindowIDs: ownIDs, bundleIdentifier: "com.example.other",
+            ownBundleIdentifier: ownBid, windowLayer: 0, width: 1200, height: 800,
+            title: "Own Window", appName: "Other"
+        ))
+        XCTAssertNil(NativeScreenCaptureManager.shouldIncludePickerWindow(
+            windowID: 5, ownWindowIDs: ownIDs, bundleIdentifier: ownBid,
+            ownBundleIdentifier: ownBid, windowLayer: 0, width: 1200, height: 800,
+            title: "OpenScreen", appName: "OpenScreen"
+        ))
+        XCTAssertNil(NativeScreenCaptureManager.shouldIncludePickerWindow(
+            windowID: 6, ownWindowIDs: ownIDs, bundleIdentifier: "com.apple.Safari",
+            ownBundleIdentifier: ownBid, windowLayer: 0, width: 80, height: 600,
+            title: "Tiny", appName: "Safari"
+        ))
+        XCTAssertEqual(NativeScreenCaptureManager.shouldIncludePickerWindow(
+            windowID: 7, ownWindowIDs: ownIDs, bundleIdentifier: "com.apple.Safari",
+            ownBundleIdentifier: ownBid, windowLayer: 0, width: 1280, height: 800,
+            title: "   ", appName: "Safari"
+        ), "Safari")
+        XCTAssertEqual(NativeScreenCaptureManager.shouldIncludePickerWindow(
+            windowID: 8, ownWindowIDs: ownIDs, bundleIdentifier: "com.apple.Safari",
+            ownBundleIdentifier: ownBid, windowLayer: 0, width: 1280, height: 800,
+            title: "Apple", appName: "Safari"
+        ), "Apple")
+    }
 }

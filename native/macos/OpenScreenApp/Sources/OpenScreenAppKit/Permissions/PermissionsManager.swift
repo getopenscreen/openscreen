@@ -75,6 +75,7 @@ public final class PermissionsManager: ObservableObject {
     public static let shared = PermissionsManager()
 
     private static let requestedKeyPrefix = "openscreen.permissions.requested."
+    private static let completedKey = "openscreen.permissions.completed"
 
     @Published public private(set) var snapshot: PermissionsSnapshot
     @Published public private(set) var isPolling: Bool = false
@@ -99,6 +100,37 @@ public final class PermissionsManager: ObservableObject {
 
     public static func markRequested(_ kind: PermissionKind, defaults: UserDefaults = .standard) {
         defaults.set(true, forKey: requestedKeyPrefix + kind.rawValue)
+    }
+
+    public static func isCompleted(defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: completedKey)
+    }
+
+    public static func markCompleted(defaults: UserDefaults = .standard) {
+        defaults.set(true, forKey: completedKey)
+    }
+
+    /// Mirrors v2.5.0 `macPermissions.ts` `shouldShowAtLaunch`.
+    public static func shouldShowAtLaunch(
+        snapshot: PermissionsSnapshot,
+        requestedScreen: Bool,
+        completed: Bool
+    ) -> Bool {
+        if !snapshot.screenRequired {
+            if completed { return false }
+            return [snapshot.systemAudio, snapshot.accessibility, snapshot.microphone, snapshot.camera]
+                .contains(.notDetermined)
+        }
+        if snapshot.screen != .granted || snapshot.screenRequiresRelaunch {
+            return true
+        }
+        return requestedScreen && !completed
+    }
+
+    public func noteWindowClosed(defaults: UserDefaults = .standard) {
+        if snapshot.screen == .granted || !snapshot.screenRequired {
+            Self.markCompleted(defaults: defaults)
+        }
     }
 
     /// Computes a full macOS permission snapshot matching v2.5.0 `macPermissions.ts`:
@@ -462,7 +494,19 @@ public final class PermissionsWindowController: NSObject, NSWindowDelegate {
         self.window = win
     }
 
+    public func showIfNeeded() {
+        let snapshot = PermissionsManager.readCurrentSnapshot()
+        if PermissionsManager.shouldShowAtLaunch(
+            snapshot: snapshot,
+            requestedScreen: PermissionsManager.hasRequested(.screen),
+            completed: PermissionsManager.isCompleted()
+        ) {
+            show()
+        }
+    }
+
     public func windowWillClose(_ notification: Notification) {
+        PermissionsManager.shared.noteWindowClosed()
         PermissionsManager.shared.stopPolling()
     }
 }

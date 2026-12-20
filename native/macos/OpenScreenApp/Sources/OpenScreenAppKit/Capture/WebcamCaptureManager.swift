@@ -435,7 +435,12 @@ public final class WebcamCaptureManager: NSObject, ObservableObject {
     }
 
     public func restartMicLevelMetering() {
-        guard isMeteringMic else { return }
+        guard isMeteringMic else {
+            if AVCaptureDevice.authorizationStatus(for: .audio) == .authorized {
+                startMicLevelMetering()
+            }
+            return
+        }
         micInputLevel = 0.0
         launchMicMeterSession(micID: selectedMicrophoneId)
     }
@@ -493,12 +498,7 @@ public final class WebcamCaptureManager: NSObject, ObservableObject {
 
         if micAudioOutput == nil {
             let output = AVCaptureAudioDataOutput()
-            output.audioSettings = [
-                AVFormatIDKey: kAudioFormatLinearPCM,
-                AVLinearPCMBitDepthKey: 32,
-                AVLinearPCMIsFloatKey: true,
-                AVLinearPCMIsNonInterleaved: false,
-            ]
+            output.audioSettings = nil
             output.setSampleBufferDelegate(self, queue: micMeterQueue)
             if micMeterSession.canAddOutput(output) {
                 micMeterSession.addOutput(output)

@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import Foundation
 import SwiftUI
 
@@ -300,10 +301,12 @@ public final class CountdownOverlayController {
         countdownPanel.orderFrontRegardless()
         self.panel = countdownPanel
 
-        globalEscapeMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] ev in
-            if ev.keyCode == 53 { // Escape
-                Task { @MainActor [weak self] in
-                    self?.cancel()
+        if AXIsProcessTrusted() {
+            globalEscapeMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] ev in
+                if ev.keyCode == 53 { // Escape
+                    Task { @MainActor [weak self] in
+                        self?.cancel()
+                    }
                 }
             }
         }

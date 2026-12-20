@@ -543,6 +543,13 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
+        if launchArgs.captureOutPath == nil,
+           !launchArgs.benchmarkM2,
+           ProcessInfo.processInfo.environment["HEADLESS"] != "true",
+           ProcessInfo.processInfo.environment["OPENSCREEN_SKIP_PERMISSIONS_ON_LAUNCH"] != "1" {
+            PermissionsWindowController.shared.showIfNeeded()
+        }
+
         if let capturePath = launchArgs.captureOutPath {
             let targetWindow: NSWindow? = (launchArgs.forceEditor && !launchArgs.forceHud) ? editor.window : hud.panel
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) {

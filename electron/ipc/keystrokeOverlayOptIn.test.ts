@@ -45,11 +45,38 @@ describe("keystroke overlay is opt-in", () => {
 		expect(gate).toContain("stopKeystrokeKeyCapture");
 	});
 
-	it("gates the cursor session's key callback on the live option and pause state", () => {
+	it("gates the cursor session's key callback on the live option, pause state and press time", () => {
 		const body = fnBody(handlers, "startCursorRecording");
-		expect(body).toContain("if (keystrokeKeysEnabled && !keystrokeOverlayPaused)");
-		expect(body).toContain("broadcastKeystroke(event.vk, event.modifiers)");
+		expect(body).toContain("if (!keystrokeKeysEnabled || keystrokeOverlayPaused) return;");
+		// Keys pressed during a pause can be emitted a tick after Resume; their press
+		// time (stamped in the hook) rejects them even though the flag is clear.
+		const pressTimeGuard = body.indexOf("event.pressedAtMs < keystrokeResumedAtMs");
+		const broadcast = body.indexOf("broadcastKeystroke(event.vk, event.modifiers)");
+		expect(pressTimeGuard, "no press-time guard").toBeGreaterThan(-1);
+		expect(broadcast, "no key broadcast").toBeGreaterThan(-1);
+		expect(pressTimeGuard).toBeLessThan(broadcast);
 		expect(body).toContain("captureKeys: keystrokeKeysEnabled");
+	});
+
+	it("stamps press time in the hook and emits it on the key line", () => {
+		expect(cpp).toContain("int64_t pressedAtMs");
+		const push = cpp.slice(cpp.indexOf("g_keyQueue.push_back"));
+		expect(push.slice(0, push.indexOf(";"))).toContain("pressedAt");
+		expect(cpp).toContain('\\"pressedAtMs\\":');
+	});
+
+	it("keeps a pause that arrived during browser startup", () => {
+		const reset = handlers.slice(handlers.indexOf("const setAppRecording"));
+		const resetBody = reset.slice(0, reset.indexOf("if (!recording && !preparing)"));
+		expect(resetBody).toContain("if (preparing || !recording)");
+		const showGate = reset.slice(reset.indexOf('if (process.platform === "win32")'));
+		expect(showGate).toContain("if (!keystrokeOverlayPaused)");
+		expect(showGate.indexOf("if (!keystrokeOverlayPaused)")).toBeLessThan(
+			showGate.indexOf("void showKeystrokeOverlay("),
+		);
+		expect(showGate.indexOf("if (!keystrokeOverlayPaused)")).toBeLessThan(
+			showGate.indexOf("void startKeystrokeKeyCapture()"),
+		);
 	});
 
 	it("drops key-only capture events while the take is paused", () => {
@@ -91,6 +118,7 @@ describe("keystroke overlay is opt-in", () => {
 
 		const resumeHelper = suspend.slice(suspend.indexOf("const resumeKeystrokeOverlay"));
 		const resumeHelperBody = resumeHelper.slice(0, resumeHelper.indexOf("// Browser-capture"));
+		expect(resumeHelperBody).toContain("keystrokeResumedAtMs = Date.now();");
 		expect(resumeHelperBody).toContain("keystrokeOverlayPaused = false;");
 		expect(resumeHelperBody).toContain("!appRecording || !keystrokeKeysEnabled");
 		expect(resumeHelperBody).toContain("showKeystrokeOverlay");

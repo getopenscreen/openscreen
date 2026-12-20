@@ -841,6 +841,13 @@ let keystrokeKeysEnabled = false;
  * take start/stop so a stale pause can never suppress the next take.
  */
 let keystrokeOverlayPaused = false;
+/**
+ * Wall-clock time of the last Resume. Key lines from the cursor session carry the
+ * time the key was pressed in the hook; a line whose press predates this belongs
+ * to the pause and must not paint after Resume (the helper keeps sampling during
+ * pause, so a key pressed just before Resume is emitted a tick later).
+ */
+let keystrokeResumedAtMs = 0;
 
 /**
  * The overlay is click-through, so on Windows before 11 22H2 (or with the
@@ -1481,9 +1488,14 @@ async function startCursorRecording(recordingId?: number) {
 		onKeyEvent: (event) => {
 			// Paused takes do not record video, so they must not paint keys either:
 			// drop them while paused and let Resume re-show the overlay.
-			if (keystrokeKeysEnabled && !keystrokeOverlayPaused) {
-				broadcastKeystroke(event.vk, event.modifiers);
+			if (!keystrokeKeysEnabled || keystrokeOverlayPaused) return;
+			// The helper keeps sampling during pause, so a key pressed just before
+			// Resume is emitted on the next tick. Its press time is stamped in the
+			// hook; drop anything pressed before the last Resume.
+			if (typeof event.pressedAtMs === "number" && event.pressedAtMs < keystrokeResumedAtMs) {
+				return;
 			}
+			broadcastKeystroke(event.vk, event.modifiers);
 		},
 		captureKeys: keystrokeKeysEnabled,
 	});
@@ -2225,9 +2237,14 @@ export function registerIpcHandlers(
 		if (recording && !preparing && recordingId !== undefined)
 			recordingCompletion.started(recordingId);
 		appRecording = recording;
-		// A take start/stop owns the pause state: a Stop while paused must not leave
-		// the next take suppressed, and a new take always starts unpaused.
-		keystrokeOverlayPaused = false;
+		// A take reservation or stop owns the pause state: a Stop while paused must
+		// not leave the next take suppressed. The final setAppRecording(true) after
+		// an awaited start must NOT clear it — Pause can arrive during browser
+		// startup (the renderer does not await set-recording-state) and has to stick.
+		if (preparing || !recording) {
+			keystrokeOverlayPaused = false;
+			keystrokeResumedAtMs = 0;
+		}
 		if (!recording && !preparing) cameraPreview.setCaptureAllowed(true);
 		if (!preparing) mcpAppRecorder.recordingChanged(recording, recordingId);
 		onRecordingStateChange?.(recording, sourceName, preparing);
@@ -2240,13 +2257,18 @@ export function registerIpcHandlers(
 		// typed during a take, so it is off by default and installed only on request.
 		if (process.platform === "win32") {
 			if (recording && recordingPrefs.get().keystrokeOverlayEnabled && !keystrokeOverlayBlocker()) {
-				void showKeystrokeOverlay(takeRecordingBounds ?? getSelectedSourceBounds());
-				// The keystroke overlay needs the native keyboard hook in every cursor
-				// mode. In editable-overlay mode the cursor session already carries it;
-				// otherwise (system cursor) no session is running, so start a
-				// keyboard-only one. Guarded by `!preparing` so it attaches to the take
-				// proper, after the editable-overlay session has had a chance to start.
-				if (!preparing) void startKeystrokeKeyCapture();
+				// Pause can arrive while the take is still starting; keep the overlay
+				// hidden and key capture off until Resume, without clearing the take's
+				// bounds (that would leave Resume with nothing to position against).
+				if (!keystrokeOverlayPaused) {
+					void showKeystrokeOverlay(takeRecordingBounds ?? getSelectedSourceBounds());
+					// The keystroke overlay needs the native keyboard hook in every cursor
+					// mode. In editable-overlay mode the cursor session already carries it;
+					// otherwise (system cursor) no session is running, so start a
+					// keyboard-only one. Guarded by `!preparing` so it attaches to the take
+					// proper, after the editable-overlay session has had a chance to start.
+					if (!preparing) void startKeystrokeKeyCapture();
+				}
 			} else {
 				// Always tear down on stop (or when the option is off), so a take that
 				// ends after the toggle was switched off cannot leave a hook behind.
@@ -2627,6 +2649,7 @@ export function registerIpcHandlers(
 		void stopKeystrokeKeyCapture();
 	};
 	const resumeKeystrokeOverlay = () => {
+		keystrokeResumedAtMs = Date.now();
 		keystrokeOverlayPaused = false;
 		if (!appRecording || !keystrokeKeysEnabled) return;
 		void showKeystrokeOverlay(takeRecordingBounds ?? getSelectedSourceBounds());

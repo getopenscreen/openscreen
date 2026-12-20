@@ -30,6 +30,8 @@ export interface WindowsCursorReadyEvent {
 export interface WindowsCursorKeyEvent {
 	type: "key";
 	timestampMs: number;
+	/** Wall-clock ms when the key went down in the hook (not when it was emitted). */
+	pressedAtMs?: number;
 	/** Win32 virtual-key code (`KBDLLHOOKSTRUCT.vkCode`), left/right modifiers normalised. */
 	vk: number;
 	/** Modifier bits held at event time: 1=Shift 2=Ctrl 4=Alt 8=Win. */

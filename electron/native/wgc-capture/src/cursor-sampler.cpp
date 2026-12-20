@@ -39,6 +39,7 @@ static std::mutex         g_keyMtx;
 struct KeyPress {
     DWORD vk;
     DWORD modifiers; // Modifier mask captured at event time (see modifierMask).
+    int64_t pressedAtMs; // Wall-clock press time, stamped in the hook.
 };
 static std::vector<KeyPress> g_keyQueue;
 static std::atomic<bool>  g_keyDown[512];
@@ -83,6 +84,8 @@ static DWORD physicalKeyIndex(const KBDLLHOOKSTRUCT* info) {
     return (info->vkCode & 0xFFu) | ((info->flags & LLKHF_EXTENDED) ? 256u : 0u);
 }
 
+static int64_t nowMs();
+
 static LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
     if (nCode >= 0) {
         const KBDLLHOOKSTRUCT* info = reinterpret_cast<KBDLLHOOKSTRUCT*>(lParam);
@@ -102,8 +105,12 @@ static LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lP
                 // Capture the modifier state here, at event time, not when the
                 // sampling loop drains the queue (#1633).
                 const DWORD mods = modifierMask();
+                // Press time is stamped here, in the hook, so the parent can tell a
+                // key pressed during Pause from one pressed after Resume even when
+                // the line is emitted a sampling tick later.
+                const int64_t pressedAt = nowMs();
                 std::lock_guard<std::mutex> lock(g_keyMtx);
-                g_keyQueue.push_back({vk, mods});
+                g_keyQueue.push_back({vk, mods, pressedAt});
             }
         } else if (info && (wParam == WM_KEYUP || wParam == WM_SYSKEYUP)) {
             g_keyDown[physicalKeyIndex(info)].store(false, std::memory_order_relaxed);
@@ -408,10 +415,11 @@ static void runSamplingLoop(int intervalMs, HWND targetWindow, const CLSID& pngC
             keys.swap(g_keyQueue);
         }
         for (const KeyPress& key : keys) {
-            char keyBuf[128];
+            char keyBuf[192];
             std::snprintf(keyBuf, sizeof(keyBuf),
-                "{\"type\":\"key\",\"timestampMs\":%" PRId64 ",\"vk\":%lu,\"modifiers\":%lu}",
-                nowMs(), static_cast<unsigned long>(key.vk),
+                "{\"type\":\"key\",\"timestampMs\":%" PRId64
+                ",\"pressedAtMs\":%" PRId64 ",\"vk\":%lu,\"modifiers\":%lu}",
+                nowMs(), key.pressedAtMs, static_cast<unsigned long>(key.vk),
                 static_cast<unsigned long>(key.modifiers));
             writeJsonLine(keyBuf);
         }
